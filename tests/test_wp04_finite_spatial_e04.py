@@ -17,9 +17,10 @@ from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,Nat
 from asterion.owned.spatial_finite_motion_native import defaults
 
 
-@pytest.mark.parametrize(("environment","angular"),[
-    ("ASTERION_WP04_FINITE_E04_CASE",False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True)])
-def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular):
+@pytest.mark.parametrize(("environment","angular","multiple"),[
+    ("ASTERION_WP04_FINITE_E04_CASE",False,False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True,False),
+    ("ASTERION_WP04_FINITE_CONCURRENT_E04_CASE",True,True)])
+def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular,multiple):
     path=os.environ.get(environment)
     if not path:
         raise OwnedFault("unacquired_acceptance_case","Enroll independently the owned nonperiodic K06 and ordinary E04 playback files.")
@@ -40,23 +41,39 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
         scratch=Path(directory)
         animation=scratch/"animation.asterion"
         shutil.copyfile(receiver["path"],animation)
-        receiver_options={**receiver["opening"],"dependencies":[{"path":motion["path"],"revision":motion["revision"]}]}
+        fetched=[motion]+([case["secondMotion"]] if multiple else [])
+        assert len({row["namespace"] for row in fetched})==len(fetched)
+        assert all(row["namespace"]!=receiver["namespace"] and not any(row["opening"].get(key)
+            for key in ("signingKeyFile","edit","construct","publication")) for row in fetched)
+        receiver_options={**receiver["opening"],"dependencies":[{"path":row["path"],"revision":row["revision"]} for row in fetched]}
         files={"animation":ExperimentFile(animation,receiver["namespace"],receiver["revision"],"E04",receiver_options,
                     writable_root=scratch,allowed_effects=frozenset({"clipAttach"})),
                "motion":ExperimentFile(Path(motion["path"]),motion["namespace"],motion["revision"],"K06",motion["opening"])}
-        handle={key:ref("attach","/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}
+        pin=lambda label:{key:ref(label,"/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}
+        handle=pin("attach")
+        extra=[]
+        attach_steps=[{"id":"attach","file":"animation","request":attach}]
+        if multiple:
+            other=fetched[1]
+            files["secondMotion"]=ExperimentFile(Path(other["path"]),other["namespace"],other["revision"],"K06",other["opening"])
+            attached=case["secondAttachment"]
+            assert attached["method"]=="clipAttach" and (attached["namespace"],attached["revision"])==(other["namespace"],other["revision"])
+            attach_steps.append({"id":"attach-second","file":"animation","request":attached})
+            extra.append(pin("attach-second"))
         inputs={**defaults(),**case["ordinaryInputs"],"finiteMotionSource":handle,"playback":"once","outputFormat":"apng",
-                "revision":receiver["revision"]}
+                "revision":receiver["revision"],"additionalFiniteMotionSources":extra}
         invocation={"method":"nativeInvoke","namespace":receiver["namespace"],"revision":receiver["revision"],
             "operation":case["operation"],"inputs":inputs}
-        trial={"schema":"asterion.native-experiment/1","immutableReceivers":["animation","motion"],"steps":[
-            {"id":"attach","file":"animation","request":attach},
+        trial={"schema":"asterion.native-experiment/1","immutableReceivers":list(files),"steps":[*attach_steps,
             {"id":"play-once","request":invocation,"artifacts":[{
                 "id":"actual-once","pointer":"/result/artifacts/0","kind":"inline-codec",
                 "mediaTypes":["image/apng"],"maximumBytes":case["reader"]["maximumBytes"]}]},
             {"id":"wrong-loop","request":{**invocation,"inputs":{**inputs,"playback":"repeat"}},"expectedError":"E_ASSERT"},
             {"id":"missing-original-interval","request":{**invocation,"inputs":{**inputs,**case["gapControls"]}},"expectedError":"E_ASSERT"},
         ]}
+        if multiple:
+            trial["steps"].append({"id":"same-target-twice","request":{**invocation,
+                "inputs":{**inputs,"additionalFiniteMotionSources":[handle]}},"expectedError":"E_ASSERT"})
         if angular:
             trial["steps"].extend([
                 {"id":"wrong-original-pivot","request":{**invocation,
@@ -76,11 +93,23 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             assert authored["collisionClaimed"] is False and authored["playback"]["repeat"] is False
             assert timeline["periodic"] is False
             assert (timeline["sourcePins"][0]["namespace"],timeline["sourcePins"][0]["revision"])==(motion["namespace"],motion["revision"])
-            lane,=timeline["channels"]
+            assert len(timeline["channels"])==(2 if multiple else 1)
+            lane=timeline["channels"][0]
             assert lane["target"]=={"kind":"component","id":case["component"]} and lane["path"]==("rotation" if angular else "translation")
-            assert [rational(key) for key in timeline["times"]]==[rational(key) for key in case["measuredKnots"]]
+            assert [rational(key) for key in lane.get("times",timeline["times"])]==[rational(key) for key in case["measuredKnots"]]
+            if multiple:
+                assert authored["motionInterpretation"]=="kinematic-concurrent-independent-components"
+                assert rows["same-target-twice"]["observation"]["actualNativeDispatch"]
+                secondary=timeline["channels"][1]
+                assert secondary["target"]=={"kind":"component","id":case["secondComponent"]}
+                assert secondary["path"]=="translation"
+                assert all(math.dist(a,b)<=case["secondMaximumErrorMetres"] for a,b in
+                    zip(secondary["samples"],case["secondOriginalTranslations"],strict=True))
+                assert [rational(t) for t in secondary["times"]]==[rational(t) for t in case["secondMotionKnots"]]
+                assert (timeline["sourcePins"][1]["namespace"],timeline["sourcePins"][1]["revision"])==(
+                    case["secondMotion"]["namespace"],case["secondMotion"]["revision"])
             if angular:
-                assert authored["motionInterpretation"]=="kinematic-fixed-origin-hinge"
+                if not multiple: assert authored["motionInterpretation"]=="kinematic-fixed-origin-hinge"
                 # Independent original world-space markers are sampled on a
                 # receiver with a documented identity rest orientation.
                 axis=case["originalUnitAxis"]

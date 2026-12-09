@@ -7,18 +7,20 @@ from .production_native import native_invocation,native_result,scoped_request,uu
 from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT,source_functions
 
 CLIP="finiteMotionSource"
+EXTRA="additionalFiniteMotionSources"
 KIND="native-finite-spatial-motion"
 TASK="native-finite-spatial-motion-task"
 HINGE="component-hinge-angle"
 
 
-def clip_slot():
-    return {"id":CLIP,"label":"Observed Motion (play once)","semanticRole":"asterion:motion/system","multiple":False,
-        "required":True,"operation":SAMPLE,"requiredProfile":"K06","requiredContract":sample_contract()}
+def clip_slot(*,additional=False):
+    return {"id":EXTRA if additional else CLIP,
+        "label":"Additional observed Motion" if additional else "Observed Motion (play once)",
+        "semanticRole":"asterion:motion/system","multiple":additional,"required":not additional,"operation":SAMPLE,"requiredProfile":"K06","requiredContract":sample_contract()}
 
 
 def defaults():
-    return {CLIP:None,SAVED:None,SAVED_OBJECT:"","nativeScene":None,"motionSystem":"","motionComponent":"",
+    return {CLIP:None,EXTRA:[],SAVED:None,SAVED_OBJECT:"","nativeScene":None,"motionSystem":"","motionComponent":"",
         "motionStartMillis":0,"motionDurationMillis":1000,"outputFormat":"apng","playback":"once","view":None}
 
 
@@ -28,7 +30,9 @@ def build(namespace,plan,operations):
     f={**uuid_functions(),**source_functions()}
     g=lambda value,path,default=None:G(value,path,C(default))
     row,time=V("item"),V("time")
-    motion=I("/"+CLIP)
+    motion=V("driver")
+    primary=I("/"+CLIP)
+    additional=I("/"+EXTRA)
     inputs=I()
     view=I("/view")
     scene=V("sourceScene")
@@ -49,9 +53,9 @@ def build(namespace,plan,operations):
     selected=Filter(G(clip_response,"/supportedSegments"),Both(Q("gt",G(row,"/end"),start),Q("lt",G(row,"/start"),end)))
     parts=G(scene,"/components")
     signed_target=g(clip_response,"/domain/component")
-    selected_target=T(Q("eq",I("/motionComponent"),C("")),signed_target,
-        Require(T(Q("eq",signed_target,C(None)),C(True),Q("eq",signed_target,I("/motionComponent"))),
-            I("/motionComponent"),"selected E04 component must match the pinned original K06 target"))
+    selected_target=T(Q("eq",V("requestedTarget"),C("")),signed_target,
+        Require(T(Q("eq",signed_target,C(None)),C(True),Q("eq",signed_target,V("requestedTarget"))),
+            V("requestedTarget"),"selected E04 component must match the pinned original K06 target"))
     candidate=Filter(parts,T(Q("eq",V("targetId"),C(None)),C(True),Q("eq",G(row,"/id"),V("targetId"))))
     unanimated=Q("eq",g(scene,"/timeline"),C(None))
     scene_choice=T(Q("eq",I("/"+SAVED),C(None)),I("/nativeScene"),
@@ -113,10 +117,23 @@ def build(namespace,plan,operations):
         mul(List(*(A("mul",lane(signed_axis,i),V("sineScale")) for i in range(3)),
                  A("cos",V("halfAngle"))),rest_quaternion)))
     motion_kind=T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only"))
+    channel=R(target=R(kind=C("component"),id=target),path=T(angular,C("rotation"),C("translation")),
+        interpolation=C("LINEAR"),samples=T(angular,rotation,translation))
+    source_pin=R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),operation=C(SAMPLE),system=G(V("sampled"),"/system"))
+    tracks=V("tracks")
+    first=At(tracks,C(0))
+    multiple=Q("gt",Len(tracks),C(1))
+    primary_knots=G(first,"/knots")
+    # Each source retains its exact rational knots. The shared clock
+    # supplies the presentation extent, not a resampled or rounded union.
+    main_clock=T(multiple,List(start,end),primary_knots)
+    original_clocks=Map(tracks,R(source=G(row,"/pin"),sourceTimes=G(row,"/knots")))
+    channels=T(multiple,Map(tracks,Merge(G(row,"/channel"),R(times=Map(G(row,"/knots"),relative(V("knot")),"knot"),
+        clock=C({"timeUnit":"s","encoding":"rational"})))),List(G(first,"/channel")))
     timeline=R(duration=span,times=Map(V("knots"),relative(row)),units=C({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),
         timeUnit=C("s"),encoding=C("rational"),periodic=C(False),duplicateEndpointFrame=C(False),cloth=C([]),
-        channels=List(R(target=R(kind=C("component"),id=target),path=T(angular,C("rotation"),C("translation")),interpolation=C("LINEAR"),samples=T(angular,rotation,translation))),
-        sourcePins=List(R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),operation=C(SAMPLE),system=G(V("sampled"),"/system"))))
+        channels=channels,sourcePins=Map(tracks,G(row,"/pin")))
+    interpretation=T(multiple,C("kinematic-concurrent-independent-components"),G(first,"/interpretation"))
     render_view=lambda key:Merge(T(Q("eq",view,C(None)),C({}),view),
         R(animation=C(0),time=_rational(key,floating=True),cameraSourceTime=key,loopAnimation=C(False)))
     def render(key):
@@ -125,23 +142,20 @@ def build(namespace,plan,operations):
     first_key=_rational(I("/motionStartMillis"),scale=C({"numerator":1,"denominator":1000}))
     duration=_rational(I("/motionDurationMillis"),scale=C({"numerator":1,"denominator":1000}))
     staged=plan.get("kind")==TASK
-    controls=Both(Q("in",I("/playback"),C(["once","auto"])),Q("ne",motion,C(None)),
+    controls=Both(Q("in",I("/playback"),C(["once","auto"])),Q("ne",primary,C(None)),
         Q("in",I("/outputFormat"),C(["apng","mov"] if staged else ["apng","gif","mov"])),
         Q("ge",I("/motionStartMillis"),C(0)),Q("gt",I("/motionDurationMillis"),C(0)),
         Q("eq",Z("rem",I("/motionStartMillis"),C(1)),C(0)),Q("eq",Z("rem",I("/motionDurationMillis"),C(1)),C(0)))
     if not staged:
         result=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
-        samples=V("renderTimes"),sourceTimes=V("knots"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
-        trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=V("sampled"),motionInterpretation=motion_kind,
+        samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
+        trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=G(first,"/sampled"),motionInterpretation=interpretation,
+        cooperatingFiniteMotions=Map(tracks,R(source=G(row,"/pin"),component=G(row,"/channel/target/id"),kind=G(row,"/interpretation"))),
         collisionClaimed=C(False),playback=R(repeat=C(False),requested=I("/playback")),empiricalAcceptance=C("pending")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",acquisition_state=C("finite-observed-kinematic-candidate"))
-    setup=[
-        ("controls",Require(controls,C(True),"finite observed Motion cannot be forced to loop or use an invalid clip clock")),
-        ("start",first_key),("span",duration),("end",_rational(start,offset=span)),
-        ("sourceScene",scene_choice),
-        ("sceneProof",Require(Both(unanimated,Q("eq",G(scene,"/lengthUnit"),C("m"))),C(True),"one editable metric rest scene without conflicting animation")),
-        ("sample",admitted(actual_ordinary(List(start,end),I("/motionSystem")))),
+    track=L([
+        ("sample",admitted(actual_ordinary(List(start,end),V("requestedSystem")))),
         ("targetId",selected_target),
         ("candidates",candidate),
         ("component",At(Require(Q("eq",Len(V("candidates")),C(1)),V("candidates"),
@@ -161,14 +175,33 @@ def build(namespace,plan,operations):
             T(angular,angular_domain,Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),
                 Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]]))))),
             C(True),"compatible original translation or signed fixed-origin hinge in the exact scene frame and clock")),
+    ],R(knots=V("knots"),sampled=V("sampled"),channel=channel,pin=source_pin,interpretation=motion_kind))
+    f["finite.observe-track"]={"parameters":["driver","requestedSystem","requestedTarget","sourceScene","start","end"],"body":track}
+    f["finite.read-authority"]={"parameters":["driver","system"],"body":admitted(actual_ordinary(C([]),V("system")))}
+    setup=[
+        ("controls",Require(controls,C(True),"finite observed Motion cannot be forced to loop or use an invalid clip clock")),
+        ("start",first_key),("span",duration),("end",_rational(start,offset=span)),
+        ("sourceScene",scene_choice),
+        ("sceneProof",Require(Both(unanimated,Q("eq",G(scene,"/lengthUnit"),C("m"))),C(True),"one editable metric rest scene without conflicting animation")),
+        ("extraSources",Require(Q("le",Len(additional),Z("sub",Len(parts),C(1))),additional,
+            "each concurrent finite source needs its own actual editable component")),
+        ("primaryTrack",Call("finite.observe-track",primary,I("/motionSystem"),I("/motionComponent"),scene,start,end)),
+        ("secondaryTracks",Map(V("extraSources"),Call("finite.observe-track",row,C(""),C(""),scene,start,end))),
+        ("tracks",Concat(List(V("primaryTrack")),V("secondaryTracks"))),
+        ("targets",Map(tracks,G(row,"/channel/target/id"))),
+        ("separate",Require(Q("eq",Len({"op":"unique","value":V("targets")}),Len(tracks)),C(True),
+            "concurrent finite clips must target different original parentless components")),
+        ("knots",main_clock),
         ("timeline",timeline),("animated",Merge(scene,R(timeline=V("timeline")))),
     ]
     if staged:
         from .spatial_finite_motion_continuation import continuation
-        prepared=L(setup,R(scene=V("animated"),restScene=V("sourceScene"),knots=V("knots"),duration=span,
-            system=G(V("sampled"),"/system"),frame=G(V("sampled"),"/frame"),
-            units=G(V("sampled"),"/units"),domain=G(V("sampled"),"/domain"),motionInterpretation=motion_kind,view=view))
-        renew=admitted(actual_ordinary(C([]),V("system")))
+        prepared=L(setup,R(scene=V("animated"),restScene=V("sourceScene"),knots=primary_knots,sourceClocks=original_clocks,duration=span,
+            system=G(first,"/sampled/system"),frame=G(first,"/sampled/frame"),
+            units=G(first,"/sampled/units"),domain=G(first,"/sampled/domain"),motionInterpretation=interpretation,
+            sourceAuthorities=Map(tracks,R(system=G(row,"/sampled/system"),frame=G(row,"/sampled/frame"),
+                units=G(row,"/sampled/units"),domain=G(row,"/sampled/domain"))),view=view))
+        renew=Call("finite.read-authority",primary,V("system"))
         return continuation(namespace,plan,entries,f,prepared,renew)
     body=L(setup+[
         ("renderTimes",Map(Range(C(0),C(frames)),_rational(span,scale=R(numerator=row,denominator=C(frames))))),

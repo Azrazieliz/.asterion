@@ -1,7 +1,8 @@
 """Finite E04 journals ordinary frames through the existing native task protocol."""
 from ..knowledge_motion import _rational
-from ..knowledge_providers import At,Both,C,Call,Concat,G,I,L,Len,List,Map,Merge,Program,Q,R,Require,T,V,Z
+from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
 from .production_native import native_invocation,native_result
+from .spatial_finite_motion_native import EXTRA
 from .spatial_retained_scene_native import INPUT as SAVED
 from .visual_tiling_native import _request
 
@@ -42,9 +43,19 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
                      Q("le",G(V("delay"),"/numerator"),clock_limit),Q("le",G(V("delay"),"/denominator"),clock_limit)),
             R(schema=C(STATE),prepared=V("prepared"),frameCount=count,delay=V("delay"),frames=C([])),
             "exact conventional finite frame clock cannot be rounded to fit this format"))
-    lease=L([("system",G(state,"/prepared/system")),("renewed",_request(renew,captured))],
-        Require(Both(*[Q("eq",G(V("renewed"),"/"+key),G(state,"/prepared/"+key)) for key in ("system","frame","units","domain")]),
+    checks=("system","frame","units","domain")
+    old_lease=L([("system",G(state,"/prepared/system")),("renewed",_request(renew,captured))],
+        Require(Both(*[Q("eq",G(V("renewed"),"/"+key),G(state,"/prepared/"+key)) for key in checks]),
             C(True),"retained finite K06 source and contract must remain live on every resumed stage"))
+    current_sources=Concat(List(G(captured,"/finiteMotionSource")),G(captured,"/"+EXTRA,C([])))
+    authorities=G(state,"/prepared/sourceAuthorities",C(None))
+    lane=V("lane")
+    comparable=L([("pinned",At(authorities,lane)),("renewed",Call("finite.read-authority",At(current_sources,lane),G(V("pinned"),"/system")))],
+        Both(*[Q("eq",G(V("renewed"),"/"+key),G(V("pinned"),"/"+key)) for key in checks]))
+    lease=T(Q("eq",authorities,C(None)),old_lease,
+        L([("scope",Require(Q("eq",Len(current_sources),Len(authorities)),C(True),"exact retained finite Motion roster"))],
+            Require(Q("eq",Len(Filter(Range(C(0),Len(authorities)),comparable,"lane")),Len(authorities)),
+                C(True),"every exact concurrent finite original Motion authority must remain live on resume")))
     render_duration=G(state,"/prepared/duration")
     journal_rows=G(state,"/frames")
     index=Len(journal_rows)
@@ -72,7 +83,8 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
     playback=R(repeat=C(False),requested=G(captured,"/playback"))
     out=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=G(state,"/frameCount"),duration=render_duration),
-        construction=R(scene=G(state,"/prepared/scene"),sourceTimes=G(state,"/prepared/knots"),frameJournal=journal_rows,
+        construction=R(scene=G(state,"/prepared/scene"),sourceTimes=G(state,"/prepared/knots"),
+            sourceClocks=G(state,"/prepared/sourceClocks",C([])),frameJournal=journal_rows,
             sourcePins=G(state,"/prepared/scene/timeline/sourcePins"),playback=playback,collisionClaimed=C(False),
             motionInterpretation=G(state,"/prepared/motionInterpretation",C("kinematic-translation-only")),empiricalAcceptance=C("pending"),
             inspectionEndpoint=G(V("terminal"),"/metadata"),conventionalEncoding=G(V("encoded"),"/metadata")),
