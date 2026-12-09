@@ -122,15 +122,44 @@ fn carrier(source:&Value,candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
 fn decoded_candidate(source:&Value,bytes:&[u8],name:&str,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use gltf::animation::{Interpolation,Property,util::ReadOutputs};
     reserve(b,bytes.len(),8)?;b.charge(u64::try_from(bytes.len())?.checked_mul(4).ok_or("E_LIMIT: final rotor GLB read work")?,c)?;
-    let glb=gltf::Gltf::from_slice(bytes)?;
-    let raw=glb.blob.as_deref().ok_or("E_EXPORT: conventional rotor binary buffer absent")?;
+    let container=gltf::binary::Glb::from_slice(bytes)?;
+    let raw=container.bin.as_deref().ok_or("E_EXPORT: conventional rotor binary buffer absent")?;
+    // The crate's typed core parser does not understand node-less
+    // KHR_animation_pointer channels. These extension channels and their
+    // preservation of pre-existing scene data are independently verified
+    // by the material/light encoders. Remove just those known entries in
+    // this private parse view, retaining actual binary buffers, all core
+    // channels/accessors and the final authored active scene unchanged.
+    let mut parse_view=super::direct_light_glb::document(bytes,b,c)?;
+    if parse_view["extensionsUsed"].as_array().is_some_and(|v|v.iter().any(|e|e=="KHR_animation_pointer")){
+        for animation in parse_view["animations"].as_array_mut().ok_or("E_EXPORT: final conventional clip list")?{
+            let channels=animation["channels"].as_array_mut().ok_or("E_EXPORT: final conventional channel list")?;
+            for channel in channels.iter(){
+                b.charge(42,c)?;
+                if channel["target"]["path"]=="pointer"{
+                    let path=channel["target"]["extensions"]["KHR_animation_pointer"]["pointer"].as_str()
+                        .ok_or("E_EXPORT: pointer clip has no independently verified target")?;
+                    let allowed=path.starts_with("/materials/")&&!source["timeline"]["materialChannels"].is_null()||
+                        path.starts_with("/extensions/KHR_lights_punctual/lights/")&&!source["explicitNativeViewLighting"].is_null();
+                    if !allowed||channel["target"].get("node").is_some(){
+                        return Err("E_EXPORT: unrelated pointer channel cannot bypass actual rotor verification".into());
+                    }
+                }
+            }
+            channels.retain(|channel|channel["target"]["path"]!="pointer");
+        }
+        if let Some(ext)=parse_view["extensionsRequired"].as_array_mut(){ext.retain(|v|v!="KHR_animation_pointer");}
+    }
+    reserve(b,container.json.len(),2)?;
+    let encoded=serde_json::to_vec(&parse_view)?;
+    b.charge(u64::try_from(encoded.len())?,c)?;
+    let glb=gltf::Gltf::from_reader(std::io::Cursor::new(encoded))?;
     let expected=row(&source["components"])?;
     let scene=glb.default_scene().ok_or("E_EXPORT: conventional rotor active scene absent")?;
     let lights=source["explicitNativeViewLighting"]["directional"].as_array().map_or(0,Vec::len);
     let cameras=usize::from(!source["explicitNativeViewCamera"]["camera"].is_null());
     let optical=lights.checked_add(cameras).ok_or("E_LIMIT: original optical root count")?;
     let count=expected.len().checked_add(1).and_then(|v|v.checked_add(optical)).ok_or("E_LIMIT: actual conventional scene extent")?;
-    let optics=if lights>0{Some(super::direct_light_glb::document(bytes,b,c)?)}else{None};
     if glb.nodes().count()!=count||glb.cameras().count()!=cameras||glb.meshes().count()!=expected.len(){
         return Err("E_EXPORT: packed conventional scene omitted or duplicated an original component".into());
     }
@@ -156,7 +185,7 @@ fn decoded_candidate(source:&Value,bytes:&[u8],name:&str,maximum:usize,b:&mut Bu
         if node.mesh().is_none(){
             if node.skin().is_some(){return Err("E_EXPORT: non-geometry conventional root cannot inherit the rotor skin".into());}
             if node.camera().is_some(){actual_camera+=1;continue;}
-            if optics.as_ref().is_some_and(|doc|doc["nodes"][node.index()]["extensions"]["KHR_lights_punctual"]["light"].is_u64()){
+            if lights>0&&parse_view["nodes"][node.index()]["extensions"]["KHR_lights_punctual"]["light"].is_u64(){
                 actual_lights+=1;continue;
             }
             return Err("E_EXPORT: unrelated conventional scene root in rotor alternate".into());
