@@ -26,8 +26,32 @@ fn positive(v:&Value)->Result<f64>{let x=real(v)?;if x<=0.{return Err("E_SCOPE: 
 struct Boundary{cell:usize,area:f64}
 struct Port{cell:usize,flow:Vec<f64>}
 struct Panel<'a>{
-    component:&'a str,cell:usize,peer:Option<usize>,axis:usize,orientation:f64,area:f64,mass:f64,spring:f64,loss:f64,travel:f64,
-    coords:Vec<usize>,
+    component:&'a str,cell:usize,peer:Option<usize>,axis:usize,orientation:f64,area:f64,full_area:f64,mass:f64,spring:f64,loss:f64,travel:f64,
+    coords:Vec<usize>,membrane:Option<Membrane<'a>>,
+}
+const MEMBRANE:&str="asterion.native-original-tensioned-pressure-membrane/1";
+#[derive(Clone,Copy)]struct MembraneMaterial<'a>{id:&'a str,source:&'a str,areal_mass:f64,tension:f64,areal_damping:f64}
+struct Membrane<'a>{material:MembraneMaterial<'a>,area_square:f64,gradient_square:f64}
+fn membrane_materials<'a>(policy:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<&'a str,MembraneMaterial<'a>>>{
+    if policy["schema"]!=MEMBRANE{return Err("E_PERMISSION: actual signed tensioned pressure membrane material authority".into());}
+    let mut roster=BTreeMap::new();let source=array(&policy["materials"])?;
+    if source.is_empty()||source.len()>size(&policy["maximumMaterials"])?{
+        return Err("E_LIMIT: original tensioned membrane authorizations".into());
+    }
+    for v in source{
+        b.charge(170,c)?;b.reserve(196)?;
+        let id=v["id"].as_str().filter(|r|!r.is_empty()).ok_or("E_BINDING: original membrane material identity")?;
+        let source=v["measurementSha256"].as_str()
+            .filter(|s|s.len()==64&&s.bytes().all(|x|x.is_ascii_digit()||(b'a'..=b'f').contains(&x)))
+            .ok_or("E_EVIDENCE: exact signed original membrane material measurement pin")?;
+        let areal_mass=positive(&v["arealMassKgPerSquareMetre"])?;
+        let tension=positive(&v["prestressNewtonsPerMetre"])?;
+        let areal_damping=real(&v["arealDampingNewtonSecondsPerCubicMetre"])?;
+        if v.as_object().is_none_or(|r|r.len()!=5)||areal_damping<0.||roster.insert(id,MembraneMaterial{id,source,areal_mass,tension,areal_damping}).is_some(){
+            return Err("E_BINDING: exact unique passive original membrane material calibration".into());
+        }
+    }
+    Ok(roster)
 }
 struct Limits{max_steps:usize,step:f64,fraction:f64,mach:f64,residual:f64,cumulative:f64,law_error:f64}
 const REPLAY:&str="asterion.native-acoustic-diaphragm-midpoint-replay/1";
@@ -154,7 +178,7 @@ fn interior_peer(dim:[usize;3],n:usize,lower:usize,axis:usize)->Result<usize>{
     Ok(index(dim,location))
 }
 impl<'a> Plan<'a>{
-    fn read(program:&Value,source:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    fn read(program:&'a Value,source:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let value=&source["channel"];let auth=&program["fluid"]["environmentPressurePolicy"];
         let clipped=&source["clippedForceWindows"];
         if source.get("environmentPressureContinuation").is_some(){
@@ -254,6 +278,7 @@ impl<'a> Plan<'a>{
         }
         let areas=PanelDomain{dim,n,origin,spacing,area};
         let mut panels=Vec::new();let mut names=BTreeSet::new();
+        let mut materials=None;
         for entry in array(&value["diaphragms"])?{
             b.charge(120,c)?;b.reserve(256)?;
             let (cell,axis,upper,peer)=if entry["side"]=="interior"{
@@ -277,13 +302,53 @@ impl<'a> Plan<'a>{
                 (cell,axis,upper,None)
             };
             let component=entry["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual independent environmental diaphragm component")?;
-            let mass=positive(&entry["massKg"])?;let spring=positive(&entry["stiffnessNewtonsPerMetre"])?;
-            let loss=real(&entry["dampingNewtonSecondsPerMetre"])?;let travel=positive(&entry["maximumTravelMetres"])?;
-            if entry.as_object().is_none_or(|v|v.len()!=8)||loss<0.||travel>=0.25*spacing[axis]||!names.insert(component){
+            let travel=positive(&entry["maximumTravelMetres"])?;
+            if travel>=0.25*spacing[axis]||!names.insert(component){
                 return Err("E_BINDING: unique signed finite original diaphragm geometry and limited cell motion".into());
             }
-            let indices=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,b,c)?;
-            panels.push(Panel{component,cell,peer,axis,orientation:if upper{1.}else{-1.},area:area[axis],mass,spring,loss,travel,coords:indices});
+            let full_area=area[axis];
+            let (shape,effective_area,mass,spring,loss,membrane)=if let Some(mode)=entry.get("tensionedMembrane"){
+                let permission=&auth["tensionedMembranePolicy"];
+                if mode["schema"]!=MEMBRANE||mode.as_object().is_none_or(|v|v.len()!=2)||
+                    entry.as_object().is_none_or(|v|v.len()!=6)||entry.get("massKg").is_some()||
+                    entry.get("stiffnessNewtonsPerMetre").is_some()||entry.get("dampingNewtonSecondsPerMetre").is_some(){
+                    return Err("E_SCOPE: signed original tensioned membrane cannot compete with authored piston mass or springs".into());
+                }
+                if materials.is_none(){materials=Some(membrane_materials(permission,b,c)?);}
+                let id=mode["material"].as_str().ok_or("E_BINDING: native membrane material identity")?;
+                let material=materials.as_ref().and_then(|set|set.get(id)).copied()
+                    .ok_or("E_PERMISSION: original membrane material is not signed for this pressure program")?;
+                let max_integral=positive(&permission["maximumModalIntegralRelativeError"])?;
+                let max_slope=positive(&permission["maximumLinearSlopeMagnitude"])?;
+                if max_integral>1e-6||max_slope>0.2{return Err("E_SCOPE: actual membrane linear gradient and integral accuracy".into());}
+                let (shape,integrals)=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,Some(max_integral),b,c)?;
+                let [area,area_square,gradient_square,half_span]=integrals.ok_or("E_BINDING: complete original tensioned membrane mode basis")?;
+                if !inside(e(travel).div(e(half_span)),max_slope){
+                    return Err("E_SCOPE: original tensioned membrane leaves its signed linear gradient regime".into());
+                }
+                (shape,area,material.areal_mass*area_square,material.tension*gradient_square,material.areal_damping*area_square,
+                    Some(Membrane{material,area_square,gradient_square}))
+            }else{
+                let mass=positive(&entry["massKg"])?;let spring=positive(&entry["stiffnessNewtonsPerMetre"])?;
+                let loss=real(&entry["dampingNewtonSecondsPerMetre"])?;
+                if entry.as_object().is_none_or(|v|v.len()!=8){return Err("E_TYPE: finite original piston pressure material".into());}
+                let (shape,_)=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,None,b,c)?;
+                (shape,full_area,mass,spring,loss,None)
+            };
+            if [effective_area,mass,spring].iter().any(|v|!v.is_finite()||*v<=0.)||!loss.is_finite()||loss<0.{
+                return Err("E_EVIDENCE: actual finite passive pressure diaphragm dynamics".into());
+            }
+            if membrane.is_some(){
+                let coupled=spring+effective_area*effective_area*(cells[cell].bulk+peer.map_or(0.,|i|cells[i].bulk))/volume;
+                let natural=0.25*libm::sqrt(mass/coupled);
+                let step=if loss>0.{natural.min(0.25*(mass/loss))}else{natural};
+                if !coupled.is_finite()||!step.is_finite()||step<=0.{
+                    return Err("E_CLOCK: actual tensioned material and adjacent gas stiffness need a finite integration scale".into());
+                }
+                limits.step=limits.step.min(step);
+            }
+            panels.push(Panel{component,cell,peer,axis,orientation:if upper{1.}else{-1.},area:effective_area,full_area,
+                mass,spring,loss,travel,coords:shape,membrane});
         }
         if panels.is_empty(){return Err("E_BINDING: visual E04 pressure requires at least one actual original responsive diaphragm".into());}
         let mut screens=Vec::new();let mut by_face=BTreeMap::new();
@@ -307,7 +372,7 @@ impl<'a> Plan<'a>{
                 if !names.insert(material.component){
                     return Err("E_BINDING: original acoustic material must bind an exclusive static component".into());
                 }
-                b.with_live_scope(|b|panel_geometry(material.component,cell,axis,true,&areas,bindings,&rest,collision,b,c).map(|_|()))?;
+                b.with_live_scope(|b|panel_geometry(material.component,cell,axis,true,&areas,bindings,&rest,collision,None,b,c).map(|_|()))?;
                 screens.push(material);
             }
         }
@@ -388,8 +453,26 @@ impl<'a> Plan<'a>{
                 b.reserve(bytes(panel.component.len(),1)?.checked_add(512).ok_or("E_LIMIT: authentic pressure interface receipt")?)?;
                 rows.try_reserve(1)?;
                 rows.push(json!({"component":panel.component,"axis":panel.axis,"lowerCell":panel.cell,"upperCell":upper,
-                    "faceAreaSquareMetres":panel.area,"positiveDisplacement":"lower-expands-upper-compresses",
+                    "faceAreaSquareMetres":panel.full_area,"positiveDisplacement":"lower-expands-upper-compresses",
                     "directInteriorFlux":false,"powerObservation":"independent-signed-each-reservoir-and-body"}));
+            }
+        }
+        Ok(if rows.is_empty(){Value::Null}else{Value::Array(rows)})
+    }
+    fn membrane_topology(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let mut rows=Vec::new();
+        for p in &self.panels{
+            b.charge(42,c)?;
+            if let Some(mode)=&p.membrane{
+                let text=bytes(p.component.len().checked_add(mode.material.id.len()).ok_or("E_LIMIT: actual pressure material identity")?,1)?;
+                b.reserve(text.checked_add(1024).ok_or("E_LIMIT: actual tensioned membrane proof wire")?)?;
+                rows.try_reserve(1)?;
+                rows.push(json!({"schema":MEMBRANE,"component":p.component,"material":mode.material.id,
+                    "materialMeasurementSha256":mode.material.source,"axis":p.axis,"cell":p.cell,"otherCell":p.peer,
+                    "normalCoordinate":p.coords[0],"fixedPerimeter":true,"originalFacets":4,"faceAreaSquareMetres":p.full_area,
+                    "virtualWorkAreaSquareMetres":p.area,"squaredModeAreaSquareMetres":mode.area_square,
+                    "squaredGradientAreaIntegral":mode.gradient_square,"generalizedMassKg":p.mass,
+                    "generalizedStiffnessNewtonsPerMetre":p.spring,"generalizedDampingNewtonSecondsPerMetre":p.loss}));
             }
         }
         Ok(if rows.is_empty(){Value::Null}else{Value::Array(rows)})
@@ -521,6 +604,13 @@ impl<'a> Plan<'a>{
         let loss=e(dt).mul(e(p.loss)).mul(v.square());
         let lower_work=self.potential(after,a).sub(self.potential(pressure,a));
         let panel_work=self.panel_energy(next,p).sub(self.panel_energy([x0,v0],p));
+        if p.membrane.is_some(){
+            b.charge(310,c)?;
+            if !inside(lower_work.add(p_mid.mul(wet_displacement)),self.limits.residual)||
+                !inside(panel_work.add(loss).sub(force.mul(displacement)),self.limits.residual){
+                return Err("E_EVIDENCE: original tensioned membrane signed pressure and material work do not independently agree".into());
+            }
+        }
         let mut aggregate=lower_work.add(panel_work);
         if let (Some((id,z,q)),Some(q_after))=(peer,peer_after){
             b.charge(410,c)?;
@@ -720,7 +810,7 @@ impl<'a> Plan<'a>{
 }
 struct PanelDomain{dim:[usize;3],n:usize,origin:[f64;3],spacing:[f64;3],area:[f64;3]}
 fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelDomain,bindings:&[Value],positions:&[f64],
-    geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    geometry:&Value,membrane_error:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Option<[f64;4]>)>{
     if cell>=domain.n{return Err("E_BINDING: actual original diaphragm cell range".into());}
     let cell=coords(domain.dim,cell);
     let basis=[(axis+1)%3,(axis+2)%3];
@@ -730,6 +820,15 @@ fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelD
         return Err("E_EVIDENCE: actual noncollapsed resident panel face geometry".into());
     }
     let normal=if upper{high[axis]}else{low[axis]};
+    let centre=if membrane_error.is_some(){
+        let mut centre=[0.;2];
+        for (i,&k) in basis.iter().enumerate(){
+            let [a,z]=crate::native_geometry::exact_affine_enclosure(&[0.5,0.5],&[low[k],high[k]],0.,b,c)?;
+            if a!=z||a<=low[k]||a>=high[k]{return Err("E_EVIDENCE: exact native original membrane midpoint".into());}
+            centre[i]=a;
+        }
+        Some(centre)
+    }else{None};
     let vertices=array(&geometry["vertices"])?;
     let mut physical=BTreeMap::new();let mut corners=BTreeSet::new();let mut source_ids=BTreeSet::new();
     let mut moved=Vec::new();let mut all=BTreeSet::new();
@@ -748,32 +847,66 @@ fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelD
             let bind=bindings.get(slot).ok_or("E_BINDING: physical diaphragm coordinate belongs to original channel")?;
             if v[k]["op"]!="coordinate"||bind["id"]!=component||bind["vertex"]!=vertex["source"]["vertex"]||
                 bind["kind"]!="component"||bind["axis"].as_u64()!=Some(k as u64)||bind["unit"]!="m"||bind["frame"]!="world"||!all.insert(slot){
-                return Err("E_BINDING: original full-face diaphragm must be a direct editable rigid world panel without arbitrary force redirection".into());
+                return Err("E_BINDING: original full-face diaphragm needs direct editable world geometry without arbitrary force redirection".into());
             }
             p[k]=slot;xyz[k]=positions[slot];
         }
         let corner=|k:usize|->Result<u8>{if xyz[k]==low[k]{Ok(0u8)}else if xyz[k]==high[k]{Ok(1u8)}
             else{Err("E_EVIDENCE: original diaphragm corners must cover exact signed cell face".into())}};
-        let key=(corner(basis[0])?,corner(basis[1])?);
+        let key=if centre.is_some_and(|p|p==[xyz[basis[0]],xyz[basis[1]]]){(2,2)}
+            else{(corner(basis[0])?,corner(basis[1])?)};
         if xyz[axis]!=normal||!corners.insert(key){
             return Err("E_EVIDENCE: diaphragm vertices do not form one exact original pressure interface".into());
         }
-        physical.insert(i,key);moved.push(p[axis]);
+        physical.insert(i,key);
+        if centre.is_none()||key==(2,2){moved.push(p[axis]);}
     }
-    if moved.len()!=4||corners.len()!=4||
+    let (points,movable,facets)=if centre.is_some(){(5,1,4)}else{(4,4,2)};
+    if moved.len()!=movable||corners.len()!=points||
         bindings.iter().filter(|v|v["id"]==component).count()!=all.len(){
-        return Err("E_BINDING: actual responsive diaphragm requires complete and exclusive original four-corner panel shape".into());
+        return Err("E_BINDING: actual responsive diaphragm requires a complete and exclusive original boundary and enrolled moving coordinates".into());
     }
     let mut faces=Vec::new();
     for triangle in array(&geometry["triangles"])?{
         b.charge(61,c)?;
         if triangle["source"]["component"]!=component{continue;}
         let v=array(&triangle["vertices"])?;
-        if v.len()!=3||faces.len()>=2{return Err("E_EVIDENCE: exactly two original triangles cover the whole pressure diaphragm".into());}
+        if v.len()!=3||faces.len()>=facets{return Err("E_EVIDENCE: exact original full pressure face triangulation".into());}
         let mut corners=BTreeSet::new();
         for key in v{corners.insert(*physical.get(&size(key)?).ok_or("E_BINDING: actual panel triangle does not use its original membrane vertices")?);}
         if corners.len()!=3{return Err("E_EVIDENCE: original diaphragm pressure triangle has degenerate vertices".into());}
         b.reserve(512)?;faces.push(corners);
+    }
+    if let Some(error)=membrane_error{
+        if faces.len()!=4{return Err("E_EVIDENCE: all four original membrane facets are required".into());}
+        let mut edges=BTreeSet::new();
+        let mut integral=[e(0.);3];
+        let width=basis.map(|k|e(high[k]).sub(e(low[k])));
+        let half=width.map(|v|v.mul(e(0.5)));
+        for face in &faces{
+            b.charge(195,c)?;
+            if !face.contains(&(2,2)){return Err("E_EVIDENCE: membrane face is not incident to the original moving centre".into());}
+            let mut edge=face.iter().filter(|&&p|p!=(2,2)).copied();
+            let a=edge.next().ok_or("E_BINDING: exact membrane perimeter vertex")?;
+            let z=edge.next().ok_or("E_BINDING: exact adjacent membrane perimeter vertex")?;
+            let fixed=if a.0==z.0{0}else if a.1==z.1{1}else{return Err("E_EVIDENCE: membrane cannot overlap a perimeter facet or use a diagonal instead of an edge".into());};
+            if !edges.insert((a,z)){return Err("E_EVIDENCE: duplicate original membrane perimeter edge".into());}
+            let projected=width[1-fixed].mul(half[fixed]).mul(e(0.5));
+            // Exact barycentric hat: integral factors 1/3 and 1/6;
+            // its constant gradient's magnitude is the reciprocal height.
+            integral[0]=integral[0].add(projected.div(e(3.)));
+            integral[1]=integral[1].add(projected.div(e(6.)));
+            integral[2]=integral[2].add(projected.div(half[fixed].square()));
+        }
+        let w=high[basis[0]]-low[basis[0]];let h=high[basis[1]]-low[basis[1]];
+        let area=domain.area[axis];
+        let analytic=[area/3.,area/6.,2.*(w/h+h/w)];
+        for (actual,expected) in integral.into_iter().zip(analytic){
+            if !expected.is_finite()||expected<=0.||!inside(actual.sub(e(expected)).div(e(expected)),error){
+                return Err("E_EVIDENCE: independently integrated original membrane area, modal mass or prestress gradient changes its signed analytical coefficients".into());
+            }
+        }
+        return Ok((moved,Some([analytic[0],analytic[1],analytic[2],half[0].low.min(half[1].low)])));
     }
     if faces.len()!=2||faces[0].union(&faces[1]).count()!=4{
         return Err("E_EVIDENCE: original pressure diaphragm does not cover entire independently observed cell face".into());
@@ -782,7 +915,7 @@ fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelD
     if let (Some(a),Some(z))=(diagonal.next(),diagonal.next()){
         if a.0==z.0||a.1==z.1{return Err("E_EVIDENCE: overlapping panel triangles cannot represent a pressure bearing full face".into());}
     }else{return Err("E_EVIDENCE: exact original thin panel triangulation split by its diagonal".into());}
-    Ok(moved)
+    Ok((moved,None))
 }
 fn confirm(p:&Plan<'_>,s:&State,proof:Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let error=p.energy(s,b,c)?.sub(p.energy(&p.initial,b,c)?).sub(proof.source).add(proof.loss);
@@ -803,6 +936,8 @@ fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,frames:Vec<Value>,b:&mut Budge
         "scope":"linear heterogeneous compressible pressure exchange; verified perturbation work, not nonlinear flow or pressure-wave visual raster equivalence"});
     let topology=p.interior_topology(b,c)?;
     if !topology.is_null(){observation["reciprocalInteriorDiaphragms"]=topology;}
+    let membranes=p.membrane_topology(b,c)?;
+    if !membranes.is_null(){observation["tensionedMembraneTopology"]=membranes;}
     let screens=p.screen_topology(b,c)?;
     if !screens.is_null(){observation["passiveInteriorScreenTopology"]=screens;}
     if p.replay.is_some(){
@@ -841,6 +976,7 @@ pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Re
         if !(1..p.times.len()-1).contains(&i)||prior["schema"]!=FRONTIER||prior["planDigest"]!=identity||
             retained["environmentPressureSchema"]!=SCHEMA||prior["clock"]!=p.times[i]||
             retained["reciprocalInteriorDiaphragms"]!=p.interior_topology(b,c)?||
+            retained["tensionedMembraneTopology"]!=p.membrane_topology(b,c)?||
             retained["passiveInteriorScreenTopology"]!=p.screen_topology(b,c)?||
             retained["exactSourceClock"].as_array().is_none_or(|r|r.as_slice()!=&p.times[..=i])||
             frames.len()!=i||frames[i-1]["time"]!=p.times[i]||frames[i-1]["mechanicalState"]!=prior["state"]||
@@ -996,6 +1132,62 @@ mod authored_fixtures{
         assert!(super::super::stage(&program,&json!({"source":source,"frontier":count}),&mut b,&c).is_err());
         program["fluid"]["environmentPressurePolicy"]["midpointReplayPolicy"]["maximumSegments"]=json!(7);
         assert!(super::super::animate(&program,&source,&mut b,&c).is_err());
+    }
+    #[test]
+    fn calibrated_original_membrane_flexes_its_centre_and_moves_only_modal_volume(){
+        let mut program=grant();let mut input=source();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        input["channel"]["diaphragms"][0]=json!({"component":"membrane","cell":1,"axis":0,"side":"upper",
+            "maximumTravelMetres":0.05,"tensionedMembrane":{"schema":MEMBRANE,"material":"measured-film"}});
+        input["channel"]["blockedInteriorFaces"]=json!([{"lowerCell":0,"axis":0}]);
+        input["channel"]["initialInteriorFaceVelocityMetresPerSecond"]=json!([]);
+        input["channel"]["absorbingExteriorFaces"]=json!([]);
+        input["channel"]["volumeFlowSources"]=json!([]);
+        input["channel"]["cells"][1]["initialPressurePascals"]=json!(0.035);
+        input["coordinates"]=json!(15);
+        input["initial"]["coordinates"].as_array_mut().unwrap().extend([json!(2.),json!(0.5),json!(0.5)]);
+        input["initial"]["velocity"].as_array_mut().unwrap().extend([json!(0.),json!(0.),json!(0.)]);
+        for axis in 0..3{input["bindings"].as_array_mut().unwrap().push(json!({
+            "kind":"component","id":"membrane","vertex":4,"axis":axis,"frame":"world","unit":"m"}));}
+        let original=input["bindings"].clone();
+        input["collisionGeometry"]["sourceBindings"]=original;
+        input["collisionGeometry"]["vertices"].as_array_mut().unwrap().push(json!({"id":{"component":"membrane","vertex":4},
+            "source":{"component":"membrane","vertex":4},"position":(12..15).map(|i|json!({"op":"coordinate","index":i})).collect::<Vec<_>>() }));
+        input["collisionGeometry"]["triangles"]=json!([[0,1,4],[1,2,4],[2,3,4],[3,0,4]].into_iter().enumerate()
+            .map(|(i,face)|json!({"id":{"component":"membrane","triangle":i},
+                "source":{"component":"membrane","triangle":i},"vertices":face,"thickness":0.})).collect::<Vec<_>>());
+        assert!(super::super::animate(&program,&input,&mut b,&c).is_err());
+        program["fluid"]["environmentPressurePolicy"]["tensionedMembranePolicy"]=json!({"schema":MEMBRANE,
+            "maximumMaterials":3,"maximumModalIntegralRelativeError":1e-9,"maximumLinearSlopeMagnitude":0.16,
+            "materials":[{"id":"measured-film","measurementSha256":"a".repeat(64),"arealMassKgPerSquareMetre":6.,
+                "prestressNewtonsPerMetre":0.5,"arealDampingNewtonSecondsPerCubicMetre":0.3}]});
+        let direct=super::super::animate(&program,&input,&mut b,&c).unwrap();
+        let native=&direct["conservation"]["tensionedMembraneTopology"][0];
+        assert_eq!(native["generalizedMassKg"],1.);
+        assert_eq!(native["generalizedStiffnessNewtonsPerMetre"],2.);
+        assert_eq!(native["normalCoordinate"],12);
+        for frame in direct["conservation"]["frames"].as_array().unwrap(){
+            let position=frame["mechanicalState"]["coordinates"].as_array().unwrap();
+            let original=input["initial"]["coordinates"].as_array().unwrap();
+            assert_eq!(&position[..12],&original[..12]);
+            let x=real(&position[12]).unwrap()-2.;
+            assert!(x>0.);
+            let p=real(&frame["pressureState"]["cellPressurePascals"][1]).unwrap();
+            assert!((p-(0.035-4.*x/3.)).abs()<1e-14);
+        }
+        let first=super::super::stage(&program,&json!({"source":input,"frontier":null}),&mut b,&c).unwrap();
+        let resumed=super::super::stage(&program,&json!({"source":input,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(resumed["frame"],direct["frames"][1]);
+        assert_eq!(resumed["conservation"],direct["conservation"]);
+        let mut bad=first["frontier"].clone();
+        bad["conservation"]["tensionedMembraneTopology"][0]["fixedPerimeter"]=json!(false);
+        assert!(super::super::stage(&program,&json!({"source":input,"frontier":bad}),&mut b,&c).is_err());
+        let mut offset=input.clone();
+        offset["initial"]["coordinates"][13]=json!(0.4);
+        assert!(super::super::animate(&program,&offset,&mut b,&c).is_err());
+        let mut fictitious=input.clone();
+        fictitious["channel"]["diaphragms"][0]["massKg"]=json!(2.);
+        assert!(super::super::animate(&program,&fictitious,&mut b,&c).is_err());
     }
     #[test]
     fn solved_pressure_cubic_midpoint_plays_in_the_native_renderer_and_reopened_standard_glb(){

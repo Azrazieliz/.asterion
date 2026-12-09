@@ -138,3 +138,7 @@ def test_ordinary_environment_pressure_keeps_the_native_fluid_dispatch_envelope(
               "initialInteriorFaceVelocityMetresPerSecond":[]}
     assert validate(interior,channels)
     assert not validate({**interior,"absorbingExteriorFaces":[{"cell":0,"axis":0,"side":"interior"}]},channels)
+    film={"component":"diaphragm","cell":1,"axis":0,"side":"upper","maximumTravelMetres":.05,
+          "tensionedMembrane":{"schema":"asterion.native-original-tensioned-pressure-membrane/1","material":"measured-film"}}
+    assert validate({**pressure,"diaphragms":[film]},channels)
+    assert not validate({**pressure,"diaphragms":[{**film,"massKg":1.}]},channels)
