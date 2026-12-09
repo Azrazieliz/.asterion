@@ -423,6 +423,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             enrolled=row["scopes"][key]
             material=rig=None
             occupied={v for original in entry["originals"] for v in (original["evidenceRoot"],original["sha256"])}
+            occupied.update(tuple(pin["handle"][k] for k in ("namespace","revision","object")) for pin in roster)
             bindings=[("metric",program["body"]),("scope",G(V("metric"),"/scope")),
                 ("retainedCandidate",R(state=C("retained-supported-metric-surface"),canonicalMutation=C(False),
                     scope=V("scope"),representation=G(V("metric"),"/representation"),
@@ -464,9 +465,13 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                     fail("invalid_character_metric_surface","Creator rig and material original readers must remain distinct")
                 program["functions"].update(inputs)
                 for pin in [rig_sources["rig"],*rig_sources["poses"]]:
+                    if any(all(old["handle"][k]==pin["handle"][k] for k in ("namespace","revision","object")) for old in roster):
+                        fail("unscoped_character_body_rig","Rig witnesses must remain distinct from all enrolled geometry and material originals")
                     register(pin["handle"])
                 bindings.extend([
-                    ("rigInputs",Call("hull.body-rig.all",R(frame=G(V("scope"),"/frame")))),
+                    ("rigInputs",Require(Q("eq",G(V("metric"),"/rigBindingGeometryDigest"),C(rig["bindingGeometryDigest"])),
+                        Call("hull.body-rig.all",R(frame=G(V("scope"),"/frame"))),
+                        "actual-reconstructed-K01-geometry-before-independent-rig-inputs")),
                     ("rig",{"op":"geometry.bind-character-metric-rig","candidate":V("retainedCandidate"),
                         "request":R(frame=G(V("scope"),"/frame"),bodyRigBinding=V("rigInputs")),"policy":C(rig)})])
             else:

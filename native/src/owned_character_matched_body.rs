@@ -289,6 +289,41 @@ mod future_source_fixtures{
     }
 
     #[test]
+    fn creator_metric_rig_consumes_exact_independently_fitted_charts_and_retains_skin_order()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let scope=json!({"component":"metric-body","frame":"original-frame","canonicalForm":"actual-form",
+            "registeredPose":"previous-pose","registeredConfigurationSha256":"bare"});
+        let source=json!({"candidateDigest":"1".repeat(64)});
+        let part=json!({"id":"metric-body","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            "triangles":[[0,1,2],[0,2,3]],"joint_indices":[[0],[0],[0],[0]],"weights":[[1.],[1.],[1.],[1.]]});
+        let body=json!({"frame":"original-frame","units":"m","components":[part]});
+        let geometry=super::super::body_rig::body_geometry_digest(&body,&mut b,&c)?;
+        let rig=json!({"bodySurface":"retained-independently-verified-metric-surface","canonicalMutation":false,
+            "state":"exact-body-rig-bound-to-independently-measured-alternate-poses",
+            "nativeRiggedBody":body,"bindingGeometryDigest":geometry,"actualRigCatalogDigest":"a".repeat(64),
+            "geometrySource":source,"scope":scope});
+        let mut field=json!({"schema":"asterion.character-retained-body-diffuse-field/1",
+            "characterForm":"actual-form","registeredStateSha256":"previous-pose","bareConfigurationSha256":"bare",
+            "bodyGeometryDigest":geometry,"geometry":{"vertices":part["vertices"],"triangles":part["triangles"]},
+            "texture":{"colorSpace":"linear-srgb","degree":1,"charts":[
+                {"face":0,"state":"independently-supported-nonuniform-diffuse-chart","controls":[[0.4,0.2,0.3],[0.2,0.3,0.4],[0.4,0.3,0.2]]},
+                {"face":1,"state":"unresolved","controls":null}]}});
+        field["retainedFieldDigest"]=json!(super::super::independent_body_appearance::field_digest(&field,&mut b,&c)?);
+        let mut appearance=json!({"schema":"asterion.creator-character-metric-material/1",
+            "canonicalMutation":false,"geometrySource":source,"scope":scope,"bindingGeometryDigest":geometry,
+            "material":{"state":"directly-acquired-independent-bare-body-diffuse","retainedFieldCandidate":{"payload":field}}});
+        let scene=bind_metric(&rig,&appearance,&mut b,&c)?;
+        let read=&scene["nativeRiggedAppearanceBody"]["components"][0];
+        assert_eq!(read["weights"],part["weights"]);
+        assert_eq!(read["joint_indices"],part["joint_indices"]);
+        assert_eq!(read["faceMaterials"],json!([1,0]));
+        assert_eq!(scene["unresolvedNativeFaces"],1);
+        appearance["material"]["retainedFieldCandidate"]["payload"]["texture"]["charts"][0]["controls"][1]=json!([0.3,0.3,0.4]);
+        assert!(bind_metric(&rig,&appearance,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn matched_native_pose_and_color_preserve_actual_retained_geometry_influence_and_chart_order(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
         let points=[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]];

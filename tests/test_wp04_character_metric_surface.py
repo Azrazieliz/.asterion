@@ -189,3 +189,44 @@ def test_creator_metric_originals_use_the_same_real_solver_without_a_target_pack
     assert not any(isinstance(node,dict) and node.get("op") in ("native.invoke","native.query","geometry.reconstruct-solid") for node in portable)
     with pytest.raises(OwnedFault,match="authorized"):
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},{"fit-root"})
+
+
+def test_creator_measured_rig_selects_frozen_fit_and_heldout_pose_originals():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.owned.character_reconstruction_native import metric_fit_program
+    profile,scope=setup_profile()
+    source=profile["nativeMetricSurface"]
+    source["canonicalForm"]="base"
+    scope.update(registeredPose="c"*64,registeredConfigurationSha256="d"*64)
+    def pin(name,sha):
+        return {"evidenceRoot":name,"sourceMediaSha256":sha*64,"witness":{
+            "namespace":"capture","revision":"fixed","object":"capture:"+name}}
+    poses=[{**pin("rig-pose-"+str(i),sha),"registeredPoseSha256":("ef1"[i])*64,
+        "partition":"heldout" if i==2 else "fit"} for i,sha in enumerate("234")]
+    limits=("maximumVertices maximumFaces maximumJoints maximumInfluences maximumComponents maximumPoses "
+        "maximumIterations maximumPairChecks maximumPolarIterations")
+    positive=("minimumEdgeLength minimumDoubleArea minimumScale maximumScale weightTolerance quaternionTolerance "
+        "matrixTolerance inverseTolerance polarTolerance solverTolerance minimumEdgeRatio maximumEdgeRatio "
+        "minimumAreaRatio maximumAreaRatio")
+    skin={**dict.fromkeys(limits.split(),8),**dict.fromkeys(positive.split(),.01),"maximumScale":3.,
+        "maximumEdgeRatio":2.,"maximumAreaRatio":2.,"maximumDualLinearDifference":.01}
+    scope["rig"]={"schema":"asterion.character-measured-body-rig-policy/1","rig":pin("rig-source","5"),
+        "poses":poses,"bindingGeometryDigest":"6"*64,"rigCatalogDigest":"7"*64,"skinPolicy":skin,
+        "maximumBoundVertices":8,"maximumMeasuredSamples":30,"maximumPoseIntersectionPairs":30,
+        "minimumJointExcitationMetres":.01,"maximumMeasurementErrorMetres":.00001,"maximumFitErrorMetres":.001,
+        "maximumHeldoutErrorMetres":.001,"maximumWeightInferenceInterval":.01}
+    authorized={"fit-root","check-root","rig-source",*(pose["evidenceRoot"] for pose in poses)}
+    assembly=Enrollment()
+    result=install_creator_metric_surface(assembly,"creator/K01/source/",{"CH000123":source},authorized)
+    scope_port=result["CH000123"]["body"]
+    nodes=list(walk(assembly.programs[scope_port["operation"]]))
+    assert "actual-reconstructed-K01-geometry-before-independent-rig-inputs" in nodes
+    assert "exact-same-form-body-rest-rig-and-measured-pose-scope" in nodes
+    assert any(isinstance(n,dict) and n.get("op")=="geometry.bind-character-metric-rig" for n in nodes)
+    assert len(scope_port["roster"])==6
+    reopened=list(walk(metric_fit_program()))
+    assert "/heldoutUsedForFitting" in reopened
+    assert "K01-measured-body-rig-catalog/v1" in reopened
+    scope["rig"]["poses"][2]["sourceMediaSha256"]="a"*64
+    with pytest.raises(OwnedFault,match="reused original"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
