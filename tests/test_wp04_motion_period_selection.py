@@ -42,3 +42,22 @@ def test_independent_period_threshold_cannot_hide_a_failed_source_work_in_the_me
     assert receipt["scores"][0]["normalizedRmse"] < 1.0
     assert receipt["scores"][0]["maximumSourceNormalizedRmse"] > 1.0
     assert receipt["selectedCandidate"] is None
+
+
+def test_motion_inspection_and_direct_sampling_use_the_same_wrapped_native_field():
+    from asterion.knowledge_providers import compile_motion_trace
+    from asterion.knowledge_motion_samples import compile_motion_samples
+
+    def calls(value):
+        if isinstance(value,dict):
+            if value.get("op")=="call":
+                yield value.get("name")
+            for child in value.values():
+                yield from calls(child)
+        elif isinstance(value,list):
+            for child in value:
+                yield from calls(child)
+    trace=compile_motion_trace("future-motion-profile")
+    samples=compile_motion_samples("future-native-field-operation")
+    assert "motion.field-rational" in set(calls(trace["body"]))
+    assert "motion.field-rational" in set(calls(samples["body"]))

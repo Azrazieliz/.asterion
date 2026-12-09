@@ -2173,13 +2173,25 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
 
 
 def compile_motion_trace(profile_id):
+    from .knowledge_motion import _rational
+    # Inspect the exact same native phase law as a clipped receiver. Float
+    # display timestamps are only a projection and may coincide at very
+    # large offsets; the original observation clock remains selectable.
     points = Map(Range(C(0), I("/samples")), L([
-        ("time", A("add", I("/start"), A("mul", A("sub", I("/end"), I("/start")), A("div", V("sample"), Z("sub", I("/samples"), C(1))))))],
-        Merge(R(time=V("time")), Call("motion.field", V("driver"), V("time")))), "sample")
-    return Program(Require(Both(Q("ge", I("/samples"), C(2)), Q("gt", I("/end"), I("/start"))), L([
-        ("motion", owned_profile_domain(profile_id, "motion")), ("driver", At(G(V("motion"), "/drivers"), I("/driver")))],
-        R(driver=I("/driver"), period=G(V("driver"), "/period"), points=points, frame=G(V("driver"), "/frame"), units=G(V("driver"), "/units"),
-          scope=C("native-field-inspection"), includesInspectionEndpoint=C(True))), "native-temporal-inspection-range"), motion_program_functions())
+        ("sourceTime", _rational(V("interval"),
+            scale=R(numerator=V("sample"),denominator=Z("sub",I("/samples"),C(1))),offset=V("start"))),
+        ("time", _rational(V("sourceTime"),floating=True))],
+        Merge(R(time=V("time"),sourceTime=V("sourceTime")),
+              Call("motion.field-rational",V("driver"),V("sourceTime")))), "sample")
+    return Program(L([("start",_rational(I("/start"))),("end",_rational(I("/end"))),
+        ("interval",_rational(V("end"),offset=_rational(V("start"),scale=C(-1))))],
+        Require(Both(Q("ge",I("/samples"),C(2)),Q("gt",V("end"),V("start"))),L([
+            ("motion",owned_profile_domain(profile_id,"motion")),
+            ("driver",At(G(V("motion"),"/drivers"),I("/driver")))],
+            R(driver=I("/driver"),period=G(V("driver"),"/period"),points=points,
+              frame=G(V("driver"),"/frame"),units=G(V("driver"),"/units"),
+              scope=C("native-field-inspection"),includesInspectionEndpoint=C(True))),
+        "native-temporal-inspection-range")), motion_program_functions())
 
 
 def compile_style(style, profile_id=None, operation_bindings=None):
