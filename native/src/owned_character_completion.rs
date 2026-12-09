@@ -290,6 +290,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_SCOPE: native rig binding inspection needs the actual enrolled retained body attachment".into());
     }
     let attachment=policy.get("bodyAttachment").filter(|v|!v.is_null());
+    let prior=request["includePriorHiddenCompletions"]==true;
+    let retained_prior=&request["retainedBodyAttachment"]["priorHiddenCompletions"];
+    if prior&&(!attach||attachment.is_none_or(|v|v["priorHiddenCompletions"].is_null())||retained_prior.is_null())||
+        !prior&&!retained_prior.is_null(){
+        return Err("E_SCOPE: separately enrolled retained independent completion roster for one actual body".into());
+    }
     let combined_rig=request["verifyAttachedBodyRig"]==true;
     if combined_rig&&(!attach||attachment.is_none_or(|v|v["rigPoseReadback"].is_null())||
         request["retainedBodyAttachment"]["rigPoseReadback"].is_null())||
