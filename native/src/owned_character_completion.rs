@@ -3,6 +3,7 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_character_patch_registration.rs"]mod registration;
 
 fn rows<'a>(v:&'a Value,key:&str)->Result<&'a[Value]>{
     Ok(v[key].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: complete Character patch rows")?)
@@ -281,7 +282,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_LIMIT: bounded topology and actual 2D boundary support".into());
     }
     let grant=rows(policy,"evidence")?;
-    let prior=shape_prior(request,policy,vertices,faces,b,c)?;
+    let mut prior=shape_prior(request,policy,vertices,faces,b,c)?;
     let total=vertices.len().checked_mul(1536).and_then(|n|n.checked_add(faces.len().checked_mul(768)?))
         .and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: Character patch and evidence working memory")?;
     b.reserve(u64::try_from(total)?)?;
@@ -437,6 +438,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         Some(rows)
     }else{None};
     let geometry_operator=geometry_operator.as_deref().unwrap_or(&adjacency);
+    let rigid_registration=if let (Some(prior),Some(model))=(&mut prior,policy["shapeReference"].get("rigidAlignment").filter(|v|!v.is_null())){
+        let result=b.with_live_scope(|b|registration::align(model,&mut prior.positions,&positions,&outer,&check,b,c))?;
+        let Some(receipt)=result else{return Ok(pending("proper-rigid-reference-alignment-not-supported-by-originals",Value::Null));};
+        let held=crate::native_program::value_bytes(&receipt,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(held)?;receipt
+    }else{Value::Null};
     let mut saved_boundary=Vec::new();
     if let Some(prior)=&prior{
         b.reserve(u64::try_from(vertices.len())?.checked_mul(64).ok_or("E_LIMIT: actual protected differential anchors")?)?;
@@ -590,7 +597,8 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         out["shapeReferenceVerification"]=json!({"source":prior.source["evidenceRoot"],"sourceWork":prior.source["sourceWork"],
             "originalSha256":prior.source["sourceMediaSha256"],"revision":prior.source["acquisitionRevision"],
             "registeredReferenceStateSha256":prior.source["registeredStateSha256"],
-            "maximumActualCorrectionMetres":worst_correction,"heldoutUsedForFitting":false,"targetInteriorInferred":true});
+            "maximumActualCorrectionMetres":worst_correction,"heldoutUsedForFitting":false,"targetInteriorInferred":true,
+            "properRigidAlignment":rigid_registration});
     }
     out["representation"]["hiddenTexture"]=hidden_texture;
     out["representation"]["hiddenTexturePreview"]=hidden_texture_preview;

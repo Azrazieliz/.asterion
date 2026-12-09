@@ -3868,3 +3868,14 @@ the determinant and stretch ratio and transforms native curve
 controls using the same linear map. This admits no mirror or
 perspective extrapolation and can abstain at an unproved stretch
 boundary.
+
+### Proper rigid registration of Character differential geometry
+
+A separately signed metric prior can now derive a proper 3D
+rotation and translation from actual observed target boundary points
+rather than assuming the prior is already aligned. The native
+eigensolver requires an identifiable orientation, independently
+encloses fit and disjoint held-out position errors, and transforms
+only the prior. Observed target anchors remain exact through local
+differential completion. A future original fixture rejects a
+contradictory held-out capture without altering the prior.

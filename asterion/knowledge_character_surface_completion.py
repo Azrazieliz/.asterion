@@ -288,5 +288,19 @@ def install_surface_completion(assembly, character, authorized):
             "registeredReferenceStateSha256":reference_state,"registeredTargetStateSha256":target_state,
             "maximumRegistrationCorrectionMetres":displacement,
             "minimumIndependentChecksPerPatch":minimum}
+        alignment=prior.get("rigidAlignment")
+        if alignment is not None:
+            if not isinstance(alignment,dict) or alignment.get("schema")!="asterion.character-proper-rigid-differential-registration/1":
+                fail("invalid_character_shape_reference","Enroll the actual same-form proper rigid registration")
+            fields=("normalizedEigenTolerance","minimumNormalizedEigenGap","maximumRotationRadians",
+                "maximumTranslationMetres","maximumFitErrorMetres","maximumHeldoutErrorMetres")
+            proved={key:finite(alignment.get(key)) for key in fields}
+            if any(value<=0 for value in proved.values()) or proved["maximumRotationRadians"]>3.141592653589793 or proved["normalizedEigenTolerance"]>=1:
+                fail("invalid_character_shape_reference","Set finite physically positive rigid registration limits")
+            for key in ("maximumJacobiRotations","minimumIndependentAlignmentChecks"):
+                if type(alignment.get(key)) is not int or alignment[key]<1:
+                    fail("invalid_character_shape_reference","Set bounded work and independent rigid registration support")
+                proved[key]=alignment[key]
+            policy["shapeReference"]["rigidAlignment"]={"schema":alignment["schema"],**proved}
     assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))
