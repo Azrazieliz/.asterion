@@ -29,13 +29,13 @@ impl Environment{
 
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Policy{maximum_rays:u64,maximum_hits:usize,bias:f64,angular_radius:f64,angular_samples:usize,alpha_transmission:bool,
-    environment:Option<Environment>,rgb_transmission:bool,emissive_area:bool,reflection_samples:usize,reflection_depth:usize,ideal_mirror:bool,mirror_depth:usize}
+    environment:Option<Environment>,rgb_transmission:bool,emissive_area:bool,reflection_samples:usize,reflection_depth:usize,ideal_mirror:bool,mirror_depth:usize,rough_samples:usize}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
         if v["schema"]!="asterion.native-directional-hard-shadow/1"
             ||v.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),
                 "schema"|"maximumRays"|"maximumIntersectionsPerRay"|"surfaceBiasMetres"|"angularRadiusDegrees"|"angularSamples"|
-                "allowScalarAlphaTransmission"|"diffuseEnvironment"|"allowRGBSurfaceTransmission"|"includeEmissiveSurfaces"|"diffuseReflectionSamples"|"maximumDiffuseBounces"|"allowIdealMirrorTransport"|"maximumMirrorBounces"))){
+                "allowScalarAlphaTransmission"|"diffuseEnvironment"|"allowRGBSurfaceTransmission"|"includeEmissiveSurfaces"|"diffuseReflectionSamples"|"maximumDiffuseBounces"|"allowIdealMirrorTransport"|"maximumMirrorBounces"|"roughReflectionSamples"))){
             return Err("E_TYPE: exact signed directional shadow sampling profile".into());
         }
         let maximum_rays=v["maximumRays"].as_u64().filter(|n|(1..=8_000_000).contains(n)).ok_or("E_LIMIT: native shadow ray grant")?;
@@ -70,8 +70,10 @@ impl Policy{
             if !ideal_mirror{return Err("E_SCOPE: a mirror depth limit alone cannot admit native mirror transport".into());}
             usize::try_from(depth.as_u64().filter(|v|*v>0&&*v<=maximum_rays).ok_or("E_LIMIT: native mirror depth must fit the signed ray grant")?)?
         }else{usize::from(ideal_mirror)};
+        let rough_samples=v.get("roughReflectionSamples").map(|v|v.as_u64().filter(|n|*n>0&&*n<=maximum_rays)
+            .ok_or("E_LIMIT: actual signed rough-reflection sampling within the ray grant")).transpose()?.unwrap_or(0);
         Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission,environment,rgb_transmission,emissive_area,
-            reflection_samples,reflection_depth,ideal_mirror,mirror_depth})
+            reflection_samples,reflection_depth,ideal_mirror,mirror_depth,rough_samples:usize::try_from(rough_samples)?})
     }
     pub(super) fn value(self)->Value{
         let mut value=json!({"schema":"asterion.native-directional-hard-shadow/1","maximumRays":self.maximum_rays,
@@ -87,6 +89,7 @@ impl Policy{
         if self.reflection_depth>1{value["maximumDiffuseBounces"]=json!(self.reflection_depth);}
         if self.ideal_mirror{value["allowIdealMirrorTransport"]=json!(true);}
         if self.mirror_depth>1{value["maximumMirrorBounces"]=json!(self.mirror_depth);}
+        if self.rough_samples!=0{value["roughReflectionSamples"]=json!(self.rough_samples);}
         value
     }
     pub(super) fn describe(self)->Value{json!({"source":self.value(),"actualPosedScene":true,
@@ -100,6 +103,7 @@ impl Policy{
         "singleReflectedDiffuseBounceSamples":(self.reflection_depth==1).then_some(self.reflection_samples),
         "diffuseReflectionDepthLimit":self.reflection_depth,"reflectionSamplesPerSurface":self.reflection_samples,
         "nativeGeometricMirrorRaysAdmitted":self.ideal_mirror,"nativeMirrorBounceDepthLimit":self.mirror_depth,
+        "roughConductorSamplesPerVisibleFragment":self.rough_samples,
         "unrestrictedGlobalIllumination":false})}
     pub(super) fn has_environment(self)->bool{self.environment.is_some()}
     fn directions(self,direction:V3)->([V3;16],usize){
@@ -174,7 +178,7 @@ fn cosine_samples(samples:usize,meter:&mut Budget,c:&AtomicBool)->Result<Vec<[f6
 }
 impl Shadow{
     pub(super) fn new(asset:&Asset,view:&NativeView,policy:Policy,available_bytes:usize,work:&mut u64,limit:u64,c:&AtomicBool)->Result<Self>{
-        if view.mode!=NativeMode::Surface||(view.lighting.directional.is_empty()&&!policy.has_environment()&&!policy.ideal_mirror){
+        if view.mode!=NativeMode::Surface||(view.lighting.directional.is_empty()&&!policy.has_environment()&&!policy.ideal_mirror&&policy.rough_samples==0){
             return Err("E_SCOPE: directional shadows require an actual lit native surface view".into());
         }
         let allowance=limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: shadow preparation outer work extent")?;
@@ -187,7 +191,7 @@ impl Shadow{
             .ok_or("E_LIMIT: retained posed shadow primitive references")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(extent)?;
         for (i,instance) in asset.instances.iter().enumerate().filter(|(_,i)|view.includes(i)){
-            let mirrored=if policy.emissive_area||policy.reflection_samples!=0||policy.ideal_mirror{
+            let mirrored=if policy.emissive_area||policy.reflection_samples!=0||policy.ideal_mirror||policy.rough_samples!=0{
                 let w=instance.world;
                 let column=|i:usize|[w[i][0],w[i][1],w[i][2]].map(f64::from);
                 let orientation=orientation_3d([[0.;3],column(0),column(1),column(2)],&mut meter,c)?;
@@ -199,6 +203,9 @@ impl Shadow{
                 let material=&asset.materials[instance.face_material(triangle)];
                 if material.mirror_reflectance.is_some()&&!policy.ideal_mirror{
                     return Err("E_SCOPE: admitted native surface view must explicitly authorize its authored ideal mirrors".into());
+                }
+                if material.rough_conductor.is_some()&&policy.rough_samples==0{
+                    return Err("E_SCOPE: actual rough conductor needs separately admitted native view-dependent rays".into());
                 }
                 if material.ray_transmission.is_some()&&!policy.rgb_transmission{
                     return Err("E_SCOPE: an actual authored RGB transmitting surface requires its separately admitted native ray law".into());
@@ -217,7 +224,7 @@ impl Shadow{
         let local_environment=cosine_samples(policy.environment.filter(|env|policy.emissive_area||
             policy.reflection_samples!=0||env.sky!=[0.;3]||env.ground!=[0.;3]).map_or(0,|env|env.samples),&mut meter,c)?;
         let local_reflection=cosine_samples(policy.reflection_samples,&mut meter,c)?;
-        let reflection_lamps=if policy.reflection_samples==0{Vec::new()}else{
+        let reflection_lamps=if policy.reflection_samples==0&&policy.rough_samples==0{Vec::new()}else{
             let width=u64::try_from(view.lighting.directional.len())?;
             meter.charge(width.checked_mul(64).ok_or("E_LIMIT: actual reflected emitter catalog work")?,c)?;
             meter.reserve(width.checked_mul(64).ok_or("E_LIMIT: actual reflected emitter catalog")?)?;
@@ -384,6 +391,10 @@ impl Shadow{
     }
     pub(super) fn mirror(&mut self,asset:&Asset,face:u32,point:V3,outgoing:V3,normal:V3,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        self.mirror_from(asset,face,point.map(f64::from),outgoing,normal,work,limit,c)
+    }
+    fn mirror_from(&mut self,asset:&Asset,face:u32,point:[f64;3],outgoing:V3,normal:V3,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         if !self.policy.ideal_mirror{return Err("E_SCOPE: actual native ideal mirror transport is not enrolled".into());}
         let reflected=|normal:V3,outgoing:V3|->Result<V3>{
             let cosine=dot(normal,outgoing);
@@ -393,7 +404,7 @@ impl Shadow{
             Ok(norm(std::array::from_fn(|k|2.*cosine*normal[k]-outgoing[k])))
         };
         let mut direction=reflected(normal,outgoing)?;
-        let mut origin=point.map(f64::from);let mut excluded=face;
+        let mut origin=point;let mut excluded=face;
         let mut throughput=[1f64;3];let mut radiance=[0f64;3];
         let env=self.policy.environment;
         for depth in 1..=self.policy.mirror_depth{
@@ -420,6 +431,82 @@ impl Shadow{
         let value=radiance.map(|v|v as f32);
         if value.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual native ideal reflected scene radiance".into());}
         Ok(value)
+    }
+    pub(super) fn rough_conductor(&mut self,asset:&Asset,face:u32,point:V3,outgoing:V3,normal:V3,f0:V3,roughness:f32,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        let samples=self.policy.rough_samples;
+        if samples==0{return Err("E_SCOPE: actual native rough-conductor path law is not enrolled".into());}
+        let nv=f64::from(dot(normal,outgoing));
+        let a=f64::from(roughness).powi(2);
+        let a2=a*a;
+        if !nv.is_finite()||nv<=0.||!a2.is_finite()||a2<=0.||a>1.{
+            return Err("E_UNIDENTIFIED: actual geometric rough conductor has invalid viewing or distribution state".into());
+        }
+        let geometry=|cosine:f64|2.*cosine/(cosine+(a2+(1.-a2)*cosine*cosine).sqrt());
+        let fresnel=|vh:f64|f0.map(|f|f64::from(f)+(1.-f64::from(f))*(1.-vh).powi(5));
+        let mut radiance=[0f64;3];
+        let tangent=norm(cross(if normal[1].abs()<0.9{[0.,1.,0.]}else{[1.,0.,0.]},normal));
+        let bitangent=cross(normal,tangent);
+        let local_budget=u64::try_from(samples)?.checked_mul(640).ok_or("E_LIMIT: GGX native sample work")?;
+        *work=work.checked_add(local_budget).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native GGX sample work")?;
+        for i in 0..samples{
+            if c.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED: actual native rough conductor paths".into());}
+            let t=(i as f64+0.5)/samples as f64;
+            let z=((1.-t)/((1.-t)+a2*t)).sqrt();
+            let r=(1.-z*z).max(0.).sqrt();
+            let phase=i as f64*2.399_963_229_728_653;
+            let (x,y)=(r*libm::cos(phase),r*libm::sin(phase));
+            let h=norm(std::array::from_fn(|k|(x*f64::from(tangent[k])+y*f64::from(bitangent[k])+z*f64::from(normal[k]))as f32));
+            let vh=dot(outgoing,h);
+            if vh<=0.{continue;}
+            let l=norm(std::array::from_fn(|k|2.*vh*h[k]-outgoing[k]));
+            let nl=f64::from(dot(normal,l));
+            let nh=f64::from(dot(normal,h));
+            if nl<=0.||nh<=0.{continue;}
+            let (visible,emission,hit)=self.transport_path(asset,face,point.map(f64::from),l,true,
+                self.policy.reflection_depth>0,self.policy.ideal_mirror,work,limit,c)?;
+            let environment=self.policy.environment.map_or([0.;3],|env|if dot(env.up,l)>=0.{env.sky}else{env.ground});
+            let mut secondary=[0f64;3];
+            if let Some(surface)=hit{
+                if surface.mirror{
+                    let incoming=self.mirror_from(asset,surface.face,surface.point,l.map(|v|-v),surface.normal,work,limit,c)?;
+                    secondary=std::array::from_fn(|k|f64::from(incoming[k])*f64::from(surface.throughput[k]));
+                }else if let Some(env)=self.policy.environment{
+                    secondary=if self.policy.reflection_depth==1{self.one_reflection(asset,surface,env,work,limit,c)?}
+                        else{self.multiple_reflections(asset,surface,env,work,limit,c)?};
+                }
+            }
+            // Primary GGX half-vector density D(h)*(n·h), transformed
+            // through specular reflection. D cancels against the BRDF.
+            let weight=geometry(nv)*geometry(nl)*f64::from(vh)/(nv*nh*samples as f64);
+            let specular=fresnel(f64::from(vh).clamp(0.,1.));
+            for k in 0..3{
+                radiance[k]+=weight*specular[k]*(f64::from(environment[k])*f64::from(visible[k])+emission[k]+secondary[k]);
+            }
+        }
+        for i in 0..self.reflection_lamps.len(){
+            let (direction,source)=self.reflection_lamps[i];
+            if source==[0.;3]{continue;}
+            let (directions,total)=self.policy.directions(direction);
+            *work=work.checked_add(u64::try_from(total)?.checked_mul(640).ok_or("E_LIMIT: GGX directional emitter work")?)
+                .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual rough conductor emitter samples")?;
+            for l in directions.into_iter().take(total){
+                let nl=f64::from(dot(normal,l));
+                if nl<=0.{continue;}
+                let h=norm(std::array::from_fn(|k|outgoing[k]+l[k]));
+                let nh=f64::from(dot(normal,h)).clamp(0.,1.);
+                let vh=f64::from(dot(outgoing,h)).clamp(0.,1.);
+                let denominator=(1.-nh*nh)+a2*nh*nh;
+                let distribution=a2/(std::f64::consts::PI*denominator*denominator);
+                let weight=distribution*geometry(nv)*geometry(nl)/(4.*nv*total as f64);
+                let seen=self.transport(asset,face,point.map(f64::from),l,false,false,work,limit,c)?.0;
+                let reflectance=fresnel(vh);
+                for k in 0..3{radiance[k]+=weight*reflectance[k]*f64::from(source[k])*f64::from(seen[k]);}
+            }
+        }
+        let result=radiance.map(|v|v as f32);
+        if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual native rough reflection radiance".into());}
+        Ok(result)
     }
     fn ray(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         Ok(self.transport(asset,face,point.map(f64::from),direction,false,false,work,limit,c)?.0)
@@ -751,6 +838,27 @@ mod future_directional_shadow_source{
             assert_eq!(&frame.rendered.rgba[index*4..index*4+4],&expected);
         }
     }
+    #[test]
+    fn authored_rough_conductor_integrates_actual_environment_with_bounded_ggx_weights(){
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut work=0;
+        let asset=NativeAsset::from_mesh(&json!({"components":[
+            {"id":"brushed","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],"material":0}],
+            "materials":[{"id":"conducting","roughness":0.5,"nativeRoughConductorReflectance":{
+                "schema":"asterion.native-ggx-conductor-reflectance/1","linearNormalFresnelRGB":[1.,1.,1.]}}]}),
+            Value::Null,&budget,&c).unwrap();
+        let view=NativeView::from_value(&json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear","directional":[],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":128,
+                "maximumIntersectionsPerRay":4,"surfaceBiasMetres":0.00001,"roughReflectionSamples":64,
+                "diffuseEnvironment":{"schema":"asterion.native-cosine-sampled-diffuse-environment/1","worldUp":[0.,0.,1.],
+                    "skyRadiance":[0.5,1.,0.25],"groundRadiance":[0.,0.,0.],"samples":8}}}})).unwrap();
+        let mut shadow=Shadow::new(&asset.asset,&view,view.directional_shadow.unwrap(),1<<24,&mut work,1<<31,&c).unwrap();
+        let normal=[0.,0.,1.];
+        let actual=shadow.rough_conductor(&asset.asset,0,[0.;3],normal,normal,[1.;3],0.5,&mut work,1<<31,&c).unwrap();
+        assert!(actual[1]>0.&&actual[1]<1.);
+        assert!((actual[0]-0.5*actual[1]).abs()<1e-6&&(actual[2]-0.25*actual[1]).abs()<1e-6);
+        assert!(shadow.observation().value()["tracedRays"].as_u64().unwrap()>0);
+    }
+
     #[test]
     fn actual_two_colored_interfaces_combine_full_rgb_and_explicit_coverage(){
         let c=AtomicBool::new(false);let mut work=0;

@@ -75,7 +75,7 @@ struct Texture{image:usize,texcoord:u32,wrap_s:gltf::texture::WrappingMode,wrap_
 #[derive(Clone)]
 struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
-    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<V3>,mirror_reflectance:Option<V3>}
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<V3>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>}
 #[derive(Clone)]
 struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value,rig:Option<Arc<dynamic::Rig>>}
 
@@ -218,7 +218,7 @@ fn material(m:gltf::Material)->Result<Material>{
     let base=p.base_color_factor();let metallic=p.metallic_factor();let roughness=p.roughness_factor();
     if base.iter().chain([&metallic,&roughness]).any(|n|!n.is_finite()||!(0.0..=1.0).contains(n)){return Err("E_RANGE: GLB material factors".into());}
     let mask=if m.alpha_mode()==gltf::material::AlphaMode::Mask{let cutoff=m.alpha_cutoff().unwrap_or(0.5);if !cutoff.is_finite()||cutoff<0.{return Err("E_RANGE: GLB alpha cutoff".into());}Some(cutoff)}else{None};
-    Ok(Material{base,metallic,roughness,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,
+    Ok(Material{base,metallic,roughness,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,
         base_texture:p.base_color_texture().map(texture_info).transpose()?,metal_texture:p.metallic_roughness_texture().map(texture_info).transpose()?,
         normal_texture:m.normal_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let scale=t.scale();
             if !scale.is_finite(){return Err("E_RANGE: GLB normal scale".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,scale))}).transpose()?,
@@ -439,7 +439,7 @@ impl Asset{
         let (images,image_bytes,image_work)=load_images(doc,blob,budget,c,observed)?;
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
-            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None});
+            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;
@@ -603,7 +603,8 @@ impl Triangle<'_>{
         if let Some(colors)=&self.geometry.colors{std::array::from_fn(|c|(0..3).map(|i|colors[self.indices[i]][c]*weights[i]).sum())}else{[1.;4]}
     }
 }
-enum LightingSample{Direct(V3),DiffuseEnvironment{shading:V3,geometric:V3},IdealMirror{outgoing:V3,geometric:V3}}
+enum LightingSample{Direct(V3),DiffuseEnvironment{shading:V3,geometric:V3},IdealMirror{outgoing:V3,geometric:V3},
+    RoughConductor{outgoing:V3,geometric:V3,f0:V3,roughness:f32}}
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,orthographic_outgoing:Option<V3>,
     lighting:&NativeLighting,environment:bool,mirror_surface:bool,
     mut light_sample:impl FnMut(V3,LightingSample)->Result<V3>)->Result<Option<[u8;4]>>{
@@ -614,20 +615,27 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
     if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
     if material.mask.is_some_and(|cutoff|base[3]<cutoff){return Ok(None);}
     if material.blend&&base[3]<=0.{return Ok(None);}
-    if let Some(color)=material.mirror_reflectance.filter(|_|mirror_surface){
+    let native_reflection=if !mirror_surface{None}else{
+        material.mirror_reflectance.map(|value|(Some(value),None)).or(material.rough_conductor.map(|value|(None,Some(value))))
+    };
+    if let Some((mirror,rough))=native_reflection{
         let world=std::array::from_fn(|k|(0..3).map(|i|triangle.screen[i].world[k]*weights[i]).sum());
         let outgoing=orthographic_outgoing.unwrap_or_else(||norm(sub(eye,world)));
         let [o,x,y]=triangle.screen.map(|corner|corner.world.map(f64::from));
         let delta=|z:[f64;3]|std::array::from_fn(|i|z[i]-o[i]);
         let mut geometric=directional_shadow::wide_surface_normal(delta(x),delta(y),true)?;
         if dot(geometric,outgoing)<0.{geometric=mul(geometric,-1.);}
-        let observed=light_sample(world,LightingSample::IdealMirror{outgoing,geometric})?;
+        let (observed,multiplier)=if let Some(f0)=rough{
+            (light_sample(world,LightingSample::RoughConductor{outgoing,geometric,f0,roughness:material.roughness})?,[1.;3])
+        }else{
+            (light_sample(world,LightingSample::IdealMirror{outgoing,geometric})?,mirror.unwrap_or([0.;3]))
+        };
         let mut emission=material.emissive;
         if let Some(texture)=&material.emissive_texture{
             let t=tex(texture,true);for k in 0..3{emission[k]*=t[k];}
         }
         let channels:[u8;3]=std::array::from_fn(|k|{
-            let value=((f64::from(color[k])*f64::from(observed[k])+f64::from(emission[k]))*f64::from(lighting.exposure)).max(0.);
+            let value=((f64::from(multiplier[k])*f64::from(observed[k])+f64::from(emission[k]))*f64::from(lighting.exposure)).max(0.);
             let tone=if lighting.aces{((value*(2.51*value+0.03))/(value*(2.43*value+0.59)+0.14)).clamp(0.,1.)}else{value.clamp(0.,1.)};
             (srgb_encode(tone as f32).clamp(0.,1.)*255.).round()as u8
         });
@@ -1118,6 +1126,9 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                         LightingSample::IdealMirror{outgoing,geometric}=>shadow.as_mut()
                             .ok_or("E_SCOPE: ideal mirrors require the actual admitted native optical surface scene")?
                             .mirror(asset,current,point,outgoing,geometric,work,budget.fragment_work,c),
+                        LightingSample::RoughConductor{outgoing,geometric,f0,roughness}=>shadow.as_mut()
+                            .ok_or("E_SCOPE: rough conductors require the actual admitted native optical surface scene")?
+                            .rough_conductor(asset,current,point,outgoing,geometric,f0,roughness,work,budget.fragment_work,c),
                     }
                 })?{
                     if color[3]==0{continue;}
@@ -1672,6 +1683,7 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         "nativeLightTransportReceipt":frame.rendered.light_transport.map(directional_shadow::Observation::value),
         "authoredNativeRGBSurfaceTransmission":frame.evaluated.materials.iter().any(|v|v.ray_transmission.is_some()),
         "authoredNativeGeometricMirror":frame.evaluated.materials.iter().any(|v|v.mirror_reflectance.is_some()),
+        "authoredNativeGgxConductor":frame.evaluated.materials.iter().any(|v|v.rough_conductor.is_some()),
         "posedVisibleLightTransportOnly":true,
         "work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});

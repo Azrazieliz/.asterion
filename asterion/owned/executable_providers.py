@@ -52,6 +52,10 @@ def spatial_schema(limits):
             "schema":{"const":"asterion.native-lambertian-reflectance/1"},
             "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)
         }),
+        "nativeRoughConductorReflectance": object_schema({
+            "schema":{"const":"asterion.native-ggx-conductor-reflectance/1"},
+            "linearNormalFresnelRGB":array({**number,"minimum":0,"maximum":1},3,3)
+        }),
         "nativeMirrorReflectance": object_schema({
             "schema":{"const":"asterion.native-ideal-mirror-reflectance/1"},
             "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)

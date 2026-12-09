@@ -97,6 +97,7 @@ def mechanical_schema(limits):
         "maximumDiffuseBounces":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
         "allowIdealMirrorTransport":{"type":"boolean"},
         "maximumMirrorBounces":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
+        "roughReflectionSamples":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
         "diffuseEnvironment":object_schema({"schema":{"const":"asterion.native-cosine-sampled-diffuse-environment/1"},
             "worldUp":vector(3),"skyRadiance":vector(3),"groundRadiance":vector(3),
             "samples":{"type":"integer","minimum":4,"maximum":128,"maxDigits":3}})})

@@ -185,7 +185,7 @@ impl<'a> Textures<'a>{
             "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
-        for key in ["nativeRayTransmission","nativeDiffuseReflectance","nativeMirrorReflectance"]{
+        for key in ["nativeRayTransmission","nativeDiffuseReflectance","nativeMirrorReflectance","nativeRoughConductorReflectance"]{
             if let Some(law)=value.get(key){normalized[key]=law.clone();}
         }
         let mut material=self.material(&normalized,geometry_bytes,c)?;
@@ -253,8 +253,21 @@ impl<'a> Textures<'a>{
             }
             Ok(rgb)
         }).transpose()?;
+        let rough_conductor=value.get("nativeRoughConductorReflectance").map(|law|->Result<V3>{
+            if law["schema"]!="asterion.native-ggx-conductor-reflectance/1"||law.as_object().is_none_or(|v|v.len()!=2){
+                return Err("E_SCOPE: actual authored native rough conductor interface".into());
+            }
+            let f0=super::vector3(&law["linearNormalFresnelRGB"])?;
+            if f0.iter().any(|v|!(0. ..=1.).contains(v))||unlit||blend||mask.is_some()||ray_transmission.is_some()
+                ||diffuse_reflectance.is_some()||mirror_reflectance.is_some()||base_texture.is_some()
+                ||normal_texture.is_some()||metal_texture.is_some()||occlusion_texture.is_some(){
+                return Err("E_SCOPE: native GGX conductor needs its own passive opaque geometric interface".into());
+            }
+            if scalar("roughness",1.)?<=0.{return Err("E_SCOPE: a delta interface requires the separate ideal-mirror law".into());}
+            Ok(f0)
+        }).transpose()?;
         Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
-            ray_transmission,diffuse_reflectance,mirror_reflectance})
+            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor})
     }
 }

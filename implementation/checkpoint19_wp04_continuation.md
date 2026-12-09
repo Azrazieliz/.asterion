@@ -4008,3 +4008,15 @@ within a signed total-ray grant. The camera path fixture uses an
 angled second mirror to reach a real off-camera emitter around a
 corner, distinguishing it from the same scene at one-bounce depth.
 General rough/specular lobe integration remains separate.
+
+### Native rough conductor traces actual posed reflected light
+
+A separately signed opaque GGX source law now uses its actual
+camera direction, geometric frame, Fresnel coefficients and
+roughness to sample native reflection rays. Directional emitters
+also use consistent GGX masking and visibility, without assigning
+an extra diffuse lobe to the conductor. Path transmittance,
+visible area emission and enrolled mirror or diffuse successors
+are resolved from actual posed geometry. The authored future
+fixture independently observes linear radiance ratios and ray
+admission; general anisotropic or repeated rough paths remain open.
