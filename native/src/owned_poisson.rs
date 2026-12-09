@@ -23,6 +23,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_task.rs"]pub(crate) mod task;
 #[path="owned_poisson_frame.rs"]mod frame_registration;
 #[path="owned_poisson_open_patch.rs"]mod open_patch;
+#[path="owned_registered_chart.rs"]pub(crate) mod registered_chart;
 pub use depth::conditioning;
 pub(crate) use open_patch::{observe_reopened as observe_reopened_open_depth,
     observe_reopened_texture as observe_reopened_open_depth_texture};
@@ -307,6 +308,15 @@ fn open_work(rows:&[Value],sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBoo
     for row in rows{
         let primary=count(&row["topologySource"])?;
         let chart_sources=row.get("characterObservedChartSources").map(array).transpose()?;
+        if let Some(overlap)=row.get("registeredCharacterOverlap"){
+            let nodes=u64::try_from(count(&overlap["maximumGridNodes"])?)?;
+            if chart_sources.is_none()||!(4..=262_144).contains(&nodes){
+                return Err("E_SCOPE: registered nonmatching refinement requires a bounded original chart bank".into());
+            }
+            work.vertices=work.vertices.checked_add(nodes).ok_or("E_LIMIT: anticipated Character registered vertices")?;
+            work.faces=work.faces.checked_add(nodes.checked_mul(2).ok_or("E_LIMIT: anticipated Character registered faces")?)
+                .ok_or("E_LIMIT: anticipated total open depth output")?;
+        }
         if chart_sources.is_some_and(|bank|bank.len()<2||bank.len()>p.sources){
             return Err("E_LIMIT: actual complementary Character chart extent".into());
         }

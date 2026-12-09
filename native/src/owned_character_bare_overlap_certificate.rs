@@ -1,18 +1,18 @@
 //! Continuous inter-view compatibility along the measurement chart. Pixel
 //! sampling can miss a shallow competing surface entirely; original triangle
 //! supports, not sampled grid vertices, define the proof domain.
-use super::super::{Interval,Point};
-use crate::{native_geometry::orientation_2d,owned_inference::Budget,Result};
+use super::Point;
+use crate::{native_geometry::orientation_2d,owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use std::{cmp::Ordering,collections::BTreeMap,sync::atomic::AtomicBool};
 
 type Planar=[[f64;2];3];
 type Triangle=[Point;3];
-pub(super) struct Index{
+pub(crate) struct Index{
     tiles:BTreeMap<(usize,usize),Vec<(usize,usize)>>,
     axis:usize,
 }
 impl Index {
-    pub(super) fn build(banks:&[Vec<Triangle>],axis:usize,origin:[f64;2],step:f64,dimensions:[usize;2],
+    pub(crate) fn build(banks:&[Vec<Triangle>],axis:usize,origin:[f64;2],step:f64,dimensions:[usize;2],
         b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mut tiles=BTreeMap::<(usize,usize),Vec<(usize,usize)>>::new();
         let coordinates=[(axis+1)%3,(axis+2)%3];
@@ -23,13 +23,13 @@ impl Index {
                 let at=coordinates[i];
                 let lo=tri.iter().map(|p|p[at]).fold(f64::INFINITY,f64::min);
                 let hi=tri.iter().map(|p|p[at]).fold(f64::NEG_INFINITY,f64::max);
-                let x=Interval::exact(lo).sub(Interval::exact(origin[i])).div(Interval::exact(step));
-                let y=Interval::exact(hi).sub(Interval::exact(origin[i])).div(Interval::exact(step));
-                if !x.finite()||!y.finite(){return Err("E_EVIDENCE: finite outward bound on actual projected originals".into());}
+                let x=Range::exact(lo).sub(Range::exact(origin[i])).div(Range::exact(step));
+                let y=Range::exact(hi).sub(Range::exact(origin[i])).div(Range::exact(step));
+                if !x.defined||!y.defined{return Err("E_EVIDENCE: finite outward bound on actual projected originals".into());}
                 // Include both neighbors at a grid boundary. A triangle
                 // that only touches the proposed tile may still veto it.
-                let low=(libm::floor(x.lo)-1.).max(0.) as usize;
-                let high=(libm::ceil(y.hi)+1.).max(0.) as usize;
+                let low=(libm::floor(x.low)-1.).max(0.) as usize;
+                let high=(libm::ceil(y.high)+1.).max(0.) as usize;
                 spans[i]=[low.min(dimensions[i]-1),high.min(dimensions[i]-1)];
             }
             for x in spans[0][0]..=spans[0][1]{for y in spans[1][0]..=spans[1][1]{
@@ -41,7 +41,7 @@ impl Index {
         Ok(Self{tiles,axis})
     }
 
-    pub(super) fn check(&self,x:usize,y:usize,proposed:Triangle,banks:&[Vec<Triangle>],
+    pub(crate) fn check(&self,x:usize,y:usize,proposed:Triangle,banks:&[Vec<Triangle>],
         maximum_error:f64,b:&mut Budget,c:&AtomicBool)->Result<(bool,usize)>{
         let coordinates=[(self.axis+1)%3,(self.axis+2)%3];
         let uv=|p:Point|coordinates.map(|k|p[k]);
@@ -50,7 +50,7 @@ impl Index {
         // Two independently projected originals accepted within this
         // radius of the output cannot differ by more than the signed
         // original-to-original overlap tolerance anywhere on that face.
-        let radius=Interval::exact(maximum_error).mul(Interval::exact(0.5)).lo;
+        let radius=Range::exact(maximum_error).mul(Range::exact(0.5)).low;
         let mut compared=0usize;
         for &(view,face) in references{
             b.charge(64,c)?;
@@ -60,28 +60,28 @@ impl Index {
             // Height disagreement is affine over the proposed triangle.
             // Bounding its values at all three corners also bounds it at
             // every original intersection, including a subpixel island.
-            let projected=source.map(|p|p.map(Interval::exact));
+            let projected=source.map(|p|p.map(Range::exact));
             let denominator=orient(projected[0],projected[1],projected[2]);
-            if denominator.sign()==0{return Ok((false,compared));}
+            if !denominator.defined||denominator.low<=0.&&denominator.high>=0.{return Ok((false,compared));}
             for (local,world) in output.into_iter().zip(proposed){
                 b.charge(192,c)?;
-                let point=local.map(Interval::exact);
+                let point=local.map(Range::exact);
                 let weights=std::array::from_fn::<_,3,_>(|i|
                     orient(projected[(i+1)%3],projected[(i+2)%3],point).div(denominator));
                 // Evaluate around one source height: a large global frame
                 // origin must not manufacture residuals through cancellation.
-                let origin=Interval::exact(native[0][self.axis]);
-                let axial=origin.add((1..3).fold(Interval::exact(0.),|sum,i|sum.add(weights[i].mul(
-                    Interval::exact(native[i][self.axis]).sub(origin)))));
-                let residual=Interval::exact(world[self.axis]).sub(axial);
-                if !residual.finite()||residual.lo< -radius||residual.hi>radius{return Ok((false,compared));}
+                let origin=Range::exact(native[0][self.axis]);
+                let axial=origin.add((1..3).fold(Range::exact(0.),|sum,i|sum.add(weights[i].mul(
+                    Range::exact(native[i][self.axis]).sub(origin)))));
+                let residual=Range::exact(world[self.axis]).sub(axial);
+                if !residual.defined||residual.low< -radius||residual.high>radius{return Ok((false,compared));}
             }
         }
         Ok((compared!=0,compared))
     }
 }
 
-fn orient(a:[Interval;2],z:[Interval;2],q:[Interval;2])->Interval{
+fn orient(a:[Range;2],z:[Range;2],q:[Range;2])->Range{
     z[0].sub(a[0]).mul(q[1].sub(a[1])).sub(z[1].sub(a[1]).mul(q[0].sub(a[0])))
 }
 fn strictly_disjoint(a:Planar,z:Planar,b:&mut Budget,c:&AtomicBool)->Result<bool>{

@@ -562,7 +562,7 @@ def prepare_metric_surface(source, identity, form, authorized):
                 request["hiddenCompletions"]=completion
         else:
             fields={"schema","fittingOriginalRoot","maximumPatchEdgeMetres","maximumHeldoutRayErrorSigma"}
-            options={"boundaryLoops","minimumOneSidedTangentSignalSigma","fittingViewFusion","complementaryFittingOriginalRoots"}
+            options={"boundaryLoops","minimumOneSidedTangentSignalSigma","fittingViewFusion","complementaryFittingOriginalRoots","registeredOverlapRefinement"}
             if (not isinstance(patch,dict) or not fields<=set(patch) or set(patch)-fields-options
                     or patch["schema"]!="asterion.character-observed-original-metric-patch/1"
                     or not isinstance(patch["fittingOriginalRoot"],str)
@@ -589,6 +589,18 @@ def prepare_metric_surface(source, identity, form, authorized):
                 # Default one connected observed subset per source, not a
                 # forced seam between different source apertures.
                 request["connectedComponents"]=components
+            if "registeredOverlapRefinement" in patch:
+                overlap=patch["registeredOverlapRefinement"]
+                fields={"schema","gridSpacingMetres","maximumOverlapThicknessMetres","maximumGridNodes"}
+                if (not isinstance(overlap,dict) or set(overlap)!=fields
+                        or overlap["schema"]!="asterion.character-registered-open-overlap/1"
+                        or not 2<=len(request.get("characterObservedChartSources",[]))<=8
+                        or "fittingViewFusion" in patch
+                        or type(overlap["maximumGridNodes"]) is not int or not 4<=overlap["maximumGridNodes"]<=262_144
+                        or not 0<finite(overlap["gridSpacingMetres"])<=.1
+                        or not 0<finite(overlap["maximumOverlapThicknessMetres"])<=.05):
+                    fail(fault,"Require a distinct measured Character chart bank, independent replay and bounded registered overlap")
+                request["registeredCharacterOverlap"]=deepcopy(overlap)
             if "minimumOneSidedTangentSignalSigma" in patch:
                 tangent=finite(patch["minimumOneSidedTangentSignalSigma"])
                 if tangent<=0:

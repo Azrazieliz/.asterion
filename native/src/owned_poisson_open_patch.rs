@@ -257,6 +257,57 @@ fn independent_fit_representatives<'a>(reports:&'a[Value],sources:&'a[Value],pri
     })
 }
 
+fn registered_chart_witness(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,
+    maximum_sigma:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let sources=array(sources)?;let mut cameras=BTreeMap::new();let mut pins=Vec::new();
+    for report in &evidence.reports{
+        b.charge(128,c)?;
+        let id=count(&report["source"])?;
+        let original=sources.get(id).ok_or("E_EVIDENCE: exact registered chart original")?;
+        let projection=source_report_camera(original,report)?;
+        let measured=report["state"]=="source-asserted-measured";
+        let heldout=report["partition"]=="heldout";
+        let registered=!report["calibrationRegistration"].is_null();
+        if heldout&&!measured{return Err("E_EVIDENCE: inferred depth cannot validate the combined native Character chart".into());}
+        let centre=if heldout||registered{Some(camera_center(projection,p.rank)?)}else{None};
+        b.reserve(512)?;
+        if cameras.insert(id,(heldout,measured,centre)).is_some(){
+            return Err("E_EVIDENCE: duplicate registered chart source identity".into());
+        }
+        let row=json!({"source":id,"partition":report["partition"],"resourcePin":report["resourcePin"],
+            "measurementState":report["state"],"registeredCamera":registered.then(||json!({
+                "originalSha256":report["sha256"],"positiveCameraRankThreshold":p.rank,
+                "registeredProjection":report["camera"],"calibrationLandmarks":report["calibrationRegistration"]["actualCalibrationWorldLandmarks"]
+            }))});
+        b.reserve(crate::native_program::value_bytes(&row,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        pins.push(row);
+    }
+    let mut heldout=Vec::new();let mut free=Vec::new();
+    for sample in evidence.samples.iter().filter(|v|v.heldout){
+        b.charge(128,c)?;
+        let (_,_,origin)=cameras.get(&sample.source).filter(|(heldout,measured,_)|*heldout&&*measured)
+            .ok_or("E_EVIDENCE: actual disjoint measured validation original")?;
+        let origin=origin.ok_or("E_CAMERA: actual held-out chart projection centre")?;
+        let direction=sub(domain.world(sample.point)?,origin);
+        let sigma_parameter=finite(sample.sigma*domain.size/norm(direction))?;
+        if sigma_parameter<=0.{return Err("E_EVIDENCE: actual independent chart depth uncertainty".into());}
+        b.reserve(768)?;
+        heldout.push(json!({"origin":origin,"direction":direction,"sigmaParameter":sigma_parameter,"normal":sample.normal,
+            "originalSource":sample.source,"originalPixel":sample.pixel}));
+    }
+    if heldout.is_empty(){return Err("E_EVIDENCE: combined Character chart requires independent original measured rays".into());}
+    for ray in &evidence.rays{
+        b.charge(64,c)?;
+        let (_,measured,centre)=cameras.get(&ray.source).ok_or("E_EVIDENCE: original chart free-space identity")?;
+        if !*measured{continue;}
+        let origin=match centre{Some(centre)=>*centre,None=>domain.world(ray.origin)?};
+        b.reserve(640)?;
+        free.push(json!({"origin":origin,"direction":sub(domain.world(ray.end)?,origin),"originalSource":ray.source,"originalPixel":ray.pixel}));
+    }
+    Ok(json!({"component":original["id"],"maximumHeldoutRayErrorSigma":maximum_sigma,
+        "minimumFacingCosine":p.min_normal,"heldout":heldout,"free":free,"pinnedCaptures":pins}))
+}
+
 /// Select real triangles from the fitted patch, never connect two islands with
 /// an unmeasured face. This is candidate selection, not the final verifier:
 /// the compact mesh is checked again against *every* original ray below.
@@ -350,6 +401,16 @@ fn measured_face_subset(vertices:&[Point],faces:&[[usize;3]],evidence:&Evidence,
 
 pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
     role:&str,p:&Policy,appearance:Option<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    surface_impl(evidence,sources,domain,original,request,role,p,appearance,false,b,c)
+}
+
+fn fitting_chart(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
+    role:&str,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    surface_impl(evidence,sources,domain,original,request,role,p,None,true,b,c)
+}
+
+fn surface_impl(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
+    role:&str,p:&Policy,appearance:Option<Value>,fit_only:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let primary=count(&request["topologySource"])?;
     let maximum_edge=positive(&request["maximumPatchEdgeMetres"])?;
@@ -378,6 +439,7 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     for report in &evidence.reports{
         b.charge(128,c)?;
         let index=count(&report["source"])?;
+        if fit_only&&report["partition"]=="heldout"{continue;}
         let source=sources.get(index).ok_or("E_EVIDENCE: actual independent patch capture")?;
         let projection=source_report_camera(source,report)?;
         let is_registered=!report["calibrationRegistration"].is_null();
@@ -393,7 +455,7 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             }
         }
     }
-    if holding.is_empty(){return Err("E_EVIDENCE: an independent calibrated open-surface view is required".into());}
+    if !fit_only&&holding.is_empty(){return Err("E_EVIDENCE: an independent calibrated open-surface view is required".into());}
     let by_pixel=evidence.samples.iter().filter(|v|v.source==primary&&!v.heldout).map(|s|(s.pixel,s)).collect::<BTreeMap<_,_>>();
     let fusion=request.get("fitViewFusion").filter(|v|!v.is_null()).map(FitPolicy::read).transpose()?;
     let mut fused=BTreeMap::new();
@@ -518,6 +580,15 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         counter+=1;
     }}
     if faces.is_empty(){return Err("E_UNACCEPTED: actual fitting depth contains no supported open patch cells".into());}
+    if fit_only{
+        if fit_state!="source-asserted-measured"||fusion.is_some(){
+            return Err("E_EVIDENCE: registered shared chart needs the actual original fitting rasters, not a pre-fused estimate".into());
+        }
+        let needed=u64::try_from(vertices.len())?.checked_mul(240).and_then(|n|n.checked_add(u64::try_from(faces.len()).ok()?.checked_mul(180)?))
+            .ok_or("E_LIMIT: exact original fitting chart output")?;
+        b.reserve(needed)?;b.charge(needed.div_ceil(16)+1,c)?;
+        return Ok(json!({"vertices":vertices,"triangles":faces,"fitPixels":fit_pixels}));
+    }
     let mut edges=BTreeMap::<[usize;2],(usize,Option<(usize,usize)>)>::new();
     for face in &faces{for k in 0..3{
         b.charge(8,c)?;

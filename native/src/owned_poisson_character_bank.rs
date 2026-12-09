@@ -1,7 +1,9 @@
 //! K01 world-space bank of original open observed surfaces. Distinct camera
-//! apertures may contribute separated geometry. Only a byte-exact reversed
-//! boundary may join charts; no extrapolated bridges or position averaging.
+//! apertures may contribute separated geometry. Exact mode retains original
+//! faces; the signed registered-overlap provider independently derives and
+//! checks continuous new triangulation when fitting grids do not coincide.
 use super::*;
+#[path="owned_poisson_character_overlap.rs"]mod overlap;
 
 type Face=[usize;3];
 fn oriented(ids:Face)->Face{
@@ -100,15 +102,25 @@ pub(crate) fn character_surface_bank(evidence:&Evidence,sources:&Value,domain:Do
     let authorized_source=|i:usize|evidence.reports.iter().find(|r|
         r["source"].as_u64()==Some(i as u64)&&r["state"]=="source-asserted-measured"&&r["partition"]=="fit");
     let mut selected=BTreeSet::new();
-    let mut atlas=Atlas::new();let mut export=Value::Null;let mut chart_reports=Vec::new();
-    let mut total_chart_extent=[0usize;2];
+    let mut order=Vec::new();
+    b.reserve(u64::try_from(bank.len())?.checked_mul(192).ok_or("E_LIMIT: admitted original Character bank roster")?)?;
     for entry in bank{
         b.charge(96,c)?;
         let id=count(entry)?;
-        let original_report=authorized_source(id).ok_or("E_EVIDENCE: signed measured complementary fitting original")?;
-        if !selected.insert(id)||(id!=primary&&!alternatives.iter().any(|v|v["source"]==*entry)){
+        if authorized_source(id).is_none()||!selected.insert(id)||
+            (id!=primary&&!alternatives.iter().any(|v|v["source"]==*entry)){
             return Err("E_EVIDENCE: duplicate, aliased or same-lineage complementary Character original".into());
         }
+        order.push(id);
+    }
+    if request.get("registeredCharacterOverlap").is_some(){
+        return overlap::surface(evidence,sources,domain,original,request,role,p,&order,b,c);
+    }
+    let mut atlas=Atlas::new();let mut export=Value::Null;let mut chart_reports=Vec::new();
+    let mut total_chart_extent=[0usize;2];
+    for id in order{
+        b.charge(32,c)?;
+        let original_report=authorized_source(id).ok_or("E_EVIDENCE: signed measured complementary fitting original")?;
         let requested=b.with_live_scope(|b|{
             let extent=crate::native_program::value_bytes(request,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(extent.checked_add(512).ok_or("E_LIMIT: bounded one-camera observed patch request")?)?;
@@ -238,4 +250,62 @@ mod future_fixtures{
         signed["connectedComponents"]=json!(1);
         assert!(character_surface_bank(&evidence,&sources,domain,&owner,&signed,"observed-body",&policy,&mut b,&c).is_err());
     }
+    #[test]
+    fn registered_nonmatching_originals_reconstruct_one_sheet_and_reopen_independent_metric_rays()->Result<()>{
+        let c=AtomicBool::new(false);
+        let sample=|point,pixel,source,heldout|Sample{point,depth_camera:None,pixel,source,heldout,
+            normal:[0.,0.,-1.],area:0.01,sigma:0.002,weight:1.};
+        let run=|offset:f64,b:&mut Budget|->Result<Value>{
+            let mut rows=Vec::new();
+            for (source,xs) in [[0.125,0.25,0.4375],[0.1875,0.375,0.5625]].into_iter().enumerate(){
+                for (y,wy) in [0.125,0.25,0.375].into_iter().enumerate(){
+                    for (x,wx) in xs.into_iter().enumerate(){
+                        rows.push(sample([wx,wy,0.5+source as f64*offset],y*3+x,source,false));
+                    }
+                }
+            }
+            // Independent analytic plane observed by a different camera.
+            // Fixed positions cover both strict triangle interiors everywhere
+            // in the declared chart; they are not derived from fitted faces.
+            for y in 0..4{for x in 0..7{
+                for (side,[fx,fy]) in [[0.65,0.3],[0.3,0.65]].into_iter().enumerate(){
+                    rows.push(sample([0.125+(x as f64+fx)/16.,0.125+(y as f64+fy)/16.,0.5],
+                        2*(y*7+x)+side,2,true));
+                }
+            }}
+            let captures=(0..3).map(|i|{
+                let group=format!("independent-chart-{i}");let sha=["a","b","c"][i].repeat(64);
+                let projection=json!([[1.,0.,0.,[-0.,-0.04,0.03][i]],[0.,1.,0.,0.],[0.,0.,1.,0.]]);
+                let pin=json!({"namespace":"original","object":format!("original:{group}"),"revision":"fixed","sha256":sha});
+                (json!({"source":i,"partition":if i==2{"heldout"}else{"fit"},"width":3,"height":3,
+                    "state":"source-asserted-measured","frame":"world","sourceGroup":group,"resourcePin":pin,"sha256":sha,"camera":projection}),
+                 json!({"value":{"projection":projection},"sha256":sha,"resourcePin":pin}))
+            }).collect::<Vec<_>>();
+            let evidence=Evidence{samples:rows,rays:vec![],reports:captures.iter().map(|(r,_)|r.clone()).collect()};
+            let sources=Value::Array(captures.into_iter().map(|(_,v)|v).collect());
+            let mut p=Policy::read(&super::super::super::tests::policy())?;
+            p.vertices=512;p.faces=512;p.pairs=16384;p.min_area=1e-10;
+            let owner=json!({"id":"body","material":null});
+            let scope=json!({"retainObservedCharacterPatch":true,"keepIndependentlyObservedSubset":true,
+                "topologySource":0,"characterObservedChartSources":[0,1],"allowTriangularObservedCells":true,
+                "connectedComponents":1,"maximumPatchEdgeMetres":0.4,"maximumHeldoutRayErrorSigma":2.0,
+                "registeredCharacterOverlap":{"schema":"asterion.character-registered-open-overlap/1",
+                    "gridSpacingMetres":0.0625,"maximumOverlapThicknessMetres":0.01,"maximumGridNodes":64}});
+            character_surface_bank(&evidence,&sources,Domain{origin:[0.;3],size:1.},&owner,&scope,"observed-body",&p,b,&c)
+        };
+        let mut b=Budget::new(1<<28,1<<29);
+        let good=run(0.0005,&mut b)?;
+        let report=&good["report"];
+        assert_eq!(report["verifiedObservedCharacterTopology"]["connectedComponents"],1);
+        assert_eq!(report["heldoutReopenedAgainstCompleteNativeUnion"]["state"],"verified-reopened-open-depth-surface");
+        let proof=&good["component"]["reconstructionEvidence"]["registeredOriginalOverlap"];
+        assert_eq!(proof["originalFittingSources"],json!([0,1]));
+        assert_eq!(proof["heldoutUsedForProposals"],false);
+        let masks=array(&proof["sourceSupportMasksByOutputFace"])?;
+        for role in [1,2,3]{assert!(masks.iter().any(|row|*row==role));}
+        let mut b=Budget::new(1<<28,1<<29);
+        assert!(run(0.02,&mut b).is_err());
+        Ok(())
+    }
+
 }

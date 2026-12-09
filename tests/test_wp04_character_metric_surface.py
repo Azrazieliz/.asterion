@@ -1001,3 +1001,29 @@ def test_measured_garment_does_not_depend_on_successful_body_rig_and_retains_sep
     assert "3d-rest-original" in list(walk(receiver))
     assert "/originalElementPoseEvidence" in list(walk(receiver))
     assert "/receivingRigObservedSurfaceOnly" in list(walk(receiver))
+
+
+def test_direct_character_nonmatching_reconstruction_preserves_the_signed_cohort():
+    from asterion.knowledge_character_metric_surface import prepare_metric_surface
+    profile,scope=setup_profile()
+    source=profile["nativeMetricSurface"]
+    source["maximumEncodedBytesPerOperation"]=6144
+    scope["originals"]["fit-other"]={**scope["originals"]["fit-root"],"sha256":"9"*64,"object":"capture:fit-other"}
+    overlap={"schema":"asterion.character-registered-open-overlap/1","gridSpacingMetres":.025,
+        "maximumOverlapThicknessMetres":.004,"maximumGridNodes":64}
+    patch={"schema":"asterion.character-observed-original-metric-patch/1","fittingOriginalRoot":"fit-root",
+        "maximumPatchEdgeMetres":.2,"maximumHeldoutRayErrorSigma":3.,"complementaryFittingOriginalRoots":["fit-other"],
+        "registeredOverlapRefinement":overlap}
+    scope["observedPatch"]=patch
+    roots={"fit-root","fit-other","check-root"}
+    choices,_,_=prepare_metric_surface(source,"CH000123","base",roots)
+    wire=choices["body"]["request"]["components"][0]
+    assert wire["registeredCharacterOverlap"]==overlap
+    assert {choices["body"]["originals"][n]["evidenceRoot"] for n in wire["characterObservedChartSources"]}=={"fit-root","fit-other"}
+    patch["fittingViewFusion"]={"maximumReprojectionPixels":1.,"maximumDisagreementSigma":2.,"minimumAdditionalFittingViews":1}
+    with pytest.raises(OwnedFault,match="bounded registered overlap"):
+        prepare_metric_surface(source,"CH000123","base",roots)
+    del patch["fittingViewFusion"]
+    patch["complementaryFittingOriginalRoots"]=["check-root"]
+    with pytest.raises(OwnedFault,match="another distinct enrolled fitting original"):
+        prepare_metric_surface(source,"CH000123","base",roots)
