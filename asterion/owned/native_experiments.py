@@ -655,6 +655,36 @@ class NativeExperimentSession:
                                 owner.claim(result)
                             observation={"operation":"independent_signed_equipment_edit",
                                          "implementation":"asterion.independent-python-reader/1"}
+                    elif kind in {"d08AdmitFile","d08GuardResolvedPatch","d08SignedHistory"}:
+                        from .wp04_d08_qualification import admit_d08_host,guard_d08_resolved,read_d08_publication
+                        if role!="character" or self.primary!=role:
+                            fail("invalid_experiment", "D08 cannot substitute another mutation authority or private writer")
+                        if kind=="d08AdmitFile":
+                            if set(step)!={"id","kind","file"}:
+                                fail("invalid_experiment", "D08 admission cannot override a source package")
+                            admit_d08_host(self.files,self.paths,fixed)
+                            result=self.closure_observation(role)
+                            original=before["original"]
+                            if any(result[key]!=original[key] for key in ("namespace","revision","authority","materialized",
+                                                                          "signedManifestChunk","closureDigest")):
+                                fail("invalid_experiment", "D08 mutation copy differs from the independently pinned original")
+                            observation={"operation":"admit_signed_private_character_publication"}
+                        elif kind=="d08GuardResolvedPatch":
+                            if (set(step)!={"id","kind","file","guard"} or "d08-private-authority" not in results
+                                    or results["d08-private-authority"]["result"].get("revision")!=self.revisions[role]):
+                                fail("invalid_experiment", "D08 actual resolver requires the initially admitted unchanged private fork")
+                            result=guard_d08_resolved(results,step["guard"],self.files[role].namespace,self.revisions[role],self.budget)
+                            observation={"operation":"independent_guard_actual_resolved_edit"}
+                        else:
+                            if (set(step)!={"id","kind","file","sources"} or "d08-authorized-resolver" not in results
+                                    or "reopened" not in results or "published-closure" not in results or "prior-closure" not in results
+                                    or self.revisions[role]==self.revisions["original"]):
+                                fail("invalid_experiment", "D08 signed historical product read cannot precede actual controlled publication")
+                            result=read_d08_publication(self.paths[role],self.files[role],
+                                (results["prior-closure"]["result"]["revision"],self.revisions[role]),step["sources"],
+                                self.budget,self.grant.read_bytes,deadline)
+                            owner.claim(result)
+                            observation={"operation":"independent_signed_character_history","implementation":"asterion.independent-python-reader/1"}
                     elif kind == "d29SignedEquipment":
                         if set(step)!={"id","kind","file","objects"} or role!="character" or self.primary!=role or role not in fixed:
                             fail("invalid_experiment", "D29 signed equipment read cannot replace the immutable actual K01 authority")

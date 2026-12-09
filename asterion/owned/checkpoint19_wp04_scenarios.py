@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -190,11 +190,20 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         # fictitious producer-returned data and are checked separately.
         recipe=tuple((stage,role,methods,("geometry","marking","d01-attach-character")
                       if stage in ("visible","cropped") else deps) for stage,role,methods,deps in recipe)
+    if d08_enrollment is not None:
+        from .wp04_d08_qualification import validate_d08_binding
+        if fixture!="D08":
+            fail("D08 exact signed Character publication cannot allocate another fixture")
+        validate_d08_binding(d08_enrollment)
+        recipe=tuple((stage,role,("history",) if stage=="history" else methods,() if stage=="history" else deps)
+                     for stage,role,methods,deps in recipe)
     if not isinstance(stages, dict) or set(stages) != {row[0] for row in recipe}:
         fail("Worked trace needs every actual native stage", fixture=fixture)
     if not isinstance(exports, dict) or set(exports) != set(outputs) or not isinstance(readers, dict) or set(readers) != set(outputs):
         fail("Worked trace needs every actual conventional output and independent reader", fixture=fixture)
     fixed = set(_FIXED[fixture]) | set(immutable_receivers)
+    if d08_enrollment is not None:
+        fixed.add("original")
     if _PRIMARY[fixture] in fixed and fixture == "D08":
         fail("The edited Character must have an independently authorized owner publication")
     steps, available, origin = [], set(), {}
@@ -214,6 +223,11 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if fixture!="D05" or not isinstance(d05_attachments,dict) or set(d05_attachments)!={"character","breathing","wind","conflicting"}:
             fail("D05 exact signed clip attachments belong only to its normal native scenario")
     for stage, role, methods, dependencies in recipe:
+        if d08_enrollment is not None and stage=="before":
+            steps.append({"id":"d08-private-authority","kind":"d08AdmitFile","file":"character"})
+        if d08_enrollment is not None and stage=="stage":
+            steps.append({"id":"d08-authorized-resolver","kind":"d08GuardResolvedPatch","file":"character",
+                          "guard":deepcopy(d08_enrollment["guard"])})
         if d01_attachment is not None and stage=="visible":
             steps.append({"id":"d01-attach-character","kind":"request","file":"artwork","request":deepcopy(d01_attachment)})
             available.add("d01-attach-character")
@@ -300,6 +314,9 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                  missing=sorted(set(dependencies)-sources))
     if fixture == "D08":
         steps.append({"id": "published-closure", "kind": "closure", "file": "character", "includeReplay": True})
+        if d08_enrollment is not None:
+            steps.append({"id":"d08-signed-history","kind":"d08SignedHistory","file":"character",
+                          "sources":deepcopy(d08_enrollment["sources"])})
     for identity, (stage, media_types) in outputs.items():
         reader, export = readers[identity], exports[identity]
         if not isinstance(reader, dict) or not isinstance(export, dict) or not isinstance(export.get("pointer"), str):
@@ -346,7 +363,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None):
+                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -362,6 +379,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d05_attachments"]=deepcopy(d05_attachments)
     if d01_attachment is not None:
         binding["d01_attachment"]=deepcopy(d01_attachment)
+    if d08_enrollment is not None:
+        binding["d08_enrollment"]=deepcopy(d08_enrollment)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -380,7 +399,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -1101,7 +1120,8 @@ def _d08_observe_media(before, after, reference, budget):
                 type(value) not in (int,float) or not 0<=interval[0]<=value<=interval[1]<clothed_b[extent]):
             fail("D08 clothed witness does not cover the actual projected point")
     return {"actualClinicalAnchorPixels":[x_before,x_after],"actualAttachmentWeights":observed_weights,
-            "actualClothedMediaUnchanged":True,"actualOccludedPoint":point}
+            "actualChartCoordinates":[old("coordinate"),new("coordinate")],"actualSideAfter":new("side"),
+            "actualClothedMediaUnchanged":True,"actualOccludedPoint":point,"actualOcclusionFeature":occlusion["feature"]}
 
 
 def observe_worked_scenario(fixture, native_state, records, budget, *, truth=None):
@@ -1126,6 +1146,10 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         return observe_shared_motion(native_state,(truth or {}).get("wp04SharedMotion"),budget,
                                      enrollment=(truth or {}).get("wp04D05Admission"))
     if fixture == "D08":
+        enrolled=(truth or {}).get("wp04D08Enrollment")
+        if enrolled is not None:
+            from .wp04_d08_qualification import observe_d08_enrollment
+            return observe_d08_enrollment(native_state,truth.get("wp04CharacterMedia"),enrolled,budget)
         steps = native_state["steps"]
         before = steps["prior-closure"]["result"]
         mirror = steps["after-mirror-closure"]["result"]
