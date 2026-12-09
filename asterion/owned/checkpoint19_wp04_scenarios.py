@@ -1,0 +1,357 @@
+"""Executable, source-frozen D08/D09/D10/D24 native experiment recipes.
+
+Actual file revisions, source objects, operation inputs, clips, independent
+witnesses, policies and grants must be supplied by the independently allocated
+case. The compiler does not generate evidence or candidate outputs. It binds
+the worked sequences to the existing native experiment and actual-byte readers.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from fractions import Fraction
+
+from .contracts import OwnedFault
+from .conformance import protected_pixels, rational, reserved
+from .checkpoint19_worked_fixtures import SPECIFICATION_SHA256, REQUIRED_OBSERVATIONS
+
+
+def fail(message, **details):
+    raise OwnedFault("incomplete_worked_fixture", message, **details)
+
+
+# Stage: (role, admitted methods, required actual preceding result sources).
+# Extra native task steps (prepare/start/advance/result) can be frozen within
+# the indicated production stage. Stage names are stable independent selectors,
+# not predictions of result values or a replacement for the signed instrument.
+_QUERY = ("nativeQuery", "query")
+_PRODUCE = ("nativeInvoke", "derivativeInvoke", "nativeTask", "derivativeTask", "derivativeAction")
+_STUDY = ("nativeInvoke", "derivativeInvoke")
+_RECIPES = {
+    "D08": (
+        ("before", "character", _QUERY, ()),
+        ("mirror", "character", ("conversationResolve",) + _STUDY, ("before",)),
+        ("resolve", "character", ("conversationResolve",), ("before",)),
+        ("stage", "character", ("nativeStagePatch",), ("resolve",)),
+        ("commit", "character", ("nativeCommitPatch", "conversationCommit"), ("stage",)),
+        ("after", "character", _QUERY, ("commit",)),
+        ("history", "character", _QUERY, ("before",)),
+    ),
+    "D09": (
+        ("depth", "original", _QUERY, ()),
+        ("construct", "surface", _PRODUCE, ()),
+        ("adverse", "surface", _PRODUCE, ()),
+        ("reconstruct", "surface", _PRODUCE, ("depth",)),
+    ),
+    "D10": (
+        ("breathing", "breathing", _QUERY, ()),
+        ("wind", "wind", _QUERY, ()),
+        ("solve", "animation", _PRODUCE, ("breathing", "wind")),
+        ("apng", "animation", _PRODUCE + ("nativeExport",), ("solve",)),
+        ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("solve",)),
+        ("video", "animation", _PRODUCE + ("nativeExport",), ("solve",)),
+    ),
+    "D24": (
+        ("plate", "original", _QUERY, ()),
+        ("mask", "original", _QUERY, ()),
+        ("mark", "original", _QUERY, ()),
+        ("new-flat", "artwork", _PRODUCE, ()),
+        ("edit", "artwork", _PRODUCE, ("plate", "mask")),
+        ("hair", "hair", _QUERY, ()),
+        ("ribbon", "ribbon", _QUERY, ()),
+        ("animate", "animation", _PRODUCE, ("edit", "hair", "ribbon")),
+        ("apng", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
+        ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
+    ),
+}
+_PRIMARY = {"D08": "character", "D09": "surface", "D10": "animation", "D24": "animation"}
+_FIXED = {
+    "D08": (),
+    "D09": ("original",),
+    "D10": ("breathing", "wind"),
+    "D24": ("original", "hair", "ribbon"),
+}
+_PNG = ("image/png",)
+_APNG = ("image/png", "image/apng")
+_UGOIRA = ("application/x-ugoira", "application/zip")
+_VIDEO = ("video/mp4", "video/quicktime", "video/webm")
+_GLB = ("model/gltf-binary",)
+# Actual named artifacts, from the actual step specified, independently read.
+_OUTPUTS = {
+    "D08": {},
+    "D09": {"constructed-glb": ("construct", _GLB), "reconstructed-glb": ("reconstruct", _GLB)},
+    "D10": {"apng": ("apng", _APNG), "ugoira": ("ugoira", _UGOIRA), "video": ("video", _VIDEO)},
+    "D24": {"original-plate": ("plate", _PNG), "editable-mask": ("mask", _PNG),
+            "semantic-mark-mask": ("mark", _PNG), "new-flat": ("new-flat", _PNG),
+            "edited-plate": ("edit", _PNG), "apng": ("apng", _APNG), "ugoira": ("ugoira", _UGOIRA)},
+}
+
+
+def _references(value, available, *, depth=0):
+    if depth > 64:
+        fail("Worked request reference nesting exceeds the frozen recipe")
+    if isinstance(value, dict):
+        if "observedStep" in value or "pointer" in value and set(value) == {"pointer", "observedStep"}:
+            if set(value) != {"observedStep", "pointer"}:
+                fail("An actual-result reference cannot contain a literal replacement")
+            source, pointer = value["observedStep"], value["pointer"]
+            if source not in available or not isinstance(pointer, str) or pointer and not pointer.startswith("/"):
+                fail("Worked step must refer to an actual earlier result", source=source)
+            return {source}
+        found = set()
+        for child in value.values():
+            found.update(_references(child, available, depth=depth+1))
+        return found
+    if isinstance(value, list):
+        found = set()
+        for child in value:
+            found.update(_references(child, available, depth=depth+1))
+        return found
+    return set()
+
+
+def _positive(value, field):
+    if type(value) is not int or value <= 0:
+        fail("Worked independent reader needs a positive frozen bound", field=field)
+    return value
+
+
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=()):
+    """Bind the concrete worked sequence before execution.
+
+    Each stage is a nonempty ordered list of actual native requests. The final
+    result has the fixed stage identity; intermediate requests have identities
+    stage:0, stage:1, etc. A request may refer only to actual preceding results.
+    Each export selects an actual result via a JSON pointer, not a file name or
+    caller-provided digest. For long production, stages contain the authorized
+    task operations through result retrieval. Missing stage/capture is rejected.
+    """
+    if fixture not in _RECIPES:
+        fail("Unknown WP04 worked trace", fixture=fixture)
+    recipe, outputs = _RECIPES[fixture], _OUTPUTS[fixture]
+    if not isinstance(stages, dict) or set(stages) != {row[0] for row in recipe}:
+        fail("Worked trace needs every actual native stage", fixture=fixture)
+    if not isinstance(exports, dict) or set(exports) != set(outputs) or not isinstance(readers, dict) or set(readers) != set(outputs):
+        fail("Worked trace needs every actual conventional output and independent reader", fixture=fixture)
+    fixed = set(_FIXED[fixture]) | set(immutable_receivers)
+    if _PRIMARY[fixture] in fixed and fixture == "D08":
+        fail("The edited Character must have an independently authorized owner publication")
+    steps, available, origin = [], set(), {}
+    for stage, role, methods, dependencies in recipe:
+        rows = stages[stage]
+        if not isinstance(rows, list) or not rows:
+            fail("Missing actual operation sequence", stage=stage)
+        sources = set()
+        if fixture == "D08" and stage == "before":
+            steps.append({"id": "prior-closure", "kind": "closure", "file": role, "includeReplay": True})
+            available.add("prior-closure")
+            origin["prior-closure"] = "prior-closure"
+        if fixture == "D08" and stage == "resolve":
+            steps.append({"id": "after-mirror-closure", "kind": "closure", "file": role, "includeReplay": True})
+            available.add("after-mirror-closure")
+            origin["after-mirror-closure"] = "after-mirror-closure"
+        if fixture == "D08" and stage == "after":
+            steps.append({"id": "reopened", "kind": "reopen", "file": role})
+            available.add("reopened")
+            origin["reopened"] = "reopened"
+        if fixture == "D08" and stage == "commit":
+            steps.append({"id": "staged-closure", "kind": "closure", "file": role, "includeReplay": True})
+            available.add("staged-closure")
+            origin["staged-closure"] = "staged-closure"
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict) or not {"request"} <= set(row) <= {"request", "expectedError"}:
+                fail("Worked stage needs a frozen native request", stage=stage)
+            request = row["request"]
+            if not isinstance(request, dict) or request.get("method") not in methods:
+                fail("Worked stage selected an unrelated native method", stage=stage)
+            if "expectedError" in row:
+                if stage not in ("mirror", "adverse") or index != len(rows)-1:
+                    fail("Only the designated negative probe can expect rejection", stage=stage)
+                if not isinstance(row["expectedError"], str) or not row["expectedError"]:
+                    fail("Negative rejection must bind an actual error code", stage=stage)
+            identity = stage if index == len(rows)-1 else f"{stage}:{index}"
+            refs = _references(request, available)
+            # Retain dependencies across multi-step task workflows, including
+            # their actual result/lease/revision references.
+            sources.update(origin[name] for name in refs)
+            step = {"id": identity, "file": role, "kind": "request", **deepcopy(row)}
+            steps.append(step)
+            available.add(identity)
+            origin[identity] = stage
+        if not set(dependencies) <= sources:
+            fail("Worked stage lacks actual upstream source/result binding", stage=stage,
+                 missing=sorted(set(dependencies)-sources))
+        if stage == "mirror" and fixture == "D08":
+            # The separately owned evaluator decides whether an actual
+            # nonexception result is a refusal. A wrong-side result cannot be
+            # silently omitted just because its output decoded successfully.
+            pass
+    if fixture == "D08":
+        steps.append({"id": "published-closure", "kind": "closure", "file": "character", "includeReplay": True})
+    for identity, (stage, media_types) in outputs.items():
+        reader, export = readers[identity], exports[identity]
+        if not isinstance(reader, dict) or not isinstance(export, dict) or not isinstance(export.get("pointer"), str):
+            fail("Invalid actual export selector/reader", output=identity)
+        if not isinstance(reader.get("mediaTypes"), list) or not reader["mediaTypes"] or not set(reader["mediaTypes"]) <= set(media_types):
+            fail("Worked reader does not observe the required conventional medium", output=identity)
+        maximum = _positive(reader.get("maximumBytes"), "maximumBytes")
+        if _GLB == media_types:
+            for field in ("maximumNodes", "maximumVertices", "maximumTriangles", "maximumPoses", "maximumTexturePixels"):
+                _positive(reader.get(field), field)
+            poses = reader.get("poses")
+            if not isinstance(poses, list) or len(poses) < 2 or not any(pose.get("overrides") for pose in poses if isinstance(pose, dict)):
+                fail("D09 requires actual independently edited/reimported joint poses", output=identity)
+        else:
+            _positive(reader.get("maximumFrames"), "maximumFrames")
+            _positive(reader.get("maximumPixels"), "maximumPixels")
+        step_id = export.get("step", stage)
+        if origin.get(step_id) != stage:
+            fail("Conventional output must originate in its actual worked production/read stage", output=identity)
+        kind = export.get("kind")
+        if set(export) - {"pointer", "step", "kind"} or kind not in (None, "inline-codec"):
+            fail("Worked export cannot supply a literal file, bytes or authority", output=identity)
+        selector = {"id": identity, "pointer": export["pointer"]}
+        if kind == "inline-codec":
+            selector.update(kind=kind, mediaTypes=deepcopy(reader["mediaTypes"]), maximumBytes=maximum)
+        step = next(item for item in steps if item["id"] == step_id)
+        if step.get("expectedError"):
+            fail("A negative probe cannot stand in for an accepted output", output=identity)
+        step.setdefault("artifacts", []).append(selector)
+    return {
+        "schema": "asterion.wp04-worked-scenario/1",
+        "specificationSha256": SPECIFICATION_SHA256,
+        "fixture": fixture, "primary": _PRIMARY[fixture],
+        "requiredIndependentObservations": list(REQUIRED_OBSERVATIONS[fixture]),
+        "experiment": {"schema": "asterion.native-experiment/1", "immutableReceivers": sorted(fixed), "steps": steps},
+        "outputObservations": deepcopy(readers),
+    }
+
+
+def _frames(records, name):
+    actual = records.get(name)
+    if not isinstance(actual, dict):
+        fail("Actual independently reopened output missing", output=name)
+    frames = actual.get("decoded", {}).get("frames")
+    if not isinstance(frames, list) or not frames:
+        fail("Actual independently decoded frame list missing", output=name)
+    return frames
+
+
+def _clock(frames, count, duration, *, cadence=None):
+    if len(frames) != count:
+        fail("Worked actual decoded frame count differs", expected=count, actual=len(frames))
+    elapsed = Fraction(0)
+    for frame in frames:
+        delay = rational(frame.get("duration"))
+        if delay <= 0 or cadence is not None and delay != cadence:
+            fail("Worked actual frame duration differs from the frozen clock")
+        if "timestamp" in frame and rational(frame["timestamp"]) != elapsed:
+            fail("Worked actual presentation timestamp differs from its decoded accumulated clock")
+        elapsed += delay
+    if elapsed != duration:
+        fail("Worked actual decoded clock does not end at the specified period")
+    return [int(elapsed), len(frames)]
+
+
+def _mask(frame, extent, budget):
+    width, height = extent
+    if (frame["width"], frame["height"]) != extent or len(frame["rgba"]) != width*height*4:
+        fail("Independent mask canvas differs from the actual plate")
+    result = bytearray(width*height)
+    raw = memoryview(frame["rgba"])
+    for start in range(0, len(result), 65536):
+        stop = min(start+65536, len(result))
+        budget.charge(work=(stop-start)*4)
+        for index in range(start, stop):
+            r,g,b,a = raw[index*4:index*4+4]
+            if r != g or r != b or r not in (0,255) or a != 255:
+                fail("Independent mask is not an opaque binary source partition")
+            result[index] = r
+    return result
+
+
+def observe_worked_scenario(fixture, native_state, records, budget):
+    """Supplement separately owned evaluation with actual-byte observations.
+
+    This observer cannot return product acceptance. Independent semantic,
+    mechanics, learned quality and authority instruments still observe the
+    actual complete native states and protected source records.
+    """
+    if fixture not in _RECIPES:
+        fail("Unknown WP04 worked trace", fixture=fixture)
+    if fixture == "D08":
+        steps = native_state["steps"]
+        before = steps["prior-closure"]["result"]
+        mirror = steps["after-mirror-closure"]["result"]
+        staged = steps["staged-closure"]["result"]
+        after = steps["published-closure"]["result"]
+        commit = steps["commit"]["observation"]
+        if before != mirror or before != staged or before.get("revision") == after.get("revision"):
+            fail("Worked Character staging/mirror changed the canonical closure or publication did not")
+        if commit.get("previousRevision") != before.get("revision") or commit.get("publishedRevision") != after.get("revision"):
+            fail("Worked Character publication is not bound to the actual reopened revision")
+        return {"canonicalRevisionBefore": before["revision"], "canonicalRevisionAfter": after["revision"],
+                "originalClosureRetainedBeforePublication": True,
+                "historicalObservation": steps["history"]["result"]}
+    if fixture == "D09":
+        observed = {}
+        for name in _OUTPUTS[fixture]:
+            artifact = records.get(name, {})
+            decoded = artifact.get("decoded", {})
+            poses = decoded.get("poses")
+            if decoded.get("decoder") != "asterion.independent-glb/1" or not isinstance(poses, list) or len(poses) < 2:
+                fail("Worked geometry needs independently decoded and edited native GLB poses", output=name)
+            observed[name] = {"sha256": artifact["sha256"], "decodedPoseCount": len(poses)}
+        return {"geometry": observed}
+    if fixture == "D10":
+        clock = {}
+        for name in ("apng", "ugoira", "video"):
+            frames = _frames(records, name)
+            # The video samples exactly 30fps. APNG can use the same
+            # rational cadence; Ugoira's milliseconds distribute the
+            # 1/30s error while preserving the exact six-second period.
+            clock[name] = _clock(frames, 180, Fraction(6), cadence=Fraction(1,30) if name=="video" else None)
+        return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock}
+    extent = (1600, 2400)
+    originals = {}
+    for name in ("original-plate", "editable-mask", "semantic-mark-mask", "new-flat", "edited-plate"):
+        frames = _frames(records, name)
+        if len(frames) != 1 or (frames[0]["width"], frames[0]["height"]) != extent:
+            fail("D24 needs the actual flat 1600x2400 plate/mask/output", output=name)
+        originals[name] = frames[0]
+    original, edited = originals["original-plate"], originals["edited-plate"]
+    pixel_index = 600*extent[0]+400
+    with reserved(budget, extent[0]*extent[1]*3):
+        editable = _mask(originals["editable-mask"], extent, budget)
+        mark = _mask(originals["semantic-mark-mask"], extent, budget)
+        if not any(editable) or all(editable) or not any(mark) or all(mark) or editable[pixel_index]:
+            fail("D24 actual independent mask does not establish protected/editable/mark domains")
+        for index in range(len(mark)):
+            if index % 65536 == 0:
+                budget.charge(work=min(65536, len(mark)-index))
+            if mark[index] and (editable[index] or original["rgba"][index*4+3] != 255):
+                fail("D24 independent mark is not visible in the protected original")
+        protected = list(original["rgba"][pixel_index*4:pixel_index*4+4])
+        if protected != [28,44,72,255]:
+            fail("D24 protected source pixel differs from the worked fixture")
+        edit_check = protected_pixels(original, edited, editable, budget)
+        if edit_check["verdict"] != "true" or original["rgba"] == edited["rgba"]:
+            fail("D24 edit changed protected pixels or did not make an actual local change")
+        apng, ugoira = _frames(records, "apng"), _frames(records, "ugoira")
+        _clock(apng, 120, Fraction(6), cadence=Fraction(1,20))
+        _clock(ugoira, 120, Fraction(6), cadence=Fraction(1,20))
+        differing = 0
+        for a,b in zip(apng, ugoira, strict=True):
+            if (a["width"], a["height"]) != extent or (b["width"], b["height"]) != extent:
+                fail("D24 decoded animation changed the original flat canvas")
+            budget.charge(work=extent[0]*extent[1]*4)
+            if a["rgba"] != b["rgba"]:
+                fail("D24 actual APNG and Ugoira playback pixels disagree")
+            if protected_pixels(edited, a, editable, budget)["verdict"] != "true":
+                fail("D24 actual animated frame changed protected accepted plate pixels")
+            differing += a["rgba"] != edited["rgba"]
+        if not differing:
+            fail("D24 decoded animation contains no actual temporal movement")
+    return {"plate_extent_pixels": list(extent), "protected_pixel_rgba": protected,
+            "period_frame_count": [6, 120], "frame_milliseconds": [50]*len(apng),
+            "localEdit": edit_check, "actualFramesDifferingFromAcceptedPlate": differing,
+            "decodedApngUgoiraPixelEquality": True, "actualProtectedPixelsPreserved": True}
