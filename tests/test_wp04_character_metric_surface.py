@@ -833,7 +833,15 @@ def test_e09_open_observed_character_is_portable_without_promoting_hidden_geomet
     request = prepared["body"]["request"]["components"][0]
     assert request["mode"] == "open-depth-patch" and request["retainObservedCharacterPatch"]
     assert request["topologySource"] == 0 and request["allowTriangularObservedCells"]
+    assert request["keepIndependentlyObservedSubset"]
     assert "targetCellSize" not in request and "hiddenCompletions" not in request
+    old_loops = scope["observedPatch"].pop("boundaryLoops")
+    old_components = scope.pop("connectedComponents")
+    auto, _, _ = prepare_metric_surface(enrollment, "CH000123", "base", roots)
+    selected = auto["body"]["request"]["components"][0]
+    assert selected["connectedComponents"] == 1 and selected["boundaryLoops"] is None
+    scope["observedPatch"]["boundaryLoops"] = old_loops
+    scope["connectedComponents"] = old_components
 
     direct = Enrollment()
     install_metric_surface(direct, profile, roots)

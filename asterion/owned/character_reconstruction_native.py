@@ -176,7 +176,8 @@ def portable_metric_frozen_program():
     ],R(state=T(supported,C(METRIC_FROZEN_DIFFUSE_STATE),C("measured-original-fit-frozen-geometry-no-rig-authority")),
         asset=T(observed_patch,Merge(V("exactPaint"),R(originalOpenDepthEvidence=witness,
             retainedGeometryCoverage=R(observedOpenPatchOnly=C(True),wholeCharacterCoverageCertified=C(False),
-                omittedGeometryState=C("not-constructed")))),V("exactPaint")),
+                omittedGeometryState=C("not-constructed"),
+                observedSubset=G(geometry,"/reconstructionEvidence/fittingOriginalSubsetCoverage",C(None))))),V("exactPaint")),
         bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),attachmentCorrespondenceDigest=V("attachment"),
         inferenceAndEvidence=Merge(R(originals=G(candidate,"/diagnostics/sources"),canonical=C(False),
             rigUsed=C(False),diagnosticColorOnly=Not(supported)),T(supported,R(

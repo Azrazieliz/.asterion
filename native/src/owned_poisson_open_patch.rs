@@ -255,6 +255,97 @@ fn independent_fit_representatives<'a>(reports:&'a[Value],sources:&'a[Value],pri
     })
 }
 
+/// Select real triangles from the fitted patch, never connect two islands with
+/// an unmeasured face. This is candidate selection, not the final verifier:
+/// the compact mesh is checked again against *every* original ray below.
+fn measured_face_subset(vertices:&[Point],faces:&[[usize;3]],evidence:&Evidence,domain:Domain,
+    measured:&BTreeSet<usize>,holding:&BTreeMap<usize,Point>,registered_centers:&BTreeMap<usize,Point>,
+    component_count:usize,max_sigma:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,usize,usize)>{
+    let initial=b.live_bytes;
+    let computed=(||->Result<_>{
+        b.reserve(u64::try_from(faces.len())?.checked_mul(1280).ok_or("E_LIMIT: connected measured Character subset workspaces")?)?;
+        let bvh=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
+        let mut not_free=vec![true;faces.len()];
+        for ray in &evidence.rays{
+            b.charge(64,c)?;
+            if !measured.contains(&ray.source){continue;}
+            let origin=if let Some(origin)=registered_centers.get(&ray.source){*origin}else{domain.world(ray.origin)?};
+            let direction=sub(domain.world(ray.end)?,origin);
+            let ray=GeometricRay{origin,direction};
+            // At most one extra successful traversal per discarded face
+            // over all rays. A nearer rejected layer cannot hide another.
+            while let Some(hit)=bvh.closest_filtered(ray,Interval::closed(0.,1.),&[],Some(&not_free),b,c)?{
+                not_free[hit.index]=false;
+            }
+        }
+        let mut positive=vec![false;faces.len()];
+        let mut contradicted=vec![false;faces.len()];
+        for observed in evidence.samples.iter().filter(|s|s.heldout){
+            b.charge(128,c)?;
+            let origin=*holding.get(&observed.source).ok_or("E_EVIDENCE: exact independent Character selection ray")?;
+            let direction=sub(domain.world(observed.point)?,origin);
+            let sigma=observed.sigma*domain.size/norm(direction);
+            if !sigma.is_finite()||sigma<=0.{return Err("E_EVIDENCE: actual independent Character selection ray uncertainty".into());}
+            let Some(hit)=bvh.closest_filtered(GeometricRay{origin,direction},Interval::open(0.,f64::INFINITY),&[],Some(&not_free),b,c)?
+                else{continue;};
+            let error=finite((hit.parameter_bounds[0]-1.).abs().max((hit.parameter_bounds[1]-1.).abs())/sigma)?;
+            let [a,z,u]=faces[hit.index].map(|i|vertices[i]);let normal=cross(sub(z,a),sub(u,a));
+            let aligned=dot(normal,observed.normal).abs()/norm(normal);
+            if error>max_sigma||!aligned.is_finite()||aligned<p.min_normal{
+                contradicted[hit.index]=true;
+            }else if hit.barycentric_bounds.iter().all(|bounds|bounds[0]>0.){
+                positive[hit.index]=true;
+            }
+        }
+        let unsupported=positive.iter().zip(&not_free).zip(&contradicted).filter(|((ok,free),bad)|!**ok&&**free&&!**bad).count();
+        let rejected=not_free.iter().zip(&contradicted).filter(|(free,bad)|!**free||**bad).count();
+        let mut adjacency=vec![Vec::new();faces.len()];
+        let mut prior=BTreeMap::<[usize;2],usize>::new();
+        for (i,face) in faces.iter().enumerate(){
+            b.charge(96,c)?;
+            if !positive[i]||!not_free[i]||contradicted[i]{continue;}
+            for k in 0..3{
+                let edge=edge(face[k],face[(k+1)%3]);
+                if let Some(other)=prior.insert(edge,i){adjacency[i].push(other);adjacency[other].push(i);}
+            }
+        }
+        let mut visited=vec![false;faces.len()];let mut components=Vec::new();
+        for i in 0..faces.len(){
+            b.charge(2,c)?;
+            if visited[i]||!positive[i]||!not_free[i]||contradicted[i]{continue;}
+            let mut queue=vec![i];let mut face_ids=Vec::new();let mut area=0.;
+            visited[i]=true;
+            while let Some(face)=queue.pop(){
+                b.charge(42,c)?;
+                face_ids.push(face);
+                let [a,z,u]=faces[face].map(|i|vertices[i]);
+                area=finite(area+norm(cross(sub(z,a),sub(u,a))))?;
+                for &neighbor in &adjacency[face]{
+                    if !visited[neighbor]{visited[neighbor]=true;queue.push(neighbor);}
+                }
+            }
+            components.push((area,i,face_ids));
+        }
+        if component_count==0||components.len()<component_count{
+            return Err("E_UNACCEPTED: insufficient connected original first-hit Character coverage".into());
+        }
+        b.charge(u64::try_from(components.len())?.checked_mul(u64::from(usize::BITS)*8)
+            .ok_or("E_LIMIT: observed patch island ordering")?,c)?;
+        // Greatest actually verified metric area, stable fitting-raster face
+        // order only to decide equal coverage. No hypotheses are compared.
+        components.sort_unstable_by(|a,z|z.0.total_cmp(&a.0).then_with(||a.1.cmp(&z.1)));
+        let mut selected=vec![false;faces.len()];
+        for (_,_,row) in components.into_iter().take(component_count){for i in row{
+            b.charge(4,c)?;selected[i]=true;
+        }}
+        Ok((selected.into_iter().enumerate().filter_map(|(i,keep)|keep.then_some(i)).collect::<Vec<_>>(),unsupported,rejected))
+    })();
+    b.live_bytes=initial;
+    let (selected,unsupported,rejected)=computed?;
+    b.reserve(u64::try_from(selected.capacity())?.checked_mul(8).ok_or("E_LIMIT: exact selected Character face IDs")?)?;
+    Ok((selected,unsupported,rejected))
+}
+
 pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&Value,request:&Value,
     role:&str,p:&Policy,appearance:Option<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
@@ -265,7 +356,10 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         None=>false,
     };
     let max_sigma=positive(&request["maximumHeldoutRayErrorSigma"])?;
-    if count(&request["boundaryLoops"])?==0{return Err("E_TYPE: open depth reconstruction requires an admitted boundary".into());}
+    let selected_character_subset=request["retainObservedCharacterPatch"]==true&&request["keepIndependentlyObservedSubset"]==true;
+    if (!selected_character_subset||!request["boundaryLoops"].is_null())&&count(&request["boundaryLoops"])?==0{
+        return Err("E_TYPE: open depth reconstruction requires an admitted boundary".into());
+    }
     let selected=evidence.reports.iter().find(|r|r["source"].as_u64()==Some(primary as u64)&&r["partition"]=="fit")
         .ok_or("E_EVIDENCE: exact primary fitting view for a native open depth patch")?;
     let fit_state=selected["state"].as_str().filter(|state|matches!(*state,"source-asserted-measured"|"owned-inferred"))
@@ -429,6 +523,48 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         if entry.0>=2||entry.1==Some((a,z)){return Err("E_TOPOLOGY: actual open patch has incoherent shared edge incidence".into());}
         entry.0+=1;entry.1=Some((a,z));
     }}
+    let mut candidate_coverage=Value::Null;
+    if selected_character_subset{
+        let total=faces.len();
+        let (retained,unseen,contradicted)=measured_face_subset(&vertices,&faces,evidence,domain,&measured,&holding,
+            &registered_centers,count(&request["connectedComponents"])?,max_sigma,p,b,c)?;
+        let removed=total-retained.len();
+        candidate_coverage=json!({"fittedCandidateFaces":total,"retainedFittingRasterFaceIds":retained,
+            "omittedWithoutIndependentFirstHitFaces":unseen,"omittedContradictedByOriginalFaces":contradicted,
+            "omittedOtherIndependentlySupportedIslandFaces":removed.checked_sub(unseen+contradicted)
+                .ok_or("E_INVARIANT: exclusive observed patch candidate outcomes")?,
+            "omittedGeometryState":"not-constructed-in-retained-representation","wholeCharacterCoverageCertified":false});
+        if removed>0{
+            b.reserve(u64::try_from(vertices.len())?.checked_mul(144).and_then(|n|
+                n.checked_add(u64::try_from(retained.len()).ok()?.checked_mul(32)?))
+                .ok_or("E_LIMIT: old and compact Character measured patch arrays")?)?;
+            let mut remap=vec![usize::MAX;vertices.len()];
+            let mut next_vertices=Vec::new();let mut next_pixels=Vec::new();let mut next_support=Vec::new();
+            let mut next_faces=Vec::new();next_faces.try_reserve_exact(retained.len())?;
+            for id in retained{
+                b.charge(64,c)?;
+                let mut row=faces[id];
+                for v in &mut row{
+                    let old=*v;
+                    if remap[old]==usize::MAX{
+                        remap[old]=next_vertices.len();next_vertices.push(vertices[old]);
+                        next_pixels.push(fit_pixels[old]);next_support.push(std::mem::take(&mut multi_view_support[old]));
+                    }
+                    *v=remap[old];
+                }
+                next_faces.push(row);
+            }
+            vertices=next_vertices;fit_pixels=next_pixels;multi_view_support=next_support;faces=next_faces;
+            normals=vec![[0.;3];vertices.len()];
+            edges.clear();
+            for face in &faces{
+                b.charge(36,c)?;
+                let [a,z,u]=face.map(|v|vertices[v]);let normal=cross(sub(z,a),sub(u,a));
+                for &v in face{normals[v]=add(normals[v],normal);}
+                for k in 0..3{edges.entry(edge(face[k],face[(k+1)%3])).or_insert((0,None)).0+=1;}
+            }
+        }
+    }
     let boundary_edges=edges.values().filter(|(count,_)|*count==1).count();
     if boundary_edges==0{return Err("E_TOPOLOGY: independent open depth patch may not manufacture a closed surface".into());}
     for normal in &mut normals{
@@ -438,7 +574,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     }
     let retained_topology=if request["retainObservedCharacterPatch"]==true{
         let actual=crate::owned_surface::inspect_measured_open_topology(&vertices,&faces,b,c)?;
-        if actual[0]!=count(&request["connectedComponents"])? || actual[1]!=count(&request["boundaryLoops"])?
+        if actual[0]!=count(&request["connectedComponents"])?
+            || (!request["boundaryLoops"].is_null()&&actual[1]!=count(&request["boundaryLoops"])?)
             || (!request["genusSum"].is_null()&&actual[2]!=count(&request["genusSum"])?){
             return Err("E_UNACCEPTED: measured open Character patch disagrees with its enrolled topology".into());
         }
@@ -510,7 +647,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
         "reconstructionEvidence":{"schema":"asterion.open-depth-sheet-kept-observations/1","fittingView":primary,
             "fitMeasurementAuthority":fit_state,"maximumPortableUvProjectionErrorTexels":appearance.is_some().then_some(texel_error),
             "registeredOriginalAppearance":appearance,"fitPixels":fit_pixels,"multiViewPerVertex":multi_view_support,"heldoutHitsPerFace":checks,"maximumHeldoutRaySigma":max_error,
-            "faceIndexSpace":"original world patch; subsequent sourceFaces preserve lineage",
+            "fittingOriginalSubsetCoverage":candidate_coverage,
+            "faceIndexSpace":"retained original world patch; omitted candidates have no geometric authority",
             "canonicalFact":false,"unobservedRegionAuthority":"not constructed by this open depth operation"}});
     Ok(json!({"component":component,"exportEvidence":{"component":original["id"],"maximumHeldoutRayErrorSigma":max_sigma,
             "minimumFacingCosine":p.min_normal,"heldout":samples,"free":free,
@@ -810,6 +948,29 @@ mod tests{
         assert_eq!(result["report"]["boundaryEdges"],4);
         assert_eq!(result["component"]["triangles"].as_array().unwrap().len(),2);
         assert_eq!(result["report"]["eachTriangleIndependentlyObserved"],true);
+        // The fitting square still contains both triangles, but the held-out
+        // source only actually supports the first one in this narrower crop.
+        let mut cropped=Evidence{samples:evidence.samples.clone(),rays:evidence.rays.clone(),reports:evidence.reports.clone()};
+        cropped.samples.retain(|row|!row.heldout||row.pixel==0);
+        assert!(surface(&cropped,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());
+        let mut k01=request.clone();
+        k01["retainObservedCharacterPatch"]=json!(true);
+        k01["keepIndependentlyObservedSubset"]=json!(true);
+        k01["connectedComponents"]=json!(1);
+        k01["boundaryLoops"]=Value::Null;
+        let kept=surface(&cropped,&sources,domain,&prior,&k01,"fabric",&p,None,&mut b,&c).unwrap();
+        let part=&kept["component"];
+        let coverage=&part["reconstructionEvidence"]["fittingOriginalSubsetCoverage"];
+        assert_eq!(coverage["retainedFittingRasterFaceIds"],json!([0]));
+        assert_eq!(coverage["omittedWithoutIndependentFirstHitFaces"],1);
+        assert_eq!(part["reconstructionEvidence"]["fitPixels"],json!([0,4,1]));
+        assert_eq!(kept["report"]["verifiedObservedCharacterTopology"]["boundaryLoops"],1);
+        let vertices=array(&part["vertices"]).unwrap().iter().map(vector::<3>).collect::<Result<Vec<_>>>().unwrap();
+        let observed=observe_reopened(&kept["exportEvidence"],&vertices,&[[0,1,2]],&mut b,&c).unwrap();
+        assert_eq!(observed["strictInteriorHeldoutHitsPerDecodedFace"],json!([1]));
+        cropped.samples.retain(|row|!row.heldout);
+        assert!(surface(&cropped,&sources,domain,&prior,&k01,"fabric",&p,None,&mut b,&c).is_err());
+
         let mut partial=Evidence{samples:evidence.samples.clone(),rays:evidence.rays.clone(),reports:evidence.reports.clone()};
         partial.samples.retain(|sample|sample.heldout||sample.pixel!=4);
         assert!(surface(&partial,&sources,domain,&prior,&request,"fabric",&p,None,&mut b,&c).is_err());

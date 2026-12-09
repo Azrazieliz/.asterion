@@ -507,22 +507,23 @@ def prepare_metric_surface(source, identity, form, authorized):
             if completion is not None:
                 request["hiddenCompletions"]=completion
         else:
-            fields={"schema","fittingOriginalRoot","boundaryLoops","maximumPatchEdgeMetres","maximumHeldoutRayErrorSigma"}
-            options={"minimumOneSidedTangentSignalSigma","fittingViewFusion"}
+            fields={"schema","fittingOriginalRoot","maximumPatchEdgeMetres","maximumHeldoutRayErrorSigma"}
+            options={"boundaryLoops","minimumOneSidedTangentSignalSigma","fittingViewFusion"}
             if (not isinstance(patch,dict) or not fields<=set(patch) or set(patch)-fields-options
                     or patch["schema"]!="asterion.character-observed-original-metric-patch/1"
                     or not isinstance(patch["fittingOriginalRoot"],str)
-                    or components is None or type(patch["boundaryLoops"]) is not int
-                    or not 0<patch["boundaryLoops"]<=p["maximumFaces"]
+                    or ("boundaryLoops" in patch and (type(patch["boundaryLoops"]) is not int
+                        or not 0<patch["boundaryLoops"]<=p["maximumFaces"]))
                     or any(spec.get(field) is not None for field in ("hiddenCompletions","rig","measuredIndependentElements"))):
-                fail(fault,"An observed patch requires signed topology bounds and cannot assert hidden anatomy, a whole-body rig or closed-solid equipment extraction")
+                fail(fault,"An observed patch needs signed reconstruction bounds and cannot assert hidden anatomy, a whole-body rig or closed-solid equipment extraction")
             primary=[i for i,row in enumerate(entries) if row["evidenceRoot"]==patch["fittingOriginalRoot"] and row["role"]=="fit"]
             max_edge=finite(patch["maximumPatchEdgeMetres"]); max_error=finite(patch["maximumHeldoutRayErrorSigma"])
             if len(primary)!=1 or max_edge<=0 or max_error<=0:
                 fail(fault,"An observed patch needs a pinned fitting original, calibrated edge reach and independent first-hit bounds")
             request.update(mode="open-depth-patch",topologySource=primary[0],allowTriangularObservedCells=True,
-                retainObservedCharacterPatch=True,boundaryLoops=patch["boundaryLoops"],maximumPatchEdgeMetres=max_edge,
-                maximumHeldoutRayErrorSigma=max_error)
+                retainObservedCharacterPatch=True,keepIndependentlyObservedSubset=True,
+                connectedComponents=components if components is not None else 1,boundaryLoops=patch.get("boundaryLoops"),
+                maximumPatchEdgeMetres=max_edge,maximumHeldoutRayErrorSigma=max_error)
             if "minimumOneSidedTangentSignalSigma" in patch:
                 tangent=finite(patch["minimumOneSidedTangentSignalSigma"])
                 if tangent<=0:

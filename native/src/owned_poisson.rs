@@ -500,11 +500,13 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             remaining.vertices=remaining.vertices.checked_sub(array(&extracted["component"]["vertices"])?.len()).ok_or("E_LIMIT: retained explicit depth surface vertices")?;
             remaining.faces=remaining.faces.checked_sub(array(&extracted["component"]["triangles"])?.len()).ok_or("E_LIMIT: retained explicit depth surface faces")?;
             let keep_registered_uv=open&&!extracted["exportEvidence"]["registeredSourceAppearance"].is_null();
+            let verified_open=&extracted["report"]["verifiedObservedCharacterTopology"];
+            let admitted_open=|field:&str| if let Some(value)=verified_open.get(field){value.clone()}else{row[field].clone()};
             let requirements=json!({"component":component,"faceLabels":vec![role.clone();array(&extracted["component"]["triangles"])?.len()],
                 "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],
-                "connectedComponents":if open{row["connectedComponents"].clone()}else{extracted["report"]["connectedComponents"].clone()},
-                "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},
-                "genusSum":if open{row["genusSum"].clone()}else{extracted["report"]["genusSum"].clone()},
+                "connectedComponents":if open{admitted_open("connectedComponents")}else{extracted["report"]["connectedComponents"].clone()},
+                "boundaryLoops":if open{admitted_open("boundaryLoops")}else{json!(0)},
+                "genusSum":if open{admitted_open("genusSum")}else{extracted["report"]["genusSum"].clone()},
                 "uvMode":if keep_registered_uv{"preserve"}else{"recover"},
                 "solidBoundary":if open{Value::Null}else{json!("alternating-material-nesting")}});
             // Both measured open sheets and volumetric components can be
