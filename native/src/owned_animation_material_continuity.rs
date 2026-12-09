@@ -9,7 +9,7 @@ use std::collections::{BTreeMap,BTreeSet};
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
 struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
-struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>}
+struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>}
 impl Limits{
     fn read(value:&Value)->Result<Self>{
         let fields=value.as_object().map(|v|v.len());
@@ -18,13 +18,14 @@ impl Limits{
             (Some("asterion.native-revealed-material-continuity-policy/2"),Some(7))|
             (Some("asterion.native-revealed-material-continuity-policy/3"),Some(9))|
             (Some("asterion.native-revealed-material-continuity-policy/4"),Some(10))|
-            (Some("asterion.native-revealed-material-continuity-policy/5"),Some(12))=>{
-                let alpha_nodes=if matches!(fields,Some(10|12)){
+            (Some("asterion.native-revealed-material-continuity-policy/5"),Some(12))|
+            (Some("asterion.native-revealed-material-continuity-policy/6"),Some(14))=>{
+                let alpha_nodes=if matches!(fields,Some(10|12|14)){
                     let nodes=count(&value["maximumAlphaSearchNodes"])?;
                     if !(32..=4096).contains(&nodes){return Err("E_SCOPE: signed independent alpha inverse bounds".into());}
                     Some(nodes)
                 }else{None};
-                let linear=if matches!(fields,Some(9|10|12)){
+                let linear=if matches!(fields,Some(9|10|12|14)){
                     let output_error=finite(&value["maximumLinearOutputError"])?;
                     let nodes=count(&value["maximumLinearSearchNodes"])?;
                     if output_error<=0.||output_error>0.01||!(32..=4096).contains(&nodes){
@@ -42,13 +43,18 @@ impl Limits{
             },
             _=>return Err("E_SCOPE: signed revealed material continuity policy".into()),
         };
-        let neighbours=if fields==Some(12){
+        let neighbours=if matches!(fields,Some(12|14)){
             let limit=count(&value["maximumNeighbourCandidates"])?;
             if !(1..=65536).contains(&limit){return Err("E_SCOPE: signed material neighbourhood search bound".into());}
             Some(limit)
         }else{None};
+        let backing_samples=if fields==Some(14){
+            let limit=count(&value["maximumIsolatedBackingSamples"])?;
+            if !(1..=1048576).contains(&limit){return Err("E_SCOPE: signed independent backing sample bound".into());}
+            Some(limit)
+        }else{None};
         let out=Self{atlas:count(&value["maximumAtlasSamples"])?,window:count(&value["maximumWindowSamples"])?,
-            difference:finite(&value["maximumAppearanceDifference"])?,composite,neighbours};
+            difference:finite(&value["maximumAppearanceDifference"])?,composite,neighbours,backing_samples};
         if !(1..=1048576).contains(&out.atlas)||!(1..=1048576).contains(&out.window)||!(0. ..=2.).contains(&out.difference){
             return Err("E_SCOPE: bounded revealed material appearance and actual sample population".into());
         }Ok(out)
@@ -116,8 +122,8 @@ fn contains(r:Range,v:f64)->bool{r.defined&&r.low<=v&&v<=r.high}
 /// color-channel difference per original source pixel.
 struct Chart<'a>{region:&'a str,occluder:&'a str,artwork:&'a str,bounds:[f64;4],radius:f64,gradient:f64}
 impl<'a> Chart<'a>{
-    fn enrolled(value:&'a Value,width:usize,height:usize,b:&mut Budget<'_>)->Result<Vec<Self>>{
-        let rows=value.as_array().filter(|v|!v.is_empty()&&v.len()<=1024).ok_or("E_SCOPE: signed material charts")?;
+    fn enrolled(value:&'a Value,width:usize,height:usize,optional:bool,b:&mut Budget<'_>)->Result<Vec<Self>>{
+        let rows=value.as_array().filter(|v|(optional||!v.is_empty())&&v.len()<=1024).ok_or("E_SCOPE: signed material charts")?;
         let mut keys=BTreeSet::new();let mut result=Vec::with_capacity(rows.len());
         for row in rows{
             b.charge(96,0)?;
@@ -214,6 +220,87 @@ impl NeighbourObservation{
         }
         self.verified+=accepted;self.inconclusive+=unknown;self.largest=self.largest.max(largest);Ok(())
     }
+}
+struct Backing<'a>{
+    front:&'a str,region:&'a str,occluder:&'a str,artwork:&'a str,
+    rect:[usize;4],channels:usize,samples:&'a [Value],
+}
+impl Backing<'_>{
+    fn contains(&self,[x,y]:[usize;2])->bool{
+        x>=self.rect[0]&&x-self.rect[0]<self.rect[2]&&y>=self.rect[1]&&y-self.rect[1]<self.rect[3]
+    }
+}
+fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
+    let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
+        .ok_or("E_SCOPE: signed separately observed layers")?;
+    let mut total=0usize;let mut result=BTreeMap::new();
+    for row in rows{
+        b.charge(96,0)?;
+        if row.as_object().is_none_or(|v|v.len()!=9){return Err("E_BINDING: signed isolated layer descriptor".into());}
+        let id=label(&row["backingId"])?;let front=label(&row["frontRegion"])?;
+        let region=label(&row["region"])?;let occluder=label(&row["originalOccluder"])?;
+        let artwork=digest(&row["artworkSha256"])?;
+        let calibration=&row["independentCalibration"];
+        if calibration.as_object().is_none_or(|p|p.len()!=4)||calibration["partition"]!="protected-independent"
+            ||label(&calibration["evidenceRoot"])?=="self"||label(&calibration["revision"])?=="self"
+            ||digest(&calibration["mediaSha256"])?==artwork||front==region||region==occluder{
+            return Err("E_BINDING: protected original isolated layer separate from the animated composite".into());
+        }
+        let coords=row["sourceRect"].as_array().filter(|v|v.len()==4).ok_or("E_BINDING: exact measured layer rectangle")?;
+        let rect=[count(&coords[0])?,count(&coords[1])?,count(&coords[2])?,count(&coords[3])?];
+        let channels=count(&row["channels"])?;
+        if rect[2]==0||rect[3]==0||rect[0].checked_add(rect[2]).is_none_or(|r|r>width)
+            ||rect[1].checked_add(rect[3]).is_none_or(|r|r>height)||!matches!(channels,3|4){
+            return Err("E_BINDING: measured original layer rectangle and channels".into());
+        }
+        let samples=row["samples"].as_array().filter(|v|product(&[rect[2],rect[3],channels]).is_ok_and(|n|n==v.len()))
+            .ok_or("E_BINDING: exact native source sample extent for isolated layer")?;
+        total=total.checked_add(samples.len()).filter(|n|*n<=limit).ok_or("E_LIMIT: isolated layer sample grant")?;
+        for chunk in samples.chunks(256){b.charge(u64::try_from(chunk.len())?*8,0)?;for p in chunk{signed_unit(p)?;}}
+        if result.insert(id,Backing{front,region,occluder,artwork,rect,channels,samples}).is_some(){
+            return Err("E_BINDING: unique independent layer observation".into());
+        }
+    }
+    Ok(result)
+}
+fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
+    b:&mut Budget<'_>)->Result<Vec<f64>>{
+    if proof.as_object().is_none_or(|v|v.len()!=8)||proof["noInterveningLayers"]!=true||front["usesGeneratedBackground"]!=false{
+        return Err("E_BINDING: separately observed backing cannot reuse generated foreground paint or skip another layer".into());
+    }
+    let id=label(&proof["backingId"])?;
+    let region=label(&proof["region"])?;let occluder=label(&proof["originalOccluder"])?;
+    let foreground=label(&front["region"])?;
+    let layer=count(&proof["currentLayer"])?;
+    if layer>=count(&front["currentLayer"])?||layer>=count(&proof["originalCoverLayer"])?{
+        return Err("E_BINDING: actual compositor layer ordering and originally hidden backing".into());
+    }
+    let xy=proof["sourceCoordinate"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: exact source lattice backing coordinate")?;
+    let point=[count(&xy[0])?,count(&xy[1])?];
+    let mut found=None;
+    for (candidate,entry) in observations{
+        b.charge(32,0)?;
+        if entry.front==foreground&&entry.region==region&&entry.occluder==occluder&&entry.artwork==source
+            &&entry.channels==channels&&entry.contains(point){
+            if found.is_some(){return Err("E_BINDING: ambiguous independently observed lower layer coverage".into());}
+            found=Some((*candidate,entry));
+        }
+    }
+    let (observed_id,observed)=found.ok_or("E_BINDING: no exact independently observed source sample for lower layer")?;
+    if id!=observed_id{return Err("E_BINDING: exact lower layer authority differs from compositor receipt".into());}
+    let opacity=finite(&proof["surfaceOpacity"])?;
+    if !(0. ..=1.).contains(&opacity)||opacity==0.||channels==3&&opacity!=1.{
+        return Err("E_BINDING: actual effective lower layer opacity in its native channel model".into());
+    }
+    let [x,y,w,h]=observed.rect;
+    let offset=(point[1]-y)*w+point[0]-x;let plane=w*h;
+    let mut values=Vec::with_capacity(channels);
+    for channel in 0..channels{
+        let raw=signed_unit(&observed.samples[channel*plane+offset])?;
+        values.push(if channel==3{2.*(opacity*((raw+1.)/2.))-1.}else{raw});
+    }
+    if channels==4&&values[3]== -1.{return Err("E_BINDING: fully transparent backing was not independently sampled as a visible contributor".into());}
+    Ok(values)
 }
 fn signed_unit(v:&Value)->Result<f64>{
     let v=finite(v)?;
@@ -491,9 +578,21 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
         return Ok(0);
     }
     let chart_bytes=if limits.neighbours.is_some(){
-        let charts=policy["coordinateCharts"].as_array().filter(|r|!r.is_empty()&&r.len()<=1024)
+        let charts=policy["coordinateCharts"].as_array().filter(|r|(limits.backing_samples.is_some()||!r.is_empty())&&r.len()<=1024)
             .ok_or("E_SCOPE: bounded signed material chart workspace")?;
         u64::try_from(charts.len())?.checked_mul(1536).ok_or("E_LIMIT: material chart workspace")?
+    }else{0};
+    let backing_bytes=if let Some(limit)=limits.backing_samples{
+        let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
+            .ok_or("E_SCOPE: bounded independent backing workspace")?;
+        let mut count=0usize;
+        for row in rows{
+            b.charge(16,0)?;
+            count=count.checked_add(row["samples"].as_array().ok_or("E_BINDING: isolated layer original samples")?.len())
+                .filter(|n|*n<=limit).ok_or("E_LIMIT: bounded isolated backing sample extent")?;
+        }
+        u64::try_from(count)?.checked_mul(64).and_then(|n|n.checked_add(u64::try_from(rows.len()).ok()?.checked_mul(1024)?))
+            .ok_or("E_LIMIT: independently observed lower layer workspace")?
     }else{0};
     let previous=if prior.is_null(){0}else{prior["entries"].as_array().filter(|v|v.len()<=limits.atlas)
         .ok_or("E_BINDING: bounded authentic prior material atlas")?.len()};
@@ -515,7 +614,7 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
     }
     u64::try_from(previous.checked_add(samples).ok_or("E_LIMIT: material atlas workspace extent")?)?
         .checked_mul(4096).and_then(|n|n.checked_add(u64::try_from(pigment_laws).ok()?.checked_mul(768)?))
-        .and_then(|n|n.checked_add(chart_bytes)).and_then(|n|n.checked_add(65536))
+        .and_then(|n|n.checked_add(chart_bytes)).and_then(|n|n.checked_add(backing_bytes)).and_then(|n|n.checked_add(65536))
         .ok_or_else(||"E_LIMIT: actual revealed material workspace".into())
 }
 
@@ -533,9 +632,10 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let v2=limits.composite.is_some();
     let v3=limits.composite.is_some_and(|v|v.linear.is_some());
     let v4=limits.composite.is_some_and(|v|v.alpha_nodes.is_some());
-    let v5=limits.neighbours.is_some();
+    let v5=limits.neighbours.is_some();let v6=limits.backing_samples.is_some();
     let sample_schema=if v2{"asterion.native-artwork-revealed-material-samples/2"}else{"asterion.native-artwork-revealed-material-samples/1"};
-    let frontier_schema=if v5{"asterion.native-committed-material-frontier/5"}
+    let frontier_schema=if v6{"asterion.native-committed-material-frontier/6"}
+        else if v5{"asterion.native-committed-material-frontier/5"}
         else if v4{"asterion.native-committed-material-frontier/4"}
         else if v3{"asterion.native-committed-material-frontier/3"}else if v2{
         "asterion.native-committed-material-frontier/2"
@@ -546,7 +646,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         return Err("E_BINDING: actual revealed artwork committed sample domain".into());
     }
     let source=digest(&input["sourceSha256"])?;
-    let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,b)?}else{Vec::new()};
+    let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,v6,b)?}else{Vec::new()};
+    let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,b)).transpose()?.unwrap_or_default();
     let mut neighbours=NeighbourObservation::default();
     let plane=product(&[width,height])?;
     let original=if v2{
@@ -584,7 +685,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let origin=offset.checked_sub(skip).ok_or("E_CLOCK: artwork material observation cannot use uncommitted preroll")?;
     if rows.len()<skip+append||rows.len()>frames{return Err("E_BINDING: actual material sample frame coverage".into());}
     let mut total=0usize;let mut comparable=0usize;let mut repeated=0usize;let mut reappeared=0usize;let mut skipped=0usize;
-    let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;
+    let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;let mut separated_layers=0usize;
     for (local,row) in rows.iter().enumerate(){
         b.charge(64,0)?;
         let frame=origin.checked_add(local).ok_or("E_LIMIT: material source frame clock")?;
@@ -612,17 +713,28 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                     observed.push(value);
                 }
                 let shared=sample["usesGeneratedBackground"].as_bool().ok_or("E_BINDING: actual compositor background provenance")?;
-                let mut background=Vec::with_capacity(channels);
-                for ch in 0..channels{
-                    background.push(if shared{generated[ch]}else{
-                        signed_unit(&original.ok_or("E_BINDING: verified original artwork")?[ch*plane+index])?
-                    });
+                let backing=&sample["isolatedBacking"];
+                let mut background=if backing.is_null(){Vec::with_capacity(channels)}else{
+                    if !v6{return Err("E_SCOPE: independently observed layers require signed backing authority".into());}
+                    backing_sample(&backings,backing,sample,source,channels,b)?
+                };
+                if backing.is_null(){
+                    for ch in 0..channels{
+                        background.push(if shared{generated[ch]}else{
+                            signed_unit(&original.ok_or("E_BINDING: verified original artwork")?[ch*plane+index])?
+                        });
+                    }
                 }
                 match compare_composite(sample,&generated,&observed,&background,opacity,calibration,b)?{
                     Some(enclosure)=>{
                         if opacity!=1.||pigmentation!=0||!fully_visible(&generated,channels){composited+=1;}
                         if v3&&sample["pigmentLaws"][0]["units"]=="linear-rgb"{nonlinear+=1;}
                         if v4&&channels==4{independently_observed_alpha+=1;}
+                        if !backing.is_null(){
+                            let front=if channels==4{alpha_unit(Range::exact(generated[3])).mul(Range::exact(opacity))}
+                                else{Range::exact(opacity)};
+                            if front.high<1.{separated_layers+=1;}
+                        }
                         // Keep the inverse enclosure, not the renderer's proposed raw colour.
                         comparable+=1;
                         if let Some(max_candidates)=limits.neighbours{
@@ -685,6 +797,11 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
             "searchesBeyondSignedCandidateBudget":neighbours.bounded_out,"maximumDirectedDriftBound":neighbours.largest,
             "premise":"same source artwork, original material/occluder chart and independently enrolled L-infinity spatial envelope",
             "samplesNotEquatedAsSameExactCoordinate":true});
+    }
+    if v6{
+        observation["schema"]=json!("asterion.native-committed-material-continuity-observation/6");
+        observation["separatelyObservedBackingComparisons"]=json!(separated_layers);
+        observation["unobservedLowerLayersNotReconstructed"]=json!(true);
     }
     Ok((json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
         "extent":[channels,height,width],"policy":policy,"entries":entries}),observation))
@@ -930,6 +1047,46 @@ mod compositor_tests{
         let (_,receipt)=observe(&restricted,&next,&prior,pixels(0.26).as_array().unwrap(),&original,[3,3,2,1],[2,2,1],&mut b).unwrap();
         assert_eq!(receipt["localNoncoincidentNeighbourhood"]["verifiedPairs"],0);
         assert_eq!(receipt["localNoncoincidentNeighbourhood"]["searchesBeyondSignedCandidateBudget"],1);
+    }
+
+    #[test]
+    fn isolated_lower_layer_is_reopened_from_its_own_original_before_separation(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/6",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.001,
+            "minimumEffectiveOpacity":0.1,"maximumSourceUncertainty":0.000001,
+            "maximumPigmentLawsPerSample":6,"maximumLinearOutputError":0.00000000001,
+            "maximumLinearSearchNodes":256,"maximumAlphaSearchNodes":512,"maximumNeighbourCandidates":16,
+            "coordinateCharts":[],"maximumIsolatedBackingSamples":4,
+            "isolatedBackings":[{"backingId":"isolated-rear-cloth","frontRegion":"ribbon","region":"rear-cloth",
+                "originalOccluder":"original-front","artworkSha256":"a".repeat(64),"sourceRect":[0,0,1,1],
+                "channels":4,"samples":[-0.5,0.75,0.,-0.5],"independentCalibration":{
+                    "evidenceRoot":"calibration/isolated-original","revision":"isolated-original-revision",
+                    "mediaSha256":"b".repeat(64),"partition":"protected-independent"}}]});
+        let original=json!({"shape":[1,4,1,1],"values":[0.,0.,0.,1.]});
+        let witness=json!({"region":"ribbon","originalOccluder":"original-front","sourceCoordinate":[0.,0.],
+            "pixelIndex":0,"completionWasGenerated":true,"completionSample":[0.5,-0.25,0.25,0.],
+            "currentLayer":2,"surfaceOpacity":0.5,"usesGeneratedBackground":false,"pigmentOperationCount":0,"pigmentLaws":[],
+            "isolatedBacking":{"backingId":"isolated-rear-cloth","region":"rear-cloth","originalOccluder":"original-front",
+                "sourceCoordinate":[0,0],"currentLayer":1,"originalCoverLayer":4,"surfaceOpacity":1.,"noInterveningLayers":true}});
+        let mut input=json!({"schema":"asterion.native-artwork-revealed-material-samples/2",
+            "sourceSha256":"a".repeat(64),"frames":[{"frame":0,"sampleCount":1,"samples":[witness]}]});
+        // Upper effective alpha = .25, lower = .25, resulting alpha
+        // .4375. Colors below are exact rational expectations, not sampled
+        // from the verifier or flattened original.
+        let actual=json!([(1./14.),(5./28.),(1./7.),-0.125]);
+        let (_,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).unwrap();
+        assert_eq!(receipt["separatelyObservedBackingComparisons"],1);
+        assert_eq!(receipt["recoveredIndependentAlphaSamples"],1);
+        let reused_flattened_original=json!([0.125,-0.0625,0.0625,1.]);
+        assert!(observe(&policy,&input,&Value::Null,reused_flattened_original.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).is_err());
+        input["frames"][0]["samples"][0]["isolatedBacking"]["sourceCoordinate"]=json!([1,0]);
+        assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).is_err());
+        input["frames"][0]["samples"][0]["isolatedBacking"]["sourceCoordinate"]=json!([0,0]);
+        input["frames"][0]["samples"][0]["isolatedBacking"]["noInterveningLayers"]=json!(false);
+        assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).is_err());
     }
 
 }

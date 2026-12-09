@@ -811,14 +811,81 @@ def _raster_functions(functions, define, call, plan, policy):
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
-    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5"))
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6"))
+    isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
+    if isolated_backings:
+        # The lower layer is the immediately underlying actual moved region.
+        # An independently measured patch is not a new guess from the flattened
+        # completion, and its unsupported neighbouring pixels stay unresolved.
+        lower=V("lower")
+        rect=G(V("item"),"/sourceRect")
+        metadata=[{k:v for k,v in row.items() if k not in ("samples","independentCalibration")} for row in isolated_backings]
+        matches=Filter(C(metadata),Both(
+            Q("eq",G(V("item"),"/frontRegion"),G(V("front"),"/cell/region")),
+            Q("eq",G(V("item"),"/region"),G(lower,"/cell/region")),
+            Q("eq",G(V("item"),"/originalOccluder"),G(V("cover"),"/cell/region")),
+            Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256")),
+            Q("eq",G(V("item"),"/channels"),C(channels)),
+            Q("ge",V("x"),At(rect,C(0))),Q("lt",V("x"),Z("add",At(rect,C(0)),At(rect,C(2)))),
+            Q("ge",V("y"),At(rect,C(1))),Q("lt",V("y"),Z("add",At(rect,C(1)),At(rect,C(3))))))
+        # Select lazily into a signed tile's authored row. The symbolic
+        # evaluator copies values, so never materialize every measured tile
+        # (or every channel plane) on each output pixel.
+        def backing_row(tile,y0,y1):
+            x0,start,w,h=tile["sourceRect"]
+            if y1-y0==1:
+                return C([[tile["samples"][ch*w*h+y0*w+x] for ch in range(tile["channels"])] for x in range(w)])
+            pivot=y0+(y1-y0)//2
+            return T(Q("lt",V("y"),C(start+pivot)),backing_row(tile,y0,pivot),backing_row(tile,pivot,y1))
+        # Branch on the exact matched tile instead of comparing string keys
+        # with the native arithmetic ordering operation.
+        def exact_backing_tile(tiles):
+            if len(tiles)==1:
+                return backing_row(tiles[0],0,tiles[0]["sourceRect"][3])
+            pivot=len(tiles)//2
+            left=[tile["backingId"] for tile in tiles[:pivot]]
+            return T(Q("in",G(V("chart"),"/backingId"),C(left)),
+                exact_backing_tile(tiles[:pivot]),exact_backing_tile(tiles[pivot:]))
+        observed=At(exact_backing_tile(isolated_backings),
+            Z("sub",V("x"),At(G(V("chart"),"/sourceRect"),C(0))))
+        rgba_observed=Map(Range(C(0),C(channels)),T(Q("eq",V("item"),C(3)),
+            A("sub",A("mul",C(2.),A("mul",V("lowerOpacity"),A("div",A("add",At(V("observed"),C(3)),C(1.)),C(2.)))),C(1.)),
+            At(V("observed"),V("item")))) if channels==4 else V("observed")
+        read_backing=L([("charts",matches)],T(Q("eq",Len(V("charts")),C(1)),L([
+            ("chart",At(V("charts"),C(0))),("observed",observed),
+            ("effective",rgba_observed)],
+            T(Q("gt",At(V("effective"),C(3)),C(-1.)) if channels==4 else C(True),
+                R(values=V("effective"),proof=R(backingId=G(V("chart"),"/backingId"),region=G(lower,"/cell/region"),
+                    originalOccluder=G(V("cover"),"/cell/region"),sourceCoordinate=List(V("x"),V("y")),
+                    currentLayer=G(lower,"/cell/layer"),originalCoverLayer=G(V("cover"),"/cell/layer"),
+                    surfaceOpacity=V("lowerOpacity"),noInterveningLayers=C(True))),C(None))),C(None)))
+        eligible=L([("position",L([("hit",lower)],source_position)),
+            ("cover",T(inside,call("hit",V("originalCells"),V("position")),C(None))),
+            ("lowerOpacity",G(lower,"/cell/opacity")),
+            ("xFloor",A("floor",At(V("position"),C(0)))),("yFloor",A("floor",At(V("position"),C(1)))),
+            ("x",_integer(V("xFloor"))),("y",_integer(V("yFloor")))],
+            T(Both(Q("ne",V("cover"),C(None)),Q("ne",G(V("cover"),"/cell/region",C(None)),G(lower,"/cell/region")),
+                Q("ge",G(V("cover"),"/cell/opacity",C(None)),C(1.)),
+                Q("gt",G(V("cover"),"/cell/layer",C(-1)),G(lower,"/cell/layer")),
+                Q("eq",At(V("position"),C(0)),V("xFloor")),Q("eq",At(V("position"),C(1)),V("yFloor")),
+                Q("eq",Len(G(lower,"/cell/pigment")),C(0)),
+                Q("ge",V("lowerOpacity"),C(1.)) if channels==3 else Q("gt",V("lowerOpacity"),C(0.)),
+                # No unobserved, distinct lower layer beneath the isolated backing.
+                Q("eq",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(lower,"/cell/layer"))),V("point")),C(None))),
+                read_backing,C(None)))
+        define("isolated-backing",["front","cells","originalCells","source","point"],L([
+            ("lower",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(V("front"),"/cell/layer"))),V("point")))],
+            T(Q("ne",lower,C(None)),eligible,C(None))))
     material_payload=R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
         sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
         completionWasGenerated=C(True),completionSample=V("generated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
-        pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),usesGeneratedBackground=Q("ne",V("originalHit"),C(None)))
+        pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),
+        usesGeneratedBackground=Both(Q("eq",V("isolatedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))
     if composite_receipts:
         material_payload=Merge(material_payload,R(pigmentLaws=Map(G(V("hit"),"/cell/pigment"),R(value=G(V("item"),"/value"),units=G(V("item"),"/units"),
                 operator=G(V("item"),"/operator"),boundary=G(V("item"),"/boundary"),composition=G(V("item"),"/composition")))))
+    if isolated_backings:
+        material_payload=Merge(material_payload,R(isolatedBacking=G(V("isolatedBacking"),"/proof",C(None))))
     warped = L([("position", source_position), ("visible", T(inside, call("hit", V("originalCells"), V("position")), C(None))),
         ("region", G(V("hit"), "/cell/region")),
         ("visibleCentre", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")))),
@@ -831,14 +898,18 @@ def _raster_functions(functions, define, call, plan, policy):
             Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)))),
         ("revealedMaterial",Both(Q("eq",V("known"),C(False)),Q("ne",V("visible"),C(None)),
             Q("ne",G(V("visible"),"/cell/region",C(None)),V("region")),
-            Q("eq",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),
+            Q("ge",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),
             Q("gt",G(V("visible"),"/cell/layer",C(-1)),G(V("hit"),"/cell/layer")))),
         ("inferredReason", T(V("known"), C(None),T(V("revealedMaterial"),C("newly-revealed-originally-occluded-material"),
             T(V("visibleCentre"),C("occlusion-crosses-source-filter-footprint"),C("no-observed-source-at-inverse-coordinate"))))),
         ("sample", T(V("stationary"),V("original"),T(V("known"),call("bilinear-visible",V("source"),V("taps")), V("generated")))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
-        ("background", T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated"))),
         ("alpha", A("mul", G(V("hit"), "/cell/opacity"), A("div", A("add", At(V("sample"), C(3)), C(1.0)), C(2.0))) if channels == 4 else G(V("hit"), "/cell/opacity")),
+        ("isolatedBacking",T(Both(V("revealedMaterial"),Q("lt",V("alpha"),C(1.0))),
+            call("isolated-backing",V("hit"),V("cells"),V("originalCells"),V("source"),V("point")),C(None))
+            if isolated_backings else C(None)),
+        ("background", T(Q("ne",V("isolatedBacking"),C(None)),G(V("isolatedBacking"),"/values"),
+            T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated")))),
         ("backgroundAlpha", A("div", A("add", At(V("background"), C(3)), C(1.0)), C(2.0)) if channels == 4 else C(1.0)),
         ("outputAlpha", A("add", V("alpha"), A("mul", A("sub", C(1.0), V("alpha")), V("backgroundAlpha"))))],
         R(values=T(V("unchanged"), V("original"), Map(Range(C(0), C(channels)), T(Q("eq", V("channel"), C(3)), A("sub", A("mul", C(2.0), V("outputAlpha")), C(1.0)),
