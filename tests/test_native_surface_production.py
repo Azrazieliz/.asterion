@@ -285,3 +285,66 @@ def test_d09_reconstructs_then_keeps_independent_closed_original_depth_through_s
         with pytest.raises(Exception,match=truth["contradictoryOrStaleCorrectionError"]):
             execute(session,scenario["contradictoryOrStaleCorrectionInputs"])
         assert session.request({"method":"capabilities"})["revision"]==revision
+
+
+def test_selected_rgbd_scene_reopens_colored_components_without_a_prompt_or_scene_preset(surface_case):
+    """Future ordinary workflow qualification with owner-enrolled RGB-D originals."""
+    import numpy as np
+    from asterion.owned.contracts import Budget
+    from asterion.owned.independent_glb import IndependentGLB
+
+    case=surface_case
+    inputs=case.get("selectedRgbdWorkflowInputs")
+    expected=case["truth"].get("selectedRgbdWorkflow")
+    if not isinstance(inputs,dict) or not isinstance(expected,dict):
+        raise OwnedFault("unacquired_acceptance_case",
+            "Selected RGB-D workflow needs actual signed fit/check captures and independent world-ray/color observations")
+    assert inputs["directDepthPreset"]=="selected-depth" and inputs.get("instruction","")==""
+    assert inputs.get("solidReconstruction") is None and inputs.get("directDepthConstruction") is None
+    with case["library"].open(case["owner"],**case["ownerOptions"]) as session:
+        before=session.request({"method":"capabilities"})["revision"]
+        result=session.request({"method":"nativeInvoke","operation":case["operation"],"inputs":deepcopy(inputs),
+            "seed":case["seed"],"budget":case["budget"]})["result"]
+        assert before==session.request({"method":"capabilities"})["revision"]
+    assert result["state"]=="unaccepted-candidate" and len(result["artifacts"])==1
+    construction=next(row["payload"] for row in result["objects"] if row["id"]==result["construction"])
+    assert construction["learnedProposalUsed"] is False
+    source_rows=construction["automaticDepthSourcePlan"]["components"]
+    assert {row["component"] for row in source_rows}==set(expected["sourceComponents"])
+    for row in source_rows:
+        ground=expected["sourceComponents"][row["component"]]
+        assert set(row["fittingCaptureSha256"])==set(ground["fitSha256"])
+        assert set(row["heldoutCaptureSha256"])==set(ground["heldoutSha256"])
+        assert not set(row["fittingCaptureSha256"]) & set(row["heldoutCaptureSha256"])
+    artifact=result["artifacts"][0]
+    raw=bytes(artifact["bytes"]["nativeBytes"])
+    assert sha256(raw).hexdigest()==artifact["sha256"]
+    budget=Budget(expected["readerMemoryBytes"],expected["readerWork"],0)
+    with IndependentGLB(raw,budget,maximum_nodes=expected["maximumNodes"],
+            maximum_vertices=expected["maximumVertices"],maximum_triangles=expected["maximumTriangles"]) as reader:
+        pose=reader.pose(include_geometry=True)
+        for ray in expected["independentRays"]:
+            nearest=None
+            origin,direction=map(np.asarray,(ray["originMetres"],ray["direction"]))
+            for primitive in pose["primitives"]:
+                node=reader.document["nodes"][primitive["node"]]
+                gltf=reader.document["meshes"][node["mesh"]]["primitives"][primitive["primitive"]]
+                colors=reader.accessor(gltf["attributes"]["COLOR_0"]) if "COLOR_0" in gltf["attributes"] else None
+                positions=primitive["actualPositions"]
+                index=primitive["actualIndices"]
+                budget.charge(work=len(index)*64)
+                for i in range(0,len(index),3):
+                    a,z,q=(np.asarray(positions[v]) for v in index[i:i+3])
+                    matrix=np.column_stack((z-a,q-a,-direction))
+                    if abs(np.linalg.det(matrix))<1e-12:
+                        continue
+                    u,v,t=np.linalg.solve(matrix,origin-a)
+                    if min(1-u-v,u,v)<-1e-9 or t<=0. or nearest is not None and t>=nearest[0]:
+                        continue
+                    rgb=None if colors is None else sum((weight*np.asarray(colors[index[i+j]][:3])
+                              for j,weight in enumerate((1-u-v,u,v))),start=np.zeros(3))
+                    nearest=(t,node["name"],rgb)
+            assert nearest is not None and nearest[1]==ray["component"] and nearest[2] is not None
+            assert ray["tRange"][0]<=nearest[0]<=ray["tRange"][1]
+            assert all(lo<=channel<=hi for channel,(lo,hi) in zip(nearest[2],ray["linearRgbBands"],strict=True))
+    assert {ray["component"] for ray in expected["independentRays"]}==set(expected["sourceComponents"])
