@@ -312,7 +312,28 @@ fn face_alpha_at(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Op
 /// heterogeneous/undecoded alpha support stays unresolved unless the
 /// complete admitted material envelope is on one side of the cutoff.
 #[derive(Clone,Copy)]
-struct FaceAlphaSource<'a>{owner:&'a Value,ordinal:usize,bound:BoundAlpha<'a>,offset:Option<[Range;2]>}
+struct FaceAlphaSource<'a>{
+    owner:&'a Value,ordinal:usize,bound:BoundAlpha<'a>,
+    offsets:Option<&'a [Value]>,
+}
+impl FaceAlphaSource<'_>{
+    fn offset_on_cell(&self,key:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
+        let Some(keys)=self.offsets else{return Ok(None);};
+        let first=keys.get(key).ok_or("E_CLOCK: retained ray material cell does not exist")?;
+        let last=keys.get(key+1).unwrap_or(first);
+        let mut output=[ZERO;2];
+        for (i,d) in output.iter_mut().enumerate(){
+            b.charge(32,c)?;
+            let a=f64::from(real(&first[i])? as f32);let z=f64::from(real(&last[i])? as f32);
+            // Both enrolled interpolants (linear and monotone Hermite
+            // ease-in/out) are convex combinations on one interval. The
+            // terminal key uses a singleton; no unrelated frame enters.
+            let round=(1.+a.abs().max(z.abs()))*16.*f64::from(f32::EPSILON);
+            *d=Range::interval(a.min(z),a.max(z)).add(Range::interval(-round,round));
+        }
+        Ok(Some(output))
+    }
+}
 pub(super) struct MaskTimeline<'a>{
     tracks:Vec<Option<&'a [Value]>>,changes:Vec<bool>,alpha:Vec<AlphaSupport>,double_sided:Vec<bool>,
     sources:Vec<FaceAlphaSource<'a>>,
@@ -357,7 +378,7 @@ impl<'a> MaskTimeline<'a>{
                 }
             }
             let extent=std::array::from_fn(|k|Range::interval(low[k],high[k]));
-            if moved_uv.insert((id,size(&row["material"])?),extent).is_some(){
+            if moved_uv.insert((id,size(&row["material"])?),(extent,offsets.as_slice())).is_some(){
                 return Err("E_BINDING: conflicting actual native UV-offset authorship".into());
             }
         }
@@ -414,9 +435,9 @@ impl<'a> MaskTimeline<'a>{
             let bound=if let Some(slot)=target{*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?}else{BoundAlpha::Solid};
             double_sided.push(target.and_then(|slot|materials.get(slot)).is_some_and(|row|
                 row.get("gltf").filter(|v|v.is_object()).unwrap_or(row)["doubleSided"]==true));
-            let offset=target.and_then(|slot|moved_uv.get(&(name,slot)).copied());
-            alpha.push(face_alpha(owner,face,bound,offset,b,c)?);
-            sources.push(FaceAlphaSource{owner,ordinal:face,bound,offset});
+            let track=target.and_then(|slot|moved_uv.get(&(name,slot)).copied());
+            alpha.push(face_alpha(owner,face,bound,track.map(|(extent,_)|extent),b,c)?);
+            sources.push(FaceAlphaSource{owner,ordinal:face,bound,offsets:track.map(|(_,keys)|keys)});
             let curve=target.and_then(|slot|curves.get(&(name,slot)).map(|&keys|(slot,keys)));
             if let Some((slot,_))=curve{
                 if applicable.insert((name,slot)){b.reserve(144)?;}
@@ -436,7 +457,8 @@ impl<'a> MaskTimeline<'a>{
         let global=self.alpha(face,key);
         if global!=AlphaSupport::Unresolved{return Ok(global);}
         let source=self.sources.get(face).ok_or("E_BINDING: actual ray must identify a native source triangle")?;
-        face_alpha_at(source.owner,source.ordinal,source.bound,source.offset,Some(weights),b,c)
+        let offset=source.offset_on_cell(key,b,c)?;
+        face_alpha_at(source.owner,source.ordinal,source.bound,offset,Some(weights),b,c)
     }
     fn hidden(&self,face:usize,key:usize)->bool{self.alpha(face,key)==AlphaSupport::Hidden}
 }
@@ -837,6 +859,18 @@ mod tests{
 #[cfg(test)]
 mod actual_ray_mask_fixtures{
     use super::*;
+    #[test]
+    fn texture_scroll_is_bounded_by_its_actual_two_retained_keys()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let keyframes=json!([[0.,0.],[0.0625,0.125],[5.,7.]]);
+        let face=FaceAlphaSource{owner:&Value::Null,ordinal:0,bound:BoundAlpha::Solid,
+            offsets:Some(keyframes.as_array().unwrap())};
+        let first=face.offset_on_cell(0,&mut b,&c)?.unwrap();
+        assert!(first[0].low<=0.&&first[0].high>=0.0625&&first[0].high<0.063);
+        let terminal=face.offset_on_cell(2,&mut b,&c)?.unwrap();
+        assert!(terminal[1].low<7.&&terminal[1].high>7.&&terminal[1].low>6.999);
+        Ok(())
+    }
     #[test]
     fn actual_ray_can_prove_distinct_solid_and_clear_charts_on_one_masked_face()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
