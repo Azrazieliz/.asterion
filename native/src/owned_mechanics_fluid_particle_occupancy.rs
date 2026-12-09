@@ -72,8 +72,8 @@ fn cap(mut corners:Vec<RationalVertex>,axis:usize,keep:Ordering,b:&mut Budget,c:
     for i in lower{append(&mut result,&corners[i],b,c)?;}
     Ok(result)
 }
-fn clip(shell:Shell,axis:usize,level:f64,keep:Ordering,b:&mut Budget,c:&AtomicBool)->Result<Shell>{
-    let plane=RationalPlane::axis(axis,level,b,c)?;
+fn clip(shell:Shell,axis:usize,level:f64,shift:f64,keep:Ordering,b:&mut Budget,c:&AtomicBool)->Result<Shell>{
+    let plane=RationalPlane::axis_pullback(axis,level,shift,b,c)?;
     b.reserve(plane.resident_bytes()?)?;
     let mut clipped=Vec::new();let mut vertices=BTreeSet::new();
     let mut any_inside=false;let mut any_outside=false;
@@ -145,9 +145,14 @@ fn observed_volume(shell:&Shell,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     Ok(Range::interval(v.low.max(0.),v.high))
 }
 pub(in super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    sample_translated(triangles,column,[0.;2],b,c)
+}
+fn sample_translated(triangles:&[Triangle],column:Column,offset:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Range>{
     column.check()?;
     if triangles.len()<4{return Err("E_BINDING: independently closed original immersion shell before column clipping".into());}
     b.with_live_scope(|b|{
+        let bounds:[[Range;2];2]=std::array::from_fn(|i|column.extents[i].map(|v|Range::exact(v).sub(Range::exact(offset[i]))));
+        if bounds.iter().flatten().any(|r|!r.defined){return Err("E_NUMERIC: directed rigid column pullback boundaries".into());}
         let mut inside=true;
         let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
         for point in triangles.iter().flatten(){
@@ -155,13 +160,15 @@ pub(in super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget
             for (i,&axis) in column.axes.iter().enumerate(){
                 if !point[axis].is_finite(){return Err("E_TYPE: actual finite immersed source geometry".into());}
                 low[i]=low[i].min(point[axis]);high[i]=high[i].max(point[axis]);
-                inside&=column.extents[i][0]<=point[axis]&&point[axis]<=column.extents[i][1];
+                inside&=bounds[i][0].high<=point[axis]&&point[axis]<=bounds[i][1].low;
             }
         }
-        if (0..2).any(|i|high[i]<=column.extents[i][0]||low[i]>=column.extents[i][1]){
+        if (0..2).any(|i|high[i]<=bounds[i][0].low||low[i]>=bounds[i][1].high){
             return Ok(Range::exact(0.));
         }
         if inside{return super::volume(triangles,b,c);}
+        // Exact pullback into the original geometry avoids deforming
+        // differently rounded vertices under a common world translation.
         b.reserve(bytes(triangles.len(),128)?)?;
         let mut shell=Vec::new();
         for face in triangles{
@@ -172,9 +179,9 @@ pub(in super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget
             shell.push(poly);
         }
         for i in 0..2{
-            shell=clip(shell,column.axes[i],column.extents[i][0],Ordering::Greater,b,c)?;
+            shell=clip(shell,column.axes[i],column.extents[i][0],offset[i],Ordering::Greater,b,c)?;
             if shell.is_empty(){return Ok(Range::exact(0.));}
-            shell=clip(shell,column.axes[i],column.extents[i][1],Ordering::Less,b,c)?;
+            shell=clip(shell,column.axes[i],column.extents[i][1],offset[i],Ordering::Less,b,c)?;
             if shell.is_empty(){return Ok(Range::exact(0.));}
         }
         observed_volume(&shell,b,c)
@@ -184,6 +191,10 @@ pub(in super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget
 /// is accounted for against the independently measured entire source shell.
 pub(in super::super) fn partition(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
+    partition_translated(triangles,columns,whole,maximum_residual,None,b,c)
+}
+pub(in super::super) fn partition_translated(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
+    translation:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
     if columns.is_empty()||!whole.defined||whole.low<=0.||!maximum_residual.is_finite()||maximum_residual<=0.{
         return Err("E_BINDING: independently enrolled source volume and finite matched column occupancy".into());
     }
@@ -198,7 +209,12 @@ pub(in super::super) fn partition(triangles:&[Triangle],columns:&[Column],whole:
                 return Err("E_EVIDENCE: native displaced liquid columns double-own actual world area".into());
             }
         }
-        let observed=sample(triangles,col,b,c)?;
+        let mut offset=[0.;2];
+        if let Some((axis,shift))=translation{
+            let i=col.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: native rigid translation must lie on an enrolled horizontal column axis")?;
+            offset[i]=shift;
+        }
+        let observed=sample_translated(triangles,col,offset,b,c)?;
         total=total.add(observed);
         rows.push(observed);
     }
@@ -339,6 +355,23 @@ mod fixtures{
         assert_eq!(split[2].high,0.);
         assert!(partition(&body(),&columns[1..],whole,1e-12,&mut b,&c).is_err());
         assert!(partition(&body(),&[columns[0],columns[0]],whole,1e-12,&mut b,&c).is_err());
+    }
+    #[test]
+    fn half_ulp_rigid_translation_transfers_actual_tetra_shard_without_rounding_away_a_vertex(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let source=body();
+        let shift=2f64.powi(-53);
+        let right=Column{axes:[0,2],extents:[[1.,2.],[-1.,2.]]};
+        let left=Column{axes:[0,2],extents:[[-1.,1.],[-1.,2.]]};
+        let whole=super::super::volume(&source,&mut b,&c).unwrap();
+        let translated=partition_translated(&source,&[left,right],whole,1e-12,Some((0,shift)),&mut b,&c).unwrap();
+        let analytic=shift.powi(3)/6.;
+        assert!(translated[1].low>0.&&translated[1].low<=analytic&&analytic<=translated[1].high);
+        // Rounding p+shift in world coordinates first rounds the
+        // rightmost x to 1 exactly and loses the complete positive shard.
+        let rounded=source.map(|f|f.map(|mut p|{p[0]+=shift;p}));
+        let old=sample(&rounded,right,&mut b,&c).unwrap();
+        assert_eq!(old.high,0.);
     }
     #[test]
     fn swept_translation_binding_contains_real_cross_face_motion_not_just_nominal_pose(){

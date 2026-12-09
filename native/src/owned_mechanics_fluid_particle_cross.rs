@@ -141,18 +141,8 @@ impl Cross{
         self.state_at(t.numerator as f64/t.denominator as f64)
     }
     fn occupies(&self,source:&[Triangle],solid:Range,state:State,b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
-        let rows=b.with_live_scope(|b|{
-            b.reserve(bytes(source.len(),128)?)?;
-            let mut placed=Vec::with_capacity(source.len());
-            for face in source{
-                b.charge(30,c)?;
-                let t=face.map(|mut p|{p[self.world_axis]+=state.displacement;p});
-                placed.push(t);
-            }
-            occupancy::partition(&placed,&self.columns,solid,self.volume_error,b,c)
-        })?;
-        b.reserve(bytes(rows.len(),std::mem::size_of::<Range>())?)?;
-        Ok(rows)
+        occupancy::partition_translated(source,&self.columns,solid,self.volume_error,
+            Some((self.world_axis,state.displacement)),b,c)
     }
     pub(in super::super) fn pressure_split(&self,source:&[Triangle],solid:Range,previous:State,next:State,water:&[[f64;4]],bed:&[f64],
         density:f64,gravity:f64,head_error:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{

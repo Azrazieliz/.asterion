@@ -303,6 +303,21 @@ impl RationalPlane{
             Self::normalized(normal,m.scaled(level,e)?,m)
         })
     }
+    /// Rigid translation by a binary64 offset while retaining an
+    /// exact reference-space clipping plane. In general 'level - shift'
+    /// is not representable in binary64, even though both inputs are.
+    pub(crate) fn axis_pullback(axis:usize,level:f64,shift:f64,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if axis>=3||!level.is_finite()||!shift.is_finite(){return Err("E_TYPE: finite exact translated axis plane".into());}
+        if shift==0.{return Self::axis(axis,level,b,c);}
+        work(b,c,|m|{
+            let e=exponent([level,shift,1.].into_iter());
+            let mut normal=std::array::from_fn(|_|BigInt::from(0u8));
+            normal[axis]=m.scaled(1.,e)?;
+            let level=m.scaled(level,e)?;
+            let shift=m.scaled(shift,e)?;
+            Self::normalized(normal,m.sub(&level,&shift)?,m)
+        })
+    }
     fn signed(&self,p:&RationalVertex,a:&mut Arithmetic<'_>)->Result<BigInt>{
         let one=a.dot(&self.normal,&p.numerators)?;
         let two=a.mul(&self.offset,&p.denominator)?;
