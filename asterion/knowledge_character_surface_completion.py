@@ -173,6 +173,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                     G(found,"/records"),"exact-independent-registered-measured-collar-"+role),C(0)),"/value"))
         collar_observation=R(fit=collar_record("fit"),heldout=collar_record("heldout"))
     combined_rig_requested=Q("eq",G(request,"/verifyAttachedBodyRig",C(False)),C(True))
+    sweep_requested=Q("eq",G(request,"/verifyAttachedBodyRigSweep",C(False)),C(True))
     rig_observations=C(None)
     if combined_rig is not None:
         def rig_record(role):
@@ -182,7 +183,10 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 operation=const("get"),kind=const("objects"),id=get(pin,"/object"),pointer=const("/payload"))})],
                 G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
                     G(found,"/records"),"exact-independent-combined-attached-body-rig-"+role),C(0)),"/value"))
-        rig_observations=R(fit=rig_record("fit"),heldout=rig_record("heldout"))
+        rig_observations=R(fit=rig_record("fit"),heldout=rig_record("heldout"),
+            sweep=T(sweep_requested,Require(C("sweep" in combined_rig),
+                rig_record("sweep") if "sweep" in combined_rig else C(None),
+                "enrolled-original-time-resolved-combined-rig-observations"),C(None)))
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -568,7 +572,15 @@ def install_surface_completion(assembly, character, authorized):
             combined_handles={}
             fitted={"schema":schema,"maximumCoordinateErrorMetres":length_error,"maximumPosePairs":pairs,
                 "skinPolicy":{**{k:skin[k] for k in integer_limits},**geometry_limits}}
-            for role in ("fit","heldout"):
+            sweep=combined.get("sweep")
+            if sweep is not None:
+                sweep_limits={"maximumObservationSamples":256,"maximumRequestedSamples":64,
+                    "maximumCells":65536,"maximumSubdivisionDepth":24,"maximumPairs":16777216,
+                    "maximumSampleGapMicroseconds":2**53-1}
+                if (not isinstance(sweep,dict) or any(type(sweep.get(k)) is not int or not 1<=sweep[k]<=maximum
+                        for k,maximum in sweep_limits.items())):
+                    fail("invalid_character_combined_rig_sweep","Bound original sample gaps, retained vertices, sweep work and output independently")
+            for role in ("fit","heldout")+(("sweep",) if sweep is not None else ()):
                 original=combined.get(role)
                 witness=original.get("witness") if isinstance(original,dict) else None
                 original_root=original.get("evidenceRoot") if isinstance(original,dict) else None
@@ -586,6 +598,8 @@ def install_surface_completion(assembly, character, authorized):
                 witness_ids.add(tuple(witness[k] for k in required))
                 combined_handles[role]={k:witness[k] for k in required+optional if witness.get(k) is not None}
                 fitted[role]={k:original[k] for k in ("evidenceRoot",*digest_keys)}
+            if sweep is not None:
+                fitted["sweep"].update({k:sweep[k] for k in sweep_limits})
             policy["bodyAttachment"]["rigPoseReadback"]=fitted
     assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

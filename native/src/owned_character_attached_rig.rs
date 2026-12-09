@@ -4,6 +4,7 @@ use super::{count,positive,size,tuple,Point,Range,RationalVertex};
 use crate::{owned_inference::Budget,owned_skin,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_character_attached_rig_sweep.rs"]mod sweep;
 type Matrix=[[f64;4];4];
 type Box3=[Range;3];
 fn array(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or("E_BINDING: combined rig observed incidence array".into())}
@@ -79,6 +80,29 @@ fn measured_bounds(row:&Value)->Result<Box3>{
     let error=positive(&row["maximumPositionErrorMetres"])?;
     Ok(point.map(|v|Range::exact(v).add(Range::interval(-error,error))))
 }
+fn seam_check(seam:&BTreeMap<usize,BTreeSet<usize>>,samples:Option<&Value>,primary:&Value,posed:Box3,
+    max_error:f64,worst:&mut f64,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+    if seam.len()<2{return Ok(Some(0));}
+    let Some(rows)=samples.and_then(Value::as_array).filter(|v|v.len()==seam.len())else{return Ok(None);};
+    b.with_live_scope(|b|{
+        let mut owners=BTreeSet::new();
+        let mut common=measured_bounds(primary)?;
+        for sample in rows{
+            b.charge(96,c)?;b.reserve(96)?;
+            let patch=count(&sample["sourcePatchIndex"])?;
+            let face=count(&sample["sourceFace"])?;
+            if !owners.insert(patch)||!seam.get(&patch).is_some_and(|v|v.contains(&face))||
+                !compare(posed,sample,max_error,worst)?{return Ok(None);}
+            let next=measured_bounds(sample)?;
+            for axis in 0..3{
+                if !common[axis].defined||!next[axis].defined{return Ok(None);}
+                common[axis]=Range::interval(common[axis].low.max(next[axis].low),common[axis].high.min(next[axis].high));
+                if !common[axis].defined{return Ok(None);}
+            }
+        }
+        Ok(Some(rows.len()))
+    })
+}
 fn pose_vertex(rest:Box3,ids:&Value,weights:&Value,bank:&[Matrix],maximum:usize,tolerance:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Box3>{
     let ids=array(ids)?;let weights=array(weights)?;
@@ -133,6 +157,23 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                 return Err("E_BINDING: exact independent original combined joint pose digest".into());
             }
         }
+        let segment_record=&attached["rigPoseReadback"]["sweep"];
+        let segment=if request["verifyAttachedBodyRigSweep"]==true{
+            scoped(segment_record,&p["sweep"],grant,request,&geometry,"K01-independent-combined-posed-segment/v1",b,c)?;
+            independent(segment_record,request,attached,b,c)?;
+            if b.with_live_scope(|b|{
+                let own=identities(segment_record,b,c)?;
+                for original in [fit,heldout]{
+                    let shares=b.with_live_scope(|b|{
+                        let ids=identities(original,b,c)?;
+                        Ok(own.iter().zip(ids).any(|(x,y)|!x.is_disjoint(&y)))
+                    })?;
+                    if shares{return Ok(true);}
+                }
+                Ok(false)
+            })?{return Err("E_EVIDENCE: withheld timed pose record shares endpoint registration or reconstruction ancestry".into());}
+            Some(sweep::Sweep::read(segment_record,&request["attachedRigSampleTimesMicroseconds"],&p["sweep"],fit_pose,held_pose,b,c)?)
+        }else{None};
         let rig=&fit["nativeRiggedBody"];
         if rig["space"]!="rig-bind-world"||rig["frame"]!=rest["frame"]||rig["units"]!="m"||rig["characterForm"]!=rest["characterForm"]||
             rig["restPoseSha256"]!=grant["registeredPoseSha256"]||
@@ -153,6 +194,16 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         if fit_pose["registeredPoseSha256"]==held_pose["registeredPoseSha256"]||poses[0]==poses[1]{
             return Err("E_EVIDENCE: combined rig fit and heldout must be distinct actual posed transforms".into());
         }
+        let affine=segment.is_some()&&sweep::affine(&fit_pose["joints"],&held_pose["joints"],&poses[0],&poses[1],b,c)?;
+        let segment_readback=segment.as_ref().filter(|_|affine);
+        if let Some(segment)=segment_readback{
+            for sample in segment.samples{
+                b.charge(96,c)?;
+                if array(&sample["components"])?.len()!=array(&rest["components"])?.len(){
+                    return Err("E_BINDING: complete time-resolved signed native body components".into());
+                }
+            }
+        }
         let maximum=size(&policy["maximumInfluences"])?;let unity=positive(&policy["weightTolerance"])?;
         let max_error=positive(&p["maximumCoordinateErrorMetres"])?;
         let max_pairs=size(&p["maximumPosePairs"])?;
@@ -167,6 +218,8 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         let mut faces_left=size(&policy["maximumFaces"])?;
         let mut output=Vec::new();let mut all=Vec::new();let mut all_faces=Vec::new();
         let mut worst=0f64;let mut heldout_worst=0f64;let mut seam_checks=0usize;
+        let mut timed_worst=0f64;let mut timed_seams=0usize;let mut starts=Vec::new();
+        let mut timed_disagreement=None;
         for i in 0..parts.len(){
             let part=&parts[i];let bound=&rig_parts[i];let fitted=&fit_parts[i];let observed=&observed_parts[i];
             let faces=array(&part["triangles"])?;let vertices=array(&part["vertices"])?;
@@ -205,6 +258,27 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
             if observed_seams.len()!=seam.iter().filter(|v|v.len()>=2).count(){
                 return Ok(unresolved("unresolved-incomplete-independent-combined-posed-seam-observations"));
             }
+            let mut timed=Vec::new();
+            if let Some(segment)=segment_readback{
+                b.reserve(u64::try_from(segment.samples.len())?.checked_mul(112).ok_or("E_LIMIT: retained timed probe references")?)?;
+                timed.try_reserve_exact(segment.samples.len())?;
+                for sample in segment.samples{
+                    b.charge(128,c)?;
+                    let row=&sample["components"][i];
+                    let sample_vertices=array(&row["vertices"])?;
+                    if row.get("id").or_else(||row.get("component"))!=part.get("id")||
+                        row["triangles"]!=part["triangles"]||sample_vertices.len()!=n{
+                        return Err("E_BINDING: measured timed segment must reopen each same ordered native face and vertex".into());
+                    }
+                    let side_rows=row["seamVertices"].as_object().ok_or("E_BINDING: measured timed seam side incidence")?;
+                    if side_rows.len()!=observed_seams.len(){
+                        timed_disagreement=Some("unresolved-incomplete-timed-combined-rig-seam");
+                    }
+                    timed.push((segment.parameter(sample)?,sample_vertices,side_rows));
+                }
+                b.reserve(u64::try_from(n)?.checked_mul(96).ok_or("E_LIMIT: fit directed vertex endpoints retained for sweep")?)?;
+                starts.try_reserve_exact(n)?;
+            }
             let mut emitted=Vec::new();emitted.try_reserve_exact(n)?;
             let original=&part["sourceAuthority"]["rationalRefinement"];
             for k in 0..n{
@@ -221,32 +295,27 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
                 if !compare(fit_position,&a[k],max_error,&mut worst)?||!compare(posed,&z[k],max_error,&mut heldout_worst)?{
                     return Ok(unresolved("unresolved-combined-rig-has-unsupported-or-conflicting-posed-vertex"));
                 }
-                if seam[k].len()>=2{
-                    let Some(seam_rows)=observed_seams.get(&k.to_string()).and_then(Value::as_array).filter(|v|v.len()==seam[k].len())else{
-                        return Ok(unresolved("unresolved-incomplete-independent-combined-posed-seam-observations"));
-                    };
-                    let mut owners=BTreeSet::new();
-                    let mut common=measured_bounds(&z[k])?;
-                    for sample in seam_rows{
-                        b.charge(64,c)?;b.reserve(80)?;
-                        let patch=count(&sample["sourcePatchIndex"])?;
-                        let face=count(&sample["sourceFace"])?;
-                        if !owners.insert(patch)||!seam[k].get(&patch).is_some_and(|v|v.contains(&face))||
-                            !compare(posed,sample,max_error,&mut heldout_worst)?{
-                            return Ok(unresolved("unresolved-independent-posed-seam-source-side-conflict"));
-                        }
-                        let next=measured_bounds(sample)?;
-                        for axis in 0..3{
-                            if !common[axis].defined||!next[axis].defined{
-                                return Ok(unresolved("unresolved-independent-posed-seam-source-side-conflict"));
-                            }
-                            common[axis]=Range::interval(common[axis].low.max(next[axis].low),common[axis].high.min(next[axis].high));
-                            if !common[axis].defined{
-                                return Ok(unresolved("unresolved-independent-posed-seam-source-side-conflict"));
-                            }
-                        }
-                        seam_checks+=1;
+                let vertex_key=k.to_string();
+                let side=observed_seams.get(&vertex_key);
+                if seam[k].len()>=2&&side.and_then(Value::as_array).is_none_or(|rows|rows.len()!=seam[k].len()){
+                    return Ok(unresolved("unresolved-incomplete-independent-combined-posed-seam-observations"));
+                }
+                let Some(checked)=seam_check(&seam[k],side,&z[k],posed,max_error,&mut heldout_worst,b,c)?else{
+                    return Ok(unresolved("unresolved-independent-posed-seam-source-side-conflict"));
+                };
+                seam_checks=seam_checks.checked_add(checked).ok_or("E_LIMIT: actual independent seam check count")?;
+                if segment_readback.is_some(){starts.push(fit_position);}
+                for &(alpha,observations,seams) in &timed{
+                    b.charge(160,c)?;
+                    if timed_disagreement.is_some(){break;}
+                    let predicted=sweep::at(fit_position,posed,alpha);
+                    if !compare(predicted,&observations[k],max_error,&mut timed_worst)?{
+                        timed_disagreement=Some("unresolved-withheld-timed-combined-rig-vertex");break;
                     }
+                    let Some(checked)=seam_check(&seam[k],seams.get(&vertex_key),&observations[k],predicted,max_error,&mut timed_worst,b,c)?else{
+                        timed_disagreement=Some("unresolved-incomplete-or-conflicting-timed-combined-rig-seam");break;
+                    };
+                    timed_seams=timed_seams.checked_add(checked).ok_or("E_LIMIT: timed source-side correspondence count")?;
                 }
                 let point:Point=posed.map(|v|(v.low*0.5+v.high*0.5).clamp(v.low,v.high));
                 emitted.push(point);all.push(posed);
@@ -267,8 +336,17 @@ pub(super) fn verify(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,
         if seam_checks==0||!crate::owned_mechanics::verify_directed_shell_cell(&all,&all_faces,max_pairs,&mut remaining,b,c)?{
             return Ok(unresolved("unresolved-combined-posed-body-directed-shell"));
         }
+        let sweep=match segment{
+            None=>Value::Null,
+            Some(_) if !affine=>unresolved("unresolved-nonaffine-combined-joint-linear-maps"),
+            Some(segment)=>match timed_disagreement{
+                Some(reason)=>unresolved(reason),
+                None=>segment.finish(&starts,&all,&all_faces,&output,timed_worst,timed_seams,b,c)?,
+            },
+        };
         Ok(json!({"schema":"asterion.character-verified-combined-body-pose/1","state":"retained-combined-rig-replayed-and-independently-measured",
             "nativePosedBody":{"frame":rest["frame"],"units":"m","space":"world","deformation":"final","components":output},
+            "continuousPoseVerification":sweep,
             "actualOriginalSourceSideSeamChecks":seam_checks,"actualDirectedShellPairsChecked":max_pairs-remaining,
             "originalRestGeometryDigest":geometry,"registeredPoseSha256":held_pose["registeredPoseSha256"],
             "actualFitCoordinateErrorUpperMetres":worst,"actualHeldoutCoordinateErrorUpperMetres":heldout_worst,
@@ -347,6 +425,62 @@ mod tests{
         assert_eq!(result["state"],"retained-combined-rig-replayed-and-independently-measured");
         assert_eq!(result["actualOriginalSourceSideSeamChecks"],4);
         assert_eq!(result["nativePosedBody"]["components"][0]["vertices"][3],json!([0.,0.,1.5]));
+        // A separate withheld camera sequence observes the same actual
+        // source-side mesh at 375 ms. The caller asks for a different time.
+        let mut probe=observed_pose(0.375,&mut b)["components"].clone();
+        for vertex in 0..2{
+            let sides=(0..2).map(|patch|{
+                let mut sample=measurement(points[vertex],0.375);
+                sample["sourcePatchIndex"]=json!(patch);sample["sourceFace"]=json!(0);sample
+            }).collect::<Vec<_>>();
+            if probe[0]["seamVertices"].is_null(){probe[0]["seamVertices"]=json!({});}
+            probe[0]["seamVertices"].as_object_mut().unwrap().insert(vertex.to_string(),json!(sides));
+        }
+        let mut segment=signed("rig-timed-withheld","rig-timed-work",&"f".repeat(64));
+        segment["schema"]=json!("asterion.character-observed-combined-body-rig-segment/1");
+        segment["partition"]=json!("heldout");
+        segment["epistemic"]=json!("measured-registered-time-series");
+        segment["clockUnit"]=json!("microseconds");
+        segment["pathLaw"]=json!("retained-affine-joint-translation");
+        segment["startPoseSha256"]=fit["observedFitPose"]["registeredPoseSha256"].clone();
+        segment["endPoseSha256"]=heldout["observedHeldoutPose"]["registeredPoseSha256"].clone();
+        segment["startMicroseconds"]=json!(0);
+        segment["endMicroseconds"]=json!(750000);
+        segment["observations"]=json!([{"timeMicroseconds":375000,"maximumTimeErrorMicroseconds":5,"components":probe}]);
+        let segment_pin=|v:&Value,b:&mut Budget|digest("K01-independent-combined-posed-segment/v1",v,b);
+        grant["rigPoseReadback"]["sweep"]=json!({"evidenceRoot":segment["evidenceRoot"],"sourceMediaSha256":segment["sourceMediaSha256"],
+            "recordDigest":segment_pin(&segment,&mut b),"maximumObservationSamples":3,"maximumRequestedSamples":4,
+            "maximumSubdivisionDepth":7,"maximumCells":64,"maximumPairs":128,"maximumSampleGapMicroseconds":400000});
+        req["verifyAttachedBodyRigSweep"]=json!(true);
+        req["attachedRigSampleTimesMicroseconds"]=json!([187500]);
+        req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=segment.clone();
+        let result=verify(&assembly,&req,&grant,&mut b,&cancel).unwrap();
+        let swept=&result["continuousPoseVerification"];
+        assert_eq!(swept["state"],"native-affine-skin-segment-with-independent-observations-and-directed-shell");
+        assert_eq!(swept["sourceSideSeamChecks"],4);
+        let point=&swept["samples"][0]["components"][0]["vertexCentreLowerUpperMetres"][3][2];
+        assert!(point[1].as_f64().unwrap()<=1.3125&&point[2].as_f64().unwrap()>=1.3125);
+
+        req["attachedRigSampleTimesMicroseconds"]=json!([750001]);
+        assert!(verify(&assembly,&req,&grant,&mut b,&cancel).is_err());
+        req["attachedRigSampleTimesMicroseconds"]=json!([187500]);
+
+        let mut reuse=segment.clone();
+        reuse["captureLineage"]=json!(["rig-fit-work"]);
+        grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&reuse,&mut b));
+        req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=reuse;
+        assert!(verify(&assembly,&req,&grant,&mut b,&cancel).is_err());
+
+        let mut contradict=segment.clone();
+        contradict["observations"][0]["components"][0]["vertices"][3]["position"][2]=json!(1.355);
+        grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&contradict,&mut b));
+        req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=contradict;
+        let result=verify(&assembly,&req,&grant,&mut b,&cancel).unwrap();
+        assert_eq!(result["continuousPoseVerification"]["state"],"unresolved-withheld-timed-combined-rig-vertex");
+        assert!(!result["nativePosedBody"].is_null());
+        req["verifyAttachedBodyRigSweep"]=json!(false);
+        req["attachedRigSampleTimesMicroseconds"]=Value::Null;
+        req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=Value::Null;
         let mut bad=heldout.clone();
         bad["observedHeldoutPose"]["components"][0]["vertices"][3]=Value::Null;
         grant["rigPoseReadback"]["heldout"]["recordDigest"]=json!(held_pin(&bad,&mut b));

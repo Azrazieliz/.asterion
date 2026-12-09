@@ -293,6 +293,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         !combined_rig&&!request["retainedBodyAttachment"]["rigPoseReadback"].is_null(){
         return Err("E_SCOPE: separately enrolled combined rig fit and heldout originals".into());
     }
+    let sweep=request["verifyAttachedBodyRigSweep"]==true;
+    let sweep_record=&request["retainedBodyAttachment"]["rigPoseReadback"]["sweep"];
+    if sweep&&(!combined_rig||attachment.is_none_or(|v|v["rigPoseReadback"]["sweep"].is_null())||sweep_record.is_null())||
+        !sweep&&(!sweep_record.is_null()||!request["attachedRigSampleTimesMicroseconds"].is_null()){
+        return Err("E_SCOPE: separately enrolled time-resolved combined skin with explicit native sweep request".into());
+    }
     let collar=request["useRegisteredAttachmentCollar"]==true;
     if collar&&(!attach||attachment.is_none_or(|v|v["registrationCollar"].is_null())||
         request["retainedBodyAttachment"]["registrationCollar"].is_null())||
