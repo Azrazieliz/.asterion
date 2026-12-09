@@ -714,6 +714,76 @@ mod tests{
         grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&turned,&mut b));
         req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=turned;
         assert!(verify(&assembly,&req,&grant,&mut b,&cancel).is_err());
+        // General retained articulation: independently changing root and
+        // child rotation axes, with a genuinely nonrigid mixed influence at
+        // the tip. Timed observations are constructed analytically from
+        // the signed original geometry, not by calling the native solver.
+        let mut art_fit=fit.clone();let mut art_end=heldout.clone();
+        let child=|rotation:[f64;4]|json!({"id":"child","parent":0,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":rotation});
+        let identity=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        art_fit["nativeRiggedBody"]["joints"]=json!([joint(0.),child([0.,0.,0.,1.])]);
+        art_fit["nativeRiggedBody"]["inverse_bind_matrices"]=json!([identity,identity]);
+        art_fit["nativeRiggedBody"]["components"][0]["weights"][3]=json!([0.25,0.75]);
+        art_fit["nativeRiggedBody"]["components"][0]["joint_indices"][3]=json!([0,1]);
+        art_fit["observedFitPose"]["joints"]=json!([joint(0.25),child([0.,0.,0.,1.])]);
+        let angle_a=std::f64::consts::FRAC_PI_4;
+        let angle_b=std::f64::consts::FRAC_PI_6;
+        let mut root=joint(0.5);
+        root["rotation"]=json!([0.,0.,libm::sin(angle_a*0.5),libm::cos(angle_a*0.5)]);
+        art_end["observedHeldoutPose"]["joints"]=json!([root,
+            child([libm::sin(angle_b*0.5),0.,0.,libm::cos(angle_b*0.5)])]);
+        let observed_at=|u:f64|{
+            let (ca,sa)=(libm::cos(angle_a*u),libm::sin(angle_a*u));
+            let (cb,sb)=(libm::cos(angle_b*u),libm::sin(angle_b*u));
+            let t=0.25+0.25*u;
+            let posed=[[0.,0.,t],[ca,sa,t],[-sa,ca,t],
+                [0.75*sa*sb,-0.75*ca*sb,t+0.25+0.75*cb]];
+            let rows=posed.map(|p|json!({"state":"observed-registered-metric","position":p,"maximumPositionErrorMetres":0.00001}));
+            let sides=|k:usize|[0,1].map(|patch|{
+                let mut row=rows[k].clone();row["sourcePatchIndex"]=json!(patch);row["sourceFace"]=json!(0);row
+            });
+            (json!([{"id":"seam","triangles":faces,"vertices":rows,
+                "seamVertices":{"0":sides(0),"1":sides(1)}}]),posed)
+        };
+        let start_pin=digest("K01-measured-body-alternate-local-pose/v1",&art_fit["observedFitPose"]["joints"],&mut b);
+        let end_pin=digest("K01-measured-body-alternate-local-pose/v1",&art_end["observedHeldoutPose"]["joints"],&mut b);
+        art_fit["observedFitPose"]["registeredPoseSha256"]=json!(start_pin);
+        art_end["observedHeldoutPose"]["registeredPoseSha256"]=json!(end_pin);
+        art_fit["observedFitPose"]["components"]=observed_at(0.).0;
+        art_end["observedHeldoutPose"]["components"]=observed_at(1.).0;
+        let mut art_segment=req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"].clone();
+        art_segment["pathLaw"]=json!("retained-articulated-local-trs");
+        art_segment.as_object_mut().unwrap().remove("pathModelSha256");
+        art_segment["startPoseSha256"]=json!(start_pin);art_segment["endPoseSha256"]=json!(end_pin);
+        art_segment["observations"][0]["components"]=observed_at(0.5).0;
+        grant["rigPoseReadback"]=old_policy.clone();
+        grant["rigPoseReadback"]["fit"]["recordDigest"]=json!(digest("K01-retained-combined-rig-fit/v1",&art_fit,&mut b));
+        grant["rigPoseReadback"]["heldout"]["recordDigest"]=json!(held_pin(&art_end,&mut b));
+        grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&art_segment,&mut b));
+        grant["rigPoseReadback"]["sweep"]["maximumSubdivisionDepth"]=json!(14);
+        grant["rigPoseReadback"]["sweep"]["maximumCells"]=json!(8192);
+        grant["rigPoseReadback"]["sweep"]["maximumPairs"]=json!(8192);
+        req["retainedBodyAttachment"]["rigPoseReadback"]=json!({"fit":art_fit,"heldout":art_end,"sweep":art_segment});
+        req["attachedRigSampleTimesMicroseconds"]=json!([187500]);
+        let result=verify(&assembly,&req,&grant,&mut b,&cancel).unwrap();
+        let swept=&result["continuousPoseVerification"];
+        assert_eq!(swept["state"],"native-articulated-trs-segment-with-independent-observations-and-directed-shell");
+        assert_eq!(swept["sourceSideSeamChecks"],4);
+        assert!(swept["actualIntervalShellCells"].as_u64().unwrap()>0);
+        let actual=&swept["samples"][0]["components"][0]["vertexCentreLowerUpperMetres"];
+        for (i,expected) in observed_at(0.25).1.into_iter().enumerate(){for k in 0..3{
+            let range=&actual[i][k];
+            assert!(range[1].as_f64().unwrap()<=expected[k]+1e-11&&range[2].as_f64().unwrap()>=expected[k]-1e-11);
+            assert!(range[2].as_f64().unwrap()-range[1].as_f64().unwrap()<1e-7);
+        }}
+        art_segment["observations"][0]["components"][0]["vertices"][3]["position"][1]=json!(0.);
+        grant["rigPoseReadback"]["sweep"]["recordDigest"]=json!(segment_pin(&art_segment,&mut b));
+        req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=art_segment;
+        let result=verify(&assembly,&req,&grant,&mut b,&cancel).unwrap();
+        assert_eq!(result["continuousPoseVerification"]["state"],"unresolved-withheld-timed-combined-rig-vertex");
+        assert!(!result["nativePosedBody"].is_null());
+
         grant["rigPoseReadback"]=old_policy;
         req["retainedBodyAttachment"]["rigPoseReadback"]["fit"]=fit;
         req["retainedBodyAttachment"]["rigPoseReadback"]["heldout"]=heldout.clone();
