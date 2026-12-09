@@ -1,8 +1,8 @@
 //! Link an authored semantic material point to the actual posed renderer,
 //! real viewport winner, depth and RGBA. These are sampled observations,
 //! not a continuous occlusion proof from an interpolated image.
-use super::{edge,position,Camera,NativeMode,NativeRendered,Screen,V3};
-use crate::{owned_inference::Budget,Result};
+use super::{position,Camera,NativeMode,NativeRendered,V3};
+use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 
@@ -10,16 +10,28 @@ fn label(v:&Value)->Result<&str>{v.as_str().filter(|x|!x.is_empty()).ok_or_else(
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite surface probe scalar".into())}
 fn ordinal(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_BINDING: exact native source triangle ordinal")?)?)}
 
-fn pixel_depth(screen:[Screen;3],xy:[f32;2],camera:&Camera)->Option<f64>{
-    let [a,z,q]=screen;
-    let area=edge(a.xy,z.xy,q.xy);
-    if !area.is_finite()||area==0.{return None;}
-    let weights=[edge(z.xy,q.xy,xy)/area,edge(q.xy,a.xy,xy)/area,edge(a.xy,z.xy,xy)/area];
-    if weights.iter().any(|w|!w.is_finite()||*w<=16.*f32::EPSILON){return None;}
-    let depth=if camera.orthographic{
-        (0..3).map(|i|weights[i]*screen[i].camera_depth).sum::<f32>()
-    }else{1./(0..3).map(|i|weights[i]*screen[i].inverse_depth).sum::<f32>()};
-    (depth.is_finite()&&depth>=camera.near&&depth<=camera.far).then_some(f64::from(depth))
+// Use the original posed triangle and the exact binary32 camera basis
+// promoted to a directed evaluator. A valid pixel ray can meet the interior
+// of a triangle even when one original vertex lies behind the camera. Do
+// not infer coverage from the clipped renderer's triangle fan.
+fn pixel_depth(corners:[V3;3],xy:[usize;2],camera:&Camera)->Option<Range>{
+    let exact=Range::exact;
+    let u=exact(xy[0] as f64+0.5).sub(exact(f64::from(camera.width)*0.5)).div(exact(f64::from(camera.scale)));
+    let v=exact(f64::from(camera.height)*0.5).sub(exact(xy[1] as f64+0.5)).div(exact(f64::from(camera.scale)));
+    let axes=[camera.right,camera.up,camera.forward];
+    let projected=corners.map(|vertex|{
+        let relative:[Range;3]=std::array::from_fn(|k|exact(f64::from(vertex[k])).sub(exact(f64::from(camera.eye[k]))));
+        let [x,y,z]=axes.map(|axis|(0..3).fold(exact(0.),|value,k|value.add(relative[k].mul(exact(f64::from(axis[k]))))));
+        let factor=if camera.orthographic{exact(1.)}else{z};
+        ([x.sub(u.mul(factor)),y.sub(v.mul(factor))],z)
+    });
+    let wedge=|a:[Range;2],z:[Range;2]|a[0].mul(z[1]).sub(a[1].mul(z[0]));
+    let numerators:[Range;3]=std::array::from_fn(|i|wedge(projected[(i+1)%3].0,projected[(i+2)%3].0));
+    let denominator=numerators[0].add(numerators[1]).add(numerators[2]);
+    let weights=numerators.map(|n|n.div(denominator));
+    if weights.iter().any(|w|!w.defined||w.low<=16.*f64::from(f32::EPSILON)){return None;}
+    let depth=(0..3).fold(exact(0.),|depth,i|depth.add(weights[i].mul(projected[i].1)));
+    (depth.defined&&depth.low>=f64::from(camera.near)&&depth.high<=f64::from(camera.far)).then_some(depth)
 }
 
 pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -77,13 +89,12 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
         let mut receipt=json!({"id":identity,"component":component,"role":role,"triangle":triangle,"barycentric":w,
             "worldPositionMetres":p,"evaluatedLinearBaseColor":material.base,
             "state":"outside-camera","pixel":null,"actualRgba":null,"actualDepthMetres":null,
-            "targetDepthAtPixelCentreMetres":null,"winningFace":null});
+            "targetDepthAtPixelCentreMetres":null,"targetDepthAtPixelCentreBoundsMetres":null,"winningFace":null});
         if let Some(projected)=camera.project(p,[0.;3]){
             if projected.camera_depth>=camera.near&&projected.camera_depth<=camera.far
                 &&projected.xy[0]>=0.&&projected.xy[0]<rendered.width as f32
                 &&projected.xy[1]>=0.&&projected.xy[1]<rendered.height as f32{
                 let [x,y]=projected.xy.map(|z|z.floor() as usize);
-                let xy=[x as f32+0.5,y as f32+0.5];
                 let pixel=y*rendered.width as usize+x;
                 let id=rendered.ids[pixel];
                 let actual=rendered.depth[pixel];
@@ -91,9 +102,10 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
                 receipt["actualRgba"]=json!(&rendered.rgba[pixel*4..pixel*4+4]);
                 receipt["actualDepthMetres"]=json!(actual.is_finite().then_some(actual));
                 receipt["state"]=json!("unresolved-raster-footprint");
-                if let [Some(a),Some(z),Some(q)]=corners.map(|v|camera.project(v,[0.;3])){
-                    if let Some(expected)=pixel_depth([a,z,q],xy,&camera){
-                        receipt["targetDepthAtPixelCentreMetres"]=json!(expected);
+                b.charge(1024,c)?;
+                if let Some(expected)=pixel_depth(corners,[x,y],&camera){
+                        receipt["targetDepthAtPixelCentreMetres"]=json!(expected.low*0.5+expected.high*0.5);
+                        receipt["targetDepthAtPixelCentreBoundsMetres"]=json!([expected.low,expected.high]);
                         if id!=u32::MAX{
                             let mut winner=None;
                             for &(begin,instance_index) in rendered.faces.iter().rev(){
@@ -105,16 +117,17 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
                             if face>=hit.geometry.triangles.len(){return Err("E_INTEGRITY: actual raster face index".into());}
                             let winner_component=parts.get(hit.mesh).ok_or("E_INTEGRITY: actual winner lacks an authored native component")?;
                             receipt["winningFace"]=json!({"component":winner_component["id"],"triangle":face});
-                            if i==other&&face==triangle&&(f64::from(actual)-expected).abs()<=tolerance{
+                            let actual=Range::exact(f64::from(actual));
+                            let difference=actual.sub(expected);
+                            if i==other&&face==triangle&&difference.defined&&difference.low>=-tolerance&&difference.high<=tolerance{
                                 receipt["state"]=json!("observed-target-raster-fragment");
-                            }else if f64::from(actual)+tolerance<expected{
+                            }else if difference.defined&&difference.high< -tolerance{
                                 let cover=&frame.evaluated.materials[hit.face_material(face)];
                                 receipt["state"]=json!(if cover.blend||cover.ray_transmission.is_some(){
                                     "foreground-transmission-unresolved"
                                 }else{"observed-opaque-foreground-raster-occlusion"});
                             }
                         }
-                    }
                 }
             }
         }
@@ -129,6 +142,38 @@ pub(super) fn observe(native:&Value,probes:&Value,frame:&NativeRendered,b:&mut B
 mod future_semantic_point_raster_fixtures{
     use super::*;
     use crate::scene_asset::{rasterize_native_scene,RenderBudget};
+
+    #[test]
+    fn independently_reopens_visible_mark_after_source_triangle_crosses_camera_plane()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let budget=RenderBudget::default();
+        let scene=json!({"components":[{
+            "id":"cloth","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,3.5]],"triangles":[[0,1,2]],
+            "faceLabels":["painted-highlight"]
+        }]});
+        let view=json!({"mode":"surface","camera":{"position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+            "projection":"perspective","verticalFovDegrees":60.,"near":0.1,"far":10.},
+            "lighting":{"ambient":[1.,1.,1.],"exposure":1.,"toneMap":"linear","directional":[]},
+            "nativeSurfacePointProbes":[{"schema":"asterion.native-semantic-surface-raster-probe/1","id":"highlight:cloth",
+                "component":"cloth","triangle":0,"role":"painted-highlight",
+                "barycentric":[0.25,0.25,0.5],"maximumPixelDepthErrorMetres":1e-4}]});
+        let denied=|_:&str,_:usize,_:&AtomicBool|Err("E_EVIDENCE: unexpected texture read in native fixture".into());
+        let shown=rasterize_native_scene(&scene,&view,64,64,&budget,&denied,&cancel)?;
+        let p=&shown.metadata["sampledSurfacePointObservation"]["points"][0];
+        assert_eq!(p["state"],"observed-target-raster-fragment");
+        assert_eq!(p["pixel"],json!([32,32]));
+        // At that pixel the sampled ray is slightly below the anchor.
+        // The source plane satisfies z_world=1.75*(y_world+1).
+        let viewport=super::super::NativeView::from_value(&view)?;
+        let camera=Camera::configured([[0.;3];2],64,64,&viewport)?;
+        let depth=1.25/(1.-1.75*0.5/f64::from(camera.scale));
+        let witnessed=&p["targetDepthAtPixelCentreBoundsMetres"];
+        assert!(witnessed[0].as_f64().unwrap()<=depth&&witnessed[1].as_f64().unwrap()>=depth);
+        let mut hidden=view.clone();hidden["camera"]["near"]=json!(1.5);
+        let clipped=rasterize_native_scene(&scene,&hidden,64,64,&budget,&denied,&cancel)?;
+        assert_eq!(clipped.metadata["sampledSurfacePointObservation"]["points"][0]["state"],"outside-camera");
+        Ok(())
+    }
 
     #[test]
     fn actual_raster_changes_visibility_without_reassigning_the_original_material_role()->Result<()>{
