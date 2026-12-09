@@ -430,6 +430,9 @@ def mechanical_schema(limits):
         "diaphragms":arr({"oneOf":[
             object_schema({**env_panel_side,"component":label,"massKg":positive,"stiffnessNewtonsPerMetre":positive,
                 "dampingNewtonSecondsPerMetre":nonnegative,"maximumTravelMetres":positive}),
+            object_schema({**env_panel_side,"component":label,"massKg":positive,"stiffnessNewtonsPerMetre":positive,
+                "dampingNewtonSecondsPerMetre":nonnegative,"maximumTravelMetres":positive,
+                "additionalCells":arr(integer_,limits["coordinates"],1)}),
             object_schema({**env_panel_side,"component":label,"maximumTravelMetres":positive,
                 "tensionedMembrane":object_schema({"schema":{"const":"asterion.native-original-tensioned-pressure-membrane/1"},"material":label})}),
         ]},limits.get("surface_components",limits["coordinates"]),1),

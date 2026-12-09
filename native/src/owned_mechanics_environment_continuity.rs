@@ -93,16 +93,17 @@ impl Transport{
             stored[lane]=stored[lane].add(e(p).div(e(cell.bulk)).mul(e(plan.volume)));
         }
         for (panel,phase) in plan.panels.iter().zip(&state.panels){
-            b.charge(72,c)?;
-            // Mode-integrated physical swept volume; rotations of original
-            // panel coordinate conventions are accounted for in presentation,
-            // so positive modal displacement expands the reference cell.
-            let volume=e(phase[0]).mul(e(panel.area));
-            let a=plan.circuits.lane(panel.cell);
-            let peer=panel.peer.map(|j|plan.circuits.lane(j));
-            if peer!=Some(a){
-                stored[a]=stored[a].add(volume);
-                if let Some(z)=peer{stored[z]=stored[z].sub(volume);}
+            for patch in panel.patches(){
+                b.charge(72,c)?;
+                // The original mode's actual displacement changes each
+                // pressure circuit by its own occupied face area.
+                let volume=e(phase[0]).mul(e(patch.area));
+                let a=plan.circuits.lane(patch.cell);
+                let peer=patch.peer.map(|j|plan.circuits.lane(j));
+                if peer!=Some(a){
+                    stored[a]=stored[a].add(volume);
+                    if let Some(z)=peer{stored[z]=stored[z].sub(volume);}
+                }
             }
         }
         Ok(stored)
@@ -137,13 +138,15 @@ impl Transport{
                 has_outlet[lane]=true;
             }
             for panel in &plan.panels{
-                b.charge(58,c)?;
-                let modal=per_cell.add(e(plan.limits.law_error).mul(e(panel.travel)).mul(e(panel.area)));
-                let lane=plan.circuits.lane(panel.cell);
-                half_defect_cap[lane]=half_defect_cap[lane].add(modal);
-                if let Some(peer)=panel.peer{
-                    let lane=plan.circuits.lane(peer);
+                for patch in panel.patches(){
+                    b.charge(58,c)?;
+                    let modal=per_cell.add(e(plan.limits.law_error).mul(e(panel.travel)).mul(e(patch.area)));
+                    let lane=plan.circuits.lane(patch.cell);
                     half_defect_cap[lane]=half_defect_cap[lane].add(modal);
+                    if let Some(peer)=patch.peer{
+                        let lane=plan.circuits.lane(peer);
+                        half_defect_cap[lane]=half_defect_cap[lane].add(modal);
+                    }
                 }
             }
             let mut half_steps=0usize;

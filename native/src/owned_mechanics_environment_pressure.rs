@@ -12,6 +12,8 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_environment_continuity.rs"]mod continuity;
 #[path="owned_mechanics_environment_panel.rs"]mod original_panel;
 use continuity::{Circuits,Transport};
+#[path="owned_mechanics_environment_wide_plate.rs"]mod wide_plate;
+use wide_plate::Patch;
 pub(super) const SCHEMA:&str="asterion.native-small-signal-environment-pressure/1";
 const FRONTIER:&str="asterion.native-liquid-window-frontier/2";
 fn e(x:f64)->Range{Range::exact(x)}
@@ -30,7 +32,13 @@ struct Boundary{cell:usize,area:f64}
 struct Port{cell:usize,flow:Vec<f64>}
 struct Panel<'a>{
     component:&'a str,cell:usize,peer:Option<usize>,axis:usize,orientation:f64,area:f64,full_area:f64,mass:f64,spring:f64,loss:f64,travel:f64,
-    coords:Vec<usize>,membrane:Option<Membrane<'a>>,
+    coords:Vec<usize>,membrane:Option<Membrane<'a>>,wide:Vec<Patch>,celerity:f64,
+}
+impl Panel<'_>{
+    fn patches(&self)->impl Iterator<Item=Patch>+'_{
+        self.wide.is_empty().then_some(Patch{cell:self.cell,peer:self.peer,area:self.area})
+            .into_iter().chain(self.wide.iter().copied())
+    }
 }
 const MEMBRANE:&str="asterion.native-original-tensioned-pressure-membrane/1";
 #[derive(Clone,Copy)]struct MembraneMaterial<'a>{id:&'a str,source:&'a str,areal_mass:f64,tension:f64,areal_damping:f64}
@@ -309,6 +317,7 @@ impl<'a> Plan<'a>{
             if travel>=0.25*spacing[axis]||!names.insert(component){
                 return Err("E_BINDING: unique signed finite original diaphragm geometry and limited cell motion".into());
             }
+            let mut wide=Vec::new();
             let full_area=area[axis];
             let (shape,effective_area,mass,spring,loss,membrane)=if let Some(mode)=entry.get("tensionedMembrane"){
                 let permission=&auth["tensionedMembranePolicy"];
@@ -334,15 +343,36 @@ impl<'a> Plan<'a>{
             }else{
                 let mass=positive(&entry["massKg"])?;let spring=positive(&entry["stiffnessNewtonsPerMetre"])?;
                 let loss=real(&entry["dampingNewtonSecondsPerMetre"])?;
-                if entry.as_object().is_none_or(|v|v.len()!=8){return Err("E_TYPE: finite original piston pressure material".into());}
-                let (shape,_)=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,None,law_error,b,c)?;
-                (shape,full_area,mass,spring,loss,None)
+                let additional=entry.get("additionalCells").is_some();
+                if entry.as_object().is_none_or(|v|v.len()!=8+additional as usize){
+                    return Err("E_TYPE: finite original piston pressure material".into());
+                }
+                let (shape,active_area)=if additional{
+                    wide=wide_plate::additional_patches(entry,auth,&areas,Patch{cell,peer,area:full_area},axis,upper,&mut occupied,&mut blocks,b,c)?;
+                    let shape=wide_plate::geometry(component,&wide,axis,upper,&areas,bindings,&rest,collision,law_error,b,c)?;
+                    (shape,full_area*wide.len() as f64)
+                }else{
+                    (panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,None,law_error,b,c)?.0,full_area)
+                };
+                (shape,active_area,mass,spring,loss,None)
             };
             if [effective_area,mass,spring].iter().any(|v|!v.is_finite()||*v<=0.)||!loss.is_finite()||loss<0.{
                 return Err("E_EVIDENCE: actual finite passive pressure diaphragm dynamics".into());
             }
-            if membrane.is_some(){
-                let coupled=spring+effective_area*effective_area*(cells[cell].bulk+peer.map_or(0.,|i|cells[i].bulk))/volume;
+            let sound=|a:usize,z:Option<usize>|cells[a].c.min(z.map_or(f64::INFINITY,|i|cells[i].c));
+            let mut celerity=sound(cell,peer);
+            if membrane.is_some()||!wide.is_empty(){
+                let coupled=if wide.is_empty(){
+                    spring+effective_area*effective_area*(cells[cell].bulk+peer.map_or(0.,|i|cells[i].bulk))/volume
+                }else{
+                    let mut stiffness=spring;
+                    for p in &wide{
+                        b.charge(70,c)?;
+                        celerity=celerity.min(sound(p.cell,p.peer));
+                        stiffness+=(cells[p.cell].bulk+p.peer.map_or(0.,|i|cells[i].bulk))*p.area*p.area/volume;
+                    }
+                    stiffness
+                };
                 let natural=0.25*libm::sqrt(mass/coupled);
                 let step=if loss>0.{natural.min(0.25*(mass/loss))}else{natural};
                 if !coupled.is_finite()||!step.is_finite()||step<=0.{
@@ -351,7 +381,7 @@ impl<'a> Plan<'a>{
                 limits.step=limits.step.min(step);
             }
             panels.push(Panel{component,cell,peer,axis,orientation:if upper{1.}else{-1.},area:effective_area,full_area,
-                mass,spring,loss,travel,coords:shape,membrane});
+                mass,spring,loss,travel,coords:shape,membrane,wide,celerity});
         }
         if panels.is_empty(){return Err("E_BINDING: visual E04 pressure requires at least one actual original responsive diaphragm".into());}
         let mut screens=Vec::new();let mut by_face=BTreeMap::new();
@@ -445,10 +475,7 @@ impl<'a> Plan<'a>{
     fn panel_energy(&self,[x,v]:[f64;2],p:&Panel<'_>)->Range{
         e(0.5).mul(e(p.mass).mul(e(v).square()).add(e(p.spring).mul(e(x).square())))
     }
-    fn panel_celerity(&self,p:&Panel<'_>)->f64{
-        let lower=self.cells[p.cell].c;
-        p.peer.map_or(lower,|i|lower.min(self.cells[i].c))
-    }
+    fn panel_celerity(&self,p:&Panel<'_>)->f64{p.celerity}
     fn rigid_topology(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let mut rows=Vec::new();
         for p in &self.panels{
@@ -457,9 +484,17 @@ impl<'a> Plan<'a>{
             b.reserve(bytes(p.coords.len(),48)?.checked_add(512).ok_or("E_LIMIT: actual rigid pressure aperture receipt")?)?;
             b.charge(bytes(p.coords.len(),16)?,c)?;
             rows.try_reserve(1)?;
-            rows.push(json!({"component":p.component,"axis":p.axis,"areaSquareMetres":p.area,
+            let mut row=json!({"component":p.component,"axis":p.axis,"areaSquareMetres":p.area,
                 "signedWorldNormal":p.orientation,"movedOriginalNormalCoordinates":p.coords,
-                "fullOriginalPlanarPartition":true,"retessellatedOriginal":false}));
+                "fullOriginalPlanarPartition":true,"retessellatedOriginal":false});
+            if !p.wide.is_empty(){
+                b.reserve(bytes(p.wide.len(),392)?)?;b.charge(bytes(p.wide.len(),54)?,c)?;
+                row["sharedRigidBodyPressureFaces"]=json!(p.patches().map(|face|json!({"cell":face.cell,"otherCell":face.peer,
+                    "faceAreaSquareMetres":face.area})).collect::<Vec<_>>());
+                row["wholePanelMassKg"]=json!(p.mass);
+                row["poseStatesPerPanel"]=json!(1);
+            }
+            rows.push(row);
         }
         Ok(if rows.is_empty(){Value::Null}else{Value::Array(rows)})
     }
@@ -467,12 +502,15 @@ impl<'a> Plan<'a>{
         let mut rows=Vec::new();
         for panel in &self.panels{
             b.charge(38,c)?;
-            if let Some(upper)=panel.peer{
-                b.reserve(bytes(panel.component.len(),1)?.checked_add(512).ok_or("E_LIMIT: authentic pressure interface receipt")?)?;
-                rows.try_reserve(1)?;
-                rows.push(json!({"component":panel.component,"axis":panel.axis,"lowerCell":panel.cell,"upperCell":upper,
-                    "faceAreaSquareMetres":panel.full_area,"positiveDisplacement":"lower-expands-upper-compresses",
-                    "directInteriorFlux":false,"powerObservation":"independent-signed-each-reservoir-and-body"}));
+            for patch in panel.patches(){
+                b.charge(30,c)?;
+                if let Some(upper)=patch.peer{
+                    b.reserve(bytes(panel.component.len(),1)?.checked_add(512).ok_or("E_LIMIT: authentic pressure interface receipt")?)?;
+                    rows.try_reserve(1)?;
+                    rows.push(json!({"component":panel.component,"axis":panel.axis,"lowerCell":patch.cell,"upperCell":upper,
+                        "faceAreaSquareMetres":panel.full_area,"positiveDisplacement":"lower-expands-upper-compresses",
+                        "directInteriorFlux":false,"powerObservation":"independent-signed-each-reservoir-and-body"}));
+                }
             }
         }
         Ok(if rows.is_empty(){Value::Null}else{Value::Array(rows)})
@@ -591,7 +629,9 @@ impl<'a> Plan<'a>{
     }
     fn diaphragm(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,transport_ledger:&mut Transport,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(595,c)?;
-        let p=&self.panels[i];let a=self.cells[p.cell];let pressure=s.press[p.cell];let [x0,v0]=s.panels[i];
+        let p=&self.panels[i];
+        if !p.wide.is_empty(){return wide_plate::respond(self,s,i,dt,ledger,transport_ledger,b,c);}
+        let a=self.cells[p.cell];let pressure=s.press[p.cell];let [x0,v0]=s.panels[i];
         // Positive travel expands the admitted lower/reference cell and
         // compresses its upper neighbor by exactly the same signed first-order
         // swept volume. An exterior panel has zero exterior gauge pressure.
@@ -1454,6 +1494,65 @@ mod authored_fixtures{
         let mut no_face=source.clone();
         no_face["channel"]["diaphragms"][0]["cell"]=json!(1);
         assert!(super::super::animate(&program,&no_face,&mut b,&c).is_err());
+    }
+    #[test]
+    fn one_original_wide_plate_loads_four_distinct_reservoirs_and_reopens_its_shared_pose(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let mut input=source();let mut program=grant();
+        input["channel"]["dimensions"]=json!([2,2,1]);
+        let pressure=[0.02,0.006,0.03,0.001];
+        let modulus=[4.0,6.0,5.0,8.0];
+        input["channel"]["cells"]=json!((0..4).map(|i|json!({"densityKgPerCubicMetre":2.,
+            "bulkModulusPascals":modulus[i],"initialPressurePascals":pressure[i]})).collect::<Vec<_>>());
+        input["channel"]["initialInteriorFaceVelocityMetresPerSecond"]=json!([]);
+        input["channel"]["blockedInteriorFaces"]=json!([{"lowerCell":0,"axis":1},{"lowerCell":1,"axis":1}]);
+        input["channel"]["absorbingExteriorFaces"]=json!([]);
+        input["channel"]["volumeFlowSources"]=json!([]);
+        input["channel"]["diaphragms"][0]["side"]=json!("interior");
+        input["channel"]["diaphragms"][0]["cell"]=json!(0);
+        input["channel"]["diaphragms"][0]["additionalCells"]=json!([2]);
+        input["initial"]["coordinates"]=json!([1.,0.,0.,1.,2.,0.,1.,2.,1.,1.,0.,1.]);
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("conserved-liquid-channel");
+        program["fluid"]["environmentPressurePolicy"]["allowInteriorDiaphragms"]=json!(true);
+        assert!(crate::owned_mechanics::execute(&program,&input,&mut b,&c).is_err());
+        program["fluid"]["environmentPressurePolicy"]["maximumRigidDiaphragmFaces"]=json!(2);
+        let direct=crate::owned_mechanics::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(direct["conservation"]["fluidContinuity"]["cellToCircuit"],json!([0,1,2,3]));
+        let whole=&direct["conservation"]["originalRigidPressureApertures"][0];
+        assert_eq!(whole["areaSquareMetres"],2.);
+        assert_eq!(whole["poseStatesPerPanel"],1);
+        assert_eq!(whole["sharedRigidBodyPressureFaces"],json!([
+            {"cell":0,"otherCell":1,"faceAreaSquareMetres":1.0},{"cell":2,"otherCell":3,"faceAreaSquareMetres":1.0}]));
+        for key in direct["conservation"]["frames"].as_array().unwrap(){
+            let x=real(&key["mechanicalState"]["coordinates"][0]).unwrap()-1.;
+            assert!(x>0.);
+            for vertex in [3,6,9]{assert_eq!(key["mechanicalState"]["coordinates"][vertex],key["mechanicalState"]["coordinates"][0]);}
+            let full=&key["pressureState"]["panelDisplacementsAndVelocities"];
+            assert_eq!(full.as_array().unwrap().len(),1);
+            assert!((real(&full[0][0]).unwrap()-x).abs()<1e-15);
+            let cells=&key["pressureState"]["cellPressurePascals"];
+            for i in 0..4{
+                let expected=pressure[i]+if i%2==0{-modulus[i]*x}else{modulus[i]*x};
+                assert!((real(&cells[i]).unwrap()-expected).abs()<2e-14);
+            }
+        }
+        program["operation"]=json!("conserved-liquid-channel-stage");
+        let first=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":null}),&mut b,&c).unwrap();
+        let resumed=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(resumed["frame"],direct["frames"][1]);
+        assert_eq!(resumed["conservation"],direct["conservation"]);
+        let mut stale=first["frontier"].clone();
+        stale["conservation"]["originalRigidPressureApertures"][0]["sharedRigidBodyPressureFaces"][1]["otherCell"]=json!(1);
+        assert!(crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":stale}),&mut b,&c).is_err());
+        program["operation"]=json!("conserved-liquid-channel");
+        let mut competing=input.clone();
+        competing["channel"]["blockedInteriorFaces"].as_array_mut().unwrap().push(json!({"lowerCell":2,"axis":0}));
+        assert!(crate::owned_mechanics::execute(&program,&competing,&mut b,&c).is_err());
+        let mut repeated=input.clone();
+        repeated["channel"]["diaphragms"][0]["additionalCells"]=json!([0]);
+        assert!(crate::owned_mechanics::execute(&program,&repeated,&mut b,&c).is_err());
     }
     #[test]
     fn original_static_screen_transmits_pressure_and_dissipates_material_work_across_recovery(){
