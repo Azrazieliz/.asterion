@@ -253,6 +253,21 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
             if not 0<precision<=0.01 or type(pairs) is not int or not 1<=pairs<=16_777_216 or type(encoded) is not int or not 1<=encoded<=64<<20:
                 fail("invalid_character_membership", "Bound all reread conventional equipment geometry and original-coordinate error")
             composed["glb"]={"maximumCoordinateShiftMetres":precision,"maximumReopenedIntersectionPairs":pairs,"maximumEncodedBytes":encoded}
+        detached=equipment.get("detachedOriginal")
+        if detached is not None:
+            if not isinstance(detached,dict) or detached.get("schema")!="asterion.character-detached-element-original-policy/1":
+                fail("unscoped_character_membership", "Require independent signed detached native original")
+            uncertainty=finite(detached.get("maximumRegistrationUncertaintyMetres"))
+            pairs=detached.get("maximumCorrespondencePairs")
+            if not 0<uncertainty<=0.05 or type(pairs) is not int or not 1<=pairs<=16_777_216:
+                fail("invalid_character_membership", "Detached original requires bounded registration uncertainty and exact correspondence work")
+            composed["detachedOriginal"]={
+                "schema":detached["schema"], "evidenceRoot":authorize(detached.get("evidenceRoot"),True),
+                "sourceMediaSha256":authorize(detached.get("sourceMediaSha256"),False),
+                "nativeElementSha256":authorize(detached.get("nativeElementSha256"),False),
+                "witness":exact_handle(detached.get("witness")),
+                "maximumRegistrationUncertaintyMetres":uncertainty,"maximumCorrespondencePairs":pairs,
+            }
         policy["independentEquipment"]=composed
     body=raw.get("independentBody")
     rig_sources=None
@@ -385,9 +400,30 @@ def membership_program_functions(policy, specs):
         ("membershipAggregate", Require(Q("le", pixels, C(policy["maximumAggregatePairPixels"])), C(True),
             "all-controlled-pair-pixels-admitted-before-original-depth-reads")),
     ], Map(pairs, Call("hull.membership.pair", V("item"))))
-    return {
+    functions = {
         "hull.membership.read": {"parameters": ["membershipPin"], "body": source_reader},
         "hull.membership.scope": {"parameters": ["membershipSpec", "membershipRequest"], "body": scoping},
         "hull.membership.pair": {"parameters": ["resolvedPair"], "body": read_pair},
         "hull.membership.all": {"parameters": ["membershipRequest"], "body": all_pairs},
     }
+    detached=policy.get("independentEquipment",{}).get("detachedOriginal")
+    if detached is not None:
+        record=V("detachedRecord")
+        functions["hull.membership.detached"]={"parameters":["membershipRequest"],"body":L([
+            ("detachedReply",lookup(C(detached["witness"]),"get",kind=const("objects"),pointer=const("/payload"))),
+            ("detachedRecord",G(At(Require(Both(G(V("detachedReply"),"/complete"),
+                Q("eq",Len(G(V("detachedReply"),"/records")),C(1))),
+                G(V("detachedReply"),"/records"),"exact-authorized-detached-original-record"),C(0)),"/value")),
+        ],Require(Both(
+            Q("eq",G(record,"/schema",C(None)),C("asterion.character-detached-element-original/1")),
+            Q("eq",G(record,"/evidenceRoot",C(None)),C(detached["evidenceRoot"])),
+            Q("eq",G(record,"/sourceMediaSha256",C(None)),C(detached["sourceMediaSha256"])),
+            Q("eq",G(record,"/nativeElementSha256",C(None)),C(detached["nativeElementSha256"])),
+            Q("eq",G(record,"/frame",C(None)),G(req,"/frame")),
+            Q("eq",G(record,"/units",C(None)),C("m")),
+            Q("eq",G(record,"/characterForm",C(None)),C(policy["characterForm"])),
+            Q("eq",G(record,"/registeredPoseSha256",C(None)),C(policy["registeredPoseSha256"])),
+            Q("eq",G(record,"/elementIdentity",C(None)),C(policy["existingEquipment"]["elementIdentity"])),
+        ),record,"actual-signed-independent-detached-original"))}
+    return functions
+

@@ -52,6 +52,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
     rig_bundle=T(bind_rig,Call("hull.body-rig.all",V("request")) if membership_rig is not None else C(None),C(None))
     infer_membership=Q("eq",G(V("request"),"/inferBodyEquipmentMembership",C(False)),C(True))
     evidence_pairs=T(infer_membership,Call("hull.membership.all",V("request")) if membership_pairs is not None else C(None),C(None))
+    reuse_detached=Q("eq",G(V("request"),"/reuseDetachedEquipment",C(False)),C(True))
+    detached_enrolled=membership_pairs is not None and "detachedOriginal" in enrollment.get("independentEquipment",{})
+    detached_bundle=T(reuse_detached,Call("hull.membership.detached",V("request")) if detached_enrolled else C(None),C(None))
     originals={} if originals is None else originals
     depth_originals={} if depth_originals is None else depth_originals
     bound=L([
@@ -200,6 +203,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 Both(infer_membership,Q("eq",G(V("request"),"/composeIndependentEquipment",C(False)),C(True)),
                     C("glb" in enrollment.get("independentEquipment",{}))),C(True))),C(True),
             "actual-enrolled-independent-element-composition-and-optional-geometry-export")),
+        ("detachedEquipmentScope",Require(T(reuse_detached,Both(infer_membership,
+            Q("eq",G(V("request"),"/composeIndependentEquipment",C(False)),C(True)),C(detached_enrolled)),C(True)),
+            C(True),"actual-enrolled-independent-detached-original-reuse")),
         ("bodyCompositionScope",Require(Both(
             T(Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
                 Both(infer_membership,C("independentBody" in enrollment)),C(True)),
@@ -245,10 +251,12 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             Q("in",G(V("request"),"/semanticLayer"),C(list(policy.get("appearance",{}).get("semanticRegions",{}).get("layers",{}))))),
             C(True),"actual-enrolled-K01-semantic-feature-layer")),
         ("membershipPairs",evidence_pairs),
+        ("detachedEquipmentOriginal",detached_bundle),
         ("rigBundle",rig_bundle),
         ("appearanceBundle",appearance_bundle),
     ],{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"),membershipPairs=V("membershipPairs"),
-        bodyRigBinding=V("rigBundle"),bodyAppearanceBinding=V("appearanceBundle"))),"policy":C(policy)})}
+        bodyRigBinding=V("rigBundle"),bodyAppearanceBinding=V("appearanceBundle"),
+        detachedEquipmentOriginal=V("detachedEquipmentOriginal"))),"policy":C(policy)})}
     if not population:
         functions.update(study_binding_functions(namespace,study_binding))
         field,face,requested=map(V,("field","face","requested"))

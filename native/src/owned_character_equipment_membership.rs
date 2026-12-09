@@ -10,6 +10,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_counterpart.rs"]mod bare_counterpart;
 #[path="owned_character_independent_body.rs"]mod independent_body;
 #[path="owned_character_independent_equipment.rs"]mod independent_equipment;
+#[path="owned_character_detached_equipment.rs"]mod detached_equipment;
 #[path="owned_character_body_rig.rs"]mod body_rig;
 #[path="owned_character_independent_body_appearance.rs"]mod independent_body_appearance;
 #[path="owned_character_membership_subfacets.rs"]mod subfacets;
@@ -701,9 +702,19 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let regions=extract_regions(&labels,vertices,triangles,policy,&request["frame"],b,c)?;
         subfacets::bind_whole_region_edges(&mut partial,&regions,s.cells,b,c)?;
 
-        let equipment=if request["composeIndependentEquipment"]==true{
+        let mut equipment=if request["composeIndependentEquipment"]==true{
             independent_equipment::compose(&regions,&partial,vertices,triangles,s.cells,request,policy,&policy["independentEquipment"],b,c)?
         }else{Value::Null};
+        if request["reuseDetachedEquipment"]==true{
+            let original=&request["detachedEquipmentOriginal"];
+            let mut independent=BTreeSet::new();
+            source_pins(original,&mut independent,b,c)?;
+            if independent.iter().any(|pin|seen.contains(pin)){
+                return Err("E_EVIDENCE: detached element original must be independent of hull, fit and heldout observations".into());
+            }
+            let candidate=detached_equipment::reuse(&equipment,request,policy,b,c)?;
+            equipment["detachedOriginalCandidate"]=candidate;
+        }
         let bare=if let Some(spec)=counterpart{
             bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,&partial,triangles.len(),s.cells,near,s.band,&request["frame"],b,c)?
         }else{Value::Null};
