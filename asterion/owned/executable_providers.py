@@ -594,7 +594,9 @@ class ExecutableNativeConstructor:
                         codecs.append({"operation":native_entries["artwork_static_contact"],
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-static-contacts",
                                        "artworkContactTolerancePixels":artwork["numerics"]["contactTolerance"],
-                                       "artworkMinimumOrientedAreaPixelsSquared":artwork["numerics"]["minimumArea"]},
+                                       "artworkMinimumOrientedAreaPixelsSquared":artwork["numerics"]["minimumArea"],
+                                       **({"artworkPlanarPairSeparation":artwork["numerics"]["planarPairSeparation"]}
+                                          if "planarPairSeparation" in artwork["numerics"] else {})},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_static_contact"],
                                 ["times","frames","regions","contacts"],["intervals","passed","tolerance","comparison","scope",

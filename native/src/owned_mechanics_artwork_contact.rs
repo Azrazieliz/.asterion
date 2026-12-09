@@ -165,7 +165,7 @@ fn certify<const N:usize>(controls:[Range;N],classify:impl Fn(Range)->(bool,bool
 }
 
 struct Phase<'a>{q0:&'a[f64],v0:&'a[f64],q1:&'a[f64],v1:&'a[f64],third:Range}
-fn area_controls(facet:&Facet<'_>,phase:&Phase<'_>,b:&mut Budget,c:&AtomicBool)->Result<[Range;7]>{
+fn area_controls(points:[usize;3],positive:bool,phase:&Phase<'_>,b:&mut Budget,c:&AtomicBool)->Result<[Range;7]>{
     let edge=|a:usize,z:usize|->[Range;4]{
         let delta=|phase:&[f64]|{
             if phase[z]==phase[a]{Range::exact(0.)}
@@ -174,9 +174,9 @@ fn area_controls(facet:&Facet<'_>,phase:&Phase<'_>,b:&mut Budget,c:&AtomicBool)-
         let [q0,q1,v0,v1]=[phase.q0,phase.q1,phase.v0,phase.v1].map(delta);
         [q0,q0.add(v0.mul(phase.third)),q1.sub(v1.mul(phase.third)),q1]
     };
-    let [p,q,r]=facet.points;
+    let [p,q,r]=points;
     let [x,y,u,v]=[edge(p,q),edge(p+1,q+1),edge(p,r),edge(p+1,r+1)];
-    let sign=Range::exact(if facet.positive{1.}else{-1.});
+    let sign=Range::exact(if positive{1.}else{-1.});
     b.charge(160,c)?;
     // If all edge velocities are exactly zero and corresponding exact
     // endpoint differences agree, the triangle has constant directed
@@ -197,6 +197,84 @@ fn area_controls(facet:&Facet<'_>,phase:&Phase<'_>,b:&mut Budget,c:&AtomicBool)-
         values[i+j]=values[i+j].add(det.mul(scale).mul(sign));
     }}
     Ok(values)
+}
+
+struct PairPolicy{pairs:Vec<[usize;2]>,margin:f64}
+fn read_pair_policy(program:&Value,facets:&[Facet<'_>],b:&mut Budget,c:&AtomicBool)->Result<Option<PairPolicy>>{
+    let Some(policy)=super::optional(program,"artworkPlanarPairSeparation")else{return Ok(None);};
+    if policy["schema"]!="asterion.native-planar-nonincident-separation/1"{
+        return Err("E_SCOPE: separately signed planar nonincident facet separation".into());
+    }
+    let margin=real(&policy["orientedClearancePixelsSquared"])?;
+    if margin<0.{return Err("E_SCOPE: nonnegative planar oriented separation margin".into());}
+    let requests=policy["pairs"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: explicitly enrolled native planar pairs")?;
+    let (mut lookup,mut seen,mut pairs)=(BTreeMap::new(),BTreeSet::new(),Vec::new());
+    b.reserve(bytes(facets.len(),112)?.checked_add(bytes(requests.len(),128)?).ok_or("E_LIMIT: original nonincident planar pair index")?)?;
+    for (index,facet) in facets.iter().enumerate(){
+        b.charge(16,c)?;lookup.insert((facet.region,facet.ordinal),index);
+    }
+    pairs.try_reserve_exact(requests.len())?;
+    for request in requests{
+        b.charge(32,c)?;
+        let region=label(&request["region"])?;
+        let pair=request["faces"].as_array().filter(|v|v.len()==2).ok_or("E_SCOPE: two original same-region face identities")?;
+        let mut ids=[0;2];
+        for axis in 0..2{
+            ids[axis]=*lookup.get(&(region,size(&pair[axis])?)).ok_or("E_BINDING: original planar proof pair face is absent")?;
+        }
+        ids.sort_unstable();
+        if ids[0]==ids[1]||facets[ids[0]].points.iter().any(|p|facets[ids[1]].points.contains(p))||!seen.insert(ids){
+            return Err("E_SCOPE: only distinct, nonincident original artwork faces can be enrolled in this strict proof".into());
+        }
+        pairs.push(ids);
+    }
+    Ok(Some(PairPolicy{pairs,margin}))
+}
+
+fn prove_separation(a:&Facet<'_>,z:&Facet<'_>,phase:&Phase<'_>,margin:f64,depth:usize,min:f64,left:&mut usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    // The signed support halfplane of every moving original edge is
+    // reconstructed against every vertex of the other actual triangle.
+    // Unlike a fixed world axis, these tests move with the real facets.
+    b.reserve(bytes(6*3*7,std::mem::size_of::<Range>())?)?;
+    let mut axes=[[[Range::exact(0.);7];3];6];
+    for (side,(first,second)) in [(a,z),(z,a)].into_iter().enumerate(){
+        for e in 0..3{for j in 0..3{
+            axes[3*side+e][j]=area_controls([first.points[e],first.points[(e+1)%3],second.points[j]],first.positive,phase,b,c)?;
+        }}
+    }
+    let mut pending=Vec::new();b.reserve(bytes(depth+2,32)?)?;
+    pending.try_reserve_exact(depth+2)?;pending.push((0.,1.,0usize));
+    let mut end=0.;let mut witness=Value::Null;let mut unresolved=false;let mut visited=0;
+    while let Some((start,finish,level))=pending.pop(){
+        b.charge(128,c)?;
+        if start!=end||finish<=start{return Err("E_INVARIANT: actual planar pair partition order".into());}
+        if *left==0{unresolved=true;break;}
+        *left-=1;visited+=1;
+        let parameter=Range::interval(start,finish);
+        b.charge(18*256,c)?;
+        if axes.iter().any(|edge|edge.iter().all(|vertex|{
+            let side=bernstein_cell(*vertex,parameter);side.defined&&side.high< -margin
+        })){
+            end=finish;continue;
+        }
+        // Strict interior overlap of regular convex triangles follows
+        // when every original edge halfplane has a strictly inside
+        // opposing vertex. No approximate closest-feature choice enters.
+        let midpoint=start+(finish-start)*0.5;
+        if axes.iter().all(|edge|edge.iter().any(|vertex|{
+            let side=bernstein_cell(*vertex,Range::exact(midpoint));side.defined&&side.low>margin
+        })){
+            witness=json!({"parameter":midpoint,"bothActualInteriorsOverlap":true});
+            break;
+        }
+        if level<depth&&finish-start>min&&midpoint>start&&midpoint<finish{
+            pending.push((midpoint,finish,level+1));pending.push((start,midpoint,level+1));
+        }else{unresolved=true;end=finish;}
+    }
+    let passed=end==1.&&!unresolved&&witness.is_null();
+    Ok(json!({"region":a.region,"faces":[a.ordinal,z.ordinal],"passed":passed,"inspectedCells":visited,
+        "state":if passed{"proved"}else if witness.is_null(){"unresolved"}else{"violating"},"counterexample":witness}))
 }
 
 pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -220,6 +298,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
         let source=super::held(&row.source,b,c)?;
         b.reserve(source.checked_add(bytes(row.coefficients.len(),112)?).ok_or("E_LIMIT: retained sparse native artwork obligation")?)?;
     }
+    let pair_policy=b.with_live_scope(|b|read_pair_policy(program,&facets,b,c))?;
+    if let Some(ref policy)=pair_policy{b.reserve(bytes(policy.pairs.capacity(),std::mem::size_of::<[usize;2]>())?)?;}
     let mut intervals=Vec::new();intervals.try_reserve_exact(times.len()-1)?;
     let mut all_passed=true;
     b.charge(bytes(n,2)?,c)?;
@@ -259,7 +339,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
         for facet in &facets{
             let mut cells=maximum;
             let (ok,bounds,witness,_)=b.with_live_scope(|b|{
-                let controls=area_controls(facet,&phase,b,c)?;
+                let controls=area_controls(facet.points,facet.positive,&phase,b,c)?;
                 certify(controls,|range|(range.defined&&range.low>area_floor,range.defined&&range.high<=area_floor),
                     depth,min,&mut cells,b,c)
             })?;
@@ -274,9 +354,27 @@ pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
             }
         }
         passed&=proved==facets.len();
+        let mut pair_results=Vec::new();
+        if let Some(ref policy)=pair_policy{
+            b.reserve(bytes(policy.pairs.len(),std::mem::size_of::<Value>())?)?;
+            pair_results.try_reserve_exact(policy.pairs.len())?;
+            let mut left=maximum;
+            for [a,z] in &policy.pairs{
+                let a=&facets[*a];let z=&facets[*z];
+                let result=if proved==facets.len(){
+                    b.with_live_scope(|b|prove_separation(a,z,&phase,policy.margin,depth,min,&mut left,b,c))?
+                }else{
+                    json!({"region":a.region,"faces":[a.ordinal,z.ordinal],"passed":false,
+                        "state":"unresolved-original-facet-regularity"})
+                };
+                let measured=super::held(&result,b,c)?;b.reserve(measured)?;
+                passed&=result["passed"]==true;pair_results.push(result);
+            }
+        }
         let topology=json!({"totalFacets":facets.len(),"provedFacets":proved,"violatingFacets":violating,"unresolvedFacets":unresolved,
             "firstNonpassingFacet":first,"minimumProvedOrientedDoubleAreaPixelsSquared":area_low.is_finite().then_some(area_low),
-            "scope":"original-oriented-facet-regularity-not-pairwise-overlap"});
+            "nonincidentPairSeparation":pair_results,
+            "scope":"oriented-regularity-and-only-the-explicitly-enrolled-same-region-nonincident-pairs"});
         all_passed&=passed;
         let record=json!({"start":start,"end":end,"obligations":obligations,"topology":topology,"passed":passed});
         // Old and new endpoints were admitted simultaneously above. The
@@ -328,6 +426,28 @@ mod future_fixtures{
         assert_eq!(result["passed"],false);
         assert_eq!(result["intervals"][0]["topology"]["violatingFacets"],1);
         assert_eq!(result["intervals"][0]["topology"]["firstNonpassingFacet"]["region"],"leaf");
+    }
+
+    #[test]
+    fn strict_signed_original_planar_pair_detects_hidden_intersection_between_regular_facets(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let program=json!({"continuous":{"maximumIntervals":64,"maximumDepth":12,"minimumParameterWidth":0.00001},
+            "artworkContactTolerancePixels":0.001,"artworkMinimumOrientedAreaPixelsSquared":0.001,
+            "artworkPlanarPairSeparation":{"schema":"asterion.native-planar-nonincident-separation/1","orientedClearancePixelsSquared":0.,
+                "pairs":[{"region":"leaf","faces":[0,1]}]}});
+        let q=[0.,0.,1.,0.,0.,1.,2.,0.,3.,0.,2.,1.];
+        let v=[0.,0.,0.,0.,0.,0.,-6.,0.,-6.,0.,-6.,0.];
+        let mut input=json!({"times":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1}],
+            "frames":[{"coordinates":q,"velocity":v},{"coordinates":q,"velocity":v.map(|x|-x)}],
+            "regions":[{"id":"leaf","positions":[[0.,0.],[1.,0.],[0.,1.],[2.,0.],[3.,0.],[2.,1.]],"anchors":[],"faces":[[0,1,2],[3,4,5]]}],
+            "contacts":[]});
+        let result=verify(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(result["passed"],false);
+        assert_eq!(result["intervals"][0]["topology"]["provedFacets"],2);
+        assert_eq!(result["intervals"][0]["topology"]["nonincidentPairSeparation"][0]["state"],"violating");
+        input["frames"][0]["velocity"]=json!(vec![0.;12]);
+        input["frames"][1]["velocity"]=json!(vec![0.;12]);
+        assert_eq!(verify(&program,&input,&mut b,&c).unwrap()["passed"],true);
     }
 
 }

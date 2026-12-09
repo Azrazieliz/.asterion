@@ -3771,3 +3771,12 @@ index scratch before repeated interval proofs, retaining only the
 compiled sparse obligations and oriented facet bindings. Periodic
 multiple-shooting reports are measured before committing their live
 memory charges, avoiding overlapping mutable budget borrows.
+
+The same native planar observer can additionally certify explicitly
+enrolled same-region nonincident pairs. It derives moving-edge
+halfplanes from the real six original trajectories, so a separation
+axis is not fixed at one pose. A strict interior-overlap witness
+rejects a clip even when all original facets retain regular winding
+and the two end frames are separated. Cross-layer artistic overlap,
+shared edges, and pairs without a signed separation obligation are
+not treated as violations by this profile.
