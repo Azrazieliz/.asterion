@@ -84,3 +84,55 @@ def test_exact_false_and_unknown_do_not_become_empirical_success():
     review=require_complete_worked_observations("D18",rows)
     assert review["exactComplete"] is False
     assert {row["verdict"] for row in review["rejected"]}=={"false","unknown"}
+
+
+def _d10_paint_observation_fixture():
+    names = ("apng", "ugoira", "video")
+    highlight, cover = [172, 190, 210], [34, 52, 72]
+    bands = lambda rgb: [[value-2, value+2] for value in rgb]
+    records, tracks = {}, {}
+    # Independent decoder observations at three exact clock positions. The
+    # tracked ray moves, is occluded once and reappears at a different pixel.
+    for name, durations in zip(names, ([[1, 3], [2, 3], [1, 3]],
+                                       [[333, 1000], [667, 1000], [333, 1000]],
+                                       [[1, 30], [1, 30], [1, 30]]), strict=True):
+        frames, probes, time = [], [], Fraction(0)
+        for index, (x, visible) in enumerate(((0, True), (1, False), (1, True))):
+            selected, rejected = (highlight, cover) if visible else (cover, highlight)
+            pixels = bytearray([2, 3, 5, 255]*2)
+            pixels[x*4:x*4+4] = bytes([*selected, 255])
+            frames.append({"width": 2, "height": 1, "rgba": bytes(pixels), "duration": durations[index]})
+            probes.append({"frame": index, "time": [time.numerator, time.denominator],
+                           "point": [x, 0], "visible": visible,
+                           "expectedRgb": bands(selected), "excludedRgb": bands(rejected)})
+            time += Fraction(*durations[index])
+        records[name] = {"decoded": {"frames": frames}}
+        tracks[name] = probes
+    return records, {"surfaceRole": "garment", "track": "painted-hem", "exports": tracks}
+
+
+def test_d10_exact_clock_painted_track_observes_each_decoded_export():
+    from asterion.owned.checkpoint19_wp04_scenarios import _d10_observe_highlight
+    from asterion.owned.contracts import Budget
+    records, truth = _d10_paint_observation_fixture()
+    result = _d10_observe_highlight(records, truth, Budget(1 << 20, 1000, 0))
+    assert result["samples"] == {key: {"visible": 2, "occluded": 1} for key in records}
+
+
+@pytest.mark.parametrize("substitution", ("paint_through", "clock", "ambiguous_calibration", "static_frame"))
+def test_d10_painted_track_rejects_bad_actual_bytes_or_indeterminate_truth(substitution):
+    from asterion.owned.checkpoint19_wp04_scenarios import _d10_observe_highlight
+    from asterion.owned.contracts import Budget
+    records, truth = _d10_paint_observation_fixture()
+    rows = records["video"]["decoded"]["frames"]
+    probe = truth["exports"]["video"][1]
+    if substitution == "paint_through":
+        rows[1]["rgba"] = rows[2]["rgba"]
+    elif substitution == "clock":
+        probe["time"] = [333, 1000]
+    elif substitution == "ambiguous_calibration":
+        probe["excludedRgb"] = probe["expectedRgb"]
+    else:
+        rows[2]["rgba"] = rows[0]["rgba"]
+    with pytest.raises(OwnedFault):
+        _d10_observe_highlight(records, truth, Budget(1 << 20, 1000, 0))

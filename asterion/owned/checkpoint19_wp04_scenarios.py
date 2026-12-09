@@ -294,6 +294,81 @@ def _clock(frames, count, duration, *, cadence=None):
     return [int(elapsed), len(frames)]
 
 
+def _rgb_band(value):
+    if (not isinstance(value, list) or len(value) != 3
+            or any(not isinstance(channel, list) or len(channel) != 2
+                   or any(type(v) is not int for v in channel)
+                   or not 0 <= channel[0] <= channel[1] <= 255 for channel in value)):
+        fail("D10 independent highlight evidence requires closed byte-channel bands")
+    return value
+
+
+def _bands_disjoint(first, second):
+    return any(a[1] < b[0] or b[1] < a[0] for a, b in zip(first, second, strict=True))
+
+
+def _d10_observe_highlight(records, reference, budget):
+    """Sample actual independently decoded exports at independently frozen rays.
+
+    Each format has its own exact sample schedule and byte-channel calibration.
+    The ray/feature correspondence and the expected and excluded appearances
+    come from evaluator-only truth, not producer metadata. This is a sampled
+    export comparison, not a continuous mechanics or identity certificate.
+    """
+    names = ("apng", "ugoira", "video")
+    if (not isinstance(reference, dict) or set(reference) != {"surfaceRole", "track", "exports"}
+            or any(not isinstance(reference[key], str) or not reference[key].strip()
+                   for key in ("surfaceRole", "track"))
+            or not isinstance(reference["exports"], dict)
+            or set(reference["exports"]) != set(names)):
+        fail("D10 needs independently frozen painted track evidence for each export")
+    observations = {}
+    for name in names:
+        frames = _frames(records, name)
+        probes = reference["exports"][name]
+        if not isinstance(probes, list) or len(probes) < 3 or len(probes) > len(frames):
+            fail("D10 track must have distinct visible and occluded playback observations", output=name)
+        # One probe per selected phase, sorted in actual playback order.
+        previous, cursor, elapsed = -1, 0, Fraction(0)
+        visible = occluded = 0
+        for row in probes:
+            budget.charge(work=1)
+            if (not isinstance(row, dict)
+                    or set(row) != {"frame", "time", "point", "visible", "expectedRgb", "excludedRgb"}
+                    or type(row["frame"]) is not int or not previous < row["frame"] < len(frames)
+                    or type(row["visible"]) is not bool):
+                fail("D10 malformed or repeated independent paint observation", output=name)
+            index = row["frame"]
+            previous = index
+            while cursor < index:
+                budget.charge(work=1)
+                elapsed += rational(frames[cursor]["duration"])
+                cursor += 1
+            if rational(row["time"]) != elapsed:
+                fail("D10 paint evidence does not bind to actual exact presentation time", output=name, frame=index)
+            frame = frames[index]
+            width, height, rgba = frame["width"], frame["height"], frame["rgba"]
+            point = row["point"]
+            if (not isinstance(point, list) or len(point) != 2
+                    or any(type(v) is not int for v in point)
+                    or not 0 <= point[0] < width or not 0 <= point[1] < height
+                    or len(rgba) != width*height*4):
+                fail("D10 independent track coordinate is outside the actual decoded canvas", output=name, frame=index)
+            expected, excluded = _rgb_band(row["expectedRgb"]), _rgb_band(row["excludedRgb"])
+            if not _bands_disjoint(expected, excluded):
+                fail("D10 independently frozen appearance does not distinguish highlight and occluder", output=name, frame=index)
+            budget.charge(work=4)
+            offset = 4*(point[1]*width + point[0])
+            if rgba[offset+3] != 255 or any(not lo <= rgba[offset+k] <= hi for k, (lo, hi) in enumerate(expected)):
+                fail("D10 actual exported paint differs at the independently tracked point", output=name, frame=index, visible=row["visible"])
+            visible += row["visible"]
+            occluded += not row["visible"]
+        if visible < 2 or not occluded:
+            fail("D10 independently tracked paint needs repeated visibility and measured occlusion", output=name)
+        observations[name] = {"visible": visible, "occluded": occluded}
+    return {"surfaceRole": reference["surfaceRole"], "track": reference["track"], "samples": observations}
+
+
 def _mask(frame, extent, budget):
     width, height = extent
     if (frame["width"], frame["height"]) != extent or len(frame["rgba"]) != width*height*4:
@@ -506,7 +581,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             if name == "apng" and (len(records[name]["decoded"]["envelope"]["frames"]) != len(frames)
                                     or records[name]["decoded"]["envelope"]["plays"] != 0):
                 fail("D10 actual APNG lacks its independently decoded loop control")
-        return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock}
+        highlight = _d10_observe_highlight(records, (truth or {}).get("wp04PaintedTrack"), budget)
+        return {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
+                "actualSampledPaintedTrack": highlight}
     extent = (1600, 2400)
     originals = {}
     for name in ("original-plate", "editable-mask", "semantic-mark-mask", "motion-mask", "edited-plate"):
