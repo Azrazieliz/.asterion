@@ -1137,13 +1137,21 @@ def _raster_functions(functions, define, call, plan, policy):
                 T(Q("ne",lower,C(None)),eligible,C(None))))
     inference_tiles=plan.get("animation_windows",{}).get("registeredInferredPaint",{}).get("tiles",())
     if inference_tiles:
-        metadata=[{k:v for k,v in row.items() if k not in ("values","support","sourceTransform","pins")}
-            for row in inference_tiles]
+        metadata=[{**{k:v for k,v in row.items() if k not in ("values","support","membership","sourceTransform","pins")},
+            "sourceViewIds":row.get("sourceViewIds",[row["chartId"]])} for row in inference_tiles]
         def tile_row(tile,y0,y1):
             x0,start,w,h=tile["sourceRect"]
             if y1-y0==1:
-                return C([([tile["values"][ch*w*h+y0*w+x] for ch in range(channels)]
-                    if tile["support"][y0*w+x] else None) for x in range(w)])
+                members=tile.get("membership")
+                ids=tile.get("sourceViewIds",[tile["chartId"]])
+                def enrolled(x):
+                    at=y0*w+x
+                    if not tile["support"][at]:
+                        return None
+                    mask=members[at] if members is not None else 1
+                    return [[tile["values"][ch*w*h+at] for ch in range(channels)],
+                        [i for i in range(len(ids)) if mask&(1<<i)]]
+                return C([enrolled(x) for x in range(w)])
             pivot=y0+(y1-y0)//2
             return T(Q("lt",V("y"),C(start+pivot)),tile_row(tile,y0,pivot),tile_row(tile,pivot,y1))
         def tile_switch(tiles):
@@ -1172,21 +1180,34 @@ def _raster_functions(functions, define, call, plan, policy):
                 Q("eq",G(V("item"),"/region"),G(V("hit"),"/cell/region")),
                 Q("eq",G(V("item"),"/originalOccluder"),G(V("cover"),"/cell/region")),
                 _all(V("taps"),in_rect,"tap")))
-            row=R(weight=G(V("tap"),"/weight"),values=call("inferred-chart-texel",V("chart"),tx,ty))
+            row=R(weight=G(V("tap"),"/weight"),point=xy_tap,texel=call("inferred-chart-texel",V("chart"),tx,ty))
+            adjacent_distance=A("add",*(A("abs",A("sub",At(G(V("side"),"/point"),C(i)),
+                At(G(V("neighbour"),"/point"),C(i)))) for i in range(2)))
+            jointly_observed=Q("gt",Len(Filter(G(V("side"),"/texel/1",C([])),
+                Q("in",V("item"),G(V("neighbour"),"/texel/1",C([]))))),C(0))
+            # The material atlas may use different views on opposite sides
+            # of its verified overlap, but every positive adjacent filter
+            # connection still has an actual shared registered source.
+            safe_footprint=_all(V("rows"),_all(V("rows"),Either(Q("ne",adjacent_distance,C(1)),
+                jointly_observed),"neighbour"),"side")
             samples=L([("rows",Map(V("taps"),row,"tap"))],
-                T(_all(V("rows"),Q("ne",G(V("item"),"/values",C(None)),C(None))),V("rows"),C(None)))
+                T(Both(_all(V("rows"),Q("ne",G(V("item"),"/texel",C(None)),C(None))),safe_footprint),V("rows"),C(None)))
             candidate=L([("rows",samples)],T(Q("ne",V("rows"),C(None)),R(chart=V("chart"),rows=V("rows")),C(None)))
-            row_alpha=lambda node:A("div",A("add",At(G(node,"/values"),C(3)),C(1.)),C(2.)) if channels==4 else C(1.)
+            row_alpha=lambda node:A("div",A("add",At(G(node,"/texel/0"),C(3)),C(1.)),C(2.)) if channels==4 else C(1.)
             w=A("mul",G(V("item"),"/weight"),row_alpha(V("item")))
             coverage=_sum(Map(V("rows"),w))
-            weighted=_sum(Map(V("rows"),A("mul",w,At(G(V("item"),"/values"),V("channel")))))
+            weighted=_sum(Map(V("rows"),A("mul",w,At(G(V("item"),"/texel/0"),V("channel")))))
+            contributors=Map({"op":"unique","value":_flat(Map(V("rows"),G(V("item"),"/texel/1")))},
+                At(G(V("chart"),"/sourceViewIds"),V("item")))
             pixels=Map(Range(C(0),C(channels)),T(Q("eq",V("channel"),C(3)),
                 A("sub",A("mul",C(2.),V("coverage")),C(1.)),A("div",weighted,V("coverage"))),"channel")
             selected=L([("candidate",At(V("candidates"),C(0))),("chart",G(V("candidate"),"/chart")),
                 ("rows",G(V("candidate"),"/rows")),("coverage",coverage)],
                 T(Q("gt",V("coverage"),C(0.)),R(values=pixels,provenance=R(chartId=G(V("chart"),"/chartId"),
                     sourceCoordinate=V("position"),heldOutCoverage=G(V("chart"),"/observedCoverage"),
-                    maximumHeldOutDifference=G(V("chart"),"/maximumHeldOutDifference"),isOriginalObservation=C(False))),C(None)))
+                    maximumHeldOutDifference=G(V("chart"),"/maximumHeldOutDifference"),contributingViews=contributors,
+                    maximumViewDisagreement=G(V("chart"),"/maximumViewDisagreement",C(0.)),
+                    isOriginalObservation=C(False))),C(None)))
             define("registered-inferred-material",["hit","originalCells","source","point"],L([
                 ("position",source_position),
                 ("cover",T(inside,call("hit",V("originalCells"),V("position")),C(None))),
@@ -1395,7 +1416,9 @@ def _raster_functions(functions, define, call, plan, policy):
         **({"registeredPaintPixels":Len(Filter(G(V("frame"),"/pixels"),Q("gt",
              Len(G(V("item"),"/registeredPaintProvenance",C([]))),C(0)))),
             "registeredPaintCharts":{"op":"unique","value":_flat(Map(G(V("frame"),"/pixels"),
-                Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/chartId"),"witness")))}}
+                Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/chartId"),"witness")))},
+            "registeredPaintSourceViews":{"op":"unique","value":_flat(_flat(Map(G(V("frame"),"/pixels"),
+                Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/contributingViews"),"witness"))))}}
             if inference_tiles else {}))))
     frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
         V("source"), V("completion"), V("originalCells"), index, local)

@@ -146,3 +146,38 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         protected=sample()
         assert protected["values"]==[-1.,-1.,-1.,1.]
         assert protected["registeredPaintProvenance"]==[]
+
+    def test_inferred_atlas_filters_only_across_genuinely_shared_view_domains(self):
+        def evaluator(membership):
+            functions=style_math()
+            define=lambda name,args,body: functions.update({"artwork."+name:{"parameters":args,"body":body}})
+            call=lambda name,*args:Call("artwork."+name,*args)
+            _appearance_functions(functions,define,call)
+            atlas={"chartId":"atlas-verified","sourceViewIds":["left","right"],"membership":membership*3,
+                "region":"rear","originalOccluder":"mask","artworkSha256":"a"*64,
+                "sourceRect":[0,0,3,3],"channels":4,"values":[0.25]*9+[0.5]*9+[-0.5]*9+[1.]*9,
+                "support":[True]*9,"observedCoverage":1.,"maximumHeldOutDifference":0.01,"maximumViewDisagreement":0.03}
+            _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+                "animation_windows":{"registeredInferredPaint":{"tiles":[atlas]}}},{"minimumArea":0.01})
+            for name in ("cells","render-frame","render-window","render-terminal","render"):
+                del functions["artwork."+name]
+            return Program(R(sample=call("sample-pixel",I("/cells"),I("/originalCells"),I("/source"),I("/completion"),
+                I("/sampleIndex"),I("/pixel"))),functions)
+        points=[[0.,0.],[4.,0.],[0.,3.]]
+        def cell(region,layer,flow):
+            return {"region":region,"role":region,"layer":layer,"points":points,"original":points,
+                "flow":flow,"pigment":[],"opacity":1.}
+        request={"cells":[cell("rear",0,[0.5,0.])],"originalCells":[cell("rear",0,[0.,0.]),cell("mask",1,[0.,0.])],
+            "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":[-1.]*36+[1.]*12},
+                      "locality":{"editable":[True]*12}},
+            "completion":{"shape":[1,4,1,3,4],"values":[-0.25]*36+[1.]*12},
+            "sampleIndex":0,"pixel":0}
+        def sample(membership):
+            return self.invoke(evaluator(membership),request,["sample"])["sample"]
+        crossing=sample([1,3,2])
+        assert crossing["values"]==[0.25,0.5,-0.5,1.]
+        assert crossing["registeredPaintProvenance"][0]["contributingViews"]==["left","right"]
+        assert crossing["registeredPaintProvenance"][0]["isOriginalObservation"] is False
+        disjoint=sample([1,2,2])
+        assert disjoint["values"]==[-0.25,-0.25,-0.25,1.]
+        assert disjoint["registeredPaintProvenance"]==[]

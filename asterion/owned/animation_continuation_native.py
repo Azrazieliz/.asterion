@@ -224,8 +224,13 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
     fields={"schema","maximumEvidenceRoots","maximumCalibrationRows"}
     if raw:
         fields|={"maximumOriginalBytes","maximumCapturePixels"}
+    atlas=limits.get("inferredAtlas") if isinstance(limits,dict) and inferred else None
     if inferred:
         fields.add("maximumInferredViewSamples")
+        if atlas is not None:
+            from .animation_material_atlas import validate_atlas_policy
+            fields.add("inferredAtlas")
+            validate_atlas_policy(atlas)
     if (not isinstance(limits,dict) or set(limits)!=fields
             or version not in ("asterion.native-registered-material-roster/1","asterion.native-registered-material-roster/2",
                                "asterion.native-registered-material-roster/3")
@@ -392,6 +397,16 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
     result["revealedMaterialContinuity"]={**material,**{key:[rows[id] for id in sorted(rows)] for key,rows in selected.items()}}
     if inferred_tiles:
         tiles=[inferred_tiles[id] for id in sorted(inferred_tiles)]
+        if atlas is not None:
+            from .animation_material_atlas import assemble_inferred_atlas
+            tiles=assemble_inferred_atlas(tiles,atlas,budget)
+            retained_ids={tile["chartId"] for tile in tiles}
+            released=sum(registered_paint_occupancy(registrations.pop(("inferred",name)))
+                         for name in inferred_tiles if name not in retained_ids)
+            inferred_tiles.clear()
+            budget.release(released)
+            for tile in tiles:
+                registrations[("inferred",tile["chartId"])]=tile
         result["registeredInferredPaint"]={"schema":"asterion.native-registered-inferred-paint/1","tiles":tiles}
         distinct={pin["evidenceRoot"]:pin for tile in tiles for pin in tile["pins"].values()}
         result["revealedMaterialContinuity"]["inferredMaterialViewPins"]=[distinct[p] for p in sorted(distinct)]
@@ -518,7 +533,8 @@ def animation_window_policy(value, extent, factor, *, actual=None, authorized=()
 
 
 def registered_paint_occupancy(row):
-    return 40*(len(row["samples"]) if "samples" in row else len(row["values"])+len(row["support"]))
+    return 40*(len(row["samples"]) if "samples" in row else
+        len(row["values"])+len(row["support"])+len(row.get("membership",())))
 
 
 def _validated_window_policy(value,extent,factor):
