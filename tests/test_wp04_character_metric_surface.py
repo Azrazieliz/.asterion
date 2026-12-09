@@ -465,3 +465,22 @@ def test_metric_shell_readback_binds_actual_retained_geometry_and_does_not_refit
     assert "/reconstructionEvidence/separateMeasuredShells" in nodes
     assert "/localTriangles" in nodes and "/vertexIndices" in nodes
     assert not any(isinstance(n,dict) and n.get("op")=="geometry.reconstruct-solid" for n in nodes)
+
+
+def test_nested_metric_candidates_require_two_selecting_originals_and_a_separate_base_partition():
+    from asterion.knowledge_character_metric_surface import prepare_metric_hidden_completions
+
+    originals=[{"evidenceRoot":"fit","role":"fit"},{"evidenceRoot":"check","role":"heldout"},
+        {"evidenceRoot":"inside-a","role":"heldout"},{"evidenceRoot":"inside-b","role":"heldout"}]
+    enrolled={"schema":"asterion.character-hidden-metric-cavity-families/1","baseBindingGeometryDigest":"d"*64,
+        "replaceFaces":[14],"selectionOriginalRoots":["inside-a","inside-b"],"alternatives":[
+            {"id":"solid","newVerticesMetres":[],"triangles":[[5,9,10]]},
+            {"id":"cavity","newVerticesMetres":[[0.4,0.4,0.4]],"triangles":[[5,9,10],[5,11,10]]}]}
+    wire=prepare_metric_hidden_completions(enrolled,originals,[0.,0.,0.],1.,128)
+    assert wire["schema"]=="asterion.hidden-solid-cavity-families/1"
+    assert wire["selectionDepthSources"]==[2,3]
+    with pytest.raises(OwnedFault,match="at least two separately enrolled"):
+        prepare_metric_hidden_completions({**enrolled,"selectionOriginalRoots":["inside-a"]},originals,[0.,0.,0.],1.,128)
+    with pytest.raises(OwnedFault,match="leave an independent base held-out"):
+        prepare_metric_hidden_completions({**enrolled,"selectionOriginalRoots":["check","inside-a","inside-b"]},
+            originals,[0.,0.,0.],1.,128)
