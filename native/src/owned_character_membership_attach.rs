@@ -242,7 +242,8 @@ fn as_body(surface:&Value,seed:usize,membership:&Value,b:&mut Budget)->Result<Va
 
 pub(super) fn selected_body(composition:&Value,selector:&Value,membership:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let seed=count(&selector["measuredAttachmentRegion"])?;
-    let digest=super::digest_pin(&selector["measuredAttachmentGeometrySha256"])?;
+    let digest=super::digest_pin(selector.get("measuredAttachmentGeometrySha256")
+        .unwrap_or(&selector["bindingGeometryDigest"]))?;
     let Some(available)=composition["actualLocallyAttachedMeasuredSurfaces"]["patches"].as_array()else{return Ok(Value::Null);};
     for patch in available{
         b.charge(32,c)?;

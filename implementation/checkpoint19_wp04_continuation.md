@@ -4401,3 +4401,10 @@ The source selector pins both the patch identity and the actual mesh
 bytes; generic donor charts, substituted surfaces, and silent
 fallbacks are rejected. Appearance capture still requires the
 separately authorized fit and disjoint held-out originals.
+
+The same attached-body geometry can also be fitted and independently
+checked through the existing measured rig solver. The signed rig grant
+pins the attachment seed, binding geometry and original joint catalog.
+Competing seam selections and geometry substitution fail; a missing
+attachment never falls back to another body representation. General
+autonomous anatomical correspondence remains source work.

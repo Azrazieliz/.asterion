@@ -62,6 +62,11 @@ def prepare_body_rig(raw, membership, authorized, already_used):
         if not isinstance(val,str) or len(val)!=limit or any(c not in "0123456789abcdef" for c in val):
             fail("unscoped_character_body_rig","Retargeting must pin the actual body geometry and native rig catalog",field=key)
         policy[key]=val
+    if "measuredAttachmentRegion" in raw:
+        region=raw["measuredAttachmentRegion"]
+        if type(region) is not int or not 0<=region<membership.get("maximumMixedFacetSubcells",0):
+            fail("unscoped_character_body_rig","Require the locally measured body patch identity as well as its exact binding geometry")
+        policy["measuredAttachmentRegion"]=region
     for key,hi in (
         ("maximumBoundVertices",65_536),("maximumMeasuredSamples",524_288),("maximumPoseIntersectionPairs",4_194_304),
     ):

@@ -406,6 +406,23 @@ pub(super) fn bind_composed<'a>(composition:&Value,request:&'a Value,policy:&Val
     occupied:&BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let stitched=request["useExactSeamJoinedBodyForRig"]==true;
+    if policy.get("measuredAttachmentRegion").is_some(){
+        if stitched{return Err("E_SCOPE: choose independently enrolled local attachment or exact-seam body rig, never both".into());}
+        let local=b.with_live_scope(|b|->Result<Value>{
+            let body=super::attachment::selected_body(composition,policy,membership,b,c)?;
+            if body.is_null(){
+                return Ok(json!({"state":"unresolved-no-exact-selected-character-body-attachment-for-rig","nativeRiggedBody":null,
+                    "bodySurface":"local-measured-attachment","unstitchedFallbackAutomaticallySubstituted":false,"canonicalMutation":false}));
+            }
+            let mut bound=bind(&body,request,policy,membership,occupied,b,c)?;
+            b.reserve(512)?;
+            bound["bodySurface"]=json!("local-measured-attachment");
+            bound["unstitchedFallbackAutomaticallySubstituted"]=json!(false);
+            Ok(bound)
+        })?;
+        b.reserve(crate::native_program::value_bytes(&local,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        return Ok(local);
+    }
     let surface=if stitched{&composition["exactSeamJoinedBody"]["nativeBody"]}else{&composition["nativeBody"]};
     if stitched&&(composition["exactSeamJoinedBody"]["state"]!="independently-checked-exact-from-measured-body-seams"||surface.is_null()){
         b.reserve(1024)?;
@@ -818,6 +835,44 @@ mod tests{
         assert_eq!(unavailable["unstitchedFallbackAutomaticallySubstituted"],false);
         assert!(composition["nativeBody"].is_object());
     }
+    #[test]
+    fn exact_local_character_attachment_uses_measured_poses_and_never_substitutes_another_body(){
+        let (mut body,mut request,mut policy,membership)=fixtures(false,false);
+        const ID:&str="body-measured-local-attachment-0";
+        body["components"][0]["id"]=json!(ID);
+        let geometry=digest_fixture("K01-measured-body-bind-geometry/v1",&body);
+        policy["measuredAttachmentRegion"]=json!(0);
+        policy["bindingGeometryDigest"]=json!(geometry);
+        let binding=&mut request["bodyRigBinding"];
+        binding["rig"]["bindingGeometryDigest"]=json!(geometry);
+        let support=binding["rig"]["jointSupport"]["measured-part"].take();
+        binding["rig"]["jointSupport"]=json!({(ID):support});
+        for pose in binding["poses"].as_array_mut().unwrap(){
+            pose["bindingGeometryDigest"]=json!(geometry);
+            let observed=pose["measurements"]["measured-part"].take();
+            pose["measurements"]=json!({(ID):observed});
+        }
+        let mut composition=json!({"nativeBody":body,"actualLocallyAttachedMeasuredSurfaces":{"patches":[{
+            "mixedRegionIndex":0,"geometryDigest":geometry,"attachment":{
+                "state":"independently-verified-local-attached-surface","native":{"frame":body["frame"],
+                    "vertices":body["components"][0]["vertices"],"triangles":body["components"][0]["triangles"]}}}]}});
+        let resolve=|composition:&Value,request:&Value|{
+            bind_composed(composition,request,&policy,&membership,&BTreeSet::new(),
+                &mut Budget::new(1<<28,1<<28),&AtomicBool::new(false))
+        };
+        let attached=resolve(&composition,&request).unwrap();
+        assert_eq!(attached["bodySurface"],"local-measured-attachment");
+        assert_eq!(attached["nativeRiggedBody"]["components"][0]["id"],ID);
+        assert_eq!(attached["heldoutUsedForFitting"],false);
+        request["useExactSeamJoinedBodyForRig"]=json!(true);
+        assert!(resolve(&composition,&request).is_err());
+        request["useExactSeamJoinedBodyForRig"]=json!(false);
+        composition["actualLocallyAttachedMeasuredSurfaces"]["patches"][0]["attachment"]["native"]["vertices"][0][2]=json!(1.1);
+        assert!(resolve(&composition,&request).unwrap_err().to_string().contains("changes its enrolled geometry"));
+        composition["actualLocallyAttachedMeasuredSurfaces"]=Value::Null;
+        assert_eq!(resolve(&composition,&request).unwrap()["unstitchedFallbackAutomaticallySubstituted"],false);
+    }
+
     #[test]
     fn actual_known_rest_geometry_fits_only_measured_alternate_poses_and_returns_native_weights_and_a_retained_rig(){
         let (body,request,policy,membership)=fixtures(false,false);
