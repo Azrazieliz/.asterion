@@ -559,6 +559,12 @@ mod fixtures{
         forged=input.clone();
         forged["frontier"]["replay"]["frames"][0]["segmentFrames"][1]["continuousVerification"]["path"]["startVelocity"][0]=json!(3.);
         assert!(super::super::execute(&staged_program,&forged,&mut b,&c).is_err());
+        forged=input.clone();
+        forged["frontier"]["replay"]["frames"][0]["segmentFrames"][0]["continuousVerification"]["state"]=json!("unresolved");
+        assert!(super::super::execute(&staged_program,&forged,&mut b,&c).is_err());
+        forged=input.clone();
+        forged["frontier"]["replay"]["frames"][0]["segmentFrames"][0]["continuousVerification"]["path"]["startTime"]=json!(0.125);
+        assert!(super::super::execute(&staged_program,&forged,&mut b,&c).is_err());
         input["frontier"]=Value::Null;
         program["shooting"]["allowExactHybridCycle"]=json!(false);
         assert!(super::super::execute(&program,&input,&mut b,&c).is_err());

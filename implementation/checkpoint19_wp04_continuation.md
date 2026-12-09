@@ -3947,3 +3947,10 @@ reopening independently checks the decoded original RGBA digest and
 derives the expected per-vertex filter coordinates from original
 texels and retained native topology ancestry, including remeshed
 vertices. This does not assert different renderer lighting parity.
+
+Resumed hybrid playback now additionally checks the original exact
+clock projections and interpolation of each retained flight against
+the actual native path witness. An aggregate cannot claim closure
+when an interior flight lacks its independent force or continuous
+proof. Fixtures now exercise altered proved markers and projected
+path clocks without changing the aggregate endpoints.

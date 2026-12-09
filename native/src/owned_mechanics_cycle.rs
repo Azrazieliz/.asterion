@@ -153,7 +153,12 @@ fn same_phase(left:&Value,right:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Res
     Ok(())
 }
 
-fn bind_retained_hybrid(frame:&Value,original:&Value,previous:Option<&Value>,initial:&[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn bind_retained_hybrid(frame:&Value,definition:&Value,previous:Option<&Value>,initial:&[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let original=&definition["clock"];
+    let path_kind=match definition["trajectory"]["interpolation"].as_str(){
+        Some("linear")=>"linear-coordinate",Some("cubic-hermite")=>"cubic-hermite-coordinate",
+        _=>return Err("E_BINDING: original hybrid step must retain its actual path interpolation".into()),
+    };
     let start=rational(&original["start"])?;
     let finish=rational(&original["end"])?;
     let cells=match super::optional(frame,"segmentFrames"){
@@ -162,18 +167,31 @@ fn bind_retained_hybrid(frame:&Value,original:&Value,previous:Option<&Value>,ini
     };
     let mut cursor=start;
     let mut prior:Option<&Value>=None;
+    let mut all_cells_converged=true;
     for (i,cell) in cells.iter().enumerate(){
         b.charge(256,c)?;
         let integration=&cell["integration"];
         let clock=&integration["sourceClock"];
-        let path=&cell["continuousVerification"]["path"];
+        let proof=&cell["continuousVerification"];
+        let path=&proof["path"];
         let end=rational(&clock["end"])?;
-        clock_duration(cursor,end)?;
+        let dt=clock_duration(cursor,end)?;
+        let time=cursor.numerator as f64/cursor.denominator as f64;
+        let converged=cell["converged"].as_bool().ok_or("E_BINDING: actual restored hybrid flight completion decision")?;
+        if real(&integration["startTime"])?!=time||real(&integration["dt"])?!=dt
+            ||real(&integration["endTime"])?!=time+dt||real(&path["startTime"])?!=time||real(&path["dt"])?!=dt
+            ||path["kind"]!=path_kind||path["parameter"]!=json!([0.,1.]){
+            return Err("E_BINDING: restored flight loses its original rational-to-native path clock".into());
+        }
+        if converged&&(proof["state"]!="proved"||proof["coverageComplete"]!=true
+            ||cell["forceVerification"]["state"]!="converged"){
+            return Err("E_BINDING: restored converged hybrid flight is missing its independent force or continuous proof".into());
+        }
+        all_cells_converged&=converged;
         let last=i+1==cells.len();
         let impulse=&integration["initialContactImpact"];
         let terminal=&integration["terminalContactImpact"];
-        if clock["units"]!="s"||rational(&clock["start"])?!=cursor||cell["converged"].as_bool().is_none()
-            ||(!last&&!terminal.is_null())||last&&end!=finish{
+        if clock["units"]!="s"||rational(&clock["start"])?!=cursor||(!last&&!terminal.is_null())||last&&end!=finish{
             return Err("E_BINDING: restored flights must partition the exact hybrid step in order".into());
         }
         if let Some(old)=prior{
@@ -220,7 +238,9 @@ fn bind_retained_hybrid(frame:&Value,original:&Value,previous:Option<&Value>,ini
             };
             if frame["integration"]["sourceClock"]!=*clock
                 ||frame["integration"]["terminalContactImpact"].is_null()!=terminal.is_null()
-                ||frame["converged"]!=cell["converged"]{
+                ||frame["converged"]!=cell["converged"]||frame["converged"]!=all_cells_converged
+                ||frame["continuousVerification"]["state"]!=proof["state"]
+                ||frame["forceVerification"]["state"]!=cell["forceVerification"]["state"]{
                 return Err("E_BINDING: restored hybrid aggregate disagrees with its final flight".into());
             }
             if !terminal.is_null(){
@@ -483,7 +503,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             for (index,frame) in previous.iter().enumerate(){
                 if size(&frame["step"])?!=index{return Err("E_SCOPE: journaled periodic replay frame is out of order".into());}
                 if hybrid{
-                    bind_retained_hybrid(frame,&steps[index]["clock"],
+                    bind_retained_hybrid(frame,&steps[index],
                         index.checked_sub(1).and_then(|old|previous.get(old)),&initial,n,b,c)?;
                 }
                 frames.push(copy(frame,b,c)?);
