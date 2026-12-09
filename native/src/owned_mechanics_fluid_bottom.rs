@@ -210,6 +210,7 @@ impl Plan{
         Ok(dt)
     }
     pub(super) fn half(&self,states:&mut[State],water:&[[f64;4]],gravity:f64,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if !dt.is_finite()||dt<=0.{return Err("E_NUMERIC: positive moving boundary half-step clock".into());}
         let e=Range::exact;
         let pressure_factor=e(self.density).mul(e(gravity)).mul(e(self.area));
         let dt_range=e(dt);
@@ -274,6 +275,57 @@ impl Plan{
 pub(super) struct Ledger{pressure_impulse:Range,liquid_work:Range,displaced:Range,error:Range,max_impulse:f64,half_updates:usize}
 impl Ledger{
     pub(super) fn new()->Self{Self{pressure_impulse:Range::exact(0.),liquid_work:Range::exact(0.),displaced:Range::exact(0.),error:Range::exact(0.),max_impulse:0.,half_updates:0}}
+}
+pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let policy=&config["movingBottomCoupling"];let receipt=&conservation["movingBottomExchange"];
+    if policy.is_null(){
+        if !receipt.is_null(){return Err("E_BINDING: no original moving bottom exchange authority".into());}return Ok(());
+    }
+    let bodies=array(&policy["bodies"])?;
+    let count=steps.checked_mul(bodies.len()).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: actual pressure half-step population")?;
+    let limit=real(&policy["maximumCumulativeWorkResidualJoules"])?;
+    if receipt["schema"]!="asterion.native-moving-bottom-observation/1"||size(&receipt["observedBodyHalfUpdates"])?!=count||
+        real(&receipt["maximumCumulativeWorkResidualJoules"])?!=limit||
+        real(&receipt["maximumMomentumResidualNewtonSeconds"])?<0.||
+        real(&receipt["maximumMomentumResidualNewtonSeconds"])? >real(&policy["maximumImpulseResidualNewtonSeconds"])?{
+        return Err("E_BINDING: retained moving bottom exchange grant or physical substep population changed".into());
+    }
+    let components=array(&receipt["components"])?;
+    if components.len()!=bodies.len()||components.iter().zip(bodies).any(|(a,z)|a!=&z["component"]){
+        return Err("E_BINDING: retained moving bottom exchange identity".into());
+    }
+    for field in ["bodyPressureImpulseNewtonSeconds","liquidBoundaryWorkJoules","signedDisplacedVolumeCubicMetres","absoluteWorkResidualJoules"]{
+        let r=array(&receipt[field])?;
+        if r.len()!=2||real(&r[0])?>real(&r[1])?||
+            field=="absoluteWorkResidualJoules"&&(real(&r[0])?<0.||real(&r[1])?>limit){
+            return Err("E_BINDING: retained actual moving bottom impulse and work enclosure".into());
+        }
+    }
+    let base=array(&conservation["actualCellBedLevelsMetres"])?;
+    let check=|states:&Value,levels:&Value,b:&mut Budget|->Result<()>{
+        let states=array(states)?;let levels=array(levels)?;
+        if states.len()!=bodies.len()||levels.len()!=base.len(){return Err("E_BINDING: recovered actual moving bottom field extent".into());}
+        b.reserve(bytes(base.len(),16)?)?;
+        let mut offsets=vec![0.;base.len()];
+        for (row,body) in states.iter().zip(bodies){
+            let state=State::read(row)?;
+            if row["component"]!=body["component"]{return Err("E_BINDING: recovered actual moving bottom state identity".into());}
+            for cell in array(&body["cellFaces"])?{
+                b.charge(32,c)?;
+                let slot=offsets.get_mut(size(&cell["cell"])?).ok_or("E_BINDING: recovered actual moving bottom cell")?;*slot=state.offset;
+            }
+        }
+        for ((a,z),d) in base.iter().zip(levels).zip(offsets){
+            b.charge(16,c)?;
+            if real(a)?+d!=real(z)?{return Err("E_BINDING: retained actual moving bottom level differs from its original body pose".into());}
+        }
+        Ok(())
+    };
+    b.with_live_scope(|b|check(&conservation["initialMovingBottomStates"],&conservation["initialActualBedLevelsMetres"],b))?;
+    for frame in array(&conservation["frames"])?{
+        b.with_live_scope(|b|check(&frame["movingBottomStates"],&frame["actualBedLevelsMetres"],b))?;
+    }
+    Ok(())
 }
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}

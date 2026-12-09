@@ -275,6 +275,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         }
         momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
+        bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
         (step,used)
     };
     let bound=maximum;
@@ -318,6 +319,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     };
     momentum::bind_receipt(&conservation["independentMomentum"],&source["channel"],axes,total,b,c)?;
     energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
+    bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["publishedVerifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);
@@ -344,6 +346,78 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
 #[cfg(test)]
 mod future_source_window_fixtures{
     use super::*;
+
+    #[test]
+    fn actual_moving_bottom_mesh_pressure_displacement_and_stage_reopen(){
+        let c=AtomicBool::new(false);let budget=||Budget::new(1<<28,1<<30);
+        let times=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":64}),json!({"numerator":1,"denominator":32})];
+        let mut positions=Vec::new();let mut bindings=Vec::new();let mut vertices=Vec::new();let mut triangles=Vec::new();let mut targets=Vec::new();
+        for (name,n,width,height) in [("water",4usize,2usize,0.5),("floor",9,3,0.)]{
+            let start=vertices.len();
+            for v in 0..n{
+                let base=positions.len();let bias=if name=="water"{0.5}else{0.};
+                let point=[(v%width)as f64+bias,height,(v/width)as f64+bias];
+                for (axis,value) in point.into_iter().enumerate(){bindings.push(json!({"kind":"component","id":name,"vertex":v,"axis":axis,"frame":"world","unit":"m"}));positions.push(value);}
+                vertices.push(json!({"id":{"component":name,"vertex":v},"source":{"component":name,"vertex":v},
+                    "position":(0..3).map(|k|json!({"op":"coordinate","index":base+k})).collect::<Vec<_>>()}));
+                if name=="water"{targets.push(json!({"cell":v,"coordinate":base+1,"bedLevelMetres":0.}));}
+            }
+            for cell in 0..(width-1)*(width-1){
+                let a=cell%(width-1)+cell/(width-1)*width;
+                for (k,face) in [[a,a+1,a+width+1],[a,a+width+1,a+width]].into_iter().enumerate(){
+                    let i=2*cell+k;
+                    triangles.push(json!({"id":{"component":name,"triangle":i},"source":{"component":name,"triangle":i},
+                        "vertices":face.map(|v|start+v),"sourceMaterial":i,"thickness":0.}));
+                }
+            }
+        }
+        let source=json!({"periodic":false,"trajectory":{"interpolation":"linear"},"times":times,"coordinates":positions.len(),
+            "collidingNativeSurface":true,"bindings":bindings,"initial":{"coordinates":positions,"velocity":vec![0.;positions.len()],"multipliers":[]},
+            "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
+                "sourceBindings":bindings,"vertices":vertices,"triangles":triangles,"surfacePhysics":{"water":{"domain":"surface"},"floor":{"domain":"surface"}}},
+            "channel":{"schema":"asterion.native-conserved-shallow-liquid-channel/1","component":"water","verticalAxis":1,
+                "boundary":"reflecting","initialState":vec![[0.5,0.,0.125,0.];4],"minimumDepthMetres":0.001,
+                "cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,
+                "courantLimit":0.25,"accelerationMetresPerSecondSquared":[0.,0.],"maximumVolumeResidualCubicMetres":1e-8,
+                "maximumTracerResidualCubicMetres":1e-8,"maximumPeriodicDepthDifferenceMetres":1e-6,
+                "maximumPeriodicDischargeDifference":1e-6,"maximumPeriodicDyeDifference":1e-6,"coordinateTargets":targets,
+                "grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1","rows":2,"columns":2,
+                    "maximumPlanarCellBindingErrorMetres":0.01,"accelerationAcrossMetresPerSecondSquared":[0.,0.]},
+                "energyVerification":{"schema":"asterion.native-shallow-liquid-energy-policy/1",
+                    "maximumAdvectionEnergyIncreasePerDensityPerSubstep":1e-8,"maximumCumulativeAdvectionEnergyIncreasePerDensity":1e-6},
+                "momentumVerification":{"schema":"asterion.native-shallow-liquid-momentum-policy/1","maximumMomentumResidualPerDensityPerSubstep":1e-8},
+                "movingBottomCoupling":{"schema":"asterion.native-reciprocal-moving-bottom/1","liquidDensityKgPerCubicMetre":1.,
+                    "maximumStepSeconds":0.015625,"maximumBottomTravelMetresPerSubstep":0.125,
+                    "maximumImpulseResidualNewtonSeconds":1e-8,"maximumWorkResidualJoules":1e-8,"maximumCumulativeWorkResidualJoules":1e-6,
+                    "bodies":[{"component":"floor","massKg":2.,"externalForceNewtons":20.,
+                        "cellFaces":(0..4).map(|i|json!({"cell":i,"triangles":[2*i,2*i+1]})).collect::<Vec<_>>()}]}}});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel-stage",
+            "fluid":{"maximumCells":16,"maximumSubsteps":64},"maximumExpressionNodes":128,"maximumExpressionDepth":8,
+            "continuous":{"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0005,"scaledTolerance":0.},
+            "collision":{"maximumVertices":32,"maximumTriangles":16,"maximumPairs":128,"leafTriangles":2,
+                "maximumCoverageCells":64,"maximumDepth":12,"maximumIntervals":128,"minimumParameterWidth":0.0005}});
+        let whole=animate(&program,&source,&mut budget(),&c).unwrap();
+        let con=&whole["conservation"];
+        assert_eq!(con["frames"][1]["state"],source["channel"]["initialState"]);
+        assert_eq!(con["frames"][1]["movingBottomStates"][0]["offsetMetres"],json!(0.0009765625));
+        assert_eq!(con["frames"][1]["movingBottomStates"][0]["velocityMetresPerSecond"],json!(0.0625));
+        assert_eq!(whole["frames"][1]["state"]["coordinates"][13],json!(0.0009765625));
+        assert_eq!(whole["frames"][1]["state"]["coordinates"][1],json!(0.5009765625));
+        assert_eq!(con["movingBottomExchange"]["observedBodyHalfUpdates"],json!(4));
+        let first=stage(&program,&json!({"source":source,"frontier":null}),&mut budget(),&c).unwrap();
+        let final_stage=stage(&program,&json!({"source":source,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(final_stage["complete"],true);assert_eq!(final_stage["frame"],whole["frames"][1]);
+        assert_eq!(final_stage["conservation"]["frames"],con["frames"]);
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["frames"][0]["actualBedLevelsMetres"][0]=json!(0.);
+        assert!(stage(&program,&json!({"source":source,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["movingBottomExchange"]["observedBodyHalfUpdates"]=json!(1);
+        assert!(stage(&program,&json!({"source":source,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut wrong=source.clone();
+        wrong["channel"]["movingBottomCoupling"]["bodies"][0]["cellFaces"][0]["triangles"]=json!([0,2]);
+        assert!(animate(&program,&wrong,&mut budget(),&c).is_err());
+    }
 
     #[test]
     fn actual_rectangular_dry_front_whole_cell_geometry_survives_solver_and_journal(){

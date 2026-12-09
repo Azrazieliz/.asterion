@@ -454,6 +454,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
         }
         Ok(json!(targets))
     };
+    b.reserve(bytes(bed.len(),32)?)?;
     let initial_beds=if let Some(p)=bottom{p.beds(&p.entry())?}else{bed.clone()};
     let initial_targets=values(&initial_state,&initial_beds,b)?;
     for frame in &mut frames{
@@ -489,6 +490,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     for (key,value) in fields{result[key.as_str()]=value;}
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
     if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());result["initialActualBedLevelsMetres"]=json!(initial_beds);}
+    bottom::bind_receipt(&result,config,size(&result["verifiedSubsteps"])?,b,c)?;
     Ok(result)
 }
 
@@ -576,8 +578,8 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
 }
 fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value>,warm_trial:Option<usize>,
     tracer_resume:Option<particle::Resume<'_>>,bottom_resume:Option<bottom::Resume<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if input.get("immersedParticleContinuation").is_some(){
-        return Err("E_PERMISSION: authored source cannot provide a native tracer recovery state".into());
+    if input.get("immersedParticleContinuation").is_some()||input.get("movingBottomContinuation").is_some(){
+        return Err("E_PERMISSION: authored source cannot provide a native body recovery state".into());
     }
     if warm_trial.is_some()&&input["periodic"]!=true{return Err("E_SCOPE: actual periodic liquid trial requires original periodic authority".into());}
     if input["trajectory"]["interpolation"]!="linear"||input["collidingNativeSurface"]!=true||

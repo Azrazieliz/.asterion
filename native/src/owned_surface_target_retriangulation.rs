@@ -61,14 +61,15 @@ fn domain(faces:&[Face],b:&mut Budget,c:&AtomicBool)->Result<Domain>{
 fn missing(actual:&Domain,wanted:&Domain)->usize{wanted.interior.difference(&actual.interior).count()+wanted.faces.difference(&actual.faces).count()}
 fn extent(v:&Value,b:&Budget)->Result<u64>{crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)}
 struct Node{asset:Value,changes:Vec<Value>,depth:usize,bytes:u64}
-fn key(asset:&Value,faces:&[Face],b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+fn key(asset:&Value,name:&str,faces:&[Face],b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     // Face slots and actual semantic locators are part of the state: two
     // equal triangle sets need not admit the same next protected edit.
-    let semantics=&asset["semanticBindings"];
-    let bytes=extent(semantics,b)?;
+    let p=part(asset,name)?;
+    let fields=[&asset["semanticBindings"],&asset["extras"]["asterionDiagonalMaterialPoints"],&p["sourceFaces"],&p["uvCharts"]];
+    let bytes=fields.iter().try_fold(0u64,|sum,v|->Result<u64>{Ok(sum.checked_add(extent(v,b)?).ok_or("E_LIMIT: target state authority key")?)})?;
     b.reserve(bytes.checked_mul(2).and_then(|n|n.checked_add(u64::try_from(faces.len()).ok()?.checked_mul(96)?)).ok_or("E_LIMIT: target search key")?)?;
     b.charge(bytes.checked_add(u64::try_from(faces.len())?.checked_mul(32).ok_or("E_LIMIT: target key work")?).ok_or("E_LIMIT: target key work")?,c)?;
-    Ok(serde_json::to_vec(&(faces,semantics))?)
+    Ok(serde_json::to_vec(&(faces,fields))?)
 }
 fn node_bytes(asset:&Value,changes:&[Value],b:&Budget)->Result<u64>{
     let mut bytes=extent(asset,b)?.checked_add(512).ok_or("E_LIMIT: target state allocation")?;
@@ -91,7 +92,7 @@ fn search(source:&Value,name:&str,role:&str,target:&[Face],requirements:&Value,b
             return Err("E_SCOPE: target must retain the actual oriented patch boundary, face count and vertex roster".into());
         }
         let initial=node_bytes(source,&[],b)?;b.reserve(initial)?;
-        let first_key=key(source,&original,b,c)?;
+        let first_key=key(source,name,&original,b,c)?;
         let mut visited=BTreeSet::new();visited.insert(first_key);
         let mut frontier=BTreeMap::new();
         frontier.insert((missing(&start,&wanted),0usize,0u64),Node{asset:source.clone(),changes:Vec::new(),depth:0,bytes:initial});
@@ -121,7 +122,7 @@ fn search(source:&Value,name:&str,role:&str,target:&[Face],requirements:&Value,b
                     if d.boundary!=wanted.boundary||d.vertices!=wanted.vertices||faces.len()!=target.len(){
                         return Err("E_INVARIANT: protected flip changed target patch boundary or roster".into());
                     }
-                    let signature=key(&output["asset"],&faces,b,c)?;
+                    let signature=key(&output["asset"],name,&faces,b,c)?;
                     if visited.contains(&signature){return Ok(None);}
                     let mut output=output;
                     let asset=output["asset"].take();
@@ -163,8 +164,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         if requested.is_empty(){return Err("E_SCOPE: target retessellation needs a selected region".into());}
         let targets=rows(scope,"retriangulationTargets")?;
         if targets.len()!=requested.len(){return Err("E_SCOPE: one target for every selected component role".into());}
+        let mut retained=extent(source,b)?;b.reserve(retained)?;
         let mut current=source.clone();let mut changes=Vec::new();let mut reports=Vec::new();
-        let mut retained=extent(&current,b)?;b.reserve(retained)?;
         for row in targets{
             b.charge(16,c)?;
             let name=id(row,"component")?;let role=id(row,"faceLabel")?;
