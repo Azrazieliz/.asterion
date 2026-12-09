@@ -152,12 +152,20 @@ impl<'a> Field<'a>{
         Ok(())
     }
     fn hit(&self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<(&Cell<'a>,[f64;3])>>{
-        self.hit_under(p,None,b,c)
+        self.trace_under(p,None,false,b,c)
     }
-    fn hit_under(&self,p:Point,before:Option<u64>,b:&mut Budget,c:&AtomicBool)->Result<Option<(&Cell<'a>,[f64;3])>>{
+    /// Keep validating all coincident geometric declarations, but do not
+    /// let a zero-opacity layer own flat source paint or block a visible ray.
+    fn visible_under(&self,p:Point,before:Option<u64>,b:&mut Budget,c:&AtomicBool)
+        ->Result<Option<(&Cell<'a>,[f64;3])>>{
+        self.trace_under(p,before,true,b,c)
+    }
+    fn trace_under(&self,p:Point,before:Option<u64>,visible_only:bool,b:&mut Budget,c:&AtomicBool)
+        ->Result<Option<(&Cell<'a>,[f64;3])>>{
         if p.iter().any(|v|!v.is_finite())||p[0]<0.||p[1]<0.||p[0]>(self.width-1)as f64||p[1]>(self.height-1)as f64{return Ok(None);}
         let tile=(p[1]as usize/TILE)*self.columns+p[0]as usize/TILE;
         let mut result:Option<(&Cell<'a>,[f64;3])>=None;
+        let mut visible=None;
         for i in &self.tile_map[tile]{
             b.charge(32,c)?;
             let cell=&self.cells[*i];
@@ -187,8 +195,9 @@ impl<'a> Field<'a>{
                 }
             }
             result=Some((cell,bary));
+            if cell.opacity>0.{visible=result;}
         }
-        Ok(result)
+        Ok(if visible_only{visible}else{result})
     }
 }
 
@@ -216,8 +225,9 @@ impl<'a> Media<'a>{
         Ok(values)
     }
 }
-fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,region:&str,b:&mut Budget,c:&AtomicBool)->Result<(Option<Pixel>,&'static str)>{
-    if !original.hit(p,b,c)?.is_some_and(|(cell,_)|cell.region==region){
+fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<(Option<Pixel>,&'static str)>{
+    let same_chart=|owner:&Cell<'_>|owner.region==chart.region&&owner.layer==chart.layer;
+    if !original.visible_under(p,None,b,c)?.is_some_and(|(cell,_)|same_chart(cell)){
         return Ok((None,"no-observed-source-at-inverse-coordinate"));
     }
     let [x,y]=p.map(|v|v.floor()as usize);
@@ -227,11 +237,11 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,region:&str,b:&mu
         if weight==0.{continue;}
         let x=(x+dx as usize).min(source.width-1);let y=(y+dy as usize).min(source.height-1);
         let tap=[x as f64,y as f64];
-        let Some((owner,_))=original.hit(tap,b,c)?else{return Ok((None,"occlusion-crosses-source-filter-footprint"));};
-        if owner.region!=region{return Ok((None,"occlusion-crosses-source-filter-footprint"));}
+        let Some((owner,_))=original.visible_under(tap,None,b,c)?else{return Ok((None,"occlusion-crosses-source-filter-footprint"));};
+        if !same_chart(owner){return Ok((None,"occlusion-crosses-source-filter-footprint"));}
         let values=source.pixel(0,x,y)?;
         let alpha=signed_alpha(values,source.channels);
-        if owner.opacity!=1.||alpha<1.&&original.hit_under(tap,Some(owner.layer),b,c)?.is_some(){
+        if owner.opacity!=1.||alpha<1.&&original.visible_under(tap,Some(owner.layer),b,c)?.is_some(){
             return Ok((None,"source-flat-pixel-does-not-isolate-layer-material"));
         }
         for k in 0..3{accum[k]+=weight*alpha*values[k];}
@@ -278,8 +288,8 @@ fn unchanged_ray<'r,'a>(original:&'r Field<'a>,posing:&'r Field<'a>,point:Point,
                     inverse_coordinate(a,aw,point)!=inverse_coordinate(z,zw,point){
                     return Ok(false);
                 }
-                old=original.hit_under(point,Some(a.layer),b,c)?;
-                now=posing.hit_under(point,Some(z.layer),b,c)?;
+                old=original.visible_under(point,Some(a.layer),b,c)?;
+                now=posing.visible_under(point,Some(z.layer),b,c)?;
             },
             _=>return Ok(false),
         }
@@ -300,12 +310,12 @@ fn backdrop(source:&Media<'_>,completion:&Media<'_>,original:&Field<'_>,posing:&
     // runs only below a translucent contribution. It terminates early once
     // actual accumulated visible opacity makes the remaining layers inert.
     while remaining>0.{
-        let Some((cell,bary))=posing.hit_under(point,Some(before),b,c)? else {break;};
+        let Some((cell,bary))=posing.visible_under(point,Some(before),b,c)? else {break;};
         before=cell.layer;
         b.charge(96,c)?;
         if cell.opacity==0.{continue;}
         let pp=inverse_coordinate(cell,bary,point);
-        let (observed,_)=shaped_source(original,source,pp,cell.region,b,c)?;
+        let (observed,_)=shaped_source(original,source,pp,cell,b,c)?;
         let known=observed.is_some();
         let mut sample=observed.map_or_else(||completion.pixel(frame,x,y),Ok)?;
         if let Some(pigment)=cell.pigment{b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
@@ -335,32 +345,32 @@ fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,pos
     b.charge(96,c)?;
     let p=[x as f64,y as f64];
     let old=source.pixel(0,x,y)?;
-    let old_region=original.hit(p,b,c)?;
-    let Some((cell,bary))=posing.hit(p,b,c)?else{
+    let old_region=original.visible_under(p,None,b,c)?;
+    let Some((cell,bary))=posing.visible_under(p,None,b,c)?else{
         return if old_region.is_some(){Ok((completion.pixel(frame,x,y)?,"newly-uncovered-original-foreground",None))}
             else{Ok((old,"",None))};
     };
     let pp=inverse_coordinate(cell,bary,p);
-    let same=pp==p&&old_region.is_some_and(|(previous,_)|previous.region==cell.region);
+    let same=pp==p&&old_region.is_some_and(|(previous,_)|previous.region==cell.region&&previous.layer==cell.layer);
     if same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
         &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None));}
     if same&&unchanged_ray(original,posing,p,old_region,Some((cell,bary)),b,c)?{
         return Ok((old,"",None));
     }
     let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
-        &&(signed_alpha(old,source.channels)==1.||original.hit_under(p,Some(cell.layer),b,c)?.is_none());
-    let (paint,mut reason)=if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell.region,b,c)?};
+        &&(signed_alpha(old,source.channels)==1.||original.visible_under(p,Some(cell.layer),b,c)?.is_none());
+    let (paint,mut reason)=if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
     let mut reveal=None;
     let mut painted=if let Some(value)=paint{value}else{
         let generated=completion.pixel(frame,x,y)?;
-        if let Some((cover,_))=original.hit(pp,b,c)?{
+        if let Some((cover,_))=original.visible_under(pp,None,b,c)?{
             if cover.region!=cell.region&&cover.layer>cell.layer&&cover.opacity==1.{
                 let base=[pp[0].floor() as usize,pp[1].floor() as usize];
                 let end=[pp[0].ceil() as usize,pp[1].ceil() as usize];
                 let mut opaque=true;
                 for sy in base[1]..=end[1]{for sx in base[0]..=end[0]{
                     b.charge(36,c)?;
-                    opaque&=original.hit([sx as f64,sy as f64],b,c)?.is_some_and(|(actual,_)|actual.region==cover.region)
+                    opaque&=original.visible_under([sx as f64,sy as f64],None,b,c)?.is_some_and(|(actual,_)|actual.region==cover.region&&actual.layer==cover.layer)
                         &&(source.channels==3||source.pixel(0,sx,sy)?[3]==1.);
                 }}
                 if opaque{
@@ -613,6 +623,31 @@ mod future_indexed_artwork_raster_fixtures{
         let overlap=json!([cell(a,shifted(a)),cell(a,a)]);
         let ambiguous=Field::read(&overlap,4,4,8,0.01,&mut b,&c).unwrap();
         assert!(ambiguous.hit([1.,1.],&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn zero_opacity_geometry_does_not_replace_moving_independently_visible_lower_paint(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=[[0.,0.],[1.,0.],[0.,2.]];
+        let z=[[2.,0.],[3.,0.],[2.,2.]];
+        let cell=|region,layer,opacity,points,original|json!({"region":region,"layer":layer,"points":points,
+            "original":original,"opacity":opacity,"flow":[0.,0.],"pigment":[]});
+        let make=|pixels:[Pixel;12]|(0..4).flat_map(|k|pixels.into_iter().map(move |p|p[k])).collect::<Vec<_>>();
+        let mut pixels=[[-1.,1.,-1.,1.];12];pixels[0]=[1.,-1.,-1.,1.];
+        let input=json!({"source":{"pixels":{"shape":[1,4,3,4],"values":make(pixels)},"locality":{"editable":vec![true;12]}},
+            "completion":{"shape":[1,4,1,3,4],"values":make([[-1.,-1.,1.,1.];12])},
+            "originalCells":[cell("ribbon",1,1.,a,a),cell("invisible-cover",5,0.,a,a)],
+            "frames":[[cell("ribbon",1,1.,z,a),cell("invisible-cover",5,0.,z,a)]],"origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":3,"width":4,
+            "maximumFrames":1,"maximumCells":16,"minimumArea":0.01});
+        let out=render(&program,&input,&mut b,&c).unwrap();
+        for (k,expected) in pixels[0].into_iter().enumerate(){assert_eq!(out["media"]["values"][12*k+2],expected);}
+        assert_eq!(out["inspection"]["newlyRevealedMaterialPixels"],0);
+        // The geometric ambiguity is still invalid even when these
+        // declarations would have no photometric contribution.
+        let mut conflict=input.clone();
+        conflict["frames"][0].as_array_mut().unwrap().push(cell("wrong-owner",5,0.,z,a));
+        assert!(render(&program,&conflict,&mut b,&c).is_err());
     }
 
     #[test]

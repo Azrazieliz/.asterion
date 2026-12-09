@@ -491,8 +491,11 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
     cells:&[RayCell<'_>],pixel:[f64;2],authority:StackLimits,b:&mut Budget<'_>)->Result<VerifiedStack>{
     let layers=proof.as_array().filter(|p|!p.is_empty()&&p.len()<=authority.layers)
         .ok_or("E_LIMIT: exact bounded backing stack population")?;
-    let mut hits=complete_ray(cells,pixel,authority.layers+1,b)?;
-    let (_,nearest)=hits.pop_last().ok_or("E_BINDING: no actual foreground ray intersection")?;
+    // Validate the full geometry, then select actual positive-opacity
+    // contributions; transparent charts are not independently painted layers.
+    let mut hits=complete_ray(cells,pixel,cells.len(),b)?;
+    hits.retain(|_,hit|hit.opacity>0.);
+    let (_,nearest)=hits.pop_last().ok_or("E_BINDING: no actual visible foreground ray intersection")?;
     if hits.len()!=layers.len()||nearest.region!=label(&front["region"])?||nearest.layer!=count(&front["currentLayer"])?
         ||nearest.opacity!=finite(&front["surfaceOpacity"])?||nearest.pigment!=count(&front["pigmentOperationCount"])?{
         return Err("E_BINDING: full actual ray incidence, foreground and backing population".into());

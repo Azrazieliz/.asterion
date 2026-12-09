@@ -789,9 +789,11 @@ def _raster_functions(functions, define, call, plan, policy):
         Map(V("depths"), L([("atDepth", depth_hits), ("first", At(V("atDepth"), C(0)))],
             Require(_all(V("atDepth"), call("coherent-layer-chart", G(V("first"), "/cell"), G(V("item"), "/cell"), V("point"))),
                 V("first"), "explicit-owner-order-and-one-material-address-per-layer-and-ray")), "depth")))
+    define("visible-hits", ["cells", "point"], Filter(call("ordered-hits", V("cells"), V("point")),
+        Q("gt", G(V("item"), "/cell/opacity"), C(0.0))))
     def nearest(ray):
         return T(Q("gt", Len(ray), C(0)), At(ray, Z("sub", Len(ray), C(1))), C(None))
-    define("hit", ["cells", "point"], L([("ray", call("ordered-hits", V("cells"), V("point")))], nearest(V("ray"))))
+    define("hit", ["cells", "point"], L([("ray", call("visible-hits", V("cells"), V("point")))], nearest(V("ray"))))
     define("pixel", ["pixels", "channel", "x", "y"], At(G(V("pixels"), "/values"),
         Z("add", Z("mul", V("channel"), C(count)), Z("add", Z("mul", V("y"), C(width)), V("x")))))
     # Derive the actual lattice support once per inverse sample. A visible
@@ -824,15 +826,16 @@ def _raster_functions(functions, define, call, plan, policy):
     define("bilinear-visible", ["source","taps"], sampled)
     # A flattened pixel underneath a partially transparent front region
     # is not an isolated observation of that region's material.
-    define("tap-observed", ["tap","originalCells","region"],
+    define("tap-observed", ["tap","originalCells","region","layer"],
         L([("observed",call("hit",V("originalCells"),G(tap,"/point")))],
-            T(Q("eq",G(V("observed"),"/cell/region",C(None)),V("region")),
+            T(Both(Q("eq",G(V("observed"),"/cell/region",C(None)),V("region")),
+                Q("eq",G(V("observed"),"/cell/layer",C(None)),V("layer"))),
                 Q("ge",G(V("observed"),"/cell/opacity",C(0.0)),C(1.0)),C(False))))
     tap_alpha = call("pixel",G(V("source"),"/pixels"),C(3),At(G(V("tap"),"/point"),C(0)),At(G(V("tap"),"/point"),C(1)))
-    define("tap-material-observed",["tap","originalCells","region","source"],
-        T(call("tap-observed",V("tap"),V("originalCells"),V("region")),
+    define("tap-material-observed",["tap","originalCells","region","layer","source"],
+        T(call("tap-observed",V("tap"),V("originalCells"),V("region"),V("layer")),
             Either(Q("ge",tap_alpha,C(1.0)),
-                Q("eq",Len(call("ordered-hits",V("originalCells"),G(V("tap"),"/point"))),C(1))) if channels==4 else C(True),
+                Q("eq",Len(call("visible-hits",V("originalCells"),G(V("tap"),"/point"))),C(1))) if channels==4 else C(True),
             C(False)))
     generated = Map(Range(C(0), C(channels)), At(G(V("completion"), "/values"), Z("add",
         Z("mul", Z("add", Z("mul", V("channel"), At(G(V("completion"), "/shape"), C(2))), V("completionIndex")), C(count)), V("pixel"))), "channel")
@@ -871,19 +874,20 @@ def _raster_functions(functions, define, call, plan, policy):
     # This route establishes only source-observed material; unresolved or
     # originally mixed/hidden samples remain eligible for the existing
     # acquired-backing and learned-completion paths.
-    define("isolated-source-tap", ["tap", "originalCells", "region"],
-        L([("ray", call("ordered-hits", V("originalCells"), G(V("tap"), "/point")))],
+    define("isolated-source-tap", ["tap", "originalCells", "region", "layer"],
+        L([("ray", call("visible-hits", V("originalCells"), G(V("tap"), "/point")))],
             T(Q("eq", Len(V("ray")), C(1)), L([("only", At(V("ray"), C(0)))],
                 Both(Q("eq", G(V("only"), "/cell/region"), V("region")),
+                    Q("eq", G(V("only"), "/cell/layer"), V("layer")),
                     Q("ge", G(V("only"), "/cell/opacity"), C(1.0)))), C(False))))
     lattice_sample = Map(Range(C(0), C(channels)),
         call("pixel", G(V("source"), "/pixels"), V("item"),
             At(G(At(V("taps"), C(0)), "/point"), C(0)), At(G(At(V("taps"), C(0)), "/point"), C(1))))
     define("observed-ray-layer", ["hit", "point", "originalCells", "source"],
-        L([("position", source_position), ("region", G(V("hit"), "/cell/region")),
+        L([("position", source_position), ("region", G(V("hit"), "/cell/region")), ("layer", G(V("hit"), "/cell/layer")),
             ("taps", T(inside, call("bilinear-taps", V("position")), C([])))],
             T(Both(Q("gt", Len(V("taps")), C(0)),
-                _all(V("taps"), call("isolated-source-tap", V("item"), V("originalCells"), V("region")))),
+                _all(V("taps"), call("isolated-source-tap", V("item"), V("originalCells"), V("region"), V("layer")))),
                 L([("sample", T(Q("eq", Len(V("taps")), C(1)), lattice_sample,
                     call("bilinear-visible", V("source"), V("taps")))),
                     ("paint", call("pigment", V("sample"), G(V("hit"), "/cell/pigment")))],
@@ -1028,7 +1032,7 @@ def _raster_functions(functions, define, call, plan, policy):
                 read_backing,C(None)))
         if stacked_backings:
             define("isolated-backed-layer",["front","lower","cells","originalCells","source","point"],eligible)
-            candidates=Filter(call("hit-list",V("cells"),V("point")),
+            candidates=Filter(call("visible-hits",V("cells"),V("point")),
                 Q("lt",G(V("item"),"/cell/layer"),G(V("front"),"/cell/layer")))
             layer_indices={"op":"unique","order":"numeric","value":Map(V("candidateHits"),G(V("item"),"/cell/layer"))}
             at_layer=L([("hitsAtLayer",Filter(V("candidateHits"),Q("eq",G(V("item"),"/cell/layer"),V("depth")))),
@@ -1076,12 +1080,14 @@ def _raster_functions(functions, define, call, plan, policy):
         key="isolatedBackingStack" if stacked_backings else "isolatedBacking"
         material_payload=Merge(material_payload,R(**{key:G(V("isolatedBacking"),"/proof",C(None))}))
     warped = L([("position", source_position), ("visible", T(inside, call("hit", V("originalCells"), V("position")), C(None))),
-        ("region", G(V("hit"), "/cell/region")),
-        ("visibleCentre", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")))),
+        ("region", G(V("hit"), "/cell/region")), ("layer", G(V("hit"), "/cell/layer")),
+        ("visibleCentre", Both(Q("ne", V("visible"), C(None)),
+            Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")),
+            Q("eq", G(V("visible"), "/cell/layer", C(None)), V("layer")))),
         ("stationary", Both(V("visibleCentre"),same_position(V("position"),V("point")))),
         ("taps", T(V("visibleCentre"),call("bilinear-taps",V("position")),C([]))),
         ("known", Both(V("visibleCentre"),Q("gt",Len(V("taps")),C(0)),
-            _all(V("taps"),call("tap-material-observed",V("item"),V("originalCells"),V("region"),V("source"))))),
+            _all(V("taps"),call("tap-material-observed",V("item"),V("originalCells"),V("region"),V("layer"),V("source"))))),
         ("unchanged", Both(V("stationary"), V("known"), Q("ge", G(V("hit"), "/cell/opacity"), C(1.0)),
             Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)),
             Q("eq", At(V("original"), C(3)), C(1.0)) if channels==4 else C(True))),
@@ -1115,8 +1121,8 @@ def _raster_functions(functions, define, call, plan, policy):
             sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
         ("point", xy),
-        ("currentRay", call("ordered-hits", V("cells"), V("point"))),
-        ("originalRay", call("ordered-hits", V("originalCells"), V("point"))),
+        ("currentRay", call("visible-hits", V("cells"), V("point"))),
+        ("originalRay", call("visible-hits", V("originalCells"), V("point"))),
         ("hit", nearest(V("currentRay"))), ("originalHit", nearest(V("originalRay"))),
         ("original", original), ("generated", generated),
         ("sameRay",call("ray-unchanged", V("currentRay"), V("originalRay"), V("point"))),
