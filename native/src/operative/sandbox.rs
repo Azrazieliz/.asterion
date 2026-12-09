@@ -3,7 +3,7 @@
 //! randomness. Filesystem, network, process, clock and WASI imports are absent.
 use crate::Result;
 use sha2::{Digest,Sha256};
-use std::collections::{BTreeMap,BTreeSet};
+use std::{collections::{BTreeMap,BTreeSet},fmt::{self,Write}};
 use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
 use wasmi::{Caller,Config,Engine,EnforcedLimits,Linker,Module,ResumableCall,
     Store,StoreLimits,StoreLimitsBuilder,Val};
@@ -42,10 +42,28 @@ pub(crate) fn with_failed_work(error:Box<dyn std::error::Error>,work:u64,reads:u
 }
 
 struct Buffer {bytes:Vec<u8>,writable:bool}
+const MAX_ABI_FAULT_BYTES:usize=4096;
+
+enum AbiFault { Typed(String), Unavailable }
+
+/// Error formatting is a native output projection too. Stop at a UTF-8
+/// boundary without constructing an unbounded intermediate error string.
+struct FaultText { text:String, maximum:usize }
+impl Write for FaultText {
+    fn write_str(&mut self,source:&str)->fmt::Result{
+        let remaining=self.maximum-self.text.len();
+        let mut end=source.len().min(remaining);
+        while !source.is_char_boundary(end){end-=1;}
+        self.text.push_str(&source[..end]);
+        if end!=source.len(){return Err(fmt::Error);}
+        Ok(())
+    }
+}
+
 struct State {
     limits:StoreLimits,policy:Policy,buffers:BTreeMap<i32,Buffer>,next:i32,
     bytes:usize,metadata:usize,work:u64,random:BTreeMap<u32,u64>,calls:Box<dyn NativeCalls>,
-    cancel:Arc<AtomicBool>,fault:Option<String>,receipts:Vec<serde_json::Value>,
+    cancel:Arc<AtomicBool>,fault:Option<AbiFault>,receipts:Vec<serde_json::Value>,
 }
 impl State {
     fn valid(&self)->Result<()> {
@@ -95,7 +113,25 @@ impl State {
         let id=self.next;self.buffers.insert(id,Buffer{bytes,writable});
         self.next=next;self.bytes=total;self.metadata=metadata;Ok(id)
     }
-    fn fail(&mut self,error:impl ToString)->i32 {if self.fault.is_none(){self.fault=Some(error.to_string());}-1}
+    fn fail(&mut self,error:impl fmt::Display)->i32 {
+        if self.fault.is_none(){
+            let typed=(||->Option<String>{
+                if self.scratch(MAX_ABI_FAULT_BYTES+256).is_err(){return None;}
+                let mut text=FaultText{text:String::new(),maximum:MAX_ABI_FAULT_BYTES};
+                text.text.try_reserve_exact(MAX_ABI_FAULT_BYTES).ok()?;
+                let cost=text.text.capacity().checked_add(256)?;
+                self.scratch(cost).ok()?;
+                self.metadata=self.metadata.checked_add(cost)?;
+                let _=write!(&mut text,"{error}");
+                let name=text.text.split_once(':')?.0;
+                if name.len()<3||name.len()>64||!name.starts_with("E_")||
+                    !name.bytes().all(|b|b.is_ascii_uppercase()||b.is_ascii_digit()||b==b'_'){return None;}
+                Some(text.text)
+            })();
+            self.fault=Some(typed.map_or(AbiFault::Unavailable,AbiFault::Typed));
+        }
+        -1
+    }
 }
 fn bounds(offset:i64,length:i32)->Result<(usize,usize)> {
     let start=usize::try_from(offset)?;let length=usize::try_from(length)?;
@@ -280,6 +316,13 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
         // Fuel granted but not executed is not charged, including when a
         // trap, an invalid handle or a cancellation prevents output.
         let fuel=store.get_fuel().ok().and_then(|left|granted.checked_sub(left)).unwrap_or(granted);
+        let error=if store.data().cancel.load(Ordering::Acquire){
+            "E_CANCELLED: native mechanism".into()
+        }else{match store.data_mut().fault.take(){
+            Some(AbiFault::Typed(first))=>first.into(),
+            Some(AbiFault::Unavailable)=>"E_COMPONENT: native ABI error details unavailable within the admitted fault scope".into(),
+            None=>error,
+        }};
         with_failed_work(error,fuel.saturating_add(store.data().work),0)
     })
 }
