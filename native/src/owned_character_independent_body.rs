@@ -618,6 +618,53 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,maximum_rational_e
     Ok(out)
 }
 
+type DirectedTriangle=[[Range;3];3];
+fn rational_face_points(piece:&Piece,face:usize)->DirectedTriangle{
+    piece.faces[face].map(|index|piece.rational_refinement.as_ref().map_or_else(
+        ||piece.vertices[index].map(Range::exact),|authority|authority.bounds[index]))
+}
+
+#[derive(Clone,Copy)]
+struct DirectedFaceBox{lo:Point,hi:Point}
+impl DirectedFaceBox{
+    fn read(p:DirectedTriangle)->Result<Self>{
+        if p.iter().flatten().any(|r|!r.defined||!r.low.is_finite()||!r.high.is_finite()){
+            return Err("E_EVIDENCE: finite independently enclosed Character face bounds".into());
+        }
+        Ok(Self{lo:std::array::from_fn(|k|p.iter().map(|v|v[k].low).fold(f64::INFINITY,f64::min)),
+            hi:std::array::from_fn(|k|p.iter().map(|v|v[k].high).fold(f64::NEG_INFINITY,f64::max))})
+    }
+    fn overlaps(self,z:Self)->bool{(0..3).all(|k|self.hi[k]>=z.lo[k]&&z.hi[k]>=self.lo[k])}
+}
+
+// Rounded BVH bounds cannot rule out exact chart overlaps. This second
+// pass uses directed original projection boxes to remove only candidates
+// with strict separation; touching/tied bounds still reach the verifier.
+fn sweep_directed_face_boxes(bounds:&[DirectedFaceBox],b:&mut Budget,c:&AtomicBool,
+    mut candidate:impl FnMut(usize,usize,&mut Budget)->Result<bool>)->Result<()>{
+    b.with_live_scope(|b|{
+        if bounds.len()<2{return Ok(());}
+        let n=u64::try_from(bounds.len())?;
+        b.reserve(n.checked_mul(u64::try_from(std::mem::size_of::<usize>())?).ok_or("E_LIMIT: Character directed sweep order")?)?;
+        let mut extent=DirectedFaceBox{lo:[f64::INFINITY;3],hi:[f64::NEG_INFINITY;3]};
+        for f in bounds{
+            b.charge(32,c)?;
+            for k in 0..3{extent.lo[k]=extent.lo[k].min(f.lo[k]);extent.hi[k]=extent.hi[k].max(f.hi[k]);}
+        }
+        let axis=(0..3).max_by(|&a,&z|(extent.hi[a]*0.5-extent.lo[a]*0.5)
+            .total_cmp(&(extent.hi[z]*0.5-extent.lo[z]*0.5))).ok_or("E_INVARIANT: Character source face sweep axes")?;
+        b.charge(n.checked_mul(u64::from(n.ilog2()+1)*48).ok_or("E_LIMIT: actual directed Character face ordering")?,c)?;
+        let mut order=Vec::new();order.try_reserve_exact(bounds.len())?;order.extend(0..bounds.len());
+        order.sort_unstable_by(|&a,&z|bounds[a].lo[axis].total_cmp(&bounds[z].lo[axis]).then(a.cmp(&z)));
+        for (i,&first) in order.iter().enumerate(){for &second in &order[i+1..]{
+            b.charge(32,c)?;
+            if bounds[second].lo[axis]>bounds[first].hi[axis]{break;}
+            if bounds[first].overlaps(bounds[second])&&!candidate(first.min(second),first.max(second),b)?{return Ok(());}
+        }}
+        Ok(())
+    })
+}
+
 struct Conflict{tested:usize,pairs:Vec<[usize;2]>,refs:Vec<Ref>}
 fn conflicts(pieces:&[Piece],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Conflict>{
     let total=pieces.iter().try_fold(0usize,|sum,p|sum.checked_add(p.faces.len())).ok_or("E_LIMIT: combined actual body triangle domain")?;
@@ -637,28 +684,36 @@ fn conflicts(pieces:&[Piece],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Co
     },b,c)?;
     let (mut tested,mut pairs)=tree.cross_surface_intersections(&vertices,&domains,s.pairs,s.conflicts+1,b,c)?;
     let resident=tree.resident_bytes();drop(tree);b.release(resident);
-    if pieces.iter().any(|p|p.rational_refinement.is_some()){
-        let known=pairs.iter().copied().collect::<BTreeSet<_>>();
-        b.reserve(u64::try_from(known.len())?.checked_mul(128).ok_or("E_LIMIT: retained rational cross-domain hit index")?)?;
-        'extra:for (i,a) in refs.iter().enumerate(){
-            for (j,z) in refs.iter().enumerate().skip(i+1){
-                b.charge(8,c)?;
-                let first=&pieces[a.domain];let second=&pieces[z.domain];
-                if a.domain==z.domain||first.rational_refinement.is_none()&&second.rational_refinement.is_none()||known.contains(&[i,j]){continue;}
-                tested=tested.checked_add(1).filter(|n|*n<=s.pairs).ok_or("E_LIMIT: actual rational body cross-domain pair grant")?;
-                let bounds=|piece:&Piece,index|piece.rational_refinement.as_ref().map_or_else(
-                    ||piece.vertices[index].map(Range::exact),|authority|authority.bounds[index]);
-                let [x,y,q]=first.faces[a.face].map(|index|bounds(first,index));
-                let [s,t,u]=second.faces[z.face].map(|index|bounds(second,index));
-                let mut remaining=1;
-                if !crate::owned_mechanics::verify_directed_shell_cell(&[x,y,q,s,t,u],&[[0,1,2],[3,4,5]],1,&mut remaining,b,c)?{
-                    b.reserve(64)?;pairs.push([i,j]);
-                    if pairs.len()>s.conflicts{break 'extra;}
-                }
+    b.reserve(u64::try_from(pairs.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<[usize;2]>())?)
+        .ok_or("E_LIMIT: retained unresolved body region pair evidence")?)?;
+    // The exact BVH returns oriented traversal order, not original ordinal order.
+    // Normalize before merging; a reversed pair is not a second conflict.
+    for pair in &mut pairs{b.charge(4,c)?;pair.sort_unstable();}
+    if pairs.len()<=s.conflicts&&pieces.iter().any(|p|p.rational_refinement.is_some()){
+        b.with_live_scope(|b|{
+            b.reserve(u64::try_from(pairs.len())?.checked_mul(128).ok_or("E_LIMIT: retained rational cross-domain hit index")?)?;
+            let known=pairs.iter().copied().collect::<BTreeSet<_>>();
+            b.reserve(u64::try_from(refs.len())?.checked_mul(64).ok_or("E_LIMIT: actual directed body face projections")?)?;
+            let mut directed=Vec::new();directed.try_reserve_exact(refs.len())?;
+            for r in &refs{
+                b.charge(96,c)?;
+                directed.push(DirectedFaceBox::read(rational_face_points(&pieces[r.domain],r.face))?);
             }
-        }
+            sweep_directed_face_boxes(&directed,b,c,|i,j,b|{
+                let a=refs[i];let z=refs[j];let first=&pieces[a.domain];let second=&pieces[z.domain];
+                if a.domain==z.domain||first.rational_refinement.is_none()&&second.rational_refinement.is_none()||known.contains(&[i,j]){
+                    return Ok(true);
+                }
+                tested=tested.checked_add(1).filter(|n|*n<=s.pairs).ok_or("E_LIMIT: actual rational body cross-domain pair grant")?;
+                let [x,y,q]=rational_face_points(first,a.face);let [s0,t,u]=rational_face_points(second,z.face);
+                let mut remaining=1;
+                if !crate::owned_mechanics::verify_directed_shell_cell(&[x,y,q,s0,t,u],&[[0,1,2],[3,4,5]],1,&mut remaining,b,c)?{
+                    pairs.push([i,j]);
+                }
+                Ok(pairs.len()<=s.conflicts)
+            })
+        })?;
     }
-    b.reserve(u64::try_from(pairs.len())?.checked_mul(32).ok_or("E_LIMIT: actual unresolved body region pair evidence")?)?;
     Ok(Conflict{tested,pairs,refs})
 }
 
@@ -1284,5 +1339,23 @@ mod tests{
         assert_eq!(result["glbVerification"]["state"],"unavailable-body-glb-coordinate-shift");
         assert_eq!(result["nativeBody"]["components"][0]["vertices"][1][0],json!(10000000.1));
         assert!(result["glb"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod directed_body_overlap_source{
+    use super::*;
+    #[test]
+    fn exact_enclosures_keep_touches_and_exclude_disjoint_original_faces(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let point=|x:f64,y:f64,z:f64|[Range::exact(x),Range::exact(y),Range::exact(z)];
+        let box_of=|x:f64|DirectedFaceBox::read([point(x,0.,0.),point(x+1.,0.,0.),point(x,1.,0.)]).unwrap();
+        let mut a=box_of(8.);let mut d=box_of(4.);
+        a.lo[0]=5.;d.hi[0]=5.; // two actual enclosures touch although their projected faces do not
+        let separate_axis=DirectedFaceBox{lo:[4.,2.,0.],hi:[6.,3.,0.]};
+        let all=[a,box_of(0.),d,separate_axis,box_of(11.)];
+        let mut actual=Vec::new();
+        sweep_directed_face_boxes(&all,&mut b,&c,|i,j,_|{actual.push([i,j]);Ok(true)}).unwrap();
+        assert_eq!(actual,[[0,2]]);
     }
 }

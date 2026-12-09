@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote parent before scoped fit-original indexing:
-`e6ace0d2609b019ce4da82846de16feb46b26b0b`.
+WP04 remains source-open. Latest verified remote parent before measured Character conflict sweep:
+`d4eed1d7709e5441c5222da6bb1992b97fb81b12`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -23,6 +23,11 @@ do not integrate WP04 before genuine closure.
   `extract_regions`, then reconcile all newly retained measured regions
   with `owned_character_independent_body.rs::compose`. Don't replace
   mixed evidence with one face-wide label.
+  `compose` sweeps directed original face bounds before expensive
+  rational overlap checks; conservative touches still receive a
+  narrow-phase proof and reversed BVH pairs are not counted twice.
+  This does not resolve actually overlapping original alternatives.
+
 - E03: exact fractional splits preserve admitted directional morphs,
   native semantic face/point locations and independently rechecked
   decoded per-edge attributes. Other topology changes
