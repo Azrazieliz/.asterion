@@ -751,6 +751,38 @@ class PortableKnowledgeTests(unittest.TestCase):
             self.assertAlmostEqual(sample["value"][0], 0.1 * math.sin(math.tau * index / 15), places=8)
         self.assertGreater(max(abs(row["contactReaction"][0]) for row in result["trajectory"]), 0.01)
 
+    def test_spatial_character_body_keeps_its_rig_and_material_authority_when_cloth_is_added(self):
+        from asterion.owned.motion_native import character_scene_supplement_function
+
+        body={"frame":"world","units":"m","space":"rig-bind-world","nativeCharacterSource":{
+            "bindingGeometryDigest":"measured-body","rigCatalogDigest":"measured-rig"},"joints":[{"id":"torso"}],
+            "materials":[{"id":"original-skin"}],
+            "components":[{"id":"body","material":0,"vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}]}
+        cloth={"schema":"asterion.e04-native-character-scene-supplement/1","bindingGeometryDigest":"measured-body",
+            "frame":"world","units":"m","space":"rig-bind-world","materials":[{"id":"woven"},{"id":"edge"}],
+            "components":[{"id":"cloth","material":0,"faceMaterials":[1],"vertices":[[0,0,1],[1,0,1],[0,1,1]],
+                "triangles":[[0,1,2]]}]}
+        program=Program(R(composed=Call("combine",I("/body"),I("/cloth"))),
+            {"combine":character_scene_supplement_function({"components":3,"materials":4,"vertices":10,"faces":6})})
+        result=self.invoke(program,{"body":body,"cloth":cloth},["composed"])["composed"]
+        self.assertEqual(result["joints"],body["joints"])
+        self.assertEqual(result["components"][0],body["components"][0])
+        self.assertEqual(result["materials"][0],body["materials"][0])
+        self.assertEqual(result["components"][1]["material"],1)
+        self.assertEqual(result["components"][1]["faceMaterials"],[2])
+        self.assertEqual(result["nativeCharacterSupplement"]["independentAdditionalComponentIds"],["cloth"])
+        self.assertFalse(result["nativeCharacterSupplement"]["canonicalMutation"])
+        self.assertEqual(self.invoke(program,{"body":body,"cloth":None},["composed"])["composed"],body)
+        for key,value in (("bindingGeometryDigest","unrelated-body"),("joints",[{"id":"false-root"}])):
+            substituted=deepcopy(cloth)
+            substituted[key]=value
+            with self.assertRaisesRegex(Exception,"native-character-supplement"):
+                self.invoke(program,{"body":body,"cloth":substituted},["composed"])
+        duplicate=deepcopy(cloth)
+        duplicate["components"][0]["id"]="body"
+        with self.assertRaisesRegex(Exception,"unique-native-character-supplement"):
+            self.invoke(program,{"body":body,"cloth":duplicate},["composed"])
+
     def test_d05_reduced_motion_response_keeps_the_root_and_advances_the_relative_fabric_field(self):
         functions=motion_program_functions()
         period_functions(functions)

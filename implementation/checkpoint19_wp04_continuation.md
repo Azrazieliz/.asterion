@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current diffuse-seam verification batch:
-`f11505eed424f5da33f53828a634282bd2a1eb58`.
+WP04 remains source-open. Latest verified remote checkpoint before the current Character scene cooperation batch:
+`8e1afed3b0654126e592a53cc2085889fde000f1`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5384,3 +5384,19 @@ incidence and include both directed reparameterization uncertainties.
 Unsupported edges and genuine apparent discontinuities remain as
 distinct charts, not synthesized seam colors. A future asymmetric
 edge test covers both outcomes.
+
+
+E04 native Character scene cooperation no longer excludes independently
+authored native cloth/equipment/environment geometry. The existing
+`nativeScene` argument can be an
+`asterion.e04-native-character-scene-supplement/1` when a K01 scene is
+also selected. It supplies inline native components and materials in the
+same metre bind frame, bound to the exact body geometry digest. A skinned
+addition must reference the identical Character rig catalog; it may not
+replace that catalog or the original body. Component and material IDs
+stay distinct, new references are offset to the actual appended catalog,
+and the combined scene flows through existing collision, Motion, renderer
+and export paths. The original source digest and appended identities are
+retained as production state, not canonical K01 mutations. Authored
+portable fixture source checks valid assembly and source/rig/ID substitution;
+a complete original D05 qualification case remains separate.
