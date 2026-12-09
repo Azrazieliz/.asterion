@@ -586,6 +586,26 @@ mod tests{
         source["timeline"]["channels"][3]["samples"]=angular(-1.);
         source["joints"][2]["scale"]=json!([1.125,1.,1.]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
+        let z_inverse=[[0.5,0.,0.,-1.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        source["joints"][2]["scale"]=json!([2.,1.,1.]);
+        source["inverse_bind_matrices"][2]=json!(z_inverse);
+        glb["nodes"][2]["scale"]=json!([2.,1.,1.]);
+        glb["skins"][0]["inverseBindMatrices"][2]=json!(flat(z_inverse));
+        for (index,id,multiplier) in [(1,"a",1.),(2,"z",2.)]{
+            let samples=[[multiplier,1.,1.],[1.25*multiplier,0.875,1.]];
+            source["timeline"]["channels"].as_array_mut().unwrap().push(json!({
+                "target":{"kind":"joint","id":id},"path":"scale","times":[0.,1.],
+                "interpolation":"LINEAR","samples":samples}));
+            glb["animations"][0]["channels"].as_array_mut().unwrap().push(json!({
+                "target":{"node":index,"path":"scale"},"times":[0.,1.],"sampleWidth":3,
+                "interpolation":"LINEAR","samples":samples}));
+        }
+        let stretching=apply(&source,&scope(),&mut b,&c).unwrap();
+        let stretching_part=&stretching["asset"]["components"][0];
+        let read=observe(stretching_part,&decoded,&ids,&weights,Some((&stretching["asset"],&glb)),&mut b,&c).unwrap();
+        assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
+        source["timeline"]["channels"][5]["samples"][1][0]=json!(2.625);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err());
     }
 
     #[test]

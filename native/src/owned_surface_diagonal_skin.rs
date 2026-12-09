@@ -319,6 +319,30 @@ fn same_rotation_law(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Res
     }}
     Ok(())
 }
+// Distinct fixed support scales can have the same actual time-varying
+// stretch after their inverse-bind matrices. Compare normalized scale
+// controls by exact cross products, never division or sampled poses.
+fn same_stretch_law(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let (a_path,z_path)=match (&a.scale_path,&z.scale_path){
+        (None,None)=>return Ok(()),
+        (Some(a),Some(z))=> (a,z),
+        _=>return Err("E_UNIDENTIFIED: a supporting interior joint does not share the actual stretch track".into()),
+    };
+    if a_path.mode!=z_path.mode||a_path.clock!=z_path.clock{
+        return Err("E_UNIDENTIFIED: different supporting stretch clocks change the interior linear skin map".into());
+    }
+    let slots=if a_path.mode=="CUBICSPLINE"{3}else{1};
+    for k in 0..a_path.clock.len(){for slot in 0..slots{
+        let l=a_path.sample(k,slot)?;let r=z_path.sample(k,slot)?;
+        b.charge(32,c)?;
+        for axis in 0..3{
+            if !exact(&[z.scale[axis],-a.scale[axis]],&[finite(&l[axis])?,finite(&r[axis])?],b,c)?{
+                return Err("E_UNIDENTIFIED: different supporting stretch controls change the interior linear skin map".into());
+            }
+        }
+    }}
+    Ok(())
+}
 fn equivalent(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     common_linear(a,z,b,c)?;
     let ai=a.inverse.ok_or("E_INVARIANT: actual first diagonal inverse bind")?;
@@ -391,17 +415,18 @@ fn certify_support_law(rig:Rig<'_>,palette:&Palette,allow_relative_translation:b
         support.extend(row.keys().copied());
     }
     let mut support=support.into_iter();
-    let base=rig.read_joint(support.next().ok_or("E_BINDING: nonempty actual diagonal joint support")?,true,allow_relative_translation,b,c)?;
+    let base=rig.read_joint_policy(support.next().ok_or("E_BINDING: nonempty actual diagonal joint support")?,true,allow_relative_translation,allow_relative_translation,b,c)?;
     let inverse=base.inverse.ok_or("E_INVARIANT: actual representative inverse bind")?;
     let a=inverse.map(|row|[row[0],row[1],row[2]]);
     if orientation_3d([[0.;3],a[0],a[1],a[2]],b,c)?==Ordering::Equal{
         return Err("E_UNIDENTIFIED: actual common diagonal inverse linear map is singular".into());
     }
     for id in support{
-        let joint=rig.read_joint(id,true,allow_relative_translation,b,c)?;
+        let joint=rig.read_joint_policy(id,true,allow_relative_translation,allow_relative_translation,b,c)?;
         if allow_relative_translation{
             common_linear(&base,&joint,b,c)?;
             same_rotation_law(&base,&joint,b,c)?;
+            same_stretch_law(&base,&joint,b,c)?;
         }else{equivalent(&base,&joint,b,c)?;}
     }
     let mut parent=base.parent;
