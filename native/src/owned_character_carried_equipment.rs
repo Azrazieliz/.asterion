@@ -744,6 +744,77 @@ mod tests{
                 }
             }
         }
+        // Two independent local assets can be simultaneously consumed on
+        // different actual joints; each is separately pinned and observed.
+        // Individually safe carriage is insufficient if their moving
+        // surfaces cross in the same scene.
+        let make_roster=|x:f64,y:f64,b:&mut Budget|{
+            let mut other_local=local.clone();let mut other_fit=fit.clone();let mut other_held=heldout.clone();let mut other_timed=timed.clone();
+            for (record,digit,role) in [(&mut other_local,"4","local"),(&mut other_fit,"5","fit"),
+                (&mut other_held,"9","heldout"),(&mut other_timed,"f","timed")]{
+                record["elementIdentity"]=json!("separate-pouch");
+                record["evidenceRoot"]=json!(format!("other-{role}"));
+                record["sourceWork"]=json!(format!("other-work-{role}"));
+                record["captureLineage"]=json!([format!("other-ancestor-{role}")]);
+                record["sourceMediaSha256"]=json!(digit.repeat(64));
+            }
+            other_local["nativeLocalElement"]["id"]=json!("separate-pouch");
+            other_local["nativeLocalElement"]["frame"]=json!("pouch-local");
+            other_fit["retainedMount"]["localFrame"]=json!("pouch-local");
+            other_fit["retainedMount"]["jointId"]=json!("root");
+            other_fit["retainedMount"]["matrix"]=json!([[1.,0.,0.,x],[0.,1.,0.,y],[0.,0.,1.,0.],[0.,0.,0.,1.]]);
+            let geom=digest("K01-independent-carried-element-local-native-geometry/v1",&other_local["nativeLocalElement"],b,&c).unwrap();
+            let mount=digest("K01-combined-character-rig-native-element-mount/v1",&other_fit["retainedMount"],b,&c).unwrap();
+            for row in [&mut other_fit,&mut other_held,&mut other_timed]{row["originalElementGeometryDigest"]=json!(geom);}
+            for row in [&mut other_held,&mut other_timed]{row["retainedMountDigest"]=json!(mount);}
+            let placed=|u:f64|json!({"triangles":tri,"vertices":local_points.map(|[a,z,w]|obs([a+x,z+y,w+0.25+0.25*u]))});
+            other_fit["observedElementPose"]=placed(0.);
+            other_held["observedElementPose"]=placed(1.);
+            other_timed["observations"][0]["observedElementPose"]=placed(0.5);
+            let mut roster_req=timed_req.clone();let mut roster_grant=timed_grant.clone();
+            let mut first=timed_grant["rigPoseReadback"].clone();
+            for field in ["fit","heldout","sweep"]{first.as_object_mut().unwrap().remove(field);}
+            let mut second=first.clone();second["carriedEquipment"]["elementIdentity"]=json!("separate-pouch");
+            second["equipmentGeometry"]=pin("K01-independent-carried-equipment-geometry/v1",&other_local,b);
+            second["equipmentFit"]=pin("K01-original-carried-equipment-fit/v1",&other_fit,b);
+            second["equipmentHeldout"]=pin("K01-independent-carried-equipment-posed-original/v1",&other_held,b);
+            second["equipmentSweep"]=pin("K01-independent-carried-equipment-time-series/v1",&other_timed,b);
+            let original=roster_req["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipment"].take();
+            roster_req["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipmentRoster"]=json!([original,
+                {"local":other_local,"fit":other_fit,"heldout":other_held,"sweep":other_timed}]);
+            for field in ["carriedEquipment","equipmentGeometry","equipmentFit","equipmentHeldout","equipmentSweep"]{
+                roster_grant["rigPoseReadback"].as_object_mut().unwrap().remove(field);
+            }
+            roster_grant["rigPoseReadback"]["carriedEquipmentRoster"]=json!({
+                "schema":"asterion.character-separately-enrolled-carried-equipment-roster/1",
+                "maximumVertices":6,"maximumFaces":2,"maximumPairs":8192,"elements":[first,second]});
+            (roster_req,roster_grant)
+        };
+        let check_roster=|request:&Value,grant:&Value,b:&mut Budget|verify(request,grant,&rig,&poses,&rest_geo,&rest_source,
+            &body_a,&body_z,&tri,Some(&sweep),Some(&body),b,&c);
+        let (roster_req,roster_grant)=make_roster(-4.,-4.,&mut b);
+        let equipped=check_roster(&roster_req,&roster_grant,&mut b).unwrap();
+        assert_eq!(equipped["combinedRosterVerified"],true);
+        assert_eq!(equipped["completeElementCount"],2);
+        assert_eq!(equipped["continuousEquippedMotionVerified"],true);
+        assert_eq!(equipped["continuousEquippedMotionVerification"]["allElementPairsInOneDirectedShell"],true);
+        assert_eq!(equipped["continuousEquippedMotionVerification"]["samples"][0]["components"].as_array().unwrap().len(),2);
+        let (crossing,grant_crossing)=make_roster(2.,2.,&mut b);
+        let collision=check_roster(&crossing,&grant_crossing,&mut b).unwrap();
+        assert_eq!(collision["combinedRosterVerified"],true);
+        assert_eq!(collision["continuousEquippedMotionVerified"],false);
+        assert!(collision["elementResults"].as_array().unwrap().iter().all(|v|v["continuousEquippedMotionVerified"]==true));
+        let (overlap,grant_overlap)=make_roster(3.,0.,&mut b);
+        let collision=check_roster(&overlap,&grant_overlap,&mut b).unwrap();
+        assert_eq!(collision["combinedRosterVerified"],false);
+        assert_eq!(collision["state"],"unresolved-cross-element-or-body-equipped-surface-contact");
+        let mut too_small=roster_grant.clone();
+        too_small["rigPoseReadback"]["carriedEquipmentRoster"]["maximumVertices"]=json!(5);
+        assert!(check_roster(&roster_req,&too_small,&mut b).is_err());
+        let mut forged=roster_req.clone();
+        forged["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipmentRoster"][1]["heldout"]["sourceWork"]=fit["sourceWork"].clone();
+        assert!(check_roster(&forged,&roster_grant,&mut b).is_err());
+
         timed["observations"][0]["observedElementPose"]["vertices"][0]["position"][0]=json!(1.5);
         timed_grant["rigPoseReadback"]["equipmentSweep"]=pin("K01-independent-carried-equipment-time-series/v1",&timed,&mut b);
         timed_req["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipment"]["sweep"]=timed;
