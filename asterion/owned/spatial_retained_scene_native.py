@@ -75,6 +75,8 @@ def source_functions():
             ("found",Call("retained-scene.find",handle,C(None),C([]),C(16))),
         ],G(At(Require(Q("eq",Len(found),C(1)),found,"choose exactly one saved editable 3D scene"),C(0)),"/id")),selected)),
         ("providerPin",Call("retained-scene.verify-offer",handle,selected)),
+        ("type",Require(Q("eq",field("/type"),C("owned:E03-construction")),C(True),
+            "only the actual saved E03 construction record can provide a scene")),
         ("verified",Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),
             C(True),"only a signed exact E03 scene with independently reopened conventional structure")),
         ("producer",field("/payload/surfaceProducer")),
