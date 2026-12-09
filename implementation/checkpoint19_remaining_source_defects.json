@@ -637,7 +637,7 @@
     "deferred_next": "WP06 has not started; WP05 must first source-close. WP07–WP09 and branch integration remain separate."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "273fde7f2f80c3f4fb07fe8b76d1d08d347aecb8",
+    "preservedSourceCheckpoint": "ecb3f1e4722ac6a228c50047be0e8104c17b4f1b",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -1236,6 +1236,11 @@
         "sha": "273fde7f2f80c3f4fb07fe8b76d1d08d347aecb8",
         "scope": "E04 consuming native K01 rig now retains per-face appearance coverage and distinguishes unresolved diagnostic paint from independently supported Character appearance.",
         "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "ecb3f1e4722ac6a228c50047be0e8104c17b4f1b",
+        "scope": "D09 independently decodes actual UV accessor values, rejects collapsed editable charts, and compares reopened exact chart digests before and after the hinge edit.",
+        "entry": "asterion/owned/independent_glb.py"
       }
     ],
     "openDefects": [
@@ -1252,6 +1257,6 @@
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
     "latestBatchBase": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
-    "latestBatchSourceCommits": 32
+    "latestBatchSourceCommits": 33
   }
 }
