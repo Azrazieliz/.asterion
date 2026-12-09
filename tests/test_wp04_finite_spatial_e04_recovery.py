@@ -1,0 +1,127 @@
+"""Future paired actual finite E04 journal recovery and all-frame conventional readback."""
+from contextlib import ExitStack
+from fractions import Fraction
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.conformance import decode_images,png_schedule,rational,reserved
+from asterion.owned.contracts import Budget,OwnedFault
+
+
+def _hash_frames(raw,budget,limits,*,png=False):
+    timing=png_schedule(raw,budget)
+    def project(_,frame):
+        rgba=frame["rgba"]
+        budget.charge(work=len(rgba))
+        return frame["width"],frame["height"],sha256(rgba).hexdigest()
+    with decode_images(raw,budget,maximum_frames=1 if png else limits["maximumFrames"],
+                       maximum_pixels=limits["maximumPixels"],projector=project) as decoded:
+        return list(decoded),timing
+
+
+def _read(library,host,task,stage,identity,expected,maximum,budget,consume):
+    request={**host,"task":task,"stage":stage,"artifact":identity}
+    info=library.task({**request,"operation":"artifactInfo"})
+    assert info["sha256"]==expected and 0<info["size"]<=maximum
+    with reserved(budget,info["size"]*2+65536):
+        data=bytearray()
+        while len(data)<info["size"]:
+            start=len(data)
+            end=min(start+65536,info["size"])
+            chunk=library.task({**request,"operation":"readArtifact","start":start,"end":end})
+            assert chunk["actual"] and len(chunk["bytes"])==end-start
+            budget.charge(work=end-start)
+            data.extend(chunk["bytes"])
+        assert sha256(data).hexdigest()==expected
+        return consume(bytes(data))
+
+
+def _observe(library,case,root,budget,*,interrupt):
+    host={**case["hostOptions"],"journal":str(root)}
+    specification=case["taskSpecification"]
+    task=specification["id"]
+    request=specification["request"]
+    limits=case["limits"]
+    assert specification["continuation_protocol"]=="asterion.continuation/1"
+    assert specification["entry"]["operation"].startswith("produce/finite-spatial-motion-task/")
+    assert request["outputFormat"]=="apng" and request["playback"]=="once"
+    assert request["frameCount"]>=3
+    assert request["finiteMotionSource"]["revision"]==case["independentlyEnrolledMotion"]["revision"]
+    accepted=library.task({**host,"operation":"submit","spec":specification})["task"]
+    assert accepted["status"]=="queued" and accepted["stage"]==0
+    paused=None
+    with ExitStack() as stack:
+        session=stack.enter_context(library.open(case["executable"],**case["openOptions"]))
+        for stage in range(1,limits["maximumStages"]+1):
+            run=session.request({**host,"method":"nativeTask","operation":"run","task":task})
+            assert run["stageExecuted"] is True and not run.get("incomplete")
+            current=library.task({**host,"operation":"state","task":task})
+            assert current["task"]["stage"]==stage and current["task"]["spec"]==accepted["spec"]
+            checkpoint=current["checkpoint"]
+            product=checkpoint["native_state"]
+            if current["task"]["status"]=="completed":
+                break
+            assert current["task"]["status"]=="queued" and product["outputs"]==[]
+            if interrupt and paused is None and product["completedFrames"]==1:
+                assert checkpoint["phase"]=="retained-one-finite-spatial-frame"
+                assert checkpoint["continuation"]["frontier"]["prepared"]["scene"]["timeline"]["periodic"] is False
+                library.task({**host,"operation":"pause","task":task,"reason":{"qualification":"retained-first-native-picture"}})
+                stack.close()
+                session=stack.enter_context(library.open(case["executable"],**case["openOptions"]))
+                historical=library.task({**host,"operation":"checkpoint","task":task,"stage":stage})["checkpoint"]
+                assert historical==checkpoint
+                paused=stage
+                library.task({**host,"operation":"resume","task":task})
+        else:
+            raise AssertionError("Finite staged playback exhausted its exact enrolled stage bound")
+    assert (paused is not None)==interrupt
+    construction,=(rec["payload"] for rec in product["objects"] if rec["id"]==product["construction"])
+    artifact,=(row for row in product["artifacts"] if row["filename"].endswith(".apng"))
+    assert construction["playback"]["repeat"] is False and construction["collisionClaimed"] is False
+    timeline=construction["scene"]["timeline"]
+    assert timeline["periodic"] is False
+    source,=construction["sourcePins"]
+    assert source["revision"]==case["independentlyEnrolledMotion"]["revision"]
+    assert source["namespace"]==case["independentlyEnrolledMotion"]["namespace"]
+    ids={}
+    for identity in checkpoint["artifacts"]:
+        info=library.task({**host,"operation":"artifactInfo","task":task,"stage":stage,"artifact":identity})
+        assert info["name"] not in ids
+        ids[info["name"]]=identity
+    name=artifact.get("taskArtifactName",specification["entry"]["namespace"]+"@"+
+                       specification["entry"]["revision"]+"/"+artifact["id"])
+    playback,schedule=_read(library,host,task,stage,ids[name],artifact["sha256"],limits["maximumPlaybackBytes"],budget,
+        lambda data:_hash_frames(data,budget,limits))
+    assert schedule["plays"]==1
+    assert len(playback)==len(construction["frameJournal"])==request["frameCount"]
+    elapsed=Fraction(0)
+    for index,(display,row,clock) in enumerate(zip(playback,construction["frameJournal"],schedule["frames"],strict=True)):
+        assert row["index"]==index and rational(row["time"])==elapsed
+        elapsed+=rational(clock["duration"])
+        assert rational(clock["duration"])==rational(row["duration"])
+        picture,_=_read(library,host,task,stage,ids[row["name"]],row["sha256"],limits["maximumFrameBytes"],budget,
+            lambda data:_hash_frames(data,budget,limits,png=True))
+        assert picture==[display]
+    assert elapsed==rational(timeline["duration"])
+    return timeline,playback,construction["frameJournal"]
+
+
+def test_recover_same_signed_finite_timeline_and_reopen_every_native_and_conventional_frame():
+    path=os.environ.get("ASTERION_WP04_FINITE_SPATIAL_RECOVERY_CASE")
+    if not path:
+        raise OwnedFault("unacquired_acceptance_case","Enroll actual E04, the exact signed finite K06 source and scoped private task lease.")
+    case=json.loads(Path(path).read_text(encoding="utf-8"))
+    if (case["schema"]!="asterion.wp04.finite-spatial-recovery-cohort/1"
+            or not {"product_execution","independent_evaluation","private_fixture_construction"}<=set(case["phaseGrants"])):
+        raise OwnedFault("execution_not_authorized","Finite spatial recovery and readback belong only to later physical qualification.")
+    library=NativeLibrary(case["nativeLibrary"])
+    budget=Budget(**case["observationBudget"])
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="wp04-finite-native-journal-") as directory:
+        target=Path(directory)
+        straight=_observe(library,case,target/"continuous",budget,interrupt=False)
+        resumed=_observe(library,case,target/"resumed",budget,interrupt=True)
+    assert straight==resumed
