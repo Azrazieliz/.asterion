@@ -37,7 +37,9 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
 
     from asterion.native_host import NativeLibrary
     from asterion.owned.contracts import Budget,OwnedFault
+    from asterion.owned.conformance import rational
     from asterion.owned.conventional_observation import observe_outputs
+    from asterion.owned.experiment_authority import ExperimentCapability
     from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,NativeExperimentSession
 
     path=os.environ.get("ASTERION_WP04_DIRECT_SAVED_3D_CASE")
@@ -45,14 +47,20 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
         raise OwnedFault("unacquired_acceptance_case","Enroll independently an actual saved E03 scene, signed E04 consumer lease, and nonstatic rigged production case.")
     case=json.loads(Path(path).read_text(encoding="utf-8"))
     grants=frozenset(case["phaseGrants"])
-    assert case["schema"]=="asterion.wp04.direct-saved-3d-e04-cohort/1"
+    assert case["schema"]=="asterion.wp04.direct-saved-3d-e04-cohort/2"
     assert {"product_execution","independent_evaluation","private_fixture_construction"}<=grants
-    source,receiver=case["files"]["geometry"],case["files"]["animation"]
-    assert source["namespace"]!=receiver["namespace"]
+    source,receiver,evaluator=(case["files"][name] for name in ("geometry","animation","evaluator"))
+    assert set(case["files"])=={"geometry","animation","evaluator"}
+    assert len({source["namespace"],receiver["namespace"],evaluator["namespace"]})==3
+    assert evaluator["profile"] not in ("E03","E04")
     assert receiver["options"].get("edit") is True and not receiver["options"].get("dependencies")
     reader=case["independentAPNG"]
     assert set(reader)=={"maximumBytes","maximumFrames","maximumPixels"}
     source_id=case["selectedConstruction"]
+    denied_id=case["unauthorizedConstruction"]
+    catalogue=case["selectedCatalogueObject"]
+    assert len({source_id,denied_id,catalogue})==3
+    assert all(value.startswith(source["namespace"]+":") for value in (source_id,denied_id,catalogue))
     budget=Budget(**case["observationBudget"])
     library=NativeLibrary(case["nativeLibrary"])
     def pin(file):
@@ -63,14 +71,35 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
         root=Path(location)
         private=root/"receiver.asterion"
         shutil.copyfile(receiver["path"],private)
+        journal=root/"independent-style";journal.mkdir(mode=0o700)
+        conformance=case["conformance"]
+        assert set(conformance)=={"suite","signingKeyFile","maximumCases","maximumRecordBytes","maximumInvocationWork"}
+        assert all(type(conformance[k]) is int and conformance[k]>0 for k in (
+            "maximumCases","maximumRecordBytes","maximumInvocationWork"))
+        capabilities={"real-scene-conformance":ExperimentCapability("nativeConformance","evaluate",{
+            "/journal":str(journal),"/evaluator/namespace":evaluator["namespace"],"/evaluator/revision":evaluator["revision"],
+            "/evaluator/signingKeyFile":conformance["signingKeyFile"],"/executionAuthorized":True,"/evaluationGrant":True,
+            **{"/"+key:conformance[key] for key in ("maximumCases","maximumRecordBytes","maximumInvocationWork")}},1)}
         files={
             "geometry":ExperimentFile(Path(source["path"]),source["namespace"],source["revision"],"E03",source["options"]),
+            "evaluator":ExperimentFile(Path(evaluator["path"]),evaluator["namespace"],evaluator["revision"],evaluator["profile"],evaluator["options"]),
             "animation":ExperimentFile(private,receiver["namespace"],receiver["revision"],"E04",{
-                **receiver["options"],"dependencies":[{"path":source["path"],"revision":source["revision"]}]},
-                writable_root=root,allowed_effects=frozenset({"clipAttach"})),
+                **receiver["options"],"dependencies":[{"path":entry["path"],"revision":entry["revision"]} for entry in (source,evaluator)]},
+                writable_root=root,allowed_effects=frozenset({"clipAttach","clipDetach"}),operation_capabilities=capabilities),
         }
         attach=case["attachment"]
         assert attach["method"]=="clipAttach" and all(attach[field]==source[field] for field in ("namespace","revision"))
+        policy=attach["policy"]
+        assert policy.get("bindings",{})=={},"The native evaluator must create the actual live binding"
+        active,=(row["lease"] for row in policy["leases"] if row["lease"]["id"]==policy["activeLease"])
+        assert set(active["operations"])=={"invoke","query"} and not active["effects"] and not active["delegate"]
+        assert active["caller"]==receiver["namespace"] and active["revision"]==source["revision"]
+        allowed={item["object"] for item in active["selectors"]}
+        assert {catalogue,source_id}<=allowed and denied_id not in allowed and "*" not in allowed
+        attachment_handle={key:ref("attach","/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}
+        evaluation={"method":"nativeConformance","operation":"evaluate","hostBinding":"real-scene-conformance",
+            "object":case["ordinarySpatialCard"],"slot":"retainedSceneSource","suite":conformance["suite"],"attach":True,
+            "source":{**attachment_handle,"operation":"inspect/native-retained-scene"}}
         form={"method":"derivativeAction","operation":"prepare",**pin(receiver), "object":case["ordinarySpatialCard"],"action":"produce"}
         # The cohort freezes the actual retained-scene slot and offer index
         # before execution, then binds only the actual prepared option handle.
@@ -80,25 +109,63 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
         assert not any(key in inputs for key in ("nativeScene","nativeCharacterScene","nativeEditableCharacterScene","retainedSceneSource","retainedSceneObject","nativeInputs"))
         request={**form,"operation":"invoke","inputs":{**inputs,"nativeInputs":{},"outputFormat":"apng",
             "retainedSceneSource":handle,"retainedSceneObject":source_id}}
-        trial={"schema":"asterion.native-experiment/1","immutableReceivers":["geometry","animation"],"steps":[
-            {"id":"signed-scene","file":"geometry","request":{"method":"nativeQuery",**pin(source),"operation":"get","kind":"objects","id":source_id}},
+        def get_source(ident,pointer=None):
+            result={"method":"nativeQuery",**pin(source),"operation":"get","kind":"objects","id":ident}
+            if pointer is not None:
+                result["pointer"]=pointer
+            return result
+        trial={"schema":"asterion.native-experiment/1","immutableReceivers":["geometry","animation","evaluator"],"steps":[
+            {"id":"signed-scene","file":"geometry","request":get_source(source_id)},
+            {"id":"signed-catalogue","file":"geometry","request":get_source(catalogue)},
+            {"id":"real-denied-scene","file":"geometry","request":get_source(denied_id)},
             {"id":"attach","file":"animation","request":attach},
+            {"id":"prior-form","file":"animation","request":form},
+            {"id":"actual-conformance","file":"animation","request":evaluation},
             {"id":"form","file":"animation","request":form},
-            {"id":"animated","file":"animation","request":request,
-             "artifacts":[{"id":"actual-apng","pointer":"/artifacts/0"}]},
+            {"id":"read-narrow-state","file":"animation","request":get_source(source_id,"/payload/exportVerification/state")},
+            {"id":"animated","file":"animation","request":request},
             {"id":"retained-animation","file":"animation","request":{"method":"nativeQuery",**pin(receiver),
                 "operation":"get","kind":"objects","id":ref("animated","/construction")}},
+            {"id":"export","file":"animation","request":{"method":"nativeExport","object":ref("animated","/outputs/0/object"),"format":"apng"},
+             "artifacts":[{"id":"actual-apng","pointer":""}]},
+            {"id":"no-authority-to-read-other-real-scene","file":"animation","request":get_source(denied_id,"/payload/asset"),
+                "expectedError":"E_PERMISSION"},
+            {"id":"no-authority-to-render-other-real-scene","file":"animation",
+                "request":{**request,"inputs":{**request["inputs"],"retainedSceneObject":denied_id}},
+                "expectedError":"E_PERMISSION"},
+            {"id":"detach","file":"animation","request":{"method":"clipDetach",**pin(source)}},
+            {"id":"no-authority-after-detach","file":"animation","request":request,"expectedError":"E_SCOPE"},
         ]}
         with NativeExperimentSession(library,files,primary="animation",grant=ExperimentGrant(**case["experimentGrant"]),
             phase_grants=grants,budget=budget,capture_root=root) as runner, runner.run(trial) as actual,observe_outputs(actual,
                 {"actual-apng":{**reader,"mediaTypes":["image/apng"]}},budget,scratch_root=root) as read:
             steps=actual.native_state["steps"]
+            slot=case["retainedSceneSlotOrdinal"]
+            assert not steps["prior-form"]["result"]["actionPrompt"]["cooperationSlots"][slot]["offers"]
+            actual_conformance=steps["actual-conformance"]["result"]
+            assert actual_conformance["complete"] and actual_conformance["receiverParametersModified"] is False
+            assert actual_conformance["canonicalPublication"] is False
             option=steps["form"]["result"]["actionPrompt"]["cooperationSlots"][case["retainedSceneSlotOrdinal"]]["offers"][case["retainedSceneOfferOrdinal"]]
-            assert any(row["object"]==source_id for row in option["retainedSceneOptions"])
+            assert option["binding"]==actual_conformance["usableBinding"]
+            assert option["operation"]=="inspect/native-retained-scene" and option["profile"]=="E03"
+            assert {row["object"] for row in option["retainedSceneOptions"]}=={source_id}
             saved,=steps["signed-scene"]["result"]["records"]
+            withheld,=steps["real-denied-scene"]["result"]["records"]
+            catalogued,=steps["signed-catalogue"]["result"]["records"]
+            assert catalogued["type"]=="owned:E03-editable-scene-reference" and catalogued["payload"]["construction"]==source_id
+            assert saved["type"]==withheld["type"]=="owned:E03-construction"
+            saved,withheld=saved["payload"],withheld["payload"]
+            assert saved["exportVerification"]["state"]==withheld["exportVerification"]["state"]=="verified-structure"
+            assert saved["asset"]!=withheld["asset"] and saved["asset"]["lengthUnit"]==withheld["asset"]["lengthUnit"]=="m"
+            state,=steps["read-narrow-state"]["result"]["records"]
+            assert state=={"id":source_id,"pointer":"/payload/exportVerification/state","present":True,"value":"verified-structure"}
+            for rejected in ("no-authority-to-read-other-real-scene","no-authority-to-render-other-real-scene","no-authority-after-detach"):
+                assert steps[rejected]["observation"]["actualNativeDispatch"] is True
+                assert steps[rejected]["observation"]["expectedFailureObserved"] is True
+            assert "native selector outside lease" in steps["no-authority-to-read-other-real-scene"]["result"]["message"]
             retained,=steps["retained-animation"]["result"]["records"]
-            saved=saved["payload"];retained=retained["payload"]
-            assert saved["exportVerification"]["state"]=="verified-structure"
+            retained=retained["payload"]
+            assert retained["importedGeometry"] is None and retained["empiricalAcceptance"]=="pending"
             inherited=retained["retainedE03Scene"]
             assert inherited["object"]==source_id and inherited["receiverTrainingRequired"] is False
             assert all(inherited[key]==source[key] for key in ("namespace","revision"))
@@ -110,9 +177,14 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
             independent=read.records["actual-apng"]["decoded"]
             frames=independent["frames"]
             assert len(frames)>1 and len({frame["rgbaSha256"] for frame in frames})>1
-            def rational(value):
-                return Fraction(value["numerator"],value["denominator"]) if isinstance(value,dict) else Fraction(*value)
             assert sum((rational(frame["duration"]) for frame in frames),Fraction())==rational(retained["mechanicalPlan"]["duration"])
+            observed=retained["scene"]["timeline"]["coordinatePath"]
+            criterion=case["motionWitness"]
+            coordinate=criterion["coordinate"]
+            assert type(coordinate) is int and coordinate>=0
+            values=[state["coordinates"][coordinate] for state in observed["states"]]
+            assert abs(values[-1]-values[0])>=criterion["minimumCoordinateTravel"]>0
+            assert steps["export"]["result"]["resource"]==steps["animated"]["result"]["artifacts"][0]["resource"]
             assert actual.native_state["receiverUnchanged"] is True
 
 
