@@ -27,7 +27,9 @@ fn rest_position(expression:&Value,state:expression::State<'_>,exact_clock:bool,
     position_only(expression,exact_clock,program,b,c)?;
     let (value,derivative)=expression::sparse(expression,state,program,b,c)?;
     if !derivative.velocity.is_empty(){return Err("E_EVIDENCE: geometry cannot move instantaneously as a function of impact velocity".into());}
-    let bytes=derivative.bytes()?;drop(derivative);b.release(bytes);Ok(value)
+    let bytes=derivative.bytes()?;drop(derivative);b.release(bytes);
+    super::affine_impact::prove_exact_impact_vertex(expression,state.coordinates,state.time,value,program,b,c)?;
+    Ok(value)
 }
 fn impact_surface(binding:&Value,geometry:&Value,state:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<([[f64;3];3],f64)>{
@@ -57,6 +59,36 @@ fn anchor(row:&Value)->Result<[f64;3]>{
     let result=[real(&values[0])?,real(&values[1])?,real(&values[2])?];
     if result.iter().any(|v|*v<0.){return Err("E_RANGE: actual positive material anchor coordinate".into());}Ok(result)
 }
+/// The ordinary exact envelope proves the anchor separation length.
+/// Independently check that this same anchor difference follows the
+/// positive oriented second-face normal, not another nearest feature or
+/// the back of the sheet. No normalized floating gap is used as proof.
+fn oriented_exact_anchor(first:[[f64;3];3],second:[[f64;3];3],anchors:[[f64;3];2],
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    use num_bigint::{BigInt,Sign};
+    use super::affine_impact::dyadic_scaled as dyadic;
+    b.with_live_scope(|b|{
+        b.reserve(65536)?;b.charge(24576,c)?;
+        let v1:[BigInt;3]=std::array::from_fn(|i|dyadic(second[1][i])-dyadic(second[0][i]));
+        let v2:[BigInt;3]=std::array::from_fn(|i|dyadic(second[2][i])-dyadic(second[0][i]));
+        let cross=|a:&[BigInt;3],z:&[BigInt;3]|-> [BigInt;3]{
+            std::array::from_fn(|axis|{
+                let i=(axis+1)%3;let j=(axis+2)%3;
+                &a[i]*&z[j]-&a[j]*&z[i]
+            })
+        };
+        let normal=cross(&v1,&v2);
+        if normal.iter().all(|v|v.sign()==Sign::NoSign){return Ok(false);}
+        let difference:[BigInt;3]=std::array::from_fn(|i|{
+            (0..3).map(|k|dyadic(anchors[0][k])*dyadic(first[k][i])-dyadic(anchors[1][k])*dyadic(second[k][i]))
+                .fold(BigInt::from(0u8),|a,z|a+z)
+        });
+        if cross(&normal,&difference).iter().any(|v|v.sign()!=Sign::NoSign){return Ok(false);}
+        let dot=normal.iter().zip(difference).map(|(x,z)|x*z).fold(BigInt::from(0u8),|a,z|a+z);
+        Ok(dot.sign()!=Sign::Minus)
+    })
+}
+
 #[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
 #[path="owned_mechanics_impact_work_metric.rs"]mod work_metric;
 #[path="owned_mechanics_impact_contraction.rs"]mod impact_contraction;
@@ -112,13 +144,14 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
         let (second,radius_z)=impact_surface(&binding["second"],geometry,original,exact_clock,program,b,c)?;
         let anchors=[anchor(&binding["anchors"]["first"])?,anchor(&binding["anchors"]["second"])?];
         let exact_surface=exact_triangle_envelopes(first,second,[radius_a,radius_z],None,Some(anchors),b,c)?;
-        if exact_surface.thickness!=Ordering::Equal||!exact_surface.author_anchors_at_minimum{
-            return Err("E_EVIDENCE: actual enrolled impact anchors are not at an exact finite surface envelope contact".into());
+        if exact_surface.thickness!=Ordering::Equal||!exact_surface.author_anchors_at_minimum||
+            !oriented_exact_anchor(first,second,anchors,b,c)?{
+            return Err("E_EVIDENCE: actual enrolled impact anchors are not at an exact oriented finite surface envelope contact".into());
         }
         let equation=&constraint["expression"];
         position_only(equation,exact_clock,program,b,c)?;
         let (gap,gradient)=expression::sparse(equation,original,program,b,c)?;
-        if gap!=0.||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
+        if !gap.is_finite()||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
             return Err("E_EVIDENCE: initial contact equation has no active velocity-independent normal".into());
         }
     Ok((constraint,binding,gradient))
@@ -776,6 +809,35 @@ mod fixtures{
         let (after,_)=apply(&inputs,&program,&[1.],&[-2.],&mut b,&c).unwrap().unwrap();
         assert_eq!(after,vec![0.]);
     }
+    #[test]
+    fn exact_finite_impulse_geometry_rejects_rounded_vertex_contact_and_the_wrong_oriented_sheet(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let (_,program)=restitution_fixture(false);
+        let tiny=f64::from_bits(((1023-54)as u64)<<52);
+        let shifted=json!({"op":"add","args":[{"op":"coordinate","index":0},tiny]});
+        let position=[1.];let velocity=[-1.];
+        let state=expression::State{coordinates:&position,velocity:&velocity,time:Some(0.)};
+        assert_eq!(expression::scalar(&shifted,state,&program,&mut b,&c).unwrap(),1.);
+        let error=rest_position(&shifted,state,true,&program,&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("rounded impact vertex"));
+        let translate=json!({"op":"add","args":[{"op":"coordinate","index":0},
+            {"op":"mul","args":[0.25,{"op":"time"}]}]});
+        let state=expression::State{coordinates:&position,velocity:&velocity,time:Some(0.5)};
+        assert_eq!(rest_position(&translate,state,true,&program,&mut b,&c).unwrap(),1.125);
+
+        let support=[[0.,0.,0.],[0.,1.,0.],[-4.,0.,3.]];
+        let anchors=[[1.,0.,0.],[1.,0.,0.]];
+        let offset=[3.,0.,4.];
+        let forward=support.map(|p|std::array::from_fn(|i|p[i]+offset[i]));
+        let behind=support.map(|p|std::array::from_fn(|i|p[i]-offset[i]));
+        for (face,expected) in [(forward,true),(behind,false)]{
+            let finite=exact_triangle_envelopes(face,support,[2.,3.],None,Some(anchors),&mut b,&c).unwrap();
+            assert_eq!(finite.thickness,Ordering::Equal);
+            assert!(finite.author_anchors_at_minimum);
+            assert_eq!(oriented_exact_anchor(face,support,anchors,&mut b,&c).unwrap(),expected);
+        }
+    }
+
     #[test]
     fn automatic_law_inserts_actual_exact_contact_inside_one_source_step(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);

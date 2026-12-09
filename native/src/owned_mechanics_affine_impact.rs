@@ -110,6 +110,72 @@ impl RationalGap{
         Ok(())
     }
 }
+/// Independently compare a nominated binary64 vertex to its exact actual
+/// source expression at an impact clock. Geometry may deform continuously;
+/// the snapshot must not silently round into a different finite triangle.
+pub(super) fn prove_exact_impact_vertex(expr:&Value,coordinates:&[f64],time:Option<f64>,nominal:f64,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn node(expr:&Value,q:&[f64],time:Option<f64>,limits:[usize;2],depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)
+        ->Result<RationalGap>{
+        *visited=visited.checked_add(1).ok_or("E_LIMIT: exact finite impact vertex extent")?;
+        if depth>limits[0]||*visited>limits[1]{return Err("E_LIMIT: bounded original impact vertex expression".into());}
+        b.charge(320,c)?;b.reserve(12288)?;
+        let value=if expr.is_number(){Some(real(expr)?)}else{match expr["op"].as_str(){
+            Some("constant")=>Some(real(&expr["value"])?),
+            Some("coordinate")=>Some(*q.get(size(&expr["index"])?).ok_or("E_BINDING: exact finite impact coordinate")?),
+            Some("time")=>Some(time.ok_or("E_CLOCK: exact finite impact time")?),
+            _=>None,
+        }};
+        if let Some(value)=value{
+            let mut out=RationalGap::sparse([(0,dyadic_scaled(value))],BigInt::from(1u8)<<1074usize);
+            out.normalize(b,c)?;return Ok(out);
+        }
+        let args=expr["args"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: exact finite impact vertex operation")?;
+        let mut read=|source:&Value,b:&mut Budget|node(source,q,time,limits,depth+1,visited,b,c);
+        let mut out=read(&args[0],b)?;
+        let op=expr["op"].as_str().ok_or("E_SCOPE: exact finite impact vertex opcode")?;
+        match op{
+            "add"|"mul"=>for source in &args[1..]{
+                b.with_live_scope(|b|{
+                    let rhs=read(source,b)?;
+                    if op=="add"{out.add(rhs,false,b,c)}else{out.multiply(rhs,2,b,c)}
+                })?;
+            },
+            "sub"|"div"|"min"|"max" if args.len()==2=>b.with_live_scope(|b|{
+                let rhs=read(&args[1],b)?;
+                match op{
+                    "sub"=>out.add(rhs,true,b,c),
+                    "div"=>out.divide(rhs,b,c),
+                    _=>{
+                        let a=&out.numerators[0]*&rhs.denominator;let z=&rhs.numerators[0]*&out.denominator;
+                        if (op=="min"&&a>z)||(op=="max"&&a<z){out=rhs;}
+                        Ok(())
+                    },
+                }
+            })?,
+            "neg" if args.len()==1=>out.numerators[0]=-std::mem::take(&mut out.numerators[0]),
+            "sqrt" if args.len()==1&&out.numerators[0].sign()==Sign::NoSign=>{},
+            "sqrt" if args.len()==1=>out.sqrt(b,c)?,
+            "sin"|"cos"|"exp"|"sinc-sqrt"|"cos-sqrt" if args.len()==1&&out.numerators[0].sign()==Sign::NoSign=>{
+                if op!="sin"{out.numerators[0]=BigInt::from(1u8);out.denominator=BigInt::from(1u8);}
+            },
+            "log" if args.len()==1&&out.numerators[0]==out.denominator=>out.numerators[0]=BigInt::from(0u8),
+            _=>return Err("E_UNIDENTIFIED: source vertex has no supported exact binary64 evaluation at this impact".into()),
+        }
+        Ok(out)
+    }
+    let limits=[size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?];
+    b.with_live_scope(|b|{
+        let mut visited=0;
+        let actual=node(expr,coordinates,time,limits,0,&mut visited,b,c)?;
+        b.charge(8192,c)?;
+        if !nominal.is_finite()||dyadic_scaled(nominal)*actual.denominator!=(&actual.numerators[0]<<1074usize){
+            return Err("E_UNIDENTIFIED: rounded impact vertex differs from its original exact finite geometry".into());
+        }
+        Ok(())
+    })
+}
+
 fn coefficient_gcd(a:BigInt,z:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
     let (mut a,mut z)=(if a.sign()==Sign::Minus{-a}else{a},if z.sign()==Sign::Minus{-z}else{z});
     while z.sign()!=Sign::NoSign{
