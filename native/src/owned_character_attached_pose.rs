@@ -57,7 +57,8 @@ impl<'a> Observation<'a>{
         // validate this patch, even when it has a new evidence root.
         let pose_lineage=record["captureLineage"].as_str().ok_or("E_EVIDENCE: exact alternate pose capture lineage")?;
         let original_inputs=request["vertices"].as_array().into_iter().flatten()
-            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|key|request.get(key)).filter(|v|!v.is_null()));
+            .chain(["occlusionCapture","shapeReference"].into_iter().filter_map(|key|request.get(key)).filter(|v|!v.is_null()))
+            .chain(super::prior_completion_captures(request));
         for acquisition in original_inputs{
             b.charge(32,c)?;
             if ["evidenceRoot","sourceWork","sourceMediaSha256"].iter()
@@ -81,7 +82,8 @@ impl<'a> Observation<'a>{
         let max_error=positive(&permit["maximumPositionErrorMetres"])?;
         let original=array(&rest["components"])?;let charts=array(&record["components"])?;
         let extras=pieces.len().checked_sub(original.len()).ok_or("E_LIMIT: retained measured charts plus inferred patch")?;
-        if charts.len()!=original.len()||!(1..=2).contains(&extras){
+        if charts.len()!=original.len()||extras==0||pieces.iter().skip(original.len()).any(|p|
+            !matches!(p.family,"inferred-hidden-patch"|"independently-measured-registration-collar")){
             return Err("E_BINDING: alternate pose must keep original measured component incidence".into());
         }
         b.reserve(u64::try_from(charts.len())?.checked_mul(64).ok_or("E_LIMIT: alternate measured source chart storage")?)?;
