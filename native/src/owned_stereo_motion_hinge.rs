@@ -101,7 +101,9 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     if min<3||left.len()!=right.len(){return Err("E_EVIDENCE: independently observed camera clocks need the complete aligned hinge series".into());}
     b.reserve(u64::try_from(left.len())?.checked_mul(768).and_then(|n|n.checked_add(8192))
         .ok_or("E_LIMIT: actual observed stereo hinge output and source pin residency")?)?;
-    let mut previous:Option<(Clock,f64)>=None;
+    let mut previous_clock:Option<Clock>=None;
+    let mut previous_visible:Option<(Clock,f64)>=None;
+    let mut missing=0usize;let mut gap_since_last=false;
     let mut output=Vec::with_capacity(left.len());
     for (x,y) in left.iter().zip(right){
         b.charge(2500,c)?;
@@ -109,12 +111,19 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
         if clock(&y[coordinates])?!=raw||(coordinates=="phase"&&(raw.0<0||raw.0>raw.1)){
             return Err("E_EVIDENCE: actual coobserved original camera times must agree".into());
         }
-        if raw.0<0||previous.is_some_and(|(last,_)|raw.0*last.1<=last.0*raw.1){
+        if raw.0<0||previous_clock.is_some_and(|last|raw.0*last.1<=last.0*raw.1){
             return Err("E_EVIDENCE: strictly ordered exact original stereo Motion clock".into());
         }
+        previous_clock=Some(raw);
         let time=reduced(raw.0.checked_mul(delta.0).ok_or("E_LIMIT: original calibrated stereo time numerator")?,
             raw.1.checked_mul(delta.1).ok_or("E_LIMIT: original calibrated stereo time denominator")?);
         let exact_time=json!({"numerator":i64::try_from(time.0)?,"denominator":i64::try_from(time.1)?});
+        if ["root","hinge","tip"].into_iter().any(|key|x[key].is_null()||y[key].is_null()){
+            missing+=1;gap_since_last|=previous_visible.is_some();
+            output.push(json!({"time":exact_time,"value":[0.0],"visible":[false],"sigma":sigma,
+                "availability":"unobserved-original-marker","placeholderNotAValueOrObservation":true}));
+            continue;
+        }
         let point=|key:&str|triangulate(a,z,finite_row::<2>(&x[key])?,finite_row::<2>(&y[key])?,leverage,gap,reprojection);
         let root=point("root")?;let hinge=point("hinge")?;let tip=point("tip")?;
         let (first,second)=(sub(hinge,root),sub(tip,hinge));
@@ -124,16 +133,32 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
             return Err("E_UNACCEPTED: triangulated original edge does not match the independently calibrated hinge chart".into());
         }
         let mut angle=dot(l,second).atan2(dot(f,second));
-        if let Some((_,last))=previous{
+        if let Some((before,last))=previous_visible{
             angle+=( (last-angle)/std::f64::consts::TAU).round()*std::f64::consts::TAU;
-            if (angle-last).abs()+2.*sigma>swing{return Err("E_UNIDENTIFIED: original Motion hinge branch changes faster than its measured clock".into());}
+            let angular_distance=(angle-last).abs()+2.*sigma;
+            if angular_distance>swing{
+                return Err("E_UNIDENTIFIED: original Motion hinge branch changes faster than its measured clock".into());
+            }
+            if gap_since_last{
+                let rate=real(&chart["independentlyBoundedAngularSpeedRadPerSecond"])?;
+                let phase_distance=(raw.0*before.1-before.0*raw.1)as f64/(raw.1*before.1)as f64;
+                let maximum=rate*phase_distance*(delta.0 as f64/delta.1 as f64);
+                if rate<=0.||!maximum.is_finite()||maximum+2.*sigma>=swing||angular_distance>maximum+4.*sigma{
+                    return Err("E_UNIDENTIFIED: independently bounded Motion clock cannot disambiguate a hidden hinge revolution".into());
+                }
+            }
         }
-        previous=Some((raw,angle));
+        gap_since_last=false;
+        previous_visible=Some((raw,angle));
         output.push(json!({"time":exact_time,"value":[angle],"visible":[true],"sigma":sigma}));
+    }
+    if ((output.len()-missing)as u64)<min{
+        return Err("E_EVIDENCE: too few independently observed original stereo hinge samples".into());
     }
     Ok(json!({"samples":output,"phaseOrigin":output.first().ok_or("E_EVIDENCE: actual first original hinge frame")?["time"],
         "sourceRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],"sourceSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
-        "state":"actual-observed-stereo-hinge","forceEvidence":false,"canonicalMutation":false}))
+        "state":"actual-observed-stereo-hinge","occludedOriginalSamples":missing,"hiddenTrajectoryObserved":false,
+        "forceEvidence":false,"canonicalMutation":false}))
 }
 
 
