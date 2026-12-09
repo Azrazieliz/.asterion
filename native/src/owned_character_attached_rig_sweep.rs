@@ -9,12 +9,14 @@ type Coordinates=[Range;3];
 #[derive(Clone,Copy)]
 enum PathLaw{
     AffineTranslation,
+    ArticulatedTrs,
     PrincipalAxisCayley{axis:usize,pivot:Point,travel:Point,end_tangent:f64},
 }
 impl PathLaw{
     fn read(record:&Value,fit_record:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         match record["pathLaw"].as_str(){
             Some("retained-affine-joint-translation")=>Ok(Self::AffineTranslation),
+            Some("retained-articulated-local-trs")=>Ok(Self::ArticulatedTrs),
             Some("retained-rigid-principal-axis-cayley")=>{
                 let model=&fit_record["continuousPoseModel"];
                 let digest=super::super::super::body_rig::digest("K01-retained-combined-rig-rigid-motion-model/v1",model,b,c)?;
@@ -29,12 +31,13 @@ impl PathLaw{
                 Ok(Self::PrincipalAxisCayley{axis,pivot:super::tuple(&model["rotationPivotMetres"])?,
                     travel:super::tuple(&model["translationMetres"])?,end_tangent})
             }
-            _=>Err("E_EVIDENCE: only enrolled analytic combined skin path laws".into()),
+            _=>Err("E_EVIDENCE: enrolled retained combined skin trajectory law".into()),
         }
     }
     fn name(self)->&'static str{
         match self{
             Self::AffineTranslation=>"affine-native-skin-endpoint-envelopes-with-fixed-local-linear-maps",
+            Self::ArticulatedTrs=>"hierarchical-local-shortest-arc-rotation-linear-translation-positive-scale-and-retained-skin",
             Self::PrincipalAxisCayley{..}=>"proper-rigid-principal-axis-cayley-with-affine-translation",
         }
     }
@@ -56,7 +59,7 @@ impl PathLaw{
         if let Self::PrincipalAxisCayley{pivot,travel,..}=self{
             let v=self.rotate(std::array::from_fn(|k|a[k].sub(Range::exact(pivot[k]))),t);
             std::array::from_fn(|k|v[k].add(Range::exact(pivot[k])).add(t.mul(Range::exact(travel[k]))))
-        }else{at(a,z,t)}
+        }else if matches!(self,Self::ArticulatedTrs){[Range::interval(f64::NAN,f64::NAN);3]}else{at(a,z,t)}
     }
 }
 pub(super) struct Sweep<'a>{
@@ -123,12 +126,14 @@ impl<'a> Sweep<'a>{
         Range::interval((lo-self.start) as f64,(hi-self.start) as f64).div(d)
     }
     pub(super) fn is_rigid(&self)->bool{matches!(self.law,PathLaw::PrincipalAxisCayley{..})}
+    pub(super) fn is_articulated(&self)->bool{matches!(self.law,PathLaw::ArticulatedTrs)}
     pub(super) fn pose(&self,a:Box3,z:Box3,t:Range)->Box3{self.law.position(a,z,t)}
     pub(super) fn equivalent_endpoint(&self,a:Box3,z:Box3,tolerance:f64,worst:&mut f64)->bool{
         !self.is_rigid()||equivalent(self.pose(a,z,Range::exact(1.)),z,tolerance,worst)
     }
     pub(super) fn admit_native_bank(&self,a:&Value,z:&Value,start:&[Matrix],end:&[Matrix],coordinate_error:f64,
         matrix_error:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        if self.is_articulated(){return Ok(false);}
         if !self.is_rigid(){return affine(a,z,start,end,b,c);}
         if start.is_empty()||start.len()!=end.len(){return Ok(false);}
         let mut worst=0.;
@@ -153,6 +158,7 @@ impl<'a> Sweep<'a>{
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_from(&self,a:&[Box3],z:&[Box3],faces:&[[usize;3]],parts:&[Value],output_offset:usize,maximum_pairs:usize,
         worst:f64,seam_checks:usize,endpoint_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        if self.is_articulated(){return Err("E_INTEGRITY: articulated sweeps require actual local joint projection, not interpolation of posed vertices".into());}
         if a.is_empty()||a.len()!=z.len()||seam_checks==0{return Ok(unresolved("unresolved-empty-measured-sweep-domain"));}
         let anchor:Point=std::array::from_fn(|k|center(z[0][k])-center(a[0][k]));
         let mut frontier=vec![(0f64,1f64,0usize)];let mut cells=0usize;let mut accepted=0usize;
@@ -229,6 +235,73 @@ impl<'a> Sweep<'a>{
             "topologyAndFrame":"nativePosedBody","heldoutUsedForFitting":false,
             "continuousShellProof":true,"independentAccuracyOnlyAtCapturedTimes":true,
             "arbitraryFuturePosesVerified":false,"canonicalMutation":false}))
+    }
+    /// Verify the actual hierarchy over the entire interval, not a linear
+    /// interpolation of already deformed mesh endpoints. The same projector
+    /// can append independently retained mounted equipment before the
+    /// complete shell check; output_offset then selects only that element.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_projected(&self,vertex_count:usize,faces:&[[usize;3]],parts:&[Value],output_offset:usize,
+        maximum_pairs:usize,worst:f64,seam_checks:usize,endpoint_error:f64,
+        mut project:impl FnMut(Range,&mut Budget)->Result<Vec<Box3>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        if !self.is_articulated()||vertex_count==0||faces.is_empty()||seam_checks==0||output_offset>vertex_count{
+            return Err("E_BINDING: complete measured articulated sweep domain".into());
+        }
+        let maximum_pairs=maximum_pairs.min(self.maximum_pairs);
+        let mut pairs=maximum_pairs;let mut cells=0usize;let mut accepted=0usize;
+        b.reserve(u64::try_from(self.maximum_depth+1)?.checked_mul(64).ok_or("E_LIMIT: articulated interval frontier")?)?;
+        let mut frontier=vec![(0f64,1f64,0usize)];
+        while let Some((lo,hi,depth))=frontier.pop(){
+            b.charge(96,c)?;
+            if cells==self.maximum_cells||pairs==0{return Ok(unresolved("unresolved-combined-rig-sweep-cell-or-pair-limit"));}
+            cells+=1;
+            let good=b.with_live_scope(|b|{
+                let points=project(Range::interval(lo,hi),b)?;
+                if points.len()!=vertex_count{return Err("E_INTEGRITY: articulated shell vertex roster changed".into());}
+                if points.iter().flatten().any(|r|!r.defined){return Ok(false);}
+                crate::owned_mechanics::verify_directed_shell_cell(&points,faces,maximum_pairs,&mut pairs,b,c)
+            })?;
+            if good{accepted+=1;continue;}
+            if depth==self.maximum_depth{return Ok(unresolved("unresolved-combined-rig-sweep-interior-shell"));}
+            let mid=lo+(hi-lo)*0.5;
+            frontier.push((mid,hi,depth+1));frontier.push((lo,mid,depth+1));
+        }
+        let mut outputs=Vec::new();outputs.try_reserve_exact(self.requested.len())?;
+        for t in self.requested{
+            let time=clock(t)?;let alpha=self.normalized(time,time);
+            let output=b.with_live_scope(|b|{
+                let points=project(alpha,b)?;
+                if points.len()!=vertex_count{return Err("E_INTEGRITY: actual timed articulated vertex roster".into());}
+                let mut offset=output_offset;let mut submeshes=Vec::new();
+                for part in parts{
+                    let n=array(&part["vertices"])?.len();
+                    let end=offset.checked_add(n).filter(|v|*v<=points.len()).ok_or("E_INTEGRITY: actual timed articulated part span")?;
+                    b.reserve(u64::try_from(n)?.checked_mul(528).and_then(|v|v.checked_add(256)).ok_or("E_LIMIT: native timed articulated coordinates")?)?;
+                    let mut vertices=Vec::new();vertices.try_reserve_exact(n)?;
+                    for bounds in &points[offset..end]{
+                        b.charge(96,c)?;
+                        if bounds.iter().any(|r|!r.defined){return Err("E_NUMERIC: directed timed articulated coordinates".into());}
+                        vertices.push(bounds.map(|r|[center(r),r.low,r.high]));
+                    }
+                    submeshes.push(json!({"id":part["id"],"vertexCentreLowerUpperMetres":vertices}));
+                    offset=end;
+                }
+                if offset!=vertex_count{return Err("E_INTEGRITY: actual timed articulated part coverage".into());}
+                Ok(json!({"timeMicroseconds":time,"components":submeshes}))
+            })?;
+            b.reserve(crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            outputs.push(output);
+        }
+        Ok(json!({"schema":"asterion.character-verified-combined-body-sweep/1",
+            "state":"native-articulated-trs-segment-with-independent-observations-and-directed-shell",
+            "startMicroseconds":self.start,"endMicroseconds":self.end,"intermediateObservedSamples":self.samples.len(),
+            "observationsEvidenceRoot":self.record["evidenceRoot"],"sourceSideSeamChecks":seam_checks,
+            "actualIntervalShellCells":cells,"acceptedIntervalShellCells":accepted,
+            "actualDirectedShellPairsChecked":maximum_pairs-pairs,"maximumObservedCoordinateErrorMetres":worst,
+            "samples":outputs,"poseLaw":self.law.name(),"actualEnrolledRigEndpointAgreementUpperMetres":endpoint_error,
+            "shellProofMethod":"directed-hierarchical-local-trs-and-complete-shell-subdivision",
+            "topologyAndFrame":"nativePosedBody","heldoutUsedForFitting":false,"continuousShellProof":true,
+            "independentAccuracyOnlyAtCapturedTimes":true,"arbitraryFuturePosesVerified":false,"canonicalMutation":false}))
     }
 }
 fn validate_probes(samples:&[Value],start:u64,end:u64,maximum_gap:u64,maximum_observations:usize,
