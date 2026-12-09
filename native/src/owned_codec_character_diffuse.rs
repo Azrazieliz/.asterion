@@ -76,7 +76,7 @@ pub(crate) fn project(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<V
             let material=materials.get(material_index).ok_or("E_BINDING: actual frozen component material")?;
             let law=&material["nativeDiffuseReflectance"];
             let triangle=array(row)?;
-            if triangle.len()!=3{return Err("E_TYPE: exact oriented native triangle for GLB diffuse").into());}
+            if triangle.len()!=3{return Err("E_TYPE: exact oriented native triangle for GLB diffuse".into());}
             let values=if law.is_null(){[WHITE;3]}else{
                 if material.get("gltf").is_some_and(|v|!v.is_null())||
                     ["baseTexture","texture_rgba","normalTexture","base_color","baseColor","alphaMode","metallic","ior",
