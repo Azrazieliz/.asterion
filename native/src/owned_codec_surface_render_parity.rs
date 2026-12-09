@@ -167,16 +167,98 @@ impl PixelWitness{
     fn finish(self)->String{format!("{:x}",self.0.finalize())}
 }
 
+#[derive(Clone,Copy)]
+struct Inspection<'a>{camera:&'a Value,lighting:&'a Value,background:&'a Value}
+impl<'a> Inspection<'a>{
+    fn read(row:&'a Value)->Result<Self>{
+        let out=Self{camera:&row["camera"],lighting:&row["lighting"],background:&row["background"]};
+        if !out.camera.is_object()||!out.background.is_array()||!out.lighting["directionalShadow"].is_null()||
+            !out.lighting["portableTimedRadiance"].is_null()||
+            out.lighting["directional"].as_array().is_none_or(Vec::is_empty)||
+            out.lighting["directional"].as_array().into_iter().flatten().any(|light|
+                !light["radianceTrack"].is_null()||!light["orientationTrack"].is_null()){
+            return Err("E_SCOPE: explicit shared inspection camera, sampled lights and background are required".into());
+        }
+        Ok(out)
+    }
+    fn settings(self,time:f64)->Value{
+        json!({"camera":self.camera,"lighting":self.lighting,"background":self.background,"time":time,
+            "mode":"surface","animation":0,"loopAnimation":false,"lightingAuthority":"viewer-override"})
+    }
+    fn bytes(self,b:&Budget)->Result<u64>{
+        [self.camera,self.lighting,self.background].into_iter().try_fold(0u64,|sum,value|->Result<u64>{
+            let allocated=crate::native_program::value_bytes(value,b.max_bytes,0)?;
+            Ok(sum.checked_add(allocated).ok_or("E_LIMIT: retained calibrated raster settings")?)
+        })
+    }
+}
+fn same_rendered_inspection(source:&Value,wire:&Value,expected:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for key in ["camera","lighting","background","lightingAuthority"]{
+        let left=crate::native_program::value_bytes(&source[key],b.max_bytes,0)?;
+        let right=crate::native_program::value_bytes(&wire[key],b.max_bytes,0)?;
+        b.charge(left.checked_add(right).ok_or("E_LIMIT: exact replayed inspection settings")?.div_ceil(8)+1,c)?;
+        if source[key]!=expected[key]||wire[key]!=expected[key]{
+            return Err("E_BINDING: actual original and reopened renderers did not share the selected inspection settings".into());
+        }
+    }
+    Ok(())
+}
+fn pair(source:&SceneRaster,portable:&crate::scene_asset::NativeRendered,profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let face_rows=rows(&source.metadata["faces"])?;
+        let a=SurfaceOwners::read(face_rows.len(),|i|{
+            let row=&face_rows[i];
+            Ok((u32::try_from(extent(&row["first"])?)?,extent(&row["count"])?,extent(&row["node"])?,
+                row["component"].as_str().ok_or("E_BINDING: actual original rendered component identity")?))
+        },b,c)?;
+        let z=SurfaceOwners::read(portable.rendered_surface_count(),|i|portable.rendered_surface(i)
+            .ok_or_else(||"E_BINDING: actual decoded rendered component identity".into()),b,c)?;
+        compare(source,portable.rgba(),portable.depth(),portable.face_ids(),portable.front_fragment_opacity(),profile,Some((&a,&z)),b,c)
+    })
+}
+fn motion_witness(source:&SceneRaster,face:u32,baseline:&mut Vec<Probe>,profile:&Limits,
+    b:&mut Budget,c:&AtomicBool)->Result<(usize,String)>{
+    let count=usize::try_from(u64::from(profile.width)*u64::from(profile.height))?;
+    let seed=baseline.is_empty();
+    if source.face_ids.len()!=count||source.depth.len()!=count||source.front_fragment_opacity.len()!=count||
+        source.rgba.len()!=count.checked_mul(4).ok_or("E_LIMIT: exact fixed inspection RGBA extent")?||
+        (!seed&&baseline.len()!=count){
+        return Err("E_INTEGRITY: original fixed inspection motion witness extent".into());
+    }
+    let mut id=PixelWitness::new(b"original-at-fixed-inspection",profile.width,profile.height);let mut changed=0;
+    for i in 0..source.face_ids.len(){
+        b.charge(16,c)?;
+        let here=probe(source,face,i);
+        if here.inside{id.observe(i,face,&source.rgba[i*4..i*4+4],here.depth,source.front_fragment_opacity[i],b,c)?;}
+        if seed{baseline.push(here);}else{
+            let then=baseline[i];
+            // Neither animated pigment nor a time-changing inspection
+            // can stand in for observed change in the protected geometry.
+            changed+=usize::from(here.inside!=then.inside||here.inside&&then.inside&&
+                (f64::from(here.depth)-f64::from(then.depth)).abs()>profile.maximum_depth);
+        }
+    }
+    Ok((changed,id.finish()))
+}
+
 pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,structure:&Value,request:&Value,
     archive:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let rechecking=!archive.is_null();
-    if rechecking&&archive["schema"]!="asterion.native-protected-lit-refinement-witness/1"{
+    if rechecking&&!matches!(archive["schema"].as_str(),Some("asterion.native-protected-lit-refinement-witness/1"|
+        "asterion.native-protected-lit-refinement-witness/2")){
         return Err("E_TYPE: typed archived protected raster witness".into());
     }
     let request=if request.is_null()&&rechecking{&archive["probeRequest"]}else{request};
-    if request["schema"]!="asterion.native-protected-lit-refinement-raster/1"{
-        return Err("E_TYPE: typed protected lit E03 raster observation".into());
+    let trajectory=match request["schema"].as_str(){
+        Some("asterion.native-protected-lit-refinement-raster/1")=>false,
+        Some("asterion.native-protected-lit-refinement-raster/2")=>true,
+        _=>return Err("E_TYPE: typed protected lit E03 raster observation".into()),
+    };
+    let witness_schema=if trajectory{"asterion.native-protected-lit-refinement-witness/2"}
+        else{"asterion.native-protected-lit-refinement-witness/1"};
+    if rechecking&&archive["schema"]!=witness_schema{
+        return Err("E_TYPE: probe request and archived protected witness version differ".into());
     }
     let profile=Limits::from(&request["pairLimits"])?;
     let minimum=extent(&request["minimumProtectedPixelsPerSample"])?;
@@ -188,15 +270,17 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
         minimum_change==0||minimum_change>area||minimum_light==0||minimum_light>area{
         return Err("E_SCOPE: explicit verified protected coverage, motion, and lighting tolerances".into());
     }
-    let camera=&request["camera"];let light=&request["lighting"];let background=&request["background"];
-    if !camera.is_object()||!background.is_array()||!light["directionalShadow"].is_null()||
-        light["directional"].as_array().is_none_or(Vec::is_empty)||
-        light["directional"].as_array().into_iter().flatten().any(|row|!row["radianceTrack"].is_null()||!row["orientationTrack"].is_null()){
-        return Err("E_SCOPE: explicit shared fixed inspection camera, lights and background are required".into());
-    }
     let samples=rows(&request["samples"])?;
     if !(3..=16).contains(&samples.len()){
         return Err("E_SCOPE: three through sixteen exact protected raster probe times".into());
+    }
+    if trajectory&&(request.get("camera").is_some()||request.get("lighting").is_some()||request.get("background").is_some()){
+        return Err("E_SCOPE: a signed inspection path cannot also supply ambiguous fixed settings".into());
+    }
+    let fixed=Inspection::read(if trajectory{&samples[0]}else{request})?;
+    if trajectory&&(Clock(time(&samples[0]["time"])?)!=Clock((0,1))||
+        Clock(time(&samples[samples.len()-1]["time"])?)!=Clock(time(&original["timeline"]["duration"])?)){
+        return Err("E_CLOCK: signed inspection trajectory requires actual origin and complete duration probes".into());
     }
     let result=b.with_live_scope(|b|->Result<Value>{
         let (request_memory,request_bytes)=crate::native_program::canonical_extent(request,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -216,11 +300,22 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
         let raw=rows(&decoded["nativeBytes"]["nativeBytes"])?;
         b.reserve(u64::try_from(raw.len())?)?;let mut glb=Vec::new();glb.try_reserve_exact(raw.len())?;
         for item in raw{b.charge(1,c)?;glb.push(u8::try_from(extent(item)?)?);}
-        let view_bytes=[camera,light,background].into_iter().try_fold(0u64,|sum,value|->Result<u64>{
-            let allocated=crate::native_program::value_bytes(value,b.max_bytes,0)?;
-            Ok(sum.checked_add(allocated).ok_or("E_LIMIT: retained calibrated raster settings")?)
-        })?;
-        let settings_scratch=view_bytes.checked_mul(4).ok_or("E_LIMIT: simultaneously live calibrated raster settings")?;
+        let mut view_bytes=fixed.bytes(b)?;
+        if trajectory{for sample in samples{
+            b.charge(64,c)?;
+            if sample.as_object().is_none_or(|row|row.len()!=4||!row.contains_key("time")){
+                return Err("E_SCOPE: each inspection probe owns exactly one time, camera, lighting and background".into());
+            }
+            view_bytes=view_bytes.max(Inspection::read(sample)?.bytes(b)?);
+        }}
+        if trajectory{
+            let retained=view_bytes.checked_mul(4).and_then(|n|n.checked_add(8192))
+                .and_then(|n|n.checked_mul(u64::try_from(samples.len()).ok()?))
+                .ok_or("E_LIMIT: retained actual inspection and counterfactual evidence per pose")?;
+            b.reserve(retained)?;
+        }
+        let settings_scratch=view_bytes.checked_mul(if trajectory{9}else{4})
+            .ok_or("E_LIMIT: simultaneously live calibrated raster settings")?;
         let base_memory=u64::try_from(area)?.checked_mul(32).and_then(|v|v.checked_add(65536))
             .and_then(|v|v.checked_add(settings_scratch))
             .ok_or("E_LIMIT: simultaneously live protected raster, baseline and observations")?;
@@ -260,8 +355,12 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
         let (mut most_changed,mut most_responded)=(0usize,0usize);
         let mut interior=false;
         let mut source_digest=Value::Null;
-        for (pose_index,clock) in samples.iter().enumerate(){
+        let mut fixed_effective:Option<Value>=None;
+        let(mut camera_changed,mut light_changed)=(false,false);
+        for (pose_index,sample) in samples.iter().enumerate(){
             b.charge(view_bytes.div_ceil(4).checked_add(128).ok_or("E_LIMIT: calibrated raster work")?,c)?;
+            let clock=if trajectory{&sample["time"]}else{sample};
+            let inspection=if trajectory{Inspection::read(sample)?}else{fixed};
             let exact=time(clock)?;let key=Clock(exact);
             if previous.is_some_and(|p|p>=key){return Err("E_CLOCK: strictly increasing exact protected raster samples".into());}
             let seconds=exact.0 as f64/exact.1 as f64;let wire=seconds as f32;
@@ -270,8 +369,7 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 return Err("E_CLOCK: a protected probe lies outside the actual clip or exceeds its signed clock projection bound".into());
             }
             previous=Some(key);previous_wire=Some(wire);interior|=f64::from(wire)>start&&f64::from(wire)<end;
-            let settings=json!({"camera":camera,"lighting":light,"background":background,"time":seconds,
-                "mode":"surface","animation":0,"loopAnimation":false,"lightingAuthority":"viewer-override"});
+            let settings=inspection.settings(seconds);
             let source=native_render(&settings,b)?;
             let old=source_id(&target,&source,b,c)?;
             if source_digest.is_null(){
@@ -286,20 +384,24 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             let mut wire_settings=settings.clone();wire_settings["time"]=json!(wire);
             let config=NativeView::from_value(&wire_settings)?;
             let mut work=0;
-            let portable=conventional.render_observed(profile.width,profile.height,&config,&rendering(b),c,512,&mut work);
+            let portable_fragment_budget=if trajectory{
+                u64::try_from(config.lighting.directional.len())?.checked_mul(128).and_then(|n|n.checked_add(512))
+                    .ok_or("E_LIMIT: per-fragment reopened inspection light work")?
+            }else{512};
+            let portable=conventional.render_observed(profile.width,profile.height,&config,&rendering(b),c,portable_fragment_budget,&mut work);
             b.charge(work,c)?;let portable=portable?;
             let children=child_ids(&target,&portable,b,c)?;
-            let mut paired=b.with_live_scope(|b|{
-                let face_rows=rows(&source.metadata["faces"])?;
-                let a=SurfaceOwners::read(face_rows.len(),|i|{
-                    let row=&face_rows[i];
-                    Ok((u32::try_from(extent(&row["first"])?)?,extent(&row["count"])?,extent(&row["node"])?,
-                        row["component"].as_str().ok_or("E_BINDING: actual original rendered component identity")?))
-                },b,c)?;
-                let z=SurfaceOwners::read(portable.rendered_surface_count(),|i|portable.rendered_surface(i)
-                    .ok_or_else(||"E_BINDING: actual decoded rendered component identity".into()),b,c)?;
-                compare(&source,portable.rgba(),portable.depth(),portable.face_ids(),portable.front_fragment_opacity(),&profile,Some((&a,&z)),b,c)
-            })?;
+            let mut paired=pair(&source,&portable,&profile,b,c)?;
+            let effective=if trajectory{Some(config.value())}else{None};
+            let mut same_as_control=true;
+            if let Some(view)=&effective{
+                same_rendered_inspection(&source.metadata["view"],&portable.view(),view,b,c)?;
+                if let Some(first)=&fixed_effective{
+                    camera_changed|=view["camera"]!=first["camera"];
+                    light_changed|=view["lighting"]!=first["lighting"];
+                    same_as_control=view["camera"]==first["camera"]&&view["lighting"]==first["lighting"]&&view["background"]==first["background"];
+                }else{fixed_effective=Some(view.clone());}
+            }
             let (mut joint,mut wrong,mut changed)=(0,0,0);
             let seed=baseline.is_empty();
             let mut original_pixels=PixelWitness::new(b"original",profile.width,profile.height);
@@ -315,18 +417,19 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                         portable.front_fragment_opacity()[i],b,c)?;
                 }
                 wrong+=usize::from(here.inside!=there);joint+=usize::from(here.inside&&there);
-                if seed{baseline.push(here);}else{
-                    let then=baseline[i];
-                    changed+=usize::from(here.inside!=then.inside||here.inside&&then.inside&&(
-                        color_delta(here,then)>profile.maximum_color||
-                        (f64::from(here.depth)-f64::from(then.depth)).abs()>profile.maximum_depth));
+                if !trajectory{
+                    if seed{baseline.push(here);}else{
+                        let then=baseline[i];
+                        changed+=usize::from(here.inside!=then.inside||here.inside&&then.inside&&(
+                            color_delta(here,then)>profile.maximum_color||
+                            (f64::from(here.depth)-f64::from(then.depth)).abs()>profile.maximum_depth));
+                    }
                 }
             }
             if paired["matched"]!=true||joint<minimum||wrong>maximum_mask{
                 return Err(format!("E_EVIDENCE: lit protected raster differs or lacks target coverage at {seconds}s (target {joint}, mismatched {wrong}): {paired}").into());
             }
             drop(portable); // the dark control shares the second renderer allowance
-            most_changed=most_changed.max(changed);
             let mut dark_settings=settings;dark_settings["lighting"]["directional"]=json!([]);
             let dark=native_render(&dark_settings,b)?;let dark_id=source_id(&target,&dark,b,c)?;
             let mut responded=0;
@@ -340,10 +443,62 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
                 if a.inside&&z.inside&&color_delta(a,z)>profile.maximum_color{responded+=1;}
             }
             most_responded=most_responded.max(responded);
-            let observed=json!({"exactSourceTime":clock,"actualGlbTimeSeconds":wire,"originalFaceId":old,
+            let mut observed=json!({"exactSourceTime":clock,"actualGlbTimeSeconds":wire,"originalFaceId":old,
                 "actualChildFaceIds":children,"originalProtectedPixelsSha256":original_pixels.finish(),
                 "reopenedProtectedPixelsSha256":conventional_pixels.finish(),
                 "originalNoDirectionalPixelsSha256":dark_pixels.finish(),"directionalResponsePixels":responded});
+            if let Some(effective)=effective{
+                if responded<minimum_light{
+                    return Err("E_EVIDENCE: each changing inspection probe needs an actual original directional-light intervention".into());
+                }
+                // Compare native/GLB without the directional lights at the
+                // very same exact pose. Matching the lit frame alone could
+                // conceal distinct pigment/emission or light response.
+                let can_reuse=if same_as_control{
+                    Some(motion_witness(&source,old,&mut baseline,&profile,b,c)?)
+                }else{None};
+                drop(source);
+                dark_settings["time"]=json!(wire);
+                let dark_config=NativeView::from_value(&dark_settings)?;
+                let mut work=0;
+                let decoded_dark=conventional.render_observed(profile.width,profile.height,&dark_config,&rendering(b),c,512,&mut work);
+                b.charge(work,c)?;let decoded_dark=decoded_dark?;
+                let dark_children=child_ids(&target,&decoded_dark,b,c)?;
+                same_rendered_inspection(&dark.metadata["view"],&decoded_dark.view(),&dark_config.value(),b,c)?;
+                let mut dark_pair=pair(&dark,&decoded_dark,&profile,b,c)?;
+                let(mut dark_joint,mut dark_mismatch)=(0usize,0usize);
+                let mut decoded_dark_pixels=PixelWitness::new(b"reopened-glb-without-directional",profile.width,profile.height);
+                for i in 0..area{
+                    b.charge(16,c)?;
+                    let first=dark.face_ids[i]==dark_id;
+                    let face=decoded_dark.face_ids()[i];let second=dark_children.contains(&face);
+                    dark_joint+=usize::from(first&&second);dark_mismatch+=usize::from(first!=second);
+                    if second{
+                        decoded_dark_pixels.observe(i,face,&decoded_dark.rgba()[i*4..i*4+4],decoded_dark.depth()[i],
+                            decoded_dark.front_fragment_opacity()[i],b,c)?;
+                    }
+                }
+                if dark_pair["matched"]!=true||dark_joint<minimum||dark_mismatch>maximum_mask{
+                    return Err("E_EVIDENCE: protected GLB disagrees in the actual no-directional control".into());
+                }
+                drop(decoded_dark);drop(dark);
+                let (fixed_change,fixed_hash)=if let Some(cached)=can_reuse{cached}else{
+                    let fixed_pose=native_render(&fixed.settings(seconds),b)?;
+                    let fixed_face=source_id(&target,&fixed_pose,b,c)?;
+                    motion_witness(&fixed_pose,fixed_face,&mut baseline,&profile,b,c)?
+                };
+                changed=fixed_change;
+                dark_pair["jointProtectedPixels"]=json!(dark_joint);
+                dark_pair["protectedMaskMismatchPixels"]=json!(dark_mismatch);
+                observed["actualCamera"]=effective["camera"].clone();
+                observed["actualLighting"]=effective["lighting"].clone();
+                observed["actualBackground"]=effective["background"].clone();
+                observed["originalFixedInspectionPixelsSha256"]=json!(fixed_hash);
+                observed["fixedInspectionChangedProtectedPixels"]=json!(fixed_change);
+                observed["reopenedNoDirectionalPixelsSha256"]=json!(decoded_dark_pixels.finish());
+                observed["noDirectionalParity"]=dark_pair;
+            }
+            most_changed=most_changed.max(changed);
             if rechecking&&archive["poseWitnesses"][pose_index]!=observed{
                 return Err(format!("E_EVIDENCE: re-rendered protected pose differs from the archived witness at {seconds}s").into());
             }
@@ -353,10 +508,13 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
             paired["jointProtectedPixels"]=json!(joint);paired["protectedMaskMismatchPixels"]=json!(wrong);
             receipts.push(paired);
         }
+        if trajectory&&!camera_changed&&!light_changed{
+            return Err("E_EVIDENCE: signed path did not actually change the admitted camera or lighting".into());
+        }
         if !interior||most_changed<minimum_change||most_responded<minimum_light{
             return Err("E_EVIDENCE: actual time-changing, visibly lit protected interior patch was not observed".into());
         }
-        let witness=json!({"schema":"asterion.native-protected-lit-refinement-witness/1",
+        let witness=json!({"schema":witness_schema,
             "requestedComponent":target.name,"requestedSourceFace":target.source_face,
             "probeRequest":request,"probeRequestDigest":request_digest,"actualOriginalRasterSourceDigest":source_digest,
             "actualPortableSha256":decoded["sourceSha256"],"poseWitnesses":poses,
@@ -365,12 +523,19 @@ pub(crate) fn observe_surface(original:&Value,revised:&Value,decoded:&Value,stru
         if rechecking&&*archive!=witness{
             return Err("E_EVIDENCE: re-rendered protected poses differ from the actual archived witness".into());
         }
-        Ok(json!({"state":"sampled-lit-decoded-refinement-agreement","sourceFace":target.source_face,"component":target.name,
+        let mut report=json!({"state":"sampled-lit-decoded-refinement-agreement","sourceFace":target.source_face,"component":target.name,
             "actualOriginalRasterSourceDigest":source_digest,
             "actualPortableSha256":decoded["sourceSha256"],"samples":receipts,"maximumObservedChangedProtectedPixels":most_changed,
             "maximumObservedDirectionalResponsePixels":most_responded,"sameExplicitInspectionView":true,
             "replayWitness":witness,"verifiedAgainstArchivedWitness":rechecking,
-            "continuousPixelEquivalence":false,"crossViewerEquivalence":false,"empiricalAcceptance":"deferred"}))
+            "continuousPixelEquivalence":false,"crossViewerEquivalence":false,"empiricalAcceptance":"deferred"});
+        if trajectory{
+            report["actualCameraVariedAcrossProbes"]=json!(camera_changed);
+            report["actualLightingVariedAcrossProbes"]=json!(light_changed);
+            report["motionObservedUnderFixedInspection"]=json!(true);
+            report["sampledNoDirectionalParity"]=json!(true);
+        }
+        Ok(report)
     })?;
     let size=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.charge(size.div_ceil(16)+1,c)?;b.reserve(size)?;Ok(result)

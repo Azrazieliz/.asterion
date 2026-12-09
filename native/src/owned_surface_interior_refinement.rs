@@ -986,6 +986,45 @@ mod tests{
         tampered["poseWitnesses"][2]["reopenedProtectedPixelsSha256"]=other_pose;
         assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
             &Value::Null,&tampered,&mut b,&c).is_err());
+        // A signed changing inspection path is independent of evidence of
+        // motion: v2 also renders the original at the locked first inspection,
+        // and rereads the GLB with the directional rather than just trusting a
+        // lit match or a producer-declared flag.
+        let mut trajectory=raster.clone();
+        let base=trajectory.as_object_mut().unwrap();
+        let camera=base.remove("camera").unwrap();
+        let lights=base.remove("lighting").unwrap();
+        let background=base.remove("background").unwrap();
+        trajectory["schema"]=json!("asterion.native-protected-lit-refinement-raster/2");
+        trajectory["samples"]=json!([ticks(0,1),ticks(1,2),ticks(1,1)].into_iter().map(|clock|
+            json!({"time":clock,"camera":camera,"lighting":lights,"background":background})).collect::<Vec<_>>());
+        trajectory["samples"][1]["camera"]["position"][0]=json!(2.125);
+        trajectory["samples"][2]["lighting"]["directional"][0]["radiance"]=json!([0.7,0.8,0.9]);
+        let observed=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &trajectory,&Value::Null,&mut b,&c).unwrap();
+        assert_eq!(observed["actualCameraVariedAcrossProbes"],true);
+        assert_eq!(observed["actualLightingVariedAcrossProbes"],true);
+        assert_eq!(observed["motionObservedUnderFixedInspection"],true);
+        let trajectory_archive=&observed["replayWitness"];
+        assert_eq!(trajectory_archive["schema"],"asterion.native-protected-lit-refinement-witness/2");
+        let poses=&trajectory_archive["poseWitnesses"];
+        assert!(poses[2]["reopenedNoDirectionalPixelsSha256"].is_string());
+        assert_ne!(poses[0]["actualCamera"],poses[1]["actualCamera"]);
+        assert_ne!(poses[0]["originalFixedInspectionPixelsSha256"],poses[2]["originalFixedInspectionPixelsSha256"]);
+        let replay=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &Value::Null,trajectory_archive,&mut b,&c).unwrap();
+        assert_eq!(replay["verifiedAgainstArchivedWitness"],true);
+        let mut substituted=trajectory_archive.clone();
+        substituted["poseWitnesses"][1]["reopenedNoDirectionalPixelsSha256"]=poses[0]["reopenedNoDirectionalPixelsSha256"].clone();
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &Value::Null,&substituted,&mut b,&c).is_err());
+        let mut dark_endpoint=trajectory.clone();
+        dark_endpoint["samples"][2]["lighting"]["directional"][0]["radiance"]=json!([0.,0.,0.]);
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &dark_endpoint,&Value::Null,&mut b,&c).is_err());
+        let mut incomplete=trajectory.clone();incomplete["samples"][2]["time"]=ticks(3,4);
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &incomplete,&Value::Null,&mut b,&c).is_err());
         raster["target"]["sourceFace"]=json!(1); // unrelated visible geometry is insufficient
         assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&Value::Null,&mut b,&c).is_err());
         raster["target"]["sourceFace"]=json!(0);
