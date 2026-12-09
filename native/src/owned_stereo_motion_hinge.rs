@@ -135,6 +135,11 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     let l=finite_row::<3>(&chart["frameBasis"]["lateral"])?;
     let n=finite_row::<3>(&chart["frameBasis"]["normal"])?;
     let arms=finite_row::<2>(&chart["armLengthsMetres"])?;
+    let moving_reference=match chart["referenceMode"].as_str(){
+        Some("observed-first-arm")=>true,Some("fixed-calibrated-forward")=>false,
+        None if chart["referenceMode"].is_null()=>false,
+        _=>return Err("E_TYPE: actual measured hinge reference mode".into()),
+    };
     let gap=real(&policy["maximumRayGapMetres"])?;
     let reprojection=real(&policy["maximumReprojectionPixels"])?;
     let tolerance=real(&policy["maximumArmErrorMetres"])?;
@@ -194,10 +199,18 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
         let (first,second)=(sub(hinge,root),sub(tip,hinge));
         if [first,second].into_iter().zip(arms).any(|(v,len)|
             (length(v)-len).abs()>tolerance||dot(n,v).abs()>tolerance)||
-            dot(f,first)<=0.||dot(l,first).abs()>tolerance{
+            !moving_reference&&(dot(f,first)<=0.||dot(l,first).abs()>tolerance){
             return Err("E_UNACCEPTED: triangulated original edge does not match the independently calibrated hinge chart".into());
         }
-        let mut angle=dot(l,second).atan2(dot(f,second));
+        let mut angle=if moving_reference{
+            // The proximal arm can move and rotate in its calibrated plane.
+            // Use independently triangulated directions at this acquired
+            // clock; neither world yaw nor the base translation becomes a
+            // fictitious motion of the hinge.
+            let (fx,fy)=(dot(f,first),dot(l,first));
+            let (sx,sy)=(dot(f,second),dot(l,second));
+            (fx*sy-fy*sx).atan2(fx*sx+fy*sy)
+        }else{dot(l,second).atan2(dot(f,second))};
         if let Some((before,last))=previous_visible{
             angle+=( (last-angle)/std::f64::consts::TAU).round()*std::f64::consts::TAU;
             let angular_distance=(angle-last).abs()+2.*sigma;
@@ -222,7 +235,8 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     }
     Ok(json!({"samples":output,"phaseOrigin":output.first().ok_or("E_EVIDENCE: actual first original hinge frame")?["time"],
         "sourceRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],"sourceSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
-        "state":"actual-observed-stereo-hinge","occludedOriginalSamples":missing,"hiddenTrajectoryObserved":false,
+        "state":"actual-observed-stereo-hinge","occludedOriginalSamples":missing,
+        "usedActualMovingProximalArmReference":moving_reference,"hiddenTrajectoryObserved":false,
         "forceEvidence":false,"canonicalMutation":false}))
 }
 
@@ -251,6 +265,36 @@ mod future_calibrated_stereo_hinge_source{
         assert_eq!(result["samples"][2]["visible"],json!([false,false,false]));
         assert!((result["samples"][3]["value"][0].as_f64().unwrap()-0.3).abs()<1.0e-9);
         assert_eq!(result["hiddenTrajectoryObserved"],false);
+    }
+
+    #[test]
+    fn proximal_arm_motion_is_not_mistaken_for_joint_rotation(){
+        let a=json!([[200.,0.,80.,0.],[0.,200.,60.,0.],[0.,0.,1.,0.]]);
+        let z=json!([[200.,0.,80.,-40.],[0.,200.,60.,0.],[0.,0.,1.,0.]]);
+        let capture=|camera:Camera| (0..5).map(|i|{
+            let base=0.1+f64::from(i)*0.12;
+            let turn=0.05+f64::from(i)*0.02;
+            let shift=f64::from(i)*0.01;
+            let root=[shift,0.02,2.];
+            let pivot=add(root,[0.3*base.cos(),0.3*base.sin(),0.]);
+            let distal=add(pivot,[0.3*(base+turn).cos(),0.3*(base+turn).sin(),0.]);
+            json!({"time":[i,10],"root":camera.project(root),"hinge":camera.project(pivot),"tip":camera.project(distal)})
+        }).collect::<Vec<_>>();
+        let mut request=json!({"chart":{"schema":"asterion.native-stereo-hinge-chart/1","frame":"bench-metric","referenceMode":"observed-first-arm",
+            "geometricAuthority":"independently-measured-hinge-frame-and-arms","clockAuthority":"actual-original-camera-clock-calibration",
+            "clockField":"time","secondsPerClockUnit":[1,1],"angularMeasurementSigmaRad":0.002,"armLengthsMetres":[0.3,0.3],
+            "frameBasis":{"forward":[1.,0.,0.],"lateral":[0.,1.,0.],"normal":[0.,0.,1.]}},
+            "views":[{"sourceRoot":"left-root","sourceSha256":"a".repeat(64),"projection":a,"frames":capture(Camera::new(&a).unwrap())},
+            {"sourceRoot":"right-root","sourceSha256":"b".repeat(64),"projection":z,"frames":capture(Camera::new(&z).unwrap())}]});
+        let policy=json!({"maximumRayGapMetres":0.0001,"maximumReprojectionPixels":0.1,"maximumArmErrorMetres":0.005,
+            "minimumTriangulationSine":0.025,"maximumUnaliasedAnglePerKnot":0.4,"maximumAngularSigmaRad":0.02,
+            "minimumBaselineMetres":0.1,"maximumObservations":24,"minimumTrackSamples":4});
+        let report=|v:&Value|observe(v,&policy,&mut Budget::new(1<<24,1<<28),&AtomicBool::new(false));
+        let out=report(&request).unwrap();
+        assert_eq!(out["usedActualMovingProximalArmReference"],true);
+        assert!((out["samples"][3]["value"][0].as_f64().unwrap()-0.11).abs()<1.0e-9);
+        request["chart"]["referenceMode"]=json!("fixed-calibrated-forward");
+        assert!(report(&request).is_err());
     }
 
     #[test]

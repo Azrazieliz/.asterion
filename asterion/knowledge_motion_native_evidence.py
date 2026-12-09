@@ -128,7 +128,8 @@ def motion_source_functions(namespace,plan,operations):
                 representation=C("native-3d"),originalInterpolation=C("LINEAR"),
                 extraction=R(kind=T(stereo_point,C("actual-calibrated-original-stereo-world-point"),C("actual-calibrated-original-stereo-hinge")),
                     sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root,
-                    sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),forceEvidence=C(False)))),
+                    sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),forceEvidence=C(False),
+                    usedActualMovingProximalArmReference=G(V("observed"),"/usedActualMovingProximalArmReference",C(False))))),
             "measured original stereo yields a kinematic hinge track, not invented force or canonical authority")))
     else:
         define("stereo-row",["row"],Require(C(False),C(None),"actual stereo hinge is outside this signed reconstruction policy"))
