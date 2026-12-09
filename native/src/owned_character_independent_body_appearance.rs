@@ -868,6 +868,85 @@ fn same_face_domains(rest:&[Part<'_>],posed:&[Part<'_>],a:&Geometry,z:&Geometry,
 /// Fit/check partitioning remains independent across rest and posed views,
 /// and source correspondence retains every measured/inferred face's own
 /// authority. Partial coverage is not promoted to whole-body material proof.
+// Reusable renderer body on the exact retained joint hierarchy. The
+// coefficients have already passed the independent posed first-hit check;
+// the scene uses their rest-face addresses, never fits paint to the pose.
+fn composed_renderer(rig:&Value,fields:&Value,geometry:&str,source_authority:&str,field_digest:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        if rig["units"]!="m"||rig["space"]!="rig-bind-world"||rig["matrixConvention"]!="row-major"||
+            super::body_rig::body_geometry_digest(rig,b,c)?!=geometry{
+            return Err("E_BINDING: renderer must reuse the exact verified original native rig".into());
+        }
+        let components=rig["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual rig parts")?;
+        let fields=fields.as_array().filter(|v|v.len()==components.len()).ok_or("E_BINDING: complete posed material part roster")?;
+        let joint_count=rig["joints"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual retained rig hierarchy")?.len();
+        if rig["inverse_bind_matrices"].as_array().is_none_or(|v|v.len()!=joint_count){
+            return Err("E_BINDING: complete original inverse bind matrices".into());
+        }
+        let scene_bytes=crate::native_program::value_bytes(rig,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(scene_bytes.checked_mul(2).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: reusable composed rig scene")?)?;
+        let catalog=json!({"joints":rig["joints"],"inverse_bind_matrices":rig["inverse_bind_matrices"],"matrixConvention":rig["matrixConvention"]});
+        let catalog_digest=super::body_rig::digest("K01-measured-body-rig-catalog/v1",&catalog,b,c)?;
+        let mut scene=rig.clone();let mut materials=vec![json!({"baseColor":[0.5,0.5,0.5,1.]})];
+        let mut supported=0usize;let mut total=0usize;let mut provenance=Vec::new();
+        for (part_index,(part,field)) in components.iter().zip(fields).enumerate(){
+            let vertices=part["vertices"].as_array().ok_or("E_BINDING: actual retained vertices")?;
+            let faces=part["triangles"].as_array().ok_or("E_BINDING: actual retained triangles")?;
+            if part["joint_indices"].as_array().is_none_or(|v|v.len()!=vertices.len())||
+                part["weights"].as_array().is_none_or(|v|v.len()!=vertices.len()){
+                return Err("E_BINDING: exact retained influence roster must cover every original part".into());
+            }
+            if field["component"]!=part["id"]||field["colorSpace"]!="linear-srgb"{
+                return Err("E_BINDING: renderer material cannot target another rig component or color space".into());
+            }
+            let degree=size(&field["degree"])?;
+            if !(1..=12).contains(&degree){return Err("E_LIMIT: actual triangular diffuse field degree".into());}
+            let rows=field["charts"].as_array().filter(|v|v.len()==faces.len()).ok_or("E_BINDING: material face incidence")?;
+            total=total.checked_add(faces.len()).ok_or("E_LIMIT: composed renderer face count")?;
+            b.reserve(u64::try_from(faces.len())?.checked_mul(192).ok_or("E_LIMIT: complete renderer face assignments")?)?;
+            let mut indices=Vec::with_capacity(faces.len());
+            for (face,row) in rows.iter().enumerate(){
+                b.charge(96,c)?;
+                if row["face"]!=json!(face){return Err("E_BINDING: actual oriented material face address changed".into());}
+                if row["controls"].is_null(){indices.push(0);continue;}
+                if row["state"]!="independently-reobserved-retained-material-on-actual-native-pose"||
+                    row["independentNewHeldoutViews"].as_u64().unwrap_or(0)==0||row["refitPerformed"]!=false{
+                    return Err("E_EVIDENCE: renderer cannot convert an unverified chart into retained material".into());
+                }
+                let controls=row["controls"].as_array().filter(|v|v.len()==(degree+1)*(degree+2)/2)
+                    .ok_or("E_BINDING: complete actual triangular material control bank")?;
+                for color in controls{
+                    b.charge(32,c)?;
+                    if tuple::<3>(color)?.iter().any(|v|!(0. ..=1.).contains(v)){
+                        return Err("E_EVIDENCE: actual calibrated diffuse control gamut".into());
+                    }
+                }
+                let bytes=crate::native_program::value_bytes(&row["controls"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(bytes.checked_add(1024).ok_or("E_LIMIT: operative native renderer material")?)?;
+                indices.push(materials.len());
+                materials.push(json!({"nativeDiffuseReflectance":{"schema":"asterion.native-triangular-bernstein-diffuse/1",
+                    "degree":degree,"controlsLinearRGB":row["controls"]}}));
+                provenance.push(json!({"component":part["id"],"face":face,"originalChart":row["retainedRestSourceTriangle"],
+                    "sourceAuthority":row["sourceAuthority"]}));
+                supported=supported.checked_add(1).ok_or("E_LIMIT: supported composed material faces")?;
+            }
+            scene["components"][part_index]["material"]=json!(0);
+            scene["components"][part_index]["faceMaterials"]=json!(indices);
+        }
+        if supported==0{return Ok(Value::Null);}
+        scene["materials"]=Value::Array(materials);
+        Ok(json!({"schema":"asterion.character-composed-rig-and-diffuse-binding/1",
+            "state":"native-composed-rig-and-diffuse-operate-on-the-same-attached-body",
+            "nativeRiggedAppearanceBody":scene,"bindingGeometryDigest":geometry,"actualRigCatalogDigest":catalog_digest,
+            "attachmentCorrespondenceDigest":source_authority,"restMaterialFieldDigest":field_digest,
+            "supportedNativeFaces":supported,"unresolvedNativeFaces":total-supported,"chartedNativeFaces":provenance,
+            "unknownAppearanceUsesNeutralDiagnosticOnly":true,"nativeGeometryAndSkinWeightsAltered":false,
+            "wholeCharacterCoverageCertified":false,"heldoutUsedForFitting":false,"receiverTrainingRequired":false,
+            "canonicalMutation":false}))
+    })
+}
+
 pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,source_authority:&str,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
@@ -1080,6 +1159,10 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
             "materialCoordinates":"original-oriented-face-barycentric",
             "materialAndGeometryAuthoritySeparate":true,"receiverTrainingRequired":false,
             "inferredGeometryPromotedToCanon":false,"futurePoseOrDirectionalReflectanceCertified":false,"canonicalMutation":false});
+        let renderer=composed_renderer(original_rig,&native["posedMaterialComponents"],&geometry,source_authority,
+            &native["restMaterialFieldDigest"],b,c)?;
+        b.reserve(crate::native_program::value_bytes(&renderer,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        native["nativeRendererBinding"]=renderer;
         native["independentPosedMaterialObservations"]=Value::Array(witnesses);
         Ok(json!({"schema":"asterion.character-independently-observed-composed-body-material-rig/1",
             "state":if complete{"all-retained-rest-diffuse-faces-independently-reobserved-on-actual-native-pose"}
@@ -1466,10 +1549,19 @@ mod tests{
             "combinedRigPoseVerification":{"state":"retained-combined-rig-replayed-and-independently-measured",
                 "originalRestGeometryDigest":geometry,"originalAttachmentCorrespondenceDigest":source,
                 "registeredPoseSha256":pose,"nativePosedBody":posed}});
+        let mut rig=body.clone();
+        rig["space"]=json!("rig-bind-world");rig["matrixConvention"]=json!("row-major");
+        rig["characterForm"]=membership["characterForm"].clone();rig["restPoseSha256"]=membership["registeredPoseSha256"].clone();
+        rig["joints"]=json!([{"id":"root","translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}]);
+        rig["inverse_bind_matrices"]=json!([[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]]);
+        for part in rig["components"].as_array_mut().unwrap(){
+            let n=part["vertices"].as_array().unwrap().len();
+            part["joint_indices"]=json!(vec![vec![0];n]);part["weights"]=json!(vec![vec![1.];n]);
+        }
         let rest=request["bodyAppearanceBinding"].take();
         let heldout=pose_request["bodyAppearanceBinding"]["captures"].take();
         request["retainedBodyAttachment"]=json!({"candidate":{"originalCapturePins":["original-measured-body-capture"]},
-            "rigPoseReadback":{"fit":{"nativeRiggedBody":body}},
+            "rigPoseReadback":{"fit":{"nativeRiggedBody":rig}},
             "materialReplay":{"rest":rest,"heldoutPose":{"retainedField":null,"captures":heldout}}});
         let grant=json!({"characterForm":membership["characterForm"],"component":"assembled-body",
             "registeredPoseSha256":membership["registeredPoseSha256"],"bareConfigurationSha256":membership["bareConfigurationSha256"],
