@@ -703,6 +703,13 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         observe_committed_sequence(proposal,previous_values,[channels,frames,overlap,plane],[offset,skip,append],&input["frameDelay"],limits,b)?
     }else{Value::Null};
     let (material_frontier,material_observation)=if let Some(policy)=material_policy{
+        if policy["schema"]=="asterion.native-revealed-material-continuity-policy/9"&&!material_samples.is_null(){
+            checked_frame_delay(&input["frameDelay"])?;
+            let exact=&material_samples["sequenceClock"];
+            if exact["totalFrames"].as_u64()!=Some(u64::try_from(total)?)||exact["frameDelay"]!=input["frameDelay"]{
+                return Err("E_CLOCK: held-out artwork is bound to the exact committed animation sequence".into());
+            }
+        }
         material_continuity::observe(policy,material_samples,prior_material,proposal,&input["originalArtworkPixels"],
             [channels,frames,width,height],[offset,skip,append],b)?
     }else{(Value::Null,Value::Null)};

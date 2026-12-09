@@ -817,11 +817,11 @@ def _raster_functions(functions, define, call, plan, policy):
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
-    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8"))
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
-    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith("/8")
+    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith(("/8","/9"))
     if isolated_backings:
-        subpixel_backing=material_policy["schema"].endswith(("/7","/8"))
+        subpixel_backing=material_policy["schema"].endswith(("/7","/8","/9"))
         # The lower layer is the immediately underlying actual moved region.
         # An independently measured patch is not a new guess from the flattened
         # completion, and its unsupported neighbouring pixels stay unresolved.
@@ -1072,12 +1072,21 @@ def _raster_functions(functions, define, call, plan, policy):
     ray_cells=Map(G(V("actualFrame"),"/cells"),R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),
         points=G(V("item"),"/points"),original=G(V("item"),"/original"),flow=G(V("item"),"/flow"),
         surfaceOpacity=G(V("item"),"/opacity"),pigmentCount=Len(G(V("item"),"/pigment"))))
-    ray_geometry={"rayCells":T(Q("gt",Len(stack_samples),C(0)),ray_cells,C([]))} if stacked_backings else {}
+    current_frame=Z("add",V("origin"),V("local"))
+    heldout=[] if material_policy is None else [
+        {key:r[key] for key in ("artworkSha256","frame","frameDelay","totalFrames")} for r in material_policy.get("heldOutRayTraces",())]
+    heldout_frame=Q("gt",Len(Filter(C(heldout),Both(
+        Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256")),
+        Q("eq",G(V("item"),"/frame"),current_frame),
+        Q("eq",G(V("item"),"/totalFrames"),G(V("source"),"/materialClock/totalFrames",C(None))),
+        Q("eq",G(V("item"),"/frameDelay"),G(V("source"),"/materialClock/frameDelay",C(None)))))),C(0)) if heldout else C(False)
+    ray_geometry={"rayCells":T(Either(Q("gt",Len(stack_samples),C(0)),heldout_frame),ray_cells,C([]))} if stacked_backings else {}
     material_samples=C(None)
     if material_policy is not None:
         material_samples=R(schema=C("asterion.native-artwork-revealed-material-samples/2" if composite_receipts
             else "asterion.native-artwork-revealed-material-samples/1"),
             sourceSha256=G(V("source"),"/sourceSha256"),
+            **({"sequenceClock":G(V("source"),"/materialClock")} if heldout else {}),
             frames=Map(Range(C(0),V("real")),L([
                 ("actualFrame",At(V("measured"),V("local"))),
                 ("samples",Filter(Map(Range(C(0),C(count)),L([

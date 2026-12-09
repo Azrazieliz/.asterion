@@ -10,7 +10,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet}};
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
 struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
-struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>}
+struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>,heldout:bool}
 #[derive(Clone,Copy)]
 struct StackLimits{layers:usize,cells:usize}
 impl Limits{
@@ -24,13 +24,14 @@ impl Limits{
             (Some("asterion.native-revealed-material-continuity-policy/5"),Some(12))|
             (Some("asterion.native-revealed-material-continuity-policy/6"),Some(14))|
             (Some("asterion.native-revealed-material-continuity-policy/7"),Some(14))|
-            (Some("asterion.native-revealed-material-continuity-policy/8"),Some(16))=>{
-                let alpha_nodes=if matches!(fields,Some(10|12|14|16)){
+            (Some("asterion.native-revealed-material-continuity-policy/8"),Some(16))|
+            (Some("asterion.native-revealed-material-continuity-policy/9"),Some(17))=>{
+                let alpha_nodes=if matches!(fields,Some(10|12|14|16|17)){
                     let nodes=count(&value["maximumAlphaSearchNodes"])?;
                     if !(32..=4096).contains(&nodes){return Err("E_SCOPE: signed independent alpha inverse bounds".into());}
                     Some(nodes)
                 }else{None};
-                let linear=if matches!(fields,Some(9|10|12|14|16)){
+                let linear=if matches!(fields,Some(9|10|12|14|16|17)){
                     let output_error=finite(&value["maximumLinearOutputError"])?;
                     let nodes=count(&value["maximumLinearSearchNodes"])?;
                     if output_error<=0.||output_error>0.01||!(32..=4096).contains(&nodes){
@@ -48,17 +49,17 @@ impl Limits{
             },
             _=>return Err("E_SCOPE: signed revealed material continuity policy".into()),
         };
-        let neighbours=if matches!(fields,Some(12|14|16)){
+        let neighbours=if matches!(fields,Some(12|14|16|17)){
             let limit=count(&value["maximumNeighbourCandidates"])?;
             if !(1..=65536).contains(&limit){return Err("E_SCOPE: signed material neighbourhood search bound".into());}
             Some(limit)
         }else{None};
-        let backing_samples=if matches!(fields,Some(14|16)){
+        let backing_samples=if matches!(fields,Some(14|16|17)){
             let limit=count(&value["maximumIsolatedBackingSamples"])?;
             if !(1..=1048576).contains(&limit){return Err("E_SCOPE: signed independent backing sample bound".into());}
             Some(limit)
         }else{None};
-        let stack=if fields==Some(16){
+        let stack=if matches!(fields,Some(16|17)){
             let layers=count(&value["maximumBackedLayersPerRay"])?;
             let cells=count(&value["maximumBackedRayCellsPerWindow"])?;
             if !(1..=1024).contains(&layers)||!(1..=1048576).contains(&cells){
@@ -69,7 +70,9 @@ impl Limits{
         let out=Self{atlas:count(&value["maximumAtlasSamples"])?,window:count(&value["maximumWindowSamples"])?,
             difference:finite(&value["maximumAppearanceDifference"])?,composite,neighbours,backing_samples,
             subpixel:matches!(value["schema"].as_str(),Some("asterion.native-revealed-material-continuity-policy/7"|
-                "asterion.native-revealed-material-continuity-policy/8")),stack};
+                "asterion.native-revealed-material-continuity-policy/8"|
+                "asterion.native-revealed-material-continuity-policy/9")),stack,
+            heldout:value["schema"]=="asterion.native-revealed-material-continuity-policy/9"};
         if !(1..=1048576).contains(&out.atlas)||!(1..=1048576).contains(&out.window)||!(0. ..=2.).contains(&out.difference){
             return Err("E_SCOPE: bounded revealed material appearance and actual sample population".into());
         }Ok(out)
@@ -434,32 +437,28 @@ impl RayCell<'_>{
         }
         Ok(true)
     }
-    fn check_inverse(&self,p:[f64;2],asserted:[f64;2],b:&mut Budget<'_>)->Result<()>{
+    fn inverse(&self,p:[f64;2],b:&mut Budget<'_>)->Result<[Range;2]>{
         b.charge(144,0)?;
-        if self.points==self.original&&self.flow==[0.,0.]{
-            if p!=asserted{return Err("E_BINDING: static original backing ray source coordinate".into());}
-            return Ok(());
-        }
+        if self.points==self.original&&self.flow==[0.,0.]{return Ok(p.map(Range::exact));}
         let [a,z,q]=self.points;
         let ab=subtract(z,a);let ac=subtract(q,a);let ap=subtract(p,a);
         let area=cross(ab,ac);
         let v=cross(ap,ac).div(area);let w=cross(ab,ap).div(area);
         let weights=[Range::exact(1.).sub(v).sub(w),v,w];
-        for i in 0..2{
-            let predicted=(0..3).fold(Range::exact(0.),|sum,j|sum.add(weights[j].mul(Range::exact(self.original[j][i]))))
-                .add(Range::exact(self.flow[i]));
-            if !contains(predicted,asserted[i]){
-                return Err("E_BINDING: actual ordered backing sample is not at the solved inverse source coordinate".into());
-            }
+        let result=[0,1].map(|i|(0..3).fold(Range::exact(0.),|sum,j|sum.add(weights[j].mul(Range::exact(self.original[j][i]))))
+            .add(Range::exact(self.flow[i])));
+        if result.iter().any(|r|!r.defined){return Err("E_NUMERIC: unresolved independent solved inverse ray position".into());}
+        Ok(result)
+    }
+    fn check_inverse(&self,p:[f64;2],asserted:[f64;2],b:&mut Budget<'_>)->Result<()>{
+        if self.inverse(p,b)?.into_iter().zip(asserted).any(|(bound,value)|!contains(bound,value)){
+            return Err("E_BINDING: actual ordered backing sample is not at the solved inverse source coordinate".into());
         }
         Ok(())
     }
 }
-struct VerifiedStack{color:Vec<Range>,layers:Vec<(Range,bool)>}
-fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
-    cells:&[RayCell<'_>],pixel:[f64;2],authority:StackLimits,b:&mut Budget<'_>)->Result<VerifiedStack>{
-    let layers=proof.as_array().filter(|p|!p.is_empty()&&p.len()<=authority.layers)
-        .ok_or("E_LIMIT: exact bounded backing stack population")?;
+fn complete_ray<'r,'a>(cells:&'r [RayCell<'a>],pixel:[f64;2],count_limit:usize,b:&mut Budget<'_>)
+    ->Result<BTreeMap<usize,&'r RayCell<'a>>>{
     let mut hits=BTreeMap::<usize,&RayCell<'_>>::new();
     for cell in cells{
         if !cell.hit(pixel,b)?{continue;}
@@ -468,10 +467,18 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
                 return Err("E_BINDING: ambiguous independently reobserved actual artwork ray layer".into());
             }
         }else{
-            if hits.len()>authority.layers{return Err("E_LIMIT: actual backed ray exceeds maximum depth".into());}
+            if hits.len()>=count_limit{return Err("E_UNACCEPTED: actual artwork ray contains excess independent layers".into());}
             hits.insert(cell.layer,cell);
         }
     }
+    Ok(hits)
+}
+struct VerifiedStack{color:Vec<Range>,layers:Vec<(Range,bool)>}
+fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
+    cells:&[RayCell<'_>],pixel:[f64;2],authority:StackLimits,b:&mut Budget<'_>)->Result<VerifiedStack>{
+    let layers=proof.as_array().filter(|p|!p.is_empty()&&p.len()<=authority.layers)
+        .ok_or("E_LIMIT: exact bounded backing stack population")?;
+    let mut hits=complete_ray(cells,pixel,authority.layers+1,b)?;
     let (_,nearest)=hits.pop_last().ok_or("E_BINDING: no actual foreground ray intersection")?;
     if hits.len()!=layers.len()||nearest.region!=label(&front["region"])?||nearest.layer!=count(&front["currentLayer"])?
         ||nearest.opacity!=finite(&front["surfaceOpacity"])?||nearest.pigment!=count(&front["pigmentOperationCount"])?{
@@ -506,6 +513,123 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
     }
     if channels==4{color.push(coverage.mul(Range::exact(2.)).sub(one));}
     Ok(VerifiedStack{color,layers:proofs})
+}
+
+struct HeldOutLayer<'a>{depth:usize,region:&'a str,coordinate:[f64;2],error:f64,opacity:[f64;2]}
+struct HeldOutRay<'a>{pixel:[usize;2],layers:Vec<HeldOutLayer<'a>>,require_stack:bool}
+#[derive(Default)]
+struct HeldOutRays<'a>{by_frame:BTreeMap<usize,Vec<HeldOutRay<'a>>>,applicable:usize}
+#[derive(Default)]
+struct HeldOutReceipt{rays:usize,layers:usize,stack_rays:usize,largest:f64}
+fn exact_delay(value:&Value)->Result<crate::operative::contracts::Rational>{
+    let clock:crate::operative::contracts::Rational=serde_json::from_value(value.clone())?;
+    clock.validate()?;
+    if clock.numerator<=0{return Err("E_CLOCK: positive reduced held-out solved artwork frame duration".into());}
+    Ok(clock)
+}
+impl<'a> HeldOutRays<'a>{
+    fn enrolled(policy:&'a Value,input:&Value,source:&str,width:usize,height:usize,stack:StackLimits,
+        b:&mut Budget<'_>)->Result<Self>{
+        let rows=policy["heldOutRayTraces"].as_array().filter(|v|!v.is_empty()&&v.len()<=4096)
+            .ok_or("E_SCOPE: signed independent held-out artwork rays")?;
+        let clock=&input["sequenceClock"];
+        if clock.as_object().is_none_or(|v|v.len()!=2){return Err("E_CLOCK: actual committed held-out ray sequence clock".into());}
+        let delay=exact_delay(&clock["frameDelay"])?;let total=count(&clock["totalFrames"])?;
+        if total==0{return Err("E_CLOCK: actual nonempty held-out ray sequence".into());}
+        let mut unique=BTreeSet::new();let mut result=Self::default();let mut fitting=BTreeSet::new();
+        for key in ["coordinateCharts","isolatedBackings"]{
+            for row in policy[key].as_array().ok_or("E_SCOPE: admitted isolated/fit policy population")?{
+                b.charge(32,0)?;
+                let pin=&row["independentCalibration"];
+                fitting.insert((label(&pin["evidenceRoot"])?,digest(&pin["mediaSha256"])?));
+            }
+        }
+        let fitting_roots=fitting.iter().map(|r|r.0).collect::<BTreeSet<_>>();
+        let fitting_media=fitting.iter().map(|r|r.1).collect::<BTreeSet<_>>();
+        for row in rows{
+            b.charge(128,0)?;
+            if row.as_object().is_none_or(|v|v.len()!=9)||!unique.insert(label(&row["id"])?) {
+                return Err("E_SCOPE: unique exact held-out ray identity".into());
+            }
+            let artwork=digest(&row["artworkSha256"])?;
+            let pin=&row["independentCalibration"];
+            let root=label(&pin["evidenceRoot"])?;let media=digest(&pin["mediaSha256"])?;
+            if pin.as_object().is_none_or(|v|v.len()!=4)||pin["partition"]!="protected-independent"||
+                label(&pin["revision"])?=="self"||root=="self"||media==artwork||fitting_roots.contains(root)||fitting_media.contains(media){
+                return Err("E_BINDING: held-out artwork ray shares original or input calibration provenance".into());
+            }
+            let on_clock=exact_delay(&row["frameDelay"])?;
+            let length=count(&row["totalFrames"])?;let frame=count(&row["frame"])?;
+            let xy=row["pixel"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: held-out pixel identity")?;
+            let pixel=[count(&xy[0])?,count(&xy[1])?];
+            let require_stack=row["requireVerifiedStack"].as_bool().ok_or("E_BINDING: held-out stack coverage obligation")?;
+            if length==0||frame>=length||pixel[0]>=width||pixel[1]>=height{
+                return Err("E_BINDING: actual held-out clock or raster extent".into());
+            }
+            let layer_rows=row["layers"].as_array().filter(|v|!v.is_empty()&&v.len()<=stack.layers+1&&(!require_stack||v.len()>=2))
+                .ok_or("E_SCOPE: complete held-out artwork material ray layer order")?;
+            let mut last=None;let mut layers=Vec::with_capacity(layer_rows.len());
+            for layer in layer_rows{
+                b.charge(72,0)?;
+                if layer.as_object().is_none_or(|v|v.len()!=5){return Err("E_BINDING: complete held-out layer position".into());}
+                let depth=count(&layer["layer"])?;
+                let region=label(&layer["region"])?;
+                let coordinate=point(&layer["materialCoordinate"])?;
+                let error=finite(&layer["maximumSourceCoordinateError"])?;
+                let opacity=point(&layer["opacityInterval"])?;
+                if last.is_some_and(|p|p>=depth)||coordinate[0]<0.||coordinate[0]>(width-1)as f64
+                    ||coordinate[1]<0.||coordinate[1]>(height-1)as f64||error<0.||error>width.max(height)as f64||
+                    opacity[0]<0.||opacity[1]>1.||opacity[0]>opacity[1]{
+                    return Err("E_BINDING: signed held-out material identity and observation bounds".into());
+                }
+                last=Some(depth);
+                layers.push(HeldOutLayer{depth,region,coordinate,error,opacity});
+            }
+            if artwork==source&&on_clock==delay&&length==total{
+                result.applicable+=1;
+                result.by_frame.entry(frame).or_default().push(HeldOutRay{pixel,layers,require_stack});
+            }
+        }
+        Ok(result)
+    }
+    fn completed_count(&self,next:usize)->usize{
+        self.by_frame.range(..next).map(|(_,rows)|rows.len()).sum()
+    }
+    fn check_frame(&self,frame:usize,geometry:&[RayCell<'_>],visible_stacks:&BTreeSet<usize>,width:usize,
+        output:&mut HeldOutReceipt,b:&mut Budget<'_>)->Result<()>{
+        let Some(rays)=self.by_frame.get(&frame)else{return Ok(());};
+        for ray in rays{
+            b.charge(96,0)?;
+            let pixel=ray.pixel.map(|x|x as f64);
+            let actual=complete_ray(geometry,pixel,ray.layers.len(),b)?;
+            if actual.len()!=ray.layers.len(){
+                return Err("E_UNACCEPTED: solved artwork omits a held-out measured layer at the actual ray".into());
+            }
+            for ((depth,hit),expected) in actual.into_iter().zip(&ray.layers){
+                if depth!=expected.depth||hit.region!=expected.region||hit.opacity<expected.opacity[0]||hit.opacity>expected.opacity[1]{
+                    return Err("E_UNACCEPTED: actual solved artwork contradicts held-out layer order, role or opacity".into());
+                }
+                let inverse=hit.inverse(pixel,b)?;
+                for (observed,reference) in inverse.into_iter().zip(expected.coordinate){
+                    let difference=observed.sub(Range::exact(reference));
+                    let upper=difference.low.abs().max(difference.high.abs());
+                    if !difference.defined||upper>expected.error{
+                        return Err("E_UNACCEPTED: actual solved artwork inverse correspondence contradicts held-out material observation".into());
+                    }
+                    output.largest=output.largest.max(upper);
+                }
+                output.layers+=1;
+            }
+            if ray.require_stack{
+                if !visible_stacks.contains(&(ray.pixel[1]*width+ray.pixel[0])){
+                    return Err("E_UNACCEPTED: held-out required hidden-layer stack lacks a verified actual committed composite".into());
+                }
+                output.stack_rays+=1;
+            }
+            output.rays+=1;
+        }
+        Ok(())
+    }
 }
 
 fn signed_unit(v:&Value)->Result<f64>{
@@ -800,6 +924,20 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
         u64::try_from(count)?.checked_mul(64).and_then(|n|n.checked_add(u64::try_from(rows.len()).ok()?.checked_mul(1024)?))
             .ok_or("E_LIMIT: independently observed lower layer workspace")?
     }else{0};
+    let heldout_bytes=if limits.heldout{
+        let stack=limits.stack.ok_or("E_INVARIANT: held-out authority requires solved ray bounds")?;
+        let rows=policy["heldOutRayTraces"].as_array().filter(|v|!v.is_empty()&&v.len()<=4096)
+            .ok_or("E_SCOPE: held-out ray workspace")?;
+        let mut count=0usize;
+        for row in rows{
+            b.charge(16,0)?;
+            let layers=row["layers"].as_array().filter(|v|!v.is_empty()&&v.len()<=stack.layers+1)
+                .ok_or("E_SCOPE: bounded held-out ray layers")?;
+            count=count.checked_add(layers.len()).ok_or("E_LIMIT: held-out occurrence extent")?;
+        }
+        u64::try_from(count)?.checked_add(u64::try_from(rows.len())?).and_then(|n|n.checked_mul(2048))
+            .ok_or("E_LIMIT: independent held-out ray memory")?
+    }else{0};
     let previous=if prior.is_null(){0}else{prior["entries"].as_array().filter(|v|v.len()<=limits.atlas)
         .ok_or("E_BINDING: bounded authentic prior material atlas")?.len()};
     let frames=input["frames"].as_array().ok_or("E_BINDING: complete material sample frame roster")?;
@@ -833,7 +971,7 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
     }
     u64::try_from(previous.checked_add(samples).ok_or("E_LIMIT: material atlas workspace extent")?)?
         .checked_mul(4096).and_then(|n|n.checked_add(u64::try_from(pigment_laws).ok()?.checked_mul(768)?))
-        .and_then(|n|n.checked_add(chart_bytes)).and_then(|n|n.checked_add(backing_bytes))
+        .and_then(|n|n.checked_add(chart_bytes)).and_then(|n|n.checked_add(backing_bytes)).and_then(|n|n.checked_add(heldout_bytes))
         .and_then(|n|n.checked_add(u64::try_from(ray_count).ok()?.checked_mul(2048)?))
         .and_then(|n|n.checked_add(u64::try_from(stack_rows).ok()?.checked_mul(2048)?))
         .and_then(|n|n.checked_add(if ray_count>0{2<<20}else{0})).and_then(|n|n.checked_add(65536))
@@ -876,7 +1014,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let v4=limits.composite.is_some_and(|v|v.alpha_nodes.is_some());
     let v5=limits.neighbours.is_some();let v6=limits.backing_samples.is_some();
     let sample_schema=if v2{"asterion.native-artwork-revealed-material-samples/2"}else{"asterion.native-artwork-revealed-material-samples/1"};
-    let frontier_schema=if limits.stack.is_some(){"asterion.native-committed-material-frontier/8"}
+    let frontier_schema=if limits.heldout{"asterion.native-committed-material-frontier/9"}
+        else if limits.stack.is_some(){"asterion.native-committed-material-frontier/8"}
         else if limits.subpixel{"asterion.native-committed-material-frontier/7"}
         else if v6{"asterion.native-committed-material-frontier/6"}
         else if v5{"asterion.native-committed-material-frontier/5"}
@@ -890,6 +1029,11 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         return Err("E_BINDING: actual revealed artwork committed sample domain".into());
     }
     let source=digest(&input["sourceSha256"])?;
+    let held_out=if limits.heldout{
+        HeldOutRays::enrolled(policy,input,source,width,height,limits.stack.ok_or("E_SCOPE: complete held-out ray geometry bounds")?,b)?
+    }else{HeldOutRays::default()};
+    let mut heldout_receipt=HeldOutReceipt::default();
+    let prior_held_out=if limits.heldout{held_out.completed_count(offset)}else{0};
     let policy_sha=if v6{Some(policy_identity(policy,b)?)}else{None};
     let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,v6,b)?}else{Vec::new()};
     let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,b)).transpose()?.unwrap_or_default();
@@ -912,7 +1056,9 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
             (_,None)=>prior["policy"]==*policy, // Resume a pre-compaction exact frontier once.
             (None,Some(_))=>false,
         };
-        if prior["schema"]!=frontier_schema||prior["sourceSha256"]!=source
+        let exact_heldout=!limits.heldout||(prior["sequenceClock"]==input["sequenceClock"]&&
+            prior["verifiedHeldOutRays"].as_u64()==Some(u64::try_from(prior_held_out)?));
+        if prior["schema"]!=frontier_schema||prior["sourceSha256"]!=source||!exact_heldout
             ||prior["nextFrame"].as_u64()!=Some(u64::try_from(offset)?)||!exact_policy||prior["extent"]!=json!([channels,height,width]){
             return Err("E_BINDING: exact authenticated material frontier at original global clock".into());
         }
@@ -951,7 +1097,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                 .ok_or("E_LIMIT: actual backed ray window geometry")?;
             ray_cells(cells,b)?
         }else{Vec::new()};
-        let mut pixels=BTreeSet::new();
+        let mut pixels=BTreeSet::new();let mut qualified_stacks=BTreeSet::new();
         for sample in samples{
             b.charge(192,0)?;
             let index=count(&sample["pixelIndex"])?;
@@ -1003,13 +1149,15 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                             if front.high<1.{separated_layers+=1;if interpolated{subpixel_backings+=1;}}
                             if !stack.is_null(){
                                 checked_stack_pixels+=1;
+                                let mut contributes=false;
                                 reopened_stack_layers=reopened_stack_layers.checked_add(proofs.len()).ok_or("E_LIMIT: verified backing stack count")?;
                                 let mut transmission=one.sub(front);
                                 for (alpha,_) in proofs.into_iter().rev(){
                                     b.charge(32,0)?;
-                                    if alpha.mul(transmission).low>0.{independently_visible_layers+=1;}
+                                    if alpha.mul(transmission).low>0.{independently_visible_layers+=1;contributes=true;}
                                     transmission=transmission.mul(one.sub(alpha));
                                 }
+                                if limits.heldout&&contributes{qualified_stacks.insert(index);}
                             }
                         }
                         // Keep the inverse enclosure, not the renderer's proposed raw colour.
@@ -1038,6 +1186,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
             retain_observation(&mut atlas,id,frame,intervals(&observed),limits.atlas,limits.difference,
                 &mut largest,&mut repeated,&mut reappeared)?;
         }
+        if limits.heldout{held_out.check_frame(frame,&geometry,&qualified_stacks,width,&mut heldout_receipt,b)?;}
     }
     let entries=atlas.into_iter().map(|(key,value)|json!({"region":key.region,"originalOccluder":key.occluder,
         "sourceCoordinate":key.position.map(f64::from_bits),"firstFrame":value.first,"lastFrame":value.last,
@@ -1091,9 +1240,26 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         observation["reopenedSeparateBackingMembers"]=json!(reopened_stack_layers);
         observation["provedContributingBackingMembers"]=json!(independently_visible_layers);
     }
+    let verified_held_out=prior_held_out.checked_add(heldout_receipt.rays).ok_or("E_LIMIT: held-out artwork ray progress")?;
+    if limits.heldout{
+        if verified_held_out!=held_out.completed_count(next){
+            return Err("E_INTEGRITY: incomplete exact held-out ray population through committed frame frontier".into());
+        }
+        observation["schema"]=json!("asterion.native-committed-material-continuity-observation/9");
+        observation["heldOutSolvedRayObservation"]=json!({"applicableOnExactSequenceClock":held_out.applicable,
+            "verifiedInCommittedWindow":heldout_receipt.rays,"verifiedThroughCommittedFrontier":verified_held_out,
+            "reobservedLayers":heldout_receipt.layers,
+            "independentlyVerifiedRequiredStackRays":heldout_receipt.stack_rays,
+            "maximumDirectedMaterialCoordinateError":heldout_receipt.largest,
+            "coverage":"exact protected held-out raster rays only; not a claim about unsampled frames or canonical hidden appearance"});
+    }
     let mut frontier=json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
         "extent":[channels,height,width],"entries":entries});
     if let Some(sha)=policy_sha{frontier["policySha256"]=json!(sha);}else{frontier["policy"]=policy.clone();}
+    if limits.heldout{
+        frontier["sequenceClock"]=input["sequenceClock"].clone();
+        frontier["verifiedHeldOutRays"]=json!(verified_held_out);
+    }
     Ok((frontier,observation))
 }
 fn retain_observation(atlas:&mut BTreeMap<Key,Entry>,id:Key,frame:usize,observed:Vec<Range>,atlas_limit:usize,difference_limit:f64,
@@ -1487,6 +1653,59 @@ mod compositor_tests{
         input["frames"][0]["rayCells"].as_array_mut().unwrap().pop();
         policy["isolatedBackings"][1]["independentCalibration"]["mediaSha256"]=json!("b".repeat(64));
         assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).is_err());
+    }
+
+    #[test]
+    fn exact_clock_held_out_ray_checks_solved_inverse_geometry_even_without_revealed_sample(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let delay=json!({"numerator":1,"denominator":24});
+        let layer=json!({"layer":2,"region":"moving-ribbon","materialCoordinate":[1.,0.],
+            "maximumSourceCoordinateError":0.00001,"opacityInterval":[0.49,0.51]});
+        let mut policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/9",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.001,
+            "minimumEffectiveOpacity":0.1,"maximumSourceUncertainty":0.000001,
+            "maximumPigmentLawsPerSample":6,"maximumLinearOutputError":0.00000000001,
+            "maximumLinearSearchNodes":256,"maximumAlphaSearchNodes":512,"maximumNeighbourCandidates":16,
+            "coordinateCharts":[],"maximumIsolatedBackingSamples":3,
+            "maximumBackedLayersPerRay":4,"maximumBackedRayCellsPerWindow":16,
+            "isolatedBackings":[{"backingId":"isolated-rear-cloth","frontRegion":"moving-ribbon","region":"rear-cloth",
+                "originalOccluder":"original-front","artworkSha256":"a".repeat(64),"sourceRect":[0,0,1,1],
+                "channels":3,"samples":[-0.5,0.75,0.],
+                "sampling":{"mode":"bounded-premultiplied-bilinear/1","maximumTapPremultipliedDifference":1.},
+                "independentCalibration":{"evidenceRoot":"separate-backing","revision":"isolated-original-revision",
+                    "mediaSha256":"b".repeat(64),"partition":"protected-independent"}}],
+            "heldOutRayTraces":[{"id":"held-out-at-one","artworkSha256":"a".repeat(64),"totalFrames":2,
+                "frameDelay":delay,"frame":1,"pixel":[0,0],"requireVerifiedStack":false,"layers":[layer],
+                "independentCalibration":{"evidenceRoot":"protected-capture","revision":"measured-original-revision",
+                    "mediaSha256":"c".repeat(64),"partition":"protected-independent"}}]});
+        let original=json!({"shape":[1,3,1,2],"values":[0.,0.,0.,0.,0.,0.]});
+        let actual=json!([0.,0.,0.,0.,0.,0.]);
+        let mut input=json!({"schema":"asterion.native-artwork-revealed-material-samples/2",
+            "sourceSha256":"a".repeat(64),"sequenceClock":{"totalFrames":2,"frameDelay":delay},
+            "frames":[{"frame":0,"sampleCount":0,"samples":[],"rayCells":[]}]});
+        let (prior,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[3,1,2,1],[0,0,1],&mut b).unwrap();
+        assert_eq!(receipt["heldOutSolvedRayObservation"]["verifiedThroughCommittedFrontier"],0);
+        input["frames"][0]["frame"]=json!(1);
+        // Solved triangle translates the source by -1 on x. Independently
+        // measured material coordinate at output pixel (0,0) is (1,0).
+        let geometry=json!([{"region":"moving-ribbon","layer":2,"surfaceOpacity":0.5,"pigmentCount":0,
+            "points":[[-1.,-1.],[2.,-1.],[-1.,2.]],"original":[[0.,-1.],[3.,-1.],[0.,2.]],"flow":[0.,0.]}]);
+        input["frames"][0]["rayCells"]=geometry.clone();
+        let (_,receipt)=observe(&policy,&input,&prior,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).unwrap();
+        assert_eq!(receipt["heldOutSolvedRayObservation"]["verifiedInCommittedWindow"],1);
+        assert_eq!(receipt["heldOutSolvedRayObservation"]["verifiedThroughCommittedFrontier"],1);
+        input["frames"][0]["rayCells"][0]["flow"]=json!([-0.25,0.]);
+        assert!(observe(&policy,&input,&prior,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).is_err());
+        input["frames"][0]["rayCells"]=json!([]);
+        assert!(observe(&policy,&input,&prior,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).is_err());
+        input["frames"][0]["rayCells"]=geometry;
+        input["sequenceClock"]["frameDelay"]=json!({"numerator":1,"denominator":25});
+        assert!(observe(&policy,&input,&prior,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).is_err());
+        input["sequenceClock"]["frameDelay"]=delay;
+        policy["heldOutRayTraces"][0]["independentCalibration"]["mediaSha256"]=json!("b".repeat(64));
+        assert!(observe(&policy,&input,&prior,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).is_err());
     }
 
 }
