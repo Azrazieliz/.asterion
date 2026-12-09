@@ -311,12 +311,17 @@ fn complete_planes(planes:&OriginalPlanes<'_>,field:&Field<'_>,b:&mut Budget,c:&
 /// A decoded layer candidate has its own file-owned conditioned invocation.
 /// Its pixels are task-local estimates, never isolated original observations.
 struct Completion<'a>{
-    scene:Media<'a>,
+    scene:Option<Media<'a>>,
     layers:BTreeMap<&'a str,(u64,Media<'a>)>,
 }
 impl<'a> Completion<'a>{
-    fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        let scene=Media::read(value,shape,false)?;
+    fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,complete_original:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let scene=if value["authority"]=="complete-original-material-no-completion"{
+            if !complete_original||value["shape"]!=json!(shape)||!value["values"].is_null()||!value["layerBank"].is_null(){
+                return Err("E_BINDING: absent generated completion needs exact independently observed source-layer coverage".into());
+            }
+            None
+        }else{Some(Media::read(value,shape,false)?)};
         let mut layers=BTreeMap::new();
         if let Some(bank)=value.get("layerBank").filter(|bank|!bank.is_null()){
             if bank["schema"]!="asterion.native-planar-learned-layer-bank/1"{return Err("E_TYPE: actual independent learned layer candidate bank".into());}
@@ -342,7 +347,9 @@ impl<'a> Completion<'a>{
         }
         Ok(Self{scene,layers})
     }
-    fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{self.scene.pixel(frame,x,y)}
+    fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{
+        self.scene.as_ref().ok_or("E_EVIDENCE: original-only planar renderer encountered unobserved material")?.pixel(frame,x,y)
+    }
     fn layer(&self,cell:&Cell<'_>,frame:usize,x:usize,y:usize,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
         b.charge(48,c)?;
         match self.layers.get(cell.region){
@@ -1134,7 +1141,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let completion_frames=if !emit&&input["completion"]["shape"].get(2).and_then(Value::as_u64)==Some(u64::try_from(maximum_frames)?){
         maximum_frames
     }else{encoded};
-    let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,b,c)?;
+    let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,original_coverage,b,c)?;
     let mut records=Vec::new();
     let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
@@ -1216,8 +1223,10 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
         for k in 0..channels{for f in frames.len()..encoded{
             let offset=(k*encoded+f)*plane;
             for i in offset..offset+plane{
-                b.charge(1,c)?;real(&completion.scene.values[i])?;
-                values[i]=completion.scene.values[i].clone();
+                b.charge(1,c)?;
+                values[i]=if let Some(scene)=&completion.scene{
+                    real(&scene.values[i])?;scene.values[i].clone()
+                }else{source.values[k*plane+i-offset].clone()};
             }
         }}
     }
@@ -1260,7 +1269,7 @@ mod future_indexed_artwork_raster_fixtures{
         let mut input=json!({"source":{"sourceSha256":source,"originalLayerAuthority":authority,
             "pixels":{"shape":[1,4,1,4],"values":[1.,1.,-1.,-1.,alpha,alpha,-1.,-1.,-1.,-1.,-1.,-1.,1.,alpha,-1.,-1.]},
             "locality":{"editable":[true,true,true,true]}},
-            "completion":{"shape":[1,4,1,1,4],"values":vec![0.75;16]},
+            "completion":{"shape":[1,4,1,1,4],"values":null,"authority":"complete-original-material-no-completion"},
             "originalCells":original,"frames":[posed],"origin":0,"emitMedia":true});
         let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"width":4,"height":1,"maximumFrames":1,
             "maximumCells":16,"minimumArea":0.01,

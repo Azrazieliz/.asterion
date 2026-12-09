@@ -200,6 +200,26 @@ def artwork_functions(namespace, plan, entries):
     if plan.get("observedArtworkLayers"):
         from .animation_original_layers import observed_layer_functions
         functions.update(observed_layer_functions(plan["observedArtworkLayers"]))
+    # The complete verified source-plane inventory, not merely an
+    # authority string, authorizes a decode-free appearance path. Exact
+    # plan/pixel scope can be reopened after correction and restart.
+    original_bases=[{"artworkSha256":row["artworkSha256"],"authoritySha256":row["sourceAuthority"]["mediaSha256"],
+        "planes":[{key:plane[key] for key in ("region","layer","sourceSha256")} for plane in row["observedRenderPlanes"]]}
+        for row in plan.get("observedArtworkLayers",()) if row["observedRenderPlanes"]]
+    bases=Filter(C(original_bases),Both(Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256",C(None))),
+        Q("eq",G(V("item"),"/authoritySha256"),G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None)))))
+    match_region=Filter(V("planes"),Both(Q("eq",G(V("item"),"/region"),G(V("region"),"/id")),
+        Q("eq",G(V("item"),"/layer"),G(V("region"),"/layer"))))
+    define("original-recomposition",["source","artwork"],L([("matching",bases)],
+        T(Q("eq",Len(V("matching")),C(1)),L([("basis",At(V("matching"),C(0))),("planes",G(V("basis"),"/planes")),
+            ("regions",G(V("artwork"),"/regions"))],
+            T(Both(Q("eq",Len(V("regions")),Len(V("planes"))),
+                _all(V("regions"),Q("eq",Len(match_region),C(1)),"region")),
+                Merge(V("basis"),R(schema=C("asterion.e04-original-layer-recomposition/1"))),C(None))),C(None))))
+    define("original-completion-input",["frames"],R(
+        shape=Concat(C([1,policy["channels"]]),List(V("frames")),C(plan["extent"][-2:])),
+        values=C(None),authority=C("complete-original-material-no-completion")))
+
     _schedule_functions(functions, define, call, policy)
     _coupled_functions(functions, define, call, numerical)
     _appearance_functions(functions, define, call)
@@ -1406,7 +1426,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         ("currentRay", call("visible-hits", V("cells"), V("point"))),
         ("originalRay", call("visible-hits", V("originalCells"), V("point"))),
         ("hit", nearest(V("currentRay"))), ("originalHit", nearest(V("originalRay"))),
-        ("original", original), ("generated", generated),
+        ("original", original), ("generated", T(all_planes,C([-1.]*channels),generated) if retained_planes else generated),
         ("sameRay",call("ray-unchanged", V("currentRay"), V("originalRay"), V("point"))),
         ("observedStack",T(Both(Either(Q("gt",Len(V("currentRay")),C(1)),all_planes),Q("eq",V("sameRay"),C(False))),
             call("compose-observed-ray",V("currentRay"),V("originalRay"),V("originalCells"),V("source"),V("point"),V("original")),C(None))),
@@ -1531,8 +1551,10 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
     supported = Require(_all(G(V("sampled"), "/fields"), Q("in", G(V("item"), "/effect"),
         C(["displacement", "soft-trajectory", "hard-contact", "force", "opacity", "flow", "pigment"]))),
         C(True), "every-selected-artwork-field-has-an-actual-realization")
-    padding = Map(Range(C(0), C(count)), At(G(V("completion"), "/values"), Z("add",
-        Z("mul", Z("add", Z("mul", V("channel"), C(frames)), V("local")), C(count)), V("pixel"))), "pixel")
+    completion_padding=At(G(V("completion"), "/values"), Z("add",
+        Z("mul", Z("add", Z("mul", V("channel"), C(frames)), V("local")), C(count)), V("pixel")))
+    padding = Map(Range(C(0), C(count)), T(all_planes,At(G(V("source"),"/pixels/values"),
+        Z("add",Z("mul",V("channel"),C(count)),V("pixel"))),completion_padding) if retained_planes else completion_padding, "pixel")
     real_values = Map(G(At(V("measured"), V("local")), "/pixels"), At(G(V("item"), "/values"), V("channel")))
     window_values = _flat(Map(Range(C(0), C(channels)),
         _flat(Map(Range(C(0), C(frames)), T(Q("lt", V("local"), V("real")), real_values, padding), "local")), "channel"))

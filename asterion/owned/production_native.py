@@ -395,15 +395,12 @@ def visual_program(profile, namespace, plan, operations):
            ("prior_basis_editable",branch(var("short_kinematic"),require(
                 compare("ne",get(var("prior_animation"),"/basisEditable",None),const(None)),
                 get(var("prior_animation"),"/basisEditable"),"signed-original-short-animation-rendering-permissions"),const(None))),
-           ("prior_animation_latent",branch(var("short_kinematic"),bind([
-                ("actual",call("animation.source-latent",var("time_edit"))),
-            ],require(compare("eq",get(var("actual"),"/shape"),const(latent_shape)),var("actual"),
-                "exact-producing-short-animation-latent-clock")),const(None)))]
+           ("prior_original_recomposition", get(var("prior_animation"),"/originalRecomposition",None))]
           if profile == "E04" else []),
         *condition_bindings(inputs),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
-        ("initial", initial),
+        *([("initial",initial)] if profile!="E04" else []),
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
             ("resource", call("read_animation_original" if profile=="E04" else "read_resource", var("selected"))),
@@ -412,9 +409,8 @@ def visual_program(profile, namespace, plan, operations):
                 get(var("resource"),"/resourcePin"),"actual-decoded-short-artwork-binds-signed-original-bytes"))] if profile=="E04" else []),
             ("localization",get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
             ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
-            ("source_latent", branch(var("short_kinematic"),const(None),
-                get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent"))
-                if profile=="E04" else get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
+            ("source_latent", const(None) if profile=="E04" else
+                get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
         ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"),
             sourceSha256=get(var("decoded"), "/sourceSha256"),**({"resourcePin":var("resource_pin")} if profile=="E04" else {}))),const(None))),
         *([("short_source_binding",branch(compare("eq",var("source_state"),const(None)),
@@ -429,15 +425,45 @@ def visual_program(profile, namespace, plan, operations):
            ("artwork_source", branch(var("short_kinematic"),merge(var("source_state"),record(
                 locality=merge(get(var("source_state"),"/locality"),record(editable=var("prior_basis_editable"))))),var("source_state"))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
-           ("mask", branch(compare("eq", var("artwork_motion"), const(None)), var("mask"), get(var("artwork_motion"), "/mask")))] if profile == "E04" else []),
+           ("mask", branch(compare("eq", var("artwork_motion"), const(None)), var("mask"), get(var("artwork_motion"), "/mask"))),
+           ("available_original_recomposition",branch(compare("eq",var("artwork_motion"),const(None)),const(None),
+                call("artwork.original-recomposition",var("artwork_source"),get(var("artwork_motion"),"/artwork")))),
+           ("original_recomposition",branch(var("short_kinematic"),
+                branch(compare("eq",var("prior_original_recomposition"),const(None)),const(None),
+                    require(compare("eq",var("available_original_recomposition"),var("prior_original_recomposition")),
+                        var("available_original_recomposition"),"exact-original-plane-authority-for-short-motion-correction")),
+                var("available_original_recomposition"))),
+           ("prior_animation_latent",branch(and_(var("short_kinematic"),compare("eq",var("original_recomposition"),const(None))),bind([
+                ("actual",call("animation.source-latent",var("time_edit"))),
+            ],require(compare("eq",get(var("actual"),"/shape"),const(latent_shape)),var("actual"),
+                "exact-producing-short-animation-latent-clock")),const(None))),
+           ("source_state",branch(and_(compare("ne",var("source_state"),const(None)),
+                compare("eq",var("original_recomposition"),const(None)),compare("eq",var("short_kinematic"),const(False))),
+                merge(var("source_state"),record(latent=get(native_invocation(namespace, entries["source_codec"],
+                    record(media=get(var("source_state"),"/pixels"))),"/result/outputs/latent"))),var("source_state")))]
+              if profile=="E04" else []),
+        *([("initial",branch(compare("eq",var("original_recomposition"),const(None)),initial,const(None)))] if profile=="E04" else []),
         ("flow_inputs", record(state=var("initial"), native=var("context"), native_mask=var("mask"),
                                time=const({"shape": [1], "values": [0]}))),
-        ("latent", branch(var("short_kinematic"),var("prior_animation_latent"),fresh_latent) if profile=="E04" else fresh_latent),
-        ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
-        ("media",branch(compare("eq",presentation_source,const(None)),var("media"),call("visual.preserve",var("media"),presentation_source))),
+        ("latent", branch(compare("ne",var("original_recomposition"),const(None)),const(None),
+            branch(var("short_kinematic"),var("prior_animation_latent"),fresh_latent)) if profile=="E04" else fresh_latent),
+        ("media", branch(compare("ne",var("original_recomposition"),const(None)),
+            call("artwork.original-completion-input",const(frames)),
+            get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media"))
+            if profile=="E04" else get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
+        ("media",branch(or_(compare("eq",presentation_source,const(None)),
+            compare("ne",var("original_recomposition"),const(None)) if profile=="E04" else const(False)),
+            var("media"),call("visual.preserve",var("media"),presentation_source))),
         *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
                     get(var("artwork_motion"), "/solved"), var("artwork_source"), var("media")))),
+           ("verified_original_recomposition",branch(compare("ne",var("original_recomposition"),const(None)),
+                require(and_(compare("eq",length(get(var("artwork_render"),"/frameProvenance")),const(frames)),
+                    all_(get(var("artwork_render"),"/frameProvenance"),"frame",
+                    and_(get(var("frame"),"/completeOriginalLayerDomain"),compare("eq",get(var("frame"),"/inferredPixels"),const(0)))),
+                    get(var("artwork_render"),"/inspection/end/completeOriginalLayerDomain"),
+                    compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0))),
+                    var("original_recomposition"),"actual-original-plane-render-does-not-use-synthetic-completion"),const(None))),
            ("media", branch(compare("eq", var("artwork_render"), const(None)), var("media"), get(var("artwork_render"), "/media")))] if profile == "E04" else []),
     ]
     if profile == "E04":
@@ -516,6 +542,7 @@ def visual_program(profile, namespace, plan, operations):
             animationSourceState=record(schema=const("asterion.native-animation-state/1"), operation=const(plan["operation"]),
                 media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
                 motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),sourceBinding=var("short_source_binding"),
+                originalRecomposition=var("verified_original_recomposition"),
                 kinematicControls=get(var("artwork_motion"),"/kinematicControls",[]),
                 physicalCorrection=get(var("artwork_motion"),"/solved/physicalCorrection",None),
                 basisEditable=get(var("artwork_source"),"/locality/editable",None),
