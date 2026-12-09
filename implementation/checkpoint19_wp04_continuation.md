@@ -3921,3 +3921,10 @@ witness into the result instead of holding a second clone. Temporary
 measured sample and ray vectors are dropped before forming the
 retained source report. The historical original component and exact
 witness content are still preserved.
+
+The rigid Character alignment gate can separately require an exact
+number of independently captured original checks. A set of repeated
+landmarks does not inflate that count: shared original bytes, work
+and capture lineage form the same group, including transitively
+related evidence. The rotated geometry fit still sees only the
+actual measured fit boundary.

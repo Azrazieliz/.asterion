@@ -84,7 +84,40 @@ fn fit(source:&[Point],target:&[Point],anchors:&[usize],maximum:usize,epsilon:f6
     Ok(Some(Transform{rotation,translation,angle,eigen_gap:gap}))
 }
 
-pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&[bool],checks:&BTreeMap<usize,(Point,&str)>,
+pub(super) fn independent_sources<'a>(records:impl ExactSizeIterator<Item=&'a Value>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let count=records.len();
+        b.reserve(u64::try_from(count)?.checked_mul(32).ok_or("E_LIMIT: original rigid registration capture groups")?)?;
+        let mut parent=(0..count).collect::<Vec<_>>();
+        let mut seen=BTreeMap::<&str,usize>::new();
+        let mut independent=count;
+        fn root(parent:&mut [usize],mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+            while parent[i]!=i{
+                b.charge(8,c)?;
+                parent[i]=parent[parent[i]];
+                i=parent[i];
+            }
+            Ok(i)
+        }
+        for (i,record) in records.enumerate(){
+            let lineage=record["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual original rigid registration capture lineage")?;
+            let sources=[&record["evidence"],&record["sourceWork"],&record["sourceMediaSha256"]];
+            for value in sources.into_iter().chain(lineage){
+                b.charge(32,c)?;
+                let key=value.as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual independently counted original capture identity")?;
+                if let Some(&j)=seen.get(key){
+                    let a=root(&mut parent,i,b,c)?;let z=root(&mut parent,j,b,c)?;
+                    if a!=z{parent[a.max(z)]=a.min(z);independent-=1;}
+                }else{
+                    b.reserve(112)?;seen.insert(key,i);
+                }
+            }
+        }
+        Ok(independent)
+    })
+}
+
+pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&[bool],checks:&BTreeMap<usize,(Point,&str)>,independent_captures:usize,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if policy["schema"]!="asterion.character-proper-rigid-differential-registration/1"{
         return Err("E_SCOPE: separately signed proper rigid differential registration".into());
@@ -99,7 +132,10 @@ pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&
     if maximum_angle>std::f64::consts::PI||epsilon>=1.||reference.len()!=target.len()||target.len()!=outer.len(){
         return Err("E_SCOPE: bounded original metric Character registration".into());
     }
-    if checks.len()<count(policy,"minimumIndependentAlignmentChecks")?{return Ok(None);}
+    let capture_floor=if policy.get("minimumIndependentAlignmentCaptures").is_some(){
+        count(policy,"minimumIndependentAlignmentCaptures")?
+    }else{1};
+    if checks.len()<count(policy,"minimumIndependentAlignmentChecks")?||independent_captures<capture_floor{return Ok(None);}
     b.reserve(u64::try_from(reference.len())?.checked_mul(8).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: original metric registration")?)?;
     let anchors=outer.iter().enumerate().filter_map(|(i,&is_outer)|is_outer.then_some(i)).collect::<Vec<_>>();
     let Some(model)=fit(reference,target,&anchors,maximum,epsilon,separation,b,c)?else{return Ok(None);};
@@ -134,12 +170,25 @@ pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&
     }
     Ok(Some(json!({"rotation":model.rotation,"translationMetres":model.translation,"rotationRadians":model.angle,
         "normalizedFitEigenGap":model.eigen_gap,"fitMaximumErrorMetres":fit_error,"heldoutMaximumErrorMetres":heldout_error,
-        "fitBoundaryAnchors":anchors.len(),"independentAlignmentChecks":checks.len(),"heldoutUsedForFitting":false})))
+        "fitBoundaryAnchors":anchors.len(),"independentAlignmentChecks":checks.len(),
+        "distinctHeldoutCaptureGroups":independent_captures,"heldoutUsedForFitting":false})))
 }
 
 #[cfg(test)]
 mod future_fixtures{
     use super::*;
+    #[test]
+    fn related_originals_do_not_inflate_independent_character_alignment_support(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let records=[
+            json!({"evidence":"fit-1","sourceWork":"work-a","sourceMediaSha256":"hash-x","captureLineage":["session-a"]}),
+            json!({"evidence":"fit-2","sourceWork":"work-b","sourceMediaSha256":"hash-y","captureLineage":["session-b"]}),
+            json!({"evidence":"fit-3","sourceWork":"work-c","sourceMediaSha256":"hash-x","captureLineage":["session-b"]}),
+            json!({"evidence":"fit-4","sourceWork":"work-d","sourceMediaSha256":"hash-z","captureLineage":["session-d"]}),
+        ];
+        assert_eq!(independent_sources(records.iter(),&mut b,&c).unwrap(),2);
+        assert_eq!(b.live_bytes,0);
+    }
     #[test]
     fn original_metric_rotation_transports_reference_without_fitting_the_independent_check(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<26);
@@ -151,13 +200,13 @@ mod future_fixtures{
             "maximumRotationRadians":2.,"maximumTranslationMetres":4.,"maximumFitErrorMetres":1e-8,
             "maximumHeldoutErrorMetres":1e-8,"minimumIndependentAlignmentChecks":1});
         let observed=align(&policy,&mut input,&expected,&[true,true,true,true,false],
-            &BTreeMap::from([(4,(expected[4],"independent-capture"))]),&mut b,&c).unwrap().unwrap();
+            &BTreeMap::from([(4,(expected[4],"independent-capture"))]),1,&mut b,&c).unwrap().unwrap();
         assert_eq!(observed["heldoutUsedForFitting"],false);
         assert!(norm(std::array::from_fn(|i|input[4][i]-expected[4][i]))<1e-8);
         input=original;
         let gap=[expected[4][0]+0.1,expected[4][1],expected[4][2]];
         assert!(align(&policy,&mut input,&expected,&[true,true,true,true,false],
-            &BTreeMap::from([(4,(gap,"independent-capture"))]),&mut b,&c).unwrap().is_none());
+            &BTreeMap::from([(4,(gap,"independent-capture"))]),1,&mut b,&c).unwrap().is_none());
         assert_eq!(input,original);
     }
 }

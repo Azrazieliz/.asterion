@@ -439,7 +439,8 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     }else{None};
     let geometry_operator=geometry_operator.as_deref().unwrap_or(&adjacency);
     let rigid_registration=if let (Some(prior),Some(model))=(&mut prior,policy["shapeReference"].get("rigidAlignment").filter(|v|!v.is_null())){
-        let result=b.with_live_scope(|b|registration::align(model,&mut prior.positions,&positions,&outer,&check,b,c))?;
+        let original_capture_groups=registration::independent_sources(check.keys().map(|&i|&vertices[i]),b,c)?;
+        let result=b.with_live_scope(|b|registration::align(model,&mut prior.positions,&positions,&outer,&check,original_capture_groups,b,c))?;
         let Some(receipt)=result else{return Ok(pending("proper-rigid-reference-alignment-not-supported-by-originals",Value::Null));};
         let held=crate::native_program::value_bytes(&receipt,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(held)?;receipt

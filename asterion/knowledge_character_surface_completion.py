@@ -301,6 +301,11 @@ def install_surface_completion(assembly, character, authorized):
                 if type(alignment.get(key)) is not int or alignment[key]<1:
                     fail("invalid_character_shape_reference","Set bounded work and independent rigid registration support")
                 proved[key]=alignment[key]
+            if "minimumIndependentAlignmentCaptures" in alignment:
+                captures=alignment["minimumIndependentAlignmentCaptures"]
+                if type(captures) is not int or captures<1:
+                    fail("invalid_character_shape_reference","Set a positive independent original capture count")
+                proved["minimumIndependentAlignmentCaptures"]=captures
             policy["shapeReference"]["rigidAlignment"]={"schema":alignment["schema"],**proved}
     assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))
