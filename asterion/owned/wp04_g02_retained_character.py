@@ -4,6 +4,7 @@ from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 import math
+import re
 import struct
 
 from .character_reconstruction_native import METRIC_FROZEN_OPERATION,METRIC_FROZEN_SCHEMA,METRIC_SCENE_OPERATION
@@ -49,7 +50,7 @@ def _recipe(binding):
     if not isinstance(sources,dict) or set(sources)!=ROLES:
         fail("Only Character, two untrained ordinary recipients and a withheld original file belong in this cohort")
     for name,pin in sources.items():
-        extra={"operation","mechanism","lease"} if name in ("geometry","animation") else set()
+        extra={"operation","mechanism","lease","card"} if name in ("geometry","animation") else set()
         if (not isinstance(pin,dict) or set(pin)!=set(PINS)|extra or not isinstance(pin["namespace"],str) or not pin["namespace"]
                 or not all(_sha(pin[k]) for k in PINS[1:])):
             fail("Each G02 retained operation needs its actual independently resolved source manifest and closure")
@@ -93,18 +94,25 @@ def _recipe(binding):
             fail("Actual owner-approved signed offers for frozen, rigged and measured element must be clipped before production")
         attach="clip-"+role
         steps.append({"id":attach,"file":role,"kind":"request","request":clip})
+        prepare="prepare-"+role
+        steps.append({"id":prepare,"file":role,"kind":"request","request":{"method":"derivativeAction","operation":"prepare",
+            "object":pin["card"],"action":"produce","namespace":pin["namespace"],"revision":pin["revision"]}})
         live={key:_ref(attach,"/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}
         for mode in ("frozen","garment"):
             name=mode+"-"+role
             actual=config[name]
-            fields={"seed","deterministic","instruction"}|({"nativeDynamics","view"} if role=="animation" else set())
-            if not isinstance(actual,dict) or not {"seed"}<=set(actual)<=fields:
+            fields={"seed","deterministic","instruction","offerPath"}|({"nativeDynamics","view"} if role=="animation" else set())
+            if (not isinstance(actual,dict) or not {"seed","offerPath"}<=set(actual)<=fields or
+                    not isinstance(actual["offerPath"],str) or re.fullmatch(r"/actionPrompt/cooperationSlots/[0-9]{1,2}/offers/[0-9]{1,3}",actual["offerPath"]) is None):
                 fail("An unrelated native scene, conventional proxy or receiver learning input cannot replace retained Character state")
-            inputs={**actual,"revision":pin["revision"]}
+            inputs={k:v for k,v in actual.items() if k!="offerPath"}
+            inputs["revision"]=pin["revision"]
+            live_offer={**live,"binding":_ref(prepare,actual["offerPath"]+"/binding"),
+                "operation":_ref(prepare,actual["offerPath"]+"/operation")}
             if mode=="frozen":
-                inputs["nativeEditableCharacterScene"]={**live,"operation":METRIC_FROZEN_OPERATION}
+                inputs["nativeEditableCharacterScene"]=live_offer
             else:
-                inputs["nativeCharacterScene"]={**live,"operation":METRIC_SCENE_OPERATION}
+                inputs["nativeCharacterScene"]=live_offer
                 inputs["nativeCharacterElements"]={"schema":"asterion.e04-k01-native-element-selection/1",
                     "handle":{**live,"object":char["profileObject"]},"element":char["element"],"providerOperation":ELEMENT,
                     "dimension":"3d-articulated-observed","componentId":char["component"],
@@ -244,6 +252,12 @@ def observe_retained_character(native,records,binding,budget):
         if (any(result[k]!=pin[k] for k in ("namespace","revision","mechanism")) or
                 clip["receiverUnchanged"] is not True or clip["lease"]!=pin["lease"] or records[name]["sha256"]!=result["result"]["artifacts"][0]["sha256"]):
             fail("Actual ordinary artifact was not produced by the exact untouched E03 or E04 using its scoped K01 clip")
+        offer=steps["prepare-"+role]["result"]
+        from .native_experiments import exact_pointer
+        authored=exact_pointer(offer,binding["configs"][name]["offerPath"])
+        if (authored["operation"]!=(METRIC_FROZEN_OPERATION if mode=="frozen" else METRIC_SCENE_OPERATION)
+                or authored["profile"]!="K01" or authored["revision"]!=sources["character"]["revision"]):
+            fail("Actual ordinary recipient choice selected a different retained source profile")
         leases=[r for r in result["dependencies"] if r["namespace"]==sources["character"]["namespace"] and r["revision"]==sources["character"]["revision"]
             and r["caller"]==pin["namespace"] and r["lease"]==clip["lease"]]
         if not any(r["operation"]==(METRIC_FROZEN_OPERATION if mode=="frozen" else METRIC_SCENE_OPERATION) for r in leases):
@@ -261,7 +275,7 @@ def observe_retained_character(native,records,binding,budget):
             if (selected["originalArticulationCorrespondence"]!=link or selected["triangles"]!=partial["faces"]
                     or selected["vertices"]!=partial["vertices"] or selected["weights"]!=partial["weights"]
                     or received["joints"]!=rigged["nativeMesh"]["joints"]
-                    or not any(r["operation"]==ELEMENT or r["selector"]=="/payload/operations/"+ELEMENT for r in leases)):
+                    or not any(r["operation"]==ELEMENT or r.get("selector")=="/payload/operations/"+ELEMENT for r in leases)):
                 fail("Ordinary clipped sparse garment was flattened, altered, rebound to another skeleton or changed original face ownership")
             # Compare genuine receiving global skin slot identity to the source local bank, not its integer slot numbers.
             local=partial.get("skeleton",partial.get("joints"))
