@@ -4113,3 +4113,12 @@ before publication. Ordinary GLB abstains for a nonzero rational
 projection error until it has a separate binary32 proof. Future source
 compares a true shared one-third endpoint against the same displayed
 binary64 coordinate from a distinct original.
+
+The conventional stitched-body alternate now has that separate
+proof: reopen the exact rational corner records, enclose both the
+true source and the intended binary32 coordinates, and independently
+check all faces and surface intersections across those enclosures.
+The actual GLB reader still verifies active nodes and exact target
+coordinates. Out-of-grant conversions preserve the native artifact
+instead of substituting altered geometry. Future source checks a
+non-dyadic joined corner, tolerance rejection, and a forged display.

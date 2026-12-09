@@ -21368,7 +21368,11 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "08920dc5e29ac7bad0267178760dd0812e2e7f5d",
+      "current_verified_checkpoint_before_source_update": "e1988f73cdf42b1a3ab680184ed024d736d924f2",
+      "exact_rational_character_appearance_authority": "e72cbe5d9c8002fae20f1c906c83b9d1133548ce",
+      "per_pose_exact_native_optical_seam_incidence": "f630facfac579bdfa217b0ec64a06c32872571b5",
+      "jointly_verified_exact_rational_character_seams": "e1988f73cdf42b1a3ab680184ed024d736d924f2",
+      "directed_portable_binary32_proof_for_rational_sewn_character_geometry": "Source-only exact original-to-actual-coordinate hull comparison and complete directed surface proof, followed by existing actual GLB reopen. Native exact authority is retained when proof is unavailable.",
       "anisotropic_native_rough_conductor": "621626c22bfab225775bfb41db84db168b19082a",
       "exact_indexed_planar_native_transmission": "9dd4e72cb6a6d001832801bc5523567896bfe923",
       "consistent_camera_and_bounce_lambertian_law": "4e556a5c6301eda84f643e9331b0bdfb58d7c774",
@@ -21487,7 +21491,7 @@
       "native/src/owned_codec_mechanical_normals.rs"
     ],
     "remaining_source": [
-      "K01: unverified and poorly constrained nonmatching seams, crossings without an admissible exact or signed rational projection, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
+      "K01: nonmatching seams without verifiable original correspondence, crossings without an admissible exact or signed rational projection, overlaps without coincident source planes and charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
       "E03: arbitrary protected retessellation, general nonlinear cap interiors, multi-stage fit and continuous agreement beyond admitted decoded hierarchical TRS and verified source skin",
       "E04: nonlinear gaps beyond the admitted exact polynomial profiles through degree six, general state-dependent force impact discovery and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, general configuration-dependent and independently continuous moving-frame friction, arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, spectral/volumetric transmission and general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."

@@ -784,11 +784,106 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
     b.reserve(ext)?;Ok(result)
 }
 
+// Independently enclose the original rational surface and the actual f32
+// endpoint of the conventional conversion. A valid endpoint-only triangle
+// check is not enough to preserve the exact source across rounding.
+fn rational_glb_projection(mesh:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let components=mesh["components"].as_array().ok_or("E_INTEGRITY: stitched exact body components")?;
+    if !components.iter().any(|part|part.pointer("/sourceAuthority/rationalRefinement").is_some_and(|v|!v.is_null())){
+        return Ok(Value::Null);
+    }
+    let threshold=positive(&scope["maximumCoordinateShiftMetres"])?;
+    let pair_limit=size(&scope["maximumReopenedIntersectionPairs"])?;
+    if threshold>0.01||pair_limit>16_777_216{return Err("E_LIMIT: independent rational body conversion bounds".into());}
+    b.with_live_scope(|b|{
+        let (total_points,total_faces)=components.iter().try_fold((0usize,0usize),|(vr,fr),part|->Result<_>{
+            b.charge(32,c)?;
+            let points=part["vertices"].as_array().ok_or("E_BINDING: actual stitched points")?;
+            let faces=part["triangles"].as_array().ok_or("E_BINDING: actual stitched triangles")?;
+            Ok((vr.checked_add(points.len()).ok_or("E_LIMIT: stitched point extent")?,
+                fr.checked_add(faces.len()).ok_or("E_LIMIT: stitched face extent")?))
+        })?;
+        b.reserve(u64::try_from(total_points)?.checked_mul(96)
+            .and_then(|v|v.checked_add(u64::try_from(total_faces).ok()?.checked_mul(48)?))
+            .ok_or("E_LIMIT: actual directed original and binary32 body worksets")?)?;
+        let mut points=Vec::<[Range;3]>::new();let mut faces=Vec::<[usize;3]>::new();let mut maximum_error=0f64;
+        points.try_reserve_exact(total_points)?;faces.try_reserve_exact(total_faces)?;
+        for part in components{
+            b.charge(96,c)?;
+            let displayed=part["vertices"].as_array().ok_or("E_BINDING: displayed stitched body coordinate population")?;
+            let triangles=part["triangles"].as_array().ok_or("E_BINDING: stitched exact topology")?;
+            let authority=&part["sourceAuthority"]["rationalRefinement"];
+            let rational=if authority.is_null(){None}else{
+                if authority["schema"]!="asterion.character-exact-rational-chart-refinement/1"||authority["completeDirectedShellProof"]!=true{
+                    return Err("E_BINDING: actual retained exact rational body geometry authority".into());
+                }
+                Some(authority["exactVertices"].as_array().filter(|v|v.len()==displayed.len())
+                    .ok_or("E_BINDING: every actual rational body vertex must survive conventional conversion preflight")?)
+            };
+            let base=points.len();
+            for (i,shown) in displayed.iter().enumerate(){
+                b.charge(128,c)?;
+                let shown=tuple::<3>(shown)?;
+                let bounds=if let Some(exact)=rational{
+                    b.with_live_scope(|b|{
+                        let original=RationalVertex::read(&exact[i],b,c)?;
+                        let (presentation,directed)=original.presentation(b,c)?;
+                        if presentation!=shown{return Err("E_BINDING: actual independently reopened rational presentation changed".into());}
+                        Ok(directed)
+                    })?
+                }else{shown.map(|v|[v;2])};
+                let projected=shown.map(|v|f64::from(v as f32));
+                if projected.iter().any(|v|!v.is_finite()){
+                    return Ok(json!({"state":"unavailable-body-glb-rational-projection-outside-finite-binary32"}));
+                }
+                let mut shift=Range::exact(0.);
+                let mut hull=[Range::exact(0.);3];
+                for k in 0..3{
+                    let [a,z]=bounds[k];let next=projected[k];
+                    hull[k]=Range::interval(a.min(next),z.max(next));
+                    if a==next&&z==next{continue;}
+                    let delta=Range::interval(a,z).sub(Range::exact(next));
+                    if !delta.defined{return Err("E_NUMERIC: rational-to-binary32 actual body distance enclosure".into());}
+                    shift=shift.add(Range::exact(delta.low.abs().max(delta.high.abs())));
+                }
+                if !shift.defined||shift.high>threshold{
+                    return Ok(json!({"state":"unavailable-body-glb-exact-rational-coordinate-shift","maximumAllowedShiftMetres":threshold,
+                        "actualShiftUpperMetres":shift.high}));
+                }
+                maximum_error=maximum_error.max(shift.high);
+                points.push(hull);
+            }
+            for triangle in triangles{
+                b.charge(48,c)?;
+                let row=triangle.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual stitched original triangular incidence")?;
+                let ids=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+                if ids.iter().any(|i|*i>=displayed.len()){return Err("E_BINDING: actual stitched original vertex domain".into());}
+                faces.push(ids.map(|v|base+v));
+            }
+        }
+        let mut remaining=pair_limit;
+        if !crate::owned_mechanics::verify_directed_shell_cell(&points,&faces,pair_limit,&mut remaining,b,c)?{
+            return Ok(json!({"state":"unavailable-body-glb-unresolved-exact-rational-to-binary32-surface-proof"}));
+        }
+        Ok(json!({"state":"directed-exact-rational-to-binary32-body-surface-projection",
+            "maximumExactWorldCoordinateShiftUpperMetres":maximum_error,
+            "actualDirectedProjectionPairChecks":pair_limit-remaining,"actualRetainedTriangleCount":faces.len()}))
+    })
+}
+
 fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     // Adapt the exact already checked native stitched component domain to
     // the same encoder + independent reopened-byte geometry proof. Its
     // source-lineage maps stay with the native result, never with the GLB.
     let result=b.with_live_scope(|b|->Result<(Value,Value)>{
+        let projection=rational_glb_projection(mesh,scope,b,c)?;
+        if !projection.is_null(){
+            b.reserve(1024)?;
+            if projection["state"]!="directed-exact-rational-to-binary32-body-surface-projection"{
+                return Ok((Value::Null,json!({"state":projection["state"],"sourceSurface":"exact-measured-seam",
+                    "exactRationalProjection":projection})));
+            }
+        }
         let components=mesh["components"].as_array().filter(|v|!v.is_empty()&&v.len()<=s.outputs)
             .ok_or("E_INTEGRITY: exact native stitched components for conventional export")?;
         let mut sources=Vec::new();let mut parts=Vec::new();let mut remaining_vertices=s.vertices;let mut remaining_faces=s.faces;
@@ -809,7 +904,9 @@ fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicB
             sources.push(source);
         }
         let (artifact,mut verification)=export(mesh,&parts,&sources,scope,b,c)?;
-        verification["sourceSurface"]=json!("exact-measured-seam");Ok((artifact,verification))
+        verification["sourceSurface"]=json!("exact-measured-seam");
+        if !projection.is_null(){verification["exactRationalProjection"]=projection;}
+        Ok((artifact,verification))
     })?;
     let retained=crate::native_program::value_bytes(&result.0,b.max_bytes.saturating_sub(b.live_bytes),0)?
         .checked_add(crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)
@@ -839,9 +936,6 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
             }
             let (artifact,proof)=if stitched["nativeBody"].is_null(){
                 (Value::Null,json!({"state":"unavailable-no-exact-measured-seam-surface","sourceSurface":"exact-measured-seam"}))
-            }else if stitched["hasExactRationalSourceGeometry"]==true&&stitched["nativeBody"]["components"].as_array().is_some_and(|rows|rows.iter().any(|part|
-                part.pointer("/sourceAuthority/rationalRefinement/maximumPortableProjectionErrorMetres").and_then(Value::as_f64).is_some_and(|error|error>0.))){
-                (Value::Null,json!({"state":"unavailable-body-glb-no-independent-exact-rational-to-binary32-proof","sourceSurface":"exact-measured-seam"}))
             }else{export_stitched(&stitched["nativeBody"],&s,&policy["glb"],b,c)?};
             stitched["glb"]=artifact;stitched["glbVerification"]=proof;
         }
@@ -931,6 +1025,30 @@ mod tests{
         compose(visible,bare,request,&json!({"characterForm":"fixture","registeredPoseSha256":"a".repeat(64),"bareConfigurationSha256":"b".repeat(64)}),
             &policy(),&mut Budget::new(1<<28,1<<28),&AtomicBool::new(false))
     }
+    #[test]
+    fn conventional_stitched_rational_body_publishes_only_with_a_directed_binary32_surface_proof(){
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<28,1<<28);
+        let mut mesh=json!({"frame":"world","units":"m","components":[{"id":"stitched-fixture",
+            "vertices":[[1./3.,0.,1.],[1.,0.,1.],[0.,1.,1.],[1.,-1.,1.25]],"triangles":[[0,1,2],[1,0,3]],
+            "sourceAuthority":{"rationalRefinement":{"schema":"asterion.character-exact-rational-chart-refinement/1",
+                "completeDirectedShellProof":true,"exactVertices":[
+                    {"numerators":["1","0","3"],"denominator":"3"},{"numerators":["1","0","1"],"denominator":"1"},
+                    {"numerators":["0","1","1"],"denominator":"1"},{"numerators":["4","-4","5"],"denominator":"4"}]}}}]});
+        let mut grant=policy()["glb"].clone();
+        let s=Settings::read(&policy()).unwrap();
+        let (glb,receipt)=export_stitched(&mesh,&s,&grant,&mut budget,&c).unwrap();
+        assert!(glb["bytes"]["nativeBytes"].as_array().is_some_and(|v|!v.is_empty()));
+        assert_eq!(receipt["verifiedActiveWorldRoots"],1);
+        assert_eq!(receipt["exactRationalProjection"]["state"],"directed-exact-rational-to-binary32-body-surface-projection");
+        assert!(receipt["exactRationalProjection"]["maximumExactWorldCoordinateShiftUpperMetres"].as_f64().unwrap()>0.);
+        grant["maximumCoordinateShiftMetres"]=json!(1e-10);
+        let (rejected,receipt)=export_stitched(&mesh,&s,&grant,&mut budget,&c).unwrap();
+        assert!(rejected.is_null());
+        assert_eq!(receipt["state"],"unavailable-body-glb-exact-rational-coordinate-shift");
+        mesh["components"][0]["vertices"][0][0]=json!(0.33333);
+        assert!(rational_glb_projection(&mesh,&grant,&mut budget,&c).unwrap_err().to_string().contains("presentation changed"));
+    }
+
     #[test]
     fn body_geometry_catalog_does_not_make_omitted_or_repeated_active_scene_instances_valid(){
         let c=AtomicBool::new(false);let mut budget=Budget::new(1<<16,1<<16);
