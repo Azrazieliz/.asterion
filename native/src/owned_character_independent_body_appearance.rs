@@ -9,16 +9,22 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 struct Settings{vertices:usize,faces:usize,degree:usize,bindings:usize,minimum_checks:usize,cells:usize,
-    minimum_samples:usize,compared_samples:usize,max_error:f64}
+    minimum_samples:usize,compared_samples:usize,max_error:f64,complementary_views:bool}
 impl Settings {
     fn read(value:&Value)->Result<Self>{
         if value["schema"]!="asterion.character-retained-body-appearance-policy/1"||value["captureSchema"]!="asterion.character-assembled-bare-body-appearance-check/1"{
             return Err("E_SCOPE: require an enrolled retained precise K01 body appearance field and separately measured originals".into());
         }
+        let complementary_views=match value.get("independentCoverageMode"){
+            None=>false,
+            Some(mode) if mode=="whole-face-per-view"=>false,
+            Some(mode) if mode=="each-cell-across-views"=>true,
+            Some(_)=>return Err("E_SCOPE: signed independent body material coverage mode".into()),
+        };
         let s=Self{vertices:size(&value["maximumSourceVertices"])?,faces:size(&value["maximumSourceFaces"])?,
             degree:size(&value["maximumDegree"])?,bindings:size(&value["maximumBindings"])?,minimum_checks:size(&value["minimumIndependentChecks"])?,
             cells:size(&value["coverageSubdivisions"])?,minimum_samples:size(&value["minimumSamplesPerCell"])?,
-            compared_samples:size(&value["maximumComparedSamples"])?,max_error:positive(&value["maximumHeldoutChannelError"])?};
+            compared_samples:size(&value["maximumComparedSamples"])?,max_error:positive(&value["maximumHeldoutChannelError"])?,complementary_views};
         if s.vertices>1048576||s.faces>1048576||s.degree>12||s.bindings>262144||s.minimum_checks>12
             ||!(2..=12).contains(&s.cells)||s.minimum_samples>16||s.compared_samples>4194304||s.max_error>1.{
             return Err("E_LIMIT: conservative actual body appearance source and verification extent".into());
@@ -95,7 +101,52 @@ fn referenced_captures<'a>(chart:&'a Value,field:&'a Value,pins:&mut BTreeSet<&'
     Ok(fit&&heldout)
 }
 #[derive(Default)]
-struct Check{views:usize,max_error:f64,contradiction:Value}
+struct Check{views:usize,max_error:f64,contradiction:Value,per_cell_views:Vec<u8>,minimum_cell_views:usize}
+impl Check{
+    fn add_coverage(&mut self,row:&PerView,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+        if !row.contradiction.is_null(){return Ok(0);}
+        let full=row.full==s.cells*s.cells;
+        if full{self.views+=1;}
+        if full||s.complementary_views&&row.full>0{self.max_error=self.max_error.max(row.max_error);}
+        if !s.complementary_views||row.full==0{return Ok(0);}
+        let size=2*s.cells*s.cells;
+        let retained=if self.per_cell_views.is_empty(){
+            // The accumulator survives the scoped per-capture workset.
+            let bytes=u64::try_from(size)?.checked_add(128).ok_or("E_LIMIT: retained complementary-view cell counts")?;
+            b.reserve(bytes)?;
+            self.per_cell_views=vec![0;size];
+            bytes
+        }else{0};
+        b.charge(u64::try_from(size)?.checked_mul(16).ok_or("E_LIMIT: actual independent coverage work")?,c)?;
+        for (total,&count) in self.per_cell_views.iter_mut().zip(&row.cells){
+            if count>=s.minimum_samples{
+                *total=total.checked_add(1).ok_or("E_LIMIT: distinct independent cell observation count")?;
+            }
+        }
+        let n=s.cells;
+        let mut minimum=u8::MAX;
+        // Only the n² admitted subtriangles count; boundary grid slots
+        // encoded by coverage_cell but lying outside the simplex do not.
+        for i in 0..n{for j in 0..n-i{
+            let k=2*(i*n+j);
+            minimum=minimum.min(self.per_cell_views[k]);
+            if i+j+1<n{minimum=minimum.min(self.per_cell_views[k+1]);}
+        }}
+        self.minimum_cell_views=usize::from(minimum);
+        Ok(retained)
+    }
+    fn qualifying_views(&self,s:&Settings)->usize{
+        if s.complementary_views{self.minimum_cell_views}else{self.views}
+    }
+    fn qualifies(&self,s:&Settings)->bool{
+        self.contradiction.is_null()&&self.qualifying_views(s)>=s.minimum_checks
+    }
+    fn coverage_record(&self,s:&Settings)->Value{
+        json!({"mode":if s.complementary_views{"each-cell-across-views"}else{"whole-face-per-view"},
+            "minimumIndependentChecks":s.minimum_checks,"qualifiedIndependentChecks":self.qualifying_views(s),
+            "completeIndependentViews":self.views})
+    }
+}
 struct Chart<'a>{
     source:usize,controls:Vec<Point>,status:&'a str,target_from_source:Option<[usize;3]>,
     source_weights:Option<[[[f64;2];3];3]>,restriction_error:f64,
@@ -232,7 +283,8 @@ fn compare(view:&View<'_>,native:&Geometry,eligible:&[bool],charts:&[Option<Char
         for (face,row) in local{
             b.charge(32,c)?;b.reserve(2048)?;
             let data=&mut summary[face];
-            if row.full==cells&&row.contradiction.is_null(){data.views+=1;data.max_error=data.max_error.max(row.max_error);}
+            let coverage_bytes=data.add_coverage(&row,s,b,c)?;
+            additional_evidence=additional_evidence.checked_add(coverage_bytes).ok_or("E_LIMIT: retained complementary material coverage")?;
             if !row.contradiction.is_null()&&data.contradiction.is_null(){
                 data.contradiction=json!({"capture":view.root,"first":row.contradiction});
                 let retained=crate::native_program::value_bytes(&data.contradiction,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -455,18 +507,18 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
                 b.charge(24,c)?;
                 let global=part.face_base+face;let check=&summary[global];
                 let chart=charts[global].as_ref();
-                let qualified=check.views>=s.minimum_checks&&check.contradiction.is_null()&&chart.is_some();
+                let qualified=check.qualifies(&s)&&chart.is_some();
                 part_supported+=usize::from(qualified);
                 if let Some(chart)=chart.filter(|_|qualified){
                     b.reserve(u64::try_from(num)?.checked_mul(256).ok_or("E_LIMIT: qualified retained diffuse body coefficients")?)?;
                     part_charts.push(json!({"face":face,"state":chart.status,"controls":chart.controls,"retainedSourceTriangle":chart.source,
                         "targetCornerToOriginalCorner":chart.target_from_source,"sourceBarycentricEnclosures":chart.source_weights,
                         "maximumSubtriangleCoefficientError":chart.restriction_error,
-                        "independentNewHeldoutViews":check.views,"maximumVerifiedResidual":check.max_error,"refitPerformed":false}));
+                        "independentNewHeldoutViews":check.views,"independentCoverage":check.coverage_record(&s),"maximumVerifiedResidual":check.max_error,"refitPerformed":false}));
                 }else{part_charts.push(json!({"face":face,"controls":null,"state":if !check.contradiction.is_null()
                         {"unresolved-heldout-body-appearance-disagreement"}else if chart.is_none(){"unresolved-no-exact-retained-chart"}
                         else{"unresolved-insufficient-independent-body-appearance-coverage"},
-                        "independentNewHeldoutViews":check.views,"firstDefiniteMismatch":check.contradiction}));}
+                        "independentNewHeldoutViews":check.views,"independentCoverage":check.coverage_record(&s),"firstDefiniteMismatch":check.contradiction}));}
                 local_triangles.push(native.1[global].map(|i|i-part.vertex_base));
             }
             let mut field=json!({"schema":"asterion.character-depth-diffuse-texture-field/1","component":part.id,"colorSpace":"linear-srgb",
@@ -910,8 +962,13 @@ fn composed_renderer(rig:&Value,fields:&Value,geometry:&str,source_authority:&st
                 b.charge(96,c)?;
                 if row["face"]!=json!(face){return Err("E_BINDING: actual oriented material face address changed".into());}
                 if row["controls"].is_null(){indices.push(0);continue;}
+                let coverage=&row["independentCoverage"];
+                let checks=coverage["qualifiedIndependentChecks"].as_u64().unwrap_or(0);
+                let required=coverage["minimumIndependentChecks"].as_u64().unwrap_or(0);
                 if row["state"]!="independently-reobserved-retained-material-on-actual-native-pose"||
-                    row["independentNewHeldoutViews"].as_u64().unwrap_or(0)==0||row["refitPerformed"]!=false{
+                    !matches!(coverage["mode"].as_str(),Some("whole-face-per-view"|"each-cell-across-views"))||
+                    coverage["completeIndependentViews"]!=row["independentNewHeldoutViews"]||
+                    required==0||checks<required||row["refitPerformed"]!=false{
                     return Err("E_EVIDENCE: renderer cannot convert an unverified chart into retained material".into());
                 }
                 let controls=row["controls"].as_array().filter(|v|v.len()==(degree+1)*(degree+2)/2)
@@ -1112,12 +1169,12 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
             for local in 0..part.face_count{
                 b.charge(64,c)?;
                 let i=part.face_base+local;let check=&summary[i];
-                let supported=check.views>=s.minimum_checks&&check.contradiction.is_null()&&charts[i].is_some();
+                let supported=check.qualifies(&s)&&charts[i].is_some();
                 let mut row=json!({"face":local,"state":if supported{"independently-reobserved-retained-material-on-actual-native-pose"}
                     else if !check.contradiction.is_null(){"unresolved-posed-material-disagreement"}
                     else if charts[i].is_none(){"unresolved-no-independent-rest-material"}
                     else{"unresolved-insufficient-independent-posed-material-coverage"},
-                    "sourceAuthority":provenance[local],"independentNewHeldoutViews":check.views,
+                    "sourceAuthority":provenance[local],"independentNewHeldoutViews":check.views,"independentCoverage":check.coverage_record(&s),
                     "maximumVerifiedChannelResidual":check.max_error,"firstDefiniteMismatch":check.contradiction,
                     "controls":null,"refitPerformed":false});
                 if let Some(chart)=charts[i].as_ref().filter(|_|supported){
@@ -1382,6 +1439,57 @@ mod tests{
         request["independentBodyTexturePreviewSubdivisions"]=Value::Null;
         request["bodyAppearanceBinding"]=json!({"retainedField":null,"captures":captures});
         (body,request,json!({"maximumSourceVertices":32,"maximumSourceFaces":32,"retainedAppearance":policy}),membership)
+    }
+    #[test]
+    fn complementary_originals_cover_each_cell_without_claiming_any_whole_face_view(){
+        let (body,mut request,mut policy,membership)=fixture(false,false,false);
+        policy["maximumAggregatePixels"]=json!(20_000);
+        policy["maximumAggregateEncodedBytes"]=json!(3_145_728);
+        policy["maximumComparedSamples"]=json!(20_000);
+        let mut captures=Vec::new();let mut pins=serde_json::Map::new();
+        for index in 0u16..2{
+            let (_,mut input,source,_)=fixture_at(false,false,false,index);
+            let mut capture=input["bodyAppearanceBinding"]["captures"][0].take();
+            let root=capture["evidenceRoot"].as_str().unwrap().to_string();
+            let mut pin=source["capturePins"][root.as_str()].clone();
+            let [w,h]=[88u32,48u32];
+            let f=38.;let shift=3.+f64::from(index);
+            let codes=(0..h).flat_map(|y|(0..w).map(move|x|{
+                let mut x=(f64::from(x)+0.5-shift)/f;
+                let mut y=(f64::from(y)+0.5-shift)/f;
+                // The camera is shifted in principal point, while both
+                // independently encoded views observe the same triangles.
+                if x.abs()<1e-12{x=0.;}if y.abs()<1e-12{y=0.;}
+                if x>=0.&&y>=0.&&x+y<=1.&&coverage_cell([1.-x-y,y,x],0.001,3)
+                    .is_some_and(|cell|(cell%2) as u16==index){10000+index}else{0}
+            }));
+            let depth=png(codes,w,h,image::ExtendedColorType::L16);
+            let sha=format!("{:x}",Sha256::digest(&depth));
+            capture["nativeDepth"]["encodedBytes"]=json!(depth.len());
+            capture["nativeDepth"]["sha256"]=json!(sha);
+            capture["nativeDepthInput"]["nativeBytes"]=json!(depth);
+            pin["depth"]["encodedBytes"]=capture["nativeDepth"]["encodedBytes"].clone();
+            pin["depth"]["sha256"]=capture["nativeDepth"]["sha256"].clone();
+            pins.insert(root,pin);captures.push(capture);
+        }
+        request["bodyAppearanceBinding"]["captures"]=Value::Array(captures);
+        policy["capturePins"]=Value::Object(pins);
+        let whole=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(whole["supportedBodyFaces"],0);
+        policy["independentCoverageMode"]=json!("each-cell-across-views");
+        let complementary=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(complementary["supportedBodyFaces"],1);
+        let chart=&complementary["components"][0]["charts"][0];
+        assert_eq!(chart["independentNewHeldoutViews"],0);
+        assert_eq!(chart["independentCoverage"]["qualifiedIndependentChecks"],1);
+        policy["minimumIndependentChecks"]=json!(2);
+        let insufficient=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(insufficient["supportedBodyFaces"],0);
+        let mut policy_duplicate=policy.clone();
+        policy_duplicate["minimumIndependentChecks"]=json!(1);
+        let duplicate=request["bodyAppearanceBinding"]["captures"][0].clone();
+        request["bodyAppearanceBinding"]["captures"][1]=duplicate;
+        assert!(run(&body,&request,&policy_duplicate,&membership).is_err());
     }
     #[test]
     fn direct_bare_body_pigment_uses_actual_rgbd_and_independent_heldout_not_an_equipped_chart(){

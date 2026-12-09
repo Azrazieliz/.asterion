@@ -90,6 +90,11 @@ def prepare_body_appearance(raw,membership,authorized,already_used,*,pose_replay
         "maximumCalibratedChannelUncertainty":real(raw,"maximumCalibratedChannelUncertainty",0.1),
         "maximumHeldoutChannelError":real(raw,"maximumHeldoutChannelError",1.),
     }
+    mode=raw.get("independentCoverageMode","whole-face-per-view")
+    if mode not in ("whole-face-per-view","each-cell-across-views"):
+        fail("invalid_character_body_appearance","Independent appearance coverage needs an explicit whole-face or per-cell verification policy")
+    if "independentCoverageMode" in raw:
+        policy["independentCoverageMode"]=mode
     if "maximumSharedEdgeChannelDifference" in raw:
         policy["maximumSharedEdgeChannelDifference"]=real(raw,"maximumSharedEdgeChannelDifference",1.)
     if policy["maximumCalibratedChannelUncertainty"]>=policy["maximumHeldoutChannelError"]:
