@@ -425,7 +425,7 @@ class ExecutableNativeConstructor:
                             vector_entries={role:native_entries[role] for role in ("export","export_gif","export_ugoira","export_mov")}
                             vector_entries["vector_raster"]=vector_kernel
                             codecs.append({"operation":vector_kernel,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
-                                "format":"png","frames":extent[0],"height":extent[1],"width":extent[2],
+                                "format":"png","frames":extent[0],"maximumPixels":math.prod(extent[1:]),
                                 "maximumActions":artwork["limits"]["drivers"],"maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
                                 "contract":contract(vector_kernel,["source","actions","previous"],["media","timeline","observation"],nullable=["previous"])})
@@ -437,8 +437,10 @@ class ExecutableNativeConstructor:
                                 "title":"Animate editable artwork","description":"Move chosen vector layers of an authorized saved drawing without flattening the original paths.",
                                 "actions":{"produce":{"operation":vector_operation,"mode":"creative"}},
                                 "actionLabels":{"produce":"Animate vector layers"},"inputSlots":[],"hideInstruction":True,
+                                "nativeVectorPrevious":True,
                                 "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
-                                    "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True}],
+                                    "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True,
+                                    "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])}],
                                 "parameterControls":vector_parameters,"inputDefaults":vector_input_defaults,
                                 "nativeStateRetained":True},role="executable.production")
                         phase_long=None

@@ -232,16 +232,48 @@ public final class PackageView extends View implements AutoCloseable {
             }
             JSONArray cooperation=descriptor.optJSONArray("cooperationSlots");
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.Spinner[]>> drawingControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                 JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
+                java.util.ArrayList<android.widget.Spinner[]> drawingChoices=new java.util.ArrayList<>();
+                if(slot.optBoolean("nativeVectorResultChoice"))drawingControls.put(id,drawingChoices);
                 for(int j=0;j<compatible.length();j++){
                     JSONObject offer=compatible.getJSONObject(j);android.widget.CheckBox choice=new android.widget.CheckBox(getContext());
                     String title=offer.isNull("title")?"":offer.optString("title");
                     if(title.isEmpty())title=offer.optString("profile","Knowledge")+" · "+offer.getString("namespace");
                     choice.setText(title);choice.setContentDescription(title);choices.add(choice);form.addView(choice);
-                    if(!slot.optBoolean("multiple"))choice.setOnCheckedChangeListener((button,checked)->{if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);});
+                    if(slot.optBoolean("nativeVectorResultChoice")){
+                        JSONArray drawings=offer.optJSONArray("vectorDrawingOptions");if(drawings==null)drawings=new JSONArray();
+                        final JSONArray available=drawings;
+                        android.widget.Spinner drawing=new android.widget.Spinner(getContext()),layer=new android.widget.Spinner(getContext());
+                        drawing.setContentDescription("Saved drawing");layer.setContentDescription("Layer to animate");
+                        java.util.ArrayList<String> titles=new java.util.ArrayList<>();
+                        for(int r=0;r<available.length();r++)titles.add(available.getJSONObject(r).getString("title"));
+                        if(titles.isEmpty())titles.add("No compatible saved drawing");
+                        drawing.setAdapter(new android.widget.ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_dropdown_item,titles));
+                        drawing.setVisibility(View.GONE);layer.setVisibility(View.GONE);form.addView(drawing);form.addView(layer);
+                        drawingChoices.add(new android.widget.Spinner[]{drawing,layer});
+                        drawing.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                            public void onNothingSelected(android.widget.AdapterView<?> parent){}
+                            public void onItemSelected(android.widget.AdapterView<?> parent,View value,int index,long key){
+                                JSONObject selected=available.optJSONObject(index);
+                                JSONArray layers=selected==null?null:selected.optJSONArray("layers");
+                                java.util.ArrayList<String> names=new java.util.ArrayList<>();
+                                if(layers!=null)for(int k=0;k<layers.length();k++)names.add(layers.optJSONObject(k).optString("label"));
+                                layer.setAdapter(new android.widget.ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_dropdown_item,names));
+                            }
+                        });
+                        choice.setEnabled(available.length()>0);
+                        if(!choice.isEnabled()){
+                            android.widget.TextView note=new android.widget.TextView(getContext());note.setText("No compatible saved editable drawing found.");form.addView(note);
+                        }
+                        choice.setOnCheckedChangeListener((button,checked)->{
+                            drawing.setVisibility(checked?View.VISIBLE:View.GONE);layer.setVisibility(checked?View.VISIBLE:View.GONE);
+                            if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);
+                        });
+                    }else if(!slot.optBoolean("multiple"))choice.setOnCheckedChangeListener((button,checked)->{if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);});
                 }
                 if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
                 cooperationControls.put(id,choices);
@@ -277,6 +309,12 @@ public final class PackageView extends View implements AutoCloseable {
                         JSONObject offer=compatible.getJSONObject(j),handle=new JSONObject();
                         for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding"})if(offer.has(key))handle.put(key,offer.get(key));
                         JSONObject related=slot.optJSONObject("requiredRelatedContracts");if(related!=null)for(java.util.Iterator<String> keys=related.keys();keys.hasNext();){String key=keys.next();handle.put(key,offer.getJSONObject(key));}
+                        if(slot.optBoolean("nativeVectorResultChoice")){
+                            android.widget.Spinner[] pickers=drawingControls.get(id).get(j);
+                            JSONObject drawing=offer.getJSONArray("vectorDrawingOptions").getJSONObject(pickers[0].getSelectedItemPosition());
+                            JSONObject paintLayer=drawing.getJSONArray("layers").getJSONObject(pickers[1].getSelectedItemPosition());
+                            inputs.put("drawingObject",drawing.getString("object"));inputs.put("vectorLayer",paintLayer.getInt("value"));
+                        }
                         selected.put(handle);
                     }
                     if(slot.optBoolean("required")&&selected.length()==0)throw new IOException("Choose "+slot.optString("label",id));

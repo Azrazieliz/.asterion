@@ -57,6 +57,104 @@ fn vocal_selection(voice:&Value,selection:&Value)->Result<Option<(u64,u64,Value)
     Ok(Some((a,z,window["currentRequestedHz"].clone())))
 }
 
+fn vector_card_title(value:&Value,fallback:&str)->String{
+    let title=value.as_str().unwrap_or("").trim();
+    if title.is_empty(){fallback.into()}else{title.chars().take(96).collect()}
+}
+
+impl NativeSession{
+    fn vector_result_options(&self,slot:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
+        if slot["semanticRole"]!="asterion:artwork/planar-drawing-source"||slot["multiple"]!=false
+            ||slot["requiresQuery"]!=true{return Err("E_BINDING: native editable-vector result selection".into());}
+        let maximum=slot["maximumCanvasPixels"].as_u64().ok_or("E_LIMIT: editable vector canvas pixels")?;
+        let offers=slot["offers"].as_array_mut().ok_or("E_TYPE: editable drawing source offers")?;
+        let mut live=0u64;let memory=b.limits.memory_bytes;
+        for offer in offers{
+            let mut rows=Vec::new();let mut cursor=Value::Null;let mut complete=false;
+            let mut query=cooperation_handle(offer);
+            query["kind"]=json!("objects");query["operation"]=json!("scan");query["limit"]=json!(8);
+            query["filter"]=json!({"op":"and","terms":[
+                {"op":"eq","left":{"path":"/type"},"right":{"literal":"media:image"}},
+                {"op":"eq","left":{"path":"/payload/analyticConstruction"},"right":{"literal":true}},
+                {"op":"eq","left":{"path":"/payload/parts"},"right":{"literal":[]}}]});
+            // Native query and its normal clipped lease settlement remain the
+            // authority. Never insert a result by scanning under E01 self.
+            for _ in 0..8{
+                query["cursor"]=cursor;
+                let available=memory.checked_sub(live).ok_or("E_LIMIT: retained vector result summaries")?;
+                let response=b.with_memory_cap(available,|b|self.query_metered_retained(&query,b,cancel.clone(),"local"))?;
+                let page=response["records"].as_array().ok_or("E_TYPE: actual editable-result page")?;
+                let page_extent=crate::native_program::value_bytes(&response,available,0)?;
+                for record in page{
+                    b.charge(1,0)?;
+                    let data=&record["payload"];
+                    let Some(object)=data["construction"].as_str()else{continue;};
+                    if data["nativeConstruction"]["schema"]!="asterion.analytic-drawing-state/1"||
+                        data["width"].as_u64().zip(data["height"].as_u64()).and_then(|(w,h)|w.checked_mul(h))
+                            .is_none_or(|pixels|pixels==0||pixels>maximum){continue;}
+                    let Some(layers)=data["layers"].as_array()else{continue;};
+                    let reserve=(layers.len()as u64).checked_mul(448).and_then(|n|n.checked_add(8192))
+                        .ok_or("E_LIMIT: editable layer labels")?;
+                    live=live.checked_add(reserve).filter(|n|n.checked_add(page_extent).is_some_and(|v|v<=memory))
+                        .ok_or("E_RESOURCE_EXHAUSTED: editable layer choices")?;
+                    let mut controls=Vec::new();
+                    for (at,layer) in layers.iter().enumerate(){
+                        b.charge(1,0)?;
+                        if layer["independentPlanar"]!=true||layer.get("transform").is_some_and(|x|!x.is_null())
+                            ||layer["layers"].as_array().is_some_and(|x|!x.is_empty()){continue;}
+                        let label=layer["regions"].get(0).or_else(||layer["paths"].get(0))
+                            .and_then(|path|path.get("role")).unwrap_or(&layer["id"]);
+                        controls.push(json!({"value":at+1,"label":vector_card_title(label,&format!("Layer {}",at+1))}));
+                    }
+                    if !controls.is_empty(){
+                        rows.push(json!({"object":object,"title":vector_card_title(&data["title"],&format!("Saved drawing {}",rows.len()+1)),
+                            "layers":controls}));
+                    }else{live=live.saturating_sub(reserve);}
+                }
+                complete=response["complete"]==true;
+                if complete{break;}
+                cursor=response["next"].clone();
+            }
+            offer["vectorDrawingOptions"]=json!(rows);
+            offer["vectorDrawingRosterComplete"]=json!(complete);
+        }Ok(())
+    }
+
+    fn prior_vector_options(&self,operation:&str,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let mut options=vec![json!({"label":"Create a new animation","value":""})];
+        let mut seen=BTreeSet::new();let mut cursor=Value::Null;let mut live=8192u64;
+        let memory=b.limits.memory_bytes;
+        let mut query=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),
+            "operation":"scan","kind":"objects","limit":8,
+            "filter":{"op":"and","terms":[{"op":"eq","left":{"path":"/type"},"right":{"literal":"media:animation"}},
+                {"op":"eq","left":{"path":"/payload/vectorProducer"},"right":{"literal":operation}}]}});
+        let mut accept=|record:&Value,b:&mut Budget<'_>|->Result<()>{
+            b.charge(1,0)?;
+            let data=&record["payload"];
+            if record["type"]!="media:animation"||data["vectorProducer"]!=operation{return Ok(());}
+            let id=operative::field(record,"id")?;let construction=operative::field(data,"construction")?;
+            self.retained_output_right(id,data,"local")?;
+            if !seen.contains(construction){
+                live=live.checked_add(2048+construction.len()as u64).filter(|n|*n<=memory/8)
+                    .ok_or("E_RESOURCE_EXHAUSTED: exact prior animation choices")?;
+                seen.insert(construction.to_owned());
+                options.push(json!({"label":vector_card_title(&data["title"],&format!("Retained animation {}",options.len())),
+                    "value":construction}));
+            }Ok(())
+        };
+        // Prefer currently retained ordinary results, then exact saved ones.
+        for record in self.generated.values().take(512){accept(record,b)?;}
+        for _ in 0..8{
+            query["cursor"]=cursor;
+            let response=b.with_memory_cap(memory.saturating_sub(memory/8),|b|self.query_metered(&query,b,cancel.clone()))?;
+            for record in response["records"].as_array().ok_or("E_TYPE: actual saved vector animations")?{accept(record,b)?;}
+            if response["complete"]==true{break;}
+            cursor=response["next"].clone();
+        }
+        Ok(json!({"id":"previousVectorAnimation","label":"Reopen an animation","type":"choice","default":"","options":options}))
+    }
+}
+
 impl NativeSession{
     pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<Value>,Vec<Value>)>{
         let declared=payload["cooperationSlots"].as_array();
@@ -211,8 +309,15 @@ impl NativeSession{
             if let Some(fields)=defaults.as_object(){for(name,value)in fields{supplied.insert(name.clone(),value.clone());}}
         }
         if q["operation"]=="prepare"{
-            let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            let(offers,mut cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            for slot in &mut cooperation{
+                if slot["nativeVectorResultChoice"]==true{self.vector_result_options(slot,b,cancel.clone())?;}
+            }
             let mut controls=payload["parameterControls"].clone();
+            if payload["nativeVectorPrevious"]==true{
+                controls.as_array_mut().ok_or("E_TYPE: native vector animation controls")?
+                    .push(self.prior_vector_options(&operation,b,cancel.clone())?);
+            }
             if action["selectedRetainedGeometrySurface"]==true{let _=picked_editable_geometry(self,&source,q,b)?;}
             if action["selectedRetainedVocalTake"]==true{
                 let selected=&self.view_state["selected"];

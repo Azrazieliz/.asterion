@@ -140,11 +140,12 @@ fn verify_unaffected(source:&Value,old:&[Action],current:&[Action],edited:&BTree
 
 pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&input["source"];
-    let frames=usize_value(&program["frames"])?;let w=usize_value(&program["width"])?;let h=usize_value(&program["height"])?;
+    let frames=usize_value(&program["frames"])?;let w=usize_value(&source["width"])?;let h=usize_value(&source["height"])?;
+    let maximum_pixels=usize_value(&program["maximumPixels"])?;
     let max_shift=number(&program["maximumDisplacement"])?;
     let parts=source["parts"].as_array().ok_or("E_TYPE: independent E01 parts roster")?;
     let layers=source["layers"].as_array().filter(|x|!x.is_empty()&&x.len()<=10_000).ok_or("E_TYPE: editable E01 vector layers")?;
-    if frames<2||w==0||h==0||max_shift<=0.||usize_value(&source["width"])?!=w||usize_value(&source["height"])?!=h
+    if frames<2||w==0||h==0||max_shift<=0.||w.checked_mul(h).is_none_or(|area|area>maximum_pixels)
         ||source["nativeConstruction"]["schema"]!="asterion.analytic-drawing-state/1"||!parts.is_empty(){
         return Err("E_SCOPE: independently authored E01 vector construction at the selected E04 canvas extent".into());
     }
@@ -254,7 +255,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let media=Value::Array(media);
     let mut result=json!({"media":{"shape":[1,4,frames,h,w]},"timeline":timeline,
         "observation":{"closed":closed,"nativeRasterDigests":hashes,"terminalRasterDigest":terminal,
-            "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending",
+            "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending","width":w,"height":h,
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
             "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
             "protectedPixelSamplesExactlyRechecked":protected_pixels}});
@@ -273,7 +274,7 @@ mod future {
         let source=json!({"width":24,"height":16,"background":"#000000","parts":[],
             "nativeConstruction":{"schema":"asterion.analytic-drawing-state/1"},
             "layers":[shape("moving-ink",1,"#f00000"),shape("retained-ink",15,"#00f000")]});
-        let program=json!({"frames":4,"width":24,"height":16,"maximumActions":2,"maximumDisplacement":20.});
+        let program=json!({"frames":4,"maximumPixels":384,"maximumActions":2,"maximumDisplacement":20.});
         (source,program)
     }
 

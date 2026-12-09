@@ -66,11 +66,6 @@ def vector_controls(duration,maximum_shift):
         return {"id":id,"label":label,"type":kind,"minimum":minimum,"maximum":maximum,"units":unit,"default":default}
     return [
         number("duration","Duration",duration,.001,86_400,"s"),format_control(),playback_control(),
-        {"id":"drawingObject","label":"Saved drawing ID (only if the clipped file contains several)",
-            "type":"string","default":""},
-        {"id":"previousVectorAnimation","label":"Animation to revise (optional saved construction ID)",
-            "type":"string","default":""},
-        number("vectorLayer","Layer in drawing order",1,1,10_000,"layer","integer"),
         number("vectorReachX","Horizontal movement",0.,-maximum_shift,maximum_shift,"px"),
         number("vectorReachY","Vertical movement",0.,-maximum_shift,maximum_shift,"px"),
         number("vectorAngle","Rotation at reach",0.,-360.,360.,"degrees"),
@@ -82,7 +77,8 @@ def vector_controls(duration,maximum_shift):
 
 def vector_defaults(controls):
     return {row["id"]:row["default"] for row in controls} | {
-        "instruction":"","drawingSource":None,"vectorActions":[],"task":{},"selection":None,"nativeInputs":{}}
+        "instruction":"","drawingSource":None,"drawingObject":"","previousVectorAnimation":"","vectorLayer":1,
+        "vectorActions":[],"task":{},"selection":None,"nativeInputs":{}}
 
 
 def vector_program(namespace,plan,operations):
@@ -135,7 +131,8 @@ def vector_program(namespace,plan,operations):
             revisedConstruction=T(Q("eq",previous,C(None)),C(None),previous_id),
             vectorTimeline=G(V("raster"),"/timeline"),durations=V("durations"),playback=V("playback"),
             rendererObservation=G(V("raster"),"/observation"),empiricalAcceptance=C("pending"))),
-    ],native_result("E04",namespace,plan,payload=R(native2D=C(True),vectorAnimation=C(True),frameCount=C(count),
+    ],native_result("E04",namespace,plan,payload=R(native2D=C(True),vectorAnimation=C(True),vectorProducer=C(plan["operation"]),frameCount=C(count),
+        width=G(V("raster"),"/observation/width"),height=G(V("raster"),"/observation/height"),
         timeline=G(V("raster"),"/timeline"),durations=V("durations"),playback=V("playback")),
         construction=V("construction"),encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",
         acquisition_state=C("direct-native-construction")))

@@ -939,19 +939,38 @@ function nativeCooperation(card, slot) {
     if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
     unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
   }
-  const offers = [...unique.values()], selected = new Set(), controls = [];
-  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected };
+  const offers = [...unique.values()], selected = new Set(), controls = [], drawings = [];
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, drawings };
   for (const [index, offer] of offers.entries()) {
     const row = el("label"), field = el("input"); field.type = "checkbox";
     field.onchange = () => { if (field.checked) { if (!slot.multiple) { selected.clear(); for (const other of controls) if (other !== field) other.checked = false; } selected.add(index); } else selected.delete(index); };
     controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row);
+    if (slot.nativeVectorResultChoice) {
+      const available = offer.vectorDrawingOptions || [], pane = el("div", null, "view-controls"),
+        painting = el("select"), layer = el("select");
+      painting.setAttribute("aria-label", "Saved drawing"); layer.setAttribute("aria-label", "Layer to animate");
+      for (const [index, record] of available.entries()) {
+        const option = el("option", record.title); option.value = String(index); painting.append(option);
+      }
+      const selectLayer = () => {
+        layer.replaceChildren();
+        for (const paint of available[Number(painting.value)]?.layers || []) {
+          const option = el("option", paint.label); option.value = String(paint.value); layer.append(option);
+        }
+      };
+      painting.onchange = selectLayer; selectLayer(); pane.hidden = true; pane.append(painting, layer); box.append(pane);
+      const toggle = field.onchange;
+      field.onchange = () => { toggle(); for (const [at, drawing] of drawings.entries()) if (drawing) drawing.pane.hidden = !selected.has(at); };
+      drawings[index] = { available, painting, layer, pane };
+      if (!available.length) { field.disabled = true; box.append(el("p", "No compatible saved editable drawing found.", "caption")); }
+    }
   }
   if (!offers.length) box.append(el("p", "Attach a compatible Knowledge file to make a selection.", "caption"));
   return box;
 }
 function cooperationInputs(card) {
   const result = {};
-  for (const { slot, offers, selected } of Object.values(card.taskCooperation || {})) {
+  for (const { slot, offers, selected, drawings } of Object.values(card.taskCooperation || {})) {
     if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
@@ -960,6 +979,11 @@ function cooperationInputs(card) {
       for (const key of Object.keys(slot.requiredRelatedContracts || {})) {
         if (!offer[key]) throw new Error(`The related ${key} operation is unavailable.`);
         handle[key] = offer[key];
+      }
+      if (slot.nativeVectorResultChoice) {
+        const pick = drawings[index], record = pick.available[Number(pick.painting.value)], layer = Number(pick.layer.value);
+        if (!record?.object || !record.layers?.some(option => option.value === layer)) throw new Error("Choose a saved drawing and a layer.");
+        result.drawingObject = record.object; result.vectorLayer = layer;
       }
       return handle;
     });
@@ -1066,13 +1090,16 @@ async function production(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native; if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
   const instructions = el("textarea", null, "task-instructions"); instructions.placeholder = v.instructionPlaceholder || "Describe the result you want."; instructions.setAttribute("aria-label", "Production request");
   const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
-  let cooperation = v.cooperationSlots || [];
+  let cooperation = v.cooperationSlots || [], parameters = v.parameterControls;
+  instructions.hidden = v.hideInstruction === true;
   if (bound.length && cooperation.length) {
     const [name, action] = bound[0], declaration = native(action.declaration) || {}, resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
     const prepared = await rpc(resumable ? "derivativeTask" : "derivativeAction", { ...nativePin(card), operation: "prepare", object: card.id, action: name });
-    cooperation = (prepared.taskPrompt || prepared.actionPrompt).cooperationSlots || [];
+    const prompt = prepared.taskPrompt || prepared.actionPrompt;
+    cooperation = prompt.cooperationSlots || []; parameters = prompt.parameterControls || parameters;
+    instructions.hidden = prompt.hideInstruction === true || instructions.hidden;
   }
-  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); card.taskCooperation = {}; for (const slot of cooperation) box.append(nativeCooperation(card, slot)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
+  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); card.taskCooperation = {}; for (const slot of cooperation) box.append(nativeCooperation(card, slot)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(parameters), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
     try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
       const inputs = { instruction: instructions.value, ...cooperationInputs(card) };
       if (v.producerRole) { const offer = card.taskProducer; if (!offer) throw new Error("Choose an attached executable with the required native construction role.");
