@@ -199,7 +199,10 @@ fn reopen(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Observe
 }
 pub(super) fn read_scene(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Value>>{
     reopen(doc,raw,scene,c)?.map(|observed|Ok(json!({"camera":observed.view.native()?,"aspectRatio":observed.view.aspect,
-        "cameraDolly":observed.dolly.value()}))).transpose()
+        "cameraDolly":observed.dolly.value(),
+        "decodedOpticalExtent":observed.view.extent,
+        "decodedOpticalUnit":if observed.view.ortho{"metres"}else{"radians"},
+        "decodedPerspectiveFieldKeysRadians":observed.raw_lens}))).transpose()
 }
 
 fn append(doc:&mut Value,tail:&mut Vec<u8>,base:usize,samples:&[f32],kind:&str,width:usize)->Result<usize>{

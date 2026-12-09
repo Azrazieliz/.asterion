@@ -599,9 +599,30 @@ mod future_raster_parity_source{
         assert_eq!(span["state"],"certified-continuous-affine-camera-projection");
         assert_eq!(span["sameVisibleCalibrationAnchorOrdinalsThroughout"],json!([0,1,2,3]));
         assert_eq!(span["continuousRasterEquivalence"],false);
-        let wrong_family=observe(&moving,&moved_bytes,&interval_policy,&mut b,&c).unwrap();
-        assert_eq!(wrong_family["state"],"observed-conventional-raster-disagreement");
-        assert_eq!(wrong_family["productionCameraContinuousProjection"]["matched"],false);
+        let rotation=observe(&moving,&moved_bytes,&interval_policy,&mut b,&c).unwrap();
+        assert_eq!(rotation["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        let curved=&rotation["productionCameraContinuousProjection"];
+        assert_eq!(curved["state"],"certified-continuous-shared-rotation-camera-projection");
+        assert_eq!(curved["directedShortestArcCells"],1);
+        assert_eq!(curved["sameVisibleCalibrationAnchorOrdinalsThroughout"],json!([0,1,2,3]));
+        assert_eq!(curved["continuousRasterEquivalence"],false);
+
+        // A genuine standard camera rotation makes an unsampled excursion
+        // out of the calibration volume. Identical native and reopened
+        // sampled pixels must not substitute for the whole-span witness.
+        let mut excursion=moving.clone();
+        let diagonal=f64::from(std::f32::consts::FRAC_1_SQRT_2);
+        excursion["explicitNativeViewCamera"]["dolly"]=json!({"schema":"asterion.native-camera-transform-track/1",
+            "times":[a,{"numerator":1,"denominator":4},m,z],
+            "positions":[[0.,0.,3.],[0.0625,0.,3.],[0.125,0.,3.],[0.25,0.,3.]],
+            "orientations":[[0.,0.,0.,1.],[0.,diagonal,0.,diagonal],[0.,0.,0.,1.],[0.,0.,delta,w]],
+            "verticalFovDegrees":[55.,56.25,57.5,60.],"interpolation":"linear"});
+        let (excursion_bytes,_)=super::super::glb(&excursion,&mut b,&c).unwrap();
+        let discrete=observe(&excursion,&excursion_bytes,&camera_policy,&mut b,&c).unwrap();
+        assert_eq!(discrete["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        let bounded=observe(&excursion,&excursion_bytes,&interval_policy,&mut b,&c).unwrap();
+        assert_eq!(bounded["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(bounded["productionCameraContinuousProjection"]["matched"],false);
         let mut another_camera=moving.clone();
         another_camera["explicitNativeViewCamera"]["camera"]["far"]=json!(10.003);
         let (another_bytes,_)=super::super::glb(&another_camera,&mut b,&c).unwrap();

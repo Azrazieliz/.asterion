@@ -1,8 +1,8 @@
-//! A directed whole-path enclosure of fixed-basis affine production
-//! cameras. This certifies the ideal projective laws defined by the
+//! A directed whole-path enclosure for affine camera eye/optical curves
+//! with fixed or exactly shared shortest-arc orientation. It certifies the ideal projective laws defined by the
 //! original and reopened keys; it is not continuous raster equivalence.
-use super::{Camera,Limits,Observation,Point,Value, json,sub,cross,dot,length};
-use crate::{owned_inference::Budget,owned_mechanics::interval::{Range,sine_cosine},
+use super::{Camera,Limits,Observation,Point,Value,json,number,sub,cross,dot,length};
+use crate::{owned_inference::Budget,owned_mechanics::interval::{Range,atan2_range,sine_cosine,sqrt_range},
     scene_camera_dolly::{Dolly,Interpolation,Key},Result};
 use std::sync::atomic::AtomicBool;
 
@@ -19,20 +19,95 @@ fn keys(model:&Camera,p:Point,eyes:[Key;2])->[[Range;2];3]{
     [model.right,model.up,model.forward].map(|axis|eyes.map(|key|(0..3).fold(Range::exact(0.),|sum,i|
         sum.add(Range::exact(p[i]).sub(Range::exact(f64::from(key.eye[i]))).mul(Range::exact(axis[i]))))))
 }
+type Quaternion=[Range;4];
+type Axes=[[Range;3];3];
+fn norm<const N:usize>(v:[Range;N],b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    sqrt_range(v.into_iter().fold(Range::exact(0.),|sum,x|sum.add(x.square())),b,c)
+}
+fn normalize(q:[f32;4],b:&mut Budget,c:&AtomicBool)->Result<Quaternion>{
+    let q=q.map(|x|Range::exact(f64::from(x)));
+    let n=norm(q,b,c)?;
+    if !n.defined||n.low<=0.{return Err("E_EVIDENCE: directed camera quaternion length is not strictly positive".into());}
+    Ok(q.map(|v|v.div(n)))
+}
+#[derive(Clone,Copy)]
+enum Arc{Static(Quaternion),Shortest{origin:Quaternion,tangent:Quaternion,angle:Range}}
+impl Arc{
+    fn read(initial:[f32;4],terminal:[f32;4],b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let a=normalize(initial,b,c)?;
+        if initial==terminal||initial==terminal.map(|v|-v){return Ok(Some(Self::Static(a)));}
+        let mut z=normalize(terminal,b,c)?;
+        let mut cosine=(0..4).fold(Range::exact(0.),|sum,i|sum.add(a[i].mul(z[i])));
+        if cosine.defined&&cosine.high<0.{z=z.map(Range::neg);cosine=cosine.neg();}
+        // Do not guess the shortest-arc sign at a half turn, or equate
+        // a practically coincident arc with a different near-zero law.
+        if !cosine.defined||cosine.low<=1e-6||cosine.high>=1.-1e-10{return Ok(None);}
+        let tangent:Quaternion=std::array::from_fn(|i|z[i].sub(a[i].mul(cosine)));
+        let sine=norm(tangent,b,c)?;
+        if !sine.defined||sine.low<=0.{return Ok(None);}
+        let angle=atan2_range(sine,cosine,b,c)?;
+        if !angle.defined||angle.low<=0.||angle.high>=std::f64::consts::FRAC_PI_2{return Ok(None);}
+        Ok(Some(Self::Shortest{origin:a,tangent:tangent.map(|v|v.div(sine)),angle}))
+    }
+    fn axes(self,u:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Axes>{
+        let q=match self{
+            Self::Static(q)=>q,
+            Self::Shortest{origin,tangent,angle}=>{
+                let angular=angle.mul(Range::interval(u[0],u[1]));
+                let phase=if angular.defined{Range::interval(angular.low.max(0.),angular.high)}else{angular};
+                // Actual owned camera interpolation follows this
+                // normalized great circle. Enclose real sine/cosine
+                // monotonically over this strictly resolved shortest arc.
+                let at=|point:f64,cosine:bool,b:&mut Budget|sine_cosine(Range::exact(point),cosine,b,c);
+                let sine=Range::interval(at(phase.low,false,b)?.low,at(phase.high,false,b)?.high);
+                let cosine=Range::interval(at(phase.high,true,b)?.low,at(phase.low,true,b)?.high);
+                std::array::from_fn(|i|origin[i].mul(cosine).add(tangent[i].mul(sine)))
+            }
+        };
+        let [x,y,z,w]=q;
+        let k=Range::exact(2.);let one=Range::exact(1.);
+        let diagonal=|a:Range,b:Range|one.sub(k.mul(a.square().add(b.square())));
+        let off=|a:Range,b:Range,c:Range,d:Range,negative:bool|{
+            let other=c.mul(d);
+            k.mul(a.mul(b).add(if negative{other.neg()}else{other}))
+        };
+        Ok([[diagonal(y,z),off(x,y,w,z,false),off(x,z,w,y,true)],
+            [off(x,y,w,z,true),diagonal(x,z),off(y,z,w,x,false)],
+            [off(x,z,w,y,false).neg(),off(y,z,w,x,true).neg(),diagonal(x,y).neg()]])
+    }
+}
+fn rotated_pair(axes:Axes,point:Point,old:[Key;2],new:[Key;2],u:[f64;2])->([Range;3],[Range;3],[Range;3]){
+    let eye=|ends:[Key;2],i:usize|ends.map(|key|Range::exact(f64::from(key.eye[i])));
+    let a:[Range;3]=std::array::from_fn(|i|Range::exact(point[i]).sub(affine(eye(old,i),u)));
+    let z:[Range;3]=std::array::from_fn(|i|Range::exact(point[i]).sub(affine(eye(new,i),u)));
+    let eye_difference:[Range;3]=std::array::from_fn(|i|affine(differ(eye(new,i),eye(old,i)),u));
+    let rotated=|displacement:[Range;3]|axes.map(|axis|(0..3).fold(Range::exact(0.),|sum,i|sum.add(axis[i].mul(displacement[i]))));
+    // Both lanes have the same proven interpolation, so the common
+    // affine world point cancels before applying the angular envelope.
+    (rotated(a),rotated(z),rotated(eye_difference))
+}
 fn clip(r:Range,lo:f64,hi:f64)->bool{r.defined&&r.low>lo&&r.high<hi}
 fn differ(a:[Range;2],z:[Range;2])->[Range;2]{std::array::from_fn(|i|a[i].sub(z[i]))}
 fn lens(camera:&Camera,ends:[Key;2])->[Range;2]{
     ends.map(|k|Range::exact(k.fov.map(f64::from).unwrap_or(camera.lens)))
 }
-fn half_angle(degrees:Range)->Range{
+fn pi()->Range{
     // Adjacent IEEE-754 values bracketing the mathematical constant pi.
-    degrees.mul(Range::interval(f64::from_bits(0x4009_21fb_5444_2d18),f64::from_bits(0x4009_21fb_5444_2d19)))
-        .div(Range::exact(360.))
+    Range::interval(f64::from_bits(0x4009_21fb_5444_2d18),f64::from_bits(0x4009_21fb_5444_2d19))
+}
+fn half_angle(degrees:Range)->Range{degrees.mul(pi()).div(Range::exact(360.))}
+fn decoded_lens(value:&Value,perspective:bool,animated:bool,index:usize)->Result<Range>{
+    if value["decodedOpticalUnit"]!=(if perspective{"radians"}else{"metres"}){
+        return Err("E_BINDING: independent conventional camera needs its original binary optical units".into());
+    }
+    let raw=if animated{&value["decodedPerspectiveFieldKeysRadians"][index]}else{&value["decodedOpticalExtent"]};
+    let raw=Range::exact(number(raw)?);
+    Ok(if perspective{raw.mul(Range::exact(180.)).div(pi())}else{raw})
 }
 #[derive(Clone,Copy)]
 struct Gain{a:Range,z:Range,difference:Range}
-fn gain(source:&Camera,decoded:&Camera,old:[Key;2],new:[Key;2],u:[f64;2],height:u32,b:&mut Budget,c:&AtomicBool)->Result<Gain>{
-    let one=lens(source,old);let two=lens(decoded,new);
+fn gain(source:&Camera,old:[Key;2],decoded_lens:[Range;2],u:[f64;2],height:u32,b:&mut Budget,c:&AtomicBool)->Result<Gain>{
+    let one=lens(source,old);let two=decoded_lens;
     let extent_a=affine(one,u);let extent_z=affine(two,u);
     let d=affine(differ(one,two),u);
     let h=Range::exact(f64::from(height));
@@ -64,16 +139,18 @@ fn gain(source:&Camera,decoded:&Camera,old:[Key;2],new:[Key;2],u:[f64;2],height:
 
 #[derive(Clone,Copy,Default)]
 struct Cell{mask:u64,pixel:f64,depth:f64}
-fn cell(observer:&Observation,a:&Camera,z:&Camera,old:[Key;2],new:[Key;2],u:[f64;2],carried:u64,
+fn cell(observer:&Observation,a:&Camera,z:&Camera,old:[Key;2],new:[Key;2],u:[f64;2],carried:u64,rotation:Option<Arc>,decoded_lens:[Range;2],
     profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Cell>{
-    let gain=gain(a,z,old,new,u,profile.height,b,c)?;
+    let gain=gain(a,old,decoded_lens,u,profile.height,b,c)?;
+    let rotating_axes=rotation.map(|arc|arc.axes(u,b,c)).transpose()?;
     let mut result=Cell::default();
     for (i,p) in observer.points.iter().enumerate(){
         if carried&(1u64<<i)==0{continue;}
         b.charge(896,c)?;
-        let x=keys(a,*p,old);let y=keys(z,*p,new);
-        let x_ax=x.map(|k|affine(k,u));let y_ax=y.map(|k|affine(k,u));
-        let diff:[Range;3]=std::array::from_fn(|j|affine(differ(x[j],y[j]),u));
+        let (x_ax,y_ax,diff)=if let Some(axes)=rotating_axes{rotated_pair(axes,*p,old,new,u)}else{
+            let x=keys(a,*p,old);let y=keys(z,*p,new);
+            (x.map(|k|affine(k,u)),y.map(|k|affine(k,u)),std::array::from_fn(|j|affine(differ(x[j],y[j]),u)))
+        };
         let dx=x_ax[2];let dy=y_ax[2];
         if !clip(dx,a.near,a.far)||!clip(dy,z.near,z.far)||abs(diff[2])>observer.policy.depth{continue;}
         let mut screen_error=Range::exact(0.);
@@ -129,14 +206,18 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
     b.charge(u64::try_from(total)?.checked_mul(128).ok_or("E_LIMIT: reopened camera interval readback")?,c)?;
     let old=Dolly::read(source_track,c)?;let new=Dolly::read(wire_track,c)?;
     if old.interpolation!=Interpolation::Linear||new.interpolation!=Interpolation::Linear||
-        old.has_orientation()||new.has_orientation()||old.has_lens()!=new.has_lens()||na!=nz{
-        return Ok(unavailable("needs independently bound common exact clocks and fixed-basis affine translation/lens tracks"));
+        old.has_orientation()!=new.has_orientation()||old.has_lens()!=new.has_lens()||na!=nz{
+        return Ok(unavailable("needs independently bound common exact clocks and affine eye/lens tracks with fixed or exactly shared shortest-arc orientation"));
     }
+    let rotating=old.has_orientation();
     for (a,z) in old.keys.iter().zip(&new.keys){
         b.charge(64,c)?;
         let [n,d]=a.rational;let [nn,dd]=z.rational;
         if u128::from(n)*u128::from(dd)!=u128::from(nn)*u128::from(d){
             return Ok(unavailable("actual original and reopened camera interpolation knots differ"));
+        }
+        if a.orientation!=z.orientation{
+            return Ok(unavailable("actual reopened quaternion knots differ from the original in a rotating span"));
         }
     }
     let normalized=|raw:&Value|crate::scene_asset::NativeView::from_value(&json!({"camera":raw})).map(|view|view.value());
@@ -152,14 +233,19 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
     let magnitude=|a:Point,z:Point|abs((0..3).fold(Range::exact(0.),|sum,j|
         sum.add(Range::exact(abs(Range::exact(a[j]).sub(Range::exact(z[j])))))));
     let mut eye_bound=0f64;let mut lens_bound=0f64;
-    let axis_bound=[(a.right,z.right),(a.up,z.up),(a.forward,z.forward)].into_iter().map(|(x,y)|magnitude(x,y)).fold(0.,f64::max);
+    let axis_bound=if rotating{0.}else{
+        [(a.right,z.right),(a.up,z.up),(a.forward,z.forward)].into_iter().map(|(x,y)|magnitude(x,y)).fold(0.,f64::max)
+    };
     let clip_bound=abs(Range::exact(a.near).sub(Range::exact(z.near))).max(abs(Range::exact(a.far).sub(Range::exact(z.far))));
-    for (x,y) in old.keys.iter().zip(&new.keys){
+    if new.has_lens()&&reopened["decodedPerspectiveFieldKeysRadians"].as_array().is_none_or(|v|v.len()!=nz){
+        return Err("E_BINDING: complete raw scalar lens accessor is absent from the reopened production camera".into());
+    }
+    for (i,(x,y)) in old.keys.iter().zip(&new.keys).enumerate(){
         b.charge(96,c)?;
         eye_bound=eye_bound.max(magnitude(x.eye.map(f64::from),y.eye.map(f64::from)));
         let first=x.fov.map(f64::from).unwrap_or(a.lens);
-        let last=y.fov.map(f64::from).unwrap_or(z.lens);
-        lens_bound=lens_bound.max(abs(Range::exact(first).sub(Range::exact(last))));
+        let last=decoded_lens(reopened,z.perspective,new.has_lens(),i)?;
+        lens_bound=lens_bound.max(abs(Range::exact(first).sub(last)));
     }
     let lens_limit=if a.perspective{observer.policy.lens}else{observer.policy.height};
     if eye_bound>observer.policy.eye||axis_bound>observer.policy.basis||clip_bound>observer.policy.frustum||lens_bound>lens_limit{
@@ -168,7 +254,16 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
     let mut visited=0usize;let mut certified=0usize;
     let(mut pixel,mut depth)=(0f64,0f64);
     let mut common=u64::MAX>>(64-observer.points.len());
-    for (x,y) in old.keys.windows(2).zip(new.keys.windows(2)){
+    let mut actually_rotating=0usize;
+    for (i,(x,y)) in old.keys.windows(2).zip(new.keys.windows(2)).enumerate(){
+        let encoded_lens=[decoded_lens(reopened,z.perspective,new.has_lens(),i)?,decoded_lens(reopened,z.perspective,new.has_lens(),i+1)?];
+        let arc=if let (Some(a),Some(z))=(x[0].orientation,x[1].orientation){
+            let Some(arc)=Arc::read(a,z,b,c)? else{
+                return Ok(unavailable("an actual shortest camera arc is unresolved near the hemisphere cut or coincident-key boundary"));
+            };
+            actually_rotating+=usize::from(matches!(arc,Arc::Shortest{..}));
+            Some(arc)
+        }else{None};
         let mut work=[([0.,0.],0u8);14];
         work[0]=([0.,1.],0);let mut pending=1;
         while pending>0{
@@ -178,7 +273,7 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
                 return Ok(unavailable("signed continuous camera interval check allowance was exhausted"));
             }
             visited+=1;b.charge(128+u64::from(common.count_ones())*160,c)?;
-            let report=cell(observer,&a,&z,[x[0],x[1]],[y[0],y[1]],u,common,profile,b,c)?;
+            let report=cell(observer,&a,&z,[x[0],x[1]],[y[0],y[1]],u,common,arc,encoded_lens,profile,b,c)?;
             if report.mask.count_ones()as usize>=observer.policy.minimum_visible&&volume(&observer.points,report.mask)?{
                 common&=report.mask;certified+=1;
                 pixel=pixel.max(report.pixel);depth=depth.max(report.depth);
@@ -190,13 +285,15 @@ pub(super) fn evaluate(observer:&Observation,source:&Value,reopened:&Value,profi
             }
         }
     }
-    Ok(json!({"state":"certified-continuous-affine-camera-projection","matched":true,
+    Ok(json!({"state":if rotating{"certified-continuous-shared-rotation-camera-projection"}else{"certified-continuous-affine-camera-projection"},
+        "matched":true,"directedShortestArcCells":actually_rotating,
+        "rotationCertificate":if rotating{Some("identical exact decoded quaternion knots and directed common great-circle projection")}else{None},
         "clockCells":na-1,"certifiedIntervalLeaves":certified,"intervalChecks":visited,
         "sameVisibleCalibrationAnchorOrdinalsThroughout":(0..observer.points.len()).filter(|&i|common&(1u64<<i)!=0).collect::<Vec<_>>(),
         "maximumDirectedEyeDisplacementUpperMetres":eye_bound,"maximumDirectedAxisChordUpper":axis_bound,
         "maximumDirectedClipPlaneDisplacementUpperMetres":clip_bound,
-        "maximumDirectedLensDisplacementUpper":lens_bound,"lensDisplacementUnit":if a.perspective{"degrees"}else{"metres"},
+        "maximumDirectedLensDisplacementUpper":lens_bound,"decodedOpticalCoefficients":"actual glTF binary lens keys or static frustum extent","lensDisplacementUnit":if a.perspective{"degrees"}else{"metres"},
         "maximumDirectedAnchorPixelErrorUpperBound":pixel,"maximumDirectedCameraDepthErrorUpperMetres":depth,
         "continuousRasterEquivalence":false,
-        "scope":"ideal continuous fixed-basis projection of common world anchors, with directed enclosures of the original and reopened camera curve coefficients"}))
+        "scope":"ideal continuous projection of common world anchors with directed enclosures of the actual original and reopened camera curves"}))
 }
