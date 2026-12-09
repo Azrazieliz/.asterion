@@ -949,6 +949,8 @@ def install_silhouette_hull(assembly, character, authorized):
                 editable_semantic_operation=assembly.operation(operation)),
             ordinary_contract("character","surface-correspond-reconstructed-features",["request"],
                 ["state","scope","source","regions","faceBindings","sourceObservations","receiverTrainingRequired","canonicalMutation"]))
+        from .knowledge_character_semantic_publication import install_publication
+        install_publication(assembly,semantic["layers"],rows)
     attach=source.get("appearanceOnRetainedMetricSurface",False)
     if type(attach) is not bool:
         fail("invalid_character_hull","Choose typed retained metric appearance authority")
