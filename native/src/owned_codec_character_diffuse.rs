@@ -115,3 +115,33 @@ pub(crate) fn project(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<V
         "geometryAndNativeOwnerUnchanged":true,"nativeLightingTransportEquivalence":false});
     Ok(Some(result))
 }
+
+#[cfg(test)]
+mod future_conventional_diffuse{
+    use super::*;
+    #[test]
+    fn exact_frozen_native_affine_coefficients_reopen_as_actual_glb_colors()->Result<()>{
+        let mut mesh=json!({"space":"world","deformation":"final","joints":[],"nativeCharacterSource":{
+            "receiverTrainingRequired":false,"measuredWholeBodyClaim":false,"affectsPose":false,"rigCatalogDigest":null},
+            "materials":[{"nativeDiffuseReflectance":{"schema":"asterion.native-triangular-bernstein-diffuse/1","degree":1,
+                "controlsLinearRGB":[[0.,0.,1.],[0.,1.,0.],[1.,0.,0.]]}}],
+            "components":[{"id":"body","material":0,"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],
+                "triangles":[[0,1,2]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"uv":[[0.,0.],[1.,0.],[0.,1.]]}],
+            "extras":{}});
+        mesh["extras"][REQUEST]=json!("exact-constant-or-affine-native-triangle-diffuse");
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<30);
+        let (bytes,_)=super::super::glb(&mesh,&mut b,&c)?;
+        let decoded=gltf::Gltf::from_slice(&bytes)?;
+        let mesh_primitive=decoded.meshes().next().unwrap().primitives().next().unwrap();
+        let read=mesh_primitive.reader(|_|decoded.blob.as_deref());
+        let actual=read.read_colors(0).unwrap().into_rgba_f32().collect::<Vec<_>>();
+        assert_eq!(actual,vec![[1.,0.,0.,1.],[0.,1.,0.,1.],[0.,0.,1.,1.]]);
+        assert_eq!(mesh_primitive.material().pbr_metallic_roughness().base_color_factor(),[1.;4]);
+        assert!(mesh["components"][0]["colors"].is_null());
+        assert!(mesh["materials"][0]["base_color"].is_null());
+        mesh["materials"][0]["nativeDiffuseReflectance"]["degree"]=json!(2);
+        mesh["materials"][0]["nativeDiffuseReflectance"]["controlsLinearRGB"]=json!(vec![[0.5;3];6]);
+        assert!(super::super::glb(&mesh,&mut b,&c).err().unwrap().to_string().contains("higher-order frozen K01 diffuse"));
+        Ok(())
+    }
+}
