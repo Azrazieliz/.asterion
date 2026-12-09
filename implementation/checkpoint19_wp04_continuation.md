@@ -5858,3 +5858,33 @@ and still bind the independently reopened cap. Signed pose/rig budgets
 govern the admitted extent. The authored six-influence counterexample
 refuses a rank-deficient original. General nonlinear constitutive
 deformation and actual held-out product acceptance remain open.
+
+## WP04 bounded connected advances — 2026-12-09
+
+Verified substantive source checkpoint: `aac53565f174f4f102321d962c0cfa0cff275aa6`, tree `1cf152a1ca3129ef6a6c656bdd91975c57427e7b`. The specialist branch already contained `52dcb72c866a7a28823884986da1d7cfd1cae5f6` when resumed. WP09 remains unchanged at `1682607deec030a3fd6dbe8dabcad02765bf2fdc`. No build, test, CI dispatch, execution, acquisition, migration or qualification was performed.
+
+### WP04-acquired-signed-cubic-cap-fields
+
+Commits: `1c5d1b5a1375a3d253848ec6462573a75ea8ef14`, `52dcb72c866a7a28823884986da1d7cfd1cae5f6`, `eeca5d6166c2a47818d96c83d9a3baff189c1f17`.
+
+The original acquired nonlinear cap implementation is now extended from signed translation quadratic and coupled terms to finite degree-one-through-three monomials of local translation and positive scale. The actual fitted cap morph fields, preserved signed baseline skinning, exact cubic Hermite playback coefficients and endpoint derivatives, directed native interval deformation and reopened conventional accessor observations share the same driver basis. Existing quadratic fields retain their legacy route. Source fixtures include measured cubic terms, scale-domain failures, altered tangents and duplicate terms; they are not executed.
+
+**Source still open:** Acquired rotational and higher-order deformation, general constitutive mechanisms, multistage fit, arbitrary protected retessellation and broader continuous posed-domain witnesses remain open. No D09 acceptance is claimed.
+
+### WP04-conserved-whole-cell-wet-topology
+
+Commits: `80117838d408ba2db6e0d5642533013cc7145070`, `5dda37bc6893790adc2e361e794b65d847c77bf3`, `30dbe2f634f0044f9220ab450d01a68e63fcecff`, `fdd6f274645ce6bcb3fd49004268c93470236ec5`, `aac53565f174f4f102321d962c0cfa0cff275aa6`.
+
+The original wet-centre triangle-complex route is retained. The whole-cell route binds four original vertices and two nonoverlapping oriented triangles per finite-volume cell to its exact planar lattice and solved elevation, retains isolated wet cells, computes directed area/volume enclosures and oriented displayed shoreline edges, and independently compares original/native/conventional positions, indices, and exclusive MASK controls. Static review corrected the source authority boundary: only a borrowed actual solved footprint record reaches fluid-only swept collision verification; arbitrary authored internal sheet exemptions are rejected. Shared projected borders are not claimed as solid exclusions or load-bearing contacts. A real direct/staged solver fixture covers dry entry, resumed record equivalence and adverse incidence; unexecuted.
+
+**Source still open:** General continuous subcell fronts, arbitrary shoreline geometry, physical periodic seam topology, displaced-volume moving solid/liquid coupling and independent sustained load/friction across changing contact features remain open.
+
+### WP04-observed-affine-animation-feature-continuity
+
+Commits: `8dd7235241b7a45e6f0e8b1c4549593afc7276e5`.
+
+Independent feature tracking accepts explicitly calibrated nonsingular signed dyadic affine matrices and searches complete transformed patch support in actual raster data. Directed bilinear comparisons, uniqueness across centres and matrices, allowed matrix transitions, actual window frontier persistence and repeated phase-cut correspondence retain the original independent source pins. Shear, rotation, scale and invalid transition source fixtures are authored but not executed.
+
+**Source still open:** This is a calibrated visible-patch correspondence mechanism, not general learned generation, arbitrary nonaffine appearance continuity, reidentification across occlusion, arbitrary-window closure or D24 acceptance.
+
+ASRC-008, ASRC-012 and ASRC-013 remain open in their assigned WP04 portions. The full frozen qualification scenarios and remaining K01, K06, E03 and E04 obligations are not discharged by these bounded advances. Integration is intentionally deferred until actual WP04 source closure. Empirical acceptance remains separate and pending authorization.
