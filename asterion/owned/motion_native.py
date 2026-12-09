@@ -154,6 +154,11 @@ def mechanical_schema(limits):
         "searchDistanceMetres":positive,"maximumProjectionMismatchMetres":positive,
         "continuousGapToleranceMetres":nonnegative,
     })
+    schema["properties"]["deformableSurfaces"]["items"]["properties"]["contactInduction"]["properties"].update({
+        "rediscoverEachStep":{"type":"boolean"},
+        "minimumPredictorSamples":{**integer_,"minimum":3,"maximum":17},
+        "sweptBroadPhasePaddingMetres":nonnegative,
+    })
     schema["properties"]["viscousMetric"]={"oneOf":[{"type":"null"},object_schema({
         "schema":{"const":"asterion.native-mixed-inertial-viscous-metric/1"},
         "diagonalMassKg":arr(nonnegative,limits["coordinates"],1),
@@ -542,7 +547,9 @@ def realization_functions(namespace,plan,entries):
             and not (continuous_config.get("forceBalance") or {}).get("requireFiniteLoadSupportWindows")}
     material_plan={"op":"geometry.assemble-attached-material","scene":var("scene"),"geometry":var("geometry"),
         "unboundRestGeometry":call("surface.geometry",var("scene"),merge(motion,record(bindings=const([])))),
-        "profiles":var("material_profiles"),"policy":const(material_policy)}
+        "profiles":var("material_profiles"),"policy":merge(const(material_policy),record(
+            allowNativeBodyContactRediscovery=and_(compare("eq",get(motion,"/periodic"),const(False)),
+                compare("eq",get(motion,"/viscousMetric",None),const(None)))))}
     functions["motion.prepare-receiver"] = function(["scene","motion","sources"],bind([
         ("geometry",call("surface.geometry",var("scene"),motion)),
         ("material_profiles",get(motion,"/deformableSurfaces",[])),
@@ -551,6 +558,9 @@ def realization_functions(namespace,plan,entries):
                     and all(type(mechanics.get(k)) is int and mechanics[k]>0 for k in material_limits)),
                 compare("eq",get(motion,"/liquidChannel",None),const(None))),
                 material_plan,"actual-deformable-surface-requires-original-continuous-collision-and-an-independent-solid-solver"))),
+        ("swept_material",get(var("materials"),"/sweptBodyContacts",None)),
+        ("geometry",branch(compare("gt",length(get(var("swept_material"),"/profiles",[])),const(0)),
+            merge(var("geometry"),record(sweptBodyContacts=var("swept_material"))),var("geometry"))),
         ("motion",merge(motion,record(collisionGeometry=var("geometry"),attachedMaterialCompilation=var("materials")))),
         ("receiver",branch(compare("eq",length(var("sources")),const(0)),const(None),call("motion.receiver-state",var("scene"),motion,
             record(producer=record(namespace=const(namespace),revision={"op":"input","path":"/revision"},operation=const(plan["operation"])),

@@ -284,6 +284,25 @@ pub(super) fn event_flight(program:&Value,inputs:&Value,terminal:&[f64],b:&mut B
     integrate(program,inputs,b,c,true,None,Some(terminal))
 }
 fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>)->Result<Value>{
+    use super::deformable_surface::rediscovery;
+    if !rediscovery::enrolled(inputs){return integrate_owned_rows(program,inputs,b,c,verify_continuous,staged,event_terminal);}
+    if !verify_continuous||event_terminal.is_some(){
+        return Err("E_SCOPE: moving garment/body rediscovery requires verified original path, not unobserved trial or bounded event override".into());
+    }
+    let result=b.with_live_scope(|b|{
+        let (actual,receipt)=rediscovery::prepare(inputs,program,b,c)?;
+        let mut solved=integrate_owned_rows(program,&actual,b,c,true,staged,None)?;
+        if solved["state"]!="yielded"{
+            let retained=if staged.is_some(){&mut solved["solution"]}else{&mut solved};
+            if retained["continuousVerification"]["geometry"]["state"]!="proved"{retained["converged"]=Value::Bool(false);}
+            retained["integration"]["deformableBodyContactRediscovery"]=receipt;
+        }
+        Ok(solved)
+    })?;
+    let retained=super::held(&result,b,c)?;b.reserve(retained)?;Ok(result)
+}
+
+fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>)->Result<Value>{
     b.charge(1,c)?;let rows=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual mechanical coordinate state")?;let n=rows.len();
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;

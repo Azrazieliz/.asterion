@@ -5,6 +5,8 @@ use super::{bytes,copy,expression,held,real,size,Budget,Result,Value};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
+#[path="owned_mechanics_deformable_body_rediscovery.rs"]pub(super) mod rediscovery;
+
 type Vector=[f64;3];
 type Terms=[Value;3];
 type Key<'a>=(&'a str,usize);
@@ -180,7 +182,7 @@ impl SurfaceBounds{
         super::interval::Range::exact(self.lo[i]).sub(super::interval::Range::exact(reach)).low<=z.hi[i]&&
         super::interval::Range::exact(self.hi[i]).add(super::interval::Range::exact(reach)).high>=z.lo[i])}
 }
-fn rest_contact_seat(point:Vector,body:[Vector;3],max_distance:f64,thickness:f64,projection_tolerance:f64,
+fn rest_contact_seat(point:Vector,body:[Vector;3],max_distance:f64,minimum_distance:f64,projection_tolerance:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,Vector)>>{
     b.charge(96,c)?;
     let u=sub(body[1],body[0]);let v=sub(body[2],body[0]);let rel=sub(point,body[0]);
@@ -188,7 +190,7 @@ fn rest_contact_seat(point:Vector,body:[Vector;3],max_distance:f64,thickness:f64
     let extent=dot(normal,normal);
     if length<=0.||!length.is_finite()||extent<=0.||!extent.is_finite(){return Ok(None);}
     let distance=dot(rel,normal)/length;
-    if !(thickness<=distance&&distance<=max_distance){return Ok(None);}
+    if !(minimum_distance<=distance&&distance<=max_distance){return Ok(None);}
     let uv=dot(u,v);let alpha=(dot(rel,u)*dot(v,v)-dot(rel,v)*uv)/extent;
     let beta=(dot(rel,v)*dot(u,u)-dot(rel,u)*uv)/extent;
     if !alpha.is_finite()||!beta.is_finite()||alpha<=0.||beta<=0.||alpha+beta>=1.{return Ok(None);}
@@ -209,6 +211,47 @@ fn rest_contact_seat(point:Vector,body:[Vector;3],max_distance:f64,thickness:f64
     if metric_residual>projection_tolerance||!(norm(sub(reopened,foot))<=projection_tolerance){return Ok(None);}
     Ok(Some((distance,row)))
 }
+#[allow(clippy::too_many_arguments)]
+fn compile_contact(active:&Value,id:&str,cloth_face:usize,cloth:[&[Value];3],body:&str,body_face:usize,terms:[&[Value];3],
+    corner:usize,weights:Vector,offset:f64,residual:f64,key:&str,nomination:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        b.reserve(8192)?;
+        let mut build=Compile{b,c};
+        let mut first_weights=[0.;3];first_weights[corner]=1.;
+        let x=build.contact_anchor(cloth,first_weights)?;let z=build.contact_anchor(terms,weights)?;
+        let delta=build.diff(&x,&z)?;
+        let e=build.diff(terms[1],terms[0])?;let f=build.diff(terms[2],terms[0])?;
+        let area=build.cross(&e,&f)?;let normal=build.normalize(&area)?;
+        let u=build.normalize(&e)?;let v=build.cross(&normal,&u)?;
+        let tangent_a=build.dot(&u,&delta)?;let tangent_z=build.dot(&v,&delta)?;
+        let plane=build.dot(&normal,&delta)?;let constant=build.scalar(-offset)?;
+        let normal_offset=build.copy(&constant)?;
+        let expression=build.term("add",vec![plane,constant])?;
+        let geometry_binding=json!({"frame":"world","units":"m","normal":"oriented-second-face",
+            "first":{"component":id,"triangle":cloth_face},"second":{"component":body,"triangle":body_face},
+            "anchors":{"first":{"component":id,"triangle":cloth_face,"barycentric":first_weights},
+                "second":{"component":body,"triangle":body_face,"barycentric":weights}}});
+        let mut friction=json!({"coefficient":0.,"unit":"m","basis":"orthonormal-material-displacement",
+            "compliance":0.,"residualScale":1.,"multiplierScale":1.,"frame":"native-original-body-face-material",
+            "geometryBinding":geometry_binding});
+        let f=friction.as_object_mut().ok_or("E_INVARIANT: actual induced material frame record")?;
+        f.insert("normalOffset".into(),normal_offset);
+        f.insert("normalVector".into(),Value::Array(Vec::from(normal)));
+        f.insert("relativeDisplacement".into(),Value::Array(Vec::from(delta)));
+        f.insert("basisVectors".into(),Value::Array(vec![Value::Array(Vec::from(u)),Value::Array(Vec::from(v))]));
+        f.insert("expressions".into(),Value::Array(vec![tangent_a,tangent_z]));
+        let mut row=json!({"id":key,"kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+            "continuousTolerance":residual,"nativeMaterialComponent":id,
+            "nativeBodyContactNomination":nomination});
+        let r=row.as_object_mut().ok_or("E_INVARIANT: actual induced contact row")?;
+        r.insert("friction".into(),friction);r.insert("expression".into(),expression);
+        if !super::friction::independently_admits_boundary(&row,active,build.b,c)?{
+            return Err("E_BINDING: native induced row did not rebind exact original collision geometry".into());
+        }
+        Ok(row)
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn induced_contacts<'a>(active:&Value,live:&Geometry<'a>,rest:&Geometry<'a>,measured:&[Vector],material:&'a Value,
     profile:usize,id:&'a str,policy:&Value,maximum:usize,all:&mut Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
@@ -271,43 +314,9 @@ fn induced_contacts<'a>(active:&Value,live:&Geometry<'a>,rest:&Geometry<'a>,meas
                 }
                 let cloth=[live.point(id,garment_indices[0])?,live.point(id,garment_indices[1])?,live.point(id,garment_indices[2])?];
                 let key=format!("native-deformable:{profile}:body-contact:{result}");
-                let row=b.with_live_scope(|b|{
-                    b.reserve(8192)?;
-                    let mut build=Compile{b,c};
-                    let mut first_weights=[0.;3];first_weights[corner]=1.;
-                    let x=build.contact_anchor(cloth,first_weights)?;let z=build.contact_anchor(terms,weights)?;
-                    let delta=build.diff(&x,&z)?;
-                    let e=build.diff(terms[1],terms[0])?;let f=build.diff(terms[2],terms[0])?;
-                    let area=build.cross(&e,&f)?;let normal=build.normalize(&area)?;
-                    let u=build.normalize(&e)?;let v=build.cross(&normal,&u)?;
-                    let tangent_a=build.dot(&u,&delta)?;let tangent_z=build.dot(&v,&delta)?;
-                    let plane=build.dot(&normal,&delta)?;let constant=build.scalar(-offset)?;
-                    let normal_offset=build.copy(&constant)?;
-                    let expression=build.term("add",vec![plane,constant])?;
-                    let geometry_binding=json!({"frame":"world","units":"m","normal":"oriented-second-face",
-                        "first":{"component":id,"triangle":cloth_face},"second":{"component":body,"triangle":body_face},
-                        "anchors":{"first":{"component":id,"triangle":cloth_face,"barycentric":first_weights},
-                            "second":{"component":body,"triangle":body_face,"barycentric":weights}}});
-                    let mut friction=json!({"coefficient":0.,"unit":"m","basis":"orthonormal-material-displacement",
-                        "compliance":0.,"residualScale":1.,"multiplierScale":1.,"frame":"native-rest-enrolled-body-material",
-                        "geometryBinding":geometry_binding});
-                    let f=friction.as_object_mut().ok_or("E_INVARIANT: actual induced material frame record")?;
-                    f.insert("normalOffset".into(),normal_offset);
-                    f.insert("normalVector".into(),Value::Array(Vec::from(normal)));
-                    f.insert("relativeDisplacement".into(),Value::Array(Vec::from(delta)));
-                    f.insert("basisVectors".into(),Value::Array(vec![Value::Array(Vec::from(u)),Value::Array(Vec::from(v))]));
-                    f.insert("expressions".into(),Value::Array(vec![tangent_a,tangent_z]));
-                    let mut row=json!({"id":key,"kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
-                        "continuousTolerance":residual,"nativeMaterialComponent":id,
-                        "nativeBodyContactNomination":{"restFrontDistanceMetres":distance,"independentSweptVerificationRequired":true,
-                            "dynamicFirstImpactOrLoadedPressureAsserted":false}});
-                    let r=row.as_object_mut().ok_or("E_INVARIANT: actual induced contact row")?;
-                    r.insert("friction".into(),friction);r.insert("expression".into(),expression);
-                    if !super::friction::independently_admits_boundary(&row,active,build.b,c)?{
-                        return Err("E_BINDING: native induced row did not rebind exact original collision geometry".into());
-                    }
-                    Ok(row)
-                })?;
+                let row=compile_contact(active,id,cloth_face,cloth,body,body_face,terms,corner,weights,offset,residual,
+                    &key,json!({"restFrontDistanceMetres":distance,"independentSweptVerificationRequired":true,
+                        "dynamicFirstImpactOrLoadedPressureAsserted":false}),b,c)?;
                 let retained=held(&row,b,c)?;b.reserve(retained.checked_add(64).ok_or("E_LIMIT: actual induced garment contact retention")?)?;
                 all.try_reserve(1)?;all.push(row);result+=1;
             }
@@ -327,7 +336,7 @@ pub(crate) fn assemble<'a>(scene:&'a Value,active:&'a Value,rest:&'a Value,profi
         let live=Geometry::read(active,b,c)?;let rest=Geometry::read(rest,b,c)?;
         let components=rows(&scene["components"],"E_TYPE: actual native scene components")?;
         let source_bindings=rows(&active["sourceBindings"],"E_TYPE: exact final-world material coordinate bindings")?;
-        let mut enrolled=BTreeSet::new();let mut result=Vec::new();let mut observations=Vec::new();
+        let mut enrolled=BTreeSet::new();let mut result=Vec::new();let mut observations=Vec::new();let mut dynamic=Vec::new();
         b.reserve(bytes(source.len(),768)?)?;
         for (profile,material) in source.iter().enumerate(){
             b.charge(96,c)?;
@@ -483,10 +492,22 @@ pub(crate) fn assemble<'a>(scene:&'a Value,active:&'a Value,rest:&'a Value,profi
                     },b,c)?;
                 }
             }
-            let induced=induced_contacts(active,&live,&rest,&measured,material,profile,id,policy,maximum,&mut result,b,c)?;
+            let rediscover=material["contactInduction"]["rediscoverEachStep"]==true;
+            let induced=if rediscover{
+                if policy["allowNativeBodyContactInduction"]!=true||policy["allowNativeBodyContactRediscovery"]!=true{
+                    return Err("E_SCOPE: original moving garment-body rediscovery requires signed nonperiodic mechanics and collision authority".into());
+                }
+                let induction=copy(&material["contactInduction"],b,c)?;
+                b.reserve(512)?;
+                let mut row=json!({"component":id,"materialProfileIndex":profile});
+                row.as_object_mut().ok_or("E_INVARIANT: actual material contact history source")?.insert("contactInduction".into(),induction);
+                dynamic.push(row);
+                0
+            }else{induced_contacts(active,&live,&rest,&measured,material,profile,id,policy,maximum,&mut result,b,c)?};
             let evidence=copy(&material["parameterEvidence"],b,c)?;
             let mut observation=json!({"component":id,"materialKind":material["materialKind"],"originalFaces":faces.len(),
-                "orientedBendingHinges":bend_count,"bodyAttachments":pins.len(),"inducedOriginalBodyContactLaws":induced,"actualConstraints":result.len()-start,
+                "orientedBendingHinges":bend_count,"bodyAttachments":pins.len(),"inducedOriginalBodyContactLaws":induced,
+                "movingBodyContactRediscoveryEnrolled":rediscover,"actualConstraints":result.len()-start,
                 "usesActualRenderedWorldVertices":true,"collisionExemption":false,"independentCollisionCoverageRequired":true});
             observation.as_object_mut().ok_or("E_INVARIANT: actual material observation object")?.insert("parameterEvidence".into(),evidence);
             observations.push(observation);
@@ -500,6 +521,9 @@ pub(crate) fn assemble<'a>(scene:&'a Value,active:&'a Value,rest:&'a Value,profi
         }
         let mut out=serde_json::Map::new();out.insert("schema".into(),json!("asterion.native-attached-material-constraints/1"));
         out.insert("constraints".into(),Value::Array(result));out.insert("components".into(),Value::Array(observations));
+        let mut swept=json!({"schema":"asterion.native-swept-garment-body-contact-sources/1","maximumConstraints":maximum});
+        swept.as_object_mut().ok_or("E_INVARIANT: actual swept deformable contact source")?.insert("profiles".into(),Value::Array(dynamic));
+        out.insert("sweptBodyContacts".into(),swept);
         Ok(Value::Object(out))
     })?;
     let retained=held(&output,b,c)?;b.reserve(retained)?;Ok(output)
@@ -508,7 +532,7 @@ pub(crate) fn assemble<'a>(scene:&'a Value,active:&'a Value,rest:&'a Value,profi
 #[cfg(test)]
 mod future_workflow {
     use super::*;
-    fn fixture()->(Value,Value,Value,Value,Value,Value){
+    pub(super) fn fixture()->(Value,Value,Value,Value,Value,Value){
         let body=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]];
         let cloth=[[0.25,0.25,0.125],[0.75,0.25,0.125],[0.25,0.75,0.125],[0.75,0.75,0.125]];
         let scene=json!({"lengthUnit":"m","components":[
