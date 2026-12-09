@@ -233,21 +233,28 @@ impl RayWitness{
 struct Votes{
     counts:[usize;4],seen_cells:[usize;2],cells:Vec<[usize;2]>,example:[Option<RayWitness>;2],
     possible_cells:Option<Vec<[bool;2]>>,unlocalized:[bool;2],
+    // A definite negative paired ray vetoes only the independently enclosed
+    // source cells it can meet. If its location cannot be bounded, retain
+    // a parent-wide contradiction rather than assume the other cells safe.
+    conflict_cells:Option<Vec<bool>>,unlocalized_conflict:bool,
 }
 impl Votes{
     fn unobserved()->Self{Self{counts:[0;4],seen_cells:[0;2],cells:Vec::new(),example:[None,None],
-        possible_cells:None,unlocalized:[false;2]}}
+        possible_cells:None,unlocalized:[false;2],conflict_cells:None,unlocalized_conflict:false}}
     #[cfg(test)]
     fn new(total:usize,track_partial:bool)->Self{
         let mut vote=Self::unobserved();
         vote.cells=vec![[0;2];2*total];
-        vote.possible_cells=track_partial.then(||vec![[false;2];2*total]);vote
+        vote.possible_cells=track_partial.then(||vec![[false;2];2*total]);
+        vote.conflict_cells=track_partial.then(||vec![false;2*total]);vote
     }
     fn count(&self,cell:usize,role:usize)->usize{self.cells.get(cell).map_or(0,|v|v[role])}
     fn admit_cells(&mut self,total:usize,track_partial:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
         if !self.cells.is_empty(){return Ok(());}
         let extent=total.checked_mul(2).ok_or("E_LIMIT: localized paired evidence chart")?;
-        let width=std::mem::size_of::<[usize;2]>()+if track_partial{std::mem::size_of::<[bool;2]>()}else{0};
+        let width=std::mem::size_of::<[usize;2]>()+if track_partial{
+            std::mem::size_of::<[bool;2]>()+std::mem::size_of::<bool>()
+        }else{0};
         b.reserve(u64::try_from(extent.checked_mul(width).ok_or("E_LIMIT: localized paired evidence chart")?)?)?;
         b.charge(u64::try_from(extent)?,c)?;
         self.cells.try_reserve_exact(extent)?;
@@ -255,6 +262,8 @@ impl Votes{
         if track_partial{
             let mut possible=Vec::new();possible.try_reserve_exact(extent)?;possible.resize(extent,[false;2]);
             self.possible_cells=Some(possible);
+            let mut negative=Vec::new();negative.try_reserve_exact(extent)?;negative.resize(extent,false);
+            self.conflict_cells=Some(negative);
         }
         Ok(())
     }
@@ -265,7 +274,7 @@ type BareRays=BTreeMap<usize,BareRay>;
 struct Comparison{receipt:Value,bare_rays:BareRays}
 #[derive(Default)]
 struct FaceDecision{
-    observed:[bool;2],contradicted:bool,fit:[usize;2],heldout:[usize;2],
+    observed:[bool;2],contradicted:bool,unlocalized_conflict:bool,fit:[usize;2],heldout:[usize;2],
     // One count per actual triangular subdivision and source partition.
     // The class need not be duplicated here: any pair observing both
     // classes anywhere on a facet prevents publication of that facet.
@@ -307,7 +316,14 @@ impl FaceDecision{
     fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<u64>{
         let mut new_sources=0u64;
         self.contradicted|=vote.counts[CONFLICT]>0;
-        if vote.counts[BODY]==0&&vote.counts[EQUIPMENT]==0{return Ok(0);}
+        if vote.counts[CONFLICT]>0{
+            // The whole parent stays contradicted regardless of localization.
+            // A negative observation without a covered-cell witness can
+            // never authorize a partial region.
+            self.unlocalized_conflict|=vote.unlocalized_conflict||
+                vote.conflict_cells.as_ref().is_none_or(|cells|!cells.iter().any(|&v|v));
+        }
+        if vote.counts[BODY]==0&&vote.counts[EQUIPMENT]==0&&vote.counts[CONFLICT]==0{return Ok(0);}
         for k in [BODY,EQUIPMENT]{
             self.observed[k]|=vote.counts[k]>0;
             if vote.seen_cells[k]==s.cells*s.cells{
@@ -327,6 +343,7 @@ impl FaceDecision{
             let inline=u32::try_from(source_index).ok().and_then(|i|1u16.checked_shl(i));
             for cell in all_subcells(s.cells){
                 b.charge(32,c)?;
+                ledger[cell].contradicted|=vote.conflict_cells.as_ref().is_some_and(|p|p[cell]);
                 for role in [BODY,EQUIPMENT]{
                     let seen=vote.count(cell,role);
                     if seen!=0||vote.unlocalized[role]||vote.possible_cells.as_ref().is_some_and(|p|p[cell][role]){
@@ -421,6 +438,20 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                 if !votes.contains_key(&hit.face){b.reserve(512)?;}
                 let vote=votes.entry(hit.face).or_insert_with(Votes::unobserved);
                 vote.counts[hypothesis]+=1;
+                if hypothesis==CONFLICT&&s.partial_subfacets.is_some(){
+                    // A localized definite contradiction is not evidence for
+                    // the opposite class. Preserve the observed negative
+                    // footprint independently of all positive memberships.
+                    vote.admit_cells(cells,true,b,c)?;
+                    if let Some((weights,localization))=barycentric_localization(hit){
+                        let negative=vote.conflict_cells.as_mut().ok_or("E_INVARIANT: measured negative subcell ledger")?;
+                        if let Some(cell)=coverage_cell(weights,localization,s.cells){negative[cell]=true;}
+                        else if !subfacets::guard_possible_conflict_cells(weights,localization,s.cells,negative,b,c)?{
+                            vote.unlocalized_conflict=true;
+                        }
+                    }else{vote.unlocalized_conflict=true;}
+                    continue;
+                }
                 if hypothesis==BODY||hypothesis==EQUIPMENT{
                     let Some((weights,localization))=barycentric_localization(hit)else{vote.unlocalized[hypothesis]=true;continue;};
                     vote.admit_cells(cells,s.partial_subfacets.is_some(),b,c)?;
@@ -430,7 +461,9 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                             if vote.cells[cell][hypothesis]==s.floor{vote.seen_cells[hypothesis]+=1;}
                         }
                     }else if let Some(possible)=&mut vote.possible_cells{
-                        subfacets::guard_possible_opposite_cells(weights,localization,s.cells,hypothesis,possible,b,c)?;
+                        if !subfacets::guard_possible_opposite_cells(weights,localization,s.cells,hypothesis,possible,b,c)?{
+                            vote.unlocalized[hypothesis]=true;
+                        }
                     }
                     if vote.example[hypothesis].is_none(){
                         vote.example[hypothesis]=Some(RayWitness{pixel:[ray.x,y],barycentric:weights,localization,
@@ -445,10 +478,11 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
         for (face,vote) in votes{
             b.charge(48,c)?;b.reserve(4096)?;
             let out=decision.get_mut(face).ok_or("E_INTEGRITY: actual paired-state face incidence")?;
-            if vote.counts[BODY]!=0||vote.counts[EQUIPMENT]!=0{
-                // Absent rays never authorize either hypothesis. Rows must be
-                // retained for even unlocalized positive rays: those may veto
-                // later conflicting observations in a different original.
+            if vote.counts[BODY]!=0||vote.counts[EQUIPMENT]!=0||
+                (vote.counts[CONFLICT]!=0&&s.partial_subfacets.is_some()){
+                // Absent rays never authorize either hypothesis. Negative
+                // footprints must survive even a capture with no positive
+                // rays, so a later fit or heldout cannot erase them.
                 retained_rows=retained_rows.checked_add(out.admit_observed_rows(s,b,c)?)
                     .ok_or("E_LIMIT: actual persistent membership rows")?;
             }
@@ -461,10 +495,18 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                 b.reserve(u64::try_from(cells)?.checked_mul(128).ok_or("E_LIMIT: retained exact per-pair covered cells")?)?;
                 Some([BODY,EQUIPMENT].map(|k|all_subcells(s.cells).filter(|&cell|vote.count(cell,k)>=s.floor).collect::<Vec<_>>()))
             }else{None};
+            let negative_cells=if let Some(negative)=&vote.conflict_cells{
+                b.charge(u64::try_from(cells)?.checked_mul(8).ok_or("E_LIMIT: contradictory subcell source receipt work")?,c)?;
+                b.reserve(u64::try_from(cells)?.checked_mul(64).ok_or("E_LIMIT: retained contradictory subcell source receipt")?)?;
+                Some(all_subcells(s.cells).filter(|&cell|negative[cell]).collect::<Vec<_>>())
+            }else{None};
             receipts.push(json!({"sourceFace":face,"sharedBodyRays":vote.counts[BODY],"equippedNearerThanBareRays":vote.counts[EQUIPMENT],
                 "unknownRays":vote.counts[UNKNOWN],"contradictoryRays":vote.counts[CONFLICT],
                 "bodyFullyCoveredCells":vote.seen_cells[BODY],"equipmentFullyCoveredCells":vote.seen_cells[EQUIPMENT],
                 "sourceVerifiedBodyAndEquipmentSubcellIndices":covered_cells,
+                "sourceContradictorySubcellIndices":negative_cells,
+                "unlocalizedContradictoryRay":vote.counts[CONFLICT]>0&&
+                    (vote.unlocalized_conflict||vote.conflict_cells.as_ref().is_none_or(|rows|!rows.iter().any(|&v|v))),
                 "firstBodyWitness":vote.example[BODY].as_ref().map(RayWitness::json),
                 "firstSeparableEquipmentWitness":vote.example[EQUIPMENT].as_ref().map(RayWitness::json)}));
         }
@@ -642,7 +684,9 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             if let Some(label)=label{resolved[label]+=1;}
             labels.push(label);
             assignments.push(json!({"sourceFace":face,"class":label.map(|v|if v==BODY{"body"}else{"separable-equipment"}),
-                "state":state,"minimumIndependentFitAndHeldoutPairsAtAnyNativeSubcell":subcell_floor,"body":{"fitPairs":vote.fit[BODY],"heldoutPairs":vote.heldout[BODY],"witnessed":vote.observed[BODY]},
+                "state":state,"parentHasContradictorySourceRays":vote.contradicted,
+                "parentHasUnlocalizedContradiction":vote.unlocalized_conflict,
+                "minimumIndependentFitAndHeldoutPairsAtAnyNativeSubcell":subcell_floor,"body":{"fitPairs":vote.fit[BODY],"heldoutPairs":vote.heldout[BODY],"witnessed":vote.observed[BODY]},
                 "equipment":{"fitPairs":vote.fit[EQUIPMENT],"heldoutPairs":vote.heldout[EQUIPMENT],"witnessed":vote.observed[EQUIPMENT]}}));
             let retired=vote.row_bytes()?;
             drop(vote);b.release(retired);
@@ -784,6 +828,9 @@ mod tests{
         png
     }
     fn pair(view:usize,mixed:bool,bare_displacement:f64)->Value{
+        pair_with_partial_body(view,mixed,bare_displacement,None)
+    }
+    fn pair_with_partial_body(view:usize,mixed:bool,bare_displacement:f64,partial:Option<(f64,bool)>)->Value{
         let root=format!("paired-study-{view}");let session=format!("paired-study-session-{view}");
         let partition=if view==0{"fit"}else{"heldout"};
         let extent=[96u32,40u32];let [w,h]=extent;
@@ -796,6 +843,9 @@ mod tests{
         let raster=|bare:bool|encoded_depth((0..h).flat_map(|_|(0..w).map(move|x|{
             let x=(f64::from(x)+0.5-origin)/24.;
             if !bare{gray(range)}
+            else if let Some((boundary,contradiction))=partial{
+                if x<boundary{gray(range)}else if contradiction{gray(range-0.2)}else{0}
+            }
             else if x<1.1{gray(range)}
             else if x<2.3{if mixed&&x<1.55{gray(range)}else{gray(range+0.5+bare_displacement)}}
             else{0}
@@ -893,6 +943,38 @@ mod tests{
         assert_eq!(patch["parentFacetRemainsUnresolved"],true);
         assert_eq!(patch["canonicalMutation"],false);
     }
+    #[test]
+    fn incomplete_single_role_originals_retain_only_independently_witnessed_native_children(){
+        for contradiction in [false,true]{
+            let captures=[0,1].map(|view|pair_with_partial_body(view,false,0.,Some((1.,contradiction))));
+            let (request,mut policy,shell)=operation_with_captures(captures);
+            policy["coverageSubdivisions"]=json!(4);policy["maximumMixedFacetSubcells"]=json!(16);
+            let vertices=[[0.,0.,1.],[0.,1.,1.],[2.,0.,1.]];
+            let out=separate(&request,&policy,&shell,&vertices,&[[0,1,2]],&Value::Null,0.001,
+                &mut Budget::new(1<<27,1<<28),&AtomicBool::new(false)).unwrap();
+            assert!(out["faceAssignments"][0]["class"].is_null());
+            assert_eq!(out["faceAssignments"][0]["parentHasContradictorySourceRays"],contradiction);
+            let partial=&out["independentlyMeasuredMixedFacetSubregions"];
+            assert_eq!(partial["mixedSourceFaces"],0);
+            assert_eq!(partial["partiallyObservedSingleRoleSourceFaces"],1);
+            let cells=partial["independentlyWitnessedSubcells"].as_array().unwrap();
+            assert!(!cells.is_empty()&&cells.len()<16);
+            assert!(cells.iter().all(|row|row["role"]=="body"&&row["fit"][0]["root"]=="paired-study-0"&&
+                row["heldout"][0]["root"]=="paired-study-1"));
+            assert!(partial["unresolvedSubcells"].as_u64().unwrap()>0);
+            if contradiction{
+                assert_eq!(partial["localizedContradictorySourceFaces"],1);
+                assert!(partial["contradictedSubcellsWithheld"].as_u64().unwrap()>0);
+                for capture in out["actualPairedCaptures"].as_array().unwrap(){
+                    let negative=capture["faces"][0]["sourceContradictorySubcellIndices"].as_array().unwrap();
+                    assert!(cells.iter().all(|cell|!negative.contains(&cell["subcellIndex"])));
+                }
+            }
+            assert_eq!(partial["parentFacetRemainsUnresolved"],true);
+            assert_eq!(partial["canonicalMutation"],false);
+        }
+    }
+
     fn enable_bare_counterpart(request:&mut Value,policy:&mut Value){
         request["reconstructBareBodyCounterpart"]=json!(true);
         policy["bareCounterpart"]=json!({"schema":"asterion.character-measured-bare-counterpart-policy/1","primaryFitPair":"paired-study-0",

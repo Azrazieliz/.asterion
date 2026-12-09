@@ -1,15 +1,16 @@
 //! Exact independently supported child domains of an otherwise unresolved
-//! mixed body/equipment facet. This never completes or caps the parent.
+//! body/equipment facet. Incomplete single-role and mixed originals retain
+//! their separately witnessed cells. This never completes or caps the parent.
 use super::{all_subcells,count,tuple,FaceDecision,Pair,Point,Settings,BODY,EQUIPMENT};
 use crate::{native_geometry::{exact_affine_enclosure,exact_barycentric_point},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Default)]
-pub(super) struct CellWitness{pub observed:[bool;2],pub qualified:[[u16;2];2]}
+pub(super) struct CellWitness{pub observed:[bool;2],pub qualified:[[u16;2];2],pub contradicted:bool}
 impl CellWitness{
     fn classify(self,s:&Settings,extra:[[usize;2];2])->Option<usize>{
-        if self.observed[BODY]&&self.observed[EQUIPMENT]{return None;}
+        if self.contradicted||self.observed[BODY]&&self.observed[EQUIPMENT]{return None;}
         [BODY,EQUIPMENT].into_iter().find(|&role|
             self.qualified[role][0].count_ones()as usize+extra[role][0]>=s.min_fit&&
             self.qualified[role][1].count_ones()as usize+extra[role][1]>=s.min_check)
@@ -19,8 +20,8 @@ impl CellWitness{
 // evidence for either child. It can, however, contradict a role
 // assignment to any child it could have hit. Use a conservative
 // enclosing prism in the parent chart rather than choose a side.
-pub(super) fn guard_possible_opposite_cells(weights:Point,uncertainty:f64,n:usize,role:usize,cells:&mut [[bool;2]],
-    b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn visit_possible_cells(weights:Point,uncertainty:f64,n:usize,mut visit:impl FnMut(usize),
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let scale=n as f64;
     let [u,v,_]=weights.map(|w|w*scale);
     let error=uncertainty*scale+scale*64.*f64::EPSILON;
@@ -32,15 +33,24 @@ pub(super) fn guard_possible_opposite_cells(weights:Point,uncertainty:f64,n:usiz
             Some(((lo.ceil()-1.).clamp(0.,scale-1.)as usize)..=(hi.floor().clamp(0.,scale-1.)as usize))
         }
     };
-    let (Some(x),Some(y))=(span(u),span(v))else{return Ok(());};
+    let (Some(x),Some(y))=(span(u),span(v))else{return Ok(false);};
+    let mut any=false;
     for i in x{for j in y.clone(){
         b.charge(48,c)?;
         if i+j>=n{continue;}
         let at=2*(i*n+j);let diagonal=(i+j+1)as f64;
-        if sum-2.*error<=diagonal{cells[at][role]=true;}
-        if i+j+1<n&&sum+2.*error>=diagonal{cells[at+1][role]=true;}
+        if sum-2.*error<=diagonal{visit(at);any=true;}
+        if i+j+1<n&&sum+2.*error>=diagonal{visit(at+1);any=true;}
     }}
-    Ok(())
+    Ok(any)
+}
+pub(super) fn guard_possible_opposite_cells(weights:Point,uncertainty:f64,n:usize,role:usize,cells:&mut [[bool;2]],
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    visit_possible_cells(weights,uncertainty,n,|cell|cells[cell][role]=true,b,c)
+}
+pub(super) fn guard_possible_conflict_cells(weights:Point,uncertainty:f64,n:usize,cells:&mut [bool],
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    visit_possible_cells(weights,uncertainty,n,|cell|cells[cell]=true,b,c)
 }
 fn corners(id:usize,n:usize)->[Point;3]{
     let i=(id/2)/n;let j=(id/2)%n;
@@ -184,16 +194,29 @@ pub(super) fn construct(votes:&[FaceDecision],s:&Settings,pairs:&[Pair<'_>],vert
     };
     if votes.len()!=triangles.len(){return Err("E_BINDING: actual native mixed-facet source coverage".into());}
     let mut output=Vec::new();let mut topology=Vec::new();let mut mixed=0usize;let mut unresolved=0usize;
+    let mut incomplete_single=0usize;let mut localized_negative=0usize;let mut withheld_negative=0usize;
+    let mut contradicted_cells=0usize;
     for (face,vote) in votes.iter().enumerate(){
         b.charge(24,c)?;
-        if vote.contradicted||!vote.observed[BODY]||!vote.observed[EQUIPMENT]{continue;}
-        mixed+=1;
-        let ledger=vote.partial.as_ref().ok_or("E_BINDING: actual mixed-facet subcell calibration")?;
+        if !vote.observed[BODY]&&!vote.observed[EQUIPMENT]{continue;}
+        // Do not duplicate a completely qualified parent. A partially
+        // observed single-role facet is equally eligible for measured
+        // children as a mixed facet, but no unobserved cell inherits its role.
+        if super::classification(vote,s,vote.restricted_counts(s,b,c)?).0.is_some(){continue;}
+        if vote.observed[BODY]&&vote.observed[EQUIPMENT]{mixed+=1;}else{incomplete_single+=1;}
+        let ledger=vote.partial.as_ref().ok_or("E_BINDING: actual partial-facet subcell calibration")?;
+        if vote.contradicted{
+            if vote.unlocalized_conflict||!ledger.iter().any(|cell|cell.contradicted){
+                withheld_negative+=1;unresolved+=s.cells*s.cells;continue;
+            }
+            localized_negative+=1;
+        }
         let original=triangles[face].map(|i|vertices[i]);
         for index in all_subcells(s.cells){
             b.charge(32,c)?;
             let extra=|role:usize,partition:usize|vote.partial_extra.get(&(index,role,partition));
             let counts=[BODY,EQUIPMENT].map(|role|[0,1].map(|part|extra(role,part).map_or(0,BTreeSet::len)));
+            if ledger[index].contradicted{contradicted_cells+=1;}
             let Some(role)=ledger[index].classify(s,counts) else{unresolved+=1;continue;};
             let weights=corners(index,s.cells);
             let Some(child)=measured_child(original,weights,b,c)?else{unresolved+=1;continue;};
@@ -222,6 +245,10 @@ pub(super) fn construct(votes:&[FaceDecision],s:&Settings,pairs:&[Pair<'_>],vert
     let surfaces=group_children(&topology,frame,&policy["existingEquipment"]["elementIdentity"],b,c)?;
     b.reserve(1024)?;
     Ok(json!({"schema":"asterion.character-measured-mixed-facet-subregions/1","mixedSourceFaces":mixed,
+        "partiallyObservedSingleRoleSourceFaces":incomplete_single,
+        "localizedContradictorySourceFaces":localized_negative,
+        "withheldUnlocalizedContradictorySourceFaces":withheld_negative,
+        "contradictedSubcellsWithheld":contradicted_cells,
         "characterForm":policy["characterForm"],"registeredPoseSha256":policy["registeredPoseSha256"],
         "bareConfigurationSha256":policy["bareConfigurationSha256"],"equippedConfigurationSha256":policy["equippedConfigurationSha256"],
         "nativeConnectedSubregions":surfaces,"independentlyWitnessedSubcells":output,"unresolvedSubcells":unresolved,"parentFacetRemainsUnresolved":true,
@@ -387,6 +414,27 @@ mod future_subfacet_fixtures{
         assert!(!cells[2][EQUIPMENT]&&!cells[4][EQUIPMENT]);
     }
 
+    #[test]
+    fn contradiction_footprint_vetoes_every_possible_cell_and_never_qualifies_a_role(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        let mut negative=[false;8];
+        assert!(guard_possible_conflict_cells([0.25,0.25,0.5],0.001,2,&mut negative,&mut b,&c).unwrap());
+        assert!(negative[0]&&negative[1]);assert!(!negative[2]&&!negative[4]);
+        let s=Settings{floor:1,min_fit:1,min_check:1,cells:2,band:1,shell_error:0.01,
+            interval_width:0.01,same:0.01,differ:0.02,max_pixel_error:0.001,
+            complementary_pairs:false,partial_subfacets:Some(4)};
+        let mut witness=CellWitness{observed:[true,false],qualified:[[1,2],[0,0]],contradicted:false};
+        assert_eq!(witness.classify(&s,[[0;2];2]),Some(BODY));
+        witness.contradicted=true;
+        assert_eq!(witness.classify(&s,[[0;2];2]),None);
+        let mut face=FaceDecision::default();
+        let mut vote=super::super::Votes::new(4,true);
+        vote.counts[super::super::CONFLICT]=1;vote.unlocalized_conflict=true;
+        face.admit_observed_rows(&s,&mut b,&c).unwrap();
+        face.accumulate(&vote,&s,true,1,&mut b,&c).unwrap();
+        assert!(face.contradicted&&face.unlocalized_conflict);
+        assert!(super::super::classification(&face,&s,None).0.is_none());
+    }
     #[test]
     fn connected_native_subfacets_weld_by_origin_only_and_do_not_bridge_separate_roles(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);
