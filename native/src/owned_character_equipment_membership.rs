@@ -545,17 +545,8 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let body=if request["composeIndependentBody"]==true{
             independent_body::compose(&regions,&bare,request,policy,&policy["independentBody"],b,c)?
         }else{Value::Null};
-        let appearance=if request["fitIndependentBodyAppearance"]==true{
-            independent_body_appearance::fit_direct(&body["nativeBody"],request,&policy["independentBody"],policy,&seen,near,b,c)?
-        }else if request["transferIndependentBodyAppearance"]==true{
-            let appearance_policy=&policy["independentBody"]["retainedAppearance"];
-            if appearance_policy["produceFieldEvidenceRoot"].is_null(){
-                independent_body_appearance::transfer(&body["nativeBody"],request,appearance_policy,policy,&seen,near,b,c)?
-            }else{
-                independent_body_appearance::produce(&body,request,appearance_policy,policy,&seen,
-                    vertices,triangles,texture,near,b,c)?
-            }
-        }else{Value::Null};
+        let appearance=independent_body_appearance::apply_composed(&body,request,&policy["independentBody"],policy,&seen,
+            vertices,triangles,texture,near,b,c)?;
         let body_binding=if request["bindIndependentBodyRig"]==true{
             body_rig::bind_composed(&body,request,&policy["independentBody"]["rigBinding"],policy,&seen,b,c)?
         }else{Value::Null};

@@ -263,6 +263,12 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
             composed["rigBinding"]=binding
         appearance,appearance_sources=prepare_body_appearance(body.get("retainedAppearance"),policy,authorized,seen)
         if appearance is not None:
+            target=body["retainedAppearance"].get("bodySurface","unstitched-independently-observed")
+            if target not in ("unstitched-independently-observed","exact-measured-seam"):
+                fail("invalid_character_membership","Choose the exact independently measured body representation for appearance")
+            if target=="exact-measured-seam" and "exactSeamJoining" not in composed:
+                fail("unscoped_character_membership","Appearance on stitched body geometry requires authorized exact measured seam assembly")
+            appearance["bodySurface"]=target
             composed["retainedAppearance"]=appearance
         policy["independentBody"]=composed
     return {**policy, "pairPins": pins}, specs, rig_sources, appearance_sources

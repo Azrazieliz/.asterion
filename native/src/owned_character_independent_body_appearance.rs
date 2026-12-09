@@ -195,6 +195,67 @@ fn field_digest(field:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
         digest("K01-retained-body-diffuse-field/v1",&shape,b,c)
     })
 }
+#[derive(Clone,Copy)]
+enum Surface{Unstitched,ExactSeam}
+impl Surface {
+    fn read(policy:&Value)->Result<Self>{
+        match policy.get("bodySurface"){
+            None=>Ok(Self::Unstitched),
+            Some(v) if v=="unstitched-independently-observed"=>Ok(Self::Unstitched),
+            Some(v) if v=="exact-measured-seam"=>Ok(Self::ExactSeam),
+            _=>Err("E_SCOPE: exact signed Character body appearance surface authority".into()),
+        }
+    }
+    fn key(self)->&'static str{match self{Self::Unstitched=>"unstitched-independently-observed",Self::ExactSeam=>"exact-measured-seam"}}
+    fn mesh<'a>(self,composition:&'a Value)->Result<&'a Value>{
+        match self{
+            Self::Unstitched=>Ok(&composition["nativeBody"]),
+            Self::ExactSeam=>{
+                let seam=&composition["exactSeamJoinedBody"];
+                let body=&seam["nativeBody"];
+                let verified=seam["state"]=="independently-checked-exact-from-measured-body-seams";
+                if (verified&&body.is_object())||(!verified&&body.is_null()){Ok(body)}
+                else{Err("E_INTEGRITY: actual independently verified stitched body appearance geometry".into())}
+            },
+        }
+    }
+    fn provenance<'a>(self,composition:&'a Value)->&'a Value{
+        match self{
+            Self::Unstitched=>&composition["partSourceEvidence"],
+            Self::ExactSeam=>&composition["exactSeamJoinedBody"]["sourceMaps"],
+        }
+    }
+}
+
+pub(super) fn apply_composed<'a>(composition:&Value,request:&'a Value,body_scope:&Value,membership:&Value,
+    occupied:&BTreeSet<&'a str>,source_points:&[Point],source_faces:&[[usize;3]],texture:&Value,near:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let fit=request["fitIndependentBodyAppearance"]==true;
+    let reopen=request["transferIndependentBodyAppearance"]==true;
+    if !fit&&!reopen{return Ok(Value::Null);}
+    let policy=&body_scope["retainedAppearance"];
+    let surface=Surface::read(policy)?;
+    if matches!(surface,Surface::ExactSeam)&&body_scope["exactSeamJoining"].is_null(){
+        return Err("E_SCOPE: independently enroll the exact measured Character seam for the appearance operation".into());
+    }
+    let body=surface.mesh(composition)?;
+    let mut output=if matches!(surface,Surface::ExactSeam)&&body.is_null(){
+        b.reserve(1024)?;
+        json!({"state":"unresolved-no-independently-verified-exact-seam-for-appearance","components":[],"preview":null,
+            "retainedFieldCandidate":null,"canonicalMutation":false})
+    }else if fit{
+        fit_direct(body,request,body_scope,membership,occupied,near,b,c)?
+    }else if policy["produceFieldEvidenceRoot"].is_null(){
+        transfer(body,request,policy,membership,occupied,near,b,c)?
+    }else{
+        produce(composition,request,policy,membership,occupied,source_points,source_faces,texture,near,b,c)?
+    };
+    b.reserve(384)?;
+    output["bodySurface"]=json!(surface.key());
+    output["unstitchedFallbackAutomaticallySubstituted"]=json!(false);
+    Ok(output)
+}
+
 pub(super) fn transfer<'a>(body:&Value,request:&'a Value,policy:&Value,membership:&Value,occupied:&BTreeSet<&'a str>,
     near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     transfer_exact(body,request,&request["bodyAppearanceBinding"]["retainedField"],policy,membership,occupied,near,b,c)
@@ -374,7 +435,8 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
     source_points:&[Point],source_faces:&[[usize;3]],texture:&Value,near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         let s=Settings::read(policy)?;
-        let body=&composition["nativeBody"];
+        let surface=Surface::read(policy)?;
+        let body=surface.mesh(composition)?;
         if !request["bodyAppearanceBinding"]["retainedField"].is_null()
             ||policy["produceFieldEvidenceRoot"]!=policy["retainedFieldRoot"]||policy["produceFieldEvidenceRoot"].is_null()
             ||request["inferTexture"]!=true{
@@ -388,19 +450,30 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
         let source_charts=texture["charts"].as_array().filter(|v|v.len()==source_faces.len())
             .ok_or("E_INTEGRITY: native texture chart incidence of actual shell")?;
         let (parts,geometry)=body_geometry(body,s.vertices,s.faces,b,c)?;
-        let receipts=composition["partSourceEvidence"].as_array().filter(|rows|rows.len()==parts.len())
+        let receipts=surface.provenance(composition).as_array().filter(|rows|rows.len()==parts.len())
             .ok_or("E_INTEGRITY: exact assembled body geometric source partition")?;
         let mut points=Vec::new();let mut faces=Vec::new();let mut charts=Vec::new();let mut bindings=Vec::new();
         let mut corners=BTreeMap::<usize,usize>::new();
         for (part,receipt) in parts.iter().zip(receipts){
             b.charge(32,c)?;
             if receipt["component"]!=part.id{return Err("E_INTEGRITY: actual independently assembled body part provenance".into());}
-            if receipt["sourceKind"]!="visible-shared-body"{continue;}
-            let origins=receipt["sourceFaceIndices"].as_array().filter(|v|v.len()==part.face_count)
+            let origins=match surface{
+                Surface::Unstitched=>{
+                    if receipt["sourceKind"]!="visible-shared-body"{continue;}
+                    &receipt["sourceFaceIndices"]
+                },
+                Surface::ExactSeam=>&receipt["faceSources"],
+            }.as_array().filter(|v|v.len()==part.face_count)
                 .ok_or("E_INTEGRITY: exact source shell face for each retained body face")?;
             for (target,origin) in origins.iter().enumerate(){
                 b.charge(48,c)?;
-                let origin=count(origin)?;
+                let origin=match surface{
+                    Surface::Unstitched=>count(origin)?,
+                    Surface::ExactSeam=>{
+                        if origin["sourceKind"]!="visible-shared-body"{continue;}
+                        count(&origin["sourceFace"])?
+                    },
+                };
                 let source_tri=*source_faces.get(origin).ok_or("E_INTEGRITY: exact source shell binding")?;
                 let src=source_points.get(source_tri[0]).zip(source_points.get(source_tri[1])).zip(source_points.get(source_tri[2]))
                     .map(|((a,z),u)|[*a,*z,*u]).ok_or("E_INTEGRITY: source shell triangle incidence")?;
@@ -705,6 +778,28 @@ mod tests{
         let membership=json!({"characterForm":"measured-character","registeredPoseSha256":pose,"bareConfigurationSha256":bare});
         (body,request,policy,membership)
     }
+    #[test]
+    fn enrolled_exact_seam_appearance_reopens_actual_bound_field_and_never_substitutes_unstitched_body(){
+        let (body,mut request,mut policy,membership)=fixture(false,false,false);
+        policy["bodySurface"]=json!("exact-measured-seam");
+        request["transferIndependentBodyAppearance"]=json!(true);
+        let grant=json!({"retainedAppearance":policy,"exactSeamJoining":{"maximumSeamEdges":8}});
+        let mut composition=json!({"nativeBody":body,"exactSeamJoinedBody":{
+            "state":"independently-checked-exact-from-measured-body-seams","nativeBody":body}});
+        composition["nativeBody"]["components"][0]["id"]=json!("unstitched-other-mesh");
+        let invoke=|composition:&Value|apply_composed(composition,&request,&grant,&membership,&BTreeSet::new(),&[],&[],
+            &Value::Null,0.01,&mut Budget::new(1<<28,1<<27),&AtomicBool::new(false));
+        let output=invoke(&composition).unwrap();
+        assert_eq!(output["bodySurface"],"exact-measured-seam");
+        assert_eq!(output["supportedBodyFaces"],1);
+        composition["exactSeamJoinedBody"]["nativeBody"]["components"][0]["id"]=json!("changed-stitched-surface");
+        assert!(invoke(&composition).unwrap_err().to_string().contains("assembled native body bytes"));
+        composition["exactSeamJoinedBody"]=Value::Null;
+        let unresolved=invoke(&composition).unwrap();
+        assert_eq!(unresolved["state"],"unresolved-no-independently-verified-exact-seam-for-appearance");
+        assert_eq!(unresolved["unstitchedFallbackAutomaticallySubstituted"],false);
+    }
+
     #[test]
     fn actual_body_chart_production_roundtrips_with_a_new_bare_rgbd_original_without_refit(){
         let (body,mut request,mut program_policy,membership)=fixture(false,false,false);

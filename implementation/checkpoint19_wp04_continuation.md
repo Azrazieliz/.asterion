@@ -4060,3 +4060,16 @@ vertices within one original chart may not be aliased transitively.
 Future fixtures cover a four-chart fan and reject an otherwise similar
 fan that merges distinct indices within one original. These source
 paths do not resolve material or articulation correspondence at the seam.
+
+### Independently measured appearance can bind the exact sewn Character body
+
+Signed body-appearance enrollment now selects either the existing
+independent parts or the independently checked exact-seam body.
+Direct RGB-D fitting, pinned retained-material reopening and new
+observed-shell chart transfer all act on the selected geometry. A
+stitched shell donor is selected by its actual retained per-face
+lineage and must have unchanged oriented measured support. New
+bare-state originals and signed geometry/field bindings are still
+required. A requested but unresolved sewn body never falls back to
+the unstitched representation. An authored retained-field fixture
+covers the exact-body path and mismatched or absent geometry.
