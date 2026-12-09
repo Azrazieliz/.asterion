@@ -112,6 +112,13 @@ pub(super) fn apply(asset:&Value,original:&Value,styled:&Value,b:&mut Budget,c:&
             return Err("E_BINDING: native K04 displacement cannot replace E03 incidence, bindings or semantic identity".into());
         }
     }
+    let mut locked:BTreeMap<&str,BTreeSet<usize>>=BTreeMap::new();
+    for anchor in array(&source["semanticAnchors"])?{
+        b.charge(32,c)?;
+        let name=anchor["originalPart"].as_str().ok_or("E_IDENTITY: locked style component")?;
+        let index=anchor["originalVertex"].as_u64().and_then(|v|usize::try_from(v).ok()).ok_or("E_RANGE: locked style vertex")?;
+        if !locked.entry(name).or_default().insert(index){return Err("E_BINDING: duplicate locked style vertex".into());}
+    }
     let components=candidate["components"].as_array_mut().ok_or("E_TYPE: owned editable mesh components")?;
     for p in components{
         b.charge(16,c)?;
@@ -126,7 +133,23 @@ pub(super) fn apply(asset:&Value,original:&Value,styled:&Value,b:&mut Budget,c:&
         let mut xyz=Vec::with_capacity(changed.len());
         let mut normal=vec![[0.;3];changed.len()];
         let mut moved=0usize;
-        for (v,now) in original.iter().zip(changed){b.charge(18,c)?;let z=point(now)?;moved+=usize::from(point(v)?!=z);xyz.push(z);}
+        let component_locks=locked.get(name.as_str());
+        for (index,(v,now)) in original.iter().zip(changed).enumerate(){
+            b.charge(28,c)?;
+            let old=point(v)?;let mut z=point(now)?;
+            if component_locks.is_some_and(|ids|ids.contains(&index)){
+                let delta=subtract(old,z);
+                let scale=old.into_iter().fold(1f64,|m,v|m.max(v.abs()));
+                if delta[0].hypot(delta[1]).hypot(delta[2])>scale*64.*f64::EPSILON{
+                    return Err("E_AUTHORITY: actual visible locked native point moved by K04".into());
+                }
+                // Restore the exact original floating coordinates after
+                // allowing only solver roundoff, before face/normal checks.
+                z=old;
+            }
+            moved+=usize::from(old!=z);xyz.push(z);
+        }
+        if moved==0{continue;}
         for a in array(&p["triangles"])?{
             b.charge(64,c)?;let face=array(a)?;if face.len()!=3{return Err("E_TOPOLOGY: exact style face incidence".into());}
             let mut u=[0;3];for(i,j)in face.iter().enumerate(){u[i]=j.as_u64().and_then(|v|usize::try_from(v).ok()).filter(|v|*v<xyz.len()).ok_or("E_RANGE: styled face vertex")?;}
@@ -156,10 +179,8 @@ pub(super) fn apply(asset:&Value,original:&Value,styled:&Value,b:&mut Budget,c:&
         // Recompute from the actual accepted coordinates, not the supplied
         // returned anchor row which could name a detached unchanged value.
         let old=point(&anchor["position"])?;let actual=point(moved)?;
-        let delta=subtract(old,actual);
-        let scale=old.into_iter().fold(1f64,|z,v|z.max(v.abs()));
-        if delta[0].hypot(delta[1]).hypot(delta[2])>scale*64.*f64::EPSILON{
-            return Err("E_AUTHORITY: actual visible locked native point moved by K04".into());
+        if old.map(f64::to_bits)!=actual.map(f64::to_bits){
+            return Err("E_AUTHORITY: styled surface did not retain the exact original metric point".into());
         }
     }
     Ok(json!({"asset":candidate,"changes":changes,"derivedVertexNormals":true,
@@ -185,8 +206,10 @@ mod future_native_style{
         }
         let mut styled=projected["native"].clone();
         styled["parts"][0]["vertices"][2]=json!([0.,1.5,0.5]);
+        styled["parts"][0]["vertices"][0]=json!([0.,1.e-16,0.]);
         let result=apply(&asset,&projected,&styled,&mut budget,&cancel)?;
         assert_eq!(result["changes"][0]["movedVertices"],1);
+        assert_eq!(result["asset"]["components"][0]["vertices"][0],asset["components"][0]["vertices"][0]);
         assert_eq!(result["asset"]["components"][0]["triangles"],asset["components"][0]["triangles"]);
         assert_eq!(result["asset"]["components"][0]["uv"],asset["components"][0]["uv"]);
         assert_eq!(result["asset"]["materials"],asset["materials"]);
