@@ -336,12 +336,37 @@ def _feature_match_catalog(source, policy, assembly, character, evidence, repres
         calibration=_calibrated_registration(row.get("geometricRegistration"),allowed,source=root,prototype=prototype,
             frame=native["frame"],extent=native_extent,form=form,prototype_digest=prototype_digest)
         geometric=calibration["policy"] if calibration is not None else None
+        regional_specs=row.get("featureRegistrations")
+        regional={}
+        target_scope=None
+        if regional_specs is not None:
+            if geometric is not None or not isinstance(regional_specs,dict) or not regional_specs or len(regional_specs)!=len(features):
+                fail("unscoped_character_plate_features","Enroll one bounded same-frame transform per competing feature, not a global fallback")
+            identity_set={entry["feature"] for entry in features}
+            registrations=set()
+            for feature, spec in regional_specs.items():
+                actual=feature_ids.get(feature,feature)
+                label=spec.get("registration") if isinstance(spec,dict) else None
+                if actual not in identity_set or actual in regional or not isinstance(label,str) or not label or label in registrations:
+                    fail("unscoped_character_plate_features","A regional registration needs its exact unique feature and signed registration name")
+                selected=_calibrated_registration(spec,allowed,source=root,prototype=prototype,
+                    frame=native["frame"],extent=native_extent,form=form,prototype_digest=prototype_digest)
+                geom=selected["policy"]
+                scope=(geom["targetFrame"],geom["targetExtent"])
+                if target_scope is not None and scope!=target_scope:
+                    fail("unscoped_character_plate_features","Regional hypotheses must compete in the same actual target canvas")
+                target_scope=scope
+                registrations.add(label)
+                regional[actual]={"feature":actual,"registration":label,"calibrationHandle":selected["handle"],
+                    "geometricRegistration":geom}
         catalog[root]={"schema":"asterion.character-plate-feature-correspondence/1","source":root,"prototypeEvidence":prototype,
             "representation":identity,"prototypeDigest":prototype_digest,"form":form,"registration":registration,
             "extent":geometric["targetExtent"] if geometric is not None else native_extent,
             "frame":geometric["targetFrame"] if geometric is not None else native["frame"],"features":features,**numeric}
         if calibration is not None:
             catalog[root].update(calibrationHandle=calibration["handle"],geometricRegistration=geometric)
+        if regional:
+            catalog[root].update(featureRegistrations=regional,frame=target_scope[0],extent=target_scope[1])
         occlusion=_occlusion_registration(row.get("occlusionEvidence"),allowed,catalog[root],policy)
         if occlusion is not None:
             catalog[root].update(occlusion)
@@ -463,12 +488,18 @@ def compile_plate_fit(policy, matching=None):
     enrolled=At(item,C(1))
     handle=V("handle")
     accepted=G(request,"/unseededRegionSources",C([]))
-    calibrated=L([("handle",G(enrolled,"/calibrationHandle")),
+    binding=V("registrationBinding")
+    calibrated=L([("handle",G(binding,"/calibrationHandle")),
         ("query",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
             id=get(handle,"/object"),pointer=const("/payload"))}),
         ("only",At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
             G(V("query"),"/records"),"actual-exact-signed-Character-landmark-registration"),C(0))),
-    ],Merge(enrolled,R(verifiedCalibration=G(V("only"),"/value"))))
+    ],Merge(binding,R(verifiedCalibration=G(V("only"),"/value"))))
+    define("registered-witness",["registrationBinding"],calibrated)
+    region=V("regionalCalibration")
+    regional=T(Q("eq",G(enrolled,"/featureRegistrations",C(None)),C(None)),enrolled,
+        Merge(enrolled,R(featureRegistrations=Obj(Map(Entries(G(enrolled,"/featureRegistrations")),
+            List(At(region,C(0)),call("registered-witness",At(region,C(1)))),"regionalCalibration")))))
     current=V("registered")
     foreground=V("foreground")
     mask=V("mask")
@@ -496,7 +527,7 @@ def compile_plate_fit(policy, matching=None):
             G(At(item,C(1)),"/occlusionPolicy/encodedMaskBytes",C(0)))),P("maximumRasterBytes")),
             C(True),"aggregate-original-Character-occluder-byte-admission-before-reads"))],
         Obj(Map(V("chosenCatalog"),L([
-            ("registered",T(Q("eq",G(enrolled,"/calibrationHandle",C(None)),C(None)),enrolled,calibrated)),
+            ("registered",T(Q("eq",G(enrolled,"/calibrationHandle",C(None)),C(None)),regional,call("registered-witness",enrolled))),
         ],List(At(item,C(0)),T(Q("eq",G(current,"/foregroundHandle",C(None)),C(None)),current,occulted))))))
     point_index=V("pointIndex")
     source_path=V("sourcePath")

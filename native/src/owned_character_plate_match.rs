@@ -32,7 +32,7 @@ fn inside_extent(point:Point,extent:Point)->bool{(0..2).all(|k|point[k]>=0.&&poi
 #[derive(Clone,Copy)]struct Landmark{prototype:Point,target:Point,error:f64}
 struct Calibration{projective:Option<projective::Projective>,curve:Option<projective::CurvePolicy>,projective_verification:Value,scale:f64,linear:[Point;2],stretch:Point,mode:&'static str,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
 impl Calibration{
-    fn payload(&self,catalog:&Value)->Value{
+    fn payload(&self,catalog:&Value,registration:&Value)->Value{
         json!({"model":self.mode,"scale":self.scale,"principalStretches":self.stretch,
             "areaEquivalentScale":self.scale,"rotationRadians":self.rotation,"linearTransform":self.projective.is_none().then_some(self.linear),
             "linearSimilarity":(self.projective.is_none()&&!self.mode.starts_with("proper measured planar affine")).then_some(self.linear),
@@ -41,8 +41,8 @@ impl Calibration{
             "independentJacobianVerification":self.projective_verification,
             "offsetPixels":self.projective.is_none().then_some(self.offset),"admittedHoldoutConvexHull":self.held_hull,"envelopePixels":self.uncertainty,
             "rasterUncertaintyPaddingPixels":self.pad,"maximumFittingResidualWithUncertainty":self.fit,
-            "maximumHeldoutResidualWithUncertainty":self.holdout,"calibrationEvidence":catalog["geometricRegistration"]["calibrationEvidence"],
-            "calibrationSource":catalog["calibrationHandle"],"prototypeFrame":catalog["geometricRegistration"]["prototypeFrame"],"targetFrame":catalog["frame"]})
+            "maximumHeldoutResidualWithUncertainty":self.holdout,"calibrationEvidence":registration["geometricRegistration"]["calibrationEvidence"],
+            "calibrationSource":registration["calibrationHandle"],"prototypeFrame":registration["geometricRegistration"]["prototypeFrame"],"targetFrame":catalog["frame"]})
     }
 }
 fn transform(point:Point,linear:[Point;2],offset:Point)->Point{
@@ -88,7 +88,10 @@ fn spread(rows:&[Landmark],weighted:bool,b:&mut Budget,c:&AtomicBool)->Result<Op
     Ok(Some(Fit{from:proto,to:target,source:[xx,xy,yy],cross:covariance,spread:(xx*yy-xy*xy)/(trace*trace)}))
 }
 fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibration>>{
-    let policy=&catalog["geometricRegistration"];let witness=&catalog["verifiedCalibration"];
+    calibrate_registration(catalog,catalog,b,c)
+}
+fn calibrate_registration(catalog:&Value,registration:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibration>>{
+    let policy=&registration["geometricRegistration"];let witness=&registration["verifiedCalibration"];
     let is_affine=policy["mode"]=="bounded-proper-planar-affine";
     let is_projective=policy["mode"]=="bounded-proper-planar-projective";
     let anisotropy=if is_affine||is_projective{
@@ -112,9 +115,14 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
         ||witness["sampleConvention"]!="top-left-pixel-centres"
         ||policy["targetFrame"]!=catalog["frame"]||policy["targetExtent"]!=catalog["extent"]
         ||policy["form"]!=catalog["form"]||policy["prototypeDigest"]!=catalog["prototypeDigest"]
-        ||witness["registration"]!=catalog["registration"]||witness["observationSourceSha256"]!=catalog["source"]
+        ||witness["registration"]!=registration["registration"]||witness["observationSourceSha256"]!=catalog["source"]
         ||witness["prototypeEvidence"]!=catalog["prototypeEvidence"]||witness["evidenceRoot"]!=policy["calibrationEvidence"]{
         return Err("E_BINDING: exact independent original Character calibration object".into());
+    }
+    if let Some(feature)=registration.get("feature"){
+        if !feature.is_string()||&witness["feature"]!=feature{
+            return Err("E_BINDING: calibration must observe its exact original independently enrolled feature plane".into());
+        }
     }
     for key in ["targetFrame","targetExtent","prototypeFrame","prototypeExtent","prototypeDigest","form"]{
         if witness[key]!=policy[key]{return Err("E_BINDING: calibration scope does not match enrolled frames".into());}
@@ -608,6 +616,10 @@ pub(super) fn observe_with_image(observation:&Value,catalog:&Value,canvas:(u32,u
         let unavailable=|state:&str|json!({"state":state,"assignments":actual.iter().map(|row|
             json!({"component":row["localCandidate"],"feature":null,"state":"unresolved","possibleMatches":[]})).collect::<Vec<_>>(),
             "canonicalMutation":false,"hiddenOrUnseenFeaturesAssigned":false});
+        let regional=catalog["featureRegistrations"].as_object();
+        if !catalog["featureRegistrations"].is_null()&&regional.is_none_or(|v|v.len()!=prototypes.len()||!catalog["geometricRegistration"].is_null()){
+            return Err("E_SCOPE: exactly one regional registration per actual competing feature and no global fallback".into());
+        }
         let calibration=if !catalog["geometricRegistration"].is_null(){
             b.reserve(u64::try_from(count(&catalog["geometricRegistration"]["maximumLandmarks"])?)?.checked_mul(1024)
                 .ok_or("E_LIMIT: actual retained calibration point workspaces")?)?;
@@ -630,11 +642,28 @@ pub(super) fn observe_with_image(observation:&Value,catalog:&Value,canvas:(u32,u
         }
         let mut scores=Vec::<Vec<Bound>>::new();scores.try_reserve_exact(prototypes.len())?;
         let mut identities=std::collections::BTreeSet::new();
+        let mut feature_proofs=serde_json::Map::new();
         for feature in prototypes{
             let id=feature["feature"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual enrolled feature")?;
             if !identities.insert(id){return Err("E_SCOPE: nonunique enrolled Character feature paths".into());}
+            let regional_model=if let Some(registered)=regional{
+                let scope=registered.get(id).filter(|v|v["feature"]==id).ok_or("E_BINDING: verified regional original feature identity")?;
+                let Some(model)=b.with_live_scope(|b|{
+                    b.reserve(u64::try_from(count(&scope["geometricRegistration"]["maximumLandmarks"])?)?.checked_mul(1024)
+                        .ok_or("E_LIMIT: bounded regional measured calibration workspaces")?)?;
+                    calibrate_registration(catalog,scope,b,c)
+                })?else{return Ok(unavailable("unresolved-independent-regional-geometric-registration"));};
+                let bytes=u64::try_from(model.held_hull.capacity())?.checked_mul(16).ok_or("E_LIMIT: actual regional hull")?;
+                b.reserve(bytes)?;
+                let receipt=model.payload(catalog,scope);
+                let retained=crate::native_program::value_bytes(&receipt,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(retained.checked_add(512).ok_or("E_LIMIT: retained regional registration proof")?)?;
+                feature_proofs.insert(id.to_string(),receipt);
+                Some((model,bytes))
+            }else{None};
+            let active=regional_model.as_ref().map(|v|&v.0).or(calibration.as_ref());
             let baseline=b.live_bytes;
-            let source=if let Some(model)=&calibration{
+            let source=if let Some(model)=active{
                 let Some(path)=registered_path(&feature["path"],model,[f64::from(canvas.0),f64::from(canvas.1)],b,c)?else{
                     // An unbounded competing feature cannot be ruled out by
                     // projecting its unsupported nominal location.
@@ -645,7 +674,7 @@ pub(super) fn observe_with_image(observation:&Value,catalog:&Value,canvas:(u32,u
             let path_bytes=b.live_bytes.checked_sub(baseline).ok_or("E_LIMIT: native registered path accounting")?;
             let (mask,image_bytes)=raster(source.as_ref().unwrap_or(&feature["path"]),canvas.0,canvas.1,b,c)?;
             drop(source);b.release(path_bytes);
-            let support=if let Some(model)=&calibration{Some(AlphaSupport::new(&mask,model.pad,b,c)?)}else{None};
+            let support=if let Some(model)=active{Some(AlphaSupport::new(&mask,model.pad,b,c)?)}else{None};
             let coverage=|x:usize,y:usize|if let Some(mask)=&support{mask.at(x,y)}else{
                 let alpha=mask.get_pixel(x as u32,y as u32).0[3];(alpha==255,alpha>0)
             };
@@ -694,6 +723,7 @@ pub(super) fn observe_with_image(observation:&Value,catalog:&Value,canvas:(u32,u
             }
             if let Some(support)=support{let bytes=support.bytes;drop(support);b.release(bytes);}
             drop(mask);b.release(image_bytes);
+            if let Some((model,bytes))=regional_model{drop(model);b.release(bytes);}
             let ranges=overlap.into_iter().zip(&sizes).zip(&visible_region_sizes).zip(spatial)
                 .map(|((([lo,hi],original_region),[visible_region,possible_region]),quadrants)|{
                     let mut covered=0usize;
@@ -743,9 +773,11 @@ pub(super) fn observe_with_image(observation:&Value,catalog:&Value,canvas:(u32,u
         }
         Ok(json!({"state":"independent-visible-candidates","source":catalog["source"],"prototypeEvidence":catalog["prototypeEvidence"],
             "registration":catalog["registration"],"form":catalog["form"],"representation":catalog["representation"],"prototypeDigest":catalog["prototypeDigest"],
-            "scope":if calibration.is_some(){"unique conservative overlap after independently checked bounded out-of-sample same-form landmark registration"}
+            "scope":if regional.is_some(){"unique conservative overlap among independently checked out-of-sample same-form feature registrations"}
+                else if calibration.is_some(){"unique conservative overlap after independently checked bounded out-of-sample same-form landmark registration"}
                 else{"unique conservative raster overlap in independently enrolled same-form same-pixel frame"},
-            "geometricRegistration":calibration.as_ref().map(|model|model.payload(catalog)),"occlusionEvidence":occlusion.as_ref().map(|mask|mask.payload(catalog)),
+            "geometricRegistration":calibration.as_ref().map(|model|model.payload(catalog,catalog)),
+            "featureRegistrationProofs":feature_proofs,"occlusionEvidence":occlusion.as_ref().map(|mask|mask.payload(catalog)),
             "visibleSupportOnly":occlusion.is_some(),"assignments":assignments,"canonicalMutation":false,"hiddenOrUnseenFeaturesAssigned":false}))
     })();
     b.live_bytes=baseline;
@@ -808,6 +840,35 @@ mod tests{
         let good=observe(&observation,&catalog,(96,96),&mut b,&c).unwrap();
         assert_eq!(good["assignments"][0]["feature"],"known-first");
         assert_eq!(good["assignments"][1]["feature"],"known-second");
+        // Actual different local projections on the same target plate;
+        // one whole-image transform cannot represent both captures.
+        let mut regional=catalog.clone();
+        for key in ["geometricRegistration","verifiedCalibration","calibrationHandle"]{
+            regional.as_object_mut().unwrap().remove(key);
+        }
+        let mut actual=observation.clone();
+        actual["regions"][1]["spans"]=json!(span_rows(60,56));
+        for (feature,shift) in [("known-first",0),("known-second",4)]{
+            let name=format!("original-plane-{feature}");
+            let mut witness=catalog["verifiedCalibration"].clone();
+            witness["feature"]=json!(feature);
+            witness["registration"]=json!(name);
+            for role in ["fit","heldout"]{
+                for row in witness[role].as_array_mut().unwrap(){
+                    row["observedPoint"][0]=json!(row["observedPoint"][0].as_u64().unwrap()+shift);
+                }
+            }
+            regional["featureRegistrations"][feature]=json!({"feature":feature,"registration":name,
+                "calibrationHandle":catalog["calibrationHandle"],"geometricRegistration":catalog["geometricRegistration"],
+                "verifiedCalibration":witness});
+        }
+        let local=observe(&actual,&regional,(96,96),&mut b,&c).unwrap();
+        assert_eq!(local["assignments"][0]["feature"],"known-first");
+        assert_eq!(local["assignments"][1]["feature"],"known-second");
+        assert_eq!(local["featureRegistrationProofs"].as_object().unwrap().len(),2);
+        regional["featureRegistrations"]["known-second"]["verifiedCalibration"]["feature"]=json!("known-first");
+        assert!(observe(&actual,&regional,(96,96),&mut b,&c).is_err());
+
         let received=&good["geometricRegistration"];
         assert!((received["offsetPixels"][0].as_f64().unwrap()-4.).abs()<1e-10);
         assert!((received["offsetPixels"][1].as_f64().unwrap()-6.).abs()<1e-10);

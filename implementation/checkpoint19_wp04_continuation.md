@@ -4816,3 +4816,12 @@ the cubed positive denominator and analytically reduced derivatives,
 rather than a single conservative bound on an unrelated bounding box.
 Insufficient conditioning, excessive stretch or unavailable proof
 remain explicit unresolved outcomes.
+
+Character plate matching now also admits several separately enrolled
+local registration planes within one target. Each competing feature
+uses its own pinned actual witness, transforms its original editable
+path and competes under the same conservative raster overlap rules.
+A different feature cannot substitute its registration, and a failed
+local proof is not replaced by a convenient global transform. This
+supports separately moving or differently foreshortened regions with
+actual evidence; it is not unobserved whole-Character recovery.
