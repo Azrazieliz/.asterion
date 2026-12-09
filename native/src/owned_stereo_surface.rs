@@ -199,6 +199,58 @@ fn coherent_cluster(candidates:&mut [Pair],minimum:usize,span_metres:f64,ray_sca
     let span=(candidates[hi-1].match_[0].depth-candidates[lo].match_[0].depth)*ray_scale;
     Some((candidates[lo+(hi-lo-1)/2],lo,hi,span))
 }
+#[derive(Clone,Copy)]
+struct SurfaceCandidate{face:[usize;3],normal:V3,captured:usize,confidence:f64,extent:f64}
+fn triangle_contact(face:[usize;3],observed:&[Option<Sample>],a:View<'_>,z:View<'_>,
+    additional:&[(RgbaImage,Camera,[f64;2])],p:Numerics,minimum:usize,interior:bool,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<SurfaceCandidate>>{
+    b.charge(144,c)?;
+    let [Some(x),Some(y),Some(z_)]=face.map(|i|observed[i])else{return Ok(None);};
+    let points=[x,y,z_];
+    let extent=[length(sub(x.position,y.position)),length(sub(y.position,z_.position)),length(sub(z_.position,x.position))]
+        .into_iter().fold(0.,f64::max);
+    let (near,far)=points.iter().fold((f64::INFINITY,0f64),|(low,high),p|(low.min(p.metric_depth),high.max(p.metric_depth)));
+    if !extent.is_finite()||extent>p.edge||far>p.depth_ratio*near{return Ok(None);}
+    let mut normal=cross(sub(y.position,x.position),sub(z_.position,x.position));
+    if length(normal)<=1.e-16{return Ok(None);}
+    let support=points.iter().fold((1u16<<MAX_STEREO_VIEWS)-1,|acc,point|acc&point.support.iter().enumerate()
+        .fold(0u16,|bits,(i,v)|bits|((v.is_some() as u16)<<i)));
+    if (support.count_ones()as usize)<minimum{return Ok(None);}
+    let mut captured=support.count_ones()as usize;
+    let mut confidence=points.iter().map(|p|p.correlation).fold(1.,f64::min);
+    if interior{
+        // The reciprocal correspondences supply a triangle, but no claimed
+        // interior geometry unless the actually projected plane also predicts
+        // source texture at the independently sampled fractional centroid.
+        let center=scale(add(add(x.position,y.position),z_.position),1./3.);
+        let Some(uv)=a.camera.project(center)else{return Ok(None);};
+        let depth=dot(a.camera.left[2],center)+a.camera.right[2];
+        let basis=[x.left_pixel,y.left_pixel,z_.left_pixel].map(|p|p.map(f64::from));
+        let [left,u,v]=basis;
+        let delta=[[u[0]-left[0],u[1]-left[1]],[v[0]-left[0],v[1]-left[1]]];
+        let determinant=delta[0][0]*delta[1][1]-delta[0][1]*delta[1][0];
+        if determinant==0.||depth<=0.||!depth.is_finite(){return Ok(None);}
+        let y1=y.metric_depth.recip()-x.metric_depth.recip();
+        let z1=z_.metric_depth.recip()-x.metric_depth.recip();
+        let exact=[(y1*delta[1][1]-z1*delta[0][1])/determinant,
+            (delta[0][0]*z1-delta[1][0]*y1)/determinant];
+        let sample=Match{depth,correlation:0.,slopes:exact.map(|v|v*depth*f64::from(p.radius))};
+        captured=0;
+        for ordinal in 0..=additional.len(){
+            if support&(1<<ordinal)==0{continue;}
+            let target=if ordinal==0{z}else{
+                let (image,camera,_)=&additional[ordinal-1];View{image,camera:*camera}
+            };
+            if let Some(q)=score(a,target,uv,sample,p,b,c)?.filter(|v|*v>=p.correlation){
+                captured+=1;confidence=confidence.min(q);
+            }
+        }
+        if captured<minimum{return Ok(None);}
+    }
+    let mut exact=face;
+    if dot(normal,sub(a.camera.origin,x.position))<0.{exact.swap(1,2);normal=scale(normal,-1.);}
+    Ok(Some(SurfaceCandidate{face:exact,normal,captured,confidence,extent}))
+}
 fn first_hit(origin:V3,ray:V3,a:V3,b:V3,d:V3)->Option<f64>{
     let ab=sub(b,a);let ad=sub(d,a);let normal=cross(ab,ad);let denom=dot(normal,ray);
     if denom.abs()<=1.e-12*length(normal)*length(ray){return None;}
@@ -366,21 +418,28 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             }));
         }}
         let mut faces=Vec::new();
-        let mut normals=vec![[0.;3];count];let mut used=vec![false;count];
+        let independent_interior=match settings.get("verifyTriangularSourceInterior"){
+            None=>false,Some(v)=>v.as_bool().ok_or("E_TYPE: explicit original triangular interior observation policy")?,
+        };
+        let mut normals=vec![[0.;3];count];let mut used=vec![false;count];let mut confirmed_triangles=0usize;
         for row in 0..rows-1{for col in 0..columns-1{
             let i=row*columns+col;
-            for mut face in [[i,i+1,i+columns],[i+1,i+columns+1,i+columns]]{
-                b.charge(64,c)?;
-                let [Some(a),Some(z),Some(d)]=face.map(|index|matches[index])else{continue;};
-                if [length(sub(a.position,z.position)),length(sub(z.position,d.position)),length(sub(d.position,a.position))]
-                    .into_iter().any(|edge|edge>p.edge)||a.metric_depth.max(z.metric_depth).max(d.metric_depth)>
-                        p.depth_ratio*a.metric_depth.min(z.metric_depth).min(d.metric_depth){continue;}
-                let mut normal=cross(sub(z.position,a.position),sub(d.position,a.position));
-                if length(normal)<=1.e-16{continue;}
-                if dot(normal,sub(ca.origin,a.position))<0.{face.swap(1,2);normal=scale(normal,-1.);}
+            let [a0,b0,c0,d0]=[i,i+1,i+columns,i+columns+1];
+            let mut proposed=[None;4];
+            for (slot,face) in [[a0,b0,c0],[b0,d0,c0],[a0,b0,d0],[a0,d0,c0]].into_iter().enumerate(){
+                proposed[slot]=triangle_contact(face,&matches,a,z,&support_images,p,minimum_support,independent_interior,b,c)?;
+            }
+            let rank=|parts:&[Option<SurfaceCandidate>]|{
+                parts.iter().flatten().fold((0usize,0usize,0f64,0f64),|(n,coherent,quality,edge),item|
+                    (n+1,coherent+item.captured,quality+item.confidence,edge+item.extent))
+            };
+            let score=|r:(usize,usize,f64,f64),z:(usize,usize,f64,f64)|r.0.cmp(&z.0)
+                .then(r.1.cmp(&z.1)).then(r.2.total_cmp(&z.2)).then(z.3.total_cmp(&r.3));
+            let chosen=if score(rank(&proposed[..2]),rank(&proposed[2..])).is_lt(){&proposed[2..]}else{&proposed[..2]};
+            for picked in chosen.iter().flatten(){
                 if faces.len()>=maximum_triangles{return Err("E_LIMIT: complete editable stereo face budget".into());}
-                for index in face{used[index]=true;normals[index]=add(normals[index],normal);}
-                faces.push(face);
+                for index in picked.face{used[index]=true;normals[index]=add(normals[index],picked.normal);}
+                faces.push(picked.face);confirmed_triangles+=usize::from(independent_interior);
             }
         }}
         if faces.is_empty(){return Err("E_EVIDENCE: no distinguishable reciprocal stereo surface; ambiguous pixels were not filled".into());}
@@ -431,6 +490,8 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 "sourceAuthority":"calibrated-photometric-triangulation; not authored original depth",
                 "hiddenGeometryConstructed":false,"canonicalFact":false,
                 "geometryFacingReferenceCamera":true,"uvVReversedRelativeToOriginalRaster":ca.flip_chart_v,
+                "sourcePlaneInteriorConfirmedTriangles":confirmed_triangles,
+                "triangulation":"alternative diagonals selected from actual common source support; no unsupported corner filling",
                 "patchProjection":if p.slope_samples>1{"actual-affine-inverse-depth-plane-and-subpixel-reciprocal"}
                     else{"actual-frontoparallel-plane-and-subpixel-reciprocal"}}});
         if appearance{component["colors"]=json!(colors);}
@@ -606,6 +667,10 @@ mod future_calibrated_fixture{
         let result=reconstruct(&request,&policy,&mut b,&c).unwrap();
         let hits=result["components"][0]["reconstructionEvidence"]["stereoCorrespondences"].as_array().unwrap();
         assert!(hits.len()>6&&hits.iter().all(|row| row["actualReciprocalSupportViews"].as_array().unwrap().len()==2));
+        policy["verifyTriangularSourceInterior"]=json!(true);
+        let measured=reconstruct(&request,&policy,&mut b,&c).unwrap();
+        let patch=&measured["components"][0]["reconstructionEvidence"];
+        assert!(patch["sourcePlaneInteriorConfirmedTriangles"].as_u64().unwrap()>6);
         request["supportViews"][0]["projection"]=json!(q);
         assert!(reconstruct(&request,&policy,&mut b,&c).unwrap_err().to_string().contains("camera baseline"));
     }

@@ -19,7 +19,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
     mandatory=set(integer)|set(scalar)
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView"}
+            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior"}
             or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
@@ -31,6 +31,8 @@ def stereo_enrollment(value, max_source_bytes, surface):
             or p["minimumCorrelation"]>1 or p["minimumDistinctCorrelationMargin"]>=1
             or p["minimumIndependentCoverage"]>1 or p["maximumNeighbourDepthRatio"]<=1):
         raise OwnedFault("invalid_stereo_enrollment","Calibrated stereo numeric or resource policy leaves the owning E03 spatial profile")
+    if "verifyTriangularSourceInterior" in p and type(p["verifyTriangularSourceInterior"]) is not bool:
+        raise OwnedFault("invalid_stereo_enrollment","Triangle interior verification must bind an explicit actual original-observation choice")
     if "slantedPatch" in p:
         opt=p["slantedPatch"]
         if (not isinstance(opt,dict) or set(opt)!={"slopeSamplesPerAxis","maximumRelativeInverseDepthSlope","refinementLevels"}
