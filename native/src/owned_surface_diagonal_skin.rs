@@ -396,6 +396,47 @@ mod fixtures{
     use super::*;
     use serde_json::json;
     #[test]
+    fn equal_corner_palettes_do_not_hide_singular_blended_articulation(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<29);let quad=[0,1,2,3];
+        let joint=|name:&str,parent:Value|json!({"id":name,"parent":parent,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        let inverse=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        let flat=(0..4).flat_map(|j|(0..4).map(move|i|inverse[i][j])).collect::<Vec<_>>();
+        let mut asset=json!({"joints":[joint("root",Value::Null),joint("arm",json!(0)),joint("tip",json!(1))],
+            "inverse_bind_matrices":[inverse,inverse,inverse],
+            "timeline":{"channels":[
+                {"target":{"kind":"joint","id":"tip"},"path":"rotation","times":[0.,2.],
+                    "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]},
+                {"target":{"kind":"joint","id":"arm"},"path":"scale","times":[0.,1.],
+                    "interpolation":"LINEAR","samples":[[1.,1.,1.],[1.125,1.,1.]]}]}});
+        let mut part=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+            "joint_indices":vec![[1,2];4],"weights":vec![[0.875,0.125];4],
+            "jointSets":{"0":vec![[1,2,0,0];4]},"weightSets":{"0":vec![[0.875,0.125,0.,0.];4]}});
+        let node=|index:usize,name:&str,children:Value|json!({"index":index,"name":name,
+            "children":children,"translation":[0.,0.,0.],"scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        let mut glb=json!({"nodes":[node(0,"root",json!([1])),node(1,"arm",json!([2])),node(2,"tip",json!([]))],
+            "document":{"nodes":[{},{},{}]},"skins":[{"joints":[0,1,2],"inverseBindMatrices":[flat.clone(),flat.clone(),flat]}],
+            "animations":[{"channels":[
+                {"target":{"node":2,"path":"rotation"},"times":[0.,2.],"sampleWidth":4,
+                    "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]},
+                {"target":{"node":1,"path":"scale"},"times":[0.,1.],"sampleWidth":3,
+                    "interpolation":"LINEAR","samples":[[1.,1.,1.],[1.125,1.,1.]]}]}]});
+        // Distinct ancestors and separate clocks retain the same affine
+        // spatial field at each corner. They need no sibling-only shortcut.
+        assert!(!native(&asset,&part,quad,&mut b,&c).unwrap());
+        assert!(reopen_uniform(&asset,&glb,&part,quad,&mut b,&c).unwrap()>1);
+        part["weights"]=json!(vec![[0.5,0.5];4]);
+        part["weightSets"]["0"]=json!(vec![[0.5,0.5,0.,0.];4]);
+        assert!(native(&asset,&part,quad,&mut b,&c).is_err());
+        assert!(reopen_uniform(&asset,&glb,&part,quad,&mut b,&c).is_err());
+        part["weights"]=json!(vec![[0.875,0.125];4]);
+        part["weightSets"]["0"]=json!(vec![[0.875,0.125,0.,0.];4]);
+        glb["animations"][0]["channels"][1]["samples"][1][0]=json!(1.25);
+        assert!(reopen_uniform(&asset,&glb,&part,quad,&mut b,&c).is_err());
+        asset["timeline"]["channels"][1]["samples"][1][0]=json!(0.);
+        assert!(native(&asset,&part,quad,&mut b,&c).is_err());
+    }
+    #[test]
     fn actual_blended_siblings_keep_one_moving_affine_map_across_distinct_bind_pivots(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);let quad=[0,1,2,3];
         let joint=|id:&str,parent:Value,x:f64|json!({"id":id,"parent":parent,"translation":[x,0.,0.],
