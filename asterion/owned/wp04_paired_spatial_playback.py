@@ -1,4 +1,5 @@
 """Independent E04 source-face and optical-channel observations across real APNG/GLB."""
+from fractions import Fraction
 import math
 
 from .conformance import rational
@@ -27,9 +28,9 @@ def observe_paired_spatial(glb,construction,decoded_frames,truth,budget):
         times=set()
         for track in clip["channels"]:
             clocks=independent.accessor(clip["samplers"][track["sampler"]]["input"])
-            require(clocks and clocks[0]==(0.,) and rational(clocks[-1][0])==duration,
+            require(clocks and clocks[0]==(0.,) and Fraction(clocks[-1][0])==duration,
                 "Actual carrier, optical and material clocks must retain the exact authored phase span")
-            times.update(rational(t[0]) for t in clocks)
+            times.update(Fraction(t[0]) for t in clocks)
         for row in rows:
             when=rational(row["time"])
             require(0<=when<=duration and when not in seen,"Independent pose clocks must be distinct and within original publication")

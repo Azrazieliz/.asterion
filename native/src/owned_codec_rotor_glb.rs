@@ -517,10 +517,10 @@ mod spatial_fixtures{
         let mut scene=fixture();
         let time=|n,d|json!({"numerator":n,"denominator":d});
         scene["explicitNativeViewCamera"]=json!({"width":160,"height":100,"camera":{
-            "position":[0.,2.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+            "position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
             "projection":"perspective","verticalFovDegrees":52.,"near":0.1,"far":100.},
             "dolly":{"schema":"asterion.native-camera-transform-track/1","interpolation":"step",
-                "times":[time(0,1),time(1,2),time(1,1)],"positions":[[0.,2.,3.],[1.,2.,3.],[2.,2.,3.]],
+                "times":[time(0,1),time(1,2),time(1,1)],"positions":[[0.,0.,3.],[1.,0.,3.],[2.,0.,3.]],
                 "orientations":[[0.,0.,0.,1.],[0.,0.,0.,1.],[0.,0.,0.,1.]],
                 "verticalFovDegrees":[52.,48.,40.]}});
         let (bytes,evidence)=encode_spatial(&scene,&Value::Null,&policy(),&mut b,&c)?;
