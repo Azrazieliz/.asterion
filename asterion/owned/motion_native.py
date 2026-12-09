@@ -65,6 +65,8 @@ def mechanical_schema(limits):
         "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive,
         "geometryAnchors":{"oneOf":[{"type":"null"},object_schema({"first":anchor,"second":anchor})]}})
     friction["required"].remove("geometryAnchors")
+    friction["properties"]["geometryFixedEdgeCrossNormal"]={"type":"array","minItems":3,"maxItems":3,
+        "items":{"enum":[-1,0,1]}}
     constraint=object_schema({"id":label,"kind":{"enum":["equal","nonnegative"]},"compliance":nonnegative,"unit":label,
         "residualScale":positive,"continuousTolerance":nonnegative,"root":node,"friction":{"oneOf":[{"type":"null"},friction]}})
     constraint["properties"]["normalDampingNewtonSecondsPerMetre"]=nonnegative
@@ -283,7 +285,14 @@ def equation_functions(namespace,plan,entries):
     functions["motion.friction"] = function(["source","lowered","geometry"],bind([
         ("basis",map_(get(var("source"),"/basisRoots"),"row",map_(var("row"),"root",at(var("lowered"),var("root"))))),
         ("anchors",get(var("source"),"/geometryAnchors",None)),
-        ("bound_contact",branch(compare("eq",var("anchors"),const(None)),const(None),call("contact.geometry",var("geometry"),var("anchors")))),
+        ("edge_normal",get(var("source"),"/geometryFixedEdgeCrossNormal",None)),
+        ("edge_enrolled",require(branch(compare("eq",var("edge_normal"),const(None)),const(True),
+            and_(const(plan["spatial_profile"].get("mechanics",{}).get("collision",{}).get("allowNormalOnlySlidingEdgeContact") is True),
+                compare("ne",var("anchors"),const(None)),compare("eq",get(var("source"),"/coefficient"),const(0.)),
+                compare("eq",get(var("source"),"/compliance"),const(0.)))),const(True),
+            "signed-geometry-bound-frictionless-fixed-edge-normal")),
+        ("bound_contact",branch(compare("eq",var("anchors"),const(None)),const(None),
+            call("contact.geometry",var("geometry"),var("anchors"),var("edge_normal")))),
         ("normal",branch(compare("eq",var("bound_contact"),const(None)),
             map_(get(var("source"),"/normalRoots"),"root",at(var("lowered"),var("root"))),get(var("bound_contact"),"/normal"))),
         ("displacement",branch(compare("eq",var("bound_contact"),const(None)),

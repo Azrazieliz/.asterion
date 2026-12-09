@@ -422,6 +422,54 @@ pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:
     Ok(true)
 }
 
+pub(super) fn uses_edge_cross_binding(constraint:&Value)->bool{
+    constraint["friction"]["geometryBinding"]["normal"]=="oriented-first-cross-second-edge"
+}
+
+/// Sustained geometry may use a fixed oriented edge-cross normal. Keep this
+/// distinct from the original impact admission, whose root uses an oriented
+/// second face. Both signed points are still reconstructed and rebound.
+pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry:&Value,policy:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if !uses_edge_cross_binding(constraint){return independently_admits_boundary(constraint,geometry,b,c);}
+    let law=&constraint["friction"];let binding=&law["geometryBinding"];
+    if policy["allowBoundSurfaceContact"]!=true||policy["allowNormalOnlySlidingEdgeContact"]!=true||
+        constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||law["unit"]!="m"||
+        real(&constraint["compliance"])?!=0.||real(&law["compliance"])?!=0.||
+        law["coefficient"].as_f64()!=Some(0.)||uses_incremental_transport(law)||
+        geometry["schema"]!="asterion.mechanical-collision-geometry/1"||geometry["frame"]!="world"||geometry["positionUnit"]!="m"||
+        binding["frame"]!="world"||binding["units"]!="m"||
+        law["normalOffset"]["op"]!="constant"||real(&law["normalOffset"]["value"])?!=0.{
+        return Err("E_BINDING: exact signed frictionless zero-thickness edge-cross contact".into());
+    }
+    let a=authority_anchor(geometry,&binding["first"],&binding["anchors"]["first"],b,c)?;
+    let z=authority_anchor(geometry,&binding["second"],&binding["anchors"]["second"],b,c)?;
+    if std::ptr::eq(a.face,z.face)||real(&a.face["thickness"])?!=0.||real(&z.face["thickness"])?!=0.{
+        return Err("E_BINDING: two actual distinct zero-thickness edge-support surfaces".into());
+    }
+    let displacement=law["relativeDisplacement"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual world edge displacement")?;
+    let normal=law["normalVector"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual fixed oriented edge-cross normal")?;
+    let mut normal_values=[0.;3];let mut weights=[[0.;3];2];
+    for i in 0..3{
+        if normal[i]["op"]!="constant"{return Err("E_BINDING: exact Cartesian edge-cross normal must be constant".into());}
+        normal_values[i]=real(&normal[i]["value"])?;
+        weights[0][i]=real(&a.weights[i])?;weights[1][i]=real(&z.weights[i])?;
+        let args=operation(&displacement[i],"sub",2)?;
+        anchor_point(&args[0],i,&a,b,c)?;anchor_point(&args[1],i,&z,b,c)?;
+    }
+    let depth=policy["maximumFixedEdgeSourceDepth"].as_u64().unwrap_or(32);
+    let depth=usize::try_from(depth).map_err(|_|"E_LIMIT: exact finite edge source depth")?;
+    if depth==0||depth>128{return Err("E_LIMIT: bounded fixed-edge source depth".into());}
+    if !super::collision::fixed_axis_normal([a.corners,z.corners],weights,normal_values,depth,b,c)?{
+        return Err("E_BINDING: signed fixed edge normal or opposite source support sides cannot be established".into());
+    }
+    let terms=operation(&constraint["expression"],"add",2)?;
+    if !dot_binding(&terms[0],normal,displacement,b,c)?||!same(&terms[1],&law["normalOffset"],b,c)?{
+        return Err("E_BINDING: signed sustained normal row is not the true edge separation".into());
+    }
+    Ok(true)
+}
+
 pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual friction frame source constraints")?;let count=source.iter().filter(|row|super::optional(row,"friction").is_some()).count();
     b.charge(source.len()as u64,c)?;if count==0{return Ok(None);}let tolerance=real(&program["frictionSolve"]["basisTolerance"])?;
@@ -449,7 +497,9 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
                 let a=super::copy(&first[k],b,c)?;let z=super::copy(&second[j],b,c)?;let negative=term("mul",vec![a,z],b,c)?;
                 cross.push(term("sub",vec![positive,negative],b,c)?);}
             let orientation=dot_term(&cross,normal_vector,b,c)?;let one=scalar(1.,b)?;add(term("sub",vec![orientation,one],b,c)?,"proper-orientation".into(),b)?;drop(add);
-            let verified_geometry=verify_bound_geometry(law,&inputs["collisionGeometry"],b,c)?;
+            let verified_geometry=if uses_edge_cross_binding(normal){
+                independently_admits_sustained_boundary(normal,&inputs["collisionGeometry"],&program["collision"],b,c)?
+            }else{verify_bound_geometry(law,&inputs["collisionGeometry"],b,c)?};
             let actual=super::copy(law,b,c)?;b.reserve(2048+id.len()as u64*2)?;
             let mut original=json!({"index":index,"id":id,"independentlyBoundToTriangleGeometry":verified_geometry});
             original.as_object_mut().ok_or("E_INVARIANT: actual contact source record")?.insert("friction".into(),actual);originals.push(original);

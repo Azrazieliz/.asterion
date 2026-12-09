@@ -1,7 +1,7 @@
 """Lower verified native face anchors to real world gap/friction equations."""
 from .construction_native import and_, range_
 from .production_native import arithmetic, length
-from .resolver_native import array, at, bind, call, compare, const, filter_, function, get, map_, record, require, var
+from .resolver_native import array, at, bind, branch, call, compare, const, filter_, function, get, map_, record, require, var
 
 
 def binding_functions():
@@ -31,7 +31,9 @@ def binding_functions():
                 const(1e-12))),const(True),"actual-nonnegative-contact-barycentric-partition")),
         ("corners",map_(get(var("face"),"/vertices"),"vertex",get(at(get(geometry,"/vertices"),var("vertex")),"/position")))],
         record(point=point,corners=corners,radius=get(var("face"),"/thickness"),selected=get(var("face"),"/source"))))
-    define("geometry",["geometry","anchors"],bind([
+    fixed_normal=var("edge_normal")
+    fixed=compare("ne",fixed_normal,const(None))
+    define("geometry",["geometry","anchors","edge_normal"],bind([
         ("first",call("contact.anchor",geometry,get(var("anchors"),"/first"))),
         ("second",call("contact.anchor",geometry,get(var("anchors"),"/second"))),
         ("independent",require(compare("ne",get(var("first"),"/selected"),get(var("second"),"/selected")),
@@ -41,9 +43,11 @@ def binding_functions():
         ("e2",call("contact.diff",ai(var("triangle"),2),ai(var("triangle"),0))),
         ("cross",call("contact.cross",var("e1"),var("e2"))),
         ("magnitude",expr("sqrt",call("contact.dot",var("cross"),var("cross"))))],
-        record(normal=map_(var("cross"),"axisValue",expr("div",var("axisValue"),var("magnitude"))),
+        record(normal=branch(fixed,map_(fixed_normal,"axisValue",record(op=const("constant"),value=var("axisValue"))),
+            map_(var("cross"),"axisValue",expr("div",var("axisValue"),var("magnitude")))),
             displacement=call("contact.diff",get(var("first"),"/point"),get(var("second"),"/point")),
             offset=record(op=const("constant"),value=arithmetic("neg",arithmetic("add",get(var("first"),"/radius"),get(var("second"),"/radius")))),
             scope=record(first=get(var("first"),"/selected"),second=get(var("second"),"/selected"),
-                anchors=var("anchors"),frame=const("world"),units=const("m"),normal=const("oriented-second-face")))))
+                anchors=var("anchors"),frame=const("world"),units=const("m"),
+                normal=branch(fixed,const("oriented-first-cross-second-edge"),const("oriented-second-face"))))))
     return definitions

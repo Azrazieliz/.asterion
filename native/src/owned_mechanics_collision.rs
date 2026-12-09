@@ -1232,8 +1232,10 @@ fn joined_collar(a:[Point;3],z:[Point;3],one:&Triangle,two:&Triangle,fraction:f6
     }
     Ok(None)
 }
-#[cfg(test)]
 #[path="owned_mechanics_edge_contact.rs"]mod anchored_edge_contact;
+pub(super) use anchored_edge_contact::fixed_axis_normal;
+pub(super) const FINITE_EDGE_CROSS_KIND:&str="exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector";
+
 #[path="owned_mechanics_rigid_reference.rs"]mod rigid_reference;
 #[path="owned_mechanics_thickness_support.rs"]mod thickness_support;
 #[path="owned_mechanics_normal_motion.rs"]mod normal_motion;
@@ -1589,7 +1591,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                             exact_sliding_edge=Some(value);value
                                         }
                                     };
-                                    if confined{
+                                    let closed=law.is_some_and(|row|row.frictionless_finite_patch)
+                                        &&anchored_edge_contact::closed_axis_plane(world_a,world_z,anchors,normal,b,c)?;
+                                    if confined||closed{
                                         sliding_edge=anchored_edge_contact::sliding_contact(world_a,world_z,anchors,b,c)?
                                             .map(|(limits,sides)|(anchors,limits,sides,normal));
                                     }
@@ -1932,7 +1936,11 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
             &&!separated&&!thick_overlap&&crossing.is_none(){
             if let Some(law)=law{
+                let sliding_load_axis=if law.frictionless_finite_patch{
+                    sliding_edge.as_ref().and_then(|(_,_,_,normal)|normal.iter().position(|v|v.abs()==1.))
+                }else{None};
                 let proof=if interior_contact.is_some(){"exact-vertex-on-open-face"}
+                    else if sliding_load_axis.is_some(){FINITE_EDGE_CROSS_KIND}
                     else if anchored_edge.is_some(){"exact-interior-edge-anchors"}
                     else if admitted_edge&&moving_edge.is_some_and(|(_,_,_,_,anchor)|anchor.is_some()){
                         "exact-closed-edge-anchors"
@@ -1948,7 +1956,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }else{""};
                 if proof.is_empty(){None}else{Some(json!({"constraint":law.id,"actualTriangles":[first,second],
                     "parameter":[segment.low,segment.high],"kind":proof,
-                    "uniformNormalCovectorAxis":cell_sliding_patch_axis,
+                    "uniformNormalCovectorAxis":sliding_load_axis.or(cell_sliding_patch_axis),
                     "obliquePressureProjectionAxis":cell_fixed_oblique_axis,
                     "prescribedRotationReferenceProjectionAxis":cell_prescribed_rotation_axis,
                     "actualRotatingReferenceTangentialTranslationChecked":cell_prescribed_rotation_local_motion,
@@ -2243,7 +2251,7 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
     let mut identities=BTreeSet::new();
     let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: actual owned contact constraints")?;
     for constraint in constraints{
-        if !super::friction::independently_admits_boundary(constraint,&inputs["collisionGeometry"],b,c)?{continue;}
+        if !super::friction::independently_admits_sustained_boundary(constraint,&inputs["collisionGeometry"],policy,b,c)?{continue;}
         let binding=&constraint["friction"]["geometryBinding"];
         if binding["first"]["component"]==binding["second"]["component"]{continue;}
         let mut first=None;let mut second=None;
@@ -2303,7 +2311,7 @@ fn joined_collar_policy<'a>(policy:&'a Value,b:&mut Budget,c:&AtomicBool)->Resul
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
     matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
-        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector")
+        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
     ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
@@ -2318,9 +2326,11 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
             let finite=&cell["exactFiniteLoadSupport"];
             let kind=finite["kind"].as_str().unwrap_or("");
             if !uniform_patch_exact_zero_kind(kind){continue;}
-            let axis=if kind=="exact-oblique-open-patch-with-uniform-normal-covector"{
-                &finite["obliquePressureProjectionAxis"]
-            }else{&finite["prescribedRotationReferenceProjectionAxis"]};
+            let axis=match kind{
+                "exact-oblique-open-patch-with-uniform-normal-covector"=>&finite["obliquePressureProjectionAxis"],
+                FINITE_EDGE_CROSS_KIND=>&finite["uniformNormalCovectorAxis"],
+                _=>&finite["prescribedRotationReferenceProjectionAxis"],
+            };
             let phase=&finite["parameter"];let range=[real(&phase[0])?,real(&phase[1])?];
             if !(0.<=range[0]&&range[0]<range[1]&&range[1]<=1.)||phase!=&cell["parameter"]||
                 finite["actualTriangles"]!=pair["triangles"]||size(axis)? >2{

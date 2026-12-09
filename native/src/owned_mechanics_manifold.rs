@@ -1388,6 +1388,76 @@ pub(in crate::owned_mechanics) mod tests{
         assert_eq!(outside["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],false);
     }
 
+    fn sustained_sliding_edge_fixture()->(Value,Value){
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let c=|v:f64|json!({"op":"constant","value":v});
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let a=[[c(-1.),c(0.),q(0)],[c(1.),c(0.),q(0)],[c(0.),c(0.),e("add",vec![q(0),c(1.)])]];
+        let z=[[q(1),c(-0.5),c(0.)],[q(1),c(0.5),c(0.)],[q(1),c(0.),c(-1.)]];
+        let normal=[c(0.),c(0.),c(1.)];
+        let basis=[[c(1.),c(0.),c(0.)],[c(0.),c(1.),c(0.)]];
+        let weights=[0.5,0.5,0.0];
+        let anchor=|f:&[[Value;3];3],k:usize|e("add",(0..3).map(|i|
+            e("mul",vec![c(weights[i]),f[i][k].clone()])).collect());
+        let signed:Vec<_>=(0..3).map(|k|e("sub",vec![anchor(&a,k),anchor(&z,k)])).collect();
+        let dot=|x:&[Value;3]|e("add",(0..3).map(|k|e("mul",vec![x[k].clone(),signed[k].clone()])).collect());
+        let first=json!({"component":"loaded","triangle":0});let second=json!({"component":"support","triangle":0});
+        let law=json!({"id":"sliding-edge","kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+            "expression":e("add",vec![dot(&normal),c(0.)]),
+            "friction":{"coefficient":0.,"unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
+                "residualScale":1.,"multiplierScale":1.,"frame":"source-edge-normal","normalOffset":c(0.),
+                "normalVector":normal,"relativeDisplacement":signed,"basisVectors":basis,
+                "expressions":[dot(&basis[0]),dot(&basis[1])],
+                "geometryBinding":{"frame":"world","units":"m","normal":"oriented-first-cross-second-edge",
+                    "first":first,"second":second,
+                    "anchors":{"first":{"component":"loaded","triangle":0,"barycentric":weights},
+                        "second":{"component":"support","triangle":0,"barycentric":weights}}}}});
+        let vertices=a.iter().chain(&z).enumerate().map(|(i,p)|json!({
+            "id":i,"position":p,"source":{"component":if i<3{"loaded"}else{"support"}}})).collect::<Vec<_>>();
+        let mut output=data();
+        output.0["maximumExpressionNodes"]=json!(4096);
+        output.0["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]=json!(true);
+        output.0["frictionSolve"]=json!({"basisTolerance":1e-8});
+        output.0["collision"]=json!({"maximumVertices":6,"maximumTriangles":2,"maximumPairs":1,
+            "maximumCoverageCells":4,"leafTriangles":2,"maximumIntervals":16,"maximumDepth":5,
+            "minimumParameterWidth":0.001,"allowBoundSurfaceContact":true,"allowNormalOnlySlidingEdgeContact":true,
+            "contactLawWindows":[{"constraint":"sliding-edge","startParameter":0.,"endParameter":1.}]});
+        output.1["inverseMass"]=json!({"diagonal":[1.,1.]});
+        output.1["coordinateUnits"]=json!(["m","m"]);output.1["forceUnits"]=json!(["N","N"]);output.1["forces"]=json!([-2.,0.]);
+        output.1["constraints"]=json!([law]);
+        output.1["collisionGeometry"]=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+            "vertices":vertices,"surfacePhysics":{"loaded":{"domain":"surface"},"support":{"domain":"surface"}},
+            "triangles":[{"id":"a","source":first,"vertices":[0,1,2],"thickness":0.},
+                         {"id":"z","source":second,"vertices":[3,4,5],"thickness":0.}]});
+        output
+    }
+
+    #[test]
+    fn actual_sliding_edge_support_recovers_load_without_inventing_a_fixed_material_anchor()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,inputs)=sustained_sliding_edge_fixture();
+        let origin=[0.,0.];let end=[0.,0.25];let velocity=[0.,0.25];
+        let observed=super::super::super::continuous::verify(&program,&inputs,&origin,&velocity,&end,&velocity,&mut b,&cancel)?;
+        assert_eq!(observed["state"],"proved");
+        let cells=observed["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
+        assert!(!cells.is_empty());
+        for cell in cells{
+            let seat=&cell["actualFiniteLoadSupport"][0];
+            assert_eq!(seat["kind"],"exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector");
+            assert_eq!(seat["uniformNormalCovectorAxis"],2);
+            let load=&seat["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+            assert!(seat["tangentLoadNewtons"].is_null());
+        }
+        let exit=[0.,1.25];let fast=[0.,1.25];
+        let unsupported=super::super::super::continuous::verify(&program,&inputs,&origin,&fast,&exit,&fast,&mut b,&cancel)?;
+        assert_ne!(unsupported["state"],"proved");
+        let mut friction=inputs;
+        friction["constraints"][0]["friction"]["coefficient"]=json!(0.1);
+        assert!(super::super::super::continuous::verify(&program,&friction,&origin,&velocity,&end,&velocity,&mut b,&cancel).is_err());
+        Ok(())
+    }
+
     #[test]
     fn actual_sliding_open_finite_patch_carries_normal_load_without_fixed_anchor_coincidence(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);

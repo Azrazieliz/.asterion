@@ -302,10 +302,14 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: actual constraint relation".into())};
         let declared=real(&constraint["compliance"])?;
         let finite=timed.as_ref().and_then(|windows|windows.get(id)).copied();
+        if super::friction::uses_edge_cross_binding(constraint)&&finite.is_none(){
+            return Err("E_SCOPE: sustained edge-cross law needs its signed finite load clock".into());
+        }
         if timed.is_some(){
             let geometry_bound=super::optional(&constraint["friction"],"geometryBinding").is_some();
             if finite.is_some(){
-                if !super::friction::independently_admits_boundary(constraint,&inputs["collisionGeometry"],b,c)?{
+                if !super::friction::independently_admits_sustained_boundary(
+                    constraint,&inputs["collisionGeometry"],&program["collision"],b,c)?{
                     return Err("E_SCOPE: timed XPBD row does not bind the actual signed rigid finite contact".into());
                 }
             }else if geometry_bound{

@@ -80,6 +80,64 @@ pub(super) fn opposing_plane(first:[Point;3],second:[Point;3],anchors:Anchors,b:
     }else{Ok(None)}
 }
 
+/// A deliberately bounded edge law: both signed edge directions are exact
+/// constants in every original source basis. Their common normal is therefore
+/// fixed even when the actual material intersection moves. The two unused
+/// vertices must stay strictly on their own side in every source configuration.
+pub(in crate::owned_mechanics) fn fixed_axis_normal(corners:[[&[Value];3];2],weights:[[f64;3];2],normal:[f64;3],
+    maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(axis)=normal.iter().position(|v|v.abs()==1.)else{return Ok(false);};
+    if normal.iter().enumerate().any(|(i,v)|i!=axis&&*v!=0.){return Ok(false);}
+    b.with_live_scope(|b|{
+        let mut edges=[[0.;3];2];
+        for (side,(face,row)) in corners.into_iter().zip(weights).enumerate(){
+            if row.iter().any(|v|!v.is_finite()||*v<0.||*v>=1.)||
+                exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]{return Ok(false);}
+            let Some(unused)=row.iter().position(|v|*v==0.)else{return Ok(false);};
+            if row.iter().filter(|v|**v==0.).count()!=1{return Ok(false);}
+            let mut used=(0..3).filter(|i|*i!=unused);
+            let first=used.next().ok_or("E_INVARIANT: first signed edge endpoint")?;
+            let second=used.next().ok_or("E_INVARIANT: second signed edge endpoint")?;
+            if !face.iter().all(|p|p.len()==3){return Ok(false);}
+            let mut base=[[0.;3];6];let mut basis=Vec::new();
+            for (i,p) in [face[first],face[second],face[unused]].into_iter().enumerate(){
+                for k in 0..3{
+                    if !plane_terms(&p[k],1.,i,k,0,maximum_depth,&mut base,&mut basis,b,c)?{return Ok(false);}
+                }
+            }
+            for (_,sources,_) in basis{
+                if sources[0]!=sources[1]||sources[0][axis]!=sources[2][axis]{return Ok(false);}
+            }
+            for k in 0..3{
+                let [lo,hi]=exact_affine_enclosure(&[-1.,1.],&[base[0][k],base[1][k]],0.,b,c)?;
+                if lo!=hi||!lo.is_finite(){return Ok(false);}
+                edges[side][k]=lo;
+            }
+            if edges[side][axis]!=0.{return Ok(false);}
+            let orientation=if side==0{normal[axis]}else{-normal[axis]};
+            let [lo,_]=exact_affine_enclosure(&[-orientation,orientation],&[base[0][axis],base[2][axis]],0.,b,c)?;
+            if lo<=0.{return Ok(false);}
+        }
+        let [a,z]=edges;
+        let j=(axis+1)%3;let k=(axis+2)%3;
+        let [lo,_]=exact_affine_enclosure(&[normal[axis]*a[j],-normal[axis]*a[k]],&[z[k],z[j]],0.,b,c)?;
+        Ok(lo>0.)
+    })
+}
+
+/// The source proof above fixes both edge directions and all corner
+/// virtual-work covectors normal to their edges. At the actual retained
+/// clock require exact closure of the normal gap, not interval overlap.
+pub(super) fn closed_axis_plane(first:[Point;3],second:[Point;3],anchors:Anchors,normal:[f64;3],
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(16,c)?;
+    let Some(axis)=normal.iter().position(|v|v.abs()==1.)else{return Ok(false);};
+    let level=first[anchors.first[0]][axis].low;
+    Ok(level.is_finite()&&anchors.first.into_iter().map(|i|first[i][axis])
+        .chain(anchors.second.into_iter().map(|i|second[i][axis]))
+        .all(|p|p.defined&&p.low==level&&p.high==level))
+}
+
 /// The named material edges may slide relative to each other only for an
 /// independently bound zero-offset, zero-friction normal gap. Exact
 /// equality of the signed normal projections of their four endpoints

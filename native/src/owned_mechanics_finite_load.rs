@@ -59,7 +59,8 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 if axis>2{return Err("E_INVARIANT: actual finite normal covector axis".into());}
                 Some(axis)
             };
-            if kind=="exact-moving-open-patch-with-uniform-normal-covector"&&covector_axis.is_none(){
+            if matches!(kind,"exact-moving-open-patch-with-uniform-normal-covector"|
+                super::super::super::collision::FINITE_EDGE_CROSS_KIND)&&covector_axis.is_none(){
                 return Err("E_INVARIANT: distributed normal load seat lacks its actual uniform covector".into());
             }
             seats.push(Seat{range,pair:pair_key,kind,covector_axis});
