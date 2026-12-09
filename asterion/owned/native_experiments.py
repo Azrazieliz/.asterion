@@ -570,12 +570,15 @@ class NativeExperimentSession:
             if scope is not None:
                 from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
                 from .wp04_d23_seed_observation import D23_SCOPE,admit_precreator_host
+                from .wp04_k01_measured_reuse import EXECUTION_SCOPE as K01_REUSE_SCOPE,admit_measured_k01_reuse
                 if scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
                     execution_scope={"schema":scope,"hostGrants":admit_planar_host(
                         self.files,self.options,self.paths,self.revisions,fixed,self.budget,retained=owner)}
                 elif scope==D23_SCOPE and self.primary=="motion" and self.files[self.primary].profile=="K06":
                     execution_scope={"schema":scope,**admit_precreator_host(self.files,self.options,self.paths,fixed,self.budget,
                                                                        maximum_seed_bytes=self.grant.read_bytes)}
+                elif scope==K01_REUSE_SCOPE:
+                    execution_scope=admit_measured_k01_reuse(self,fixed)
                 else:
                     fail("invalid_experiment", "Unknown or unrelated scoped native experiment")
                 owner.claim(execution_scope)
@@ -587,6 +590,9 @@ class NativeExperimentSession:
                     result = self.closure_observation(role, include_manifest_profiles=execution_scope is not None)
                     if scope==D24_SCOPE and any(row["profile"]=="E03" for row in result["requiredManifestProfiles"]):
                         fail("incomplete_worked_fixture", "D24 signed required dependency closure contains a 3D specialist",role=role)
+                    if scope=="asterion.wp04.measured-k01-self-owned-consumers/1" and role!="original" and any(
+                            row["profile"]=="E09" for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture","Measured portable K01 and recipients must not retain an E09 dependency",role=role)
                     if scope=="asterion.d23-precreator-motion-seed/1" and any(
                             row["profile"] not in (None,"neutral","K06") for row in result["requiredManifestProfiles"]):
                         fail("incomplete_worked_fixture","D23 real seed closure has an unexpected specialist dependency",role=role)
