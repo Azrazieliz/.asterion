@@ -164,6 +164,57 @@ pub(in crate::owned_mechanics) fn fixed_oriented_normal(corners:[[&[Value];3];2]
     })
 }
 
+/// The two actual *changing* finite edges only need the same normal
+/// projection at both material endpoints. There is no requirement that
+/// end velocities, edge lengths or tangential covectors be uniform.
+/// Signed cross orientation and opposite open halfspaces are independently
+/// observed on each retained interval. This admission is normal-only.
+pub(in crate::owned_mechanics) fn deforming_edge_normal_sources(
+    corners:[[&[Value];3];2],weights:[[f64;3];2],normal:[f64;3],depth:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if !metric_normal(normal,b,c)?{return Ok(false);}
+    b.with_live_scope(|b|{
+        let mut base=[[0.;3];6];let mut basis=Vec::new();
+        for (side,(face,row)) in corners.into_iter().zip(weights).enumerate(){
+            if row.iter().any(|v|!v.is_finite()||*v<0.||*v>=1.)||
+                row.iter().filter(|&&v|v==0.).count()!=1||
+                exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]||
+                face.iter().any(|p|p.len()!=3){return Ok(false);}
+            for (slot,corner) in row.iter().enumerate().filter_map(|(j,w)|(*w>0.).then_some(j)).enumerate(){
+                for k in 0..3{
+                    if !plane_terms(&face[corner][k],1.,2*side+slot,k,0,depth,&mut base,&mut basis,b,c)?{
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        for coefficient in std::iter::once(&base).chain(basis.iter().map(|(_,rows,_)|rows)){
+            for k in [0,2]{
+                if projected_difference(coefficient[k],coefficient[k+1],normal,b,c)?!=[0.,0.]{
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    })
+}
+
+/// With source-wise normal orthogonality established, certify the signed
+/// world cross and the two open wedges throughout this interval. Reversing
+/// pair storage must reverse the authored cross, but not its actual law.
+pub(super) fn oriented_deforming_edges(first:[Point;3],second:[Point;3],anchors:Anchors,
+    direction:[f64;3],reversed:bool,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(128,c)?;
+    let [a,z]=anchors.first;let [p,q]=anchors.second;
+    let n=direction.map(|x|Range::exact(if reversed{-x}else{x}));
+    let cross=cross(subtract(first[z],first[a]),subtract(second[q],second[p]));
+    let alignment=dot(n,cross);
+    let first_height=dot(n,subtract(first[anchors.unused[0]],first[a]));
+    let second_height=dot(n,subtract(second[anchors.unused[1]],second[p]));
+    Ok(alignment.defined&&alignment.low>0.&&first_height.defined&&first_height.low>0.&&
+        second_height.defined&&second_height.high<0.)
+}
+
 /// Full-cell closure via exact projection of singleton coordinates, not
 /// rounded dot products or overlapping projected intervals. Tangentially
 /// varying source components outside this case need the separate source

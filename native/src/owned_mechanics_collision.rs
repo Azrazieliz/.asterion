@@ -1014,8 +1014,9 @@ struct BoundaryLaw<'a>{id:&'a str,vertex_anchors:Option<(usize,usize)>,anchor_ro
     moving_edge_event:Option<super::edge_impact_binding::EdgeBinding>,
     moving_cartesian_face:Option<super::cartesian_face_slide::Chart>,transition_endpoint:Option<bool>,
     impact_rotation_chart:Option<super::cartesian_face_slide::Chart>}
+pub(in crate::owned_mechanics) use anchored_edge_contact::deforming_edge_normal_sources;
 #[derive(Clone,Copy)]
-struct SlidingNormal{direction:[f64;3],signed_fixed_cross:bool,coulomb:bool,prescribed_axial:bool,authored_pair_reversed:bool}
+struct SlidingNormal{direction:[f64;3],signed_fixed_cross:bool,coulomb:bool,prescribed_axial:bool,deforming:bool,authored_pair_reversed:bool}
 fn anchor_row(value:&Value)->Option<[f64;3]>{
     let values=value.as_array().filter(|v|v.len()==3)?;
     Some([values[0].as_f64()?,values[1].as_f64()?,values[2].as_f64()?])
@@ -2058,7 +2059,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                     if planar_contact.is_none(){
                         if let Some(anchors)=edge_anchors{
-                            if let Some(sides)=anchored_edge_contact::opposing_plane(a,z,anchors,b,c)?{
+                            let deforming=law.and_then(|row|row.sliding_normal).is_some_and(|row|row.deforming);
+                            let fixed_anchor_sides=if deforming{None}
+                                else{anchored_edge_contact::opposing_plane(a,z,anchors,b,c)?};
+                            if let Some(sides)=fixed_anchor_sides{
                                 let invariant=match exact_edge_anchors{
                                     Some(value)=>value,
                                     None=>{
@@ -2094,8 +2098,11 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                         }
                                     }
                                     if let Some(closure)=closure{
-                                        sliding_edge=anchored_edge_contact::sliding_contact(world_a,world_z,anchors,b,c)?
-                                            .map(|(limits,sides)|(anchors,limits,sides,binding,closure));
+                                        if !binding.deforming||anchored_edge_contact::oriented_deforming_edges(
+                                            world_a,world_z,anchors,binding.direction,binding.authored_pair_reversed,b,c)?{
+                                            sliding_edge=anchored_edge_contact::sliding_contact(world_a,world_z,anchors,b,c)?
+                                                .map(|(limits,sides)|(anchors,limits,sides,binding,closure));
+                                        }
                                     }
                                 }
                             }
@@ -2630,7 +2637,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 let sliding_load=sliding_edge.as_ref().map(|(_,_,_,normal,_)|*normal).filter(|normal|normal.signed_fixed_cross);
                 let sliding_load_normal=sliding_load.map(|normal|normal.direction);
                 let sliding_load_axis=sliding_load_normal.and_then(anchored_edge_contact::cartesian_axis);
-                let proof=if let Some((_,_,clipped))=articulated_patch{
+                let proof=if sliding_load.is_none()&&law.sliding_normal.is_some_and(|row|row.deforming){""}
+                    else if let Some((_,_,clipped))=articulated_patch{
                     if clipped.is_some(){FINITE_CLOCK_CLIPPED_PATCH_KIND}else{FINITE_CLOCK_PATCH_KIND}
                 }
                     else if cartesian_face_weights.is_some(){
@@ -2700,6 +2708,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "allIntersectionParametersStrictlyInterior":parameters.iter().all(|v|v.low>0.&&v.high<1.),
             "admittedConstraint":admitted_constraint,"sourceNormalProjectionIdenticalInEveryBasis":closure=="all-source-bases",
             "normalClosureProof":closure,"exactNormalProjectionThroughoutRetainedCell":true,
+            "changingSourceEdgeDirectionsIndependentlyProved":binding.deforming,
             "edgeIntervalReferenceFrame":if binding.prescribed_axial{"proved-prescribed-orthogonal-rotation-axis"}else{"world"},
             "uniformMaterialTranslationForTangents":binding.coulomb,
             "tangentialImpulseAuthorized":false,"continuousLoadTransferProved":false}));
@@ -3191,7 +3200,8 @@ fn admitted_pairs<'a>(program:&Value,policy:&Value,inputs:&'a Value,triangles:&[
                 let normal=&friction["normalVector"];
                 if let [Some(a),Some(z),Some(w)]=[constant(&normal[0]),constant(&normal[1]),constant(&normal[2])]{
                     Some(SlidingNormal{direction:[a,z,w],signed_fixed_cross,coulomb,
-                        prescribed_axial:super::friction::uses_prescribed_axial_edge_frame(constraint),authored_pair_reversed:first>second})
+                        prescribed_axial:super::friction::uses_prescribed_axial_edge_frame(constraint),
+                        deforming:super::friction::uses_deforming_edge_normal(constraint),authored_pair_reversed:first>second})
                 }else{None}
             }else{None}
         };
@@ -4085,7 +4095,7 @@ mod translated_contact_tests{
         let path=Path{previous:&[0.],previous_velocity:&[0.25],current:&[0.25],current_velocity:&[0.25],dt:1.,cubic:false};
         let policy=json!({"maximumIntervals":16,"maximumDepth":5,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
         let program=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":12});
-        let law=BoundaryLaw{moving_cartesian_face:None,transition_endpoint:None,impact_rotation_chart:None,moving_edge_event:None,ordered_second_face:None,frictionless_finite_patch:false,sliding_normal:Some(SlidingNormal{direction:[0.,0.,1.],signed_fixed_cross:false,coulomb:false,prescribed_axial:false,authored_pair_reversed:false}),id:"independent-frictionless-edge-plane",
+        let law=BoundaryLaw{moving_cartesian_face:None,transition_endpoint:None,impact_rotation_chart:None,moving_edge_event:None,ordered_second_face:None,frictionless_finite_patch:false,sliding_normal:Some(SlidingNormal{direction:[0.,0.,1.],signed_fixed_cross:false,coulomb:false,prescribed_axial:false,deforming:false,authored_pair_reversed:false}),id:"independent-frictionless-edge-plane",
             vertex_anchors:None,anchor_rows:Some([[0.5,0.5,0.];2])};
         let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert_eq!(result["state"],"proved");

@@ -96,6 +96,7 @@ def mechanical_schema(limits):
     friction["required"].remove("geometryAnchors")
     friction["properties"]["geometryFixedEdgeCrossNormal"]=arr({**number,"minimum":-1,"maximum":1},3,3)
     friction["properties"]["geometryPrescribedAxialEdgeFrame"]={"const":True}
+    friction["properties"]["geometryDeformingEdgeNormal"]={"const":True}
     constraint=object_schema({"id":label,"kind":{"enum":["equal","nonnegative"]},"compliance":nonnegative,"unit":label,
         "residualScale":positive,"continuousTolerance":nonnegative,"root":node,"friction":{"oneOf":[{"type":"null"},friction]}})
     constraint["properties"]["normalDampingNewtonSecondsPerMetre"]=nonnegative
@@ -498,6 +499,14 @@ def equation_functions(namespace,plan,entries):
         ("anchors",get(var("source"),"/geometryAnchors",None)),
         ("edge_normal",get(var("source"),"/geometryFixedEdgeCrossNormal",None)),
         ("axial",get(var("source"),"/geometryPrescribedAxialEdgeFrame",False)),
+        ("deforming",get(var("source"),"/geometryDeformingEdgeNormal",False)),
+        ("deforming_enrolled",require(branch(var("deforming"),
+            and_(const(collision.get("allowDeformingNormalOnlyEdgeContact") is True),
+                const(collision.get("allowNormalOnlySlidingEdgeContact") is True),
+                const(mechanics.get("continuous",{}).get("forceBalance",{}).get("requireFiniteLoadSupportWindows") is True),
+                compare("eq",var("axial"),const(False)),compare("ne",var("edge_normal"),const(None)),
+                compare("ne",var("anchors"),const(None)),compare("eq",edge_coefficient,const(0.))),
+            const(True)),const(True),"signed-deforming-normal-only-edge-contact")),
         ("axial_enrolled",require(branch(var("axial"),
             and_(const(collision.get("allowPrescribedRotatingSlidingEdgeContact") is True),
                 const(collision.get("allowNormalOnlySlidingEdgeContact") is True),
@@ -509,7 +518,9 @@ def equation_functions(namespace,plan,entries):
                 compare("ne",var("anchors"),const(None)),compare("eq",get(var("source"),"/compliance"),const(0.)))),const(True),
             "signed-geometry-bound-fixed-edge-contact")),
         ("bound_contact",branch(compare("eq",var("anchors"),const(None)),const(None),
-            call("contact.geometry",var("geometry"),var("anchors"),var("edge_normal"),var("axial")))),
+            bind([("actual",call("contact.geometry",var("geometry"),var("anchors"),var("edge_normal"),var("axial")))],
+                branch(var("deforming"),merge(var("actual"),record(scope=merge(get(var("actual"),"/scope"),
+                    record(normal=const("oriented-first-cross-second-deforming-edges"))))),var("actual"))))),
         ("normal",branch(compare("eq",var("bound_contact"),const(None)),
             map_(get(var("source"),"/normalRoots"),"root",at(var("lowered"),var("root"))),get(var("bound_contact"),"/normal"))),
         ("displacement",branch(compare("eq",var("bound_contact"),const(None)),

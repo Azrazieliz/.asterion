@@ -1454,7 +1454,7 @@ pub(in crate::owned_mechanics) mod tests{
         assert_eq!(outside["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],false);
     }
 
-    fn sustained_sliding_edge_fixture(oblique:bool)->(Value,Value){
+    fn sustained_sliding_edge_fixture(oblique:bool,deforming:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|v:f64|json!({"op":"constant","value":v});
         let q=|i:usize|json!({"op":"coordinate","index":i});
@@ -1470,6 +1470,14 @@ pub(in crate::owned_mechanics) mod tests{
                 [translate(0.8),c(0.5),translate(-0.6)],
                 [translate(0.8),c(0.),e("add",vec![c(-1.),translate(-0.6)])]],
              [c(0.6),c(0.),c(0.8)],[[c(0.8),c(0.),c(-0.6)],[c(0.),c(1.),c(0.)]])
+        }else if deforming{
+            let pose=|a:f64,k:f64|e("add",vec![c(a),e("mul",vec![c(k),q(1)])]);
+            // Both finite original edges change length, direction and
+            // material velocity. Only their normal displacement is uniform.
+            ([[c(-1.),pose(0.,-0.125),q(0)],[pose(1.,0.25),pose(0.,0.5),q(0)],
+                [c(0.),c(0.),e("add",vec![q(0),c(1.)])]],
+             [[q(1),c(-0.5),c(0.)],[pose(0.,0.75),pose(0.5,0.25),c(0.)],[q(1),c(0.),c(-1.)]],
+             [c(0.),c(0.),c(1.)],[[c(1.),c(0.),c(0.)],[c(0.),c(1.),c(0.)]])
         }else{
             ([[c(-1.),c(0.),q(0)],[c(1.),c(0.),q(0)],[c(0.),c(0.),e("add",vec![q(0),c(1.)])]],
              [[q(1),c(-0.5),c(0.)],[q(1),c(0.5),c(0.)],[q(1),c(0.),c(-1.)]],
@@ -1487,7 +1495,7 @@ pub(in crate::owned_mechanics) mod tests{
                 "residualScale":1.,"multiplierScale":1.,"frame":"source-edge-normal","normalOffset":c(0.),
                 "normalVector":normal,"relativeDisplacement":signed,"basisVectors":basis,
                 "expressions":[dot(&basis[0]),dot(&basis[1])],
-                "geometryBinding":{"frame":"world","units":"m","normal":"oriented-first-cross-second-edge",
+                "geometryBinding":{"frame":"world","units":"m","normal":if deforming{"oriented-first-cross-second-deforming-edges"}else{"oriented-first-cross-second-edge"},
                     "first":first,"second":second,
                     "anchors":{"first":{"component":"loaded","triangle":0,"barycentric":weights},
                         "second":{"component":"support","triangle":0,"barycentric":weights}}}}});
@@ -1500,7 +1508,7 @@ pub(in crate::owned_mechanics) mod tests{
         output.0["collision"]=json!({"maximumVertices":6,"maximumTriangles":2,"maximumPairs":1,
             "maximumCoverageCells":4,"leafTriangles":2,"maximumIntervals":16,"maximumDepth":5,
             "minimumParameterWidth":0.001,"allowBoundSurfaceContact":true,"allowNormalOnlySlidingEdgeContact":true,
-            "contactLawWindows":[{"constraint":"sliding-edge","startParameter":0.,"endParameter":1.}]});
+            "allowDeformingNormalOnlyEdgeContact":deforming,"contactLawWindows":[{"constraint":"sliding-edge","startParameter":0.,"endParameter":1.}]});
         output.1["inverseMass"]=json!({"diagonal":[1.,1.]});
         output.1["coordinateUnits"]=json!(["m","m"]);output.1["forceUnits"]=json!(["N","N"]);output.1["forces"]=json!([if oblique{-1.6}else{-2.},0.]);
         output.1["constraints"]=json!([law]);
@@ -1514,7 +1522,7 @@ pub(in crate::owned_mechanics) mod tests{
     #[test]
     fn actual_sliding_edge_support_recovers_load_without_inventing_a_fixed_material_anchor()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (program,inputs)=sustained_sliding_edge_fixture(false);
+        let (program,inputs)=sustained_sliding_edge_fixture(false,false);
         let origin=[0.,0.];let end=[0.,0.25];let velocity=[0.,0.25];
         let observed=super::super::super::continuous::verify(&program,&inputs,&origin,&velocity,&end,&velocity,&mut b,&cancel)?;
         assert_eq!(observed["state"],"proved");
@@ -1538,9 +1546,57 @@ pub(in crate::owned_mechanics) mod tests{
     }
 
     #[test]
+    fn normal_only_deforming_finite_edges_carry_actual_load_in_direct_and_staged_motion()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let (mut program,mut inputs)=sustained_sliding_edge_fixture(false,true);
+        let key=|n|json!({"numerator":n,"denominator":1});
+        program["schema"]=json!("asterion.mechanics/1");program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("constrained-step");program["warmStart"]=json!(false);
+        program["residualTolerance"]=json!(1e-8);program["maximumIterations"]=json!(8);
+        program["frictionSolve"]=json!({"basisTolerance":1e-8,"pivotTolerance":1e-9,"maximumIterations":24,"multiplierTolerance":1e-9});
+        program["collision"]["contactLawWindows"]=json!([{"constraint":"sliding-edge","startClock":key(0),"endClock":key(1)}]);
+        inputs["clock"]=json!({"start":key(0),"end":key(1),"units":"s"});
+        inputs["state"]=json!({"coordinates":[0.,0.125],"velocity":[0.,0.125]});
+        let direct=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        let proof=&direct["continuousVerification"];
+        let mut proved_finite=false;
+        for pair in proof["geometry"]["pairs"].as_array().unwrap(){
+            for cell in pair["intervals"].as_array().unwrap(){
+                let actual=&cell["normalOnlySlidingEdgeContact"];
+                assert_eq!(actual["changingSourceEdgeDirectionsIndependentlyProved"],true);
+                assert_eq!(actual["uniformMaterialTranslationForTangents"],false);
+                assert_eq!(actual["allIntersectionParametersStrictlyInterior"],true);
+                proved_finite=true;
+            }
+        }
+        assert!(proved_finite);
+        let cells=proof["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
+        assert!(!cells.is_empty());
+        for cell in cells{
+            let seat=&cell["actualFiniteLoadSupport"][0];
+            let load=&seat["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+            assert!(seat["tangentLoadNewtons"].is_null());
+        }
+        program["operation"]=json!("constrained-step-stage");
+        let staged=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(staged["state"],"completed");
+        assert_eq!(staged["solution"]["continuousVerification"],*proof);
+        program["operation"]=json!("constrained-step");
+        let mut unsigned=program.clone();
+        unsigned["collision"]["allowDeformingNormalOnlyEdgeContact"]=json!(false);
+        assert!(super::super::super::execute(&unsigned,&inputs,&mut b,&cancel).is_err());
+        inputs["state"]["coordinates"][1]=json!(4.);
+        let off_edge=super::super::super::execute(&program,&inputs,&mut b,&cancel);
+        assert!(!off_edge.is_ok_and(|output|output["converged"]==true));
+        Ok(())
+    }
+
+    #[test]
     fn signed_oblique_sliding_edges_recover_a_world_normal_load_and_reject_near_normals()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (program,inputs)=sustained_sliding_edge_fixture(true);
+        let (program,inputs)=sustained_sliding_edge_fixture(true,false);
         let run=|value:&Value,normal_pose:f64,offset:f64,b:&mut Budget|super::super::super::continuous::verify(
             &program,value,&[normal_pose,0.],&[0.,offset],&[normal_pose,offset],&[0.,offset],b,&cancel);
         let result=run(&inputs,0.,0.125,&mut b)?;
@@ -1587,7 +1643,7 @@ pub(in crate::owned_mechanics) mod tests{
     #[test]
     fn fixed_crossed_edges_carry_signed_incremental_coulomb_traction_and_measure_work()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (mut program,mut inputs)=sustained_sliding_edge_fixture(false);
+        let (mut program,mut inputs)=sustained_sliding_edge_fixture(false,false);
         program["collision"]["allowCoulombSlidingEdgeContact"]=json!(true);
         program["collision"]["allowNormalOnlySlidingEdgeContact"]=json!(false);
         program["frictionSolve"]["allowPrescribedIncrementalTransport"]=json!(true);
@@ -1672,7 +1728,7 @@ pub(in crate::owned_mechanics) mod tests{
             e("mul",vec![c(weights[i]),f[i][k].clone()])).collect());
         let signed:Vec<_>=(0..3).map(|k|e("sub",vec![anchor(&a,k),anchor(&z,k)])).collect();
         let dot=|x:&Value|e("add",(0..3).map(|k|e("mul",vec![x[k].clone(),signed[k].clone()])).collect());
-        let (mut program,mut inputs)=sustained_sliding_edge_fixture(false);
+        let (mut program,mut inputs)=sustained_sliding_edge_fixture(false,false);
         program["collision"]["allowPrescribedRotatingSlidingEdgeContact"]=json!(true);
         inputs["collisionGeometry"]["vertices"]=json!(a.iter().chain(&z).enumerate().map(|(i,p)|json!({
             "id":i,"position":p,"source":{"component":if i<3{"loaded"}else{"support"}}})).collect::<Vec<_>>());

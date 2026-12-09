@@ -482,7 +482,10 @@ pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:
 
 pub(super) fn uses_edge_cross_binding(constraint:&Value)->bool{
     constraint["friction"]["geometryBinding"]["normal"]=="oriented-first-cross-second-edge"||
-        uses_prescribed_axial_edge_frame(constraint)
+        uses_prescribed_axial_edge_frame(constraint)||uses_deforming_edge_normal(constraint)
+}
+pub(super) fn uses_deforming_edge_normal(constraint:&Value)->bool{
+    constraint["friction"]["geometryBinding"]["normal"]=="oriented-first-cross-second-deforming-edges"
 }
 pub(super) fn uses_prescribed_axial_edge_frame(constraint:&Value)->bool{
     constraint["friction"]["geometryBinding"]["normal"]=="oriented-first-cross-second-edge-in-prescribed-axial-frame"
@@ -505,6 +508,10 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
         return Err("E_BINDING: exact signed zero-thickness edge-cross contact".into());
     }
     let prescribed_axial=uses_prescribed_axial_edge_frame(constraint);
+    let deforming=uses_deforming_edge_normal(constraint);
+    if deforming&&(mu!=0.||policy["allowDeformingNormalOnlyEdgeContact"]!=true){
+        return Err("E_SCOPE: signed deforming edges authorize only their uniform normal virtual work".into());
+    }
     if prescribed_axial&&(mu!=0.||policy["allowPrescribedRotatingSlidingEdgeContact"]!=true){
         return Err("E_SCOPE: axial crossed-edge frames need separate signed normal-only authority".into());
     }
@@ -537,6 +544,8 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     if depth==0||depth>128{return Err("E_LIMIT: bounded fixed-edge source depth".into());}
     let normal_bound=if prescribed_axial{
         super::collision::valid_prescribed_axial_edge_sources([a.corners,z.corners],weights,normal_values,depth,b,c)?
+    }else if deforming{
+        super::collision::deforming_edge_normal_sources([a.corners,z.corners],weights,normal_values,depth,b,c)?
     }else{
         super::collision::fixed_oriented_normal([a.corners,z.corners],weights,normal_values,depth,b,c)?
     };
