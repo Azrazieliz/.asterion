@@ -4,6 +4,70 @@
 use super::*;
 use interval::Range;
 
+// Integral of the exponential speed relaxation, normalized to the whole
+// interval. The alternating series avoids subtracting two nearly equal
+// numbers in the weak-coupling limit. Terms through order 9/10 separately
+// bound the exact integral for 0 <= x <= 1/8.
+fn mean_relaxation(rate:Range,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let s=Range::exact;
+    if time==0.{return Ok(s(1.));}
+    let x=rate.mul(s(time));
+    if x.defined&&x.low>=0.&&x.high<=0.125{
+        let mut term=s(1.);let mut sum=term;let mut lower=sum;
+        for n in 1..=10{
+            b.charge(6,c)?;
+            term=term.mul(x.neg()).div(s((n+1)as f64));
+            sum=sum.add(term);
+            if n==9{lower=sum;}
+        }
+        Ok(Range::interval(lower.low.max(0.),sum.high.min(1.)))
+    }else{
+        let decay=interval::exp_range(x.neg(),b,c)?;
+        Ok(s(1.).sub(decay).div(x))
+    }
+}
+fn displacement_at(origin:Range,initial:Range,steady:Range,rate:Range,time:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let fraction=mean_relaxation(rate,time,b,c)?;
+    Ok(origin.add(steady.add(initial.sub(steady).mul(fraction)).mul(Range::exact(time))))
+}
+fn speed_at(initial:Range,steady:Range,rate:Range,time:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if time==0.{return Ok(initial);}
+    let attenuation=interval::exp_range(rate.mul(Range::exact(-time)),b,c)?;
+    Ok(steady.add(initial.sub(steady).mul(attenuation)))
+}
+fn certify_residence(bounds:[f64;2],origin:Range,initial:Range,steady:Range,rate:Range,dt:f64,
+    depth_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let inside=|r:Range|r.defined&&r.low>bounds[0]&&r.high<bounds[1];
+    // There is at most one reversal: the speed is monotone. Keep a single
+    // unresolved bracket and prove the other slices from their endpoints.
+    // If both sides' speed enclosures straddle zero, fail rather than guess.
+    let mut time=[0.,dt];let mut first=origin;
+    let mut last=displacement_at(origin,initial,steady,rate,dt,b,c)?;
+    let mut v_first=initial;let mut v_last=speed_at(initial,steady,rate,dt,b,c)?;
+    for level in 0..=depth_limit{
+        b.charge(64,c)?;
+        if !inside(first)||!inside(last)||!v_first.defined||!v_last.defined{break;}
+        let velocity=Range::interval(v_first.low.min(v_last.low),v_first.high.max(v_last.high));
+        if velocity.low>=0.||velocity.high<=0.{return Ok(());}
+        let elapsed=Range::exact(time[1]).sub(Range::exact(time[0]));
+        if inside(first.add(velocity.mul(Range::interval(0.,elapsed.high)))){return Ok(());}
+        if level==depth_limit{break;}
+        let middle=time[0]+(time[1]-time[0])*0.5;
+        if !(time[0]<middle&&middle<time[1]){break;}
+        let centre=displacement_at(origin,initial,steady,rate,middle,b,c)?;
+        let v=speed_at(initial,steady,rate,middle,b,c)?;
+        if !inside(centre)||!v.defined{break;}
+        if (v.low>=0.&&v_first.low>=0.)||(v.high<=0.&&v_first.high<=0.){
+            time[0]=middle;first=centre;v_first=v;
+        }else if (v.low>=0.&&v_last.low>=0.)||(v.high<=0.&&v_last.high<=0.){
+            time[1]=middle;last=centre;v_last=v;
+        }else{break;}
+    }
+    Err("E_EVIDENCE: complete physical tracer path can leave its signed cell clearance".into())
+}
+
 #[derive(Clone,Copy)]
 pub(super) struct State{pub displacement:f64,pub velocity:f64}
 impl State{
@@ -15,7 +79,7 @@ pub(super) struct Plan<'a>{
     pub name:&'a str,pub cell:usize,pub lane:usize,pub world_axis:usize,pub entry:State,
     pub coordinates:Vec<(usize,f64)>,
     pub lower:[f64;3],pub upper:[f64;3],pub residence:[f64;2],
-    mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,
+    mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,residence_depth:usize,
 }
 impl<'a> Plan<'a>{
     pub(super) fn read(input:&'a Value,program:&Value,axis:usize,bindings:&[Value],positions:&[f64],velocity:&[f64],
@@ -88,7 +152,8 @@ impl<'a> Plan<'a>{
             return Err("E_BINDING: complete rigid immersed tracer XYZ surface incidence".into());
         }
         Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
-            residence:[f64::NEG_INFINITY,f64::INFINITY],mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion}))
+            residence:[f64::NEG_INFINITY,f64::INFINITY],mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
+            residence_depth:size(&program["continuous"]["maximumDepth"])?}))
     }
 
     pub(super) fn locate(&mut self,grid:&Value,origin:[f64;2],spacing:[f64;2],axes:[usize;2])->Result<()>{
@@ -160,16 +225,17 @@ impl<'a> Plan<'a>{
         let native_rate=s(self.drag).mul(s(1.).div(water_mass).add(s(1.).div(s(self.mass))));
         let decayed=interval::exp_range(native_rate.mul(s(dt)).neg(),b,c)?;
         let u_before=s(prior_discharge).div(s(cell[0]));let u_after=s(cell[axis]).div(s(cell[0]));
-        // Original mass and signed velocities enclose all intermediate
-        // physical body speeds, not just the visible line interpolation.
+        let independent_mean=water_mass.mul(u_before).add(s(self.mass).mul(s(v))).div(water_mass.add(s(self.mass)));
+        // Fast convex velocity hull for ordinary well-inside motion. Near a
+        // boundary, independently refine the actual monotone exponential
+        // speed and its possible interior reversal instead of rejecting an
+        // overly large hull or certifying only the visible endpoint chord.
         let range=s(before.displacement).add(Range::interval(u_before.low.min(v).min(0.),u_before.high.max(v).max(0.)).mul(s(dt)));
         if !u_before.defined||!range.defined||range.low<=self.residence[0]||range.high>=self.residence[1]{
-            return Err("E_EVIDENCE: complete physical tracer path can leave its signed cell clearance".into());
+            certify_residence(self.residence,s(before.displacement),s(v),independent_mean,native_rate,dt,self.residence_depth,b,c)?;
         }
-        let independent_mean=water_mass.mul(u_before).add(s(self.mass).mul(s(v))).div(water_mass.add(s(self.mass)));
-        let analytic_drift=independent_mean.mul(s(dt)).add(s(v).sub(independent_mean)
-            .mul(s(1.).sub(decayed).div(native_rate)));
-        let position_defect=s(updated.displacement).sub(s(before.displacement).add(analytic_drift));
+        let expected_position=displacement_at(s(before.displacement),s(v),independent_mean,native_rate,dt,b,c)?;
+        let position_defect=s(updated.displacement).sub(expected_position);
         if !position_defect.defined||position_defect.low< -self.maximum_position||position_defect.high>self.maximum_position{
             return Err("E_EVIDENCE: independent immersed tracer drift from original coupled law".into());
         }
@@ -192,5 +258,22 @@ impl<'a> Plan<'a>{
             return Err("E_EVIDENCE: independently observed actual immersed drag is not energy dissipating".into());
         }
         Ok((updated,solid_impulse,observed))
+    }
+}
+
+
+#[cfg(test)]
+mod reversal_fixture{
+    use super::*;
+    #[test]
+    fn continuous_residence_distinguishes_reversal_from_safe_endpoint_chord(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let s=Range::exact;
+        // v(t) = -0.5 + 1.5 exp(-4t), peaks in displacement
+        // near t=ln(3)/4 at ~0.1127 m; endpoints stay below 0.1 m.
+        assert!(certify_residence([-0.2,0.12],s(0.),s(1.),s(-0.5),s(4.),1.,24,&mut b,&c).is_ok());
+        assert!(certify_residence([-0.2,0.10],s(0.),s(1.),s(-0.5),s(4.),1.,24,&mut b,&c).is_err());
+        let weak=mean_relaxation(s(1e-14),1.,&mut b,&c).unwrap();
+        assert!(weak.defined&&weak.low>0.99999999999999&&weak.high<1.);
     }
 }

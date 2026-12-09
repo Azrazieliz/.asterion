@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 06:24 UTC)
+## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the latest exact-boundary addition: `eceecd717c89e6297867b1515d8a20357788d54e`.
+WP04 remains source-open. Latest verified remote checkpoint before the current tracer-path refinement:
+`0b0a51ce62c5e069921d4aa55382ac36bf5b7e5d`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5279,3 +5279,15 @@ future fixture drives the full liquid/geometry solver and authenticated
 stage path. Scope is sub-grid drag with no displaced-volume model,
 in a fixed wet cell. Arbitrary submerged solids, buoyancy/contact,
 cell crossing and exact nonlinear substep rendering remain open.
+
+
+Immersed rigid tracer residence can now be certified on the actual
+continuous exponential exchange trajectory, including a possible
+interior reversal, when the inexpensive velocity hull alone does not
+fit. Endpoint and monotonic velocity enclosures either prove a slice
+or retain the one unresolved reversal bracket under the existing
+signed continuous depth and work limits. Weak exchange integrates
+with a directed alternating enclosure rather than cancellation in
+1-exp(-x). A source fixture distinguishes a valid turnaround from a
+cell-wall overshoot with safe endpoints. This does not claim that a
+crossing solver or exact nonlinear visual substep export exists.
