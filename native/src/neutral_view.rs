@@ -864,6 +864,22 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
             push(if s.view_state["playing"]==true{"Pause"}else{"Play"},request)?;}
     }else if card["medium"]=="independent-asset"{
         for(key,label)in [("illustration","Explore illustration"),("mesh","Explore model")]{if let Some(id)=card[key]["id"].as_str(){push(label,select_action(snapshot,id))?;}}
+        if selected(s)==Some(id)&&card["mesh"]["id"].is_string(){
+            let yaw=s.view_state["yaw"].as_f64().unwrap_or(0.35);
+            for (step,label) in [(-0.4,"Rotate model left"),(0.4,"Rotate model right")]{
+                let mut request=action(snapshot,"viewOrbit");request["yaw"]=json!((yaw+step).rem_euclid(std::f64::consts::TAU));
+                push(label,request)?;
+            }
+            if s.view_state["selected"]["meshObject"]==card["mesh"]["id"]&&s.view_state["selected"]["node"].is_u64(){
+                let mut request=action(snapshot,"viewIsolate");
+                request["isolation"]=json!([{"node":s.view_state["selected"]["node"],"primitive":s.view_state["selected"]["primitive"]}]);
+                push("Isolate selected model surface",request)?;
+            }
+            if s.view_state["isolation"].as_array().is_some_and(|v|!v.is_empty()){
+                let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([]);
+                push("Show complete model",request)?;
+            }
+        }
     }else if matches!(card["medium"].as_str(),Some("audio"|"audio-study")){
         let info=media::info_granted(grant,snapshot,id,c)?;if info["playable"]==true{let mut request=action(snapshot,"mediaSelect");request["object"]=json!(id);request["playing"]=json!(s.view_state["media"]!=id||s.view_state["playing"]!=true);
             push(if s.view_state["media"]==id&&s.view_state["playing"]==true{"Pause"}else{"Play"},request)?;}

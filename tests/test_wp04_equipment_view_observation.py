@@ -120,6 +120,10 @@ class NativeEquipmentCardSwitch(unittest.TestCase):
                 self.assertEqual(value["selection"]["object"],card)
                 self.assertEqual(value["content"]["illustration"]["id"],plate)
                 self.assertEqual(value["content"]["mesh"]["id"],mesh)
+                options=session.request({"method":"viewMenu","object":card})["nativeMenu"]["options"]
+                self.assertTrue(any(row["request"]["method"]=="viewOrbit" for row in options))
+                self.assertTrue(any(row["request"].get("object")==plate for row in options))
+                self.assertTrue(any(row["request"].get("object")==mesh for row in options))
                 picked=session.request({"method":"imagePick","object":plate,"pairedAsset":card,
                     "imageRect":[0,0,16,16],"imageExtent":[16,16],"x":2,"y":2})
                 self.assertEqual(picked["pairedAsset"],card)
