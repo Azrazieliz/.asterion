@@ -1152,10 +1152,27 @@ mod future_liquid_source_fixtures{
         assert_eq!(receipt["observedDragHalfSteps"],0);
         assert!(real(&receipt["hydrostaticRecoil"]["hullPressureImpulseNewtonSeconds"][1]).unwrap()<0.);
         assert!(real(&receipt["hydrostaticRecoil"]["opposingColumnPotentialWorkJoules"][1]).unwrap()<0.);
+        let spatial=&receipt["hydrostaticRecoil"]["spatialPressureImpulse"];
+        assert_eq!(spatial["angularResponseApplied"],false);
+        assert!(real(&spatial["forceImpulseNewtonSeconds"][0][1]).unwrap()<0.);
+        assert!(real(&spatial["forceImpulseNewtonSeconds"][1][0]).unwrap()>0.);
+        assert!(real(&spatial["angularImpulseAboutOriginNewtonMetreSeconds"][2][0]).unwrap()>0.);
         let first=stage(&solid_program,&json!({"source":pressure,"frontier":null}),&mut budget(),&c).unwrap();
         let last=stage(&solid_program,&json!({"source":pressure,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(last["frame"],moved["frames"][1]);
         assert_eq!(last["conservation"]["frames"],flow["frames"]);
+        let recovered=&last["conservation"]["immersedParticleExchange"]["reciprocalCrossColumnExchange"]["hydrostaticRecoil"]["spatialPressureImpulse"];
+        assert_eq!(recovered["schema"],spatial["schema"]);
+        for name in ["forceImpulseNewtonSeconds","angularImpulseAboutOriginNewtonMetreSeconds"]{
+            for axis in 0..3{
+                assert!(real(&recovered[name][axis][0]).unwrap()<=real(&spatial[name][axis][1]).unwrap());
+                assert!(real(&spatial[name][axis][0]).unwrap()<=real(&recovered[name][axis][1]).unwrap());
+            }
+        }
+        let mut unsupported=first["frontier"].clone();
+        unsupported["conservation"]["immersedParticleExchange"]["reciprocalCrossColumnExchange"]["hydrostaticRecoil"]
+            ["spatialPressureImpulse"]["forceImpulseNewtonSeconds"][2]=json!([1.,1.]);
+        assert!(stage(&solid_program,&json!({"source":pressure,"frontier":unsupported}),&mut budget(),&c).is_err());
         let mut altered=first["frontier"].clone();
         altered["conservation"]["immersedParticleExchange"]["reciprocalCrossColumnExchange"]
             ["hydrostaticRecoil"]["observedHalfSteps"]=json!(0);

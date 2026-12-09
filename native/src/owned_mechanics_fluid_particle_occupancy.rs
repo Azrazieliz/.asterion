@@ -331,67 +331,103 @@ fn clip_open_face(face:Polygon,plane:&RationalPlane,keep:Ordering,owns_coinciden
     Ok(clipped)
 }
 
-pub(in super::super) fn exterior_pressure_projection(triangles:&[Triangle],column:Column,axis:usize,vertical:usize,
-    offset:f64,head_above_datum:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
-    if axis>=3||vertical>=3||axis==vertical||!head_above_datum.defined{
+/// Pressure integrated over retained original hull facets only. With a
+/// planar fragment and affine hydrostatic pressure, resultant force is a
+/// first-moment integral but torque is quadratic; a single centroid force
+/// does not in general produce the correct torque.
+#[derive(Clone,Copy)]
+pub(in super::super) struct Wrench{pub force:[Range;3],pub moment:[Range;3]}
+impl Wrench{
+    pub fn zero()->Self{Self{force:[Range::exact(0.);3],moment:[Range::exact(0.);3]}}
+    pub fn add(self,row:Self)->Self{Self{
+        force:std::array::from_fn(|i|self.force[i].add(row.force[i])),
+        moment:std::array::from_fn(|i|self.moment[i].add(row.moment[i])),
+    }}
+    pub fn mul(self,scale:Range)->Self{
+        Self{force:self.force.map(|v|v.mul(scale)),moment:self.moment.map(|v|v.mul(scale))}
+    }
+    pub fn defined(self)->bool{self.force.into_iter().chain(self.moment).all(|v|v.defined)}
+}
+fn cross(a:[Range;3],z:[Range;3])->[Range;3]{std::array::from_fn(|i|{
+    let (j,k)=((i+1)%3,(i+2)%3);
+    a[j].mul(z[k]).sub(a[k].mul(z[j]))
+})}
+
+pub(in super::super) fn exterior_pressure_wrench(triangles:&[Triangle],column:Column,axis:usize,vertical:usize,
+    offset:f64,head_above_datum:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    column.check()?;
+    if vertical>=3||column.axes.contains(&vertical)||!head_above_datum.defined{
         return Err("E_BINDING: original independently observed wet exterior projected axes".into());
     }
-    column.check()?;
     let lane=column.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: original pressure projection lane")?;
-    if column.axes.contains(&vertical){return Err("E_BINDING: actual exterior height orthogonal to the column plane".into());}
     b.with_live_scope(|b|{
-        let [lo,hi]=column.extents[lane];
-        let first=RationalPlane::axis_pullback(axis,lo,offset,b,c)?;
-        let last=RationalPlane::axis_pullback(axis,hi,offset,b,c)?;
-        b.reserve(first.resident_bytes()?.checked_add(last.resident_bytes()?).ok_or("E_LIMIT: exterior face clipping planes")?)?;
+        let shifts:[f64;2]=std::array::from_fn(|i|if i==lane{offset}else{0.});
+        let make=|i:usize,side:usize,b:&mut Budget|->Result<RationalPlane>{
+            let plane=RationalPlane::axis_pullback(column.axes[i],column.extents[i][side],shifts[i],b,c)?;
+            b.reserve(plane.resident_bytes()?)?;
+            Ok(plane)
+        };
+        let planes=[[make(0,0,b)?,make(0,1,b)?],[make(1,0,b)?,make(1,1,b)?]];
         let e=Range::exact;
-        let mut observed=e(0.);
+        let mut observed=Wrench::zero();
         for face in triangles{
-            b.charge(52,c)?;
-            let contribution=b.with_live_scope(|b|->Result<Range>{
+            b.charge(96,c)?;
+            let contribution=b.with_live_scope(|b|->Result<Wrench>{
                 let mut original=Vec::with_capacity(3);
                 b.reserve(3*96)?;
                 for point in face{
                     append(&mut original,&RationalVertex::from_binary64(*point,b,c)?,b,c)?;
                 }
-                let normal=RationalVertex::orientation(&original[0],&original[1],&original[2],axis,b,c)?;
-                if normal==Ordering::Equal{return Ok(e(0.));}
-                // On an exactly coincident shared plane, the wet side is
-                // the one to which the original exterior normal points.
-                // Never count the same original projected area twice.
-                let lo_clip=clip_open_face(original,&first,Ordering::Greater,normal==Ordering::Greater,b,c)?;
-                let clip=clip_open_face(lo_clip,&last,Ordering::Less,normal==Ordering::Less,b,c)?;
-                let mut supported=e(0.);
-                for i in 1..clip.len().saturating_sub(1){
-                    b.charge(160,c)?;
-                    let tri=[&clip[0],&clip[i],&clip[i+1]];
-                    let (_,ar)=tri[0].presentation(b,c)?;
-                    let (_,zr)=tri[1].presentation(b,c)?;
-                    let (_,tr)=tri[2].presentation(b,c)?;
-                    let parse=|r:[f64;2]|Range::interval(r[0],r[1]);
-                    let [a,z,t]=[ar.map(parse),zr.map(parse),tr.map(parse)];
-                    let j=(axis+1)%3;let k=(axis+2)%3;
-                    let twice=z[j].sub(a[j]).mul(t[k].sub(a[k])).sub(z[k].sub(a[k]).mul(t[j].sub(a[j])));
-                    let heights=[a[vertical],z[vertical],t[vertical]].map(|height|height.sub(e(datum)));
-                    // The force law covers only entirely submerged
-                    // original face fragments, including exact plane
-                    // coincidences whose neighboring occupancy is zero.
-                    if heights.iter().any(|&v|{
-                        let clearance=head_above_datum.sub(v);
-                        !clearance.defined||clearance.low<minimum_clearance
-                    }){
+                let normals=[
+                    RationalVertex::orientation(&original[0],&original[1],&original[2],column.axes[0],b,c)?,
+                    RationalVertex::orientation(&original[0],&original[1],&original[2],column.axes[1],b,c)?,
+                ];
+                let mut clip=original;
+                for (i,pair) in planes.iter().enumerate(){
+                    // A coincident original exterior belongs to the wet
+                    // side pointed to by the original normal, never both.
+                    clip=clip_open_face(clip,&pair[0],Ordering::Greater,normals[i]==Ordering::Greater,b,c)?;
+                    clip=clip_open_face(clip,&pair[1],Ordering::Less,normals[i]==Ordering::Less,b,c)?;
+                }
+                let project=|p:&RationalVertex,b:&mut Budget|->Result<[Range;3]>{
+                    let (_,r)=p.presentation(b,c)?;
+                    Ok(r.map(|r|Range::interval(r[0],r[1])))
+                };
+                if clip.len()<3{return Ok(Wrench::zero());}
+                let a=project(&clip[0],b)?;
+                let mut z=project(&clip[1],b)?;
+                let mut supported=Wrench::zero();
+                for index in 2..clip.len(){
+                    b.charge(460,c)?;
+                    let t=project(&clip[index],b)?;
+                    let delta=|p:[Range;3]|std::array::from_fn(|i|p[i].sub(a[i]));
+                    // Translation cancels before computing facet area.
+                    let area=cross(delta(z),delta(t)).map(|r|r.mul(e(0.5)));
+                    if area.iter().all(|r|r.low==0.&&r.high==0.){z=t;continue;}
+                    let positions=[a,z,t];
+                    let head=positions.map(|p|head_above_datum.sub(p[vertical].sub(e(datum))));
+                    if head.iter().any(|r|!r.defined||r.low<minimum_clearance){
                         return Err("E_EVIDENCE: independent original pressure-bearing exterior lacks required submerged clearance".into());
                     }
-                    let arm=heights[0].add(heights[1]).add(heights[2]).div(e(3.));
-                    let value=twice.mul(e(0.5)).mul(head_above_datum.sub(arm)).neg();
-                    if !value.defined{return Err("E_EVIDENCE: valid pressure projection of each actual original hull fragment".into());}
-                    supported=supported.add(value);
+                    let sum=head[0].add(head[1]).add(head[2]);
+                    let force=area.map(|r|r.mul(sum.div(e(3.))).neg());
+                    // About the fixed original world origin: E[lambda_i
+                    // lambda_j] = (1 + [i=j]) / 12. This integrates the
+                    // true pressure-weighted arm, not its centroid proxy.
+                    let arm=std::array::from_fn(|i|{
+                        let shifted=positions.map(|p|p[i].add(e(if i==axis{offset}else{0.})));
+                        let total=shifted[0].add(shifted[1]).add(shifted[2]);
+                        total.mul(sum).add(shifted[0].mul(head[0])).add(shifted[1].mul(head[1]))
+                            .add(shifted[2].mul(head[2])).div(e(12.))
+                    });
+                    supported=supported.add(Wrench{force,moment:cross(arm,area).map(Range::neg)});
+                    z=t;
                 }
                 Ok(supported)
             })?;
             observed=observed.add(contribution);
         }
-        if !observed.defined{return Err("E_EVIDENCE: independently projected exterior pressure force".into());}
+        if !observed.defined(){return Err("E_EVIDENCE: finite independently integrated pressure wrench over original exterior".into());}
         Ok(observed)
     })
 }
@@ -488,6 +524,22 @@ mod fixtures{
     fn body()->[Triangle;4]{
         let a=[0.,0.,0.];let b=[1.,0.,0.];let c=[0.,0.,1.];let d=[0.,1.,0.];
         [[a,b,c],[a,d,b],[a,c,d],[b,d,c]]
+    }
+    #[test]
+    fn affine_pressure_torque_observes_quadratic_true_moment_not_centroid_force(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let face=[[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]]];
+        let col=Column{axes:[0,2],extents:[[-1.,2.],[-1.,1.]]};
+        let result=exterior_pressure_wrench(&face,col,0,1,0.,Range::exact(3.),0.,0.1,&mut b,&c).unwrap();
+        let contains=|v:Range,actual:f64|v.low<=actual&&v.high>=actual;
+        assert!(contains(result.force[2],-4./3.));
+        assert!(contains(result.moment[0],-5./12.));
+        assert!(contains(result.moment[1],11./24.));
+        assert!(!contains(result.moment[1],4./9.)); // centroid-force shortcut
+        let shift=0.125;
+        let moved=exterior_pressure_wrench(&face,col,0,1,shift,Range::exact(3.),0.,0.1,&mut b,&c).unwrap();
+        assert!(contains(moved.moment[1],11./24.+shift*4./3.));
+        assert!(contains(moved.moment[0],-5./12.));
     }
     #[test]
     fn exact_cross_cell_tetrahedron_shard_volume_and_face_grazing(){

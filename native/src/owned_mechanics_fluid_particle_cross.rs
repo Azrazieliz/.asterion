@@ -8,7 +8,7 @@ use crate::native_geometry::Triangle;
 #[path="owned_mechanics_fluid_particle_pressure.rs"]mod pressure;
 
 pub(in super::super) struct Cross{
-    cells:Vec<usize>,columns:Vec<Column>,world_axis:usize,speed:f64,volume_error:f64,
+    cells:Vec<usize>,columns:Vec<Column>,world_axis:usize,vertical_axis:usize,speed:f64,volume_error:f64,
     dynamic:bool,hydrostatic:Option<pressure::Policy>,work_limit:f64,minimum_clearance:f64,area:f64,entry_bounds:[f64;2],upper_y:f64,lower_y:f64,
 }
 #[derive(Clone,Copy)]
@@ -17,6 +17,7 @@ pub(in super::super) struct Ledger{
     kicks:usize,pairs:usize,water_impulse:Range,solid_impulse:Range,dissipation:Range,
     pressure_steps:usize,pressure_impulse:Range,pressure_work:Range,pressure_body_work:Range,
     absolute_pressure_residual:Range,maximum_pressure_impulse_residual:f64,maximum_exterior_impulse_residual:f64,
+    spatial_pressure:pressure::Spatial,
 }
 impl Ledger{
     pub(in super::super) fn new()->Self{
@@ -24,7 +25,8 @@ impl Ledger{
         Self{count:0,work:zero,moved:zero,absolute:zero,
             kicks:0,pairs:0,water_impulse:zero,solid_impulse:zero,dissipation:zero,
             pressure_steps:0,pressure_impulse:zero,pressure_work:zero,pressure_body_work:zero,
-            absolute_pressure_residual:zero,maximum_pressure_impulse_residual:0.,maximum_exterior_impulse_residual:0.}
+            absolute_pressure_residual:zero,maximum_pressure_impulse_residual:0.,maximum_exterior_impulse_residual:0.,
+            spatial_pressure:pressure::Spatial::zero()}
     }
 }
 pub(in super::super) const LAW:&str="prescribed horizontal pressure-transport-pressure split, exact swept clipped occupancy, water mass unchanged by actuator";
@@ -73,7 +75,7 @@ impl Cross{
             let actual=&v["source"]["component"];
             if actual!=name&&actual!=water{return Err("E_SCOPE: prescribed cross-column clearance cannot stand in for other native obstructing geometry".into());}
         }
-        Ok(Self{cells:ids,columns:Vec::new(),world_axis,speed,volume_error,dynamic,hydrostatic,work_limit,minimum_clearance:min_clearance,
+        Ok(Self{cells:ids,columns:Vec::new(),world_axis,vertical_axis:vertical,speed,volume_error,dynamic,hydrostatic,work_limit,minimum_clearance:min_clearance,
             area:0.,entry_bounds:[0.;2],upper_y:upper[vertical],lower_y:lower[vertical]})
     }
     pub(in super::super) fn bounds(&self)->[f64;2]{self.entry_bounds}
@@ -99,7 +101,9 @@ impl Cross{
     pub(in super::super) fn locate(&mut self,cell:usize,origin:[f64;2],spacing:[f64;2],axes:[usize;2],extent:[usize;2],
         lower:[f64;3],upper:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<()>{
         let [cols,rows]=extent;
-        if cols==0||self.cells.binary_search(&cell).is_err(){return Err("E_BINDING: original displaced solid home cell in enrolled lane".into());}
+        if cols==0||self.cells.binary_search(&cell).is_err()||self.vertical_axis>=3||axes.contains(&self.vertical_axis){
+            return Err("E_BINDING: original displaced solid home cell and upright axis in enrolled lane".into());
+        }
         let lane=axes.iter().position(|x|*x==self.world_axis).ok_or("E_BINDING: original cross-column horizontal direction")?;
         for pair in self.cells.windows(2){
             b.charge(30,c)?;
@@ -163,7 +167,7 @@ impl Cross{
         self.observe_pressure(source,solid,previous,next,water,bed,density,gravity,head_error,path,None,ledger,b,c)
     }
     fn observe_pressure(&self,source:&[Triangle],solid:Range,previous:State,next:State,water:&[[f64;4]],bed:&[f64],
-        density:f64,gravity:f64,head_error:f64,path:Range,pressure:Option<(Range,Range,f64,f64)>,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        density:f64,gravity:f64,head_error:f64,path:Range,pressure:Option<pressure::Observation>,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         self.check_state(previous)?;
         self.check_state(next)?;
         let (occupancy,updated)=b.with_live_scope(|b|{
@@ -196,15 +200,16 @@ impl Cross{
             let observe=occupancy::exchange(&before,&after,&affected,solid,density,gravity,self.volume_error,head_error,b,c)?;
             let mut updated=*ledger;
             updated.moved=updated.moved.add(observe.moved_volume);
-            if let Some((impulse,kinetic_work,impulse_residual,exterior_residual))=pressure{
-                let residual=observe.prescribed_work.add(kinetic_work);
+            if let Some(pressure)=&pressure{
+                let residual=observe.prescribed_work.add(pressure.body_work);
                 if !residual.defined{return Err("E_EVIDENCE: independently observed native pressure plus hull work".into());}
                 updated.pressure_steps=updated.pressure_steps.checked_add(1).ok_or("E_LIMIT: hydrostatic recoil half-step population")?;
-                updated.pressure_impulse=updated.pressure_impulse.add(impulse);
+                updated.pressure_impulse=updated.pressure_impulse.add(pressure.axial);
                 updated.pressure_work=updated.pressure_work.add(observe.prescribed_work);
-                updated.pressure_body_work=updated.pressure_body_work.add(kinetic_work);
-                updated.maximum_pressure_impulse_residual=updated.maximum_pressure_impulse_residual.max(impulse_residual);
-                updated.maximum_exterior_impulse_residual=updated.maximum_exterior_impulse_residual.max(exterior_residual);
+                updated.pressure_body_work=updated.pressure_body_work.add(pressure.body_work);
+                updated.maximum_pressure_impulse_residual=updated.maximum_pressure_impulse_residual.max(pressure.axial_residual);
+                updated.maximum_exterior_impulse_residual=updated.maximum_exterior_impulse_residual.max(pressure.exterior_residual);
+                updated.spatial_pressure=updated.spatial_pressure.add(pressure.spatial);
                 updated.work=updated.work.add(residual);
                 let error=e(residual.high.abs().max(residual.low.abs()));
                 updated.absolute=updated.absolute.add(error);
@@ -218,7 +223,7 @@ impl Cross{
             updated.count=updated.count.checked_add(1).ok_or("E_LIMIT: actual counted solid actuator pressure half steps")?;
             if !updated.work.defined||!updated.moved.defined||!updated.absolute.defined||updated.absolute.high>self.work_limit
                 ||!updated.pressure_impulse.defined||!updated.pressure_work.defined||!updated.pressure_body_work.defined
-                ||!updated.absolute_pressure_residual.defined{
+                ||!updated.absolute_pressure_residual.defined||!updated.spatial_pressure.defined(){
                 return Err("E_EVIDENCE: cumulative submerged-solid pressure work grant exceeded".into());
             }
             b.reserve(bytes(bed.len(),8)?)?;
@@ -341,6 +346,7 @@ impl Cross{
                     "opposingColumnPotentialWorkJoules":interval(l.pressure_work),"hullPressureKineticWorkJoules":interval(l.pressure_body_work),
                     "hullPressureImpulseNewtonSeconds":interval(l.pressure_impulse),
                     "absoluteUnbalancedPressureWorkJoules":interval(l.absolute_pressure_residual),
+                    "spatialPressureImpulse":l.spatial_pressure.receipt(self.vertical_axis,self.world_axis),
                     "separateFluidVelocityPressureKick":false});
             }
             receipt
@@ -422,7 +428,10 @@ pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mu
                 !combined.defined||combined.low>unbalanced.high||combined.high< -unbalanced.high{
                 return Err("E_EVIDENCE: total unresolved pressure recoil work or observed impulse grant exceeded".into());
             }
-            read_interval(&recovery["hullPressureImpulseNewtonSeconds"])?
+            let axial=read_interval(&recovery["hullPressureImpulseNewtonSeconds"])?;
+            pressure::bind_spatial(&recovery["spatialPressureImpulse"],size(&config["verticalAxis"])?,
+                size(&particle["worldAxis"])?,count,momentum_limit,axial)?;
+            axial
         }else{
             if !recovery.is_null(){return Err("E_BINDING: no original source for claimed hydrostatic recoil".into());}
             e(0.)
@@ -540,6 +549,7 @@ pub(in super::super) fn merge(before:&mut Value,after:&Value)->Result<()>{
             for field in ["maximumObservedImpulseResidualNewtonSeconds","maximumIndependentExteriorImpulseResidualNewtonSeconds"]{
                 a[field]=json!(real(&a[field])?.max(real(&z[field])?));
             }
+            pressure::merge_spatial(&mut a["spatialPressureImpulse"],&z["spatialPressureImpulse"])?;
             for field in ["opposingColumnPotentialWorkJoules","hullPressureKineticWorkJoules","hullPressureImpulseNewtonSeconds",
                 "absoluteUnbalancedPressureWorkJoules"]{
                 let merged=read_interval(&a[field])?.add(read_interval(&z[field])?);
@@ -558,7 +568,7 @@ mod reciprocal_fixture{
     #[test]
     fn nondyadic_native_spacing_gives_both_cells_one_shared_face(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
-        let mut route=Cross{dynamic:true,hydrostatic:None,cells:vec![1,2],columns:Vec::new(),world_axis:0,speed:5.,
+        let mut route=Cross{dynamic:true,hydrostatic:None,cells:vec![1,2],columns:Vec::new(),world_axis:0,vertical_axis:1,speed:5.,
             volume_error:1e-10,work_limit:1.,minimum_clearance:0.1,area:0.,entry_bounds:[0.;2],upper_y:1.,lower_y:0.};
         route.locate(1,[0.,0.],[0.1,1.],[0,2],[4,2],[0.09,0.,0.],[0.11,1.,0.1],&mut b,&c).unwrap();
         assert_eq!(route.columns[0].extents[0][1].to_bits(),route.columns[1].extents[0][0].to_bits());
@@ -573,7 +583,7 @@ mod reciprocal_fixture{
         let route=Cross{dynamic:true,hydrostatic:None,cells:vec![0,1],columns:vec![
                 Column{axes:[0,2],extents:[[-0.5,0.5],[-0.5,1.5]]},
                 Column{axes:[0,2],extents:[[0.5,1.5],[-0.5,1.5]]}],
-            world_axis:0,speed:5.,volume_error:1e-10,work_limit:1.,minimum_clearance:0.1,
+            world_axis:0,vertical_axis:1,speed:5.,volume_error:1e-10,work_limit:1.,minimum_clearance:0.1,
             area:2.,entry_bounds:[-0.5,0.5],upper_y:1.,lower_y:0.};
         let initial=State{velocity:0.,displacement:0.};
         let mut water=[[1.,1.,0.25,0.], [1.,-0.5,0.5,0.]];
