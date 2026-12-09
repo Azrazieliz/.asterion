@@ -392,8 +392,8 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             }
             closing_proved|=approach.high<0.;
             dissipated=dissipated.add(approach.add(separation).mul(exact(0.5)).mul(exact(lambda)));
-            let metric_reference=if super::cartesian_face_slide::impact_chart(&row.constraint["friction"])?.is_some(){
-                "exact-original-proper-carrier-local-metric"
+            let metric_reference=if let Some(chart)=super::cartesian_face_slide::impact_chart(&row.constraint["friction"])?{
+                chart.impact_metric_reference()
             }else{"original-world"};
             observations.push(json!({"signedConstraint":row.id,"finiteImpactMetricReference":metric_reference,"restitution":row.restitution,"effectiveInverseMass":row.inverse_mass,
                 "tangentLaw":if row.coulomb{"coulomb"}else{"frictionless"},

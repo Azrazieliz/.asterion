@@ -194,12 +194,21 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
             b.reserve(98304)?;
             let origin=cycle::rational(clock[0])?;
             let original=if let (Some(chart),Some(carrier))=(rotating,proper){
-                let focal=copy(carrier.locals[corner][chart.axis],b,c)?;
-                let sheet=copy(carrier.locals[3][chart.axis],b,c)?;
+                let axial=|index:usize,b:&mut Budget|->Result<Value>{
+                    if let Some([local,origin])=carrier.invariant_world_axis_terms(index){
+                        // Both actual proper axial rotations preserve precisely
+                        // this source component; no other world coordinates
+                        // are treated as local or suppressed in verification.
+                        let a=copy(local,b,c)?;let z=copy(origin,b,c)?;
+                        arithmetic("add",vec![a,z],b)
+                    }else{copy(carrier.locals[index][chart.axis],b,c)}
+                };
+                let focal=axial(corner,b)?;
+                let sheet=axial(3,b)?;
                 let equation=arithmetic("sub",if chart.sign>0.{vec![focal,sheet]}else{vec![sheet,focal]},b)?;
-                // Local projected gap is polynomial in the actual
-                // force-driven native trajectory even when its world
-                // normal and finite vertices carry transcendental rotation.
+                // The metric-coordinate projected gap is polynomial in
+                // the actual force-driven trajectory even when transverse
+                // world geometry carries transcendental rotation.
                 let mut nodes=0;
                 along_jets(&equation,preview,acceleration,jerk,[2,6],Some(origin),limits,plan.2,0,&mut nodes,b,c)?
             }else{
@@ -250,8 +259,11 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                         let actual=rebound(source,geometry,material,corner,weights,b,c)?;
                         let witness=json!({"constraint":request["constraint"],"clock":at,"first":binding["first"],"second":binding["second"],
                             "actualFirstVertexCorner":corner,"actualSecondFaceWeights":weights,"strictFiniteFaceInterior":true,
-                            "frame":if rotating.is_some(){"independently-proved-original-proper-carrier-reference"}else{"original-world"},
-                            "actualProperCarrierPreservesWorldMetric":rotating.is_some(),
+                            "frame":if rotating.is_some_and(|chart|!chart.independent_axial_impact()){
+                                "independently-proved-original-proper-carrier-reference"
+                            }else{"original-world"},
+                            "actualProperCarrierPreservesWorldMetric":rotating.is_some_and(|chart|!chart.independent_axial_impact()),
+                            "independentlyRotatingOriginalOperativePoses":rotating.is_some_and(|chart|chart.independent_axial_impact()),
                             "sourceVerticesReopenedExactly":true,"earlierUnsupportedPlanePassesExcluded":true});
                         return Ok(Some(Feature{clock:at,request,constraint:actual,witness}));
                     }
@@ -393,27 +405,40 @@ pub(super) fn install(interval:&mut Value,incoming:&[Value],outgoing:&[Feature<'
 mod future_owned_workflow {
     use super::*;
 
-    fn proper_carrier_impact_fixture(mismatched:bool)->(Value,Value){
+    fn proper_carrier_impact_fixture(mismatched:bool, independent_axial:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|x:f64|json!({"op":"constant","value":x});
         let time=json!({"op":"time"});
         let q=json!({"op":"coordinate","index":0});
-        let angle=e("mul",vec![c(0.125),time.clone()]);
-        let sin=e("sin",vec![angle.clone()]);let cos=e("cos",vec![angle]);
-        let r=[[cos.clone(),c(0.),sin.clone()],[c(0.),c(1.),c(0.)],[e("neg",vec![sin]),c(0.),cos]];
-        let shift=[e("mul",vec![c(0.25),time.clone()]),c(0.),e("mul",vec![c(-0.125),time.clone()])];
-        let world=|local:[Value;3],other:bool|{
+        let spin=|rate:f64|{
+            let local_clock=if independent_axial{e("sub",vec![time.clone(),c(1.)])}else{time.clone()};
+            let angle=e("mul",vec![c(rate),local_clock]);
+            let sin=e("sin",vec![angle.clone()]);let cos=e("cos",vec![angle]);
+            if independent_axial{
+                [[cos.clone(),e("neg",vec![sin.clone()]),c(0.)],[sin,cos,c(0.)],[c(0.),c(0.),c(1.)]]
+            }else{
+                [[cos.clone(),c(0.),sin.clone()],[c(0.),c(1.),c(0.)],[e("neg",vec![sin]),c(0.),cos]]
+            }
+        };
+        let r=spin(0.125);
+        let body_r=if independent_axial{spin(-0.25)}else{r.clone()};
+        let drift=|speed|e("mul",vec![c(speed),time.clone()]);
+        let support_shift=if independent_axial{[drift(0.125),c(0.),c(0.)]}
+            else{[drift(0.25),c(0.),drift(-0.125)]};
+        let body_shift=if independent_axial{[drift(0.375),c(0.),c(0.)]}else{support_shift.clone()};
+        let world=|local:[Value;3],pose:&[[Value;3];3],shift:&[Value;3],other:bool|{
             std::array::from_fn::<_,3,_>(|i|{
-                let mut row=(0..3).map(|j|e("mul",vec![r[i][j].clone(),local[j].clone()])).collect::<Vec<_>>();
+                let mut row=(0..3).map(|j|e("mul",vec![pose[i][j].clone(),local[j].clone()])).collect::<Vec<_>>();
                 row.push(if other&&i==0{e("add",vec![shift[i].clone(),c(0.125)])}else{shift[i].clone()});
                 e("add",row)
             })
         };
-        let a=[[c(0.53125),c(0.5),q.clone()],
-            [c(0.78125),c(0.5),e("add",vec![q.clone(),c(0.25)])],
-            [c(0.53125),c(0.75),e("add",vec![q,c(0.25)])]].map(|local|world(local,false));
-        let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(0.125),time])]),c(0.),c(0.)],
-            [c(0.),c(2.),c(0.)]].map(|local|world(local,mismatched));
+        let x=if independent_axial{0.28125}else{0.53125};
+        let a=[[c(x),c(0.5),q.clone()],
+            [c(x+0.25),c(0.5),e("add",vec![q.clone(),c(0.25)])],
+            [c(x),c(0.75),e("add",vec![q,c(0.25)])]].map(|local|world(local,&body_r,&body_shift,false));
+        let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(0.125),time.clone()])]),c(0.),c(0.)],
+            [c(0.),c(2.),c(0.)]].map(|local|world(local,&r,&support_shift,mismatched));
         let source=[json!({"component":"rigid-carried-body","triangle":0}),json!({"component":"deforming-carried-support","triangle":0})];
         let positions=a.iter().chain(&z).enumerate().map(|(i,p)|json!({"id":i,"position":p,
             "source":{"component":source[i/3]["component"],"vertex":i%3}})).collect::<Vec<_>>();
@@ -434,8 +459,9 @@ mod future_owned_workflow {
                 "basis":"orthonormal-material-displacement","compliance":0.,"residualScale":1.,"multiplierScale":1.,
                 "normalVector":normal,"relativeDisplacement":displacement,"basisVectors":basis,
                 "normalOffset":c(0.),"expressions":[dot(&basis[0]),dot(&basis[1])],
-                "frame":{"schema":"asterion.native-proper-carrier-finite-impact/1","id":"signed-original-rotating-support",
-                    "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":1,"parameterEvidence":["signed original support pose and material"]},
+                "frame":{"schema":if independent_axial{"asterion.native-independent-axial-finite-impact/1"}
+                    else{"asterion.native-proper-carrier-finite-impact/1"},"id":"signed-original-rotating-support",
+                    "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":if independent_axial{2}else{1},"parameterEvidence":["signed original support pose and material"]},
                 "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":source[0],"second":source[1],
                     "anchors":{"first":{"component":source[0]["component"],"triangle":0,"barycentric":anchor},
                         "second":{"component":source[1]["component"],"triangle":0,"barycentric":anchor}}}}});
@@ -444,6 +470,7 @@ mod future_owned_workflow {
             "frictionSolve":{"basisTolerance":1e-7,"pivotTolerance":1e-9,"maximumIterations":32,"multiplierTolerance":1e-9},
             "continuous":{"maximumIntervals":128,"maximumDepth":14,"minimumParameterWidth":0.00001,"scaledTolerance":1e-8,
                 "allowConstantForceBallisticDiscovery":true,"allowProperCarrierFiniteImpacts":true,"allowVariableContactNormalization":true,
+                "allowIndependentAxialFiniteImpacts":independent_axial,
                 "allowPolynomialContactDiscovery":true,"maximumImpactWorkResidualJoules":1e-7,
                 "automaticFiniteFaceFeatures":{"maximumPointFeatures":3,"maximumPlaneRoots":32},
                 "maximumContactIsolationCells":512,"maximumContactIsolationDepth":40,"maximumContactPolynomialDegree":6},
@@ -466,7 +493,7 @@ mod future_owned_workflow {
     #[test]
     fn actual_rotating_deforming_original_face_is_hit_under_force_at_an_unscheduled_key()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
-        let (mut program,mut input)=proper_carrier_impact_fixture(false);
+        let (mut program,mut input)=proper_carrier_impact_fixture(false,false);
         let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
         assert_eq!(direct["converged"],true);
         let flights=direct["segmentFrames"].as_array().unwrap();
@@ -490,8 +517,42 @@ mod future_owned_workflow {
         let done=super::super::super::execute(&program,&input,&mut b,&c)?;
         assert_eq!(done["state"],"completed");
         assert_eq!(done["solution"]["segmentFrames"],direct["segmentFrames"]);
-        let (unshared,actual)=proper_carrier_impact_fixture(true);
+        let (unshared,actual)=proper_carrier_impact_fixture(true,false);
         assert!(super::super::super::execute(&unshared,&actual,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn independent_spinning_and_drifting_original_workpieces_locate_the_finite_impact_under_load()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
+        let (mut program,mut input)=proper_carrier_impact_fixture(false,true);
+        let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
+        let flights=direct["segmentFrames"].as_array().unwrap();
+        assert_eq!(flights.len(),2);
+        assert_eq!(flights[0]["integration"]["sourceClock"]["end"],json!({"numerator":1,"denominator":1}));
+        let found=&flights[0]["integration"]["independentlyReboundFiniteContactFeatures"][0];
+        assert_eq!(found["actualSecondFaceWeights"],json!([0.5,0.25,0.25]));
+        assert_eq!(found["actualProperCarrierPreservesWorldMetric"],false);
+        assert_eq!(found["independentlyRotatingOriginalOperativePoses"],true);
+        assert_eq!(flights[0]["state"]["velocity"],json!([-2.]));
+        let impact=&flights[1]["integration"]["initialContactImpact"];
+        assert_eq!(impact["finiteImpactMetricReference"],"exact-original-independent-axial-world-metric");
+        assert_eq!(impact["exactOriginalFiniteSheetContact"],true);
+        assert!((impact["actualPostImpactVelocity"][0].as_f64().unwrap()-2.).abs()<1e-7);
+        assert!(flights.iter().all(|row|row["continuousVerification"]["geometry"]["state"]=="proved"));
+        assert!((direct["state"]["coordinates"][0].as_f64().unwrap()-0.4375).abs()<1e-7);
+
+        program["operation"]=json!("constrained-step-stage");
+        let first=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(first["state"],"yielded");
+        input["frontier"]=first["frontier"].clone();
+        let second=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(second["state"],"completed");
+        assert_eq!(second["solution"]["segmentFrames"],direct["segmentFrames"]);
+
+        let (mut unsigned,actual)=proper_carrier_impact_fixture(false,true);
+        unsigned["continuous"]["allowIndependentAxialFiniteImpacts"]=Value::Bool(false);
+        assert!(super::super::super::execute(&unsigned,&actual,&mut b,&c).is_err());
         Ok(())
     }
 

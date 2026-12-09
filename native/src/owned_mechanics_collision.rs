@@ -142,6 +142,11 @@ fn plane_terms<'a>(expr:&'a Value,sign:f64,row:usize,axis:usize,depth:usize,maxi
     let mut term=expr;let mut scale=sign;
     if let Some(args)=transform_args(expr,"mul",2){
         match (literal(&args[0])?,literal(&args[1])?){
+            (Some(0.),Some(_))|(Some(_),Some(0.))=>return Ok(true),
+            (Some(a),Some(z)) if a.abs()==1.||z.abs()==1.=>{
+                let Some(sum)=exact_sum(base[row][axis],sign*a*z)else{return Ok(false);};
+                base[row][axis]=sum;return Ok(true);
+            }
             (Some(value),None)=>{term=&args[1];scale*=value;}
             (None,Some(value))=>{term=&args[0];scale*=value;}
             _=>{}
@@ -1194,15 +1199,15 @@ pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::car
 }
 pub(super) fn admit_native_impact_carrier<'a>(points:[[&'a Value;3];6],chart:super::cartesian_face_slide::Chart,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<super::rotating_face::Carrier<'a>>{
-    if program["continuous"]["allowProperCarrierFiniteImpacts"]!=true||
-        program["continuous"]["automaticFiniteFaceFeatures"].is_null(){
-        return Err("E_SCOPE: signed native proper-carrier automatic finite impact grant".into());
+    let grant=if chart.independent_axial_impact(){"allowIndependentAxialFiniteImpacts"}else{"allowProperCarrierFiniteImpacts"};
+    if program["continuous"][grant]!=true||program["continuous"]["automaticFiniteFaceFeatures"].is_null(){
+        return Err("E_SCOPE: signed native rotating automatic finite impact grant".into());
     }
     let carrier=super::rotating_face::Carrier::read(points,chart,0,0,program,b,c)?;
     let local=correlated_narrow::Source::read_bound_positions(carrier.locals,size(&program["maximumExpressionDepth"])?,b,c)?
-        .ok_or("E_UNIDENTIFIED: original proper-carrier face cannot be reduced to exact local contact source")?;
+        .ok_or("E_UNIDENTIFIED: original rotating face cannot be reduced in its admitted exact contact metric")?;
     if !local.signed_support_direction(chart,b,c)?{
-        return Err("E_BINDING: actual rotating support is not flat in its signed material normal direction".into());
+        return Err("E_BINDING: actual rotating support is not flat in the signed chart normal direction".into());
     }
     Ok(carrier)
 }
@@ -2745,7 +2750,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "faceTriangle":if side==0{second}else{first},"vertexCorner":vertex,
                 "exactFaceBarycentric":weights,"admittedConstraint":admitted_constraint,
                 "orientedNormalGapMetres":gap,"minimumDirectedOrientedVolumeRate":margin,
-                "scope":if proper_impact.is_some(){"analytic-original-proper-carrier-metric-and-local-directed-finite-source-endpoint"}
+                "scope":if proper_impact.as_ref().is_some_and(|(chart,..)|chart.independent_axial_impact()){
+                    "analytic-independent-axial-world-metric-and-directed-original-finite-endpoint"
+                }else if proper_impact.is_some(){"analytic-original-proper-carrier-metric-and-local-directed-finite-source-endpoint"}
                     else{"original-directed-deforming-support-witness-only-at-endpoint"},
                 "continuousLoadTransferProved":false})),
             "exactZeroSheetEdgeEndpoint":moving_edge_endpoint.map(|(starts,binding,weights,gap,margin)|json!({

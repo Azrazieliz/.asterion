@@ -1,5 +1,6 @@
-//! Moving finite support in the *actual shared proper reference* of both
-//! original operands. No numerical inverse of a sampled pose is used.
+//! Moving finite support in an independently bound analytic reference.
+//! Co-rotation uses a common local metric. Independent parallel spin
+//! keeps original world positions and uses only the invariant normal.
 use super::{Budget,Result,Value,interval::{self,Range,State},cartesian_face_slide::Chart};
 use std::sync::atomic::AtomicBool;
 #[derive(Clone,Copy)]
@@ -8,10 +9,13 @@ pub(super) struct Carrier<'a>{
     pub matrix:[[&'a Value;3];3],
     pub angle:&'a Value,
     body:Option<IndependentBody<'a>>,
+    impact_axial_body:Option<ImpactAxialBody<'a>>,
     rotor:Option<LocalRotor<'a>>,
 }
 #[derive(Clone,Copy)]
 struct IndependentBody<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],offsets:[[&'a Value;3];3],focal:usize,anchor:[f64;3]}
+#[derive(Clone,Copy)]
+struct ImpactAxialBody<'a>{angle:&'a Value,axial_terms:[[&'a Value;2];6]}
 #[derive(Clone,Copy)]
 struct LocalRotor<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],anchor:[f64;3]}
 type MotionBounds=([Range;3],Range,Option<([Range;2],Range,[f64;3])>,Option<([Range;2],Range,[f64;3])>);
@@ -114,6 +118,28 @@ impl<'a> Carrier<'a>{
             locals[face+k]=local;
         }
         let point=3*point_side;
+        // Independent axial impact does not use the sustained focal-pivot
+        // model. Each real original triangle carries its own origin and
+        // proper rotation. The common *direction*, not a common origin or
+        // rigid motion, is invariant, so only its world component is used
+        // for discovery; all finite incidence is reopened in actual world.
+        if chart.independent_axial_impact(){
+            let (body_matrix,body_shift,_)=parts(points[point],b,c)?;
+            let body_angle=super::collision::exact_contact_rotation_angle(body_matrix,rotation,b,c)?
+                .ok_or("E_BINDING: independent axial impact needs its actual proper original body rotation")?;
+            valid_angle(body_angle,program,b,c)?;
+            let mut axial_terms=[[&Value::Null;2];6];
+            for k in 0..3{
+                let (other,origin,offset)=parts(points[point+k],b,c)?;
+                if !equal_frame(body_matrix,body_shift,other,origin,b,c)?{
+                    return Err("E_BINDING: original axial impact corners do not share their own rigid pose".into());
+                }
+                axial_terms[point+k]=[offset[rotation],origin[rotation]];
+                axial_terms[face+k]=[locals[face+k][rotation],shift[rotation]];
+            }
+            return Ok(Self{locals:points,matrix,angle,body:None,rotor:None,
+                impact_axial_body:Some(ImpactAxialBody{angle:body_angle,axial_terms})});
+        }
         let body=if let Some(body_axis)=chart.body_rotation_axis{
             // T_body is the actual moving focal point P expressed in the
             // actual support pose. Its original transform is not inferred
@@ -172,7 +198,10 @@ impl<'a> Carrier<'a>{
             }
             Some(LocalRotor{angle:rotor_angle,matrix:rotor_matrix,anchor})
         }else{None};
-        Ok(Self{locals,matrix,angle,body,rotor})
+        Ok(Self{locals,matrix,angle,body,rotor,impact_axial_body:None})
+    }
+    pub(super) fn invariant_world_axis_terms(&self,corner:usize)->Option<[&'a Value;2]>{
+        self.impact_axial_body.map(|body|body.axial_terms[corner])
     }
     pub fn tangent_binding(&self,basis:[&[Value];2],chart:Chart,b:&mut Budget,c:&AtomicBool)->Result<()>{
         for r in 0..2{
@@ -195,6 +224,12 @@ impl<'a> Carrier<'a>{
         let (_,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
         if !changes(rate){return Ok(None);}
         let mut normal=[Range::exact(0.);3];
+        if let Some(body)=self.impact_axial_body{
+            let (_,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+            if !changes(body_rate)||!changes(body_rate.sub(rate)){return Ok(None);}
+            normal[chart.axis]=Range::exact(chart.sign);
+            return Ok(Some((normal,rate,None,None)));
+        }
         for (i,row) in self.matrix.iter().enumerate(){
             normal[i]=interval::evaluate(row[chart.axis],state,program,b,c)?.mul(Range::exact(chart.sign));
             if !normal[i].defined{return Ok(None);}

@@ -57,19 +57,28 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
     }
     Ok(Some(Chart{axis,sign,direction:None,rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,reference_axis:None}))
 }
-/// Independently opted-in instantaneous finite impact in a prescribed
-/// proper carrier. It does not enroll the separate sustained load law.
+/// Instantaneous finite impact under either a common proper carrier or
+/// separately prescribed parallel axial rotations. Neither chart enrolls
+/// the separate sustained load law.
 pub(super) fn impact_chart(source:&Value)->Result<Option<Chart>>{
     let frame=&source["frame"];
-    if frame["schema"]!="asterion.native-proper-carrier-finite-impact/1"{return Ok(None);}
+    let independent=frame["schema"]=="asterion.native-independent-axial-finite-impact/1";
+    if !independent&&frame["schema"]!="asterion.native-proper-carrier-finite-impact/1"{return Ok(None);}
     let axis=size(&frame["localNormalAxis"])?;let sign=real(&frame["localNormalSign"])?;
     let rotation=size(&frame["worldRotationAxis"])?;
-    if axis>=3||rotation>=3||axis==rotation||!matches!(sign,1.|-1.)||
+    if axis>=3||rotation>=3||(axis==rotation)!=independent||!matches!(sign,1.|-1.)||
         frame["id"].as_str().is_none_or(str::is_empty)||frame["parameterEvidence"].as_array().is_none_or(|v|v.is_empty()||
             v.iter().any(|v|v.as_str().is_none_or(str::is_empty))){
-        return Err("E_BINDING: original proper-carrier rotating finite impact chart and calibrated material evidence".into());
+        return Err("E_BINDING: original rotating finite impact chart and calibrated material evidence".into());
     }
     Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,reference_axis:None}))
+}
+impl Chart{
+    pub(super) fn independent_axial_impact(self)->bool{self.rotation_axis==Some(self.axis)}
+    pub(super) fn impact_metric_reference(self)->&'static str{
+        if self.independent_axial_impact(){"exact-original-independent-axial-world-metric"}
+        else{"exact-original-proper-carrier-local-metric"}
+    }
 }
 pub(super) fn uses(source:&Value)->bool{
     matches!(source["frame"]["schema"].as_str(),Some(SCHEMA|OBLIQUE_SCHEMA|ROTATING_SCHEMA|INDEPENDENT_ROTATING_SCHEMA|OFF_PIVOT_ROTOR_SCHEMA))
