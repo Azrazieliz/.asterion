@@ -1135,7 +1135,8 @@ def _raster_functions(functions, define, call, plan, policy):
             define("isolated-backing",["front","cells","originalCells","source","point"],L([
                 ("lower",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(V("front"),"/cell/layer"))),V("point")))],
                 T(Q("ne",lower,C(None)),eligible,C(None))))
-    inference_tiles=plan.get("animation_windows",{}).get("registeredInferredPaint",{}).get("tiles",())
+    inference_policy=plan.get("animation_windows",{}).get("registeredInferredPaint",{})
+    inference_tiles=inference_policy.get("tiles",())
     if inference_tiles:
         metadata=[{**{k:v for k,v in row.items() if k not in ("values","support","membership","sourceTransform","pins")},
             "sourceViewIds":row.get("sourceViewIds",[row["chartId"]])} for row in inference_tiles]
@@ -1404,6 +1405,21 @@ def _raster_functions(functions, define, call, plan, policy):
         revealedPairs=T(Both(any_tag,material_tag,distinct_exposure),
             Concat(G(seen,"/revealedPairs"),List(Merge(G(V("item"),"/revealedMaterial"),R(pixelIndex=G(seen,"/index"))))),
             G(seen,"/revealedPairs"))))
+    probes=inference_policy.get("retainProvenancePixels",())
+    if probes:
+        audit_pins=[{"chartId":tile["chartId"],"digests":sorted({pin["mediaSha256"] for pin in tile["pins"].values()})}
+                    for tile in inference_tiles]
+        sources={"op":"unique","value":_flat(Map(Filter(C(audit_pins),Q("in",G(V("item"),"/chartId"),V("charts"))),
+                    G(V("item"),"/digests")))}
+        proof=L([("entry",At(G(V("frame"),"/pixels"),V("pixelIndex"))),
+                ("materials",G(V("entry"),"/registeredPaintProvenance",C([]))),
+                ("charts",Map(V("materials"),G(V("item"),"/chartId")))],
+            R(pixelIndex=V("pixelIndex"),values=G(V("entry"),"/values"),materials=V("materials"),
+                evidenceSha256=sources,inferred=G(V("entry"),"/inferred"),
+                protectedOriginal=G(V("entry"),"/originalPixelRetained"),isOriginalObservation=C(False)))
+        paint_probes={"registeredPaintProbes":Map(C(probes),proof,"pixelIndex")}
+    else:
+        paint_probes={}
     define("frame-provenance",["frame","index"],L([
         ("witnesses",witnesses),
     ],R(schema=C("asterion.native-artwork-frame-provenance/1"),frame=V("index"),
@@ -1419,7 +1435,7 @@ def _raster_functions(functions, define, call, plan, policy):
                 Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/chartId"),"witness")))},
             "registeredPaintSourceViews":{"op":"unique","value":_flat(_flat(Map(G(V("frame"),"/pixels"),
                 Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/contributingViews"),"witness"))))}}
-            if inference_tiles else {}))))
+            if inference_tiles else {}),**paint_probes)))
     frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
         V("source"), V("completion"), V("originalCells"), index, local)
     protected = lambda rendered: Require(Q("eq", _sum(Map(rendered, G(V("item"), "/protectedConflicts"))), C(0)), C(True),

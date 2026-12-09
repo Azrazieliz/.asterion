@@ -225,8 +225,14 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
     if raw:
         fields|={"maximumOriginalBytes","maximumCapturePixels"}
     atlas=limits.get("inferredAtlas") if isinstance(limits,dict) and inferred else None
+    probe_pixels=limits.get("retainPaintProvenancePixels") if isinstance(limits,dict) and inferred else None
     if inferred:
         fields.add("maximumInferredViewSamples")
+        if probe_pixels is not None:
+            fields.add("retainPaintProvenancePixels")
+            if (not isinstance(probe_pixels,list) or not 1<=len(probe_pixels)<=128
+                    or any(type(v) is not int or v<0 for v in probe_pixels) or probe_pixels!=sorted(set(probe_pixels))):
+                raise OwnedFault("invalid_registered_material_roster","Retained paint inspection needs bounded original pixel locators")
         if atlas is not None:
             from .animation_material_atlas import validate_atlas_policy
             fields.add("inferredAtlas")
@@ -408,6 +414,8 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
             for tile in tiles:
                 registrations[("inferred",tile["chartId"])]=tile
         result["registeredInferredPaint"]={"schema":"asterion.native-registered-inferred-paint/1","tiles":tiles}
+        if probe_pixels is not None:
+            result["registeredInferredPaint"]["retainProvenancePixels"]=probe_pixels
         distinct={pin["evidenceRoot"]:pin for tile in tiles for pin in tile["pins"].values()}
         result["revealedMaterialContinuity"]["inferredMaterialViewPins"]=[distinct[p] for p in sorted(distinct)]
     return result
@@ -590,7 +598,8 @@ def _validated_window_policy(value,extent,factor):
             rows=inferred.get("tiles")
             if (inferred.get("schema")!="asterion.native-registered-inferred-paint/1" or not isinstance(rows,list)
                     or not 1<=len(rows)<=1024 or any(row["sourceRect"][0]+row["sourceRect"][2]>extent[2]
-                        or row["sourceRect"][1]+row["sourceRect"][3]>extent[1] for row in rows)):
+                        or row["sourceRect"][1]+row["sourceRect"][3]>extent[1] for row in rows)
+                    or any(i>=extent[2]*extent[1] for i in inferred.get("retainProvenancePixels",()))):
                 raise OwnedFault("invalid_registered_material_roster","Inferred paint does not fit the active original artwork lattice")
             schemas["asterion.native-revealed-material-continuity-policy/11"]|={"inferredMaterialViewPins"}
         if registered:

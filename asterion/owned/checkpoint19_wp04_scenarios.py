@@ -535,6 +535,11 @@ def d24_frame_projection(reader_requests, truth, budget):
         fail("D24 independent bounded projection lacks an occlusion ray")
     add(0,reveal.get("point"))
     add(reveal.get("frame"),reveal.get("point"))
+    from .wp04_d24_registered_paint import d24_registered_paint_reference
+    color_reference=d24_registered_paint_reference(truth)
+    if color_reference is not None:
+        for probe in color_reference["probes"]:
+            add(probe["frame"],probe["point"])
     @contextmanager
     def open_projection(previous):
         original=_frames(previous,"edited-plate")[0]
@@ -1305,6 +1310,11 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         motion_probes = _d24_observe_motion_probes(edited, apng, motion, motion_reference, budget)
         motion_probes["actualInferredProvenance"] = _d24_observe_native_reveal(
             native_state, apng, motion_probes["reveal"], motion_reference["nativeWindowsPointer"], budget)
+        from .wp04_d24_registered_paint import d24_registered_paint_reference, observe_d24_registered_paint
+        view_reference=d24_registered_paint_reference(truth)
+        if view_reference is not None:
+            motion_probes["actualRegisteredPaint"]=observe_d24_registered_paint(native_state,apng,ugoira,edited,motion,
+                motion_reference["nativeWindowsPointer"],view_reference,budget,source_sha256=records["edited-plate"].get("sha256"))
         from .wp04_flat_motion_execution_observation import observe_flat_motion_execution
         motion_probes["actualNativeDependencyScope"] = observe_planar_dependency_scope(native_state,budget)
         motion_probes["actualNativeExecution"] = observe_flat_motion_execution(

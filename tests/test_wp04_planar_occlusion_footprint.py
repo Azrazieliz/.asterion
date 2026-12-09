@@ -181,3 +181,36 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         disjoint=sample([1,2,2])
         assert disjoint["values"]==[-0.25,-0.25,-0.25,1.]
         assert disjoint["registeredPaintProvenance"]==[]
+
+    def test_retained_paint_probe_is_bound_to_actual_selected_witness(self):
+        from asterion.knowledge_providers import C, List
+
+        functions=style_math()
+        define=lambda name,args,body: functions.update({"artwork."+name:{"parameters":args,"body":body}})
+        call=lambda name,*args:Call("artwork."+name,*args)
+        _appearance_functions(functions,define,call)
+        tile={"chartId":"registered-inference","region":"rear","originalOccluder":"mask",
+            "artworkSha256":"a"*64,"sourceRect":[0,0,3,3],"channels":4,"pins":{"capture":{"mediaSha256":"b"*64}},
+            "values":[0.25]*9+[0.5]*9+[-0.5]*9+[1.]*9,"support":[True]*9,
+            "observedCoverage":1.,"maximumHeldOutDifference":0.01}
+        _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+            "animation_windows":{"registeredInferredPaint":{"tiles":[tile],"retainProvenancePixels":[0]}}},
+            {"minimumArea":0.01})
+        for name in ("cells","render-frame","render-window","render-terminal","render"):
+            del functions["artwork."+name]
+        sample=call("sample-pixel",I("/cells"),I("/originalCells"),I("/source"),I("/completion"),C(0),C(0))
+        program=Program(R(frame=call("frame-provenance",R(pixels=List(sample),inferredPixels=C(1),protectedConflicts=C(0)),C(0))),
+                        functions)
+        points=[[0.,0.],[4.,0.],[0.,3.]]
+        def cell(region,layer,flow):
+            return {"region":region,"role":region,"layer":layer,"points":points,"original":points,
+                "flow":flow,"pigment":[],"opacity":1.}
+        request={"cells":[cell("rear",0,[1.,0.])],"originalCells":[cell("rear",0,[0.,0.]),cell("mask",1,[0.,0.])],
+            "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":[-1.]*36+[1.]*12},
+                      "locality":{"editable":[True]*12}},
+            "completion":{"shape":[1,4,1,3,4],"values":[-0.25]*36+[1.]*12}}
+        observed=self.invoke(program,request,["frame"])["frame"]["registeredPaintProbes"][0]
+        assert observed["values"]==[0.25,0.5,-0.5,1.]
+        assert observed["evidenceSha256"]==["b"*64]
+        assert observed["materials"][0]["contributingViews"]==["registered-inference"]
+        assert observed["inferred"] and not observed["isOriginalObservation"]
