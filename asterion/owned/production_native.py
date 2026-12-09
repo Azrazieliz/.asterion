@@ -758,6 +758,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-editable-stereo-surface":
         from .geometry_stereo_native import stereo_program
         return stereo_program(namespace,plan,operations)
+    if plan.get("kind") == "native-vector-animation-task":
+        from .animation_vector_continuation import vector_task_program
+        return vector_task_program(namespace,plan,operations)
     if plan.get("kind") == "native-retained-spatial-scene":
         from .spatial_retained_scene_native import source_program
         return source_program(namespace)

@@ -501,6 +501,45 @@ class ExecutableNativeConstructor:
                             native_entries["export_animation_windows_ugoira"]=codec(prefix+"complete-stream-planar-ugoira","ugoira",layout="animation-frames",
                                 maximumFrames=min(window_policy["maximumFrames"],65533),maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
                                 maximumFramePixels=extent[1]*extent[2],ugoiraClock=plan["ugoira_clock"])
+                            if extent[0]>=4:
+                                vector_task="produce/planar-vector-task/"+label
+                                long_controls=[c for c in vector_parameters if c["id"]!="outputFormat"]+[
+                                    stream_format_control(),{"id":"frameCount","label":"Frames","type":"integer","minimum":4,
+                                        "maximum":window_policy["maximumFrames"],"default":extent[0]}]
+                                vector_task_defaults=vector_defaults(long_controls)
+                                vector_task_defaults.pop("previousVectorAnimation")
+                                vector_frame=prefix+"one-editable-vector-frame"
+                                codecs.append({"operation":vector_frame,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
+                                    "format":"png","frameSampling":True,"frames":window_policy["maximumFrames"],
+                                    "maximumPixels":math.prod(extent[1:]),"maximumActions":artwork["limits"]["drivers"],
+                                    "maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
+                                    "kernel":"media.encode","max_input_bytes":maximum_input,
+                                    "contract":contract(vector_frame,["source","actions","motion","previous","frame","frameCount"],
+                                        ["media","timeline","observation"],nullable=["previous"])})
+                                task_entries={"frame":vector_frame,"png":codec(prefix+"editable-vector-frame-png","png",layout="RGBA8"),
+                                    "apng":native_entries["export_animation_windows"],"mov":native_entries["export_animation_windows_mov"],
+                                    "ugoira":native_entries["export_animation_windows_ugoira"]}
+                                plans.append({**plan,"operation":vector_task,"kind":"native-vector-animation-task","entries":task_entries,
+                                    "vector_long_policy":{k:window_policy[k] for k in ("maximumFrames","maximumEncodedFrameBytes")},
+                                    "vector_motion_policy":{"limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
+                                    "mode":"creative","continuation_protocol":"asterion.continuation/1","input_defaults":{},
+                                    "request_defaults":vector_task_defaults,
+                                    "request_contract":contract(vector_task+"/request",["seed","revision",*vector_task_defaults],[],
+                                        nullable=set(vector_task_defaults)-{"drawingSource"}),
+                                    "contract":contract(vector_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                        ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                                assembly.object("production/planar-vector-task/"+label,"owned:production-interface",{
+                                    "title":"Recoverable editable vector animation",
+                                    "description":"Animate saved paths directly. Resume at the next safely saved frame.",
+                                    "actions":{"produce":{"operation":vector_task,"taskOperation":vector_task,
+                                        "mode":"creative","continuationProtocol":"asterion.continuation/1"}},
+                                    "actionLabels":{"produce":"Start recoverable vector animation"},"inputSlots":[],"hideInstruction":True,
+                                    "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
+                                        "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True,
+                                        "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
+                                        {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                                         "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False}],
+                                    "parameterControls":long_controls,"inputDefaults":vector_task_defaults,"nativeStateRetained":True},role="executable.production")
                             long_operation="produce/planar-animation-task/"+label
                             long_defaults={**planar_defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
                             request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],

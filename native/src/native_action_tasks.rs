@@ -196,6 +196,7 @@ impl NativeSession{
             let(offers,mut cooperation)=self.action_cooperation(payload,b,&cancel)?;
             for slot in &mut cooperation{
                 if slot["nativeRetainedSceneChoice"]==true{self.retained_scene_options(slot,b,cancel.clone())?;}
+                if slot["nativeVectorResultChoice"]==true{self.vector_result_options(slot,b,cancel.clone())?;}
             }
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,

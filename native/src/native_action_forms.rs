@@ -97,7 +97,7 @@ impl NativeSession{
         Ok(())
     }
 
-    fn vector_result_options(&self,slot:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
+    pub(super) fn vector_result_options(&self,slot:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
         if slot["semanticRole"]!="asterion:artwork/planar-drawing-source"||slot["multiple"]!=false
             ||slot["requiresQuery"]!=true{return Err("E_BINDING: native editable-vector result selection".into());}
         let maximum=slot["maximumCanvasPixels"].as_u64().ok_or("E_LIMIT: editable vector canvas pixels")?;

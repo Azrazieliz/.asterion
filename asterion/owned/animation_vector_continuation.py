@@ -1,0 +1,184 @@
+"""Recoverable native vector playback, retaining actual framed PNGs, not a tensor."""
+from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Range,Require,T,V,Z
+from ..knowledge_motion import _rational
+from .animation_exports import admitted_ugoira_task_clock,playback_functions
+from .animation_vector_native import read_functions
+from .animation_vector_motion import vector_motion_functions
+from .visual_tiling_native import _request
+from .production_native import native_invocation,native_result,scoped_request,uuid_functions
+
+
+def vector_task_program(namespace,plan,operations):
+    entries={key:operations[name] for key,name in plan["entries"].items()}
+    functions={**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"])}
+    def define(name,args,body):functions["vector.task."+name]={"parameters":args,"body":body}
+    def call(name,*args):return Call("vector.task."+name,*args)
+    def invoke(name,media):return G(native_invocation(namespace,entries[name],media),"/result")
+    context=V("taskContext")
+    captured=V("captured")
+    request=Merge(C(plan["request_defaults"]),I("/request"))
+    old=G(context,"/continuation",C(None))
+    first=Q("eq",old,C(None))
+    policy=plan["vector_long_policy"]
+    state=V("state")
+    duration=_rational(G(captured,"/duration"))
+    scope=V("scope")
+    schedule=G(state,"/journal")
+    count=G(state,"/frameCount")
+    delay=G(state,"/delay")
+    format_=G(captured,"/outputFormat")
+    format_apng=Q("eq",format_,C("apng"))
+    format_ugoira=Q("eq",format_,C("ugoira"))
+    handle=G(captured,"/drawingSource")
+    clocks=V("clocks")
+    clips=G(captured,"/motionSources",C([]))
+    pin=G(state,"/pin")
+    dig=lambda v:{"op":"digest","domain":"E01-direct-planar-source/v1","value":v}
+    law_digest=lambda v:{"op":"digest","domain":"E04-durable-vector-clock-and-laws/v1","value":v}
+
+    authored=G(captured,"/vectorActions",C([]))
+    fields=R(offset=R(x=G(captured,"/vectorReachX"),y=G(captured,"/vectorReachY")),
+        angle=G(captured,"/vectorAngle"),
+        opacity={"op":"arithmetic","operator":"div","args":[G(captured,"/vectorOpacity"),C(100.)]})
+    rest=C({"offset":{"x":0.,"y":0.},"angle":0.,"opacity":1.})
+    chosen=V("total")
+    control=R(layer=G(captured,"/vectorLayer"),start=C(0),reach=Z("div",chosen,C(4)),
+        release=Z("div",Z("mul",chosen,C(3)),C(4)),end=chosen,target=fields,
+        terminal=T(Q("eq",G(captured,"/vectorEnd"),C("hold")),fields,rest))
+    no_authored=Both(*(q for name,value in (("vectorReachX",0),("vectorReachY",0),("vectorAngle",0),("vectorOpacity",100))
+        for q in (Q("ge",G(captured,"/"+name),C(value)),Q("le",G(captured,"/"+name),C(value)))))
+    sampled_source=V("observed")
+    define("initialize",["captured"],L([
+        ("total",Require(Both(Q("ge",G(captured,"/frameCount"),C(4)),
+            Q("le",G(captured,"/frameCount"),C(policy["maximumFrames"])),
+            T(format_ugoira,Q("le",G(captured,"/frameCount"),C(65533)),C(True)),
+            Q("in",format_,C(["apng","ugoira","mov"])),
+            T(format_apng,C(True),Q("ne",G(captured,"/playback"),C("repeat")))),
+            G(captured,"/frameCount"),"bounded durable editable vector frame and codec grant")),
+        ("selected",Call("vector.read",handle,G(captured,"/drawingObject",C(None)))),
+        ("observed",G(V("selected"),"/source")),
+        ("pin",Require(Both(Q("eq",G(V("selected"),"/pin/namespace"),G(handle,"/namespace")),
+            Q("eq",G(V("selected"),"/pin/revision"),G(handle,"/revision")),
+            Q("eq",G(V("selected"),"/pin/sourceDigest"),dig(sampled_source))),
+            G(V("selected"),"/pin"),"durable vector work names the actual signed artwork")),
+        ("delay",_rational(duration,scale=R(numerator=C(1),denominator=chosen))),
+        ("clockPolicy",Require(Both(Q("gt",G(V("delay"),"/numerator"),C(0)),
+            T(format_ugoira,admitted_ugoira_task_clock(V("delay"),duration,plan.get("ugoira_clock","exact")),
+                T(format_apng,Both(Q("le",G(V("delay"),"/numerator"),C(65535)),
+                    Q("le",G(V("delay"),"/denominator"),C(65535))),C(True)))),
+            C(True),"exact durable editable vector frame clock")),
+        ("clocks",Map(Range(C(0),Z("add",chosen,C(1))),_rational(V("delay"),scale=V("item")))),
+        ("motion",Call("vector.motion.fields",clips,sampled_source,V("pin"),clocks,duration)),
+        ("actions",T(Q("gt",Len(authored),C(0)),authored,T(Both(Q("gt",Len(clips),C(0)),no_authored),C([]),List(control)))),
+        ("law",law_digest(R(actions=V("actions"),motion=V("motion"),delay=V("delay"),frameCount=chosen))),
+    ],R(source=sampled_source,pin=V("pin"),actions=V("actions"),motion=V("motion"),law=V("law"),frameCount=chosen,
+        delay=V("delay"),journal=C([]),timeline=C(None),terminal=C(None))))
+    scene_renew={"op":"native.query","request":scoped_request(handle,kind=C("objects"),operation=C("get"),id=G(pin,"/object"),
+        pointer=C("/payload/native/nativeConstruction/schema"),limit=C(1))}
+    original=At(G(V("renew"),"/records"),C(0))
+    clip_pins=Map(G(state,"/motion"),R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
+        layer=G(V("item"),"/layer"),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
+        correspondenceDigest=G(V("item"),"/correspondenceDigest")))
+    fields_pin=lambda v:Map(v,R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
+        layer=G(V("item"),"/layer"),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
+        correspondenceDigest=G(V("item"),"/correspondenceDigest")))
+    define("live",["state","captured"],L([
+        ("renew",scene_renew),
+        ("actual",Require(Both(G(V("renew"),"/complete"),Q("eq",Len(G(V("renew"),"/records")),C(1)),
+            Q("eq",G(V("renew"),"/namespace"),G(pin,"/namespace")),Q("eq",G(V("renew"),"/revision"),G(pin,"/revision")),
+            Q("eq",G(original,"/id"),G(pin,"/object")),G(original,"/present"),
+            Q("eq",G(original,"/value"),C("asterion.analytic-drawing-state/1"))),
+            C(True),"live original vector authority before resuming")),
+        ("motions",Call("vector.motion.fields",clips,G(state,"/source"),pin,
+            List(C({"numerator":0,"denominator":1}),duration),duration)),
+    ],Require(Q("eq",fields_pin(V("motions")),clip_pins),C(True),"live original K06 permissions and law remain exact during vector resume")))
+    at=Len(schedule)
+    sampled=V("sample")
+    raw=G(sampled,"/observation/rawDigest")
+    timeline=G(sampled,"/timeline")
+    sample=invoke("frame",R(source=G(state,"/source"),actions=G(state,"/actions"),motion=G(state,"/motion"),
+        previous=C(None),frame=at,frameCount=count))
+    png=V("png")
+    identity_scope=R(operation=C(plan["operation"]),revision=G(captured,"/revision"),input=captured)
+    define("append",["state","captured","scope","taskContext"],L([
+        ("sample",sample),
+        ("lawOk",Require(Both(Q("eq",G(sampled,"/observation/frame"),at),Q("eq",G(sampled,"/observation/frameCount"),count),
+            Q("eq",Len(raw),C(64)),T(Q("eq",G(state,"/timeline"),C(None)),C(True),Q("eq",timeline,G(state,"/timeline")))),
+            C(True),"real native vector frame and same owned edit laws")),
+        ("png",invoke("png",R(media=G(sampled,"/media")))),
+        ("limit",Require(Both(Q("eq",G(png,"/mime"),C("image/png")),
+            Q("le",{"op":"bytes.length","bytes":G(png,"/bytes")},C(policy["maximumEncodedFrameBytes"]))),
+            C(True),"bounded actual durable PNG frame")),
+        ("id",Call("identity",C(namespace),G(captured,"/seed"),R(scope=scope,frame=at,role=C("native-vector-raster-frame")))),
+        ("file",Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),V("id"))),
+        ("owner",Call("identity",C(namespace),G(captured,"/seed"),R(scope=identity_scope,role=C("construction")))),
+        ("record",R(index=at,rawDigest=raw,sha256=G(png,"/sha256"),name=V("file"),duration=delay)),
+    ],R(state=Merge(state,R(journal=Concat(schedule,List(V("record"))),timeline=timeline)),
+        artifact=R(id=V("id"),construction=V("owner"),bytes=G(png,"/bytes"),mime=G(png,"/mime"),
+            sha256=G(png,"/sha256"),filename=Concat(V("id"),C(".png")),taskArtifactName=V("file"),nativeRole=C("retained-native-vector-frame")))))
+    # The terminal time is observed but never exported as a duplicate frame.
+    # The Rust sampler independently evaluates both actual endpoint pixels and
+    # source-owned authored/retargeted value and derivative closure.
+    terminal=V("terminal")
+    handles=G(context,"/artifacts/artifacts")
+    prior_artifacts=G(context,"/nativeState/artifacts",C([]))
+    frame=V("frame")
+    bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(frame,"/name")),
+        Q("eq",G(V("item"),"/sha256"),G(frame,"/sha256")))))],
+        R(index=G(frame,"/index"),duration=G(frame,"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
+            V("matches"),"verified actual ordered journal PNG artifact"),C(0))))
+    encoded=V("encoded")
+    payload=R(native2D=C(True),vectorAnimation=C(True),vectorProducer=C(plan["operation"]),frameCount=count,
+        width=G(terminal,"/observation/width"),height=G(terminal,"/observation/height"),
+        timeline=G(state,"/timeline"),playback=V("playback"))
+    construction=R(schema=C("asterion.native-vector-animation-state/2"),sourcePin=pin,producer=C(plan["operation"]),
+        sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),motionClips=clip_pins,clock=delay,
+        vectorTimeline=G(state,"/timeline"),frameJournal=schedule,playback=V("playback"),lawDigest=G(state,"/law"),
+        rendererObservation=G(terminal,"/observation"),empiricalAcceptance=C("pending"))
+    final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=encoded,format_=format_,
+        medium="media:animation",acquisition_state=C("direct-native-construction"))
+    define("finish",["state","captured","taskContext"],L([
+        ("terminal",sample),
+        ("ends",Require(Both(Q("eq",G(terminal,"/observation/frame"),count),Q("eq",timeline,G(state,"/timeline")),
+            Q("eq",G(terminal,"/observation/startRasterDigest"),G(At(schedule,C(0)),"/rawDigest")),
+            Q("eq",G(terminal,"/observation/terminalRasterDigest"),raw)),C(True),"reopened exact vector seam and frame-zero materialization")),
+        ("playback",Call("animation.loop",G(captured,"/playback"),Both(format_apng,G(terminal,"/observation/closed")))),
+        ("manifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=G(terminal,"/observation/width"),
+            height=G(terminal,"/observation/height"),frames=Map(schedule,bound,"frame"),plays=T(G(V("playback"),"/repeat"),C(0),C(1))))),
+        ("encoded",T(format_apng,invoke("apng",V("manifest")),
+            T(format_ugoira,invoke("ugoira",V("manifest")),invoke("mov",V("manifest"))))),
+        ("final",_request(final,captured)),
+    ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
+
+    updated=G(V("step"),"/state")
+    complete=Both(Q("eq",Len(schedule),count),Q("eq",first,C(False)))
+    stage=L([
+        ("captured",request),
+        ("scope",{"op":"digest","domain":"E04-durable-native-vector-task/v1","value":R(request=captured,
+            entry=G(context,"/entry"),pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"))}),
+        ("state",T(first,call("initialize",captured),Require(Both(
+            Q("eq",G(old,"/schema"),C("asterion.native-vector-continuation/1")),Q("eq",G(old,"/scope"),scope),
+            Q("le",Len(G(old,"/state/journal")),G(old,"/state/frameCount"))),
+            G(old,"/state"),"authenticated exact editable vector continuation"))),
+        ("live",T(first,C(True),call("live",state,captured))),
+        ("complete",complete),
+        ("step",T(T(first,C(True),V("complete")),R(state=state,artifact=C(None)),
+            call("append",state,captured,scope,context))),
+        ("result",T(V("complete"),call("finish",state,captured,context),
+            R(state=C("native-vector-render-in-progress"),objects=C([]),outputs=C([]),
+                completedFrames=Len(G(updated,"/journal")),totalFrames=count,
+                artifacts=T(Q("eq",G(V("step"),"/artifact"),C(None)),prior_artifacts,
+                    Concat(prior_artifacts,List(G(V("step"),"/artifact"))))))),
+    ],R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
+        phase=T(V("complete"),C("encoded-durable-native-vector-animation"),
+            T(first,C("sealed-editable-vector-law"),C("retained-one-editable-vector-frame"))),
+        nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.native-vector-continuation/1"),scope=scope,state=updated)),
+        retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
+    authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/authenticated"),C(True)),
+        Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),
+        Q("eq",G(context,"/entry/namespace"),C(namespace)),Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),
+        Q("eq",G(context,"/entry/revision"),G(I("/request"),"/revision")),
+        Q("eq",G(context,"/request"),I("/request")),Q("eq",G(context,"/context"),I("/context")),
+        *[Q("eq",G(context,"/task/"+key),I("/task/"+key)) for key in ("id","stage","idempotenceKey")])
+    return Program(L([("taskContext",{"op":"native.query","request":C({"operation":"taskContext"})})],
+        Require(authentic,stage,"live host-authenticated editable vector animation task")),functions)
