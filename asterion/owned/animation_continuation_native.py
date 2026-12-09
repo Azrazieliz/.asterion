@@ -85,7 +85,17 @@ def _check_isolated_backings(rows,extent,limit,subpixel=False):
                     or not 0<=sampling["maximumTapPremultipliedDifference"]<=2):
                 raise OwnedFault("invalid_layer_backings","Subpixel backing needs a signed observed-footprint premultiplied contrast limit")
         pin=row["independentCalibration"]
-        if (not isinstance(pin,dict) or set(pin)!={"evidenceRoot","revision","mediaSha256","partition"}
+        keys={"evidenceRoot","revision","mediaSha256","partition"}
+        registration=pin.get("registrationCalibration") if isinstance(pin,dict) else None
+        if registration is not None:
+            keys.add("registrationCalibration")
+            if (not isinstance(registration,dict) or set(registration)!={"evidenceRoot","mediaSha256","revision"}
+                    or not _material_digest(registration["mediaSha256"])
+                    or registration["mediaSha256"] in (pin.get("mediaSha256"),row["artworkSha256"])
+                    or any(not isinstance(registration[k],str) or not registration[k] or registration[k]=="self"
+                           for k in ("revision","evidenceRoot")) or registration["evidenceRoot"]==pin.get("evidenceRoot")):
+                raise OwnedFault("unacquired_layer_backings","An admitted raw source needs independent exact registration evidence")
+        if (not isinstance(pin,dict) or set(pin)!=keys
                 or pin["partition"]!="protected-independent" or not _material_digest(pin["mediaSha256"])
                 or pin["mediaSha256"]==row["artworkSha256"]
                 or any(not isinstance(pin[k],str) or not pin[k] or pin[k]=="self" for k in ("revision","evidenceRoot"))):
@@ -160,7 +170,7 @@ def _check_held_out_rays(rows,extent,maximum_frames,maximum_layers):
             raise OwnedFault("unacquired_held_out_artwork_rays","Held-out geometry is not the animated source itself")
 
 
-def _discover_registered_material(value, actual, authorized, budget):
+def _discover_registered_material(value, actual, authorized, budget, registrations):
     """Populate an E04 method from the exact records it is permitted to use.
 
     Selection admits registered observations, not arbitrary candidate images.
@@ -173,8 +183,15 @@ def _discover_registered_material(value, actual, authorized, budget):
     charge(1)
     limits=value["registeredMaterialRoster"]
     material=value.get("revealedMaterialContinuity")
-    if (not isinstance(limits,dict) or set(limits)!={"schema","maximumEvidenceRoots","maximumCalibrationRows"}
-            or limits["schema"]!="asterion.native-registered-material-roster/1"
+    raw=isinstance(limits,dict) and limits.get("schema")=="asterion.native-registered-material-roster/2"
+    fields={"schema","maximumEvidenceRoots","maximumCalibrationRows"}
+    if raw:
+        fields|={"maximumOriginalBytes","maximumCapturePixels"}
+    if (not isinstance(limits,dict) or set(limits)!=fields
+            or limits["schema"] not in ("asterion.native-registered-material-roster/1","asterion.native-registered-material-roster/2")
+            or raw and (budget is None or registrations is None
+                or type(limits["maximumOriginalBytes"]) is not int or not 33<=limits["maximumOriginalBytes"]<=32<<20
+                or type(limits["maximumCapturePixels"]) is not int or not 4<=limits["maximumCapturePixels"]<=1_048_576)
             or type(limits["maximumEvidenceRoots"]) is not int or not 1<=limits["maximumEvidenceRoots"]<=4096
             or type(limits["maximumCalibrationRows"]) is not int or not 1<=limits["maximumCalibrationRows"]<=2048
             or not isinstance(material,dict)
@@ -275,12 +292,32 @@ def _discover_registered_material(value, actual, authorized, budget):
                             "Independent originals use the same material calibration identity",calibration=row[id_key])
                     continue
                 selected[key][row[id_key]]=candidate
+        if raw and isinstance(native.get("isolatedMaterialLatticeCalibration"),dict):
+            witness=native["isolatedMaterialLatticeCalibration"]
+            candidate_pin=witness.get("captureOriginal")
+            if isinstance(candidate_pin,dict) and (isinstance(candidate_pin.get("evidenceRoot"),str)
+                    and candidate_pin["evidenceRoot"] in reserved_roots or isinstance(candidate_pin.get("mediaSha256"),str)
+                    and candidate_pin["mediaSha256"] in reserved_media):
+                continue
+            total+=1
+            if total>limits["maximumCalibrationRows"]:
+                raise OwnedFault("invalid_registered_material_roster","Raw registration exceeds the complete roster bound")
+            from .animation_material_registration_native import enroll_lattice_backing
+            backing=enroll_lattice_backing(record,actual,authorized,maximum_bytes=limits["maximumOriginalBytes"],
+                maximum_pixels=limits["maximumCapturePixels"],maximum_samples=sample_limit-sample_work,budget=budget)
+            identity=backing["backingId"]
+            if not isinstance(identity,str) or not identity or identity in selected["isolatedBackings"]:
+                budget.release(len(backing["samples"])*40)
+                raise OwnedFault("ambiguous_registered_material_roster","Original backing identity collides with another capture")
+            registrations[identity]=backing
+            selected["isolatedBackings"][identity]=backing
+            sample_work+=len(backing["samples"])
     result={k:v for k,v in value.items() if k!="registeredMaterialRoster"}
     result["revealedMaterialContinuity"]={**material,**{key:[rows[id] for id in sorted(rows)] for key,rows in selected.items()}}
     return result
 
 
-def pin_material_charts(policy,actual,authorized):
+def pin_material_charts(policy,actual,authorized, *, registrations=None):
     # The policy was structurally checked with the actual artwork extent.
     for chart in policy.get("revealedMaterialContinuity",{}).get("coordinateCharts",()):
         pin=chart["independentCalibration"]
@@ -306,6 +343,18 @@ def pin_material_charts(policy,actual,authorized):
         root=pin["evidenceRoot"]
         record=actual.get(root)
         source=None if not isinstance(record,dict) else record.get("source")
+        if "registrationCalibration" in pin:
+            calibration=pin["registrationCalibration"]
+            calibration_record=actual.get(calibration["evidenceRoot"])
+            calibration_source=calibration_record.get("source") if isinstance(calibration_record,dict) else None
+            if (root not in authorized or calibration["evidenceRoot"] not in authorized
+                    or not isinstance(source,dict) or record.get("sha256")!=pin["mediaSha256"]
+                    or source.get("revision")!=pin["revision"] or not isinstance(calibration_source,dict)
+                    or calibration_record.get("sha256")!=calibration["mediaSha256"]
+                    or calibration_source.get("revision")!=calibration["revision"] or registrations is None
+                    or registrations.get(backing["backingId"])!=backing):
+                raise OwnedFault("unacquired_layer_backings","Raw tile is not the measured registration produced for this construction")
+            continue
         native=None if not isinstance(record,dict) else record.get("native")
         samples=native.get("isolatedMaterialBackingCalibration") if isinstance(native,dict) else None
         row={key:value for key,value in backing.items() if key!="independentCalibration"}
@@ -323,6 +372,7 @@ def pin_material_charts(policy,actual,authorized):
     used_calibrations=[row["independentCalibration"] for key in ("isolatedBackings","coordinateCharts") for row in material.get(key,())]
     if "learnedLayerCompletion" in policy:
         used_calibrations.append(policy["learnedLayerCompletion"]["independentCalibration"])
+    used_calibrations.extend([pin["registrationCalibration"] for pin in used_calibrations if "registrationCalibration" in pin])
     roots={pin["evidenceRoot"] for pin in used_calibrations}
     media={pin["mediaSha256"] for pin in used_calibrations}
     for ray in material.get("heldOutRayTraces",()):
@@ -362,8 +412,18 @@ def pin_learned_layers(policy,actual,authorized):
 
 
 
-def animation_window_policy(value, extent, factor, *, actual=None, authorized=(), budget=None):
-    value=_discover_registered_material(value,actual,authorized,budget)
+def animation_window_policy(value, extent, factor, *, actual=None, authorized=(), budget=None, registrations=None):
+    state={} if registrations is None else registrations
+    start=set(state)
+    try:
+        return _validated_window_policy(_discover_registered_material(value,actual,authorized,budget,registrations),extent,factor)
+    except BaseException:
+        for key in state.keys()-start:
+            budget.release(len(state.pop(key)["samples"])*40)
+        raise
+
+
+def _validated_window_policy(value,extent,factor):
     sizes = ("maximumFrames","overlapFrames","maximumEncodedFrameBytes")
     errors = ("maximumOverlapRms","maximumOverlapAbsolute")
     transitions=("maximumOverlapTransitionRms","maximumOverlapTransitionAbsolute")

@@ -340,8 +340,8 @@ impl Backing<'_>{
         Ok(observed)
     }
 }
-fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpixel:bool,consensus:Option<BackingConsensus>,
-    b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
+fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpixel:bool,allow_registration:bool,
+    consensus:Option<BackingConsensus>,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
     let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
         .ok_or("E_SCOPE: signed separately observed layers")?;
     let mut total=0usize;let mut result=BTreeMap::new();
@@ -357,7 +357,18 @@ fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpi
         if consensus.is_some()&&(!distinct_roots.insert(root)||!distinct_media.insert(media)){
             return Err("E_BINDING: overlapping backing views are aliases of the same original evidence".into());
         }
-        if calibration.as_object().is_none_or(|p|p.len()!=4)||calibration["partition"]!="protected-independent"
+        let registration=calibration.get("registrationCalibration");
+        if let Some(registration)=registration{
+            b.charge(96,0)?;
+            let side_root=label(&registration["evidenceRoot"])?;
+            let side_digest=digest(&registration["mediaSha256"])?;
+            if !allow_registration||registration.as_object().is_none_or(|pin|pin.len()!=3)||side_root=="self"
+                ||side_root==root||side_digest==media||side_digest==artwork||label(&registration["revision"])?=="self"{
+                return Err("E_BINDING: separate immutable source registration calibration for raw planar backing".into());
+            }
+        }
+        if calibration.as_object().is_none_or(|p|p.len()!=4+usize::from(registration.is_some()))
+            ||calibration["partition"]!="protected-independent"
             ||root=="self"||label(&calibration["revision"])?=="self"
             ||media==artwork||front==region||region==occluder{
             return Err("E_BINDING: protected original isolated layer separate from the animated composite".into());
@@ -779,6 +790,10 @@ impl<'a> HeldOutRays<'a>{
                 b.charge(32,0)?;
                 let pin=&row["independentCalibration"];
                 fitting.insert((label(&pin["evidenceRoot"])?,digest(&pin["mediaSha256"])?));
+                if let Some(registration)=pin.get("registrationCalibration"){
+                    b.charge(32,0)?;
+                    fitting.insert((label(&registration["evidenceRoot"])?,digest(&registration["mediaSha256"])?));
+                }
             }
         }
         let fitting_roots=fitting.iter().map(|r|r.0).collect::<BTreeSet<_>>();
@@ -1282,7 +1297,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let prior_held_out=if limits.heldout{held_out.completed_count(offset)}else{0};
     let policy_sha=if v6{Some(policy_identity(policy,b)?)}else{None};
     let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,v6,limits.cross_occluder,b)?}else{Vec::new()};
-    let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,limits.backing_consensus,b)).transpose()?.unwrap_or_default();
+    let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,limits.mixed_original,limits.backing_consensus,b)).transpose()?.unwrap_or_default();
     let mut neighbours=NeighbourObservation::default();
     let plane=product(&[width,height])?;
     let original=if v2{
@@ -2096,12 +2111,15 @@ mod mixed_original_backing_source_fixtures{
         let mut policy=json!({"isolatedBackings":[tile("view-b",&"c".repeat(64),[0.1328125,0.3828125]),
             tile("view-a",&"b".repeat(64),[0.125,0.375])]});
         let limits=Some(BackingConsensus{minimum:2,maximum:3,disagreement:0.02});
+        policy["isolatedBackings"][1]["independentCalibration"]["registrationCalibration"]=json!({
+            "evidenceRoot":"raw-first-registration","mediaSha256":"d".repeat(64),"revision":"immutable-solved-lattice"});
+        assert!(load_backings(&policy,16,2,1,true,false,limits,&mut b).is_err());
         let front=json!({"region":"ribbon","currentLayer":2,"usesGeneratedBackground":false});
         let mut proof=json!({"backingId":"view-a","region":"rear","originalOccluder":"mask",
             "sourceCoordinate":[0.5,0.],"sampling":"bounded-premultiplied-bilinear/1",
             "currentLayer":1,"originalCoverLayer":4,"surfaceOpacity":1.,
             "noInterveningLayers":false,"registeredBackingViews":["view-a","view-b"]});
-        let observations=load_backings(&policy,16,2,1,true,limits,&mut b).unwrap();
+        let observations=load_backings(&policy,16,2,1,true,true,limits,&mut b).unwrap();
         let (color,fractional)=backing_sample(&observations,&proof,&front,&source,4,true,true,limits,&mut b).unwrap();
         assert!(fractional&&contains(color[0],0.25)&&!contains(color[0],0.25390625));
         proof["registeredBackingViews"]=json!(["view-b","view-a"]);
@@ -2112,10 +2130,10 @@ mod mixed_original_backing_source_fixtures{
         // Opposite tap errors would give exactly the same filtered RGB.
         policy["isolatedBackings"][0]["samples"][0]=json!(0.5);
         policy["isolatedBackings"][0]["samples"][1]=json!(0.);
-        let observations=load_backings(&policy,16,2,1,true,limits,&mut b).unwrap();
+        let observations=load_backings(&policy,16,2,1,true,true,limits,&mut b).unwrap();
         assert!(backing_sample(&observations,&proof,&front,&source,4,true,true,limits,&mut b).is_err());
         policy["isolatedBackings"][0]["independentCalibration"]["mediaSha256"]=json!("b".repeat(64));
-        assert!(load_backings(&policy,16,2,1,true,limits,&mut b).is_err());
+        assert!(load_backings(&policy,16,2,1,true,true,limits,&mut b).is_err());
     }
 
     #[test]
