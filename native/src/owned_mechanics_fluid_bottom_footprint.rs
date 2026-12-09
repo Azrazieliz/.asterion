@@ -43,6 +43,34 @@ fn overlaps_cell(points:&Triangle,k:Rect,b:&mut Budget,c:&AtomicBool)->Result<bo
     let q=[z[0],a[1]];let p=[a[0],z[1]];
     Ok(positive_overlap(points,&[a,q,z],b,c)?||positive_overlap(points,&[a,z,p],b,c)?)
 }
+/// Closed projected intersection, rather than area-only overlap. The
+/// tracer's corridor is an enclosing rectangle; if an original triangle
+/// even grazes it we still check the upper floor for the whole interval.
+pub(super) fn may_touch_corridor(mut points:Triangle,corridor:Rect,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(42,c)?;
+    let bb=bounds(&points);
+    if (0..2).any(|axis|bb[axis][0]>corridor[axis][1]||bb[axis][1]<corridor[axis][0]){return Ok(false);}
+    match orientation_2d(points,b,c)?{
+        Ordering::Less=>points.swap(1,2),
+        Ordering::Greater=>{},
+        Ordering::Equal=>return Err("E_BINDING: verified tracer floor source triangle lost projected area".into()),
+    }
+    let corners=[
+        [corridor[0][0],corridor[1][0]],[corridor[0][1],corridor[1][0]],
+        [corridor[0][1],corridor[1][1]],[corridor[0][0],corridor[1][1]],
+    ];
+    for i in 0..3{
+        let mut separated=true;
+        for r in corners{
+            if orientation_2d([points[i],points[(i+1)%3],r],b,c)?!=Ordering::Less{
+                separated=false;
+                break;
+            }
+        }
+        if separated{return Ok(false);}
+    }
+    Ok(true)
+}
 pub(super) fn reject_extra(covered:&[Triangle],mut actual:Triangle,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let box_actual=bounds(&actual);
     match orientation_2d(actual,b,c)?{
@@ -207,5 +235,13 @@ mod fixtures{
         assert!(prove_fraction(&triangle,0,0.75,4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
         assert!(reject_extra_in_cell([[0.,0.],[1.,1.],[0.,1.]],0,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
         assert!(reject_extra_in_cell([[1.,0.],[2.,0.],[1.,1.]],0,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
+    }
+    #[test]
+    fn diagonal_patch_leaves_its_box_corner_wet_but_does_not_hide_exact_grazing(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let floor=[[0.,0.],[1.,0.],[1.,1.]];
+        assert!(!may_touch_corridor(floor,[[0.125,0.25],[0.625,0.875]],&mut b,&c).unwrap());
+        assert!(may_touch_corridor(floor,[[0.125,0.25],[0.25,0.875]],&mut b,&c).unwrap());
+        assert!(may_touch_corridor(floor,[[0.125,0.25],[0.125,0.875]],&mut b,&c).unwrap());
     }
 }

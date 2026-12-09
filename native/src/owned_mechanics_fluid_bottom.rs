@@ -43,7 +43,7 @@ pub(super) struct Plan{
     bodies:Vec<Body>,density:f64,step:f64,travel:f64,impulse_limit:f64,work_limit:f64,
     total_work_limit:f64,axis:usize,base:Vec<f64>,area:f64,
     links:Vec<links::Link>,partial_fractions:BTreeMap<usize,f64>,volume_limit:f64,wetting:BTreeMap<usize,usize>,
-    partial_support:BTreeMap<usize,Vec<[[f64;2];2]>>,partial_body:BTreeMap<usize,usize>,
+    partial_support:BTreeMap<usize,Vec<[[f64;2];3]>>,partial_body:BTreeMap<usize,usize>,
 }
 impl Plan{
     pub(super) fn read(input:&Value,axis:usize,bindings:&[Value],q:&[f64],v:&[f64],
@@ -309,13 +309,13 @@ impl Plan{
         depth:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<(Range,Range)>>{
         let Some(&body)=self.partial_body.get(&cell)else{return Ok(None);};
         let region=self.partial_support.get(&cell).ok_or("E_BINDING: actual verified original moving patch support geometry missing")?;
-        let corridor=particle.corridor(self.axis)?;
+        let corridor=particle.corridor(self.axis)?.map(|axis|[axis.low,axis.high]);
         let mut under_patch=false;
-        for r in region{
-            b.charge(21,c)?;
-            // A grazing projected configuration is conservatively checked
-            // against the upper substrate, never treated as safely apart.
-            under_patch|=(0..2).all(|axis|corridor[axis].low<=r[axis][1]&&r[axis][0]<=corridor[axis].high);
+        for &r in region{
+            if footprint::may_touch_corridor(r,corridor,b,c)?{
+                under_patch=true;
+                break;
+            }
         }
         let e=Range::exact;
         let datum=self.base[cell];
@@ -813,7 +813,7 @@ mod fixtures{
         let mut floor=Plan{bodies:vec![],density:1.,step:0.1,travel:1.,impulse_limit:1e-8,work_limit:1e-8,total_work_limit:1e-6,
             axis:1,base:vec![0.],area:1.,links:vec![],partial_fractions:BTreeMap::from([(0,0.5)]),volume_limit:1e-8,
             wetting:BTreeMap::from([(0,0)]),partial_body:BTreeMap::from([(0,0)]),
-            partial_support:BTreeMap::from([(0,vec![[[0.,1.],[0.5,1.]]])])};
+            partial_support:BTreeMap::from([(0,vec![[[0.,0.5],[1.,0.5],[1.,1.]]])])};
         let upper=[State{offset:0.75,velocity:0.}];
         let observed=floor.particle_clearance(&upper,&runner,0,0.25,&mut b,&c).unwrap().unwrap();
         assert!(observed.0.low<=0.5&&observed.0.high>=0.5);
@@ -825,7 +825,7 @@ mod fixtures{
         assert!(next.displacement>0.&&energy.low>=0.);
         assert!((water[1]+next.velocity-0.125).abs()<1e-9);
         assert!(impulse.low>0.);
-        floor.partial_support.insert(0,vec![[[0.,1.],[0.,0.5]]]);
+        floor.partial_support.insert(0,vec![[[0.,0.],[1.,0.],[0.,0.5]]]);
         let blocked=floor.particle_clearance(&upper,&runner,0,0.25,&mut b,&c).unwrap().unwrap();
         assert!(runner.verify_clearance(blocked.0,blocked.1,1).is_err());
     }
