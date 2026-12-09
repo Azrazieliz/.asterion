@@ -2,12 +2,19 @@
 //! mesh, active geometry and standard material. No construction fitting or
 //! fitted shader samples are reused. The shared exact ray predicate and
 //! original-camera enrollment preserve common geometric measurement rules.
-use super::{array,count,dot,finite,positive,vector,Budget,Bvh,Capture,Interval,Point,Policy,Ray,Result,Sample,SceneFace,Value};
+use super::{array,atlas,count,dot,finite,positive,vector,Budget,Bvh,Capture,Interval,Point,Policy,Ray,Result,Sample,SceneFace,Value};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 struct Material{tint:Point,roughness:f64,ior:f64}
-struct Attr{normals:Vec<Point>,rgb:Vec<Point>,material:Material}
+enum Diffuse{Vertex(Vec<Point>),Atlas{data:atlas::Atlas,face_base:usize}}
+impl Diffuse{
+    fn color(&self,s:&Sample)->Option<Point>{match self{
+        Self::Vertex(colors)=>Some(std::array::from_fn(|i|dot(s.weights,s.indices.map(|j|colors[j][i])))),
+        Self::Atlas{data,face_base}=>data.color(s,s.hit.index.checked_sub(*face_base)?),
+    }}
+}
+struct Attr{normals:Vec<Point>,diffuse:Diffuse,material:Option<Material>}
 fn unit(v:Point)->Result<Point>{
     let d=v[0].hypot(v[1]).hypot(v[2]);
     if !d.is_finite()||d<1e-8{return Err("E_EXPORT: active optical readback requires a finite surface or observation direction".into());}
@@ -17,11 +24,11 @@ fn scalar_default(value:&Value,default:f64)->Result<f64>{
     if value.is_null(){return Ok(default);}
     value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_EXPORT: finite actual decoded standard optical parameter".into())
 }
-fn actual_optical(material:&Value)->Result<Material>{
+fn actual_optical(material:&Value,known_atlas:bool)->Result<Material>{
     let p=&material["pbrMetallicRoughness"];
     let factor=vector::<4>(&p["baseColorFactor"])?;
     if factor[3]!=1.||factor[..3].iter().any(|v|!(0. ..=1.).contains(v))||scalar_default(&p["metallicFactor"],1.)?!=0.||
-        p.get("baseColorTexture").is_some()||p.get("metallicRoughnessTexture").is_some()||
+        p.get("baseColorTexture").is_some()!=known_atlas||p.get("metallicRoughnessTexture").is_some()||
         !material["normalTexture"].is_null()||!material["emissiveTexture"].is_null()||
         material["emissiveFactor"].as_array().is_some_and(|colors|colors.iter().any(|v|v.as_f64()!=Some(0.)))||
         !material["extensions"]["KHR_materials_unlit"].is_null()||
@@ -36,6 +43,67 @@ fn actual_optical(material:&Value)->Result<Material>{
     Ok(Material{tint:[factor[0],factor[1],factor[2]],roughness:roughness.max(0.04),ior})
 }
 
+fn read_atlas(decoded:&Value,material:&Value,part:&Value,component:&Value,proof:&Value,
+    settings:&atlas::Settings,b:&mut Budget,c:&AtomicBool)->Result<atlas::Atlas>{
+    if proof["schema"]!="asterion.e03-original-fused-uv-texture/1"||count(&proof["width"])?!=settings.width||
+        count(&proof["height"])?!=settings.height{
+        return Err("E_EVIDENCE: actual enrolled UV texel domain disagrees with the immutable sampled authority".into());
+    }
+    let info=&material["pbrMetallicRoughness"]["baseColorTexture"];
+    if info["texCoord"].as_u64().unwrap_or(0)!=0||!info["extensions"].is_null(){
+        return Err("E_EXPORT: actual fused UV receiver changed the calibrated coordinate mapping".into());
+    }
+    let tex=&decoded["document"]["textures"][count(&info["index"])?];
+    let sampler=&decoded["document"]["samplers"][count(&tex["sampler"])?];
+    if sampler["minFilter"]!=9728||sampler["magFilter"]!=9728||sampler["wrapS"]!=33071||sampler["wrapT"]!=33071{
+        return Err("E_EXPORT: actual decoded fitted texture changed its observed texel addressing".into());
+    }
+    let bitmap=&decoded["images"][count(&tex["source"])?];
+    if bitmap["state"]!="materialized"||bitmap["mime"]!="image/png"{
+        return Err("E_EXPORT: actual decoded fused texture pixels are not embedded losslessly".into());
+    }
+    let n=settings.width.checked_mul(settings.height).ok_or("E_LIMIT: decoded actual measured texture extent")?;
+    let pixels=b.with_live_scope(|b|->Result<Vec<u8>>{
+        let raw=array(&bitmap["bytes"]["nativeBytes"])?;
+        b.reserve(u64::try_from(raw.len())?)?;let mut encoded=Vec::new();encoded.try_reserve_exact(raw.len())?;
+        for chunk in raw.chunks(65536){
+            b.charge(u64::try_from(chunk.len())?,c)?;
+            for octet in chunk{encoded.push(u8::try_from(octet.as_u64().ok_or("E_TYPE: actual decoded atlas PNG byte")?)?);}
+        }
+        let decoded=crate::owned_video::decode_image(&encoded,image::ImageFormat::Png,n,n,
+            Some((u32::try_from(settings.width)?,u32::try_from(settings.height)?)),b,c)?;
+        Ok(decoded.into_raw())
+    })?;
+    b.reserve(u64::try_from(pixels.capacity().checked_add(n).ok_or("E_LIMIT: retained opened atlas byte and certainty domain")?)?)?;
+    let domain=b.with_live_scope(|b|->Result<_>{
+        let indices=array(&part["indices"])?;
+        b.reserve(u64::try_from(indices.len())?.checked_mul(96).ok_or("E_LIMIT: observation of decoded optical UV incidence")?)?;
+        let faces=json!(indices.chunks_exact(3).collect::<Vec<_>>());
+        atlas::Domain::build(&part["uv"],&faces,&component["uvCharts"],settings,b,c)
+    })?;
+    let domain_bytes=u64::try_from(n)?.checked_mul(4).and_then(|v|v.checked_add(u64::try_from(array(&part["uv"]).ok()?.len()).ok()?.checked_mul(32)?))
+        .and_then(|v|v.checked_add(u64::try_from(array(&part["indices"]).ok()?.len()).ok()?.checked_mul(4)?))
+        .ok_or("E_LIMIT: actual reopened UV atlas index memory")?;
+    b.reserve(domain_bytes)?;
+    let mut support=vec![false;n];let mut last=0usize;let mut known=0usize;
+    for range in array(&proof["measuredSupportRanges"])?{
+        b.charge(32,c)?;
+        let pair=array(range)?;
+        if pair.len()!=2{return Err("E_EVIDENCE: exact measured texel support range".into());}
+        let a=count(&pair[0])?;let z=count(&pair[1])?;
+        if a<last||a>=z||z>n{return Err("E_EVIDENCE: actual calibrated support ranges escape the decoded atlas".into());}
+        for index in a..z{
+            b.charge(8,c)?;
+            if !domain.has_single_chart(index)||pixels[index*4+3]!=255{
+                return Err("E_EXPORT: claimed original support is not in an unambiguous actual decoded opaque atlas chart".into());
+            }
+            support[index]=true;known+=1;
+        }
+        last=z;
+    }
+    if known!=count(&proof["qualifiedTexels"])?{return Err("E_EVIDENCE: actual measured support incidence changed".into());}
+    Ok(atlas::Atlas{domain,pixels,support})
+}
 /// Independent evaluation of the same exposed dielectric model, written
 /// directly as a single reflected radiance equation instead of using the
 /// fitting solver's interval specular-transfer and Fresnel-strips code.
@@ -69,8 +137,9 @@ fn measure(s:&Sample,obs:&super::gloss::Observation<'_>,attr:&Attr,faces:&[Scene
     let n=unit(std::array::from_fn(|i|dot(s.weights,s.indices.map(|j|attr.normals[j][i]))))?;
     let out=unit(s.ray.direction.map(|v|-v))?;
     if dot(n,obs.direction)<1e-4||dot(n,out)<=0.{return Ok(None);}
-    let color=std::array::from_fn(|i|dot(s.weights,s.indices.map(|j|attr.rgb[j][i])));
-    let expected=prediction(n,out,obs.direction,obs.radiance,&attr.material,color)?;
+    let Some(color)=attr.diffuse.color(s)else{return Ok(None);};
+    let material=attr.material.as_ref().ok_or("E_EXPORT: active opened directional material lobe")?;
+    let expected=prediction(n,out,obs.direction,obs.radiance,material,color)?;
     let sigma:Point=vector(&obs.sigma[s.pixel])?;
     if sigma.iter().any(|n|*n<=0.){return Err("E_EVIDENCE: angular replay needs original nonzero channel uncertainty".into());}
     let mut maximum=0f64;
@@ -82,10 +151,11 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
     let result=b.with_live_scope(|b|{
         let policy=Policy::read(&inputs["policy"])?;
         let signed=&inputs["policy"]["directionalGloss"];
-        let accepted=positive(&signed["maximumRadianceResidualSigma"])?;
-        let margin=positive(&signed["minimumInteriorBarycentricWeight"])?;
-        let min=count(&signed["minimumDepthMatchedPixelsPerView"])?;
-        let max=count(&signed["maximumRetainedAngularSamples"])?;
+        let angle_limits=if signed.is_null(){None}else{Some((positive(&signed["maximumRadianceResidualSigma"])?,
+            positive(&signed["minimumInteriorBarycentricWeight"])?,count(&signed["minimumDepthMatchedPixelsPerView"])?,
+            count(&signed["maximumRetainedAngularSamples"])?))};
+        let atlas_settings=inputs["policy"].get("originalUvTexture").filter(|v|!v.is_null()).map(atlas::Settings::read).transpose()?;
+        let allowed_diffuse=inputs["policy"].get("maximumHeldoutReflectanceResidualSigma").map(positive).transpose()?;
         let sources=array(&inputs["sources"])?;
         let bindings=array(&inputs["receipts"])?;
         let reports=array(&asset["extras"]["asterionCapturedAppearance"])?;
@@ -93,10 +163,10 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
         let mut angular=BTreeMap::new();
         for row in reports{
             b.charge(32,c)?;
-            if row["directionalGloss"].is_null(){continue;}
-            let key=row["component"].as_str().ok_or("E_EVIDENCE: actual angularly observed component identity")?;
+            if row["directionalGloss"].is_null()&&row["uvTexture"].is_null(){continue;}
+            let key=row["component"].as_str().ok_or("E_EVIDENCE: actual optically observed component identity")?;
             b.reserve(128)?;
-            if angular.insert(key,&row["directionalGloss"]).is_some(){return Err("E_EVIDENCE: repeated actual angular material receipt".into());}
+            if angular.insert(key,row).is_some(){return Err("E_EVIDENCE: repeated actual angular material receipt".into());}
         }
         let mut faces=Vec::new();let mut per_mesh=BTreeMap::new();
         let nodes=array(&decoded["nodes"])?;
@@ -119,6 +189,7 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
                     return Err("E_EXPORT: independently assembled angular visibility cannot treat a transparent transfer surface as opaque".into());
                 }
             }
+            let face_base=faces.len();
             let positions=array(&part["vertices"])?;let indices=array(&part["indices"])?;
             if indices.len()%3!=0{return Err("E_EXPORT: actual reopened optical triangle incidence".into());}
             let extent=u64::try_from(indices.len()/3)?.checked_mul(240).ok_or("E_LIMIT: decoded exact angular ray scene triangles")?;
@@ -130,73 +201,112 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
                 faces.push(SceneFace{owner,local,points:[vector(&positions[local[0]])?,vector(&positions[local[1]])?,vector(&positions[local[2]])?]});
             }
             let name=component["id"].as_str().ok_or("E_EXPORT: native optical component identity")?;
-            if !angular.contains_key(name){continue;}
-            let normals=array(&part["normals"])?;let colors=array(&part["colors"]["0"])?;
-            if normals.len()!=positions.len()||colors.len()!=positions.len()||!part["morphTargets"].as_array().is_some_and(Vec::is_empty){
-                return Err("E_EXPORT: missing complete observed angular normals/base-color domain or specular fit is not at the original static pose".into());
+            let Some(proof)=angular.get(name)else{continue;};
+            if !part["morphTargets"].as_array().is_some_and(Vec::is_empty){
+                return Err("E_EXPORT: independently reopened optical original must retain the actual static captured pose".into());
             }
-            b.reserve(u64::try_from(positions.len())?.checked_mul(96).ok_or("E_LIMIT: actual decoded species of angular arrays")?)?;
-            let normals=normals.iter().map(|n|{b.charge(32,c)?;unit(vector(n)?)}).collect::<Result<Vec<_>>>()?;
-            let rgb=colors.iter().map(|v|->Result<Point>{
-                b.charge(32,c)?;let v=vector::<4>(v)?;
-                if v[3]!=1.||v[..3].iter().any(|v|!(0. ..=1.).contains(v)){
-                    return Err("E_EXPORT: decoded ordinary angular data exceeds its actual opaque calibrated domain".into());
-                }
-                Ok([v[0],v[1],v[2]])
-            }).collect::<Result<Vec<_>>>()?;
-            let material=actual_optical(&decoded["document"]["materials"][count(&part["material"])?])?;
-            if per_mesh.insert(owner,Attr{normals,rgb,material}).is_some(){
-                return Err("E_EXPORT: calibrated angular replay cannot silently change the original unique material partition".into());
+            let actual=&decoded["document"]["materials"][count(&part["material"])?];
+            let has_gloss=!proof["directionalGloss"].is_null();
+            let known_atlas=!proof["uvTexture"].is_null();
+            let material=if has_gloss{Some(actual_optical(actual,known_atlas)?)}else{None};
+            b.reserve(u64::try_from(positions.len())?.checked_mul(96).ok_or("E_LIMIT: actual decoded optical arrays")?)?;
+            let normals=if has_gloss{
+                let normals=array(&part["normals"])?;
+                if normals.len()!=positions.len(){return Err("E_EXPORT: missing complete observed angular normals".into());}
+                normals.iter().map(|n|{b.charge(32,c)?;unit(vector(n)?)}).collect::<Result<Vec<_>>>()?
+            }else{Vec::new()};
+            let diffuse=if known_atlas{
+                Diffuse::Atlas{data:read_atlas(decoded,actual,part,component,&proof["uvTexture"],
+                    atlas_settings.as_ref().ok_or("E_AUTHORITY: exact original fitted UV replay profile")?,b,c)?,face_base}
+            }else{
+                let colors=array(&part["colors"]["0"])?;
+                if colors.len()!=positions.len(){return Err("E_EXPORT: missing complete independently decoded diffuse vertex attribute".into());}
+                Diffuse::Vertex(colors.iter().map(|v|->Result<Point>{
+                    b.charge(32,c)?;let v=vector::<4>(v)?;
+                    if v[3]!=1.||v[..3].iter().any(|v|!(0. ..=1.).contains(v)){
+                        return Err("E_EXPORT: decoded ordinary angular data exceeds its actual opaque calibrated domain".into());
+                    }
+                    Ok([v[0],v[1],v[2]])
+                }).collect::<Result<Vec<_>>>()?)
+            };
+            if per_mesh.insert(owner,Attr{normals,diffuse,material}).is_some(){
+                return Err("E_EXPORT: source science cannot silently change the original unique material partition".into());
             }
         }
         let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i].points),b,c)?;
-        let mut checks=Vec::new();let mut checked_components=BTreeSet::new();
+        let mut angular_checks=Vec::new();let mut texture_checks=Vec::new();let mut checked_components=BTreeSet::new();
         for binding in bindings{
             b.charge(32,c)?;
             let key=binding["component"].as_str().ok_or("E_EVIDENCE: original calibration evidence name")?;
             let Some(declared)=angular.get(key)else{continue;};
             if !checked_components.insert(key){return Err("E_EVIDENCE: duplicate observed optical cohort binding".into());}
             let owner=components.iter().position(|v|v["id"]==key).ok_or("E_EXPORT: actual appearance component absent")?;
-            let attr=per_mesh.get(&owner).ok_or("E_EXPORT: actual re-opened angular sampling fields absent")?;
-            let mut observed=BTreeSet::new();let mut total=0usize;
+            let attr=per_mesh.get(&owner).ok_or("E_EXPORT: actual re-opened optical sampling fields absent")?;
+            let mut observed_angles=BTreeSet::new();let mut observed_texture=BTreeSet::new();let mut total=0usize;
             for receipt in array(&binding["sources"])?{
                 b.charge(32,c)?;
                 if receipt["partition"]!="heldout"{continue;}
                 let raw=sources.get(count(&receipt["source"])?).ok_or("E_EVIDENCE: pinned original angular ordinal missing")?;
                 let Some(capture)=Capture::read(raw,receipt,&asset["frame"],&policy)?else{continue;};
-                let Some(obs)=&capture.gloss else{continue;};
                 let digest=super::super::digest(capture.digest)?;
-                let claimed=array(&declared["heldoutViews"])?.iter().find(|row|row["originalSha256"]==digest)
-                    .ok_or("E_EVIDENCE: supplied angular original was not the actual independent enrolled view")?;
-                if !observed.insert(digest)||claimed["illuminationIdentity"]!=obs.illuminant||claimed["calibrationSha256"]!=obs.calibration{
-                    return Err("E_EVIDENCE: changed original independent optical cohort or calibration".into());
+                if let Some(obs)=&capture.gloss{
+                    let (accepted,margin,min,max)=angle_limits.ok_or("E_AUTHORITY: actual directional replay limits")?;
+                    let claimed=array(&declared["directionalGloss"]["heldoutViews"])?.iter().find(|row|row["originalSha256"]==digest)
+                        .ok_or("E_EVIDENCE: supplied angular original was not the actual independent enrolled view")?;
+                    if !observed_angles.insert(digest)||claimed["illuminationIdentity"]!=obs.illuminant||claimed["calibrationSha256"]!=obs.calibration{
+                        return Err("E_EVIDENCE: changed original independent optical cohort or calibration".into());
+                    }
+                    let mut n=0usize;let mut error=0f64;
+                    let visible=capture.observe(&faces,owner,&tree,&policy,b,c,|s,b|{
+                        let Some(residual)=measure(&s,obs,attr,&faces,&tree,margin,b,c)?else{return Ok(());};
+                        total=total.checked_add(1).filter(|v|*v<=max).ok_or("E_LIMIT: bounded independent decoded optical sample domain")?;
+                        n=n.checked_add(1).ok_or("E_LIMIT: optical sample count")?;
+                        error=error.max(residual);Ok(())
+                    })?;
+                    if n<min||error>accepted{
+                        return Err("E_UNACCEPTED: actual decoded editable surface fails separate original angular radiance or coverage".into());
+                    }
+                    let material=attr.material.as_ref().ok_or("E_EXPORT: actually decoded independently tested ordinary dielectric")?;
+                    b.reserve(1280)?;
+                    angular_checks.push(json!({"component":key,"originalSha256":digest,"illuminationIdentity":obs.illuminant,"calibrationSha256":obs.calibration,
+                        "actualDepthMatchedSamples":visible,"actualComparedAngularSamples":n,"maximumRadianceResidualSigma":error,
+                        "emittedRoughness":material.roughness,"emittedIor":material.ior}));
+                }else if !declared["uvTexture"].is_null(){
+                    let settings=atlas_settings.as_ref().ok_or("E_AUTHORITY: independent actual calibrated texture readback policy")?;
+                    let relightable=declared["uvTexture"]["relightable"]==true;
+                    if capture.lamp.is_some()!=relightable||!observed_texture.insert(digest)||
+                        !array(&declared["uvTexture"]["heldoutViews"])?.iter().any(|row|row["originalSha256"]==digest){
+                        return Err("E_EVIDENCE: exact diffuse texture held-out original, lamp regime or cohort changed".into());
+                    }
+                    let mut n=0usize;let mut maximum=0f64;let mut sigma=0f64;
+                    capture.observe(&faces,owner,&tree,&policy,b,c,|s,b|{
+                        b.charge(128,c)?;
+                        if let Some(color)=attr.diffuse.color(&s){
+                            let (error,normalized)=atlas::original_error(&s,color,relightable)?;
+                            maximum=maximum.max(error);sigma=sigma.max(normalized);n+=1;
+                        }
+                        Ok(())
+                    })?;
+                    if n<settings.min_heldout||maximum>settings.maximum_error||relightable&&allowed_diffuse.is_none_or(|limit|sigma>limit){
+                        return Err("E_UNACCEPTED: actual decoded atlas texels and UVs fail independent original observation".into());
+                    }
+                    b.reserve(768)?;
+                    texture_checks.push(json!({"component":key,"originalSha256":digest,"actualComparedAtlasSamples":n,
+                        "maximumAbsoluteLinearRgbError":maximum,"maximumRadianceResidualSigma":relightable.then_some(sigma)}));
                 }
-                let mut n=0usize;let mut error=0f64;
-                let visible=capture.observe(&faces,owner,&tree,&policy,b,c,|s,b|{
-                    let Some(residual)=measure(&s,obs,attr,&faces,&tree,margin,b,c)?else{return Ok(());};
-                    total=total.checked_add(1).filter(|v|*v<=max).ok_or("E_LIMIT: bounded independent decoded optical sample domain")?;
-                    n=n.checked_add(1).ok_or("E_LIMIT: optical sample count")?;
-                    error=error.max(residual);Ok(())
-                })?;
-                if n<min||error>accepted{
-                    return Err("E_UNACCEPTED: actual decoded editable surface fails separate original angular radiance or coverage".into());
-                }
-                b.reserve(1280)?;
-                checks.push(json!({"component":key,"originalSha256":digest,"illuminationIdentity":obs.illuminant,"calibrationSha256":obs.calibration,
-                    "actualDepthMatchedSamples":visible,"actualComparedAngularSamples":n,"maximumRadianceResidualSigma":error,
-                    "emittedRoughness":attr.material.roughness,"emittedIor":attr.material.ior}));
             }
-            if observed.len()!=array(&declared["heldoutViews"])?.len(){
+            let n=|role:&str|declared[role]["heldoutViews"].as_array().map_or(0,Vec::len);
+            if observed_angles.len()!=n("directionalGloss")||observed_texture.len()!=n("uvTexture"){
                 return Err("E_EVIDENCE: missing complete immutable held-out scene optical cohort".into());
             }
         }
-        if checked_components.len()!=angular.len()||checks.is_empty(){
-            return Err("E_EVIDENCE: original angular replay must cover every explicitly fitted active material".into());
+        if checked_components.len()!=angular.len()||angular_checks.is_empty()&&texture_checks.is_empty(){
+            return Err("E_EVIDENCE: original optical replay must cover every explicitly fitted active material".into());
         }
         Ok(json!({"schema":"asterion.e03-reopened-original-directional-material-observation/1",
-            "decodedSourceSha256":decoded["sourceSha256"],"observedComponents":checked_components.len(),"heldoutObservations":checks,
+            "decodedSourceSha256":decoded["sourceSha256"],"observedComponents":checked_components.len(),"heldoutObservations":angular_checks,"heldoutAtlasObservations":texture_checks,
             "actualConventionalGeometryAndOpticalFactorsReplayed":true,"heldoutUsedForFitting":false,
-            "scope":"original calibrated opaque dielectric directional sample response, not an arbitrary scene or unrelated-viewer raster equivalence claim"}))
+            "scope":"held-out registered UV appearance and applicable opaque dielectric directional response on actual reopened surfaces; not an unrelated-viewer raster equivalence claim"}))
     })?;
     b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(result)
 }

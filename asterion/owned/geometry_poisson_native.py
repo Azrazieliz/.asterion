@@ -53,6 +53,26 @@ def directional_gloss_policy(spec, reconstruction):
     return deepcopy(spec)
 
 
+def original_uv_texture_policy(spec,reconstruction):
+    counts={"width","height","maximumChartTexelPairs","minimumFitViewsPerTexel","minimumSupportedTexels","minimumHeldoutMatchedPixelsPerView"}
+    limits={"minimumQualifiedAtlasCoverage","maximumHeldoutAbsoluteLinearRgbError"}
+    def bounded(value):
+        try:
+            return type(value) in (int,float) and math.isfinite(value) and 0<value<=1
+        except OverflowError:
+            return False
+    if (not isinstance(spec,dict) or set(spec)!={"schema",*counts,*limits}
+            or spec["schema"]!="asterion.e03-original-rgbd-uv-atlas-fit/1"
+            or reconstruction.get("maximumClosedHeldoutFirstHitSigma") is None
+            or any(type(spec[name]) is not int or spec[name]<=0 for name in counts)
+            or any(not bounded(spec[name]) for name in limits)):
+        raise OwnedFault("invalid_resource_profile","The fitted UV texture needs explicit bounded texel, coverage and held-out original evidence policy")
+    if (spec["width"]>2**32-1 or spec["height"]>2**32-1 or spec["minimumSupportedTexels"]>spec["width"]*spec["height"]
+            or not 2<=spec["minimumFitViewsPerTexel"]<reconstruction["maximumSources"]):
+        raise OwnedFault("invalid_resource_profile","Measured UV texture needs actual atlas size and separate fitted and held-out original captures")
+    return deepcopy(spec)
+
+
 def poisson_policy(value):
     counts=("maximumSources","maximumDepthPixels","maximumSamples","maximumComponents","maximumCells","maximumNodes",
         "maximumTetrahedra","maximumNonzeros","maximumStencil","maximumVertices","maximumFaces","maximumPairChecks",
@@ -63,7 +83,7 @@ def poisson_policy(value):
         "absoluteResidualTolerance","maximumFitPotentialRms","maximumHeldoutPotentialRms","minimumConfidence","minimumFacingCosine",
         "maximumRelativeDepthJump","minimumPositiveDepth","minimumDoubleArea","cameraRankTolerance","barycentricTolerance",
         "freeSpaceSigmaMargin","maximumNormalizedSigma","minimumIsovalueSeparation","minimumComponentVolume")
-    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations","requireExplicitDepthPartition","maximumClosedHeldoutFirstHitSigma","maximumHeldoutReflectanceResidualSigma","directionalGloss"}!=set(counts+zero_counts+reals):
+    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations","requireExplicitDepthPartition","maximumClosedHeldoutFirstHitSigma","maximumHeldoutReflectanceResidualSigma","directionalGloss","originalUvTexture"}!=set(counts+zero_counts+reals):
         raise OwnedFault("invalid_resource_profile","Solid reconstruction requires the complete actual adaptive, solver, evidence and extraction bounds")
     if any(type(value[k]) is not int or value[k]<=0 for k in counts) or any(type(value[k]) is not int or value[k]<0 for k in zero_counts):
         raise OwnedFault("invalid_resource_profile","Actual screened-Poisson counts must be explicit bounded integers")
@@ -87,6 +107,8 @@ def poisson_policy(value):
             raise OwnedFault("invalid_resource_profile","Calibrated material fitting requires a signed held-out radiance uncertainty limit and exact original first hits")
     if "directionalGloss" in value:
         directional_gloss_policy(value["directionalGloss"],value)
+    if "originalUvTexture" in value:
+        original_uv_texture_policy(value["originalUvTexture"],value)
     if "openTextureRegistrations" in value:
         registrations=value["openTextureRegistrations"]
         if not isinstance(registrations,dict) or len(registrations)>value["maximumComponents"]:

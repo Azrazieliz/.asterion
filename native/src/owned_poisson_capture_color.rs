@@ -6,11 +6,12 @@ use crate::{native_geometry::{Bvh,Hit,Interval,Ray},owned_inference::Budget,Resu
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 #[path="owned_poisson_capture_gloss.rs"]mod gloss;
+#[path="owned_poisson_capture_atlas.rs"]mod atlas;
 
 #[path="owned_poisson_gloss_reopened.rs"]mod gloss_reopened;
 
 pub(crate) fn verify_reopened_directional(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if asset["extras"]["asterionCapturedAppearance"].as_array().is_none_or(|views|views.iter().all(|v|v["directionalGloss"].is_null())){
+    if asset["extras"]["asterionCapturedAppearance"].as_array().is_none_or(|views|views.iter().all(|v|v["directionalGloss"].is_null()&&v["uvTexture"].is_null())){
         return Ok(None);
     }
     if inputs.is_null(){return Ok(None);}
@@ -166,6 +167,7 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
     let output=b.with_live_scope(|b|{
         let p=Policy::read(policy)?;
         let maximum_normalized=policy.get("maximumHeldoutReflectanceResidualSigma").map(positive).transpose()?;
+        let texture_settings=policy.get("originalUvTexture").filter(|v|!v.is_null()).map(atlas::Settings::read).transpose()?;
         let reports=array(&reconstruction["components"])?;let originals=array(sources)?;
         let charge=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(charge)?;b.charge(charge.div_ceil(16)+1,c)?;
@@ -215,6 +217,24 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 return Err("E_AUTHORITY: observed RGB-D appearance cannot overwrite the mesh's independent authored material".into());
             }
             let name=mesh["id"].as_str().ok_or("E_TYPE: native RGB-D component identity")?.to_owned();
+            if let Some(settings)=&texture_settings{
+                let face_base=faces.partition_point(|face|face.owner<owner);
+                let (atlas,proof)=atlas::fit(mesh,owner,&captures,relightable,maximum_normalized,face_base,&faces,&tree,&p,settings,b,c)?;
+                let gloss=if has_gloss{
+                    let got=gloss::fit(&captures,asset,mesh,owner,&[],&[],Some((&atlas,face_base)),&faces,&tree,&p,&policy["directionalGloss"],b,c)?;
+                    b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;got
+                }else{Value::Null};
+                let roughness=gloss["roughness"].as_f64().unwrap_or(1.);
+                let ior=gloss["dielectricIor"].as_f64();
+                let mut material=json!({"id":format!("captured-appearance:{name}"),"base_color":[1.,1.,1.,1.],
+                    "unlit":!relightable,"metallic":0.,"roughness":roughness,"baseTexture":atlas.texture(b,c)?});
+                if let Some(ior)=ior{material["ior"]=json!(ior);}
+                diagnostics.push(json!({"component":&name,
+                    "authority":if relightable{"original-calibrated-diffuse-texture-candidate"}else{"captured-linear-radiance-texture-not-intrinsic-reflectance"},
+                    "uvTexture":proof,"directionalGloss":gloss,"reflectanceScale":reference_scale,"maximumHeldoutReflectanceResidualSigma":if relightable{maximum_normalized}else{None},
+                    "heldoutUsedForFit":false,"empiricalAcceptance":"pending"}));
+                attachments.push((mesh["id"].clone(),material));continue;
+            }
             let (colors,observed_vertices,checks,fit_iterations,fit_converged)=b.with_live_scope(|b|{
                 let n=array(&mesh["vertices"])?.len();
                 if n==0{return Err("E_EVIDENCE: captured appearance requires an actual editable vertex field".into());}
@@ -308,7 +328,7 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 .ok_or("E_LIMIT: simultaneously retained editable appearance and original checks")?;
             b.reserve(returned)?;
             let gloss=if has_gloss{
-                let got=gloss::fit(&captures,asset,mesh,owner,&colors,&observed,&faces,&tree,&p,&policy["directionalGloss"],b,c)?;
+                let got=gloss::fit(&captures,asset,mesh,owner,&colors,&observed,None,&faces,&tree,&p,&policy["directionalGloss"],b,c)?;
                 b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;got
             }else{Value::Null};
             let roughness=gloss["roughness"].as_f64().unwrap_or(1.);
@@ -354,7 +374,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
     }
     let parts=array(&decoded["parts"])?;
     let document_nodes=array(&decoded["nodes"])?;
-    let mut verified=0usize;let mut observed_gloss=0usize;
+    let mut verified=0usize;let mut observed_gloss=0usize;let mut observed_atlas=0usize;
     for (i,component) in array(&asset["components"])?.iter().enumerate(){
         b.charge(32,c)?;
         let name=&component["id"];
@@ -387,6 +407,16 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
             }
             observed_gloss+=1;
         }
+        if !observation["uvTexture"].is_null(){
+            if observation["uvTexture"]["schema"]!="asterion.e03-original-fused-uv-texture/1"||!component["colors"].is_null()||
+                part["colors"].as_object().is_none_or(|colors|!colors.is_empty())||
+                decoded["document"]["materials"][material]["pbrMetallicRoughness"]["baseColorTexture"].is_null(){
+                return Err("E_EXPORT: actual editable RGB-D atlas must not disappear or be multiplied by an unowned vertex field".into());
+            }
+            observed_atlas+=1;
+            verified=verified.checked_add(1).ok_or("E_LIMIT: decoded RGB-D components")?;
+            continue;
+        }
         let source=array(&component["colors"])?;let actual=array(&part["colors"]["0"])?;
         if source.len()!=actual.len(){return Err("E_EXPORT: captured appearance vertex count changed".into());}
         for (x,y) in source.iter().zip(actual){
@@ -398,7 +428,9 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         verified=verified.checked_add(1).ok_or("E_LIMIT: decoded RGB-D components")?;
     }
     if verified!=array(report)?.len(){return Err("E_EXPORT: missing or repeated captured appearance component".into());}
+    let actual_maps=if observed_atlas>0{crate::owned_surface::verify_export_materials(asset,decoded,b,c)?}else{Value::Null};
     Ok(Some(json!({"actualDecodedColorComponents":verified,"actualDecodedDirectionalGlossComponents":observed_gloss,
+        "actualDecodedFusedUvTextures":observed_atlas,"actualDecodedAtlasPayloadVerification":actual_maps,
         "nativeAppearanceProvenancePreserved":true})))
 }
 
@@ -452,6 +484,53 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert!(apply(&asset,&report,&json!([&fit,same]),&policy,&mut b,&c).is_err());
         Ok(())
     }
+    #[test]
+    fn actual_multiple_original_views_fuse_distinct_editable_uv_texels_and_reopen_against_heldout()->Result<()>{
+        let mut originals=(1..=3).map(|id|{
+            let mut item=original(&id.to_string().repeat(64),[0.;3]);
+            item["value"]["registeredLinearRgb"]["pixels"]=json!((0..9).map(|i|{
+                let level=|n|atlas::srgb_decode(n);
+                [level(75+i*12),level(150-i*8),level(30+i*15)]
+            }).collect::<Vec<_>>());
+            item
+        }).collect::<Vec<_>>();
+        let source_report=json!({"components":[{"component":"sheet","sources":originals.iter().enumerate().map(|(i,source)|
+            receipt(i,source,if i==2{"heldout"}else{"fit"})).collect::<Vec<_>>()}]});
+        let asset=json!({"frame":"world","materials":[{"id":"unmeasured-diagnostic-surface"}],"components":[{
+            "id":"sheet","material":0,"vertices":[[-1.,-1.,1.],[-1.,5.,1.],[5.,-1.,1.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,-1.],[0.,0.,-1.],[0.,0.,-1.]],"uv":[[0.,0.],[0.,1.],[1.,0.]],
+            "uvCharts":[{"firstFace":0,"faceCount":1}]}]});
+        let mut policy=crate::owned_poisson::tests::policy();
+        policy["maximumClosedHeldoutFirstHitSigma"]=json!(2.);
+        policy["requireExplicitDepthPartition"]=json!(true);policy["minimumHeldoutSamples"]=json!(1);
+        policy["originalUvTexture"]=json!({"schema":"asterion.e03-original-rgbd-uv-atlas-fit/1","width":4,"height":4,
+            "maximumChartTexelPairs":128,"minimumFitViewsPerTexel":2,"minimumSupportedTexels":4,
+            "minimumHeldoutMatchedPixelsPerView":4,"minimumQualifiedAtlasCoverage":0.2,"maximumHeldoutAbsoluteLinearRgbError":0.0001});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let got=apply(&asset,&source_report,&json!(originals),&policy,&mut b,&c)?;
+        let result=&got["asset"];
+        assert!(result["components"][0]["colors"].is_null());
+        let texture=&result["materials"][1]["baseTexture"];
+        assert_eq!(texture["shape"],json!([4,4,4]));
+        assert_eq!(&array(&texture["values"])?[..4],&[json!(75),json!(150),json!(30),json!(255)]);
+        assert_eq!(&array(&texture["values"])?[4..8],&[json!(87),json!(142),json!(45),json!(255)]);
+        let report=&result["extras"]["asterionCapturedAppearance"][0]["uvTexture"];
+        assert_eq!(report["measuredSupportRanges"],json!([[0,2],[4,6]]));
+        assert_eq!(report["heldoutUsedForFitting"],false);
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":result}),&mut b,&c)?;
+        let mut decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&c)?;
+        assert_eq!(verify_reopened(result,&decoded,&mut b,&c)?.unwrap()["actualDecodedFusedUvTextures"],1);
+        let witness=json!({"sources":originals,"receipts":source_report["components"],"policy":policy});
+        let checks=verify_reopened_directional(result,&decoded,&witness,&mut b,&c)?.unwrap();
+        assert_eq!(checks["heldoutAtlasObservations"][0]["actualComparedAtlasSamples"],4);
+        decoded["document"]["samplers"][0]["magFilter"]=json!(9729);
+        assert!(verify_reopened_directional(result,&decoded,&witness,&mut b,&c).is_err());
+        originals[2]["value"]["registeredLinearRgb"]["pixels"]=json!(vec![[1.;3];9]);
+        assert!(apply(&asset,&source_report,&json!(originals),&policy,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn original_angular_exposures_identify_editable_dielectric_roughness_and_reopen_its_actual_lobe()->Result<()>{
         let diffuse=[0.35,0.28,0.41];

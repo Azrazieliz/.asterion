@@ -106,7 +106,7 @@ def measured_depth_task_program(namespace,plan,operations):
             "op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":V("requirements"),
             "policy":C(surface),"openDepthEvidence":G(V("reconstruction"),"/openDepthEvidence"),
             "closedDepthEvidence":G(V("reconstruction"),"/closedDepthEvidence"),
-            "directionalAppearanceWitness":T(Both(C(p.get("directionalGloss") is not None),
+            "directionalAppearanceWitness":T(Both(C(p.get("directionalGloss") is not None or p.get("originalUvTexture") is not None),
                 Q("ne",V("captureOriginals"),C(None))),
                 R(sources=V("captureOriginals"),policy=policy,receipts=Map(G(V("reconstruction"),"/components"),
                     R(component=G(V("item"),"/component"),sources=G(V("item"),"/sources")))),C(None))},

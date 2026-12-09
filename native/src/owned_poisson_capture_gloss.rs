@@ -128,11 +128,17 @@ fn viable(predicted:Range,target:Range)->bool{
     !predicted.defined||predicted.low<=target.high&&target.low<=predicted.high
 }
 fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f64;4]],observed:&[bool],
-    faces:&[SceneFace],tree:&Bvh,settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Row>>{
+    atlas:Option<(&super::atlas::Atlas,usize)>,faces:&[SceneFace],tree:&Bvh,settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Row>>{
     b.charge(220,c)?;
     if !obs.clipped[sample.pixel].as_bool().ok_or("E_EVIDENCE: independently measured radiance validity")?||
-        sample.hit.barycentric_bounds.iter().any(|w|w[0]<settings.edge_margin)||
-        sample.indices.iter().any(|i|!observed[*i]){return Ok(None);}
+        sample.hit.barycentric_bounds.iter().any(|w|w[0]<settings.edge_margin){return Ok(None);}
+    let base_color=if let Some((atlas,face_base))=atlas{
+        let face=sample.hit.index.checked_sub(face_base).ok_or("E_BINDING: active original angular atlas face index")?;
+        let Some(value)=atlas.color(sample,face)else{return Ok(None);};value
+    }else{
+        if sample.indices.iter().any(|i|!observed[*i]){return Ok(None);}
+        std::array::from_fn(|k|dot(sample.weights,sample.indices.map(|i|colors[i][k])))
+    };
     let direction=obs.direction;
     let [a,z,q]=faces[sample.hit.index].points;
     let sub=|p:Point,q:Point|std::array::from_fn(|i|p[i]-q[i]);
@@ -158,7 +164,7 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
     let (mut certified_lower,mut certified_upper)=(f64::NEG_INFINITY,f64::INFINITY);
     let zero=Range::exact(0.);let mut spectral=[Spectral{diffuse:zero,estimated:zero,certified:zero};3];
     for k in 0..3{
-        let base=dot(sample.weights,sample.indices.map(|i|colors[i][k]));
+        let base=base_color[k];
         let gain=Range::exact(ndl).mul(Range::exact(obs.radiance[k]));
         // Match the native ordinary pinned metallic=0 BRDF parametrization.
         // RGB is the previously fitted linear diffuse, never a specular fit.
@@ -317,11 +323,12 @@ fn isolate_material(rows:&[Row],settings:&Settings,ior:&IorSettings,b:&mut Budge
 }
 
 pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,colors:&[[f64;4]],fitted_vertices:&[usize],
-    faces:&[SceneFace],tree:&Bvh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    atlas:Option<(&super::atlas::Atlas,usize)>,faces:&[SceneFace],tree:&Bvh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let settings=Settings::read(policy)?;
         let normals=array(&mesh["normals"])?;
-        if normals.len()!=colors.len()||!asset["timeline"].is_null()||!mesh["parentComponent"].is_null()||
+        if (if atlas.is_some(){normals.len()!=array(&mesh["vertices"])?.len()}else{normals.len()!=colors.len()})||
+            !asset["timeline"].is_null()||!mesh["parentComponent"].is_null()||
             !mesh["nodeTransform"].is_null()||!mesh["transform"].is_null(){
             return Err("E_EVIDENCE: calibrated original angular fit needs an exact shared posed metric frame and its native shading normals".into());
         }
@@ -329,7 +336,7 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
         let normals=normals.iter().map(|n|{b.charge(24,c)?;unit(vector(n)?)}).collect::<Result<Vec<_>>>()?;
         let mut observed=vec![false;normals.len()];
         for &index in fitted_vertices{b.charge(4,c)?;observed[index]=true;}
-        if observed.iter().any(|v|!*v){
+        if atlas.is_none()&&observed.iter().any(|v|!*v){
             return Err("E_EVIDENCE: one transferable common gloss factor requires fitted diffuse support across this editable material component".into());
         }
         let mut fitted=BTreeSet::new();let mut independent=BTreeSet::new();let mut captures_seen=BTreeSet::new();
@@ -348,7 +355,7 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             pool.insert(obs.illuminant);directions.push(obs.direction);
             let mut rows=Vec::new();
             capture.observe(faces,owner,tree,p,b,c,|s,b|{
-                let Some(row)=field_sample(&s,obs,&normals,colors,&observed,faces,tree,&settings,b,c)? else{return Ok(());};
+                let Some(row)=field_sample(&s,obs,&normals,colors,&observed,atlas,faces,tree,&settings,b,c)? else{return Ok(());};
                 if total>=settings.samples{return Err("E_LIMIT: retained original directional samples".into());}
                 total+=1;b.reserve(576)?;rows.try_reserve(1)?;rows.push(row);
                 let support=if capture.heldout{&mut heldout_face_support}else{&mut fit_face_support};
@@ -410,7 +417,8 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             "fitIntervalsVisited":boxes,"fitViews":fit_captures,"heldoutViews":heldout_receipts,"lastFitHalfAngleCosineRange":[minimum,maximum],
             "dielectricIor":portable_ior,"fitCompatibleDielectricIorEnclosure":ior_compatible,
             "dielectricNormalIncidenceFresnel":portable_ior.map(|n|((n-1.)/(n+1.)).powi(2)).unwrap_or(0.04),
-            "fitsDielectricIndex":portable_ior.is_some(),"maximumRadianceResidualSigma":settings.sigma,"heldoutUsedForFit":false,
+            "fitsDielectricIndex":portable_ior.is_some(),"observedDiffuseDomain":if atlas.is_some(){"qualified-actual-texture-texels"}else{"qualified-actual-vertex-field"},
+            "maximumRadianceResidualSigma":settings.sigma,"heldoutUsedForFit":false,
             "fitObservedSceneFaceOrdinals":fit_face_support,"heldoutObservedSceneFaceOrdinals":heldout_face_support,
             "explicitAssumption":"one shared isotropic lobe on this editable material component; recorded measured strata do not prove constant angular response on unobserved faces",
             "scope":"common isotropic dielectric material with pre-fitted linear diffuse and known directional illumination; no anisotropy, arbitrary specular color or empirical competence claim"}))
