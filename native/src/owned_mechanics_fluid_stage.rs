@@ -337,6 +337,62 @@ mod future_source_window_fixtures{
     use super::*;
 
     #[test]
+    fn actual_rectangular_dry_front_whole_cell_geometry_survives_solver_and_journal(){
+        let c=AtomicBool::new(false);let budget=||Budget::new(1<<28,1<<30);
+        let times=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":64}),json!({"numerator":1,"denominator":32})];
+        let initial=json!([[0.5,0.,0.125,0.],[0.,0.,0.,0.],[0.,0.,0.,0.],[0.25,0.,0.0625,0.]]);
+        let mut positions=Vec::new();let mut bindings=Vec::new();let mut vertices=Vec::new();let mut triangles=Vec::new();let mut targets=Vec::new();
+        for cell in 0..4{for corner in 0..4{
+            let v=cell*4+corner;let start=positions.len();
+            let point=[(cell%2+corner%2)as f64,real(&initial[cell][0]).unwrap(),(cell/2+corner/2)as f64];
+            for (axis,value) in point.into_iter().enumerate(){bindings.push(json!({"kind":"component","id":"water","vertex":v,"axis":axis,"frame":"world","unit":"m"}));positions.push(value);}
+            vertices.push(json!({"id":{"component":"water","vertex":v},"source":{"component":"water","vertex":v},
+                "position":(0..3).map(|k|json!({"op":"coordinate","index":start+k})).collect::<Vec<_>>()}));
+            targets.push(json!({"cell":cell,"coordinate":start+1,"bedLevelMetres":0.}));
+        }for (k,local) in [[0,1,3],[0,3,2]].into_iter().enumerate(){
+            let i=2*cell+k;
+            triangles.push(json!({"id":{"component":"water","triangle":i},"source":{"component":"water","triangle":i},
+                "vertices":local.map(|v|cell*4+v),"sourceMaterial":i,"thickness":0.}));
+        }}
+        let source=json!({"periodic":false,"trajectory":{"interpolation":"linear"},"times":times,"coordinates":positions.len(),
+            "collidingNativeSurface":true,"bindings":bindings,"initial":{"coordinates":positions,"velocity":vec![0.;positions.len()],"multipliers":[]},
+            "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
+                "sourceBindings":bindings,"vertices":vertices,"triangles":triangles,"surfacePhysics":{"water":{"domain":"surface"}}},
+            "channel":{"schema":"asterion.native-conserved-shallow-liquid-channel/1","component":"water","verticalAxis":1,
+                "boundary":"reflecting","allowDryCells":true,"initialState":initial,"minimumDepthMetres":0.001,
+                "cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,
+                "courantLimit":0.25,"accelerationMetresPerSecondSquared":[0.,0.],"maximumVolumeResidualCubicMetres":1e-8,
+                "maximumTracerResidualCubicMetres":1e-8,"maximumPeriodicDepthDifferenceMetres":1e-6,
+                "maximumPeriodicDischargeDifference":1e-6,"maximumPeriodicDyeDifference":1e-6,"coordinateTargets":targets,
+                "grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1","rows":2,"columns":2,
+                    "maximumPlanarCellBindingErrorMetres":0.01,"accelerationAcrossMetresPerSecondSquared":[0.,0.]},
+                "wetTopology":{"schema":super::super::super::wet_topology::footprints::SCHEMA,"maximumBoundaryEdgesPerKey":16}}});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel-stage",
+            "fluid":{"maximumCells":16,"maximumSubsteps":64},"maximumExpressionNodes":128,"maximumExpressionDepth":8,
+            "continuous":{"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0005,"scaledTolerance":0.},
+            "collision":{"maximumVertices":32,"maximumTriangles":16,"maximumPairs":64,"leafTriangles":2,
+                "maximumCoverageCells":64,"maximumDepth":12,"maximumIntervals":128,"minimumParameterWidth":0.0005}});
+        let whole=animate(&program,&source,&mut budget(),&c).unwrap();
+        let topology=&whole["conservation"]["wetTopology"];
+        assert_eq!(topology["wholePhysicalCellCoverageProved"],true);
+        assert_eq!(topology["keys"][0]["activeFaces"],json!([0,1,6,7]));
+        assert!(topology["keys"][1]["wetCells"].as_array().unwrap().len()>2);
+        let first=stage(&program,&json!({"source":source,"frontier":null}),&mut budget(),&c).unwrap();
+        assert_eq!(first["complete"],false);
+        let next=stage(&program,&json!({"source":source,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(next["complete"],true);
+        assert_eq!(next["conservation"]["wetTopology"],*topology);
+        assert_eq!(next["conservation"]["dyeMaterialChannels"],whole["conservation"]["dyeMaterialChannels"]);
+        assert_eq!(next["frame"],whole["frames"][1]);
+        let mut changed=first["frontier"].clone();
+        changed["conservation"]["wetTopology"]["keys"][1]["activeFaces"]=json!([0,1]);
+        assert!(stage(&program,&json!({"source":source,"frontier":changed}),&mut budget(),&c).is_err());
+        let mut wrong=source.clone();
+        wrong["collisionGeometry"]["triangles"][1]["vertices"]=json!([0,1,2]);
+        assert!(animate(&program,&wrong,&mut budget(),&c).is_err());
+    }
+
+    #[test]
     fn exact_nonperiodic_resume_retains_real_surface_dye_and_original_conservation(){
         let c=AtomicBool::new(false);
         let make_budget=||Budget::new(1<<26,1<<27);
