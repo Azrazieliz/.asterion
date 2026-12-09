@@ -139,6 +139,37 @@ impl TaskReadBinding{
         if q["name"]!=actual.name||q["role"]!=actual.role||q["mediaType"]!=actual.media_type||q["bytes"].as_u64()!=Some(actual.bytes)||q["sha256"]!=actual.sha256||q["readOnly"]!=true{
             return Err("E_INTEGRITY: codec source descriptor differs from actual captured artifact".into());}Ok(actual)
     }
+    /// Match a complete ordered frame manifest against the live task's
+    /// already authenticated artifact roster once, with bounded metadata only.
+    /// No caller descriptor can insert bytes into this index.
+    pub(crate) fn indexed_frame_sources<'a>(&'a self,frames:&[Value],b:&mut Budget<'_>)
+        ->Result<Option<Vec<(&'a str,&'a Artifact)>>>{
+        if frames.iter().all(|row|row["journal"].is_null()){return Ok(None);}
+        let mut requested=BTreeMap::new();
+        let mut result=Vec::new();result.try_reserve_exact(frames.len())?;result.resize(frames.len(),None);
+        let work=u64::from(frames.len().max(1).ilog2()+1).checked_mul(12).ok_or("E_LIMIT: journal index work")?;
+        for (index,row) in frames.iter().enumerate(){
+            let q=&row["journal"];
+            let name=super::super::field(q,"name")?;
+            let hash=super::super::field(q,"sha256")?;
+            b.charge(work.saturating_add(u64::try_from(name.len())?).saturating_add(64),0)?;
+            if row["index"].as_u64()!=Some(u64::try_from(index)?)||!row["retained"].is_null()||
+                hash.len()!=64||!hash.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))||
+                requested.insert((name,hash),index).is_some(){
+                return Err("E_INTEGRITY: ordered uniquely identified retained animation frames".into());
+            }
+        }
+        for (id,artifact) in self.artifacts.iter(){
+            b.charge(work.saturating_add(u64::try_from(artifact.name.len())?),0)?;
+            let Some(&index)=requested.get(&(artifact.name.as_str(),artifact.sha256.as_str())) else{continue};
+            if result[index].replace((id.as_str(),artifact)).is_some(){
+                return Err("E_INTEGRITY: multiple captured frame artifacts claim the same exact journal identity".into());
+            }
+        }
+        let mut matches=Vec::new();matches.try_reserve_exact(frames.len())?;
+        for entry in result{matches.push(entry.ok_or("E_EVIDENCE: exact frame absent from the authenticated current checkpoint")?);}
+        Ok(Some(matches))
+    }
     pub(crate) fn output_writer(&self,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<TaskOutputWriter>{
         if !self.owned_by(namespace,revision){return Err("E_PERMISSION: streamed codec output needs the actual task owner".into());}
         let journal=Journal::open(&self.root,self.policy.clone(),false,b)?;self.live(&journal)?;
@@ -347,6 +378,21 @@ mod future_stream_regressions{
         assert_eq!(movie["metadata"]["byteObservation"]["exactClock"],true);
         assert_eq!(movie["metadata"]["byteObservation"]["originalFrameDigestMatch"],true);
         assert_eq!(movie["metadata"]["byteObservation"]["completePayloadCoverage"],true);
+        let journal_frames=frames.iter().map(|row|json!({
+            "index":row["index"],"duration":row["duration"],
+            "journal":{"name":row["retained"]["name"],"sha256":row["retained"]["sha256"]}})).collect::<Vec<_>>();
+        let mut wrong=journal_frames.clone();
+        wrong[0]["journal"]["sha256"]=json!("0".repeat(64));
+        assert!(binding.indexed_frame_sources(&wrong,&mut b).is_err());
+        let mut repeated=journal_frames.clone();
+        let other=repeated[1]["journal"].clone();
+        repeated[0]["journal"]=other;
+        assert!(binding.indexed_frame_sources(&repeated,&mut b).is_err());
+        let verified=crate::owned_animation_stream::encode(&json!({"format":"apng","maximumFrames":3,"maximumFramePixels":1,
+            "maximumEncodedFrameBytes":4096}),&json!({"media":{"schema":"asterion.native-animation-frames/1",
+                "width":1,"height":1,"plays":1,"frames":journal_frames}}),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(verified["sha256"],encoded["sha256"]);
         Ok(())
     }
     #[test]

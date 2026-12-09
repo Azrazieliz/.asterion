@@ -8,6 +8,13 @@ use sha2::{Digest,Sha256};
 use playback_paint::PlaybackPaint;
 
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: animation stream extent")?)?)}
+fn frame_source<'a>(frames:Option<&[(&'a str,&'a crate::operative::tasks::Artifact)]>,
+    index:usize,row:&'a Value,binding:&'a TaskReadBinding)->Result<(&'a str,&'a crate::operative::tasks::Artifact)>{
+    if let Some(frames)=frames{return frames.get(index).copied().ok_or_else(||"E_EVIDENCE: exact indexed frame absent".into());}
+    let handle=&row["retained"];
+    Ok((field(handle,"artifact")?,binding.actual_handle(handle)?))
+}
+
 fn chunk(writer:&mut TaskOutputWriter,kind:&[u8;4],prefix:&[u8],data:&[u8],b:&mut Budget<'_>)->Result<()>{
     let size=prefix.len().checked_add(data.len()).ok_or("E_LIMIT: streamed APNG chunk")?;
     b.charge(u64::try_from(size)?.checked_mul(8).and_then(|n|n.checked_add(32)).ok_or("E_LIMIT: APNG CRC work")?,0)?;
@@ -63,12 +70,14 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
     let cap=count(&program["maximumEncodedFrameBytes"])?;
     let metadata_grant=frames.len().checked_mul(64).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: MOV index extent")?;
     let memory=b.limits.memory_bytes;
-    let live=u64::try_from(frames.len().checked_mul(512).and_then(|n|n.checked_add(metadata_grant.checked_mul(3)?))
+    let per_frame=if frames.iter().any(|row|!row["journal"].is_null()){768}else{512};
+    let live=u64::try_from(frames.len().checked_mul(per_frame).and_then(|n|n.checked_add(metadata_grant.checked_mul(3)?))
         .ok_or("E_LIMIT: coexistence of MOV table and authenticated frame rows")?)?;
     b.limits.memory_bytes=memory.checked_sub(live).filter(|n|*n>=16<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: actual MOV writer and observation workspace")?;
     let result=(||->Result<Value>{
         b.charge(u64::try_from(frames.len())?.checked_mul(128).ok_or("E_LIMIT: exact MOV sample table work")?,0)?;
+        let sources=binding.indexed_frame_sources(frames,b)?;
         let canvas=(u32::try_from(width)?,u32::try_from(height)?);
         let mut paint=PlaybackPaint::read(&media["temporalPaintComparison"],canvas,frames.len(),b)?;
         let schedule=Value::Array(frames.iter().map(|frame|->Result<Value>{
@@ -84,12 +93,12 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
         let mut offsets=Vec::new();let mut sizes=Vec::new();let mut digests=Vec::new();
         for (index,frame) in frames.iter().enumerate(){
             if count(&frame["index"])?!=index{return Err("E_INTEGRITY: ordered nonduplicated MOV frames".into());}
-            let handle=&frame["retained"];let actual=binding.actual_handle(handle)?;
+            let(id,actual)=frame_source(sources.as_deref(),index,frame,binding)?;
             if actual.media_type!="image/png"||actual.bytes==0||actual.bytes>u64::try_from(cap)?||
                 actual.bytes>b.limits.memory_bytes/2{
                 return Err("E_LIMIT: actual bounded MOV source picture".into());
             }
-            let bytes=binding.read(field(handle,"artifact")?,0,actual.bytes,b)?;
+            let bytes=binding.read(id,0,actual.bytes,b)?;
             b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
             let digest=Sha256::digest(&bytes);
             if format!("{:x}",digest)!=actual.sha256{return Err("E_INTEGRITY: actual recovered MOV source frame hash".into());}
@@ -153,17 +162,19 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let mut control=[0u8;8];control[..4].copy_from_slice(&u32::try_from(frames.len())?.to_be_bytes());
     control[4..].copy_from_slice(&play_count.to_be_bytes());chunk(&mut writer,b"acTL",&[],&control,b)?;
     let mut sequence=0;
-    let reference_resident=u64::try_from(frames.len().checked_mul(64).ok_or("E_LIMIT: APNG frame proofs")?)?;
+    let per_frame=if frames.iter().any(|row|!row["journal"].is_null()){320}else{64};
+    let reference_resident=u64::try_from(frames.len().checked_mul(per_frame).ok_or("E_LIMIT: APNG frame proofs and exact journal index")?)?;
     let receipt=with_decode_reservation(b,reference_resident,16<<20,|b|{
+        let sources=binding.indexed_frame_sources(frames,b)?;
         let mut paint=PlaybackPaint::read(&media["temporalPaintComparison"],canvas,frames.len(),b)?;
         let mut reference_digests=Vec::new();reference_digests.try_reserve_exact(frames.len())?;
         for(index,row)in frames.iter().enumerate(){
             if count(&row["index"])?!=index{return Err("E_INTEGRITY: ordered nonduplicated animation frames".into());}
-            let handle=&row["retained"];let actual=binding.actual_handle(handle)?;
+            let(id,actual)=frame_source(sources.as_deref(),index,row,binding)?;
             if actual.media_type!="image/png"||actual.bytes==0||actual.bytes>u64::try_from(frame_cap)?{
                 return Err("E_TYPE: bounded retained still PNG required".into());
             }
-            let bytes=binding.read(field(handle,"artifact")?,0,actual.bytes,b)?;
+            let bytes=binding.read(id,0,actual.bytes,b)?;
             b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
             if format!("{:x}",Sha256::digest(&bytes))!=actual.sha256{return Err("E_INTEGRITY: actual recovered frame content hash".into());}
             if !bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_TYPE: retained frame PNG signature".into());}

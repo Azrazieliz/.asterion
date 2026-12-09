@@ -1,6 +1,6 @@
 """Finite E04 journals ordinary frames through the existing native task protocol."""
 from ..knowledge_motion import _rational
-from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Require,T,V,Z
+from ..knowledge_providers import At,Both,C,Call,Concat,G,I,L,Len,List,Map,Merge,Program,Q,R,Require,T,V,Z
 from .production_native import native_invocation,native_result
 from .spatial_retained_scene_native import INPUT as SAVED
 from .visual_tiling_native import _request
@@ -11,7 +11,7 @@ ZERO={"numerator":0,"denominator":1}
 
 
 def continuation(namespace,plan,entries,functions,prepared,renew):
-    context,captured,state,row=map(V,("taskContext","captured","state","item"))
+    context,captured,state=map(V,("taskContext","captured","state"))
     envelope=I("/request")
     prior=G(context,"/continuation",C(None))
     first=Q("eq",prior,C(None))
@@ -66,9 +66,8 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
     handles=G(context,"/artifacts/artifacts")
     prior_artifacts=G(context,"/nativeState/artifacts",C([]))
     frame=V("frame")
-    matches=Filter(handles,Both(Q("eq",G(row,"/name"),G(frame,"/name")),Q("eq",G(row,"/sha256"),G(frame,"/sha256"))))
     bound=Map(journal_rows,R(index=G(frame,"/index"),duration=G(frame,"/duration"),
-        retained=At(Require(Q("eq",Len(matches),C(1)),matches,"one byte-exact artifact per actual retained finite frame"),C(0))),"frame")
+        journal=R(name=G(frame,"/name"),sha256=G(frame,"/sha256"))),"frame")
     manifest=R(media=R(schema=C("asterion.native-animation-frames/1"),width=C(width),height=C(height),frames=bound,plays=C(1)))
     playback=R(repeat=C(False),requested=G(captured,"/playback"))
     out=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
@@ -106,7 +105,7 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
     ],R(protocol=C(PROTOCOL),status=T(V("complete"),C("completed"),C("yielded")),
         phase=T(V("complete"),C("encoded-complete-finite-spatial-animation"),T(first,C("retained-finite-native-timeline"),C("retained-one-finite-spatial-frame"))),
         nativeState=V("result"),continuation=T(V("complete"),C(None),R(scope=V("scope"),frontier=rest)),
-        retainedArtifacts=Map(handles,G(row,"/artifact"))))
+        retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
     authentic=Both(Q("eq",I("/protocol"),C(PROTOCOL)),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),
         Q("eq",G(context,"/authenticated"),C(True)),Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),
         Q("eq",G(context,"/entry/namespace"),C(namespace)),Q("eq",G(context,"/entry/revision"),G(envelope,"/revision")),
