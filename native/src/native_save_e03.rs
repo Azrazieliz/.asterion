@@ -83,6 +83,38 @@ impl NativeSession{
         Ok((payload,asset,MeasuredOptic::Absorption))
     }
 
+    /// Conventional Save may persist a stereo reconstruction derived from
+    /// foreign originals only when every admitted lease explicitly permits
+    /// local retention, share and conventional export. A signed producer name
+    /// or a source pin alone is not permission to republish that derivative.
+    fn admit_stereo_save(&self,id:&str,result:&Value,construction:&str,payload:&Value,
+        resource:&str,artifact:&Value,cancel:&AtomicBool)->Result<bool>{
+        let consumption=result["consumption"].as_array().ok_or("E_EVIDENCE: exact E03 source consumption receipts")?;
+        if payload["consumption"]!=result["consumption"]||artifact["consumption"]!=result["consumption"]{
+            return Err("E_EVIDENCE: one exact source scope for saved native geometry and conventional artifact".into());
+        }
+        if consumption.is_empty(){return Ok(false);}
+        let producer=operative::field(payload,"surfaceProducer")?;
+        let native=&payload["independentlyMeasuredDepth"];
+        let reopened=&payload["independentReopenedDepth"];
+        if !producer.strip_prefix("produce/calibrated-stereo/").is_some_and(|label|!label.is_empty())||
+            payload["stereoEvidence"]["heldout"]["sha256"].as_str().is_none_or(|s|s.len()!=64)||
+            native["state"]!="independent-original-depth-first-hits"||native["preparedNativeSurface"]!=true||
+            reopened["state"]!="independent-original-depth-first-hits"||reopened["usedActualActiveScene"]!=true||
+            reopened["heldoutUsedForFitting"]!=false||reopened["nativeDepthObservation"]!=*native||
+            reopened["reopenedGlbSha256"]!=artifact["sha256"]||
+            result["outputRights"]["originRevision"]!=self.source.revision()||payload["outputRights"]["originRevision"]!=self.source.revision(){
+            return Err("E_SCOPE: foreign evidence may be retained only by exact independently observed stereo publication".into());
+        }
+        for mode in ["local","share","export"]{
+            self.retained_output_right(id,result,mode)?;
+            self.retained_output_right(construction,payload,mode)?;
+            self.retained_output_right(resource,artifact,mode)?;
+            self.check_output_retention(&result["consumption"],mode,cancel)?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn native_scene_save_offer(&self,result:&Value)->Option<Value>{
         if !self.edit||self.signing.is_none()||self.output_only||
             self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(3))||
@@ -99,7 +131,6 @@ impl NativeSession{
             self.check_output_retention(&body["consumption"],"share",&cancel).ok()?;
             return Some(json!({"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"nativeOnly":true}));
         }
-        if body["consumption"]!=json!([]){return None;}
         self.retained_output_right(id,body,"local").ok()?;
         self.retained_output_right(id,body,"export").ok()?;
         let resource=body["resource"].as_str()?;
@@ -107,13 +138,15 @@ impl NativeSession{
         let (artifact,_)=self.retained_local_e03_media(resource).ok()?;
         let constructed=self.generated.get(construction)?;
         let payload=&constructed["payload"];
-        if constructed["type"]!="owned:E03-construction"||payload["consumption"]!=json!([])||
+        if constructed["type"]!="owned:E03-construction"||
             artifact["construction"]!=construction||payload["exportVerification"]["state"]!="verified-structure"||
             payload["exportVerification"]["sourceSha256"]!=artifact["sha256"]||payload["asset"]["lengthUnit"]!="m"||
             payload["asset"]["components"].as_array().is_none_or(Vec::is_empty)||
             !self.source.reader.manifest().manifest.exports.contains_key(payload["surfaceProducer"].as_str()?){
             return None;
         }
+        let cancel=AtomicBool::new(false);
+        self.admit_stereo_save(id,body,construction,payload,resource,artifact,&cancel).ok()?;
         let exports=body["exports"].as_array().filter(|rows|rows.len()==1)?;
         if exports[0]["format"]!="glb"||exports[0]["resource"]!=resource{return None;}
         Some(json!({"object":id,"namespace":self.source.namespace(),"revision":self.source.revision()}))
@@ -123,8 +156,8 @@ impl NativeSession{
         let row=self.generated.get(id).ok_or("E_REFERENT: actual locally retained geometry artifact")?;
         let payload=&row["payload"];
         if row["type"]!="native:resource"||payload["mime"]!="model/gltf-binary"||
-            payload["originRevision"]!=self.source.revision()||payload["consumption"]!=json!([]){
-            return Err("E_SCOPE: native scene Save currently accepts only local source-owned GLB production".into());
+            payload["originRevision"]!=self.source.revision()||!payload["consumption"].is_array(){
+            return Err("E_SCOPE: exact source-owned GLB production with recorded consumption is required".into());
         }
         self.retained_output_right(id,payload,"local")?;
         self.retained_output_right(id,payload,"export")?;
@@ -144,6 +177,16 @@ impl NativeSession{
         let origin=operative::field(media,"actualResource")?;
         let target=operative::field(media,"savedResource")?;
         let (actual,buffer)=self.retained_local_e03_media(origin)?;
+        if !actual["consumption"].as_array().is_some_and(Vec::is_empty){
+            let id=operative::field(media,"retainedStereoOutput")?;
+            let result=&self.generated.get(id).ok_or("E_REFERENT: exact captured stereo output retired")?["payload"];
+            let construction=operative::field(result,"construction")?;
+            let payload=&self.generated.get(construction).ok_or("E_REFERENT: exact stereo geometry retired")?["payload"];
+            if result["resource"]!=origin||actual["construction"]!=construction||
+                !self.admit_stereo_save(id,result,construction,payload,origin,actual,b.cancellation())?{
+                return Err("E_EVIDENCE: exact retained stereo asset and GLB must still authorize publication".into());
+            }
+        }
         let saved=&snapshot["objects"][target];
         let descriptor=&saved["payload"];
         if saved["type"]!="native:resource"||saved["authority"]!=self.source.namespace()||
@@ -192,8 +235,8 @@ impl NativeSession{
         if output["type"]=="media:mesh"&&result["conventionalExportAvailable"]==false{
             return self.save_measured_native_e03(output_id,&expected,operation,q,b,cancel);
         }
-        if output["type"]!="media:mesh"||result["consumption"]!=json!([]){
-            return Err("E_SCOPE: this Save can publish only a local source-owned editable geometry production".into());
+        if output["type"]!="media:mesh"{
+            return Err("E_SCOPE: this Save can publish only an actual source-owned editable geometry production".into());
         }
         self.retained_output_right(output_id,result,"local")?;
         self.retained_output_right(output_id,result,"export")?;
@@ -203,13 +246,14 @@ impl NativeSession{
         let construction=self.generated.get(old_construction).ok_or("E_REFERENT: actual verified E03 construction")?;
         let payload=&construction["payload"];
         let producer=operative::field(payload,"surfaceProducer")?;
-        if construction["type"]!="owned:E03-construction"||payload["consumption"]!=json!([])||
+        if construction["type"]!="owned:E03-construction"||
             !self.source.reader.manifest().manifest.exports.contains_key(producer)||
             payload["exportVerification"]["state"]!="verified-structure"||payload["exportVerification"]["sourceSha256"]!=artifact["sha256"]||
             artifact["construction"]!=old_construction||payload["asset"]["lengthUnit"]!="m"||
             payload["asset"]["components"].as_array().is_none_or(Vec::is_empty){
             return Err("E_EVIDENCE: the exact independent conventional readback and native metric construction must be retained".into());
         }
+        let retained_stereo=self.admit_stereo_save(output_id,result,old_construction,payload,old_resource,artifact,&cancel)?;
         let export=result["exports"].as_array().filter(|rows|rows.len()==1).and_then(|rows|rows.first())
             .filter(|row|row["format"]=="glb"&&row["resource"]==old_resource)
             .ok_or("E_EVIDENCE: exact retained producer GLB export")?;
@@ -237,8 +281,16 @@ impl NativeSession{
             let bytes=buffer.read(start,end,b)?;b.charge((end-start).div_ceil(16)+1,0)?;
             chunks.push(json!({"chunk":Digest::chunk(ChunkKind::NATIVE,&bytes).to_string(),"kind":ChunkKind::NATIVE.0,"bytes":end-start}));
         }
-        let origin=json!({"namespace":namespace,"revision":expected,"producer":producer,"object":output_id,
+        let mut origin=json!({"namespace":namespace,"revision":expected,"producer":producer,"object":output_id,
             "construction":old_construction,"resource":old_resource,"glbSha256":artifact["sha256"]});
+        if retained_stereo{
+            let mut revisions=BTreeSet::new();
+            for receipt in result["consumption"].as_array().ok_or("E_EVIDENCE: retained stereo source consumption")?{
+                b.charge(1,0)?;
+                revisions.insert((operative::field(receipt,"namespace")?,operative::field(receipt,"revision")?));
+            }
+            origin["consumedRevisions"]=json!(revisions);
+        }
         let mut saved_mesh=result.clone();
         let mut saved_native=payload.clone();
         for item in [&mut saved_mesh,&mut saved_native]{
@@ -257,7 +309,9 @@ impl NativeSession{
         let rows=[record(&namespace,&output_id_new,"media:mesh",saved_mesh),
             record(&namespace,&construction_id,"owned:E03-construction",saved_native),resource,catalogue];
         let ids=json!({"object":output_id_new,"construction":construction_id,"catalogue":catalogue_id,"resource":resource_id});
-        self.stage_local_e03_scene(q,&expected,operation,&namespace,ids,rows,Some(json!({"actualResource":old_resource,"savedResource":resource_id})),
+        let mut media=json!({"actualResource":old_resource,"savedResource":resource_id});
+        if retained_stereo{media["retainedStereoOutput"]=json!(output_id);}
+        self.stage_local_e03_scene(q,&expected,operation,&namespace,ids,rows,Some(media),
             None,admission,projected,b,cancel)
     }
 
@@ -383,7 +437,7 @@ impl NativeSession{
             }
             affected.insert(id);
         }
-        if native_only.is_some(){
+        if native_only.is_some()||media.as_ref().and_then(|m|m["retainedStereoOutput"].as_str()).is_some(){
             let root=self.source.reader.manifest().manifest.exports.get("asterion.profile")
                 .ok_or("E_INCOMPLETE: signed E03 profile root")?.object.to_string();
             let content=objects.get_mut(&root).and_then(|record|record.pointer_mut("/payload/content"))
