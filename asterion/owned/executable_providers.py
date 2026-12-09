@@ -593,7 +593,8 @@ class ExecutableNativeConstructor:
                         native_entries["artwork_static_contact"]=prefix+"verify-planar-static-contact"
                         codecs.append({"operation":native_entries["artwork_static_contact"],
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-static-contacts",
-                                       "artworkContactTolerancePixels":artwork["numerics"]["contactTolerance"]},
+                                       "artworkContactTolerancePixels":artwork["numerics"]["contactTolerance"],
+                                       "artworkMinimumOrientedAreaPixelsSquared":artwork["numerics"]["minimumArea"]},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_static_contact"],
                                 ["times","frames","regions","contacts"],["intervals","passed","tolerance","comparison","scope",

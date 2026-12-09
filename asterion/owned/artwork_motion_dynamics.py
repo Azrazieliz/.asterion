@@ -37,7 +37,7 @@ def dynamics_schema(limits):
 
 
 
-def functions(namespace, operation, policy, observe_force_window=None, observe_feedback_curve=None):
+def functions(namespace, operation, policy, observe_force_window=None, observe_feedback_curve=None, verify_source_topology=False):
     from .artwork_motion_native import _all, _flat
     result = {}
     define = lambda name, parameters, body: result.update({"artwork." + name: {"parameters": parameters, "body": body}})
@@ -312,6 +312,9 @@ def functions(namespace, operation, policy, observe_force_window=None, observe_f
     mixed_placement=Both(external_placement,soft_placement)
     placed_physical=Either(external_placement,soft_placement)
     define("dynamic-realize",["artwork","sampled","constraints","cycle","loads","forceWindow","sourceLaws"],L([("states",states),
+        ("covered",Both(G(V("cycle"),"/converged"),Q("eq",Len(V("states")),Len(G(V("sampled"),"/times"))))),
+        ("originalGeometry", T(V("covered"),call("continuous-contacts",V("artwork"),V("states"),G(V("sampled"),"/times")),C(None))
+            if verify_source_topology else C(None)),
         ("placedForceObservation",T(Both(G(V("cycle"),"/converged"),Either(
             external_placement,soft_placement)),
             Call("artwork.placeForce.verify-cycle",V("sampled"),V("cycle"),Z("mul",G(V("artwork"),"/pointCount"),C(2)),
@@ -319,7 +322,8 @@ def functions(namespace, operation, policy, observe_force_window=None, observe_f
         Merge(R(frames=Map(V("states"), Merge(V("state"), R(constraints=V("constraints"),points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
             Map(C([0, 1]), At(G(V("state"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
             converged=G(V("cycle"), "/converged"))), "state"),
-            converged=Both(G(V("cycle"), "/converged"), Q("eq", Len(V("states")), Len(G(V("sampled"), "/times")))),
+            converged=Both(V("covered"),G(V("originalGeometry"),"/passed",C(False)) if verify_source_topology else C(True)),
+            independentOriginalPlanarGeometry=V("originalGeometry"),
             nativeMechanicalCycle=V("cycle"),observationFrames=G(V("cycle"),"/frames"), sourceClock=G(V("sampled"), "/times"), continuousContacts=G(V("cycle"), "/continuousVerification"),
             externalForcePlacementObservation=T(Either(soft_placement,Q("eq",V("placedForceObservation"),C(None))),C(None),
                 Merge(V("placedForceObservation"),R(continuousSourceWindow=V("forceWindow")))),

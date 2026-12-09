@@ -3747,3 +3747,14 @@ weighted participants and offsets. It receives no solver coefficient
 rows or residuals. Both one-shot and recovered frame production pass
 the original region catalog to the same independent observer,
 including safe rejection of an invalid original point reference.
+
+### Independent interval orientation of actual planar artwork facets
+
+Each original native face now supplies an independently computed
+winding. The observer forms a directed degree-six Bernstein area
+polynomial from the actual paired Hermite edges and checks the signed
+area floor over the complete interval, not just rendered frame times.
+This also gates physically driven planar cycles. The new fixture
+detects an interior fold when both output triangles look valid.
+This proof covers original face regularity, not overlaps between
+distinct facets or novel cut/rejoin topologies.

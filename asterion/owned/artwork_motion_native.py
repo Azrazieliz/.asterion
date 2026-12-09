@@ -221,7 +221,7 @@ def artwork_functions(namespace, plan, entries):
                 G(V("sampled"),"/frameCount"),C(1),C(False)),"/inspection"))
     from .artwork_motion_dynamics import functions as dynamic_functions
     functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical, entries.get("artwork_force_window"),
-        entries.get("artwork_feedback_curve")))
+        entries.get("artwork_feedback_curve"), "artwork_static_contact" in entries))
     from .artwork_motion_inverse_native import short_inverse_functions
     functions.update(short_inverse_functions(namespace, entries["artwork_cycle"]))
     define("finish-setup",["prepared","solved","nativeConstruction","encoded"],L([
@@ -259,7 +259,7 @@ def artwork_functions(namespace, plan, entries):
         # The independent observer consumes original topology and anchors,
         # not the QP solver's effective coefficients or sampled residuals.
         define("continuous-contacts", ["artwork", "frames", "times"], L([
-            ("regions", Map(G(V("artwork"),"/regions"), R(id=G(V("region"),"/id"),anchors=G(V("region"),"/anchors"),
+            ("regions", Map(G(V("artwork"),"/regions"), R(id=G(V("region"),"/id"),anchors=G(V("region"),"/anchors"),faces=G(V("region"),"/faces"),
                 positions=Map(G(V("region"),"/points"),G(V("item"),"/position"))), "region")),
             ("phase", Map(V("frames"), R(coordinates=G(V("item"),"/coordinates"), velocity=G(V("item"),"/velocity"))))],
             G(native_invocation(namespace,entries["artwork_static_contact"],
