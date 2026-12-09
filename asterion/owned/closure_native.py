@@ -344,6 +344,7 @@ def full_file_program(namespace, plan, operations):
                                 independent2DAcquired=get(var("item"),"/independent2DAcquired"),
                                 illustration=branch(get(var("item"),"/independent2DAcquired"),record(
                                     object=metric_element_ref(var("item"),":illustration"),
+                                    nativeDigest=get(var("item"),"/illustration/nativeDigest"),
                                     source=get(var("item"),"/illustration/source"),
                                     originalEvidenceRoot=get(var("item"),"/illustration/originalEvidenceRoot"),
                                     originalCandidateDigest=get(var("item"),"/illustration/originalCandidateDigest")),const(None)),

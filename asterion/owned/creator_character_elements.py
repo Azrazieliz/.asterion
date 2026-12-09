@@ -89,6 +89,7 @@ def _element_plate(grant, owner, scope):
     return L([("plate_page",_query_pinned_element(grant)),
         ("plate_record",_single_element_record(V("plate_page"),"one-actual-independently-retained-element-illustration"))],
         Require(predicate,R(native={"op":"media.verify-independent-element-plate","native":original},
+            nativeDigest={"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":original},
             source=R(**{key:G(grant,"/source/"+key) for key in ("namespace","revision","object")}),
             originalEvidenceRoot=G(grant,"/evidenceRoot"),
             originalCandidateDigest=G(grant,"/candidateDigest")),
@@ -164,7 +165,12 @@ def portable_element_program():
             id=V("representation"),pointer=C("/payload"))}),
         ("original",G(At(Require(Both(Q("eq",G(V("page"),"/complete"),C(True)),
             Q("eq",Len(G(V("page"),"/records")),C(1))),G(V("page"),"/records"),"actual-independent-element-buffer"),C(0)),"/value")),
-        ("native",T(V("planar"),{"op":"media.verify-independent-element-plate","native":V("original")},
+        # Construction already ran the actual raster and sealed the verified
+        # vector digest. Reopening its exact signed closure needs a byte
+        # identity check, never whole-canvas allocation on every clip.
+        ("native",T(V("planar"),Require(Q("eq",G(V("selected"),"/illustration/nativeDigest"),
+            {"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":V("original")}),
+            V("original"),"actual-verified-element-illustration-content-identity"),
             {"op":"geometry.isolate-element","native":V("original"),"owner":I("/element")})),
     ],Require(T(V("planar"),Q("eq",V("native"),V("original")),Both(Q("eq",G(V("native"),"/faces"),G(V("original"),"/faces")),
         Q("eq",G(V("native"),"/vertices"),G(V("original"),"/vertices")),
