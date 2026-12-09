@@ -7,6 +7,7 @@ generated observation or missing label becomes an independent target.
 from __future__ import annotations
 
 from copy import deepcopy
+from fractions import Fraction
 from .contracts import OwnedFault
 from .resolver_native import const, var, record, get, at, bind, call, compare, branch, map_, array, merge, require, native_role
 from .production_native import length, integer, native_invocation, resource_functions, scoped_request
@@ -59,6 +60,8 @@ def spatial_patch_preparation(operation,source,*,node,primitive,first_face,face_
 
 
 _MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
+_PHASE_FIELDS=("phaseSeconds","phaseClockValid","phaseValues","phaseValueValid","phaseIncomingRates","phaseIncomingValid",
+               "phaseOutgoingRates","phaseOutgoingValid")
 
 
 def spatial_motion_policy(value):
@@ -69,7 +72,7 @@ def spatial_motion_policy(value):
     return deepcopy(value)
 
 
-def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="motion"):
+def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="motion",sample_times=None):
     """Choose recorded node/property windows; no caller-supplied key values."""
     if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
             or not operation.startswith("acquire/prepare/observe/geometry/")
@@ -83,9 +86,23 @@ def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="mot
                 or (window["node"],window["path"]) in seen):
             raise OwnedFault("invalid_geometry_preparation","Each actual animated target needs one independently identified original source window")
         seen.add((window["node"],window["path"]))
+    if sample_times is not None:
+        if not isinstance(sample_times,list) or not sample_times:
+            raise OwnedFault("invalid_geometry_preparation","Original-curve samples need a nonempty exact rational clock")
+        previous=None
+        for q in sample_times:
+            if (not isinstance(q,dict) or set(q)!={"numerator","denominator"}
+                    or any(type(v) is not int for v in q.values()) or not 0<=q["numerator"]<2**63
+                    or not 0<q["denominator"]<2**64):
+                raise OwnedFault("invalid_geometry_preparation","Actual derived motion samples need exact nonnegative rational time")
+            time=Fraction(q["numerator"],q["denominator"])
+            if (time.numerator,time.denominator)!=(q["numerator"],q["denominator"]) or previous is not None and previous>=time:
+                raise OwnedFault("invalid_geometry_preparation","Derived source-curve times must be reduced and strictly increasing")
+            previous=time
     return {"operation":operation,"source":source,"selection":{"originalAnimation":{
-            "schema":"asterion.original-spatial-key-windows/1","clip":clip,"windows":deepcopy(windows)}},
-        "fields":{field_prefix+"."+name:"/"+name for name in _MOTION_FIELDS}}
+            "schema":"asterion.original-spatial-key-windows/1","clip":clip,"windows":deepcopy(windows),
+            **({"sampleTimes":deepcopy(sample_times)} if sample_times is not None else {})}},
+        "fields":{field_prefix+"."+name:"/"+name for name in (*_MOTION_FIELDS,*(_PHASE_FIELDS if sample_times is not None else ()))}}
 
 
 def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):

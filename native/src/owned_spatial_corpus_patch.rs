@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
+#[path="owned_spatial_corpus_motion_interp.rs"]mod interpolation;
 type V3=[f64;3];
 type M4=[[f64;4];4]; // column-major source convention
 fn cap(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: exact spatial index/extent")?)?)}
@@ -190,6 +191,11 @@ pub(crate) fn original_animation(decoded:&Value,selection:&Value,policy:&Value,b
             .and_then(|n|n.checked_add(u64::try_from(nc).ok()?.checked_mul(8192)?))
             .ok_or("E_LIMIT: exact temporal source projections, masks and associated samples")?;
         b.reserve(held)?;
+        let phases=interpolation::requested(&selection["sampleTimes"],nk,b,c)?;
+        let per_phase=if phases.is_empty(){0}else{amount};
+        b.reserve(u64::try_from(per_phase)?.checked_mul(192).ok_or("E_LIMIT: requested actual phase observation output buffers")?)?;
+        let (mut phase_values,mut phase_in,mut phase_out)=(vec![0f32;per_phase],vec![0f32;per_phase],vec![0f32;per_phase]);
+        let (mut phase_valid,mut phase_in_valid,mut phase_out_valid)=(vec![0f32;per_phase],vec![0f32;per_phase],vec![0f32;per_phase]);
         let mut times=vec![0f32;clock_extent];
         let (mut value,mut in_rate,mut out_rate,mut value_valid,mut tangent_valid)=(vec![0f32;amount],vec![0f32;amount],
             vec![0f32;amount],vec![0f32;amount],vec![0f32;amount]);
@@ -243,19 +249,45 @@ pub(crate) fn original_animation(decoded:&Value,selection:&Value,policy:&Value,b
                     if scheme==2{in_rate[dest]=scalar(first,j)?;out_rate[dest]=scalar(first+2,j)?;tangent_valid[dest]=1.;}
                 }
             }
+            for (phase_index,&time) in phases.iter().enumerate(){
+                if let Some(observation)=interpolation::sample(clocks,values,from,end,time,width,scheme,key==1,b,c)?{
+                    for j in 0..width{
+                        let index=(i*nk+phase_index)*nv+j;
+                        phase_values[index]=portable(observation.value[j])?;phase_valid[index]=1.;
+                        if let Some(v)=&observation.incoming{phase_in[index]=portable(v[j])?;phase_in_valid[index]=1.;}
+                        if let Some(v)=&observation.outgoing{phase_out[index]=portable(v[j])?;phase_out_valid[index]=1.;}
+                    }
+                }
+            }
             provenance.push(json!({"node":node,"property":selector,"firstOriginalKey":from,
                 "pastLastOriginalKey":end,"originalInterpolation":row["interpolation"],"originalPropertyWidth":width}));
         }
         let tensor=|shape:&[usize],values:Vec<f32>|json!({"shape":shape,"dtype":"f32","values":values});
         let shape=[1,nc,nk,nv];let clocks=[1,nc,nk];
-        Ok(json!({"fields":{"timeSeconds":tensor(&clocks,times),"values":tensor(&shape,value),
+        let mut result=json!({"fields":{"timeSeconds":tensor(&clocks,times),"values":tensor(&shape,value),
             "incomingTangents":tensor(&shape,in_rate),"outgoingTangents":tensor(&shape,out_rate),
             "tangentValid":tensor(&shape,tangent_valid),"valueValid":tensor(&shape,value_valid),
             "clockValid":tensor(&clocks,clock_valid),"property":{"dtype":"int64","shape":[1,nc],"values":path},
             "interpolation":{"dtype":"int64","shape":[1,nc],"values":interpolation}},
             "source":{"originalSha256":decoded["sourceSha256"],"actualClip":clip,"windows":provenance,
                 "coordinateFrame":"original authored node-local transform or morph accessor",
-                "valuesPaddedOnlyUnderInvalidMask":true,"didNotInventTemporalSamples":true,"claimsCanonicalTruth":false}}))
+                "valuesPaddedOnlyUnderInvalidMask":true,"didNotInventTemporalSamples":true,"claimsCanonicalTruth":false}});
+        if !phases.is_empty(){
+            let mut phase_seconds=vec![0f32;nk];let mut sample_valid=vec![0f32;nk];
+            for (i,clock) in phases.iter().enumerate(){
+                phase_seconds[i]=portable(clock.numerator as f64/clock.denominator as f64)?;sample_valid[i]=1.;
+            }
+            let fields=result["fields"].as_object_mut().ok_or("E_INVARIANT: prepared native motion fields")?;
+            for (name,data) in [("phaseSeconds",tensor(&[1,nk],phase_seconds)),("phaseClockValid",tensor(&[1,nk],sample_valid)),
+                ("phaseValues",tensor(&shape,phase_values)),("phaseValueValid",tensor(&shape,phase_valid)),
+                ("phaseIncomingRates",tensor(&shape,phase_in)),("phaseIncomingValid",tensor(&shape,phase_in_valid)),
+                ("phaseOutgoingRates",tensor(&shape,phase_out)),("phaseOutgoingValid",tensor(&shape,phase_out_valid))]{
+                fields.insert(name.into(),data);
+            }
+            result["source"]["phaseTimes"]=json!(phases);
+            result["source"]["phaseSamplingProvenance"]=json!("derived from original authored channel interpolation and one-sided rates, not independent captured frames");
+        }
+        Ok(result)
     }).and_then(|out|{
         let size=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(size)?;b.charge(size.div_ceil(16)+1,c)?;Ok(out)
@@ -278,6 +310,7 @@ mod authored_fixture{
                  "interpolation":"STEP","sampleWidth":3,"samples":[[1.,1.,1.],[2.,2.,2.]]}]}]});
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
         let selected=json!({"schema":"asterion.original-spatial-key-windows/1","clip":0,
+            "sampleTimes":[{"numerator":1,"denominator":2},{"numerator":1,"denominator":1}],
             "windows":[{"node":0,"path":"translation","firstKey":0,"keyCount":2},
                        {"node":0,"path":"scale","firstKey":1,"keyCount":1}]});
         let policy=json!({"maximumChannels":2,"maximumKeys":2,"maximumWidth":3,"maximumNodes":8});
@@ -287,6 +320,12 @@ mod authored_fixture{
         assert_eq!(out["fields"]["clockValid"]["values"],json!([1.,1.,1.,0.]));
         assert_eq!(out["fields"]["interpolation"]["values"],json!([2,0]));
         assert_eq!(out["source"]["didNotInventTemporalSamples"],true);
+        assert_eq!(out["fields"]["phaseValues"]["values"][0],json!(0.375));
+        assert_eq!(out["fields"]["phaseIncomingRates"]["values"][0],json!(0.75));
+        assert_eq!(out["fields"]["phaseIncomingRates"]["values"][3],json!(2.0));
+        assert_eq!(out["fields"]["phaseOutgoingValid"]["values"][3],json!(0.0));
+        assert_eq!(out["fields"]["phaseValueValid"]["values"][6],json!(0.0));
+        assert_eq!(out["source"]["phaseTimes"][0],json!({"numerator":1,"denominator":2}));
     }
     #[test]
     fn original_glb_children_publish_fixed_tensor_from_measured_accessors_only(){
