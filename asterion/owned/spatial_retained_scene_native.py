@@ -147,6 +147,29 @@ def source_functions(*, allow_native_optical=False):
             C(True),"actual separately replayed world-tangent conductor, metered originals and immutable receiver scope")),
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-conductor-scope/v1",
         "value":R(save=closure,conductor=conductor)}))
+    slab=V("dielectricSlabProof")
+    slab_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-parallel-dielectric-slab/1"))
+    slab_verification=L([
+        ("dielectricSlabProof",field("/payload/measuredNativeDielectricSlab")),
+        ("qualified",Require(Both(
+            Q("eq",G(closure,"/state"),C("reopened-native-structure-and-original-radiance")),
+            Q("eq",G(closure,"/mechanism"),C("isolated-reopened-native-angular-through-rays")),
+            Q("ge",G(closure,"/fitOriginalsReopened"),C(2)),
+            Q("gt",G(closure,"/heldoutOriginalsReopened"),C(0)),
+            Q("eq",G(closure,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",G(closure,"/conventionalExportAvailable"),C(False)),
+            Q("eq",G(closure,"/sealedReplayDigest"),G(slab,"/sealedReplayDigest")),
+            Q("eq",G(closure,"/worldSurfaceSha256"),G(slab,"/worldSurfaceSha256")),
+            Q("eq",G(closure,"/sceneOpticalGeometrySha256"),G(slab,"/sceneOpticalGeometrySha256")),
+            Q("eq",G(slab,"/schema"),C("asterion.observed-native-parallel-dielectric-slab/1")),
+            Q("eq",G(slab,"/actualCameraTransportVerified"),C(True)),
+            Q("eq",G(slab,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",field("/payload/asset/extras/asterionMeasuredDielectricSlab"),slab),
+            Q("eq",field("/payload/conventionalExport/state"),C("unavailable")),
+            Q("eq",field("/payload/conventionalExport/reason"),C("not-claimed-for-native-angular-dielectric-transmission"))),
+            C(True),"actual separately replayed native dielectric, original camera rays and immutable receiving scope")),
+    ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-dielectric-slab-scope/v1",
+        "value":R(save=closure,slab=slab)}))
     native_verification=L([
         ("saveProof",Call("retained-scene.optional-field",handle,selected,C("/payload/nativeSaveVerification"))),
     ],T(independently_reopened,L([
@@ -165,8 +188,8 @@ def source_functions(*, allow_native_optical=False):
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-optical-scope/v1",
         "value":R(save=closure,absorption=absorption)})),
         T(affine_reopened,affine_verification,T(mirror_reopened,mirror_verification,
-            T(conductor_reopened,conductor_verification,
-             Require(C(False),C(None),"exact native-only optical/save verification is missing"))))))
+            T(conductor_reopened,conductor_verification,T(slab_reopened,slab_verification,
+             Require(C(False),C(None),"exact native-only optical/save verification is missing")))))))
     verified=L([
         ("conventionalState",Call("retained-scene.optional-field",handle,selected,C("/payload/exportVerification/state"))),
     ],T(Q("eq",V("conventionalState"),C("verified-structure")),

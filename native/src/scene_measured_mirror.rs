@@ -107,11 +107,11 @@ fn observe(v:&Value,pin:&Value,geometry:&Geometry<'_>,b:&mut Budget,c:&AtomicBoo
         "meteredEnvironmentSide":if positive{"positive"}else{"negative"}}),witness:json!({"resource":resource,"meter":meter}),
         fit,direction:reflected,receiver:hit.index,pane,local_face,point:hit.position,out,normal:n,incident,metered,lighting:light})
 }
-struct Geometry<'a>{
+pub(super) struct Geometry<'a>{
     parts:&'a [Value],frame:&'a str,face_ends:Vec<usize>,faces:Vec<[Point;3]>,tree:Bvh,
 }
 impl<'a> Geometry<'a>{
-    fn new(asset:&'a Value,loaded:&NativeAsset,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    pub(super) fn new(asset:&'a Value,loaded:&NativeAsset,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let parts=rows(&asset["components"])?;
         let frame=name(&asset["frame"])?;
         if parts.is_empty()||parts.len()!=loaded.asset.instances.len()||asset["lengthUnit"]!="m"||
@@ -140,8 +140,32 @@ impl<'a> Geometry<'a>{
         let tree=Bvh::build(faces.len(),8,|i|Ok(faces[i]),b,c)?;
         Ok(Self{parts,frame,face_ends,faces,tree})
     }
+    /// Independent first and last hit checks for source-calibrated effective
+    /// optical sheets. Both endpoint meters occupy their actual world
+    /// coordinates, so a nearby opaque occluder cannot look like absorption.
+    pub(super) fn registered_slab_segment(&self,component:&str,origin:Point,probe:Point,detector:Point,tolerance:f64,
+        b:&mut Budget,c:&AtomicBool)->Result<(usize,f64,Point,f64)>{
+        let offset=sub(detector,origin);
+        let distance=norm(offset);
+        let direction=unit(offset)?;
+        let ray=Ray{origin,direction};
+        let interval=Interval::open(0.,distance);
+        let hit=self.tree.closest(ray,interval,&[],b,c)?.ok_or("E_BINDING: original dielectric emitter and receiver do not intersect the native sheet")?;
+        let pane=self.face_ends.partition_point(|end|*end<=hit.index);
+        if self.parts.get(pane).is_none_or(|part|part["id"]!=component)||norm(sub(hit.position,probe))>tolerance||
+            hit.barycentric_bounds.iter().any(|v|v[0]<=0.005){
+            return Err("E_BINDING: original meter does not observe the selected dielectric interior face".into());
+        }
+        if self.tree.closest(ray,interval,&[hit.index],b,c)?.is_some(){
+            return Err("E_BINDING: a separately hit surrounding surface prevents independent slab calibration".into());
+        }
+        let [a,z,q]=self.faces[hit.index];
+        let normal=unit(cross(sub(z,a),sub(q,a)))?;
+        Ok((pane,dot(normal,direction).abs().min(1.),direction,distance))
+    }
+
 }
-fn load(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<NativeAsset>{
+pub(super) fn load(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<NativeAsset>{
     let mut render=RenderBudget::default();
     render.decoded_bytes=render.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
     render.fragment_work=render.fragment_work.min(b.max_work.saturating_sub(b.work));
@@ -153,7 +177,7 @@ fn load(asset:&Value,b:&mut Budget,c:&AtomicBool)->Result<NativeAsset>{
     let opened=opened?;b.reserve(opened.resident_bytes()?)?;Ok(opened)
 }
 
-fn boundary_proof(asset:&Value,loaded:&NativeAsset,pane:usize,b:&mut Budget,c:&AtomicBool)->Result<(String,String)>{
+pub(super) fn boundary_proof(asset:&Value,loaded:&NativeAsset,pane:usize,b:&mut Budget,c:&AtomicBool)->Result<(String,String)>{
     b.with_live_scope(|b|{
         let parts=rows(&asset["components"])?;
         let mut surfaces=Vec::new();surfaces.try_reserve_exact(parts.len())?;

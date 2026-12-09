@@ -1938,6 +1938,26 @@ class ExecutableNativeConstructor:
                         "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
                         "nativeRoles":["mirrorOriginals"]}],"parameterControls":[],"inputDefaults":mirror_defaults,
                     "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                dielectric_operation="produce/measured-dielectric-slab/"+label
+                dielectric_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"dielectricSlabOriginals":[]}}
+                dielectric_contract=contract(dielectric_operation,["revision","seed",*dielectric_defaults],
+                    ["artifacts","objects","outputs","construction","state"])
+                dielectric_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":dielectric_operation,"kind":"native-measured-dielectric-slab",
+                    "output_title":"Measured dielectric transmission","entries":{},"mode":"deterministic",
+                    "input_defaults":dielectric_defaults,"contract":dielectric_contract,
+                    "maximum_absorption_originals":min(64,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-dielectric-slab/"+label,"owned:production-interface",{
+                    "title":"Measured dielectric transmission",
+                    "description":"Recover native angular transmission from separately calibrated original through-path radiometry.",
+                    "actions":{"produce":{"operation":dielectric_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover measured dielectric"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"dielectricSlabOriginals",
+                        "label":"Original dielectric radiometry","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["dielectricSlabOriginals"]}],"parameterControls":[],"inputDefaults":dielectric_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
                 from .geometry_axis_assembly_native import enrolled_axis_assemblies
                 axis_assembly="produce/axis-assembly/"+label
                 axis_defaults={**base,"kind":"native-editable-axis-assembly",

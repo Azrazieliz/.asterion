@@ -16,6 +16,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_directional_shadow.rs"]mod directional_shadow;
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
 #[path="scene_dielectric_slab.rs"]mod dielectric_slab;
+#[path="scene_dielectric_acquisition.rs"]pub(crate) mod dielectric_acquisition;
 #[path="scene_volume_acquisition.rs"]pub(crate) mod volume_acquisition;
 #[path="scene_anisotropic_acquisition.rs"]pub(crate) mod anisotropic_acquisition;
 #[path="scene_measured_mirror.rs"]pub(crate) mod measured_mirror;
@@ -2063,6 +2064,23 @@ impl NativeAsset{
             }
             description["measuredNativeMirrorPreview"]=lighting.clone();
         }
+        if let Some(measured)=value.pointer("/extras/asterionMeasuredDielectricSlab"){
+            let target=measured["component"].as_str().ok_or("E_BINDING: actual measured dielectric pane identity")?;
+            let mut matching=parts.iter().zip(&instances).filter(|(p,_)|p["id"].as_str()==Some(target));
+            let (_,pane)=matching.next().ok_or("E_BINDING: actual measured dielectric pane is absent")?;
+            let law=dielectric_slab::Law::read(&measured["nativeMaterialLaw"])?;
+            if measured["schema"]!=dielectric_acquisition::PROOF||measured["heldoutUsedForFitting"]!=false||
+                measured["actualCameraTransportVerified"]!=true||matching.next().is_some()||
+                ["measuredNativeMirrorPreview","measuredNativeConductorPreview","measuredNativeVolumePreview"].iter()
+                    .any(|key|description.get(*key).is_some())||
+                pane.geometry.triangles.iter().enumerate().any(|(face,_)|materials[pane.face_material(face)].dielectric_slab!=Some(law)){
+                return Err("E_BINDING: actual measured dielectric preview must use the exact independently proven native law and pane".into());
+            }
+            if measured["renderLighting"]!=dielectric_acquisition::lighting(){
+                return Err("E_BINDING: actual measured dielectric preview needs the exact native angular ray profile".into());
+            }
+            description["measuredNativeDielectricSlabPreview"]=measured["renderLighting"].clone();
+        }
         let rig_bytes=usize::try_from(description["animation"]["decodedBytes"].as_u64().unwrap_or(0))?;
         let mut asset=Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig});
         let retained_expression=if let Some((original,_))=expression_surface::retained_parts(value)?{
@@ -2181,7 +2199,8 @@ impl NativeAsset{
         let measured_volume=&self.asset.description["measuredNativeVolumePreview"];
         let use_measured_volume=!view.legacy&&view.directional_shadow.is_none()&&measured_volume.is_object();
         let measured_conductor=self.asset.description.get("measuredNativeConductorPreview")
-            .unwrap_or(&self.asset.description["measuredNativeMirrorPreview"]);
+            .or_else(||self.asset.description.get("measuredNativeMirrorPreview"))
+            .unwrap_or(&self.asset.description["measuredNativeDielectricSlabPreview"]);
         let use_measured_conductor=!view.legacy&&view.directional_shadow.is_none()&&measured_conductor.is_object();
         let camera_source=&self.asset.description["portableProductionCamera"];
         let use_lighting=!view.lighting_explicit&&!light_source.is_null();
