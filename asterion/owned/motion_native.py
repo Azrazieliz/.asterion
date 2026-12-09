@@ -201,6 +201,10 @@ def mechanical_schema(limits):
                 "maximumEquivalentBedErrorMetres":positive,
             }),"hydrostaticPressureRecovery":pressure,
         })
+        schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]["properties"]["verticalResponse"]=object_schema({
+            "schema":{"const":"asterion.native-fully-submerged-vertical-buoyancy/1"},
+            "maximumVerticalWorkResidualJoules":positive,
+        })
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
     bottom_cells=arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)
