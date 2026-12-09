@@ -4,42 +4,45 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-08)
+## Current source continuation (2026-12-09 00:08 UTC)
 
-WP04 remains source-open. Last independently preserved checkpoint before
-this update: `dc290ead059a9b555bac69b2f412763d410abc64`.
-Checkpoint 19 Final SHA-256:
+WP04 remains source-open. Most recent independently preserved operative
+checkpoint: `ff220ddbd6369b4d55b2699b64d723e1353a18ed`.
+Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
-The chronological evidence below contains earlier states subsequently improved;
-use the current coverage/defect registers and actual source for closure.
+The directed source changes below do not establish general completeness.
+WP09 independently remained at `1682607deec030a3fd6dbe8dabcad02765bf2fdc`;
+do not integrate WP04 before genuine closure.
 
-- K01: exact chart joins now include bounded folded common refinements,
-  independent held-out semantic/equipment coverage and source-preserving
-  seam rechecks. Next: inconsistent supporting planes or over-budget rational seams,
-  independently evidenced hidden semantic topology/appearance and body/item
-  decomposition when separate original observations actually support it.
-  Entry: `owned_character_bare_overlay.rs`, `owned_character_equipment_membership.rs`
-  and `owned_character_semantic_regions.rs`. No fabricated originals or labels.
-- E03: finite solid/triangle checks and directed decoded hierarchical TRS
-  cap sweeps are connected. Next: more general protected retessellation and
-  measured nonlinear interior deformation beyond the admitted decoded
-  surface and skin law. Entry: `owned_surface_plane_boolean.rs` and
-  `owned_skin_cap_direct.rs`.
-- K06/E04: exact authored polynomial/rational impact discovery,
-  time-affine cubic flights, terminal impulses and bounded cyclic replay
-  are connected. Next: general state-dependent mechanism/force discovery,
-  moving-frame friction under arbitrary contact-feature changes, nonsmooth
-  periodic shooting and physically sound nonrepresentable event clocks.
-  Entry: `owned_mechanics_affine_impact.rs`, `owned_mechanics_affine_time.rs`,
-  `owned_mechanics_cycle.rs` and `owned_mechanics_collision.rs`.
-- E04 appearance: reopened sampled GLB parity and native posed angular
-  directional shadows are connected under explicit scoped profiles.
-  Next: broader dynamic material/optical scene equivalence beyond those
-  samples and general volumetric/indirect transport. Entry:
-  `owned_codec_render_parity.rs` and `scene_directional_shadow.rs`.
-- ASRC-008 and the assigned portions of ASRC-012 remain open; WP09 and
-  other branches were not modified. Source fixtures are authored only.
-  No builds, tests, training, product, migration or device operation.
+- K01: incident original seam rechecks, independent multi-influence
+  articulation and native sampled shading are connected. Mixed
+  body/equipment facets, unsupported hidden topology/material and
+  general semantic/equipment acquisition stay open. Start at
+  `owned_character_equipment_membership.rs::FaceDecision` and
+  `extract_regions`, then reconcile all newly retained measured regions
+  with `owned_character_independent_body.rs::compose`. Don't replace
+  mixed evidence with one face-wide label.
+- E03: exact midpoint splits preserve admitted directional morphs and
+  verified native semantic face/point locations. Other topology changes
+  still need their own independent feature, contact, shading and
+  correspondence maps. See `owned_surface_topology_edit.rs`,
+  `owned_surface_plane_boolean.rs` and `owned_skin_cap_direct.rs`.
+- K06/E04: exact cubic/quartic grazing passes, direct/inverse fixed
+  kinetic paths, posed area lighting and authorized fixed shallow crests
+  are connected. Moving bodies, independent dry-side fluid mesh
+  topology, contact feature changes, nonrepresentable inward clocks
+  and nonsmooth periodic shooting remain actual source work. See
+  `owned_mechanics_fluid_grid.rs`, `owned_mechanics_affine_impact.rs`,
+  `owned_mechanics_collision.rs` and `owned_mechanics_cycle.rs`.
+- E04 native 2D: exact rational playback, original-pixel footprint guards,
+  streamed export integrity and scoped grant recovery are connected.
+  Continue general temporal generation, cross-window semantic
+  identity/appearance and conventional parity beyond admitted cases,
+  starting in `owned_animation_windows.rs` and
+  `asterion/owned/artwork_motion_native.py`.
+- ASRC-008 and WP04 portions of ASRC-012 remain open; ASRC-013
+  source/qualification is not passed. No product, build, test,
+  training, acquisition, migration, CI dispatch or device execution.
 
 ## Preserved source and current correction
 
