@@ -1,8 +1,11 @@
 """Future independent native/standard playback qualification of finite K06 → E04."""
 from fractions import Fraction
 import json
+import math
 import os
 from pathlib import Path
+
+import pytest
 import shutil
 import tempfile
 
@@ -14,8 +17,10 @@ from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,Nat
 from asterion.owned.spatial_finite_motion_native import defaults
 
 
-def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops():
-    path=os.environ.get("ASTERION_WP04_FINITE_E04_CASE")
+@pytest.mark.parametrize(("environment","angular"),[
+    ("ASTERION_WP04_FINITE_E04_CASE",False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True)])
+def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular):
+    path=os.environ.get(environment)
     if not path:
         raise OwnedFault("unacquired_acceptance_case","Enroll independently the owned nonperiodic K06 and ordinary E04 playback files.")
     case=json.loads(Path(path).read_text(encoding="utf-8"))
@@ -52,6 +57,9 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             {"id":"wrong-loop","request":{**invocation,"inputs":{**inputs,"playback":"repeat"}},"expectedError":"E_ASSERT"},
             {"id":"missing-original-interval","request":{**invocation,"inputs":{**inputs,**case["gapControls"]}},"expectedError":"E_ASSERT"},
         ]}
+        if angular:
+            trial["steps"].append({"id":"wrong-original-pivot","request":{**invocation,
+                "inputs":{**inputs,"nativeScene":case["offPivotScene"]}},"expectedError":"E_ASSERT"})
         with NativeExperimentSession(library,files,primary="animation",grant=ExperimentGrant(**case["experimentGrant"]),
                 budget=budget,phase_grants=grants,capture_root=scratch) as runner,runner.run(trial) as observed,observe_outputs(observed,
                 {"actual-once":{**case["reader"],"mediaTypes":["image/apng"]}},budget,scratch_root=scratch) as conventional:
@@ -64,12 +72,31 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             assert timeline["periodic"] is False
             assert (timeline["sourcePins"][0]["namespace"],timeline["sourcePins"][0]["revision"])==(motion["namespace"],motion["revision"])
             lane,=timeline["channels"]
-            assert lane["target"]=={"kind":"component","id":case["component"]} and lane["path"]=="translation"
+            assert lane["target"]=={"kind":"component","id":case["component"]} and lane["path"]==("rotation" if angular else "translation")
             assert [rational(key) for key in timeline["times"]]==[rational(key) for key in case["measuredKnots"]]
-            tracks=case["measuredTranslationsMetres"]
-            assert len(tracks)==len(lane["samples"])
-            assert all(abs(a-b)<=case["maximumErrorMetres"] for observed,expected in zip(lane["samples"],tracks,strict=True)
-                        for a,b in zip(observed,expected,strict=True))
+            if angular:
+                assert authored["motionInterpretation"]=="kinematic-fixed-origin-hinge"
+                # Independent original world-space markers are sampled on a
+                # receiver with a documented identity rest orientation.
+                axis=case["originalUnitAxis"]
+                source,pivot=case["originalRestMarker"],case["originalWorldPivot"]
+                relative=[p-o for p,o in zip(source,pivot,strict=True)]
+                def cross(a,b):
+                    return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+                for q,measurement in zip(lane["samples"],case["independentMarkerAtKnots"],strict=True):
+                    assert abs(sum(v*v for v in q)-1)<1e-6
+                    t=[2*v for v in cross(q[:3],relative)]
+                    out=[o+p+q[3]*a+b for o,p,a,b in zip(pivot,relative,t,cross(q[:3],t),strict=True)]
+                    assert math.dist(out,measurement)<=case["maximumMarkerErrorMetres"]
+                assert all(abs(a-b)<=1e-8 for a,b in zip(
+                    timeline["channels"][0]["samples"][-1][:3],
+                    [a*math.sin(case["originalFinalAngleRadians"]/2) for a in axis],strict=True))
+                assert rows["wrong-original-pivot"]["observation"]["actualNativeDispatch"]
+            else:
+                tracks=case["measuredTranslationsMetres"]
+                assert len(tracks)==len(lane["samples"])
+                assert all(abs(a-b)<=case["maximumErrorMetres"] for observed,expected in zip(lane["samples"],tracks,strict=True)
+                            for a,b in zip(observed,expected,strict=True))
             reopened=conventional.records["actual-once"]["decoded"]
             assert reopened["envelope"]["plays"]==1
             assert len(reopened["frames"])==len(authored["samples"])

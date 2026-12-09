@@ -1,7 +1,7 @@
-"""Play-once E04 native spatial translation driven by a clipped finite K06."""
+"""Play-once E04 native spatial motion driven by a clipped finite K06."""
 from ..knowledge_motion import _rational
 from ..knowledge_motion_native_finite import OPERATION as SAMPLE,contract as sample_contract
-from ..knowledge_providers import A,At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Q,R,Range,Require,T,V,Z
+from ..knowledge_providers import A,At,Both,C,Call,Concat,Filter,Fold,G,I,L,Len,List,Map,Merge,Q,R,Range,Require,T,V,Z
 from .animation_exports import selected_export
 from .production_native import native_invocation,native_result,scoped_request,uuid_functions
 from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT,source_functions
@@ -9,6 +9,7 @@ from .spatial_retained_scene_native import INPUT as SAVED,OBJECT as SAVED_OBJECT
 CLIP="finiteMotionSource"
 KIND="native-finite-spatial-motion"
 TASK="native-finite-spatial-motion-task"
+HINGE="component-hinge-angle"
 
 
 def clip_slot():
@@ -42,7 +43,7 @@ def build(namespace,plan,operations):
         r=G(reply,"/result")
         return Require(Both(Q("eq",G(reply,"/namespace"),G(motion,"/namespace")),Q("eq",G(reply,"/revision"),G(motion,"/revision")),
             Q("eq",G(r,"/state"),C("native-finite-observation")),Q("eq",G(r,"/clockUnits"),C("s")),
-            Q("in",G(r,"/units"),C(["m",["m","m","m"]])),Q("eq",G(r,"/wrap"),C(False)),Q("eq",G(r,"/receiverModified"),C(False))),
+            Q("in",G(r,"/units"),C(["m",["m","m","m"],"rad",["rad"]])),Q("eq",G(r,"/wrap"),C(False)),Q("eq",G(r,"/receiverModified"),C(False))),
             r,"actual pinned K06 finite metric source")
     clip_response=V("sample")
     selected=Filter(G(clip_response,"/supportedSegments"),Both(Q("gt",G(row,"/end"),start),Q("lt",G(row,"/start"),end)))
@@ -66,9 +67,51 @@ def build(namespace,plan,operations):
     xyz=V("xyz")
     translation=Map(plot,L([("point",G(row,"/value"))],
         Map(Range(C(0),C(3)),A("add",At(rest,xyz),At(V("point"),xyz)),"xyz")))
+    frame_domain=G(V("sampled"),"/domain")
+    angular=Q("eq",G(frame_domain,"/quantity"),C(HINGE))
+    signed_axis=V("signedAxis")
+    axis_norm=lambda axis:Fold(Range(C(0),C(3)),C(0.0),
+        A("add",V("acc"),A("mul",At(axis,V("lane")),At(axis,V("lane")))),"lane")
+    angle=lambda item:At(G(item,"/value"),C(0))
+    angular_angles=V("angularAngles")
+    # The source supplies an unwrapped affine angle. Each observed segment
+    # must stay inside one shortest quaternion arc; held-out samples cannot
+    # silently change its turn count. Bind the real object origin, not a
+    # substitute pivot obtained by moving surface vertices.
+    bounded_arc=every(Range(C(1),Len(plot)),Q("lt",A("abs",A("sub",At(angular_angles,row),
+        At(angular_angles,Z("sub",row,C(1))))),C(3.1415926535897927)))
+    rest_pivot=g(output_component,"/nodeTransform/translation",[0,0,0])
+    source_pivot=V("sourcePivot")
+    same_pivot=T(Q("eq",source_pivot,C(None)),C(False),T(Q("eq",Len(source_pivot),C(3)),
+        every(Range(C(0),C(3)),Both(Q("ge",At(source_pivot,row),At(rest_pivot,row)),Q("le",At(source_pivot,row),At(rest_pivot,row)))),C(False)))
+    angular_domain=L([("signedAxis",g(frame_domain,"/axis")),("sourcePivot",g(frame_domain,"/pivot")),
+                      ("angularAngles",Map(plot,angle(row)))],
+        Both(Q("in",G(V("sampled"),"/units"),C(["rad",["rad"]])),Q("eq",g(frame_domain,"/component"),target),
+             same_pivot,
+             T(Q("eq",signed_axis,C(None)),C(False),T(Q("eq",Len(signed_axis),C(3)),
+                 Q("le",A("abs",A("sub",axis_norm(signed_axis),C(1.0))),C(1e-8)),C(False))),
+             bounded_arc))
+    def lane(v,i): return At(v,C(i))
+    def mul(a,b):
+        x,y,z,w=(lane(a,i) for i in range(4))
+        X,Y,Z_,W=(lane(b,i) for i in range(4))
+        term=lambda p,q:A("mul",p,q)
+        return List(A("add",term(w,X),term(x,W),term(y,Z_),A("neg",term(z,Y))),
+            A("add",term(w,Y),A("neg",term(x,Z_)),term(y,W),term(z,X)),
+            A("add",term(w,Z_),term(x,Y),A("neg",term(y,X)),term(z,W)),
+            A("sub",A("sub",A("sub",term(w,W),term(x,X)),term(y,Y)),term(z,Z_)))
+    rest_quaternion=g(output_component,"/nodeTransform/rotation",[0,0,0,1])
+    # World-axis delta first, then the existing component rest orientation.
+    # No geometry, material, UV, local attachments or unselected nodes change.
+    rotation=Map(plot,L([("halfAngle",A("mul",C(0.5),angle(row))),
+                        ("signedAxis",G(frame_domain,"/axis")),
+                        ("sineScale",A("div",A("sin",V("halfAngle")),A("sqrt",axis_norm(signed_axis))))],
+        mul(List(*(A("mul",lane(signed_axis,i),V("sineScale")) for i in range(3)),
+                 A("cos",V("halfAngle"))),rest_quaternion)))
+    motion_kind=T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only"))
     timeline=R(duration=span,times=Map(V("knots"),relative(row)),units=C({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),
         timeUnit=C("s"),encoding=C("rational"),periodic=C(False),duplicateEndpointFrame=C(False),cloth=C([]),
-        channels=List(R(target=R(kind=C("component"),id=target),path=C("translation"),interpolation=C("LINEAR"),samples=translation)),
+        channels=List(R(target=R(kind=C("component"),id=target),path=T(angular,C("rotation"),C("translation")),interpolation=C("LINEAR"),samples=T(angular,rotation,translation))),
         sourcePins=List(R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),operation=C(SAMPLE),system=G(V("sampled"),"/system"))))
     render_view=lambda key:Merge(T(Q("eq",view,C(None)),C({}),view),
         R(animation=C(0),time=_rational(key,floating=True),cameraSourceTime=key,loopAnimation=C(False)))
@@ -86,7 +129,7 @@ def build(namespace,plan,operations):
         result=native_result("E04",namespace,plan,payload=R(native3D=C(True),complete=C(True),width=C(width),height=C(height),
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
         samples=V("renderTimes"),sourceTimes=V("knots"),durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
-        trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=V("sampled"),motionInterpretation=C("kinematic-translation-only"),
+        trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=V("sampled"),motionInterpretation=motion_kind,
         collisionClaimed=C(False),playback=R(repeat=C(False),requested=I("/playback")),empiricalAcceptance=C("pending")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",acquisition_state=C("finite-observed-kinematic-candidate"))
     setup=[
@@ -104,17 +147,18 @@ def build(namespace,plan,operations):
         ("sampled",admitted(actual_ordinary(V("knots"),G(clip_response,"/system")))),
         ("validated",Require(Both(Q("eq",G(V("sampled"),"/system"),G(clip_response,"/system")),
             Q("eq",G(V("sampled"),"/frame"),G(scene,"/frame")),
-            Q("in",G(V("sampled"),"/domain/quantity"),C(["translation-displacement","component-origin-translation"])),
             Q("eq",Map(plot,G(row,"/time")),V("knots")),every(plot,Both(
-            Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),C(3))))),
-            C(True),"compatible 3-axis original displacement in the exact scene frame and source clock")),
+            Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),T(angular,C(1),C(3))))),
+            T(angular,angular_domain,Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),
+                Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]]))))),
+            C(True),"compatible original translation or signed fixed-origin hinge in the exact scene frame and clock")),
         ("timeline",timeline),("animated",Merge(scene,R(timeline=V("timeline")))),
     ]
     if staged:
         from .spatial_finite_motion_continuation import continuation
         prepared=L(setup,R(scene=V("animated"),restScene=V("sourceScene"),knots=V("knots"),duration=span,
             system=G(V("sampled"),"/system"),frame=G(V("sampled"),"/frame"),
-            units=G(V("sampled"),"/units"),domain=G(V("sampled"),"/domain"),view=view))
+            units=G(V("sampled"),"/units"),domain=G(V("sampled"),"/domain"),motionInterpretation=motion_kind,view=view))
         renew=admitted(actual_ordinary(C([]),V("system")))
         return continuation(namespace,plan,entries,f,prepared,renew)
     body=L(setup+[

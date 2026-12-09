@@ -75,7 +75,7 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
         frameCount=G(state,"/frameCount"),duration=render_duration),
         construction=R(scene=G(state,"/prepared/scene"),sourceTimes=G(state,"/prepared/knots"),frameJournal=journal_rows,
             sourcePins=G(state,"/prepared/scene/timeline/sourcePins"),playback=playback,collisionClaimed=C(False),
-            motionInterpretation=C("kinematic-translation-only"),empiricalAcceptance=C("pending"),
+            motionInterpretation=G(state,"/prepared/motionInterpretation",C("kinematic-translation-only")),empiricalAcceptance=C("pending"),
             inspectionEndpoint=G(V("terminal"),"/metadata"),conventionalEncoding=G(V("encoded"),"/metadata")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",
         acquisition_state=C("finite-observed-kinematic-candidate"))
