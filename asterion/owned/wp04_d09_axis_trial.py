@@ -24,7 +24,7 @@ def _seen(step,pointer):
 
 
 def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,construct_settings,reconstruction_settings,
-                       readers,truth,equation_tolerances,owner_policy,max_input_bytes):
+                       readers,truth,equation_tolerances,owner_policy,max_input_bytes,provisional_reconstruction):
     """Compile the real enrolled camera/geometry chain, never inject evaluator truth.
 
     Actual original bytes are independently opened from their native owner.
@@ -52,10 +52,21 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
     if (not isinstance(accepted_assembly,dict) or accepted_assembly.get("schema")!="asterion.native-axis-assembly/1"
             or not isinstance(accepted_assembly.get("components"),list) or not isinstance(accepted_assembly.get("radialInterfaces"),list)):
         _fail("actual metric axis assembly must supply editable independently measurable native parts")
+    forbidden={"revision","nativeInputs","nativeSurfaceCorrection","directDepthConstruction","solidReconstruction"}
     if (not isinstance(construct_settings,dict) or set(construct_settings)!={"seed"}
-            or not isinstance(reconstruction_settings,dict) or "seed" not in reconstruction_settings or
-            {"revision","nativeInputs","nativeSurfaceCorrection","directDepthPreset","directDepthConstruction","solidReconstruction"}&reconstruction_settings.keys()):
-        _fail("positive and adverse use the same owned seed; reconstruction only uses its actual original library")
+            or not isinstance(reconstruction_settings,dict) or "seed" not in reconstruction_settings
+            or forbidden&reconstruction_settings.keys() or not isinstance(provisional_reconstruction,dict)
+            or set(provisional_reconstruction)!={"preset","withheldSourceObjects"}):
+        _fail("positive and adverse use the same owned seed; reconstruction only uses enrolled depth controls and actual originals")
+    resolved_preset=reconstruction_settings.get("directDepthPreset")
+    provisional_preset=provisional_reconstruction["preset"]
+    withheld=provisional_reconstruction["withheldSourceObjects"]
+    if (not all(isinstance(v,str) and v and v not in {"auto","selected-depth"}
+                for v in (resolved_preset,provisional_preset))
+            or resolved_preset==provisional_preset or not isinstance(withheld,list) or not withheld
+            or not all(isinstance(v,str) and v for v in withheld) or len(set(withheld))!=len(withheld)):
+        _fail("the two actual independently enrolled depth presets must preserve the provisional/selection boundary")
+    withheld=set(withheld)
     depth=deepcopy(truth)
     reference=depth.get("wp04DepthReconstruction")
     if not isinstance(reference,dict) or not isinstance(reference.get("captures"),list) or len(reference["captures"])!=len(captures) or type(reference.get("maximumBytes")) is not int:
@@ -63,6 +74,9 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
     roles=set();ids=set();hashes=set()
     stage=[]
     pinned=[]
+    provisional_handles=[]
+    provisional_fit=set()
+    actually_withheld=set()
     attached="d09-attach-depth"
     for index,(source,witness) in enumerate(zip(captures,reference["captures"],strict=True)):
         if (not isinstance(source,dict) or set(source)!={"object","sha256","bytes","role"}
@@ -84,8 +98,19 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
         # The independently hashed source read is an explicit dependency of
         # this invocation, without passing raw truth or reference ray data.
         pinned[-1]["object"]=_seen(name,"/resource")
-    if roles!={"fit","heldout"}:
-        _fail("constructive depth and independent checking depth must be separate")
+        if source["object"] in withheld:
+            if source["role"]!="heldout":
+                _fail("an original used for constructive fitting cannot become the withheld interior evidence")
+            actually_withheld.add(source["object"])
+        else:
+            provisional_handles.append(pinned[-1])
+            provisional_fit.add(source["role"])
+    if roles!={"fit","heldout"} or provisional_fit!={"fit","heldout"} or actually_withheld!=withheld:
+        _fail("both stages need original partitioned fit and heldout views, with the extra interior originals withheld from stage one")
+    hidden=depth.get("wp04HiddenDepthAlternatives")
+    if not isinstance(hidden,dict) or hidden.get("provisionalStep") not in (None,"reconstruct:0"):
+        _fail("the independent hidden hypotheses must address the actual first native reconstruction")
+    hidden["provisionalStep"]="reconstruct:0"
     constructive={"method":"nativeInvoke","operation":authority["constructOperation"],
         "inputs":{"revision":authority["surfaceRevision"],**deepcopy(construct_settings),"assembly":deepcopy(accepted_assembly)}}
     parts=accepted_assembly["components"]
@@ -113,10 +138,13 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
     depth["wp04D09BracketAdverse"]={"acceptedRequest":deepcopy(constructive),"probedRadiusPointer":roots[0],
         "fixedShaftRadiusPointer":roots[1],"fixedClearancePointer":roots[2],"maximumRequestBytes":min(max_input_bytes,8<<20)}
     reconstruct={"method":"nativeInvoke","operation":authority["reconstructOperation"],"inputs":{
-        **deepcopy(reconstruction_settings),"revision":authority["surfaceRevision"],"directDepthPreset":"selected-depth","nativeInputs":{"depth":pinned}}}
+        **deepcopy(reconstruction_settings),"revision":authority["surfaceRevision"],"nativeInputs":{"depth":pinned}}}
+    provisional=deepcopy(reconstruct)
+    provisional["inputs"]["directDepthPreset"]=provisional_preset
+    provisional["inputs"]["nativeInputs"]["depth"]=provisional_handles
     result=compile_spatial_qualification("D09",stages={
         "depth":stage,"construct":[{"request":constructive}],"adverse":[{"request":adverse,"expectedError":"E_EVIDENCE"}],
-        "reconstruct":[{"request":reconstruct}]},
+        "reconstruct":[{"request":provisional},{"request":reconstruct}]},
         exports={name:{"kind":"inline-codec","pointer":"/result/artifacts/0"}
                  for name in ("constructed-glb","reconstructed-glb")},
         readers=readers,truth=depth,equation_tolerances=equation_tolerances,owner_policy=owner_policy,
