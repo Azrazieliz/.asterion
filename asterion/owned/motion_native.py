@@ -836,22 +836,53 @@ def character_scene_function():
 
 def editable_character_scene_function():
     """Clip frozen, inferred native anatomy for spatial use, not for unproved skinning."""
+    from ..knowledge_character_edit_publication import (
+        ADJUSTED_ATTACHMENT_DOMAIN,ADJUSTED_GEOMETRY_DOMAIN,ADJUSTMENT_DOMAIN,SLOT_POINTER,SLOT_SCHEMA,SPATIAL_SCHEMA,
+    )
     selection=var("selection")
     pin=var("pinnedEditableCharacter")
     selected=var("editableCharacterSelection")
     candidate=var("editableCharacterCandidate")
     asset=var("editableCharacterAsset")
+    adjusted=var("selectedOwnerAdjusted")
+    sealed=var("editableCharacterSealed")
+    revised=get(sealed,"/body/adjustment")
+    base=get(sealed,"/body/original")
+    revised_geometry={"op":"digest","domain":ADJUSTED_GEOMETRY_DOMAIN,"value":get(revised,"/asset")}
+    revised_attachment={"op":"digest","domain":ADJUSTED_ATTACHMENT_DOMAIN,"value":record(geometry=revised_geometry,
+        original=get(base,"/attachmentCorrespondenceDigest"),rigTransferred=const(False))}
+    revised_candidate=record(schema=const("asterion.character-editable-reconstructed-body/1"),
+        state=const("editable-original-bound-inferred-native-body"),canonicalMutation=const(False),receiverTrainingRequired=const(False),
+        rigState=const("not-substituted-by-editable-frozen-body"),asset=get(revised,"/asset"),
+        bindingGeometryDigest=revised_geometry,attachmentCorrespondenceDigest=revised_attachment,appearanceCoverage=get(base,"/appearanceCoverage"),
+        reconstructionIdentity=record(**{key:get(base,"/"+key) for key in
+            ("characterForm","frame","registeredPoseSha256","bareConfigurationSha256")}))
     return function(["selection"],bind([
         ("editableCharacterSelection",get(selection,"/spatialSceneSource",selection)),
         ("pinnedEditableCharacter",get(selected,"/handle")),
+        ("selectedOwnerAdjusted",compare("eq",get(selected,"/schema"),const(SPATIAL_SCHEMA))),
         ("editableCharacterScope",require(and_(
-            compare("eq",get(selected,"/schema"),const("asterion.character-editable-frozen-spatial-source/1")),
+            compare("in",get(selected,"/schema"),const(["asterion.character-editable-frozen-spatial-source/1",SPATIAL_SCHEMA])),
             compare("ne",get(pin,"/revision"),const("self"))),const(True),"exact-previous-immutable-editable-K01-source")),
         ("editableCharacterRecord",{"op":"native.query","request":scoped_request(pin,operation=const("get"),kind=const("objects"),
-            id=get(pin,"/object"),pointer=const("/payload/diagnostics/independentBodyCompletionCandidate/editableBody"))}),
-        ("editableCharacterCandidate",get(at(require(and_(get(var("editableCharacterRecord"),"/complete"),
+            id=get(pin,"/object"),pointer=branch(adjusted,const(SLOT_POINTER),
+                const("/payload/diagnostics/independentBodyCompletionCandidate/editableBody")))}),
+        ("editableCharacterSealed",get(at(require(and_(get(var("editableCharacterRecord"),"/complete"),
             compare("eq",length(get(var("editableCharacterRecord"),"/records")),const(1))),
             get(var("editableCharacterRecord"),"/records"),"one-entire-original-bound-K01-reconstruction"),const(0)),"/value")),
+        ("editableCharacterCandidate",branch(adjusted,require(and_(
+            compare("eq",get(sealed,"/schema"),const(SLOT_SCHEMA)),
+            compare("eq",get(sealed,"/state"),const("retained-owner-adjusted-inferred-body")),
+            compare("eq",get(sealed,"/digest"),get(selected,"/candidateDigest")),
+            compare("eq",{"op":"digest","domain":ADJUSTMENT_DOMAIN,"value":get(sealed,"/body")},get(sealed,"/digest")),
+            compare("eq",get(sealed,"/body/originalRigUnchanged"),const(True)),
+            compare("eq",get(sealed,"/body/editedShapeIsNotNewObservation"),const(True)),
+            compare("eq",get(revised,"/editReceipts/originalMeasuredAtomsUnchanged"),const(True)),
+            compare("eq",get(revised,"/independentGeometryChecks/intersection"),const(False)),
+            compare("eq",get(revised,"/asset/geometryProvenance/originalObservationsReverified"),const(False)),
+            compare("eq",get(revised,"/empiricalAcceptance"),const("pending")),
+            compare("eq",get(revised,"/canonicalMutation"),const(False))),
+            revised_candidate,"signed-original-bound-adjustment-reopens-without-rebinding-the-original-rig"),sealed)),
         ("editableCharacterAsset",require(and_(
             compare("eq",get(candidate,"/schema"),const("asterion.character-editable-reconstructed-body/1")),
             compare("eq",get(candidate,"/state"),const("editable-original-bound-inferred-native-body")),
@@ -869,14 +900,14 @@ def editable_character_scene_function():
                 for key in ("characterForm","registeredPoseSha256","bareConfigurationSha256")],
             *[compare("eq",get(candidate,"/"+key),get(selected,"/"+key))
                 for key in ("bindingGeometryDigest","attachmentCorrespondenceDigest")],
-            compare("eq",{"op":"digest","domain":"K01-retained-editable-reconstructed-body/v1","value":candidate},
-                get(selected,"/candidateDigest"))),get(candidate,"/asset"),"same-original-K01-geometry-and-diffuse-without-invented-skin")),
+            branch(adjusted,const(True),compare("eq",{"op":"digest","domain":"K01-retained-editable-reconstructed-body/v1","value":candidate},
+                get(selected,"/candidateDigest")))),get(candidate,"/asset"),"same-original-K01-geometry-and-diffuse-without-invented-skin")),
     ],merge(asset,record(nativeCharacterSource=record(namespace=get(pin,"/namespace"),revision=get(pin,"/revision"),
         object=get(pin,"/object"),candidateDigest=get(selected,"/candidateDigest"),
         bindingGeometryDigest=get(candidate,"/bindingGeometryDigest"),
         attachmentCorrespondenceDigest=get(candidate,"/attachmentCorrespondenceDigest"),rigCatalogDigest=const(None),
         appearanceCoverage=get(candidate,"/appearanceCoverage"),reconstructionIdentity=get(candidate,"/reconstructionIdentity"),
-        affectsPose=const(False),measuredWholeBodyClaim=const(False),receiverTrainingRequired=const(False))))))
+        ownerAdjustedFrozenGeometry=adjusted,affectsPose=const(False),measuredWholeBodyClaim=const(False),receiverTrainingRequired=const(False))))))
 
 def character_scene_supplement_function(limits):
     """Assemble native authored cloth/environment without replacing K01 geometry."""

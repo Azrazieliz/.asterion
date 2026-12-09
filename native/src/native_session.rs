@@ -1431,7 +1431,8 @@ impl operative::conversation::EditAuthority for NativeEditAuthority<'_>{
             if result["complete"]!=true||result["valid"]!=true{return Err("E_PENDING: required native reconciliation witness".into());}
             // The owned K01 reconciliation acquired actual original-bound
             // content for a portable signed record, not a local preview.
-            if operation=="character.surface.reconcile-reconstructed-semantics"&&result["sourceDerivedExport"]==true{
+            if (operation=="character.surface.reconcile-reconstructed-semantics"&&result["sourceDerivedExport"]==true)
+                ||(operation=="character.surface.reconcile-inferred-reconstruction-adjustment"&&result["derivedAdjustment"]==true){
                 self.session.check_output_retention(&invocation["dependencies"],"export",self.cancel.as_ref())?;
             }
             let returned=crate::native_program::value_bytes(&invocation,budget.limits.memory_bytes,0)?;

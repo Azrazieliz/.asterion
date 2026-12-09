@@ -6,11 +6,23 @@ from asterion.owned.contracts import OwnedFault
 
 
 class InstalledCharacterOperations:
+    namespace="fixture-character"
+
     def __init__(self):
         self.operations = {}
+        self.data = {}
+        self.objects = {}
 
-    def program(self, name, program, contract):
+    def program(self, name, program, contract, **flags):
         self.operations[name] = program, contract
+
+    def identity(self, key):
+        return self.namespace+":"+key
+
+    def object(self, name, kind, payload, **flags):
+        key=self.identity(name)
+        self.objects[key]={"type":kind,"payload":payload,**flags}
+        return key
 
 
 def nodes(value):
@@ -140,6 +152,28 @@ def test_editable_character_read_reopens_same_record_for_native_choice_and_adjus
     assert "asterion.character-export-editable-reconstruction/1" in list(nodes(export))
     assert "nativeExactBodyChanged" in export_contract["outputs"]
     assert "not-substituted-by-editable-frozen-body" in list(nodes(spatial))
+    from asterion.knowledge_character_edit_publication import (
+        ADJUSTED_ATTACHMENT_DOMAIN,ADJUSTED_GEOMETRY_DOMAIN,ADJUSTMENT_DOMAIN,READ,RECONCILE,SLOT_POINTER,SPATIAL_SCHEMA,STAGE,
+    )
+    stage,_=operations.operations[STAGE]
+    reconcile,_=operations.operations[RECONCILE]
+    reopen,reopen_contract=operations.operations[READ]
+    for executable in (stage,reconcile,reopen):
+        _validate_program(executable,set())
+    assert operations.data["mandatoryReconciliation"]==[RECONCILE]
+    slot=operations.data["retainedInferredReconstructionAdjustment"]["record"]
+    assert operations.objects[slot]["evidence"]==("original-attached-result",)
+    assert reopen_contract==contract
+    assert "owner-adjustment-request" in list(nodes(stage))
+    assert "no-caller-body-buffer-or-side-effect-in-inferred-edit" in list(nodes(reconcile))
+    assert "geometry.complete-character-surface" in list(nodes(reconcile))
+    assert EDITABLE_BODY_POINTER in list(nodes(reconcile))
+    assert "originalMeasuredAtomsUnchanged" in "/".join(x for x in nodes(reconcile) if isinstance(x,str))
+    assert all(x.get("op") not in ("geometry.complete-character-surface","native.invoke") for x in nodes(reopen) if isinstance(x,dict))
+    assert SLOT_POINTER in list(nodes(spatial)) and SPATIAL_SCHEMA in list(nodes(spatial))
+    for expected in (ADJUSTED_GEOMETRY_DOMAIN,ADJUSTED_ATTACHMENT_DOMAIN,ADJUSTMENT_DOMAIN):
+        assert any(x.get("domain")==expected for x in nodes(reopen) if isinstance(x,dict))
+        assert any(x.get("domain")==expected for x in nodes(spatial) if isinstance(x,dict))
     grant["candidate"]["revision"]="self"
     with pytest.raises(OwnedFault,match="exact immutable"):
         install_editable_reconstructed_body(operations,form,{"original-attached-result"})

@@ -504,10 +504,12 @@ def install_editable_reconstructed_body(assembly, character, authorized):
             registeredPoseSha256=C(grant["registeredPoseSha256"]),bareConfigurationSha256=C(grant["bareConfigurationSha256"])),
         source=R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
-    assembly.program("character.surface.read-editable-reconstruction",program,
-        ordinary_contract("character","surface-read-editable-reconstruction",["request"],["state","asset",
-            "bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence","inferredEditRegions",
-            "appearanceCoverage","reconstructionIdentity","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+    editable_contract=ordinary_contract("character","surface-read-editable-reconstruction",["request"],["state","asset",
+        "bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence","inferredEditRegions",
+        "appearanceCoverage","reconstructionIdentity","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])
+    assembly.program("character.surface.read-editable-reconstruction",program,editable_contract)
+    from .knowledge_character_edit_publication import install_publication
+    install_publication(assembly,grant,read,handle,form,editable_contract)
     edit=Program(L([("body",read)],{"op":"geometry.complete-character-surface","request":Merge(I("/request"),
         R(schema=C("asterion.character-edit-inferred-reconstruction/1"),candidate=body)),
         "policy":R(candidateDigest=C(grant["candidateDigest"]))}))
