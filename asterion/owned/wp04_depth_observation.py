@@ -599,6 +599,7 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
         fail("D09 unresolved alternative was not retained as an actual provisional non-exportable native result")
     modes={
         "local-hidden-wall-offset-with-fixed-measured-faces":("candidateOffsets","offsetMetres","selectedOffsetMetres"),
+        "generated-harmonic-hidden-continuation":("candidateAlternatives","id","selectedCandidate"),
         "local-vector-hidden-displacement-with-fixed-measured-faces":("candidateAlternatives","id","selectedCandidate"),
         "local-hidden-topology-patches-with-fixed-measured-faces":("candidateAlternatives","id","selectedCandidate"),
     }
@@ -625,7 +626,11 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
             or old.get("selectionCaptures")!=[]
             or new.get("selectionAuthority")!="bounded-original-selection-comparison"):
         fail("D09 original candidate was selected before actual independent interior observations were admitted")
-    state_set={"compatible","incompatible-topology-or-base-originals","incompatible-selection-originals"}
+    state_set={"compatible","incompatible-topology-or-base-originals","incompatible-base-originals",
+               "incompatible-selection-originals","unresolved-original-comparison"}
+    harmonic=old["mode"]=="generated-harmonic-hidden-continuation"
+    if harmonic:
+        state_set.add("duplicate-realized-geometry")
     is_topology="topology-patches" in old["mode"]
     if is_topology:
         state_set.update(("compatible-awaiting-independent-cavity-originals","compatible-awaiting-independent-nested-originals"))
@@ -640,6 +645,28 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
         new_recipe={k:v for k,v in new["recipe"].items() if k not in optional_selection}
         if old_recipe!=new_recipe:
             fail("D09 actual selection changed original frozen hypothesis geometry")
+        channel=old_recipe.get("schema")=="asterion.hidden-solid-channel-families/1"
+        if harmonic or channel:
+            if old_recipe.get("schema")!=("asterion.hidden-solid-harmonic-families/1" if harmonic else "asterion.hidden-solid-channel-families/1"):
+                fail("D09 actual generator did not match the signed hypothesis family")
+            a,b=old.get("producer"),new.get("producer")
+            if not isinstance(a,dict) or a!=b or a.get("selectionOriginalsUsedForProposal") is not False:
+                fail("D09 held-out captures may select but must not generate the hidden candidates")
+            if type(new.get("unresolvedOriginalComparisons")) is not int or new["unresolvedOriginalComparisons"]!=0:
+                fail("D09 generated shape cannot be selected while an original comparison is unresolved")
+            if harmonic:
+                iterations=old_recipe.get("maximumIterations")
+                if (type(iterations) is not int or not 1<=iterations<2**63 or
+                        a.get("completedIterations")!=iterations or a.get("topologyChange") is not False or
+                        a.get("method")!="fixed-collar-underrelaxed-discrete-harmonic-continuation" or
+                        any(type(a.get(k)) is not int or a[k]<=0 for k in ("activeUnobservedVertices","retainedMeasuredNeighbourVertices"))):
+                    fail("D09 generated displacement did not retain the actual measured collar and bounded search")
+                schedule={0,iterations}|{1<<i for i in range(iterations.bit_length()) if (1<<i)<iterations}
+            else:
+                collar=a.get("originalCollarVertices")
+                if (a.get("method")!="oriented-two-rim-inset-and-cyclic-minimum-cost-zipper" or a.get("actualCandidates")!=2 or
+                        not isinstance(collar,list) or len(collar)!=2 or any(type(n) is not int or n<3 for n in collar)):
+                    fail("D09 generated channel did not preserve the two actual source collar rings")
     def identifier(value):
         if id_key=="offsetMetres":
             return number(value)
@@ -657,6 +684,9 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
                 fail("D09 actual candidate description is malformed")
             key=identifier(row.get(id_key))
             state=row.get("state")
+            if harmonic and (type(row.get("iterations")) is not int or row["iterations"] not in schedule
+                             or key!=f"harmonic:{row['iterations']}"):
+                fail("D09 candidate identity disagrees with its exact scheduled native continuation")
             if key in result or not isinstance(state,str) or state not in state_set:
                 fail("D09 native study has duplicate or malformed hidden hypotheses")
             signature=None
@@ -673,6 +703,10 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
                     fail("D09 named hidden candidate has an invalid laminar shell signature")
                 signature=(*topology,cavities,islands,forest)
             result[key]=(state,signature)
+        if harmonic and len(result)!=len(schedule):
+            fail("D09 generated search omitted part of its signed continuation schedule")
+        if id_key=="id" and channel and set(result)!={"preserved-caps","native-channel"}:
+            fail("D09 generated channel must compare the exact retained caps and the generated tunnel")
         return result
     old_alts,new_alts=map(hypotheses,(old,new))
     before={n for n,(s,_) in old_alts.items() if s.startswith("compatible")}
@@ -684,6 +718,9 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
             or any(new_alts[n][0]!="incompatible-selection-originals" for n in before-after)
             or any(old_alts[n][1]!=new_alts[n][1] for n in before)):
         fail("D09 actual held-out interior did not resolve exactly one member of the same original candidate family")
+    if harmonic and (type(new.get("originallyContradictedAlternatives")) is not int or
+                     new["originallyContradictedAlternatives"]<len(before-after)):
+        fail("D09 original rays did not positively contradict the competing generated displacement")
     topology=new_alts[selected][1] if is_topology else None
     if topology is not None and not any(old_alts[name][1]!=topology for name in before-after):
         fail("D09 topology selection did not disprove a genuinely distinct original topology")

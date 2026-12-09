@@ -40,9 +40,6 @@ pub(super) fn split(
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
     let indices=array(&spec["selectionDepthSources"])?;
-    if (spec["schema"]==HARMONIC_FAMILY||spec["schema"]==HIDDEN_CHANNEL_FAMILY)&&indices.is_empty(){
-        return Err("E_EVIDENCE: generated hidden geometry requires separate original selection evidence".into());
-    }
     if (spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY)&&indices.len()<2{
         return Err("E_EVIDENCE: enclosed void comparison requires two separately enrolled selecting originals".into());
     }
@@ -269,8 +266,8 @@ pub(super) fn apply(
         let generated=spec["schema"]==HARMONIC_FAMILY;
         let schedule;
         let variants:&[Value]=if generated{
-            if spec.as_object().is_none_or(|v|v.len()!=7)||selection.samples.is_empty()&&selection.rays.is_empty(){
-                return Err("E_EVIDENCE: signed local harmonic support and independent original selection".into());
+            if spec.as_object().is_none_or(|v|v.len()!=7){
+                return Err("E_EVIDENCE: exact signed local harmonic support and selection partition".into());
             }
             let maximum=count(&spec["maximumIterations"])?;
             if maximum==0{return Err("E_RANGE: positive bounded hidden continuation iteration count".into());}
@@ -641,8 +638,17 @@ mod future_hidden_completion_fixtures{
         let mut selection=Evidence{samples:vec![observed],rays:vec![],reports:vec![]};
         let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(1.);
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let mut cold_spec=spec.clone();
+        cold_spec["selectionDepthSources"]=json!([]);
+        let mut cold=original.clone();
+        let provisional=apply(&mut cold,&cold_spec,&base,&Evidence{samples:vec![],rays:vec![],reports:vec![]},
+            domain,&json!("registered"),&p,&mut b,&c)?;
+        assert_eq!(cold,original);
+        assert_eq!(provisional["compatibleCount"],2);
+        assert!(!resolved(&provisional));
         let mut actual=original.clone();
         let selected=apply(&mut actual,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
+        assert_eq!(selected["producer"],provisional["producer"]);
         assert_eq!(selected["selectedCandidate"],"harmonic:1");
         assert_eq!(selected["originallyContradictedAlternatives"],1);
         assert_eq!(selected["producer"]["selectionOriginalsUsedForProposal"],false);

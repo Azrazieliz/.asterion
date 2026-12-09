@@ -541,9 +541,6 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         if spec.as_object().is_none_or(|x|x.len()!=if generated{6}else{5}){
             return Err("E_SCOPE: exact source-bound hidden topology family".into());
         }
-        if generated&&selection.samples.is_empty()&&selection.rays.is_empty(){
-            return Err("E_EVIDENCE: generated hidden channel requires separate original selection evidence".into());
-        }
         let max_depth=if spec["schema"]==HIDDEN_LAMINAR_FAMILY{usize::MAX}
             else if spec["schema"]==HIDDEN_CAVITY_FAMILY{1}else{0};
         let component=&extracted["component"];

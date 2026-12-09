@@ -332,8 +332,8 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
         if schema==channel_schema:
             inset=scalar(raw["insetFraction"])
             chord=scalar(raw["maximumConnectorChordMetres"])
-            if not depth_indices or not 0.<inset<1. or not 0.<chord:
-                fail(fault,"Generated hidden channel needs a finite inset scope, metric connector bound and original held-out selection")
+            if not 0.<inset<1. or not 0.<chord:
+                fail(fault,"Generated hidden channel needs a finite inset scope and metric connector bound")
             return {"schema":"asterion.hidden-solid-channel-families/1","baseBindingGeometryDigest":pin,
                 "replaceFaces":indices[:],"insetFraction":inset,"maximumConnectorChordMetres":chord,
                 "selectionDepthSources":depth_indices}
@@ -359,8 +359,8 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
     if schema=="asterion.character-hidden-metric-harmonic-families/1":
         maximum=scalar(raw["maximumDisplacementMetres"])
         iterations=raw["maximumIterations"]
-        if not depth_indices or not 0.<maximum or type(iterations) is not int or not 1<=iterations<2**63:
-            fail(fault,"Generated hidden continuation needs a physical displacement grant, bounded work and original held-out selection")
+        if not 0.<maximum or type(iterations) is not int or not 1<=iterations<2**63:
+            fail(fault,"Generated hidden continuation needs a physical displacement grant and bounded work")
         return {"schema":"asterion.hidden-solid-harmonic-families/1",**support(raw),
             "maximumDisplacementMetres":maximum,"maximumIterations":iterations,"selectionDepthSources":depth_indices}
     if schema=="asterion.character-hidden-metric-displacement-families/1":

@@ -234,3 +234,48 @@ def test_d09_original_free_depth_detects_closed_coplanar_overlap_and_filled_orig
     assert not any(_free_segment_enters_triangle(inside,heading,Fraction(1,4),face) for face in faces)
     assert not _original_free_space_origin(inside,shells,lambda:budget.charge(work=512))
     assert _original_free_space_origin((-1,-1,-1),shells,lambda:budget.charge(work=512))
+
+
+@pytest.mark.parametrize("defect",(None,"wrong-schedule","unresolved","selection-fit","moved-collar","no-contradiction"))
+def test_d09_reopens_the_same_generated_harmonic_family_after_original_selection(defect):
+    from asterion.owned.wp04_depth_observation import observe_hidden_alternatives
+
+    old={"mode":"generated-harmonic-hidden-continuation","canonicalFact":False,
+         "recipe":{"schema":"asterion.hidden-solid-harmonic-families/1","maximumIterations":1,
+                   "centreMetres":[.5,.5,.75],"selectionDepthSources":[]},
+         "producer":{"method":"fixed-collar-underrelaxed-discrete-harmonic-continuation",
+                     "completedIterations":1,"activeUnobservedVertices":4,
+                     "retainedMeasuredNeighbourVertices":4,"topologyChange":False,
+                     "selectionOriginalsUsedForProposal":False},
+         "selectionAuthority":"unresolved","selectedCandidate":None,"selectionCaptures":[],
+         "unresolvedOriginalComparisons":0,"compatibleCount":2,"originallyContradictedAlternatives":0,
+         "candidateAlternatives":[{"id":f"harmonic:{i}","iterations":i,"state":"compatible"} for i in range(2)]}
+    new=deepcopy(old)
+    new["recipe"]["selectionDepthSources"]=[2]
+    new.update(selectionAuthority="bounded-original-selection-comparison",selectedCandidate="harmonic:1",
+               selectionCaptures=[{"sha256":"held-out-pin","partition":"heldout"}],compatibleCount=1,
+               originallyContradictedAlternatives=1)
+    new["candidateAlternatives"][0]["state"]="incompatible-selection-originals"
+    if defect=="wrong-schedule":
+        new["candidateAlternatives"][1]["iterations"]=2
+    elif defect=="unresolved":
+        new["unresolvedOriginalComparisons"]=1
+    elif defect=="selection-fit":
+        old["producer"]["selectionOriginalsUsedForProposal"]=new["producer"]["selectionOriginalsUsedForProposal"]=True
+    elif defect=="moved-collar":
+        new["recipe"]["centreMetres"][0]=.6
+    elif defect=="no-contradiction":
+        new["originallyContradictedAlternatives"]=0
+
+    def result(study):
+        return {"geometry":{"hiddenCompletionStudies":[{"component":"registered","study":study}]}}
+    provisional=result(old)
+    provisional["geometry"].update(exportAvailable=False,reconstructionStatus="provisional-hidden-completion")
+    native={"steps":{"reconstruct:0":{"result":provisional},"reconstruct":{"result":result(new)}}}
+    truth={"provisionalStep":"reconstruct:0","provisional":"/geometry","resolved":"/geometry","component":"registered"}
+    args=(native,truth,[{"role":"heldout","sha256":"held-out-pin"}],Budget(1<<20,10_000,0))
+    if defect:
+        with pytest.raises(OwnedFault):
+            observe_hidden_alternatives(*args)
+    else:
+        assert observe_hidden_alternatives(*args)["selectedBoundedCandidate"]=="harmonic:1"
