@@ -1,11 +1,11 @@
 """Direct K01 native Character body and selected element reuse by the E03 producer."""
 from __future__ import annotations
 
-from ..knowledge_providers import Both,C,Call,G,I,L,Len,Merge,Program,Q,R,Require,T,V,ordinary_contract
+from ..knowledge_providers import Both,C,Call,G,I,L,Len,Merge,Program,Q,R,Require,T,V
 from .geometry_surface_native import surface_policy
 from .motion_native import (character_element_selection_set_function,character_scene_function,
     character_scene_supplement_function,editable_character_scene_function,retained_character_element_functions)
-from .production_native import native_invocation,native_result,uuid_functions
+from .production_native import native_invocation,native_result,scoped_request,uuid_functions
 
 
 def character_geometry_slots():
@@ -19,7 +19,7 @@ def inherited_character_geometry_program(namespace,plan,operations):
     limits=plan["surface_limits"]
     f=uuid_functions()
     # Pure portable terms shared with E04, with no E04 file/runtime dependency.
-    from .character_scene_cooperation import invoke_character_cooperation
+    from .character_scene_cooperation import character_diffuse_view_contract,invoke_character_cooperation
     f["motion.invoke-native-character-scene"]=invoke_character_cooperation()
     f["motion.invoke-editable-character-scene"]=invoke_character_cooperation(frozen=True)
     f["motion.read-native-character-scene"]=character_scene_function()
@@ -30,10 +30,52 @@ def inherited_character_geometry_program(namespace,plan,operations):
     def invoke(ident, **inputs):
         return G(native_invocation(namespace,entries[ident],R(**inputs)),"/result")
     rigged=I("/nativeCharacterScene");frozen=I("/nativeEditableCharacterScene");elements=I("/nativeCharacterElements")
+    offered=G(I(""),"/nativeCharacterPortableView",C(None))
+    projection=Q("ne",offered,C(None))
     chosen=V("character")
     source=G(chosen,"/nativeCharacterSource")
+    # The projected GLB is intentionally not an authoritative replacement
+    # for E03's exact editable native mesh. Only the K01 owner's same signed
+    # candidate may supply the separately verified conventional view.
+    portable=V("portable")
+    view=G(portable,"/result")
+    signed=G(view,"/source")
+    validator=T(Q("eq",G(source,"/ownerAdjustedFrozenGeometry"),C(True)),
+        C("character.surface.export-adjusted-reconstruction"),C("character.surface.export-editable-reconstruction"))
+    portable_view=L([
+        ("projectionScope",Require(Both(Q("eq",rigged,C(None)),Q("eq",elements,C(None)),
+            Q("eq",G(offered,"/namespace"),G(source,"/namespace")),Q("eq",G(offered,"/revision"),G(source,"/revision")),
+            Q("ne",G(offered,"/revision"),C("self")),Q("eq",G(offered,"/operation"),validator)),
+            C(True),"bounded diffuse export choice must belong to the same frozen K01 and original or adjusted scene")),
+        ("portable",{"op":"native.invoke","request":scoped_request(offered,operation=validator,
+            expectedProfile=C("K01"),expectedRequiredContract=C(character_diffuse_view_contract()),
+            inputs=R(request=R(candidateDigest=G(source,"/candidateDigest"))))}),
+    ],Require(Both(Q("eq",G(portable,"/namespace"),G(source,"/namespace")),
+        Q("eq",G(portable,"/revision"),G(source,"/revision")),
+        Q("eq",G(view,"/state"),C("conventional-diffuse-view-independently-reopened")),
+        Q("eq",G(view,"/nativeExactBodyChanged"),C(False)),Q("eq",G(view,"/canonicalMutation"),C(False)),
+        Q("eq",G(view,"/empiricalAcceptance"),C("pending")),
+        Q("eq",G(signed,"/candidateDigest"),G(source,"/candidateDigest")),
+        Q("eq",G(signed,"/bindingGeometryDigest"),G(source,"/bindingGeometryDigest")),
+        Q("eq",G(signed,"/attachmentCorrespondenceDigest"),G(source,"/attachmentCorrespondenceDigest")),
+        Q("eq",G(view,"/artifact/mime"),C("model/gltf-binary")),
+        Q("eq",G(view,"/verification/decodedDerivedMeshIsNotAuthoritativeGeometry"),C(True))),
+        R(encoded=G(view,"/artifact"),proof=G(view,"/verification"),source=signed),
+        "exact owner-granted projection is independently reopened and bounded for this unchanged native candidate"))
     policy=C(surface_policy(plan["surface_preparation"]))
     allowed_elements=["asterion.e04-k01-native-element-selection/1","asterion.e04-k01-native-element-selection-set/1"]
+    def result_for(preview):
+        settings={**plan,"kind":"native-character-diffuse-view"} if preview else plan
+        return native_result("E03",namespace,settings,payload=Merge(V("asset"),R(nativeStateRetained=C(True),
+                conventionalPurpose=C("bounded-unlit-diffuse-preview" if preview else "editable-interchange"),
+                reconstructionStatus=C("direct-editable-Character-source"),independentGeometryVerification=C("pending-qualification"))),
+            construction=R(asset=V("asset"),surfaceSourceAsset=V("original"),surfaceProducer=C(plan["operation"]),
+                surfacePreparation=G(V("prepared"),"/observations"),surfaceRequirements=V("requirements"),exportVerification=V("observed"),
+                rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),nativeCharacterSource=source,
+                nativeCharacterSupplements=G(chosen,"/nativeCharacterSupplements",C([])),depthSources=C([]),
+                receiverTrainingRequired=C(False),canonicalMutation=C(False),learnedProposalUsed=C(False),
+                epistemic=C("direct native Character inheritance; original authority remains with K01"),empiricalAcceptance=C("pending")),
+            encoded=V("encoded"),format_="glb",medium="media:mesh",acquisition_state=C("direct_native_Character_candidate"))
     body=L([
         ("select",Require(Q("ne",Q("eq",rigged,C(None)),Q("eq",frozen,C(None))),C(True),
             "select exactly one independent measured-rig or frozen K01 source")),
@@ -54,21 +96,24 @@ def inherited_character_geometry_program(namespace,plan,operations):
             Q("eq",G(V("prepared"),"/ownedGeometryRefitted"),C(False))),G(V("prepared"),"/asset"),
             "actual Character geometry must reopen without remeshing, skin replacement or receiver fitting")),
         ("requirements",G(V("prepared"),"/requirements")),
-        ("encoded",invoke("export",media=V("asset"))),
+        ("projection",T(projection,portable_view,C(None))),
+        ("encoded",T(projection,G(V("projection"),"/encoded"),invoke("export",media=V("asset")))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),
         ("pinned",Require(Q("eq",G(V("encoded"),"/sha256"),G(V("decoded"),"/sourceSha256")),C(True),
             "exact conventional bytes of the direct K01 native result")),
-        ("verification",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),
-            "requirements":V("requirements"),"policy":policy}),
-        ("observed",Require(Q("eq",G(V("verification"),"/state"),C("verified-structure")),
-            V("verification"),"actual inherited editable structure and rig must survive independent conventional reopening")),
-    ],native_result("E03",namespace,plan,payload=Merge(V("asset"),R(nativeStateRetained=C(True),
-            reconstructionStatus=C("direct-editable-Character-source"),independentGeometryVerification=C("pending-qualification"))),
-        construction=R(asset=V("asset"),surfaceSourceAsset=V("original"),surfaceProducer=C(plan["operation"]),
-            surfacePreparation=G(V("prepared"),"/observations"),surfaceRequirements=V("requirements"),exportVerification=V("observed"),
-            rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),nativeCharacterSource=source,
-            nativeCharacterSupplements=G(chosen,"/nativeCharacterSupplements",C([])),depthSources=C([]),
-            receiverTrainingRequired=C(False),canonicalMutation=C(False),learnedProposalUsed=C(False),
-            epistemic=C("direct native Character inheritance; original authority remains with K01"),empiricalAcceptance=C("pending")),
-        encoded=V("encoded"),format_="glb",medium="media:mesh",acquisition_state=C("direct_native_Character_candidate")))
+        ("observed",T(projection,Require(Both(
+            Q("eq",Len(G(V("decoded"),"/parts")),Len(G(V("asset"),"/components"))),
+            Q("eq",Len(G(V("decoded"),"/skins")),C(0)),
+            Q("eq",Len(G(V("decoded"),"/animations")),C(0)),
+            Q("eq",G(V("decoded"),"/document/extras/asterionViewScope"),
+                C("static unlit linear diffuse only; see original-bound face evidence"))),
+            R(state=C("verified-independent-source-face-projection"),sourceSha256=G(V("decoded"),"/sourceSha256"),
+                source=G(V("projection"),"/source"),scope=G(V("projection"),"/proof"),
+                conventionalMeshEqualsNativeEditableTopology=C(False),nativeEditableStateRetained=C(True)),
+            "reopen the exact conventional owner projection rather than calling it edit-equivalent"),
+            L([("verification",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),
+                "requirements":V("requirements"),"policy":policy})],
+                Require(Q("eq",G(V("verification"),"/state"),C("verified-structure")),
+                    V("verification"),"actual inherited editable structure and rig must survive independent conventional reopening")))),
+    ],T(projection,result_for(True),result_for(False)))
     return Program(body,f)

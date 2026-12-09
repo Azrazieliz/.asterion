@@ -4,7 +4,7 @@ from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, Li
 from .knowledge_character_hidden_texture import hidden_texture_functions, prepare_hidden_texture
 from .knowledge_character_body_appearance import (prepare_attached_body_appearance, attached_body_appearance_functions,
     prepare_direct_body_appearance, editable_rest_appearance_functions)
-from .owned.character_scene_cooperation import character_scene_contract
+from .owned.character_scene_cooperation import character_diffuse_view_contract, character_scene_contract
 from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
@@ -527,11 +527,10 @@ def install_editable_reconstructed_body(assembly, character, authorized):
         spec={"schema":view["schema"],**{key:view[key] for key in counts},**computed}
         export=Program(L([("body",read)],{"op":"geometry.complete-character-surface",
             "request":R(schema=C("asterion.character-export-editable-reconstruction/1"),candidate=body),
-            "policy":R(candidateDigest=C(grant["candidateDigest"]),view=C(spec))}))
+            "policy":R(candidateDigest=Require(Q("eq",G(I("/request"),"/candidateDigest",C(grant["candidateDigest"])),C(grant["candidateDigest"])),
+                C(grant["candidateDigest"]),"exact-signed-original-K01-candidate-selected-for-view"),view=C(spec))}))
         assembly.program("character.surface.export-editable-reconstruction",export,
-            ordinary_contract("character","surface-export-editable-reconstruction",["request"],
-                ["state","artifact","verification","source","nativeExactBodyChanged","canonicalMutation","empiricalAcceptance"],
-                nullable=["artifact","verification","source"]))
+            character_diffuse_view_contract())
         from .knowledge_character_edit_publication import install_portable_export
         install_portable_export(assembly,grant,spec)
 

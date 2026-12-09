@@ -196,6 +196,7 @@ pub(super) fn export(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->
                 "geometryState":"owner-adjusted-inferred-candidate","bindingGeometryDigest":adjusted,
                 "attachmentCorrespondenceDigest":attachment,"adjustmentDigest":signed["digest"],
                 "editableDigest":original["editableDigest"],"originalCandidateDigest":original["candidateDigest"],
+                "candidateDigest":signed["digest"],
                 "originalObservationsReverified":false,"originalRigUnchanged":true,
             }),&settings,b,c)
         });
@@ -209,7 +210,7 @@ pub(super) fn export(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->
     }
     b.with_live_scope(|b|project_and_reopen(&source["asset"],&source["faceEvidence"],json!({
         "editableDigest":source["editableDigest"],"bindingGeometryDigest":source["bindingGeometryDigest"],
-        "attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"],
+        "attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"],"candidateDigest":policy["candidateDigest"],
     }),&Settings::read(&policy["view"])?,b,c))
 }
 

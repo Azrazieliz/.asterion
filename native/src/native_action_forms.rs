@@ -226,6 +226,16 @@ impl NativeSession{
                     b.charge((label.len()+subtitle.len())as u64+1,0)?;
                     offer["title"]=json!(format!("{label} · {subtitle}"));
                 }
+                if role=="asterion:character/portableDiffuseView"{
+                    let subtitle=match operative::field(primary,"operation")?{
+                        "character.surface.export-adjusted-reconstruction"=>"Adjusted diffuse GLB",
+                        "character.surface.export-editable-reconstruction"=>"Original diffuse GLB",
+                        _=>continue,
+                    };
+                    let label=primary["title"].as_str().filter(|title|!title.is_empty()).unwrap_or("Character");
+                    b.charge((label.len()+subtitle.len())as u64+1,0)?;
+                    offer["title"]=json!(format!("{label} · {subtitle}"));
+                }
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
                     if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}

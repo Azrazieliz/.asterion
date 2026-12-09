@@ -108,3 +108,23 @@ def invoke_character_cooperation(frozen=False):
         candidateDigest=get(source,"/candidateDigest"),bindingGeometryDigest=get(result,"/bindingGeometryDigest"),
         providerMechanism=get(reply,"/mechanism"),providerOperation=get(clip,"/operation"),
         receiverTrainingRequired=const(False)),more))))}
+
+
+DIFFUSE_VIEW_ROLE="asterion:character/portableDiffuseView"
+
+
+def character_diffuse_view_contract():
+    from ..knowledge_providers import ordinary_contract
+    # Original and adjusted K01 exports have the same consumer call and
+    # result shape. The source's candidate digest disambiguates actual use.
+    contract=ordinary_contract("character","surface-export-frozen-diffuse-view",["request"],
+        ["state","artifact","verification","source","nativeExactBodyChanged","canonicalMutation","empiricalAcceptance"],
+        nullable=["artifact","verification","source"])
+    contract["inputs"]["request"]["semantic_id"]=DIFFUSE_VIEW_ROLE
+    return contract
+
+
+def character_diffuse_view_slot():
+    return {"id":"nativeCharacterPortableView","label":"Character diffuse preview GLB (preserve native editing)",
+        "semanticRole":DIFFUSE_VIEW_ROLE,"multiple":False,"required":False,"requiredProfile":"K01",
+        "requiredContract":character_diffuse_view_contract()}

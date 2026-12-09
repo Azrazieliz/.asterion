@@ -5,6 +5,7 @@ observations nor transfers the altered rest shape into a separately owned rig.
 """
 from .knowledge_providers import At, Both, C, I, L, Len, List, Merge, Program, Q, R, Require, T, V, ordinary_contract
 from .owned.knowledge_reconstruction_native import G
+from .owned.character_scene_cooperation import character_diffuse_view_contract
 
 STAGE="character.surface.stage-inferred-reconstruction-adjustment"
 READ="character.surface.read-adjusted-reconstruction"
@@ -182,6 +183,4 @@ def install_portable_export(assembly, grant, view):
                 "policy":R(originalCandidateDigest=C(grant["candidateDigest"]),adjustmentDigest=expected,view=C(view))},
             "exact-signed-current-K01-adjustment-under-original-owner-portable-view-grant"))
     assembly.program(PORTABLE_EXPORT,Program(export),
-        ordinary_contract("character","surface-export-adjusted-reconstruction",["request"],
-            ["state","artifact","verification","source","nativeExactBodyChanged","canonicalMutation","empiricalAcceptance"],
-            nullable=["artifact","verification","source"]),dependencies=[slot])
+        character_diffuse_view_contract(),dependencies=[slot])

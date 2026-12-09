@@ -1745,8 +1745,10 @@ class ExecutableNativeConstructor:
                         "actionLabels":{"produce":"Build editable assembly"},"inputSlots":[],"parameterControls":controls_,
                         "inputDefaults":defaults_,"nativeStateRetained":True},role="executable.production")
                 from .geometry_character_native import character_geometry_slots
+                from .character_scene_cooperation import character_diffuse_view_slot
                 inherited="produce/from-character/"+label
-                character_defaults={"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeCharacterElements":None}
+                character_defaults={"nativeCharacterScene":None,"nativeEditableCharacterScene":None,
+                    "nativeCharacterElements":None,"nativeCharacterPortableView":None}
                 plans.append({**base,"operation":inherited,"kind":"native-editable-character-surface",
                     "surface_preparation":preparation,"surface_limits":deepcopy(profile["surface_limits"]),
                     "entries":{key:native_entries[key] for key in ("export","export_decode")},
@@ -1757,7 +1759,7 @@ class ExecutableNativeConstructor:
                     "title":"Native Character scene","description":"Use a clipped Character's actual editable body, appearance and available rig.",
                     "actions":{"produce":{"operation":inherited,"mode":"creative"}},
                     "actionLabels":{"produce":"Open as an editable 3D scene"},"inputSlots":[],
-                    "cooperationSlots":character_geometry_slots(),"parameterControls":[],
+                    "cooperationSlots":[*character_geometry_slots(),character_diffuse_view_slot()],"parameterControls":[],
                     "inputDefaults":character_defaults,"nativeStateRetained":True},role="executable.production")
                 if profile.get("stereo_reconstruction") is not None:
                     from .geometry_stereo_native import stereo_enrollment
