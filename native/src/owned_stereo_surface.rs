@@ -6,6 +6,8 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
 
+#[path="owned_stereo_calibrated_pair.rs"]mod calibrated_pair;
+
 type V3=[f64;3];
 fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}
 fn sub(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]-b[i])}
@@ -597,7 +599,13 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         let storage=u64::try_from(left.capacity()+right.capacity())?;drop((left,right));b.release(storage);
         let (ca,left_camera)=observed_camera(&scope["leftProjection"],&scope["leftSurveyedCamera"],&hashes[0],&scope["frame"],
             [original_left.width(),original_left.height()],settings,b,c)?;
-        let (cb,right_camera)=if scope["rightDepthTransfer"].is_null(){
+        let (cb,right_camera)=if !scope["rightRelativePose"].is_null(){
+            if !scope["rightProjection"].is_null()||!scope["rightSurveyedCamera"].is_null()||
+                !scope["rightDepthTransfer"].is_null()||!inputs["registrationDepth"].is_null(){
+                return Err("E_EVIDENCE: relative pose cannot combine multiple fitting authorities".into());}
+            calibrated_pair::camera(&scope["rightRelativePose"],View{image:&original_left,camera:ca},&original_right,
+                &hashes,&scope["frame"],[ra,rb],p,settings,b,c)?
+        }else if scope["rightDepthTransfer"].is_null(){
             if !inputs["registrationDepth"].is_null(){
                 return Err("E_EVIDENCE: unused depth must not be relabeled as camera or held-out evidence".into());}
             observed_camera(&scope["rightProjection"],&scope["rightSurveyedCamera"],&hashes[1],&scope["frame"],

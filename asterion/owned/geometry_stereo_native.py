@@ -19,7 +19,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
     mandatory=set(integer)|set(scalar)
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer","depthTransfer"}
+            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer","depthTransfer","stereoRelativePose"}
             or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
@@ -79,6 +79,21 @@ def stereo_enrollment(value, max_source_bytes, surface):
                 or not math.isfinite(opt["maximumAnchorDepthSigmaMetres"])
                 or opt["maximumAnchorDepthSigmaMetres"]<=0):
             raise OwnedFault("invalid_stereo_enrollment","Original depth transfer needs nonzero measured uncertainty and full registered raster bounds")
+    if "stereoRelativePose" in p:
+        opt=p["stereoRelativePose"]
+        counts={"maximumAnchorCount","eigenSweeps"}
+        numbers={"eigenTolerance","minimumRelativeRank","maximumEssentialDefect","minimumTriangulationSine",
+                 "maximumBaselineMetres","maximumReprojectionPixels","maximumTriangulationGapMetres"}
+        if (not isinstance(opt,dict) or set(opt)!=counts|numbers
+                or any(type(opt[k]) is not int or opt[k]<=0 for k in counts)
+                or any(type(opt[k]) not in (int,float) or not math.isfinite(opt[k]) or opt[k]<=0 for k in numbers)
+                or opt["maximumAnchorCount"]<12 or opt["eigenSweeps"]>256
+                or any(opt[k]>=1 for k in ("eigenTolerance","minimumRelativeRank","minimumTriangulationSine"))
+                or opt["maximumEssentialDefect"]>=.5
+                or opt["maximumBaselineMetres"]<p["minimumBaselineMetres"]
+                or opt["maximumReprojectionPixels"]>p["maximumReciprocalPixels"]
+                or opt["maximumTriangulationGapMetres"]>p["maximumReciprocalMetres"]):
+            raise OwnedFault("invalid_stereo_enrollment","Original relative pose needs independent metric scale and bounded disjoint correspondence fit")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
