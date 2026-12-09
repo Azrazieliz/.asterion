@@ -1,5 +1,5 @@
 """Install an independently sourced, explicitly inferred K01 patch operation."""
-from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, Map, Merge, Program, Q, R, Require, T, V, Z,
+from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Require, T, V, Z,
     fail, finite, ordinary_contract)
 from .knowledge_character_hidden_texture import hidden_texture_functions, prepare_hidden_texture
 from .owned.production_native import resource_functions, scoped_request
@@ -178,24 +178,33 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
     equipment_sweep_requested=Q("eq",G(request,"/verifyAttachedBodyEquipmentSweep",C(False)),C(True))
     rig_observations=C(None)
     if combined_rig is not None:
-        def rig_record(role):
-            pin=C(combined_rig[role])
+        def rig_record(role, pins=combined_rig):
+            pin=C(pins[role])
             found=V("foundRig"+role)
             return L([("foundRig"+role,{"op":"native.query","request":scoped_request(pin,
                 operation=const("get"),kind=const("objects"),id=get(pin,"/object"),pointer=const("/payload"))})],
                 G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
                     G(found,"/records"),"exact-independent-combined-attached-body-rig-"+role),C(0)),"/value"))
+        def equipment_record(pins):
+            return R(local=rig_record("equipmentGeometry",pins),fit=rig_record("equipmentFit",pins),
+                heldout=rig_record("equipmentHeldout",pins),
+                sweep=T(equipment_sweep_requested,Require(C("equipmentSweep" in pins),
+                    rig_record("equipmentSweep",pins) if "equipmentSweep" in pins else C(None),
+                    "enrolled-original-time-resolved-carried-equipment-observations"),C(None)))
+        roster=combined_rig.get("carriedEquipmentRoster")
+        if roster is None:
+            equipment_observations=T(equipment_requested,Require(C("equipmentGeometry" in combined_rig),
+                equipment_record(combined_rig) if "equipmentGeometry" in combined_rig else C(None),
+                "enrolled-independent-native-element-and-two-original-carriage-observations"),C(None))
+            roster_observations=C(None)
+        else:
+            equipment_observations=C(None)
+            roster_observations=T(equipment_requested,List(*[equipment_record(pins) for pins in roster]),C(None))
         rig_observations=R(fit=rig_record("fit"),heldout=rig_record("heldout"),
             sweep=T(sweep_requested,Require(C("sweep" in combined_rig),
                 rig_record("sweep") if "sweep" in combined_rig else C(None),
                 "enrolled-original-time-resolved-combined-rig-observations"),C(None)),
-            carriedEquipment=T(equipment_requested,Require(C("equipmentGeometry" in combined_rig),
-                R(local=rig_record("equipmentGeometry"),fit=rig_record("equipmentFit"),heldout=rig_record("equipmentHeldout"),
-                    sweep=T(equipment_sweep_requested,Require(C("equipmentSweep" in combined_rig),
-                        rig_record("equipmentSweep") if "equipmentSweep" in combined_rig else C(None),
-                        "enrolled-original-time-resolved-carried-equipment-observations"),C(None)))
-                    if "equipmentGeometry" in combined_rig else C(None),
-                "enrolled-independent-native-element-and-two-original-carriage-observations"),C(None)))
+            carriedEquipment=equipment_observations,carriedEquipmentRoster=roster_observations)
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -590,34 +599,35 @@ def install_surface_completion(assembly, character, authorized):
                         for k,maximum in sweep_limits.items())):
                     fail("invalid_character_combined_rig_sweep","Bound original sample gaps, retained vertices, sweep work and output independently")
             equipment=combined.get("carriedEquipment")
-            equipment_roles={"equipmentGeometry":"local","equipmentFit":"fit","equipmentHeldout":"heldout"}
-            if equipment is not None:
-                equipment_limits={"maximumVertices":524288,"maximumFaces":1048576,"maximumPairs":16777216}
-                if (not isinstance(equipment,dict) or equipment.get("kind") not in ("clothing","equipment","weapons")
-                        or not isinstance(equipment.get("name"),str)
-                        or any(type(equipment.get(k)) is not int or not 1<=equipment[k]<=maximum
+            roster=combined.get("carriedEquipmentRoster")
+            if equipment is not None and roster is not None:
+                fail("invalid_character_carried_equipment","Select one original element authority or one complete independent equipment roster")
+            equipment_limits={"maximumVertices":524288,"maximumFaces":1048576,"maximumPairs":16777216}
+            def enroll_element(element):
+                if (not isinstance(element,dict) or element.get("kind") not in ("clothing","equipment","weapons")
+                        or not isinstance(element.get("name"),str)
+                        or any(type(element.get(k)) is not int or not 1<=element[k]<=maximum
                                for k,maximum in equipment_limits.items())):
                     fail("invalid_character_carried_equipment","Select existing independently owned equipment and bound its directed pose verification")
-                collection=character.get(equipment["kind"],{})
-                element=collection.get(equipment["name"],{}) if isinstance(collection,dict) else {}
-                identity=element.get("elementIdentity") if isinstance(element,dict) else None
+                collection=character.get(element["kind"],{})
+                asset=collection.get(element["name"],{}) if isinstance(collection,dict) else {}
+                identity=asset.get("elementIdentity") if isinstance(asset,dict) else None
                 if not isinstance(identity,str) or not 0<len(identity)<=256:
                     fail("invalid_character_carried_equipment","An actual existing Character-owned equipment identity is required")
-                equipment_error=finite(equipment.get("maximumCoordinateErrorMetres"))
-                matrix_error=finite(equipment.get("maximumOrthogonalityError"))
+                equipment_error=finite(element.get("maximumCoordinateErrorMetres"))
+                matrix_error=finite(element.get("maximumOrthogonalityError"))
                 if not 0<equipment_error or not 0<matrix_error<=1e-5:
                     fail("invalid_character_carried_equipment","Require calibrated metric error and a proper rigid mount")
-                fitted["carriedEquipment"]={"elementIdentity":identity,"kind":equipment["kind"],
+                result={"elementIdentity":identity,"kind":element["kind"],
                     "maximumCoordinateErrorMetres":equipment_error,"maximumOrthogonalityError":matrix_error,
-                    **{k:equipment[k] for k in equipment_limits}}
-                if equipment.get("sweep") is not None:
+                    **{k:element[k] for k in equipment_limits}}
+                roles={"equipmentGeometry":"local","equipmentFit":"fit","equipmentHeldout":"heldout"}
+                if element.get("sweep") is not None:
                     if sweep is None:
                         fail("invalid_character_carried_equipment","A timed equipment original also needs an independently enrolled body trajectory")
-                    equipment_roles["equipmentSweep"]="sweep"
-            roles=("fit","heldout")+(("sweep",) if sweep is not None else ())+(
-                tuple(equipment_roles) if equipment is not None else ())
-            for role in roles:
-                original=equipment.get(equipment_roles[role]) if role in equipment_roles else combined.get(role)
+                    roles["equipmentSweep"]="sweep"
+                return result,roles
+            def enroll_original(original, role, handles, admitted):
                 witness=original.get("witness") if isinstance(original,dict) else None
                 original_root=original.get("evidenceRoot") if isinstance(original,dict) else None
                 digest_keys=("sourceMediaSha256","recordDigest")
@@ -628,14 +638,44 @@ def install_surface_completion(assembly, character, authorized):
                         or any(not isinstance(witness.get(k),str) or not witness[k] for k in required)
                         or witness["revision"]=="self" or not witness["object"].startswith(witness["namespace"]+":")
                         or tuple(witness[k] for k in required) in witness_ids):
-                    fail("unscoped_character_combined_rig_pose","Require separate pinned original fit and heldout files for the assembled anatomy")
+                    fail("unscoped_character_combined_rig_pose","Require separate pinned original fit and heldout files for the assembled anatomy and equipment")
                 prior_roots.add(original_root)
                 prior_media.add(original["sourceMediaSha256"])
                 witness_ids.add(tuple(witness[k] for k in required))
-                combined_handles[role]={k:witness[k] for k in required+optional if witness.get(k) is not None}
-                fitted[role]={k:original[k] for k in ("evidenceRoot",*digest_keys)}
+                handles[role]={k:witness[k] for k in required+optional if witness.get(k) is not None}
+                admitted[role]={k:original[k] for k in ("evidenceRoot",*digest_keys)}
+            roles=("fit","heldout")+(("sweep",) if sweep is not None else ())
+            for role in roles:
+                enroll_original(combined.get(role),role,combined_handles,fitted)
             if sweep is not None:
                 fitted["sweep"].update({k:sweep[k] for k in sweep_limits})
+            if equipment is not None:
+                fitted["carriedEquipment"],equipment_roles=enroll_element(equipment)
+                for role,key in equipment_roles.items():
+                    enroll_original(equipment.get(key),role,combined_handles,fitted)
+            if roster is not None:
+                roster_schema="asterion.character-separately-enrolled-carried-equipment-roster/1"
+                if (not isinstance(roster,dict) or roster.get("schema")!=roster_schema
+                        or not isinstance(roster.get("elements"),list) or not roster["elements"]
+                        or any(type(roster.get(k)) is not int or not 1<=roster[k]<=maximum
+                               for k,maximum in equipment_limits.items())):
+                    fail("invalid_character_carried_equipment","Bound actual complete independent equipment roster geometry and simultaneous shell work")
+                if len(roster["elements"])*3>roster["maximumVertices"] or len(roster["elements"])>roster["maximumFaces"]:
+                    fail("invalid_character_carried_equipment","The complete element roster exceeds its aggregate native geometry grant")
+                identities=set();handles=[];admitted=[]
+                for element in roster["elements"]:
+                    limits,element_roles=enroll_element(element)
+                    identity=limits["elementIdentity"]
+                    if identity in identities:
+                        fail("invalid_character_carried_equipment","The complete independent equipment roster repeats a canonical element identity")
+                    identities.add(identity)
+                    entry={"carriedEquipment":limits};pins={}
+                    for role,key in element_roles.items():
+                        enroll_original(element.get(key),role,pins,entry)
+                    handles.append(pins);admitted.append(entry)
+                fitted["carriedEquipmentRoster"]={"schema":roster_schema,
+                    **{k:roster[k] for k in equipment_limits},"elements":admitted}
+                combined_handles["carriedEquipmentRoster"]=handles
             policy["bodyAttachment"]["rigPoseReadback"]=fitted
     assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))
