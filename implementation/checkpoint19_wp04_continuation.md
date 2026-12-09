@@ -6275,3 +6275,42 @@ Remaining source obligations:
 - ASRC-008 and the WP04 components of ASRC-012/013 remain open. D09 actual independent originals and hidden hypotheses, D10 independent continuous spatial/material checks, D15 stereo and reopened native sampling, and D19 original/preserved replacement readback now have connected source entry points. The remainder of independently owned worked-scenario and gate orchestration/observables remains source-open. No empirical condition has been executed or passed.
 
 Verification: changed Python AST and JSON parsed statically; diff whitespace and guarded exact remote ancestry/trees inspected. No builds, tests, CI execution, product execution, acquisition, training, inference, migration, deployment or device operations. Runtime, numerical, device, and creative qualification remain deferred separately.
+
+### WP04 parallel source implementation: independent Character plates, algebraic contact, reciprocal water and readback
+
+21 source/fixture commits preserved after `36daa916287461d53dcdbe2602c588e800263f61`. Exact last source checkpoint: `6536b8d8490845cc967d044f5d4a59928ec54d2e`. WP09 remains independently owned and untouched. No source-closure or qualification claim.
+
+- `8c3d546be157b1ae94a4c6df57b36a666b9971f1`: Independently observe D05 shared Character root, coupled Motion and rendered seam. Entry: `asterion/owned/checkpoint19_wp04_scenarios.py`.
+- `5b8decb0c5304df688d352d7d219fef7d2953ba1`: Independently verify D01 retained unfamiliar Character geometry, marking and actual raster. Entry: `asterion/owned/checkpoint19_wp04_scenarios.py`.
+- `38280af87d856723a892a500d3dba85c33ccb044`: Gate portable K01 hidden geometry on discriminating original captures. Entry: `asterion/knowledge_character_metric_surface.py`.
+- `4be221fb56bbe978857b0fe4f35d8703fc31ae98`: Preserve actual lit normals across varying interior skin palettes [skip ci]. Entry: `native/src/owned_surface_diagonal_skin.rs`.
+- `3222ef60429b51e0c0c3af21d803d98bb8b999fc`: Continue newly exposed E04 paint from independent source-chart directions. Entry: `asterion/owned/executable_providers.py`.
+- `1013a5253686d13d3545901081df1efb632b4609`: Observe actual D05 nonlinear between-key wrist geometry and coupled contact load. Entry: `asterion/owned/checkpoint19_wp04_scenarios.py`.
+- `037c8b247234f596e10a7e59997930de2e9d7a83`: Verify active cubic lit normal morphs through exact subdivision [skip ci]. Entry: `native/src/owned_surface_diagonal_skin.rs`.
+- `4fbf6808856f08504ef1360ad8ba07d61d35b81d`: Admit owned E03 material rows into invariant lit refinement [skip ci]. Entry: `native/src/owned_surface_interior_refinement.rs`.
+- `6a7e3ec1c135e9025c0079d2a6698d2281a4a7c1`: Run the native layered raster for short E04 production and exact terminal replay. Entry: `asterion/owned/artwork_motion_native.py`.
+- `54c4e743e41359f4328b1426bbcaf03c7f9a9053`: Keep unresolved K01 geometry partial and expose only supported fitted faces. Entry: `asterion/knowledge_character_metric_surface.py`.
+- `87c081db2666ac9abf4230404b0032d940fa9819`: Couple actual clipped immersed hulls to reciprocal column drag [skip ci]. Entry: `asterion/owned/motion_native.py`.
+- `1f617e34426d9e6ea73d83508fc5e737f58a0738`: Solve certified simultaneous algebraic finite-sheet impacts [skip ci]. Entry: `native/src/owned_mechanics_affine_impact.rs`.
+- `341c91963f5ea1a8878ec073385e18670611429e`: Prove connected material support across each E04 reconstruction chord. Entry: `native/src/owned_artwork_raster.rs`.
+- `c0819420917e7bdce7f1d4a18cc98ea80a621cf2`: Clip translating immersed hulls in exact source coordinates [skip ci]. Entry: `native/src/native_geometry_exact_planes.rs`.
+- `ea1d36ac0e2a86d51f1ce89cb23960c91cbac02a`: Use one shared native hydraulic face at non-dyadic lane spacing [skip ci]. Entry: `native/src/owned_mechanics_fluid_particle_cross.rs`.
+- `e7f1add091aee83f2cf979d1e18ff37dd3cf13ac`: Publish reciprocal liquid impulses atomically after independent verification [skip ci]. Entry: `native/src/owned_mechanics_fluid_particle_cross.rs`.
+- `640849632136312b1339a3e15ce790c3781e2384`: Execute certified deforming-face contacts at algebraic event clocks [skip ci]. Entry: `native/src/owned_mechanics_bounded_event.rs`.
+- `62d134f8b97332c4e44f02e5285df83408f4c0a7`: Fit distinct regional vector hypotheses for hidden K01 surfaces. Entry: `asterion/knowledge_character_metric_surface.py`.
+- `3ce739ec60850f50547741c67e2497f955178c91`: Preserve authored tangent frames over exact mirrored skin phases [skip ci]. Entry: `native/src/owned_surface_diagonal_rotation.rs`.
+- `feba8361cc33451eac4489ce3f4244459399b17c`: Carry independently evidenced element drawings into usable two-view K01 assets. Entry: `asterion/owned/closure_native.py`.
+- `6536b8d8490845cc967d044f5d4a59928ec54d2e`: Preserve exact local finite impacts through nonrepresentable world translation [skip ci]. Entry: `native/src/owned_mechanics_bounded_event.rs`.
+
+Contracts: K01 supports optional disjoint pinned `asterion.character-independent-element-illustration/1` alongside independent mesh evidence; existing `character.element.measured` uses input dimension `2d` or `3d` and preserves the 3D-only E04 spatial receipt. The added native validation op reopens actual authored vector bytes under the shared raster budget; no partner changes. Exact mechanics and fluid paths retain original phase and verification constraints; no schema was declared accepted based on source presence alone.
+
+Remaining source obligations:
+
+- K01 source: broaden incomplete original surfaces beyond signed scalar and regional compact displacement hypotheses; general original-independent anatomy, anatomy-aware editable topology, material and semantic evidence under occlusion remain unresolved. Creator measured elements now pair separately pinned and verified editable native vector plates with isolated meshes. Raster-backed or multilayer source plate transfer and full acquired per-feature 2D–3D correspondence remain open.
+- E03 source: independently decoded lit export preserves active morph clocks, invariant authored normals and tangent frames on mathematically admitted balanced skin tracks. General tangent/normal-changing deformation, complex material reconstruction, nonaxial cases and independent rendered continuity remain open.
+- K06/E04 source: finite simultaneous frictionless event certificates extend to genuinely algebraic synchronized deforming geometry when required relative geometry and exact active derivatives permit execution. Arbitrary unresolved deforming contacts and general nonrepresentable-time Coulomb effects remain open.
+- E04 fluid source: reciprocal axial momentum and kinetic-work verification with exact hull clipping, canonical shared lanes and atomic half-kick staging is connected. Reciprocal pressure, arbitrary torque and general immersed 3D dynamics remain open.
+- E04 planar source: native measured chart extension proves continuous topological support, shares bounded long/short renderer and terminal replay. General original-driven layer separation, unsupported material surfaces, broad held-out quality and all cross-profile acquisition strata remain open.
+- ASRC-008 and the WP04 components of ASRC-012/013 remain open. New D01 and D05 instruments bind actual original head/study/rendered marking and actual coupled between-key through an independent readback. Remaining normative fixture strata and actual acceptance are not implied by these authored instruments.
+
+Verification: changed Python AST and JSON parsed statically; diff whitespace and guarded exact remote ancestry/trees inspected. No builds, tests, CI execution, product execution, acquisition, training, inference, migration, deployment or device operations. Runtime, numerical, device, and creative qualification remain deferred separately.
