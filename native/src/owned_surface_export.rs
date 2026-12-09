@@ -399,6 +399,7 @@ fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&
 #[path="owned_surface_feature_refinement.rs"]mod protected_feature_refinement;
 #[path="owned_surface_morph_refinement.rs"]mod position_morph_refinement;
 #[path="owned_surface_attribute_refinement.rs"]mod split_attribute_refinement;
+#[path="owned_surface_diagonal_points.rs"]mod diagonal_points;
 
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,&Value::Null,&Value::Null,b,c)
@@ -422,6 +423,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         }
         if decoded.pointer("/document/extras/asterionSurfaceCorrespondence")!=expected.pointer("/extras/asterionSurfaceCorrespondence"){
             return Err("E_EXPORT: actual native seam/source correspondences did not survive the conventional container".into());}
+        let diagonal_envelope=&expected["extras"]["asterionDiagonalMaterialPoints"];
+        if decoded["document"]["extras"]["asterionDiagonalMaterialPoints"]!=*diagonal_envelope{
+            return Err("E_EXPORT: exact diagonal material-point authority omitted or substituted".into());
+        }
+        let mut seen_diagonal_points=BTreeSet::new();
         let mut depth_rows=BTreeMap::new();
         if !open_depth.is_null(){
             if open_depth["schema"]!="asterion.open-depth-export-evidence/1"{return Err("E_TYPE: actual retained open-depth export witnesses".into());}
@@ -523,6 +529,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             equal_numbers(&part["normals"],&component["normals"],if retained_appearance{0.}else{normal_error},b,c)?;
             equal_numbers(&part["uv"],&component["uv"],if retained_appearance{0.}else{uv_error},b,c)?;
             let original=array(&component["triangles"])?;
+            let diagonal_point_observation=diagonal_points::observe(expected,decoded,component,
+                positions,&indices,coordinate_error,&mut seen_diagonal_points,b,c)?;
+            // The observer retains only an ordinal per successfully consumed
+            // witness; the actual rational scratch is retired per point.
+            b.reserve(crate::native_program::value_bytes(&diagonal_point_observation,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let(si,sw)=skin(part,positions.len(),joints.len(),&p,b,c)?;
             let expected_indices=array(&component["joint_indices"])?;let expected_weights=array(&component["weights"])?;
             if expected_indices.is_empty()!=si.is_empty()||expected_weights.is_empty()!=sw.is_empty(){return Err("E_EXPORT: native skin binding disappeared or was introduced".into());}
@@ -665,7 +676,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"diagonalMaterialPointVerification":diagonal_point_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+        }
+        if !diagonal_envelope.is_null()&&
+            seen_diagonal_points.len()!=array(&diagonal_envelope["points"])?.len(){
+            return Err("E_BINDING: an exact original diagonal point has no unique active decoded component".into());
         }
         if !depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted an open-depth witness component".into());}
         if !closed_depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted a closed-depth witness component".into());}

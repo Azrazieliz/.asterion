@@ -119,6 +119,23 @@ impl RationalVertex{
         }
         Ok(normalized)
     }
+    /// Compare exact rational material points against an admitted binary64
+    /// coordinate tolerance. Subtract before rounding, including when the
+    /// original point itself is not representable in binary64.
+    pub(crate) fn within_coordinate_error(&self,other:&Self,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        if !tolerance.is_finite()||tolerance<0.{return Err("E_TYPE: finite nonnegative portable point tolerance".into());}
+        if self==other{return Ok(true);}
+        work(b,c,|m|{
+            let denominator=m.mul(&self.denominator,&other.denominator)?;
+            for axis in 0..3{
+                let a=m.mul(&self.numerators[axis],&other.denominator)?;
+                let z=m.mul(&other.numerators[axis],&self.denominator)?;
+                let error=abs(&m.sub(&a,&z)?);
+                if m.bound_compare(&error,&denominator,tolerance)?==Ordering::Greater{return Ok(false);}
+            }
+            Ok(true)
+        })
+    }
     pub(crate) fn axis_compare(&self,other:&Self,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
         if axis>=3{return Err("E_TYPE: argument of exact rational coordinate ordering".into());}
         work(b,c,|m|{

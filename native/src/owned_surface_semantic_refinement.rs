@@ -153,12 +153,13 @@ pub(super) fn flip_bindings(source:&Value,component:usize,slots:[usize;2],
     if duplicates!=1{return Err("E_BINDING: ambiguous selected native primitive".into());}
     let bindings=source["semanticBindings"].as_array().filter(|v|v.len()<=65_536).ok_or("E_LIMIT: native semantic binding catalog")?;
     let mut output=Vec::new();let mut whole=BTreeMap::<String,[usize;2]>::new();let mut point_count=0usize;
+    let mut witnesses=Vec::new();
     let planes=[RationalPlane::from_triangle(new[0],b,c)?,RationalPlane::from_triangle(new[1],b,c)?];
     let rational=[
         [RationalVertex::from_binary64(new[0][0],b,c)?,RationalVertex::from_binary64(new[0][1],b,c)?,RationalVertex::from_binary64(new[0][2],b,c)?],
         [RationalVertex::from_binary64(new[1][0],b,c)?,RationalVertex::from_binary64(new[1][1],b,c)?,RationalVertex::from_binary64(new[1][2],b,c)?]
     ];
-    for binding in bindings{
+    for (ordinal,binding) in bindings.iter().enumerate(){
         let bytes=crate::native_program::value_bytes(binding,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.charge(bytes.div_ceil(8)+32,c)?;
         b.reserve(bytes.checked_add(160).ok_or("E_LIMIT: retained diagonal semantic selector")?)?;
@@ -230,6 +231,10 @@ pub(super) fn flip_bindings(source:&Value,component:usize,slots:[usize;2],
                 .ok_or("E_UNIDENTIFIED: diagonal replacement cannot retain the point in the exact locator dialect")?;
             bound["triangle"]=json!(face);bound["locator"]["triangle"]=json!(face);
             bound["locator"]["barycentric"]=json!(weights);
+            b.reserve(bytes.checked_mul(2).and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: retained source material-point authority")?)?;
+            witnesses.push(json!({"bindingOrdinal":ordinal,"component":component_id,
+                "originalBinding":binding,"originalTriangleMetres":old[side],"exactOriginalPoint":point.wire(b,c)?,
+                "currentBinding":bound}));
             point_count+=1;
         }
         output.push(bound);
@@ -239,7 +244,7 @@ pub(super) fn flip_bindings(source:&Value,component:usize,slots:[usize;2],
     }
     b.reserve(512)?;
     Ok((Value::Array(output),json!({"exactMaterialPointRebindings":point_count,
-        "preservedPairedWholeFaceScopes":whole.len(),"independentExportProofRequired":true})))
+        "preservedPairedWholeFaceScopes":whole.len(),"pointWitnesses":witnesses,"independentExportProofRequired":true})))
 }
 
 #[cfg(test)]

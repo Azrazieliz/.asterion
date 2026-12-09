@@ -259,7 +259,44 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         part["uvCharts"][chart_index]["sourceFaces"][g-chart_start]=chart_parents;
         let (bindings,semantic)=super::semantic_refinement::flip_bindings(
             &result,part_index,[f,g],prior_material,replacement_material,b,c)?;
-        if !bindings.is_null(){result["semanticBindings"]=bindings;}
+        if !bindings.is_null(){
+            // The order of the catalog is unchanged by a diagonal flip.
+            // Retain original authority, not a series of rounded points.
+            // An earlier binding must be exactly the input to this edit.
+            let new_records=semantic["pointWitnesses"].as_array().ok_or("E_INVARIANT: actual native material point rebindings")?;
+            if !new_records.is_empty(){
+                if result["extras"]["asterionDiagonalMaterialPoints"].is_null(){
+                    result["extras"]["asterionDiagonalMaterialPoints"]=json!({"schema":"asterion.diagonal-material-points/1","points":[]});
+                }
+                let envelope=&mut result["extras"]["asterionDiagonalMaterialPoints"];
+                if envelope["schema"]!="asterion.diagonal-material-points/1"{return Err("E_BINDING: exact prior diagonal material authority schema".into());}
+                let existing=envelope["points"].as_array_mut().ok_or("E_BINDING: actual prior diagonal material authority")?;
+                let mut index=BTreeMap::new();
+                for (i,row) in existing.iter().enumerate(){
+                    b.charge(32,c)?;b.reserve(96)?;
+                    let key=row["bindingOrdinal"].as_u64().ok_or("E_BINDING: prior binding ordinal")?;
+                    if index.insert(key,i).is_some(){return Err("E_BINDING: duplicate prior material point authority".into());}
+                }
+                for row in new_records{
+                    b.charge(32,c)?;
+                    let key=row["bindingOrdinal"].as_u64().ok_or("E_INVARIANT: actual binding ordinal")?;
+                    let bytes=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(bytes.checked_add(128).ok_or("E_LIMIT: persistent exact diagonal authority")?)?;
+                    if let Some(&i)=index.get(&key){
+                        let prior=&mut existing[i];
+                        if prior["component"]!=row["component"]||prior["currentBinding"]!=row["originalBinding"]||
+                            prior["exactOriginalPoint"]!=row["exactOriginalPoint"]{
+                            return Err("E_BINDING: stale or conflicting prior diagonal material point authority".into());
+                        }
+                        prior["currentBinding"]=row["currentBinding"].clone();
+                    }else{
+                        if existing.len()>=65_536{return Err("E_LIMIT: retained exact material point catalog".into());}
+                        index.insert(key,existing.len());existing.push(row.clone());
+                    }
+                }
+            }
+            result["semanticBindings"]=bindings;
+        }
         b.reserve(1024)?;usage.insert((name,role));
         receipts.push(json!({"component":name,"operation":"replace-exact-interior-diagonal",
             "previous":[start,end],"replacement":[one,two],"orientedFaceSlots":[f,g],"sourceFaces":parents,
@@ -326,6 +363,18 @@ mod tests{
         assert_eq!(bindings[1],semantic["semanticBindings"][1]);
         assert_eq!(bindings[2],semantic["semanticBindings"][2]);
         assert_eq!(bindings[3],semantic["semanticBindings"][3]);
+        let records=&rebound["asset"]["extras"]["asterionDiagonalMaterialPoints"]["points"];
+        assert_eq!(records.as_array().unwrap().len(),1);
+        assert_eq!(records[0]["originalBinding"],semantic["semanticBindings"][0]);
+        assert_eq!(records[0]["currentBinding"],bindings[0]);
+        let inverse_scope=json!({"schema":"asterion.surface-correction/1","mode":"retriangulate",
+            "regions":[{"component":"surface","faceLabels":["panel"]}],"edgeFlips":[{"component":"surface","edge":[2,3]}]});
+        let restored=flip(&rebound["asset"],&inverse_scope,&requirements,&mut b,&c).unwrap();
+        let restored_points=&restored["asset"]["extras"]["asterionDiagonalMaterialPoints"]["points"];
+        assert_eq!(restored_points.as_array().unwrap().len(),1);
+        assert_eq!(restored_points[0]["originalBinding"],records[0]["originalBinding"]);
+        assert_eq!(restored_points[0]["exactOriginalPoint"],records[0]["exactOriginalPoint"]);
+        assert_eq!(restored_points[0]["currentBinding"],restored["asset"]["semanticBindings"][0]);
         semantic["semanticBindings"][2]["authority"]=json!("different-source");
         assert!(flip(&semantic,&scope,&requirements,&mut b,&c).is_err());
         semantic["semanticBindings"][2]["authority"]=json!("pinned");
