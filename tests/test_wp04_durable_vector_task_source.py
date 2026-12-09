@@ -30,3 +30,102 @@ def test_frame_journal_retains_source_lease_and_exact_independently_sampled_term
     assert any(row.get("path")=="/observation/startRasterDigest" for row in completion)
     assert any(row.get("path")=="/observation/closed" for row in completion)
     assert any(row.get("value")=="asterion.native-animation-frames/1" for row in completion)
+
+
+def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actual_playback():
+    from contextlib import nullcontext
+    from copy import deepcopy
+    from fractions import Fraction
+    from hashlib import sha256
+    import json
+    import os
+    from pathlib import Path
+    import tempfile
+
+    from asterion.native_host import NativeLibrary
+    from asterion.owned.conformance import decode_images,png_schedule
+    from asterion.owned.contracts import Budget,OwnedFault
+
+    path=os.environ.get("ASTERION_WP04_DURABLE_VECTOR_CASE")
+    if not path:
+        raise OwnedFault("unacquired_acceptance_case","Enroll an exact signed E01/K06 clip set and the owned E04 vector task under independent execution authorization.")
+    case=json.loads(Path(path).read_text("utf-8"))
+    assert case["schema"]=="asterion.wp04.native-vector-interruption-cohort/1"
+    assert case["executionAuthorized"] is True and case["independentEvaluationAuthorized"] is True
+    spec=case["taskSpecification"]
+    assert spec["continuation_protocol"]=="asterion.continuation/1"
+    assert spec["entry"]["operation"].startswith("produce/planar-vector-task/")
+    request=spec["request"]
+    assert request["outputFormat"]=="apng" and not request.get("nativeInputs")
+    assert request["drawingSource"] and request.get("motionSources")
+    n=request["frameCount"];assert type(n) is int and 4<=n<=case["observer"]["maximumFrames"]
+    paused=case["pauseAfterRetainedFrame"]
+    assert type(paused) is int and 1<=paused<n
+    library=NativeLibrary(case["nativeLibrary"])
+    task=spec["id"]
+
+    def connect(session):
+        for clip in case["clipRequests"]:
+            assert clip["method"]=="clipAttach"
+            assert session.request(deepcopy(clip))["receiverUnchanged"] is True
+
+    def one_run(journal_root,*,interrupt):
+        host={**case["hostOptions"],"journal":str(journal_root)}
+        library.task({**host,"operation":"submit","spec":deepcopy(spec)})
+        previous=[]
+        with (nullcontext() if interrupt else library.open(case["executable"],**case["openOptions"])) as uninterrupted:
+            if not interrupt:connect(uninterrupted)
+            for stage in range(n+2):
+                run={**host,"method":"nativeTask","operation":"run","task":task}
+                if interrupt:
+                    with library.open(case["executable"],**case["openOptions"]) as live:
+                        connect(live)
+                        live.request(run)
+                else:
+                    uninterrupted.request(run)
+                observed=library.task({**host,"operation":"state","task":task})
+                check=observed["checkpoint"]
+                if stage==n+1:
+                    assert observed["task"]["status"]=="completed" and check["continuation"] is None
+                    assert check["phase"]=="encoded-durable-native-vector-animation"
+                    break
+                assert observed["task"]["status"]=="queued" and check["native_state"]["completedFrames"]==stage
+                assert not check["native_state"]["outputs"]
+                stable=check["continuation"]["state"]
+                rows=stable["journal"]
+                assert [r["index"] for r in rows]==list(range(stage))
+                assert rows[:len(previous)]==previous
+                assert stable["pin"]["object"]==request["drawingObject"]
+                assert len(stable["law"])==64
+                previous=deepcopy(rows)
+                if interrupt and stage==paused:
+                    library.task({**host,"operation":"pause","task":task,"reason":{"fixture":"interrupt-retained-vector-phase"}})
+                    paused_state=library.task({**host,"operation":"state","task":task})
+                    assert paused_state["task"]["status"]=="paused" and paused_state["checkpoint"]==check
+                    library.task({**host,"operation":"resume","task":task})
+            else:
+                raise AssertionError("Task never published a terminal vector playback record")
+        product=check["native_state"]
+        artifact,=[row for row in product["artifacts"] if row["filename"].endswith(".apng")]
+        address={**host,"task":task,"stage":observed["task"]["stage"],"artifact":artifact["taskArtifactName"]}
+        info=library.task({**address,"operation":"artifactInfo"})
+        assert 0<info["bytes"]<=case["observer"]["maximumBytes"]
+        raw=bytearray()
+        for start in range(0,info["bytes"],65536):
+            piece=library.task({**address,"operation":"readArtifact","start":start,"end":min(info["bytes"],start+65536)})
+            assert piece["actual"] is True
+            raw.extend(piece["bytes"])
+        assert sha256(raw).hexdigest()==artifact["sha256"]
+        meter=Budget(**case["observer"]["budget"])
+        clock=png_schedule(bytes(raw),meter)
+        with decode_images(bytes(raw),meter,maximum_frames=case["observer"]["maximumFrames"],
+                maximum_pixels=case["observer"]["maximumPixels"]) as physical:
+            hashes=[frame["rgbaSha256"] for frame in physical]
+        assert len(hashes)==n and len(set(hashes))>1
+        assert hashes==[row["rawDigest"] for row in previous]
+        assert sum((Fraction(*r["duration"]) for r in clock["frames"]),Fraction())==Fraction(**case["expectedDuration"])
+        return (info["sha256"],hashes,previous)
+
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-vector-recovery-") as path:
+        root=Path(path)
+        assert one_run(root/"continuous",interrupt=False)==one_run(root/"reopened",interrupt=True)
