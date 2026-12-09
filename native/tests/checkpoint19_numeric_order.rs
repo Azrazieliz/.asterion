@@ -29,3 +29,18 @@ fn rational_and_ieee_order_is_exact_and_equality_remains_typed()->Result<()>{
     assert!(compare("gt",json!(0.1),json!(0),false).is_err());
     assert!(compare("lt",json!({"numerator":1,"denominator":0}),json!(0.0),true).is_err());Ok(())
 }
+
+#[test]
+fn signed_binary64_decimal_roundtrip_keeps_exact_bits()->Result<()>{
+    // Exact decimal parsing matters for signed continuous evidence and
+    // directed numerical bounds, particularly at binade/subnormal edges.
+    for bits in [1u64,0x000f_ffff_ffff_ffff,0x0010_0000_0000_0000,
+        0x3fd5_5555_5555_5555,0x3ff0_0000_0000_0001,0x7fef_ffff_ffff_ffff,
+        0x8000_0000_0000_0001,0xbfd5_5555_5555_5555]{
+        let value=f64::from_bits(bits);
+        let encoded=serde_json::to_string(&value)?;
+        let decoded: f64=serde_json::from_str(&encoded)?;
+        assert_eq!(decoded.to_bits(),bits);
+    }
+    Ok(())
+}

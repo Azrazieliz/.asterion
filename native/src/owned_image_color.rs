@@ -126,6 +126,9 @@ fn webp_profile(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->R
 pub(crate) fn read_profile(source:&mut impl ImageByteSource,codec:&str,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<u8>>>{
     let before=b.live_bytes;
     let result=match codec{"png"=>png_profile(source,b,c),"jpeg"=>jpeg_profile(source,b,c),"webp"=>webp_profile(source,b,c),
+        // GIF checks its actual application extensions during the complete
+        // authenticated scan; embedded ICC is not silently discarded.
+        "gif"=>Ok(None),
         _=>Err("E_TYPE: actual original ICC codec".into())};
     let retained=result.as_ref().ok().and_then(|v|v.as_ref()).map_or(0,|v|v.capacity())as u64;
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: original profile scratch")?);
@@ -335,6 +338,7 @@ pub(crate) fn condition_slice(raw:&[u8],codec:&str,maximum:usize,window:Option<[
             "png"=>super::decode_png_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
             "jpeg"=>super::decode_jpeg_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
             "webp"=>super::decode_webp_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
+            "gif"=>super::decode_gif_projection(&mut source,maximum,window,output,None,b,c)?,
             _=>return Err("E_TYPE: actual original still-image codec".into())
         };
         Ok((image,extent,selected,digest,profile_digest,png_color.map(|v|v.digest())))

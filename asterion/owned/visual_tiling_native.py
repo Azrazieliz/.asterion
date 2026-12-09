@@ -49,7 +49,7 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     height,width=plan["extent"];factor=plan["codec_factor"];overlap=p["overlapPixels"];sx,sy=width-overlap,height-overlap
     latent=plan["latent_shape"];channels,lh,lw=latent[1:];context=V("taskContext");captured=V("selectedRequest") if embedded else I("/request")
     # A compatible clipped or imported source is read through the existing
-    # immutable resource grant. PNG/JPEG/WebP conditioning transfers only the bounded
+    # immutable resource grant. PNG/JPEG/WebP/GIF still conditioning transfers only the bounded
     # tensor and original digest, not a JSON tree of the compressed original.
     source_handle=V("handle")
     def resource(operation,**fields):
@@ -66,7 +66,8 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
     # Never silently fall through to complete original decoding. The admitted
     # native source codecs have actual bounded resource implementations.
     codec_for=lambda mime:T(Q("eq",mime,C("image/png")),C("png"),T(Q("eq",mime,C("image/jpeg")),C("jpeg"),
-        Require(Q("eq",mime,C("image/webp")),C("webp"),"supported-bounded-original-image-codec")))
+        T(Q("eq",mime,C("image/webp")),C("webp"),
+        Require(Q("eq",mime,C("image/gif")),C("gif"),"supported-bounded-original-image-codec"))))
     def scaled_tile(codec,origin,canvas,extent=None):
         return resource("conditionImage",codec=codec,mode=C("scaled-source-tile"),maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]) if extent is None else extent,conditioningChannels=C(plan["source_conditioning_channels"]),

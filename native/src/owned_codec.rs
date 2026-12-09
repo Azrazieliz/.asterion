@@ -763,12 +763,15 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
         "image"=>{
-            let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
+            let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP|image::ImageFormat::Gif){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let maximum=usize::try_from(program["maximumPixels"].as_u64().unwrap_or(b.max_bytes/64))?;
             let conditioning=if let Some(value)=program.get("conditioningExtent"){
                 let values=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: explicit inference image extent")?;
                 let w=u32::try_from(values[0].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image width")?)?;
                 let h=u32::try_from(values[1].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image height")?)?;Some((w,h))
+            }else if format==image::ImageFormat::Gif{
+                let size=bytes.get(6..10).ok_or("E_TRUNCATED: GIF logical screen")?;
+                Some((u32::from(u16::from_le_bytes([size[0],size[1]])),u32::from(u16::from_le_bytes([size[2],size[3]]))))
             }else{None};
             let channels=program["conditioningChannels"].as_u64().unwrap_or(4);
             if !matches!(channels,3|4){return Err("E_TYPE: explicit image-conditioning color channels".into());}
@@ -778,7 +781,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             // or bounded coefficient replay. WebP uses bounded VP8L entropy
             // history or rolling VP8 color/alpha reconstruction.
             if let Some((w,h))=conditioning{
-                if matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){
+                if matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP|image::ImageFormat::Gif){
                     let rgba_bytes=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: source conditioning RGBA extent")?;
                     let output_extent=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
                     let window=match program.get("conditioningWindowInput"){
@@ -798,7 +801,8 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     let result=(||->Result<Value>{
                         let(codec,mime,implementation)=if format==image::ImageFormat::Png{("png","image/png","bounded-png-scanline-adam7")}
                             else if format==image::ImageFormat::Jpeg{("jpeg","image/jpeg","bounded-jpeg-mcu-strips")}
-                            else{("webp","image/webp","bounded-webp-rolling-scanlines")};
+                            else if format==image::ImageFormat::WebP{("webp","image/webp","bounded-webp-rolling-scanlines")}
+                            else{("gif","image/gif","bounded-gif-lzw-scanlines")};
                         let(image,(width,height),selected,digest,profile_digest,png_color_digest)=crate::owned_video::image_color::condition_slice(&bytes,codec,maximum,window,[w,h],b,c)?;
                         let conversion=(||->Result<Vec<f32>>{
                             b.charge(output_extent,c)?;
