@@ -173,7 +173,16 @@ def _observe_character_bank(outcome,records,b,budget):
             or sorted(r["originalSha256"] for r in report)!=sorted(b["chartMedia"])
             or sorted(r["sha256"] for r in frozen["inferenceAndEvidence"]["originals"])!=sorted(b["constructionMedia"])):
         fail("actual K01 complementary measured geometry and original evidence do not match the signed retained bank")
-    actual=steps["geometry"]["result"]["result"]
+    dispatch=steps["geometry"]["result"]
+    actual=dispatch["result"]
+    attached=steps["attach"]["result"]
+    character=b["sources"]["character"]
+    producer=b["sources"]["producer"]
+    clipped=[receipt for receipt in dispatch["dependencies"] if receipt.get("namespace")==character["namespace"]
+             and receipt.get("revision")==character["revision"] and receipt.get("caller")==producer["namespace"]
+             and receipt.get("lease")==attached["lease"] and receipt.get("operation")==METRIC_FROZEN_OPERATION]
+    if not clipped or attached["receiverUnchanged"] is not True:
+        fail("actual ordinary E03 dispatch did not invoke its exact attached retained K01 provider")
     chosen=exact_pointer(steps["prepare"]["result"],b["offerPath"])
     if (chosen["operation"]!=METRIC_FROZEN_OPERATION or chosen["profile"]!="K01" or chosen["revision"]!=b["sources"]["character"]["revision"]
             or len(actual["artifacts"])!=1 or actual["artifacts"][0]["sha256"]!=records[GLB]["sha256"]):
