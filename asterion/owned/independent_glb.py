@@ -256,7 +256,7 @@ class IndependentGLB:
                 else:
                     initial=cursor.get(field,default)
                     if type(initial) in (int,float):initial=(initial,)
-                    require(initial is not None and len(initial)==width and all(type(x) in (int,float) and math.isfinite(x) for x in initial),
+                    require(isinstance(initial,(tuple,list)) and len(initial)==width and all(type(x) in (int,float) and math.isfinite(x) for x in initial),
                         "Actual standard property has invalid initial arity")
         return pointer,width,lo,hi
 
@@ -325,6 +325,7 @@ class IndependentGLB:
             if path=="pointer":
                 require(all(math.isfinite(v) and (lo is None or v>=lo) and (hi is None or v<=hi) for v in value)
                     and (not pointer.endswith("/yfov") or 0.<value[0]<math.pi),"Actual sampled standard property is outside its bounded physical domain")
+                self._retain(len(pointer)*4+width*48+512)
                 properties[pointer]=list(value)
             else:
                 result.setdefault(node, {})[path] = normalized_quaternion(value) if path == "rotation" else value

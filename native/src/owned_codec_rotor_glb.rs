@@ -146,12 +146,20 @@ fn decode_carrier(source:&Value,bytes:&[u8],name:&str,maximum:usize,spatial:bool
     let container=gltf::binary::Glb::from_slice(bytes)?;
     let raw=container.bin.as_deref().ok_or("E_EXPORT: conventional rotor binary buffer absent")?;
     // The crate's typed core parser does not understand node-less
-    // KHR_animation_pointer channels. These extension channels and their
-    // preservation of pre-existing scene data are independently verified
-    // by the material/light encoders. Remove just those known entries in
-    // this private parse view, retaining actual binary buffers, all core
-    // channels/accessors and the final authored active scene unchanged.
+    // KHR_animation_pointer channels. The material/light projections are
+    // separately proved by their encoders. Reopen the actual signed camera
+    // path too: only its independently decoded bound lens can be removed
+    // from the private typed parse view, never from owner bytes.
     let mut parse_view=super::direct_light_glb::document(bytes,b,c)?;
+    let camera_config=&source["explicitNativeViewCamera"];
+    let camera_present=!camera_config["camera"].is_null();
+    let dolly=camera_present&&!camera_config["dolly"].is_null();
+    let scene_index=usize::try_from(parse_view["scene"].as_u64().ok_or("E_EXPORT: actual conventional carrier active scene index")?)?;
+    let camera=super::view_camera_glb::read_scene_camera(&parse_view,raw,scene_index,c)?;
+    if camera.is_some()!=camera_present||camera.as_ref().is_some_and(|v|!v["cameraDolly"].is_null())!=dolly{
+        return Err("E_EXPORT: actual conventional camera roster does not match the authorized production view".into());
+    }
+    let lens=camera.as_ref().is_some_and(|v|v["decodedPerspectiveFieldKeysRadians"].as_array().is_some_and(|r|!r.is_empty()));
     if parse_view["extensionsUsed"].as_array().is_some_and(|v|v.iter().any(|e|e=="KHR_animation_pointer")){
         for animation in parse_view["animations"].as_array_mut().ok_or("E_EXPORT: final conventional clip list")?{
             let channels=animation["channels"].as_array_mut().ok_or("E_EXPORT: final conventional channel list")?;
@@ -161,7 +169,8 @@ fn decode_carrier(source:&Value,bytes:&[u8],name:&str,maximum:usize,spatial:bool
                     let path=channel["target"]["extensions"]["KHR_animation_pointer"]["pointer"].as_str()
                         .ok_or("E_EXPORT: pointer clip has no independently verified target")?;
                     let allowed=path.starts_with("/materials/")&&!source["timeline"]["materialChannels"].is_null()||
-                        path.starts_with("/extensions/KHR_lights_punctual/lights/")&&!source["explicitNativeViewLighting"].is_null();
+                        path.starts_with("/extensions/KHR_lights_punctual/lights/")&&!source["explicitNativeViewLighting"].is_null()||
+                        lens&&path=="/cameras/0/perspective/yfov";
                     if !allowed||channel["target"].get("node").is_some(){
                         return Err("E_EXPORT: unrelated pointer channel cannot bypass actual rotor verification".into());
                     }
@@ -178,10 +187,11 @@ fn decode_carrier(source:&Value,bytes:&[u8],name:&str,maximum:usize,spatial:bool
     let expected=row(&source["components"])?;
     let scene=glb.default_scene().ok_or("E_EXPORT: conventional rotor active scene absent")?;
     let lights=source["explicitNativeViewLighting"]["directional"].as_array().map_or(0,Vec::len);
-    let cameras=usize::from(!source["explicitNativeViewCamera"]["camera"].is_null());
+    let cameras=usize::from(camera_present);
     let optical=lights.checked_add(cameras).ok_or("E_LIMIT: original optical root count")?;
     let count=expected.len().checked_add(1).and_then(|v|v.checked_add(optical)).ok_or("E_LIMIT: actual conventional scene extent")?;
-    if glb.nodes().count()!=count||glb.cameras().count()!=cameras||glb.meshes().count()!=expected.len(){
+    let nodes=count.checked_add(usize::from(dolly)).ok_or("E_LIMIT: actual conventional camera hierarchy extent")?;
+    if glb.nodes().count()!=nodes||glb.cameras().count()!=cameras||glb.meshes().count()!=expected.len(){
         return Err("E_EXPORT: packed conventional scene omitted or duplicated an original component".into());
     }
     reserve(b,expected.len(),160)?;
@@ -195,8 +205,20 @@ fn decode_carrier(source:&Value,bytes:&[u8],name:&str,maximum:usize,spatial:bool
     let (mut actual_camera,mut actual_lights)=(0usize,0usize);
     for node in scene.nodes(){
         b.charge(96,c)?;
-        if !seen.insert(node.index())||node.children().next().is_some(){return Err("E_EXPORT: unexpected conventional rotor scene graph".into());}
+        if !seen.insert(node.index()){return Err("E_EXPORT: unexpected repeated conventional rotor scene root".into());}
         let id=node.name().ok_or("E_EXPORT: original conventional component/joint name")?;
+        if dolly&&id==super::view_camera_glb::DOLLY_ROOT{
+            let mut children=node.children();
+            let child=children.next().ok_or("E_EXPORT: actual dolly optical child absent")?;
+            if node.mesh().is_some()||node.skin().is_some()||node.camera().is_some()||children.next().is_some()||
+                child.name()!=Some(super::view_camera_glb::NAME)||child.camera().is_none()||child.mesh().is_some()||
+                child.skin().is_some()||child.children().next().is_some(){
+                return Err("E_EXPORT: only the independently reopened optical child may use the production camera hierarchy".into());
+            }
+            actual_camera+=1;
+            continue;
+        }
+        if node.children().next().is_some(){return Err("E_EXPORT: unrelated conventional rotor scene hierarchy".into());}
         if id==joint{
             if node.mesh().is_some()||node.skin().is_some()||node.camera().is_some()||carrier.is_some(){
                 return Err("E_EXPORT: isolated mounted rotor pivot must not change geometry ownership".into());
