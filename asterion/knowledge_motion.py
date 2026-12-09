@@ -100,6 +100,9 @@ def period_functions(functions):
 
 def validate_contact_isolation(continuous):
     """Keep the exact integer event clock distinct from binary64 geometry depth."""
+    impact_work = continuous.get("maximumImpactWorkResidualJoules")
+    if impact_work is not None and finite(impact_work) <= 0:
+        fail("invalid_motion_dynamics", "An independent impact work gate needs a positive signed joule tolerance")
     permit = continuous.get("allowPolynomialContactDiscovery")
     keys = ("maximumContactPolynomialDegree", "maximumContactIsolationDepth", "maximumContactIsolationCells")
     if permit is not None and type(permit) is not bool:

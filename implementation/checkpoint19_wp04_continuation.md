@@ -3831,3 +3831,13 @@ candidate bits, signed source bindings, exact iteration cursors and
 work bounds. It cannot be resumed as final replay without candidate
 selection. One probe still performs its complete exact-event replay
 atomically; independent empirical qualification remains deferred.
+
+### Independently separate body, boundary and material impact work
+
+A signed fixed-diagonal Cartesian gate now independently checks the
+body's kinetic jump against material-relative work and work delivered
+by the actual moving or pinned support boundary. Its directed
+observer reconstructs support rates with free coordinates held fixed
+and uses the original mass rows. The future moving-wall fixture
+requires +3 J body kinetic energy, +6 J drive work, and −3 J material
+loss. General dense-metric work closure is not claimed.

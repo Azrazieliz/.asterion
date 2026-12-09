@@ -283,6 +283,60 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 tangent_receipts.push(receipt);
             }
         }
+        let work_policy=optional(&program["continuous"],"maximumImpactWorkResidualJoules").map(real).transpose()?;
+        if work_policy.is_some_and(|v|v<=0.){
+            return Err("E_SCOPE: positive authored impact energy-work closure tolerance".into());
+        }
+        let source_inverse=inputs["inverseMass"]["diagonal"].as_array().filter(|v|v.len()==length)
+            .filter(|_|work_policy.is_some()&&optional(inputs,"massMatrix").is_none());
+        let energy_balance=if let Some(inverse)=source_inverse{
+            b.with_live_scope(|b|->Result<Value>{
+                let mut kinetic=exact(0.);
+                for (i,row) in inverse.iter().enumerate(){
+                    b.charge(64,c)?;
+                    let mass=real(row)?;
+                    if mass<0.{return Err("E_EVIDENCE: actual diagonal impact work coefficient".into());}
+                    if mass==0.{continue;}
+                    let pre=exact(velocity[i]);let post=exact(after[i]);
+                    let delta=if velocity[i]==after[i]{exact(0.)}else{post.sub(pre)};
+                    kinetic=kinetic.add(delta.mul(post.add(pre)).mul(exact(0.5)).div(exact(mass)));
+                }
+                // Holding free coordinates fixed isolates the source clock
+                // rate and any prescribed pinned support drift in the
+                // actual relative normal and material tangent coordinates.
+                let drives=|i:usize|->Result<interval::Range>{
+                    if i>=length{return Err("E_BINDING: actual pinned-support velocity domain".into());}
+                    Ok(if metric.fixed(i){exact(velocity[i]).add(exact(after[i])).mul(exact(0.5))}else{exact(0.)})
+                };
+                let phase=interval::State{coordinate:&position_at,velocity:&drives,time:Some(bound_clock)};
+                let mut boundary=exact(0.);
+                for (row,&impulse) in verified.iter().zip(&impulses){
+                    if impulse==0.{continue;}
+                    let (_,speed)=interval::evaluate_with_rate(row.equation,&phase,&|_|Ok(exact(0.)),program,b,c)?;
+                    boundary=boundary.sub(exact(impulse).mul(speed));
+                }
+                for tangent in tangential.iter().flatten(){for axis in 0..2{
+                    let (_,speed)=interval::evaluate_with_rate(tangent.equations[axis],&phase,&|_|Ok(exact(0.)),program,b,c)?;
+                    boundary=boundary.sub(exact(tangent.impulse[axis]).mul(speed));
+                }}
+                let defect=kinetic.sub(boundary.add(dissipated));
+                let admissible=defect.defined&&work_policy.is_some_and(|limit|defect.low>=-limit&&defect.high<=limit);
+                if work_policy.is_some()&&!admissible{
+                    return Err("E_EVIDENCE: independently observed body kinetic jump is incompatible with material and driven boundary work".into());
+                }
+                let enclosure=|v:interval::Range|v.defined.then_some([v.low,v.high]);
+                Ok(json!({"state": if admissible{"proved-to-signed-joule-tolerance"}else if defect.defined{"observed-not-gated"}else{"unresolved"},
+                    "bodyKineticChangeBoundsJoules":enclosure(kinetic),"prescribedBoundaryWorkBoundsJoules":enclosure(boundary),
+                    "materialRelativeWorkBoundsJoules":enclosure(dissipated),"closureDefectBoundsJoules":enclosure(defect),
+                    "signedToleranceJoules":work_policy,"metricScope":"actual-fixed-diagonal-Cartesian-free-coordinates"}))
+            })?
+        }else{
+            if work_policy.is_some(){return Err("E_SCOPE: independently gated impact work requires the admitted original fixed Cartesian diagonal mass".into());}
+            Value::Null
+        };
+        if !energy_balance.is_null(){
+            let retained=super::held(&energy_balance,b,c)?;b.reserve(retained)?;
+        }
         let tangent_receipt=if coulomb_single{tangent_receipts.into_iter().next().unwrap_or(Value::Null)}
             else if coulomb_manifold{json!(tangent_receipts)}else{Value::Null};
         let work_slack=speed_tolerance*impulses.iter().sum::<f64>();
@@ -316,6 +370,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         for (key,value) in [("state",json!("independently-observed-native-initial-normal-impulse")),("originalClock",inputs["clock"]["start"].clone()),
             ("originalVelocity",json!(velocity)),("actualPostImpactVelocity",json!(after)),
             ("maximumMomentumResidualNewtonSeconds",json!(maximum)),("materialRelativeWorkBoundsJoules",json!([dissipated.low,dissipated.high])),
+            ("workBalance",energy_balance),
             ("exactOriginalFiniteSheetContact",json!(true)),("trajectoryStartsWithPostImpactState",json!(true)),
             ("coulombTangentialImpulse",tangent_receipt),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
             output.insert(key.into(),value);
@@ -399,7 +454,8 @@ mod fixtures{
     #[test]
     fn moving_original_boundary_uses_its_own_exact_clock_and_material_relative_speed(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<30);
-        let (mut inputs,program)=restitution_fixture_with_barrier(false,json!({"op":"time"}));
+        let (mut inputs,mut program)=restitution_fixture_with_barrier(false,json!({"op":"time"}));
+        program["continuous"]["maximumImpactWorkResidualJoules"]=json!(1e-8);
         let law=inputs.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
         inputs["discoverContactImpact"]=law;
         inputs["state"]=json!({"coordinates":[2.],"velocity":[-1.],"multipliers":[0.]});
@@ -414,6 +470,12 @@ mod fixtures{
         assert_eq!(cells[1]["integration"]["discoveredImpactClock"],json!({"numerator":5,"denominator":8}));
         assert_eq!(cells[1]["integration"]["initialContactImpact"]["originalVelocity"],json!([-1.]));
         assert_eq!(cells[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([2.]));
+        let work=&cells[1]["integration"]["initialContactImpact"]["workBalance"];
+        assert_eq!(work["state"],"proved-to-signed-joule-tolerance");
+        for (key,expected) in [("bodyKineticChangeBoundsJoules",3.),("prescribedBoundaryWorkBoundsJoules",6.),
+            ("materialRelativeWorkBoundsJoules",-3.)]{
+            assert!(work[key][0].as_f64().unwrap()<=expected&&work[key][1].as_f64().unwrap()>=expected);
+        }
     }
 
     #[test]
