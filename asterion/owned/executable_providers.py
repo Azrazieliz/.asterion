@@ -1590,14 +1590,15 @@ class ExecutableNativeConstructor:
                     codecs.append({"operation":fit,"program":{"schema":"asterion.codec/1","format":"stereo-surface","stereo":enrollment["policy"]},
                         "kernel":"media.decode","max_input_bytes":maximum_input,
                         "contract":contract(fit,["bytes","rightBytes","calibration","heldout"],
-                            ["components","frame","lengthUnit","sourceSha256","independentDepthObservation","rasterSampleSites","supportedMeshVertices","missesLeftOpen"],
-                            nullable=["heldout"])})
+                            ["components","frame","lengthUnit","sourceSha256","independentDepthObservation","rasterSampleSites","supportedMeshVertices","missesLeftOpen","displayAppearance"],
+                            nullable=["heldout","displayAppearance"])})
                     replay=prefix+"observe-reopened-calibrated-stereo"
                     codecs.append({"operation":replay,"program":{"schema":"asterion.codec/1","format":"stereo-depth-reopen",
                         "stereo":enrollment["policy"]},"kernel":"media.decode","max_input_bytes":maximum_input,
-                        "contract":contract(replay,["decoded","heldout"],
+                        "contract":contract(replay,["decoded","authored","heldout"],
                             ["state","actualVisibleDepthCount","hitCount","maximumErrorSigma","heldoutUsedForFitting",
-                             "reopenedGlbSha256","usedActualActiveScene"])})
+                             "reopenedGlbSha256","usedActualActiveScene","displayColorAccessorObserved"],
+                            nullable=["heldout","maximumErrorSigma"])})
                     stereo="produce/calibrated-stereo/"+label
                     plans.append({**base,"operation":stereo,"kind":"native-editable-stereo-surface","stereo":enrollment,
                         "surface_preparation":preparation,

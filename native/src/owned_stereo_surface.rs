@@ -260,6 +260,11 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             }
         }}
         if faces.is_empty(){return Err("E_EVIDENCE: no distinguishable reciprocal stereo surface; ambiguous pixels were not filled".into());}
+        let appearance=match scope["displayAppearance"].as_str(){
+            Some("original-srgb-display-only")=>true,
+            None if scope["displayAppearance"].is_null()=>false,
+            _=>return Err("E_EVIDENCE: actual enrolled stereo presentation transfer".into()),
+        };
         let used_count=used.iter().filter(|v|**v).count();
         let output=used_count.checked_mul(2048).and_then(|n|n.checked_add(faces.len().checked_mul(256)?))
             .and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: stereo editable candidate tree")?;
@@ -267,12 +272,19 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         let mut remap=vec![usize::MAX;count];
         let mut vertices=Vec::with_capacity(used_count);let mut vertex_normals=Vec::with_capacity(used_count);
         let mut uv=Vec::with_capacity(used_count);let mut correspondences=Vec::with_capacity(used_count);
+        let mut colors=if appearance{Vec::with_capacity(used_count)}else{Vec::new()};
         for (i,usable) in used.iter().copied().enumerate(){
             b.charge(1,c)?;
             if !usable{continue;}
             let n=length(normals[i]);if !n.is_finite()||n<=0.{return Err("E_GEOMETRY: editable stereo vertex has no resolved facing".into());}
             let hit=matches[i].ok_or("E_INTEGRITY: triangulated texture overlap")?;
             remap[i]=vertices.len();vertices.push(hit.position);vertex_normals.push(scale(normals[i],1./n));uv.push(hit.uv);
+            if appearance{
+                let [r,g,z,_]=a.image.get_pixel(hit.left_pixel[0]as u32,hit.left_pixel[1]as u32).0;
+                let linear=|channel:u8|{let v=f64::from(channel)/255.;
+                    if v<=0.04045{v/12.92}else{libm::pow((v+0.055)/1.055,2.4)}};
+                colors.push([linear(r),linear(g),linear(z),1.]);
+            }
             correspondences.push(json!({"leftPixel":hit.left_pixel,"rightPixel":hit.right_pixel,"correlation":hit.correlation,
                 "opticalMetricDepthMetres":hit.metric_depth}));
         }
@@ -286,11 +298,14 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             }
             observe_independent(&vertices,&faces,held,settings,b,c)?
         };
-        Ok(json!({"components":[{"id":scope["component"],"material":0,"vertices":vertices,"normals":vertex_normals,
-                "triangles":faces,"uv":uv,"weights":[],"joint_indices":[],"reconstructionEvidence":{"stereoCorrespondences":correspondences,
-                    "sourceAuthority":"calibrated-photometric-triangulation; not authored original depth",
-                    "hiddenGeometryConstructed":false,"canonicalFact":false}}],
+        let mut component=json!({"id":scope["component"],"material":0,"vertices":vertices,"normals":vertex_normals,
+            "triangles":faces,"uv":uv,"weights":[],"joint_indices":[],"reconstructionEvidence":{"stereoCorrespondences":correspondences,
+                "sourceAuthority":"calibrated-photometric-triangulation; not authored original depth",
+                "hiddenGeometryConstructed":false,"canonicalFact":false}});
+        if appearance{component["colors"]=json!(colors);}
+        Ok(json!({"components":[component],
             "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"independentDepthObservation":check,
+            "displayAppearance":appearance.then_some("original-srgb-sampled-display-only"),
             "rasterSampleSites":count,"supportedMeshVertices":used_count,"missesLeftOpen":true}))
     })?;
     let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -302,6 +317,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
 pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let out=b.with_live_scope(|b|{
         let decoded=&inputs["decoded"];
+        let authored=&inputs["authored"];
         let document=&decoded["document"];
         let scene=usize::try_from(document["scene"].as_u64().unwrap_or(0))?;
         let root=document["scenes"].as_array().and_then(|rows|rows.get(scene))
@@ -317,6 +333,10 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
         let mesh=node["mesh"].as_u64().ok_or("E_EXPORT: active stereo node is not a mesh")?;
         let parts=decoded["parts"].as_array().filter(|v|!v.is_empty()).ok_or("E_EXPORT: decoded stereo mesh parts")?;
         let mut vertices=Vec::new();let mut faces=Vec::new();
+        let source=authored["components"].as_array().filter(|v|v.len()==1)
+            .map(|v|&v[0]).ok_or("E_EXPORT: exactly one actual authored stereo surface")?;
+        let source_colors=source["colors"].as_array();
+        let mut seen_colors=0usize;
         let mv=cap(limits,"maximumVertices")?;
         let mf=cap(limits,"maximumTriangles")?;
         for part in parts{
@@ -333,6 +353,20 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
             b.reserve(u64::try_from(held)?)?;
             let base=vertices.len();
             for point in p{b.charge(1,c)?;vertices.push(finite_row::<3>(point)?);}
+            if let Some(colors)=source_colors{
+                // Independent conventional accessor, already separately
+                // structurally tied to the same vertex order by E03.
+                let reopened=part["colors"]["0"].as_array().filter(|v|v.len()==p.len())
+                    .ok_or("E_EXPORT: actual decoded stereo display-color accessor")?;
+                if colors.len()!=p.len(){return Err("E_EXPORT: decoded stereo color requires the original component vertex incidence".into());}
+                for (left,right) in reopened.iter().zip(colors){
+                    b.charge(4,c)?;
+                    if finite_row::<4>(left)?.map(|x|x as f32)!=finite_row::<4>(right)?.map(|x|x as f32){
+                        return Err("E_EXPORT: decoded stereo color accessor changed an observed presentation pigment".into());
+                    }
+                }
+                seen_colors+=reopened.len();
+            }
             for tri in indices.chunks_exact(3){
                 b.charge(1,c)?;
                 let vertex=|j:usize|->Result<usize>{let local=usize::try_from(tri[j].as_u64().ok_or("E_EXPORT: decoded stereo face index")?)?;
@@ -340,7 +374,15 @@ pub(super) fn observe_export(inputs:&Value,limits:&Value,b:&mut Budget,c:&Atomic
                 faces.push([vertex(0)?,vertex(1)?,vertex(2)?]);
             }
         }
-        let mut checked=observe_independent(&vertices,&faces,&inputs["heldout"],limits,b,c)?;
+        let mut checked=if inputs["heldout"].is_null(){json!({"state":"missing-independent-original-depth",
+            "heldoutUsedForFitting":false,"actualVisibleDepthCount":0,"hitCount":0,"maximumErrorSigma":null})}
+            else{observe_independent(&vertices,&faces,&inputs["heldout"],limits,b,c)?};
+        if let Some(colors)=source_colors{
+            if colors.len()!=seen_colors{return Err("E_EXPORT: actual complete stereo display color did not survive".into());}
+            let declared=document["materials"].as_array().and_then(|v|v.first()).ok_or("E_EXPORT: actual stereo display material")?;
+            if !declared["extensions"]["KHR_materials_unlit"].is_object(){return Err("E_EXPORT: observed stereo display color reinterpreted as reflectance".into());}
+        }
+        checked["displayColorAccessorObserved"]=json!(seen_colors);
         checked["reopenedGlbSha256"]=decoded["sourceSha256"].clone();
         checked["usedActualActiveScene"]=json!(true);
         Ok(checked)

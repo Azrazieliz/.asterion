@@ -80,10 +80,13 @@ def stereo_program(namespace, plan, operations):
             Q("in",V("item"),G(scope,"/captureLineage")))),C(0))),
         G(V("depth"),"/value"),"held-out depth must be from an independent original work and acquisition lineage"),
         pin=G(V("pin"),"/resourcePin")))
+    captured=Q("ne",G(fitted,"/displayAppearance",C(None)),C(None))
     asset=Merge(R(frame=G(fitted,"/frame"),lengthUnit=C("m"),components=G(fitted,"/components"),
-        joints=C([]),materials=C([{"id":"stereo-uncalibrated-surface","base_color":[.5,.5,.5,1.],
-            "metallic":0.,"roughness":1.}]),surfaceConstruction=requirement),
-        R(extras=R(appearanceProvenance=C("UVs are actual original reference coordinates; diagnostic material is not recovered reflectance"))))
+        joints=C([]),materials=T(captured,C([{"id":"stereo-original-srgb-display","base_color":[1.,1.,1.,1.],
+            "unlit":True,"metallic":0.,"roughness":1.}]),C([{"id":"stereo-uncalibrated-surface","base_color":[.5,.5,.5,1.],
+            "metallic":0.,"roughness":1.}])),surfaceConstruction=requirement),
+        R(extras=R(appearanceProvenance=T(captured,C("sampled original sRGB appearance, not relightable reflectance"),
+            C("UVs are actual original reference coordinates; diagnostic material is not recovered reflectance")))))
     source_hashes=G(scope,"/schemaData/sourceSha256")
     body=L([
         ("setting",At(C(collections),Require(Q("in",I("/capture"),C(list(collections))),I("/capture"),
@@ -118,11 +121,10 @@ def stereo_program(namespace, plan, operations):
             "policy":preparation,"openDepthEvidence":C(None),"closedDepthEvidence":C(None),"trimPlane":C(None)}),
         ("observed",Require(Q("eq",G(V("proof"),"/state"),C("verified-structure")),V("proof"),
             "real editable stereo geometry and mesh UVs must reopen conventionally")),
-        ("heldoutReopen",T(Q("eq",G(V("holdout"),"/pin"),C(None)),C(None),
-            L([("readback",invoke("stereo_reopen",decoded=V("decoded"),heldout=G(V("holdout"),"/depth")))],
-                Require(Both(G(V("readback"),"/usedActualActiveScene"),
-                    Q("eq",G(V("readback"),"/reopenedGlbSha256"),G(V("encoded"),"/sha256"))),
-                    V("readback"),"original held-out metric depths must also survive conventional reopening")))),
+        ("heldoutReopen",L([("readback",invoke("stereo_reopen",decoded=V("decoded"),authored=V("asset"),heldout=G(V("holdout"),"/depth")))],
+            Require(Both(G(V("readback"),"/usedActualActiveScene"),
+                Q("eq",G(V("readback"),"/reopenedGlbSha256"),G(V("encoded"),"/sha256"))),
+                V("readback"),"original presentation and independent depth must survive conventional reopening when present"))),
     ],native_result("E03",namespace,plan,payload=Merge(V("asset"),R(nativeStateRetained=C(True),
             reconstructionStatus=C("calibrated-stereo-visible-surface"),independentGeometryVerification=C("pending-qualification"))),
         construction=R(asset=V("asset"),surfaceSourceAsset=V("initial"),surfaceProducer=C(plan["operation"]),
