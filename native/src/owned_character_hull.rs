@@ -354,6 +354,10 @@ fn registered_views<'a>(raw:&'a[Value],policy:&Value,frame:&str,component:&str,m
 
 // Reuse the actual calibrated original-view observer for the exact
 // retained native metric mesh. This path never recarves or re-fits it.
+pub(crate) fn combine_metric_body(rig:&Value,field:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    appearance::combine_metric_body(rig,field,b,c)
+}
+
 pub(crate) fn bind_metric_rig(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     appearance::bind_metric_rig(candidate,request,policy,b,c)
 }
@@ -426,7 +430,10 @@ pub(crate) fn observe_metric_appearance(candidate:&Value,request:&Value,policy:&
         let field=appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,
             near,true,texture,false,false,&Value::Null,b,c)?;
         let has_diffuse=field["faceMaterials"].as_array().is_some_and(|v|v.iter().any(|face|!face.is_null()));
-        Ok(json!({"state":if has_diffuse{"measured-metric-surface-appearance-candidate"}else{"unresolved-metric-surface-appearance"},"scope":scope,
+        let texture_supported=field["texture"]["charts"].as_array().is_some_and(|v|v.iter().any(|row|
+            row["state"]=="independently-supported-nonuniform-diffuse-chart"));
+
+        Ok(json!({"state":if has_diffuse||texture_supported{"measured-metric-surface-appearance-candidate"}else{"unresolved-metric-surface-appearance"},"scope":scope,
             "geometrySource":candidate["source"],"registeredFirstHitDepth":depth,"appearance":field,
             "evidenceRoots":roots,"geometryMutated":false,"canonicalMutation":false,"empiricalAcceptance":"pending"}))
     })?;

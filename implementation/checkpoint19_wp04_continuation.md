@@ -4751,3 +4751,12 @@ actual vertices and triangles, all original geometry capture lineage
 is excluded from the alternate pose evidence, and unbound vertices
 and unsupported poses cannot qualify. Native shape is unchanged. This
 route does not invent a rig or resolve general autonomous anatomy.
+
+An independently retained K01 metric rig and a retained measured
+appearance can now be combined without refitting either. Their exact
+source surface and scope must match; available flat or charted diffuse
+material is bound by original triangle order, and unsupported faces
+retain only a neutral diagnostic. A separately pinned combined scene
+can clip directly into the existing E04 Character source slot, without
+GLB conversion, geometry changes or receiver training. Existing local
+attachment and conventional scene sources remain separate and usable.

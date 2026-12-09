@@ -454,27 +454,32 @@ def character_scene_function():
     """Use the independently admitted native Character scene, not a GLB proxy."""
     selection=var("selection")
     actual=var("nativeCharacterCandidate")
+    metric=var("nativeMetricCharacterScene")
     return function(["selection"],bind([
         ("selection",get(selection,"/spatialSceneSource",selection)),
         ("nativeCharacterHandle",get(selection,"/handle")),
+        ("nativeMetricCharacterScene",compare("eq",get(selection,"/schema"),const("asterion.character-metric-matched-spatial-source/1"))),
         ("nativeCharacterScope",require(and_(
-            compare("eq",get(selection,"/schema"),const("asterion.character-matched-spatial-source/1")),
+            compare("in",get(selection,"/schema"),const(["asterion.character-matched-spatial-source/1",
+                "asterion.character-metric-matched-spatial-source/1"])),
             compare("ne",get(var("nativeCharacterHandle"),"/revision"),const("self"))),
             const(True),"exact-previous-independent-Character-source-revision")),
         ("nativeCharacterRecord",{"op":"native.query","request":scoped_request(var("nativeCharacterHandle"),
             operation=const("get"),kind=const("objects"),id=get(var("nativeCharacterHandle"),"/object"),
-            pointer=const("/payload/representation/bodyEquipmentMembership/independentMatchedRigAndAppearanceBody"))}),
+            pointer=branch(metric,const("/payload"),const("/payload/representation/bodyEquipmentMembership/independentMatchedRigAndAppearanceBody")))}),
         ("nativeCharacterCandidate",get(at(require(and_(get(var("nativeCharacterRecord"),"/complete"),
             compare("eq",length(get(var("nativeCharacterRecord"),"/records")),const(1))),
             get(var("nativeCharacterRecord"),"/records"),"one-exact-authorized-native-Character-body"),const(0)),"/value")),
         ("nativeCharacterMesh",require(and_(
-            compare("eq",get(actual,"/schema"),const("asterion.character-measured-native-rig-and-diffuse-binding/1")),
-            compare("eq",get(actual,"/state"),const("native-measured-rig-and-diffuse-operate-on-the-same-attached-body")),
+            compare("eq",get(actual,"/schema"),branch(metric,const("asterion.character-measured-metric-rig-and-diffuse/1"),
+                const("asterion.character-measured-native-rig-and-diffuse-binding/1"))),
+            compare("eq",get(actual,"/state"),branch(metric,const("native-measured-rig-and-diffuse-operate-on-the-same-metric-surface"),
+                const("native-measured-rig-and-diffuse-operate-on-the-same-attached-body"))),
             compare("eq",get(actual,"/canonicalMutation"),const(False)),
             compare("eq",get(actual,"/bindingGeometryDigest"),get(selection,"/bindingGeometryDigest")),
             compare("eq",get(actual,"/actualRigCatalogDigest"),get(selection,"/rigCatalogDigest")),
-            compare("eq",{"op":"digest","domain":"K01-retained-matched-rig-diffuse-attachment/v1","value":actual},
-                get(selection,"/candidateDigest")),
+            compare("eq",branch(metric,{"op":"digest","domain":"K01-retained-metric-rig-diffuse/v1","value":actual},
+                {"op":"digest","domain":"K01-retained-matched-rig-diffuse-attachment/v1","value":actual}),get(selection,"/candidateDigest")),
             compare("eq",get(actual,"/nativeRiggedAppearanceBody/units"),const("m")),
             compare("eq",get(actual,"/nativeRiggedAppearanceBody/space"),const("rig-bind-world")),
             compare("eq",get(actual,"/nativeRiggedAppearanceBody/matrixConvention"),const("row-major"))),

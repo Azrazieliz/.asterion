@@ -138,9 +138,137 @@ pub(super) fn bind(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Re
     Ok(result)
 }
 
+// Both measured outputs must come from the exact same enrolled source.
+// Build only renderer material bindings; never touch the rest shape or skin.
+pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if rig["bodySurface"]!="retained-independently-verified-metric-surface"||
+        rig["canonicalMutation"]!=false||appearance["canonicalMutation"]!=false||
+        rig["geometrySource"]!=appearance["geometrySource"]||rig["scope"]!=appearance["scope"]{
+        return Err("E_BINDING: independent metric rig and appearance do not identify the same retained Character surface".into());
+    }
+    let source=&rig["geometrySource"];
+    let _=digest_pin(&source["candidateDigest"])?;
+    let body=&rig["nativeRiggedBody"];
+    if rig["state"]!="exact-body-rig-bound-to-independently-measured-alternate-poses"||
+        appearance["state"]!="measured-metric-surface-appearance-candidate"||body.is_null(){
+        return Ok(unresolved("unresolved-no-complete-metric-rig-and-supported-appearance"));
+    }
+    let result=b.with_live_scope(|b|{
+        let geometry=super::body_rig::body_geometry_digest(body,b,c)?;
+        if geometry!=digest_pin(&rig["bindingGeometryDigest"])?{return Err("E_BINDING: actual retained metric rig geometry digest".into());}
+        let catalog=digest_pin(&rig["actualRigCatalogDigest"])?;
+        let parts=array(&body["components"])?;
+        if parts.len()!=1||parts[0]["id"]!=rig["scope"]["component"]||body["frame"]!=rig["scope"]["frame"]||body["units"]!="m"{
+            return Err("E_BINDING: original exact metric rig component and frame".into());
+        }
+        let part=&parts[0];let field=&appearance["appearance"];
+        let positions=array(&part["vertices"])?;let faces=array(&part["triangles"])?;
+        let flat=array(&field["faceMaterials"])?;
+        let observed=array(&field["faceObservations"])?;
+        if field["colorSpace"]!="linear-srgb"||flat.len()!=faces.len()||observed.len()!=faces.len()||
+            array(&part["weights"])?.len()!=positions.len()||array(&part["joint_indices"])?.len()!=positions.len(){
+            return Err("E_BINDING: ordered actual metric skin and independently supported diffuse face assignments".into());
+        }
+        let texture=&field["texture"];
+        let charts=if texture.is_null(){None}else{
+            let degree=count(&texture["degree"])?;
+            let charts=array(&texture["charts"])?;
+            if texture["colorSpace"]!="linear-srgb"||!(1..=12).contains(&degree)||charts.len()!=faces.len(){
+                return Err("E_BINDING: complete actual same-surface metric diffuse chart inventory".into());
+            }
+            Some((degree,charts))
+        };
+        let bytes=crate::native_program::value_bytes(body,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(bytes.checked_add(u64::try_from(faces.len())?.checked_mul(256).ok_or("E_LIMIT: metric appearance incidence")?)
+            .ok_or("E_LIMIT: metric rig material overlay")?)?;
+        b.charge(bytes.div_ceil(16)+1,c)?;
+        let mut scene=body.clone();
+        let mut materials=vec![json!({"baseColor":[0.5,0.5,0.5,1.]})];
+        let mut indices=Vec::new();indices.try_reserve_exact(faces.len())?;
+        let mut supported=0usize;let mut detailed=0usize;
+        for (i,face_material) in flat.iter().enumerate(){
+            b.charge(64,c)?;
+            let chart=charts.and_then(|(degree,rows)|{
+                (rows[i]["state"]=="independently-supported-nonuniform-diffuse-chart").then_some((degree,&rows[i]))
+            });
+            let material=if let Some((degree,chart))=chart{
+                if count(&chart["face"])?!=i||array(&chart["controls"])?.len()!=(degree+1)*(degree+2)/2{
+                    return Err("E_BINDING: exact original triangular image coordinates and coefficients".into());
+                }
+                for color in array(&chart["controls"])?{
+                    b.charge(32,c)?;
+                    if tuple::<3>(color)?.iter().any(|v|!(0. ..=1.).contains(v)){
+                        return Err("E_BINDING: actual metric passive diffuse chart".into());
+                    }
+                }
+                let n=crate::native_program::value_bytes(&chart["controls"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(n.checked_add(1024).ok_or("E_LIMIT: actual retained metric chart")?)?;
+                detailed+=1;
+                Some(json!({"nativeDiffuseReflectance":{"schema":"asterion.native-triangular-bernstein-diffuse/1",
+                    "degree":degree,"controlsLinearRGB":chart["controls"]}}))
+            }else if !face_material.is_null(){
+                if count(&observed[i]["face"])?!=i||observed[i]["material"]!=*face_material
+                    ||observed[i]["state"]!="inferred-heldout-supported-face-diffuse"
+                    ||observed[i]["heldoutIndependentViews"].as_u64().unwrap_or(0)==0{
+                    return Err("E_EVIDENCE: actual flat metric face lacks independent registered support".into());
+                }
+                let row=array(&field["materials"])?.get(count(face_material)?).ok_or("E_BINDING: actual flat metric material")?;
+                let [r,g,b_]=tuple::<3>(&row["linearRgb"])?;
+                if [r,g,b_].iter().any(|v|!(0. ..=1.).contains(v)){return Err("E_RANGE: normalized flat metric diffuse color".into());}
+                b.reserve(1024)?;
+                Some(json!({"baseColor":[r,g,b_,1.]}))
+            }else{None};
+            if let Some(material)=material{indices.push(materials.len());materials.push(material);supported+=1;}
+            else{indices.push(0);}
+        }
+        if supported==0{return Ok(unresolved("unresolved-no-supported-metric-body-material"));}
+        scene["materials"]=Value::Array(materials);
+        scene["components"][0]["faceMaterials"]=json!(indices);
+        Ok(json!({"schema":"asterion.character-measured-metric-rig-and-diffuse/1",
+            "state":"native-measured-rig-and-diffuse-operate-on-the-same-metric-surface",
+            "nativeRiggedAppearanceBody":scene,"scope":rig["scope"],"geometrySource":source,
+            "bindingGeometryDigest":geometry,"actualRigCatalogDigest":catalog,
+            "supportedNativeFaces":supported,"unresolvedNativeFaces":faces.len()-supported,"chartFaces":detailed,
+            "unknownAppearanceUsesNeutralDiagnosticOnly":true,"nativeGeometryAndSkinWeightsAltered":false,
+            "wholeCharacterCoverageCertified":false,"canonicalMutation":false}))
+    })?;
+    let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod future_source_fixtures{
     use super::*;
+    #[test]
+    fn measured_metric_material_binds_exact_rig_shape_and_does_not_color_unknown_faces()->Result<()>{
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<25,1<<26);
+        let scope=json!({"component":"metric-body","frame":"original-frame","canonicalForm":"actual-form"});
+        let source=json!({"candidateDigest":"1".repeat(64),"revision":"measured-depth-revision"});
+        let body=json!({"frame":"original-frame","units":"m","components":[{"id":"metric-body",
+            "vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],"triangles":[[0,1,2],[0,2,3]],
+            "joint_indices":[[0],[0],[0],[0]],"weights":[[1.],[1.],[1.],[1.]]}]});
+        let digest=super::super::body_rig::body_geometry_digest(&body,&mut budget,&c)?;
+        let rig=json!({"bodySurface":"retained-independently-verified-metric-surface","canonicalMutation":false,
+            "state":"exact-body-rig-bound-to-independently-measured-alternate-poses",
+            "nativeRiggedBody":body,"bindingGeometryDigest":digest,"actualRigCatalogDigest":"a".repeat(64),
+            "geometrySource":source,"scope":scope});
+        let mut appearance=json!({"state":"measured-metric-surface-appearance-candidate","canonicalMutation":false,
+            "geometrySource":source,"scope":scope,"appearance":{"colorSpace":"linear-srgb","texture":null,"faceMaterials":[0,null],
+                "faceObservations":[{"face":0,"material":0,"state":"inferred-heldout-supported-face-diffuse","heldoutIndependentViews":1},
+                    {"face":1,"material":null,"state":"unresolved-insufficient-independent-visible-evidence"}],
+                "materials":[{"linearRgb":[0.2,0.3,0.4]}]}});
+        let result=bind_metric(&rig,&appearance,&mut budget,&c)?;
+        assert_eq!(result["supportedNativeFaces"],1);
+        assert_eq!(result["unresolvedNativeFaces"],1);
+        let actual=&result["nativeRiggedAppearanceBody"]["components"][0];
+        assert_eq!(actual["faceMaterials"],json!([1,0]));
+        for key in ["vertices","triangles","weights","joint_indices"]{assert_eq!(actual[key],body["components"][0][key]);}
+        appearance["geometrySource"]["revision"]=json!("other");
+        assert!(bind_metric(&rig,&appearance,&mut budget,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn matched_native_pose_and_color_preserve_actual_retained_geometry_influence_and_chart_order(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);

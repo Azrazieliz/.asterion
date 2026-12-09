@@ -126,6 +126,98 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
             ["state","nativeRiggedBody","scope","geometrySource","geometryMutated","canonicalMutation"]))
 
 
+def install_matched_metric_body(assembly, source, prepared, authorized):
+    specs=source.get("matched")
+    if specs is None:
+        return
+    if not isinstance(specs,dict) or not specs or not set(specs)<=set(prepared):
+        fail("invalid_character_metric_surface","Metric render bindings must match enrolled Character scopes")
+    fault="invalid_character_metric_surface"
+
+    def pin(row):
+        if not isinstance(row,dict) or row.get("schema")!="asterion.character-retained-metric-result/1":
+            fail(fault,"Retain actual independently enrolled metric rig and material results")
+        source=row.get("candidate")
+        root=row.get("evidenceRoot")
+        digest=row.get("candidateDigest")
+        required=("namespace","revision","object")
+        optional=("lease","lease_epoch","generation","selector","binding")
+        if (not isinstance(source,dict) or any(not isinstance(source.get(k),str) or not source[k] for k in required)
+                or source["revision"]=="self" or not source["object"].startswith(source["namespace"]+":")
+                or not isinstance(root,str) or root not in authorized
+                or not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest)):
+            fail(fault,"Require exact immutable authorized metric binding results and content digest")
+        return {"handle":{k:source[k] for k in required+optional if source.get(k) is not None},
+            "evidenceRoot":root,"digest":digest}
+
+    combination={}
+    retained={}
+    for key,config in specs.items():
+        if not isinstance(config,dict) or not {"rig","appearance"}<=config.keys() or set(config)-{"rig","appearance","scene"}:
+            fail(fault,"Choose the measured rig and appearance, with an optional prior combined scene")
+        rig=pin(config["rig"])
+        color=pin(config["appearance"])
+        if rig["handle"]==color["handle"] or rig["evidenceRoot"]==color["evidenceRoot"]:
+            fail(fault,"A renderer binding needs distinct rig and independently observed appearance results")
+        scope=prepared[key]["scope"]
+        combination[key]={"rig":rig,"appearance":color,"scope":scope}
+        if config.get("scene") is not None:
+            retained[key]={**pin(config["scene"]),"scope":scope}
+
+    handle=V("handle")
+    query={"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),
+        id=get(handle,"/object"),pointer=const("/payload"))}
+    def read_result(domain):
+        return L([
+            ("handle",G(V("pin"),"/handle")),("query",query),
+            ("value",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+                G(V("query"),"/records"),"exactly-one-admitted-metric-result"),C(0)),"/value")),
+        ],Require(Both(Q("eq",G(V("value"),"/scope"),V("scope")),
+            Q("eq",{"op":"digest","domain":domain,"value":V("value")},G(V("pin"),"/digest"))),
+            V("value"),"exact-authorized-metric-binding-result-and-scope"))
+    # Digest domains are literal opcode authority, not supplied by callers.
+    domains={"rig":"K01-retained-metric-rig/v1","appearance":"K01-retained-metric-appearance/v1",
+        "scene":"K01-retained-metric-rig-diffuse/v1"}
+    functions={"metric.match.read."+role:{"parameters":["pin","scope"],"body":read_result(domain)}
+        for role,domain in domains.items()}
+
+    body=L([
+        ("enrolled",At(C(combination),I("/request/scope"))),
+        ("scope",G(V("enrolled"),"/scope")),
+        ("rig",Call("metric.match.read.rig",G(V("enrolled"),"/rig"),V("scope"))),
+        ("color",Call("metric.match.read.appearance",G(V("enrolled"),"/appearance"),V("scope"))),
+        ("candidate",{"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("color")}),
+    ],V("candidate"))
+    assembly.program("character.surface.combine-metric-rig-appearance",Program(body,functions),
+        ordinary_contract("character","surface-combine-metric-rig-appearance",["request"],
+            ["state","scope","nativeRiggedAppearanceBody","bindingGeometryDigest","actualRigCatalogDigest","canonicalMutation"]))
+
+    if not retained:
+        return
+    candidate=V("candidate")
+    reopen=L([
+        ("enrolled",At(C(retained),I("/request/scope"))),
+        ("handle",G(V("enrolled"),"/handle")),
+        ("candidate",Call("metric.match.read.scene",V("enrolled"),G(V("enrolled"),"/scope"))),
+        ("body",Require(Both(Q("eq",G(candidate,"/schema"),C("asterion.character-measured-metric-rig-and-diffuse/1")),
+            Q("eq",G(candidate,"/state"),C("native-measured-rig-and-diffuse-operate-on-the-same-metric-surface")),
+            Q("eq",G(candidate,"/canonicalMutation"),C(False))),
+            G(candidate,"/nativeRiggedAppearanceBody"),"actual-reusable-measured-metric-rigged-scene")),
+    ],R(state=C("retained-native-rig-and-diffuse-body"),nativeMesh=V("body"),
+        bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),rigCatalogDigest=G(candidate,"/actualRigCatalogDigest"),
+        supportedNativeFaces=G(candidate,"/supportedNativeFaces"),unresolvedNativeFaces=G(candidate,"/unresolvedNativeFaces"),
+        spatialSceneSource=R(schema=C("asterion.character-metric-matched-spatial-source/1"),handle=V("handle"),
+            candidateDigest=G(V("enrolled"),"/digest"),bindingGeometryDigest=G(candidate,"/bindingGeometryDigest"),
+            rigCatalogDigest=G(candidate,"/actualRigCatalogDigest")),
+        source=R(namespace=G(V("handle"),"/namespace"),revision=G(V("handle"),"/revision"),object=G(V("handle"),"/object"),
+            evidenceRoot=G(V("enrolled"),"/evidenceRoot"),candidateDigest=G(V("enrolled"),"/digest")),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False)))
+    assembly.program("character.surface.read-metric-rig-appearance",Program(reopen,functions),
+        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
+            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
+                "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
+
+
 def install_metric_surface(assembly, character, authorized):
     source=character.get("nativeMetricSurface")
     if source is None:
@@ -255,3 +347,4 @@ def install_metric_surface(assembly, character, authorized):
     retained=source.get("retained")
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
+    install_matched_metric_body(assembly,source,prepared,authorized)
