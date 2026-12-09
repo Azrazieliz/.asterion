@@ -79,7 +79,8 @@ impl Yaw{
     pub(super) fn extend_envelope(&self,lower:&mut Point,upper:&mut Point)->Result<()>{
         for k in 0..3{
             if k==self.axis{continue;}
-            let coordinate=Range::exact(self.centre[k]).add(Range::interval(-self.radius,self.radius));
+            let end=Range::exact(self.radius).add(Range::exact(self.tolerance));
+            let coordinate=Range::exact(self.centre[k]).add(Range::interval(-end.high,end.high));
             if !coordinate.defined{return Err("E_NUMERIC: actual continuous authored yaw support cylinder".into());}
             lower[k]=coordinate.low;upper[k]=coordinate.high;
         }
@@ -129,6 +130,7 @@ impl Yaw{
         json!({"schema":"asterion.native-resident-prescribed-yaw-observation/1",
             "sourcePivotMetres":self.centre,"verticalAxis":self.axis,"stereographicGainPerSecondSquared":self.gain,
             "originalSweptCylinderRadiusMetres":self.radius,"maximumProjectionErrorMetres":self.tolerance,
+            "residencyEnvelopeIncludesRepresentedProjectionMargin":true,
             "bodyYawLaw":"u=gain*t^2; cosine=(1-u^2)/(1+u^2); sine=2*u/(1+u^2)",
             "continuousClosedColumnResidenceIndependentOfPoseSamples":true,
             "rotationAuthority":"prescribed vertical rigid kinematics; no hydrodynamic torque solve",

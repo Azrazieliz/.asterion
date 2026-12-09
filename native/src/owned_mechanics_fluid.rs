@@ -978,6 +978,7 @@ mod future_liquid_source_fixtures{
             "id":{"component":"tracer","vertex":3},"source":{"component":"tracer","vertex":3},
             "position":(0..3).map(|k|json!({"op":"coordinate","index":base+k})).collect::<Vec<_>>()}));
         let geometry=solid["collisionGeometry"]["triangles"].as_array_mut().unwrap();
+        for (i,fac) in geometry[..4].iter_mut().enumerate(){fac["source"]=json!({"component":"water","triangle":i});}
         let v=[ordinal-3,ordinal-2,ordinal-1,ordinal];
         geometry[4]["source"]=json!({"component":"tracer","triangle":0});
         for (i,t) in [[0,3,1],[0,2,3],[1,3,2]].into_iter().enumerate(){
