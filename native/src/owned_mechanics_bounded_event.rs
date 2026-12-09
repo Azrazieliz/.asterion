@@ -67,7 +67,7 @@ fn add_error(sum:&mut Range,error:Range,limit:f64,label:&str)->Result<()>{
 fn root_bracket(start:Rational,end:Rational,p:&Polynomial,grant:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)
     ->Result<(Fraction,Fraction,usize,usize)>{
     let n=degree(p);
-    if !(1..=2).contains(&n){return Err("E_SCOPE: bounded finite-contact execution has at most quadratic flight gap".into());}
+    if !(1..=3).contains(&n){return Err("E_SCOPE: bounded finite-contact execution has at most cubic flight gap".into());}
     let (cells,depth,_)=grant;
     let a=fraction(start);let z=fraction(end);let width=subtract(&z,&a);
     if width.0.sign()!=Sign::Plus{return Err("E_CLOCK: positive physical event interval".into());}
@@ -137,39 +137,75 @@ fn stationary_geometry(value:&Value,dependent:&mut[bool],b:&mut Budget,c:&Atomic
     Ok(())
 }
 
-fn exact_contact_coordinate(position:f64,velocity:f64,acceleration:f64,p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+fn exact_contact_coordinate(position:f64,velocity:f64,acceleration:f64,jerk:f64,p:&Polynomial,
+    b:&mut Budget,c:&AtomicBool)->Result<f64>{
     b.with_live_scope(|b|{
-        b.reserve(32768)?;b.charge(1024,c)?;
-        let d=BigInt::from(1u8)<<1075usize;
-        let x=dyadic_scaled(position)*2u8;
-        let v=dyadic_scaled(velocity)*2u8;
-        let a=dyadic_scaled(acceleration);
-        let (mut value,mut divisor)=match degree(p){
-            1=>{
-                // Substitute the exact rational root, which itself need not
-                // have a representable execution clock.
-                let first=&p[1]*&p[1];
-                (x*&first-v*&p[0]*&p[1]+a*&p[0]*&p[0],d*first)
-            },
-            2=>{
-                // The linear polynomial remainder must vanish. This proves
-                // the same constant at the isolated root without rounding
-                // a moving tangential coordinate onto a contact feature.
-                if &v*&p[2]!=&a*&p[1]{
-                    return Err("E_UNIDENTIFIED: actual finite contact geometry retains nonconstant coordinate at the physical root".into());
-                }
-                (x*&p[2]-a*&p[0],d*&p[2])
-            },
-            _=>return Err("E_SCOPE: expected an isolated linear or quadratic actual contact polynomial".into()),
-        };
+        b.reserve(49152)?;b.charge(1024,c)?;
+        let dyadic=BigInt::from(1u8)<<1074usize;
+        let mut divisor=&dyadic*6u8;
+        let mut remainder=[dyadic_scaled(position)*6u8,dyadic_scaled(velocity)*6u8,
+            dyadic_scaled(acceleration)*3u8,dyadic_scaled(jerk)];
+        let order=degree(p);
+        if !(1..=3).contains(&order){return Err("E_SCOPE: exact finite configuration needs an isolated linear, quadratic or cubic gap".into());}
+        // Pseudo-reduce the true Cartesian coordinate modulo the actual
+        // physical gap. At its root these polynomials remain equal over the
+        // positive common denominator, without floating division.
+        for power in (order..=3).rev(){
+            if remainder[power].sign()==Sign::NoSign{continue;}
+            b.charge(768,c)?;
+            let coefficient=remainder[power].clone();
+            for term in &mut remainder{*term*=&p[order];}
+            divisor*=&p[order];
+            for i in 0..=order{remainder[power-order+i]-=&coefficient*&p[i];}
+        }
+        if remainder[1..].iter().any(|term|term.sign()!=Sign::NoSign){
+            return Err("E_UNIDENTIFIED: actual finite contact geometry retains nonconstant coordinate at the physical root".into());
+        }
+        let [mut value,..]=remainder;
         if divisor.sign()==Sign::Minus{value=-value;divisor=-divisor;}
         let enclosure=ratio(&(value.clone(),divisor.clone()))?;
-        let dyadic=BigInt::from(1u8)<<1074usize;
         let centre=enclosure.low+0.5*(enclosure.high-enclosure.low);
         [centre,enclosure.low,enclosure.high].into_iter().find(|candidate|
             candidate.is_finite()&&dyadic_scaled(*candidate)*&divisor==&value*&dyadic)
             .ok_or_else(||"E_UNIDENTIFIED: actual finite contact coordinate is not represented exactly".into())
     })
+}
+
+// Reopen the admitted source as exact rational expressions over the
+// original rational clock; the native integrator's rounded acceleration
+// and jerk are not authority for the physical root.
+fn exact_source_accelerations(interval:&Value,start:Rational,mass:&[f64],forces:&[f64],accel:&[f64],
+    jerk:&[f64],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let dyadic=BigInt::from(1u8)<<1074usize;
+    let n=mass.len();
+    let authored=if jerk.is_empty(){None}else{
+        Some(interval["forceExpressions"].as_array().filter(|v|v.len()==n)
+            .ok_or("E_SCOPE: separately admitted complete affine-time force source")?)
+    };
+    for i in 0..n{
+        b.charge(512,c)?;
+        if mass[i]<=0.||!accel[i].is_finite(){
+            return Err("E_UNIDENTIFIED: finite exact independently admitted event acceleration".into());
+        }
+        let inverse=dyadic_scaled(mass[i]);let base=dyadic_scaled(forces[i]);
+        if let Some(rows)=authored{
+            if !jerk[i].is_finite(){return Err("E_UNIDENTIFIED: finite exact independently admitted event jerk".into());}
+            b.with_live_scope(|b|->Result<()>{
+                let mut visited=0;
+                let empty=json!({"coordinates":[],"velocity":[]});
+                let exact=rational_gap(&rows[i],&empty,&[],&[],[1,1],Some(start),limits,1,0,&mut visited,b,c)?;
+                let coefficient=&exact.numerators[0]*&dyadic+&base*&exact.denominator;
+                if dyadic_scaled(accel[i])*&dyadic*&exact.denominator!=&inverse*coefficient||
+                    dyadic_scaled(jerk[i])*&exact.denominator!=&inverse*&exact.numerators[1]{
+                    return Err("E_UNIDENTIFIED: rounded affine-time force projection does not exactly bind the original acceleration or jerk".into());
+                }
+                Ok(())
+            })?;
+        }else if dyadic_scaled(accel[i])*&dyadic!=inverse*base{
+            return Err("E_UNIDENTIFIED: actual constant diagonal acceleration lacks exact source product".into());
+        }
+    }
+    Ok(())
 }
 
 fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[bool],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
@@ -280,12 +316,14 @@ pub(super) struct Event{
 }
 impl Event{
     pub(super) fn prepare(program:&Value,interval:&Value,law:&Value,equation:&Value,preview:&Value,
-        accel:&[f64],limits:[usize;2],grant:(usize,usize,usize),policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        accel:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let n=accel.len();
         if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||n==0||
             ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
                 interval[*key].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|value|value!=unit)))||
-            optional(interval,"forceExpressions").is_some()||optional(interval,"massMatrix").is_some(){
+            optional(interval,"massMatrix").is_some()||optional(interval,"viscousMetric").is_some()||
+            (jerk.is_empty()&&optional(interval,"forceExpressions").is_some())||
+            (!jerk.is_empty()&&(jerk.len()!=n||program["continuous"]["allowAffineTimeForceIntegration"]!=true)){
             return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and one stationary frictionless finite barrier".into());
         }
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
@@ -298,18 +336,11 @@ impl Event{
         stationary_geometry(&interval["collisionGeometry"],&mut dependent,b,c)?;
         stationary_geometry(&interval["constraints"],&mut dependent,b,c)?;
         stationary_geometry(equation,&mut dependent,b,c)?;
-        let dyadic=BigInt::from(1u8)<<1074usize;
-        for i in 0..n{
-            b.charge(512,c)?;
-            if masses[i]<=0.||!accel[i].is_finite()||
-                dyadic_scaled(accel[i])*&dyadic!=dyadic_scaled(masses[i])*dyadic_scaled(forces[i]){
-                return Err("E_UNIDENTIFIED: actual constant diagonal acceleration lacks exact source product".into());
-            }
-        }
         let start=cycle::rational(&interval["clock"]["start"])?;
         let end=cycle::rational(&interval["clock"]["end"])?;
+        exact_source_accelerations(interval,start,&masses,&forces,accel,jerk,limits,b,c)?;
         let mut visited=0;
-        let p=along_jets(equation,preview,accel,&[],[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
+        let p=along_jets(equation,preview,accel,jerk,[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
         let (lower,upper,depth,cells)=root_bracket(start,end,&p,grant,b,c)?;
         let (clock,time_error)=key(&lower,&upper,start,end,&policy,b,c)?;
         let absolute_start=fraction(start);
@@ -328,14 +359,19 @@ impl Event{
         let mut position_error=ex(0.);let mut velocity_error=ex(0.);let mut physical_position_error=ex(0.);
         for i in 0..n{
             b.charge(160,c)?;
-            let q=q0[i]+dt*v0[i]+(0.5*dt*dt)*accel[i];
-            let u=v0[i]+dt*accel[i];
+            let slope=jerk.get(i).copied().unwrap_or(0.);
+            let (q,u)=if jerk.is_empty(){(q0[i]+dt*v0[i]+(0.5*dt*dt)*accel[i],v0[i]+dt*accel[i])}
+                else{(q0[i]+dt*(v0[i]+dt*(0.5*accel[i]+dt/6.*slope)),v0[i]+dt*(accel[i]+0.5*dt*slope))};
             if !q.is_finite()||!u.is_finite(){return Err("E_NUMERIC: actual finite full-state execution coordinate".into());}
-            let q_law=|t:Range|ex(q0[i]).add(ex(v0[i]).mul(t)).add(ex(0.5).mul(ex(accel[i])).mul(t).mul(t));
-            let exact_q=if dependent[i]{Some(exact_contact_coordinate(q0[i],v0[i],accel[i],&p,b,c)?)}else{None};
+            let q_law=|t:Range|{
+                let half_acceleration=ex(0.5).mul(ex(accel[i]));
+                let cubic=ex(slope).div(ex(6.));
+                ex(q0[i]).add(t.mul(ex(v0[i]).add(t.mul(half_acceleration.add(t.mul(cubic))))))
+            };
+            let exact_q=if dependent[i]{Some(exact_contact_coordinate(q0[i],v0[i],accel[i],slope,&p,b,c)?)}else{None};
             let admitted_q=exact_q.unwrap_or(q);
             let physical_q=exact_q.map(ex).unwrap_or_else(||q_law(actual_t));
-            let physical_v=ex(v0[i]).add(ex(accel[i]).mul(actual_t));
+            let physical_v=ex(v0[i]).add(actual_t.mul(ex(accel[i]).add(ex(0.5).mul(ex(slope)).mul(actual_t))));
             add_error(&mut position_error,ex(admitted_q).sub(q_law(numerical_time)),policy.position,"full-state execution-key position correction")?;
             add_error(&mut physical_position_error,ex(admitted_q).sub(physical_q),policy.position,"full-state physical-root position error")?;
             add_error(&mut velocity_error,ex(u).sub(physical_v),policy.velocity,"full-state preimpact velocity error")?;
@@ -410,14 +446,17 @@ impl Event{
             "actualOutgoingVelocityErrorUpperMetresPerSecond":post_error.high,"physicalRootNormalRestitutionResidualUpperMetresPerSecond":normal_error,
             "physicalRootMomentumResidualUpperNewtonSeconds":momentum_error.high,"physicalRootWorkBalance":root_work,
             "fullStateErrorNorm":"directed-L1-bound-also-bounds-Euclidean-error",
+            "physicalForceLaw":if jerk.is_empty(){"exact-constant-diagonal-force"}else{"exact-authored-affine-time-diagonal-force"},
+            "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":true,
             "scope":"multi-coordinate stationary finite frictionless contact; local full-state event errors, not a global accumulated trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
-    pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
         if result["state"]["coordinates"]!=json!(self.terminal)||
             result["state"]["velocity"]!=self.receipt["representativeImpulse"]["originalVelocity"]||
-            result["converged"]!=true||result["continuousVerification"]["state"]!="proved"{
+            result["converged"]!=true||result["continuousVerification"]["state"]!="proved"||
+            (!jerk.is_empty()&&result["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"]!=true){
             return Err("E_EVIDENCE: bounded event candidate did not retain the actual verified incoming path".into());
         }
         let n=acceleration.len();
@@ -426,14 +465,17 @@ impl Event{
         let q1=vector(&result["state"]["coordinates"],b)?;let v1=vector(&result["state"]["velocity"],b)?;
         let path=Path{previous:&q0,previous_velocity:&v0,current:&q1,current_velocity:&v1,
             dt:real(&interval["dt"])?,cubic:true};
-        // Every coordinate's cubic Hermite acceleration is affine in the
-        // local parameter. Checking both endpoints proves the whole cell.
+        // The retained cubic's acceleration and the original signed source
+        // acceleration are affine in the same execution clock. Their
+        // difference throughout the cell is bounded by both endpoints.
         let mut maximum=0f64;
         for u in [0.,1.]{
             let mut endpoint=Range::exact(0.);
             for (i,&a) in acceleration.iter().enumerate(){
                 b.charge(128,c)?;
-                add_error(&mut endpoint,path.acceleration(i,Range::exact(u))?.sub(Range::exact(a)),
+                let exact=Range::exact;
+                let source=exact(a).add(exact(jerk.get(i).copied().unwrap_or(0.)).mul(exact(path.dt)).mul(exact(u)));
+                add_error(&mut endpoint,path.acceleration(i,exact(u))?.sub(source),
                     self.policy.acceleration,"whole incoming flight acceleration")?;
             }
             maximum=maximum.max(endpoint.high);
@@ -939,12 +981,12 @@ mod deferred{
     fn exact_polynomial_reduction_keeps_only_representable_physical_configuration()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
         let gap=[1,0,-2,0,0,0,0].map(BigInt::from);
-        assert_eq!(exact_contact_coordinate(1.5,0.,-2.,&gap,&mut b,&cancel)?,1.);
-        assert_eq!(exact_contact_coordinate(0.5,0.,-2.,&gap,&mut b,&cancel)?,0.);
-        assert!(exact_contact_coordinate(0.5,0.125,-2.,&gap,&mut b,&cancel).is_err());
+        assert_eq!(exact_contact_coordinate(1.5,0.,-2.,0.,&gap,&mut b,&cancel)?,1.);
+        assert_eq!(exact_contact_coordinate(0.5,0.,-2.,0.,&gap,&mut b,&cancel)?,0.);
+        assert!(exact_contact_coordinate(0.5,0.125,-2.,0.,&gap,&mut b,&cancel).is_err());
         let non_dyadic_clock=[1,-3,0,0,0,0,0].map(BigInt::from);
-        assert_eq!(exact_contact_coordinate(1.,-3.,0.,&non_dyadic_clock,&mut b,&cancel)?,0.);
-        assert!(exact_contact_coordinate(0.,1.,0.,&non_dyadic_clock,&mut b,&cancel).is_err());
+        assert_eq!(exact_contact_coordinate(1.,-3.,0.,0.,&non_dyadic_clock,&mut b,&cancel)?,0.);
+        assert!(exact_contact_coordinate(0.,1.,0.,0.,&non_dyadic_clock,&mut b,&cancel).is_err());
         Ok(())
     }
 
@@ -1142,6 +1184,39 @@ mod deferred{
         assert_eq!(index,0);
         assert_ne!(proof["physicalRootLowerAbsolute"],proof["physicalRootUpperAbsolute"]);
         assert_eq!(proof["otherRelationExcludedAtAndBeforeSelectedRoot"],true);
+        Ok(())
+    }
+
+    #[test]
+    fn actual_signed_time_varying_force_executes_a_nonrepresentable_cubic_finite_impact()->Result<()>{
+        let (mut input,mut program)=repeating_fixture();
+        input["clock"]=json!({"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1},"units":"s"});
+        input["time"]=json!(0.);input["dt"]=json!(1.);
+        input["discoverContactImpact"]["restitution"]=json!(0.5);
+        input["state"]=json!({"coordinates":[1.5],"velocity":[0.]});
+        input["stateScale"]=json!([1.,1.]);input["forceScale"]=json!([1.]);
+        input["inverseMass"]["diagonal"]=json!([0.5]);input["forces"]=json!([0.]);
+        input["forceExpressions"]=json!([{"op":"mul","args":[-12.,{"op":"time"}]}]);
+        program["continuous"]["allowAffineTimeForceIntegration"]=json!(true);
+        program["continuous"]["maximumAffineAccelerationErrorMetresPerSecondSquared"]=json!(1e-8);
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<29,1<<34);
+        let result=super::super::super::execute(&program,&input,&mut b,&c)?;
+        let frames=result["segmentFrames"].as_array().ok_or("actual affine-time finite impact flights")?;
+        assert_eq!(frames.len(),2);
+        let receipt=&frames[0]["integration"]["boundedInwardEvent"];
+        assert_eq!(receipt["physicalForceLaw"],"exact-authored-affine-time-diagonal-force");
+        assert_eq!(receipt["physicalJerk"],json!([-6.]));
+        assert_eq!(receipt["physicalRoot"]["exactGeometryCoordinates"],json!([1.]));
+        assert_eq!(receipt["representativeImpulse"],frames[1]["integration"]["initialContactImpact"]);
+        assert_eq!(frames[0]["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"],true);
+        let hit=0.5f64.cbrt();
+        let actual=frames[1]["state"]["velocity"][0].as_f64().unwrap();
+        assert!((actual-(4.5*hit*hit-3.)).abs()<1e-9);
+        let start=cycle::rational(&input["clock"]["start"])?;
+        assert!(exact_source_accelerations(&input,start,&[0.5],&[0.],&[0.],&[-5.999],[32,2048],&mut b,&c).is_err());
+        program["continuous"]["allowAffineTimeForceIntegration"]=json!(false);
+        assert!(super::super::super::execute(&program,&input,&mut b,&c).is_err());
         Ok(())
     }
 

@@ -338,7 +338,10 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         return Err("E_SCOPE: exact ballistic phase must match signed constant force, mass and cubic playback authority".into());
     }
     if let Some(q)=event_terminal{
-        if q.len()!=n||q.iter().any(|x|!x.is_finite())||dependent||damping!=0.||
+        let independently_admitted_affine=affine_time.is_some()&&timed.is_none()&&
+            inputs["inverseMass"]["diagonal"].as_array().is_some_and(|row|row.len()==n)&&
+            super::optional(inputs,"massMatrix").is_none();
+        if q.len()!=n||q.iter().any(|x|!x.is_finite())||(dependent&&!independently_admitted_affine)||damping!=0.||
             staged.is_some()||!verify_continuous||program["warmStart"]==true||
             program["continuous"]["boundedInwardEventExecution"].is_null()||
             inputs["trajectory"]["interpolation"]!="cubic-hermite"{
