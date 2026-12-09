@@ -35,7 +35,7 @@ fn same_motion(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<bo
 /// in the open +/-90 degree cone, all rotations have a strictly positive
 /// in-plane symmetric part. Any nonnegative unit mixture then stays
 /// invertible without requiring that a single group dominate.
-fn open_rotation_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(super) fn open_rotation_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<usize>{
     let mut axis=None;
     let mut observe=|q:[f64;4]|->Result<()>{
         for (i,&value) in q[..3].iter().enumerate(){

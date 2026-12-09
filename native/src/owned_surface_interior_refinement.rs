@@ -165,6 +165,43 @@ fn ancestry(part:&Value,indices:[usize;3],w:Point,b:&mut Budget,c:&AtomicBool)->
     if (total-1.).abs()>1e-8{return Err("E_BINDING: actual new ancestry is not normalized".into());}
     Ok(Value::Array(result))
 }
+// Varying group weights lead to pose-dependent normalized normals and
+// tangents even when the exact position field is preserved. Admit that
+// additional position law only where the actual shader is explicitly
+// unlit, rather than relabeling lit shading as preserved.
+fn unlit_surface(asset:&Value,part:&Value,reopened:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let materials=rows(asset,"materials")?;
+    let faces=rows(part,"triangles")?;
+    let per_face=part.get("faceMaterials").filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==faces.len())
+        .ok_or("E_BINDING: exact source unlit face/material incidence")).transpose()?;
+    let unlit=|material:&Value|material.pointer("/extensions/KHR_materials_unlit").is_some_and(Value::is_object);
+    let mut verified=BTreeSet::new();
+    for face in 0..faces.len(){
+        b.charge(16,c)?;
+        let slot=usize::try_from(exact_id(per_face.map_or(&part["material"],|v|&v[face]))?)?;
+        if verified.contains(&slot){continue;}
+        b.reserve(64)?;
+        verified.insert(slot);
+        let source=materials.get(slot).ok_or("E_BINDING: actual original surface material slot")?;
+        if !unlit(&source["gltf"])||reopened.is_some_and(|decoded|!unlit(&decoded["document"]["materials"][slot])){
+            return Err("E_UNIDENTIFIED: varying rotating interior blend preserves position only; actual source and wire surface must be explicitly unlit".into());
+        }
+    }
+    if verified.is_empty(){return Err("E_BINDING: actual nonempty unlit interior surface".into());}
+    Ok(())
+}
+fn grouped_or_axis_skin(source:&Value,part:&Value,support:[usize;4],bary:Point,b:&mut Budget,c:&AtomicBool)
+    ->Result<(&'static str,Option<usize>)>{
+    match diagonal_skin::native_interior_grouped(source,part,support,b,c){
+        Ok(_)=>Ok(("certified-grouped-linear-over-independent-articulated-hierarchies",None)),
+        Err(error) if diagonal_skin::interior_axis_moment_possible(&error.to_string())=>{
+            unlit_surface(source,part,None,b,c)?;
+            let axis=diagonal_skin::native_interior_axis_moments(source,part,support,bary,b,c)?;
+            Ok(("certified-varying-rotation-axial-moments-unlit",Some(axis)))
+        },
+        Err(error)=>Err(error),
+    }
+}
 fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n:usize,w:Point,
     topology:u64,uv_id:u64,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     let index=rows(output,"vertices")?.len();
@@ -181,7 +218,7 @@ fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n
     push(output,"topologyVertices",json!(topology))?;push(output,"uvVertices",json!(uv_id))?;
     push(output,"sourceVertexWeights",ancestry(part,indices,w,b,c)?)?;
     let ids=rows(part,"joint_indices")?;let values=rows(part,"weights")?;
-    let mut skin_law=None;
+    let mut skin_law=None;let mut skin_axis=None;
     if !ids.is_empty()||!values.is_empty(){
         if ids.len()!=n||values.len()!=n{return Err("E_BINDING: complete original skin incidence".into());}
         let joints=source["joints"].as_array().ok_or("E_BINDING: actual original rig catalog")?.len();
@@ -197,21 +234,19 @@ fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n
                 }
                 Ok(false)=>return Err("E_INVARIANT: varying original interior supports were treated as uniform".into()),
                 Err(error) if diagonal_skin::interior_relative_translation_possible(&error.to_string())=>{
-                    let law=match diagonal_skin::native_interior_relative_translation(source,part,support,b,c){
-                        Ok(())=>"certified-common-linear-with-independent-translations",
-                        Err(error) if diagonal_skin::interior_grouped_possible(&error.to_string())=>{
-                            diagonal_skin::native_interior_grouped(source,part,support,b,c)?;
-                            "certified-grouped-linear-over-independent-articulated-hierarchies"
-                        },
+                    let (law,axis)=match diagonal_skin::native_interior_relative_translation(source,part,support,b,c){
+                        Ok(())=>("certified-common-linear-with-independent-translations",None),
+                        Err(error) if diagonal_skin::interior_grouped_possible(&error.to_string())=>
+                            grouped_or_axis_skin(source,part,support,w,b,c)?,
                         Err(error)=>return Err(error),
                     };
                     palette=interpolated_palette(&palettes,w,b,c)?;
-                    skin_law=Some(law);
+                    skin_law=Some(law);skin_axis=axis;
                 }
                 Err(error) if diagonal_skin::interior_grouped_possible(&error.to_string())=>{
-                    diagonal_skin::native_interior_grouped(source,part,support,b,c)?;
+                    let (law,axis)=grouped_or_axis_skin(source,part,support,w,b,c)?;
                     palette=interpolated_palette(&palettes,w,b,c)?;
-                    skin_law=Some("certified-grouped-linear-over-independent-articulated-hierarchies");
+                    skin_law=Some(law);skin_axis=axis;
                 }
                 Err(error)=>return Err(error),
             }
@@ -256,6 +291,7 @@ fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n
         "originalRenderTriangle":indices,"insertedRenderVertex":index,"insertedTopologyVertex":topology,"insertedUvVertex":uv_id,
         "sourceBarycentric":w});
     if let Some(law)=skin_law{proof["skinLaw"]=json!(law);}
+    if let Some(axis)=skin_axis{proof["actualPrincipalMomentAxis"]=json!(axis);}
     push(output,"surfaceInteriorSubdivisions",proof)?;
     Ok(index)
 }
@@ -458,7 +494,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
             }
         }
     }
-    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;let mut grouped_skin_domains=0usize;let mut grouped_cells=0usize;
+    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;let mut grouped_skin_domains=0usize;let mut grouped_cells=0usize;let mut axial_domains=0usize;
     for row in history{
         b.charge(128,c)?;b.reserve(96)?;
         if row["schema"]!="asterion.surface-interior-subdivision/1"{return Err("E_BINDING: actual interior history schema".into());}
@@ -497,13 +533,22 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                 common_skin_domains=common_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened interior common-affine domains")?;
             },
             Some(law @ ("certified-common-linear-with-independent-translations"|
-                "certified-grouped-linear-over-independent-articulated-hierarchies"))=>{
+                "certified-grouped-linear-over-independent-articulated-hierarchies"|
+                "certified-varying-rotation-axial-moments-unlit"))=>{
                 let (asset,glb)=scene.ok_or("E_EXPORT: moving interior refinement requires the actual reopened scene")?;
                 if joints.is_empty(){return Err("E_EXPORT: independently reopened moving-interior lost original supports".into());}
                 let corners=[ids[0],ids[1],ids[2],m];
                 diagonal_skin::bind_wire_palette(component,decoded,corners,b,c)?;
                 let grouped=law=="certified-grouped-linear-over-independent-articulated-hierarchies";
-                if grouped{
+                let axial=law=="certified-varying-rotation-axial-moments-unlit";
+                if axial{
+                    b.with_live_scope(|b|unlit_surface(asset,component,Some(glb),b,c))?;
+                    let axis=diagonal_skin::reopen_interior_axis_moments(asset,glb,decoded,corners,w,b,c)?;
+                    if row["actualPrincipalMomentAxis"].as_u64()!=Some(u64::try_from(axis)?){
+                        return Err("E_EXPORT: independently recovered rotation axis differs from protected interior source".into());
+                    }
+                    axial_domains=axial_domains.checked_add(1).ok_or("E_LIMIT: reopened rotating interior moment domains")?;
+                }else if grouped{
                     let cells=diagonal_skin::reopen_interior_grouped(asset,glb,decoded,corners,b,c)?;
                     grouped_skin_domains=grouped_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened grouped interior domains")?;
                     grouped_cells=grouped_cells.checked_add(cells).ok_or("E_LIMIT: reopened grouped interior rank cells")?;
@@ -517,7 +562,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                     }
                     Ok(())
                 })?;
-                if !grouped{moving_skin_domains=moving_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened translating interior domains")?;}
+                if !grouped&&!axial{moving_skin_domains=moving_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened translating interior domains")?;}
             },
             None if row["skinLaw"].is_null()=>{
                 if !joints.is_empty()&&ids.iter().any(|&v|joints[v]!=joints[m]||skin[v]!=skin[m]){
@@ -532,7 +577,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
         "decodedUvSets":tex.len(),"decodedColorSets":colors.len(),"decodedMorphTargets":targets.len(),
         "effectiveSkinCompared":!joints.is_empty(),"actualCommonAffineInteriorDomains":common_skin_domains,
         "actualCommonLinearIndependentTranslationInteriorDomains":moving_skin_domains,
-        "actualGroupedIndependentArticulationInteriorDomains":grouped_skin_domains,"actualGroupedInteriorRankCells":grouped_cells}))
+        "actualGroupedIndependentArticulationInteriorDomains":grouped_skin_domains,"actualGroupedInteriorRankCells":grouped_cells,
+        "actualVaryingRotationalMomentUnlitDomains":axial_domains}))
 }
 
 #[cfg(test)]
@@ -675,6 +721,55 @@ mod tests{
             "target":{"node":0,"path":"translation"},"times":[0.,1.],
             "samples":[[0.,0.,0.],[0.5,0.,0.]],"sampleWidth":3,"interpolation":"LINEAR"}));
         assert!(verify_active_component_program(asset,&reopened,part,0,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn varying_interior_rotation_weights_preserve_exact_axial_moments_but_not_lit_appearance(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let mut source=fixture();
+        let joint=|name:&str,parent:Value|json!({"id":name,"parent":parent,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        source["joints"]=json!([joint("root",Value::Null),joint("a",json!(0)),joint("b",json!(0))]);
+        let bind=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        source["inverse_bind_matrices"]=json!(vec![bind;3]);
+        source["components"][0]["vertices"]=json!([[0.,0.,0.],[0.,0.,2.],[2.,0.,0.],[0.,-2.,0.]]);
+        source["components"][0]["joint_indices"]=json!([[1,2],[1],[1,2],[0]]);
+        source["components"][0]["weights"]=json!([[0.25,0.75],[1.],[0.5,0.5],[1.]]);
+        source["components"][0]["faceMaterials"]=json!([0,0]);
+        let unlit=json!({"name":"authored-unlit","extensions":{"KHR_materials_unlit":{}}});
+        source["materials"]=json!([{"id":"authored-unlit","gltf":unlit}]);
+        let sz=f64::from(0.38268343f32);let cz=f64::from(0.9238795f32);
+        let angular=|id:&str,sign:f64,end:f64|json!({"target":{"kind":"joint","id":id},"path":"rotation",
+            "times":[0.,end],"interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,sign*sz,cz]]});
+        source["timeline"]["channels"]=json!([angular("a",1.,1.),angular("b",-1.,2.)]);
+
+        let edited=apply(&source,&scope(),&mut b,&c).unwrap();
+        let part=&edited["asset"]["components"][0];
+        assert_eq!(part["joint_indices"][4],json!([1,2]));
+        assert_eq!(part["weights"][4],json!([0.5,0.5]));
+        assert_eq!(part["surfaceInteriorSubdivisions"][0]["actualPrincipalMomentAxis"],2);
+        let mut decoded=part.clone();decoded["texcoords"]["0"]=part["uv"].clone();
+        decoded["jointSets"]=json!({"0":[[1,2,0,0],[1,0,0,0],[1,2,0,0],[0,0,0,0],[1,2,0,0]]});
+        decoded["weightSets"]=json!({"0":[[0.25,0.75,0.,0.],[1.,0.,0.,0.],[0.5,0.5,0.,0.],[1.,0.,0.,0.],[0.5,0.5,0.,0.]]});
+        let ids=vec![vec![1,2],vec![1],vec![1,2],vec![0],vec![1,2]];
+        let weights=vec![vec![0.25,0.75],vec![1.],vec![0.5,0.5],vec![1.],vec![0.5,0.5]];
+        let node=|idx:usize,id:&str,children:Value|json!({"name":id,"index":idx,"children":children,
+            "translation":[0.,0.,0.],"scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        let tracks=source["timeline"]["channels"].as_array().unwrap().iter().enumerate().map(|(i,row)|{
+            json!({"target":{"node":i+1,"path":row["path"]},"times":row["times"],"interpolation":row["interpolation"],
+                "sampleWidth":4,"samples":row["samples"]})
+        }).collect::<Vec<_>>();
+        let flat=(0..4).flat_map(|j|(0..4).map(move|i|bind[i][j])).collect::<Vec<_>>();
+        let mut glb=json!({"nodes":[node(0,"root",json!([1,2])),node(1,"a",json!([])),node(2,"b",json!([]))],
+            "document":{"nodes":[{},{},{}],"materials":[unlit]},
+            "skins":[{"joints":[0,1,2],"inverseBindMatrices":vec![flat;3]}],
+            "animations":[{"channels":tracks}]});
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        assert_eq!(read["actualVaryingRotationalMomentUnlitDomains"],1);
+        glb["document"]["materials"][0]["extensions"]=Value::Null;
+        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        source["components"][0]["morphTargets"][0]["positions"][1][0]=json!(2.);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err());
     }
 
     #[test]

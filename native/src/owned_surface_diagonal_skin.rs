@@ -556,6 +556,23 @@ pub(crate) fn reopen_interior_grouped(asset:&Value,glb:&Value,part:&Value,corner
     })
 }
 
+#[path="owned_surface_interior_rotational_moments.rs"]mod rotational_moments;
+pub(crate) fn interior_axis_moment_possible(message:&str)->bool{
+    message.starts_with("E_UNIDENTIFIED: protected interior linear group weight varies over the actual face")
+}
+pub(crate) fn native_interior_axis_moments(asset:&Value,part:&Value,corners:[usize;4],bary:Vec3,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=native_palette(part,corners,b,c)?;
+        rotational_moments::certify(Rig::Native(asset),part,corners,bary,&palette,b,c)
+    })
+}
+pub(crate) fn reopen_interior_axis_moments(asset:&Value,glb:&Value,part:&Value,corners:[usize;4],bary:Vec3,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=actual_palette(part,corners,b,c)?;
+        rotational_moments::certify(decoded_rig(asset,glb)?,part,corners,bary,&palette,b,c)
+    })
+}
+
 /// Returns true only for the additional independently checked nonuniform law.
 pub(crate) fn native(asset:&Value,part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let ids=rows(&part["joint_indices"])?;let weights=rows(&part["weights"])?;
