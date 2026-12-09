@@ -1051,7 +1051,126 @@ fn isolation_policy(continuous:&Value)->Result<Option<(usize,usize,usize)>>{
     Ok(Some((cells,depth,degree)))
 }
 
+const EVENT_FRONTIER:&str="asterion.native-affine-impact-frontier/1";
+
+fn zero_vector(value:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(rows)=value.as_array().filter(|v|v.len()==n)else{return Ok(false);};
+    for v in rows{b.charge(8,c)?;if real(v)?!=0.{return Ok(false);}}
+    Ok(true)
+}
+/// Read actual previously retained free-flight state without invoking the
+/// producer projection again. Reconstruct the physical source endpoint,
+/// replay the real entering impulse, and re-observe the entire continuous
+/// path, force balance and semantic observations. A journal is transport,
+/// not independent authority for a successful trajectory.
+#[allow(clippy::too_many_arguments)]
+fn reopen_flight(program:&Value,interval:&Value,preview:&Value,frame:&Value,
+    acceleration:&[f64],jerk:&[f64],terminal:Option<&[f64]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use super::{continuous,expression,metric,initial_impact};
+    let n=acceleration.len();
+    let q0=super::vector(&preview["coordinates"],n,b)?;
+    let v0=super::vector(&preview["velocity"],n,b)?;
+    let q1=super::vector(&frame["state"]["coordinates"],n,b)?;
+    let v1=super::vector(&frame["state"]["velocity"],n,b)?;
+    let incoming=super::vector(&interval["state"]["velocity"],n,b)?;
+    let time=real(&interval["time"])?;let dt=real(&interval["dt"])?;
+    if frame["converged"]!=true||frame["forceVerification"]["state"]!="converged"||
+        frame["coordinateUnits"]!=interval["coordinateUnits"]||
+        frame["integration"]["sourceClock"]!=interval["clock"]||
+        real(&frame["integration"]["startTime"])?!=time||real(&frame["integration"]["dt"])?!=dt||
+        real(&frame["integration"]["endTime"])?!=time+dt||
+        !frame["segmentFrames"].is_null()||!frame["integration"]["terminalContactImpact"].is_null()||
+        !zero_vector(&frame["constraintGeneralizedImpulse"],n,b,c)?||
+        !zero_vector(&frame["constraintVelocityChange"],n,b,c)?{
+        return Err("E_BINDING: retained affine flight clock, state and impulse-free extent".into());
+    }
+    let count=interval["constraints"].as_array().ok_or("E_SHAPE: retained flight relation roster")?.len();
+    if !zero_vector(&frame["state"]["multipliers"],count,b,c)?{
+        return Err("E_BINDING: retained impulse-free flight cannot carry a normal projection load".into());
+    }
+    let friction=frame["state"]["frictionMultipliers"].as_array().filter(|v|v.len()==count)
+        .ok_or("E_BINDING: retained actual tangent multiplier roster")?;
+    for row in friction{if !zero_vector(row,2,b,c)?{return Err("E_BINDING: retained impulse-free flight cannot carry tangent load".into());}}
+    let observed_impact=initial_impact::apply(interval,program,&q0,&incoming,b,c)?;
+    match observed_impact{
+        Some((velocity,receipt))=>{
+            if velocity!=v0||receipt!=frame["integration"]["initialContactImpact"]{
+                return Err("E_BINDING: retained initial physical impulse does not reopen".into());
+            }
+        },
+        None=>if incoming!=v0||!frame["integration"]["initialContactImpact"].is_null(){
+            return Err("E_BINDING: retained flight fabricated a boundary impulse".into());
+        }
+    }
+    let affine=super::affine_time::ForceLaw::read(interval,program,n,0.,b,c)?;
+    if affine.is_some()!=!jerk.is_empty(){return Err("E_INTEGRITY: restored actual force law".into());}
+    for i in 0..n{
+        b.charge(96,c)?;
+        let v=if let Some(j)=jerk.get(i){v0[i]+dt*(acceleration[i]+0.5*dt*j)}else{v0[i]+dt*acceleration[i]};
+        let q=if let Some(terminal)=terminal{
+            *terminal.get(i).ok_or("E_BINDING: complete bounded event terminal geometry")?
+        }else if let Some(j)=jerk.get(i){
+            q0[i]+dt*(v0[i]+dt*(0.5*acceleration[i]+dt/6.*j))
+        }else if interval["signedBallisticFlight"]==true{
+            q0[i]+dt*v0[i]+(0.5*dt*dt)*acceleration[i]
+        }else{q0[i]+dt*v};
+        if !q.is_finite()||!v.is_finite()||q1[i]!=q||v1[i]!=v{
+            return Err("E_BINDING: retained flight endpoint differs from original impulse-free physical construction".into());
+        }
+    }
+    let continuous=continuous::verify(program,interval,&q0,&v0,&q1,&v1,b,c)?;
+    if continuous["state"]!="proved"||continuous!=frame["continuousVerification"]{
+        return Err("E_BINDING: retained continuous flight geometry and constraint proof do not reobserve".into());
+    }
+    let observations=super::observation::step(program,interval,&q0,&v0,&q1,&v1,b,c)?;
+    if observations!=frame["integration"]["observations"]{
+        return Err("E_BINDING: retained semantic flight observations do not reobserve".into());
+    }
+    let path=continuous::Path{previous:&q0,previous_velocity:&v0,current:&q1,current_velocity:&v1,dt,cubic:true};
+    let affine_observation=if let Some(law)=&affine{law.verify(program,&path,b,c)?}else{Value::Null};
+    if affine_observation!=frame["integration"]["affineTimeForceObservation"]{
+        return Err("E_BINDING: retained original affine-time force proof does not reobserve".into());
+    }
+    let state=expression::State{coordinates:&q1,velocity:&v1,time:Some(time+dt)};
+    let inertia=metric::Metric::parse(interval,state,program,b,c)?;
+    let forces=metric::forces(interval,state,program,b,c)?;
+    let initial=if affine.is_some(){Some(metric::forces(interval,
+        expression::State{coordinates:&q0,velocity:&v0,time:Some(time)},program,b,c)?)}else{None};
+    let scale=if let Some(source)=optional(interval,"forceScale"){super::vector(source,n,b)?}else{vec![1.;n]};
+    let numerical= v1.iter().zip(&v0).map(|(v,old)|(v-old)/dt).collect::<Vec<_>>();
+    b.reserve(bytes(n,64)?)?;
+    let momentum=inertia.momentum(&numerical,b,c)?;
+    let mut residual=Vec::new();residual.try_reserve_exact(n)?;let mut maximum=0f64;
+    for i in 0..n{
+        b.charge(64,c)?;
+        let applied=initial.as_ref().map_or(forces[i],|first|0.5*first[i]+0.5*forces[i]);
+        let value=momentum[i]+inertia.inertial[i]-applied;
+        if !value.is_finite()||scale[i]<=0.{return Err("E_NUMERIC: retained flight force residual".into());}
+        if !inertia.fixed(i){maximum=maximum.max(value.abs()/scale[i]);}
+        residual.push(value);
+    }
+    let proof=&frame["forceVerification"];
+    if maximum>real(&program["residualTolerance"])?||
+        proof["evaluatedForces"]!=json!(forces)||proof["discreteBalanceResidual"]!=json!(residual)||
+        proof["residualScale"]!=json!(scale)||real(&proof["maximumScaledResidual"])?!=maximum{
+        return Err("E_BINDING: retained discrete physical force balance does not reobserve".into());
+    }
+    Ok(())
+}
+
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    solve_mode(program,inputs,false,b,c)
+}
+/// Publish at most one new independently verified event cell per native
+/// stage. Previously committed cells are reopened from original equations
+/// and exact clocks, not sent back through the producer projection.
+pub(super) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=solve_mode(program,inputs,true,b,c)?;
+    if result["state"]=="yielded"{return Ok(result);}
+    b.reserve(1024)?;
+    Ok(json!({"state":"completed","frontier":null,"solution":result}))
+}
+fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if optional(inputs,"viscousMetric").is_some()&&optional(inputs,"discoverContactImpact").is_some(){
         return Err("E_SCOPE: a discrete viscous constraint metric cannot serve as physical impact inertia".into());
     }
@@ -1064,7 +1183,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let single=coulomb_single||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
     let multi=coulomb_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
     if !(single||multi)||optional(inputs,"initialContactImpact").is_some()||optional(inputs,"contactImpactBoundary").is_some()||
-        ["potentialExpression","frontier"].iter().any(|key|optional(inputs,key).is_some())||
+        optional(inputs,"potentialExpression").is_some()||!staged_mode&&optional(inputs,"frontier").is_some()||
         inputs["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())||real(&inputs["damping"])?!=0.||
         inputs["trajectory"]["interpolation"]!="cubic-hermite"||program["warmStart"]==true||
         program["continuous"].is_null()||program["collision"]["allowBoundSurfaceContact"]!=true{
@@ -1149,6 +1268,17 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     let admitted_events=size(&program["continuous"]["maximumIntervals"])?;
     if admitted_events==0{return Err("E_LIMIT: admitted exact impact discovery event extent".into());}
+    let digest=if staged_mode{Some(integration::journal_digest(program,inputs,b,c)?)}else{None};
+    let retained_frames=if let Some(saved)=optional(inputs,"frontier"){
+        if !staged_mode||saved["schema"]!=EVENT_FRONTIER||
+            saved["equationDigest"].as_str()!=digest.as_deref()||saved.as_object().is_none_or(|v|v.len()!=4){
+            return Err("E_BINDING: native impact continuation belongs to another original window or law".into());
+        }
+        let rows=saved["frames"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=admitted_events)
+            .ok_or("E_SHAPE: actual completed native impact prefix")?;
+        if size(&saved["nextSegment"])?!=rows.len(){return Err("E_BINDING: native impact cursor differs from actual prefix".into());}
+        rows.as_slice()
+    }else{&[][..]};
     let mut state=copy(state,b,c)?;
     let mut cursor=copy(&clock["start"],b,c)?;
     let mut pending=copy(&Value::Null,b,c)?;
@@ -1160,12 +1290,22 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let mut retained_boundary=retained_values([&state,&cursor,&pending],b)?;
     let mut frames:Vec<Value>=Vec::new();
     loop{
+        let reopened=retained_frames.get(frames.len());
         let (result,next_boundary)=b.with_live_scope(|b|->Result<(Value,Option<(Value,Value)>)>{
             b.charge(128,c)?;
             let origin=cycle::rational(&cursor)?;
             let (time,remaining)=cycle::clock_projection(&cursor,&clock["end"])?;
-            let mut interval=copy(inputs,b,c)?;
-            interval.as_object_mut().ok_or("E_TYPE: actual affine event step")?.remove("discoverContactImpact");
+            // A saved prefix is not part of any child physical equation.
+            // Avoid copying it into every real flight and digest.
+            let fields=inputs.as_object().ok_or("E_TYPE: actual affine event step")?;
+            b.reserve(bytes(fields.len(),192)?)?;
+            let mut child=serde_json::Map::new();
+            for (name,value) in fields{
+                if name=="discoverContactImpact"||name=="frontier"{continue;}
+                b.reserve(u64::try_from(name.len())?)?;
+                child.insert(name.clone(),copy(value,b,c)?);
+            }
+            let mut interval=Value::Object(child);
             interval["state"]=copy(&state,b,c)?;
             interval["time"]=json!(time);interval["dt"]=json!(remaining);
             interval["clock"]["start"]=cursor.clone();
@@ -1255,6 +1395,9 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 Err(error)=>return Err(error),
             };
             let next=first_clock(&candidates,b,c)?;
+            if next.is_none()&&reopened.is_some(){
+                return Err("E_BINDING: retained impact prefix contains a terminal or invented event cell".into());
+            }
             if next.is_none()&&frames.is_empty(){
                 let mut output=integration::step(program,&interval,b,c)?;output["segmentFrames"]=Value::Null;return Ok((output,None));
             }
@@ -1266,7 +1409,14 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 interval["clock"]["end"]=copy(boundary,b,c)?;
                 next_law=selected_law(law,&active,single,b,c)?;
             }
-            let mut result=if let Some(event)=&bounded{
+            let mut result=if let Some(saved)=reopened{
+                if bounded.is_none()&&!saved["integration"]["boundedInwardEvent"].is_null(){
+                    return Err("E_BINDING: retained exact impact substituted a bounded event receipt".into());
+                }
+                reopen_flight(program,&interval,&preview,saved,accel,jerk,
+                    bounded.as_ref().map(|event|event.terminal.as_slice()),b,c)?;
+                copy(saved,b,c)?
+            }else if let Some(event)=&bounded{
                 integration::event_flight(program,&interval,&event.terminal,b,c)?
             }else{integration::step(program,&interval,b,c)?};
             if let Some(event)=&mut bounded{
@@ -1322,6 +1472,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 result["integration"]["independentlyExcludedImpactBeforeExactBoundary"]=Value::Array(excluded);
             }
             if boundary==clock["end"]{
+                if reopened.is_some(){return Err("E_BINDING: retained impact prefix already contains the terminal cell".into());}
                 // The approaching interval must retain its incoming
                 // derivative. Apply the independently verified impulse at
                 // that very boundary, without fabricating a future cell.
@@ -1344,6 +1495,12 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 result["integration"]["terminalContactImpact"]=contact;
                 return Ok((result,None));
             }
+            if let Some(saved)=reopened{
+                b.charge(super::held(saved,b,c)?,c)?;
+                if *saved!=result{
+                    return Err("E_BINDING: original impact root selection or boundary receipt does not reobserve".into());
+                }
+            }
             Ok((result,Some((boundary,next_law))))
         })?;
         let result_bytes=super::held(&result,b,c)?;
@@ -1357,6 +1514,12 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             state=next_state;cursor=next_clock;pending=next_law;
             b.release(retained_boundary);retained_boundary=next_bytes;
             frames.push(result);
+            if staged_mode&&frames.len()>retained_frames.len(){
+                b.reserve(4096)?;
+                return Ok(json!({"state":"yielded","frontier":{"schema":EVENT_FRONTIER,
+                    "equationDigest":digest.as_deref().ok_or("E_INTEGRITY: native impact journal digest")?,
+                    "nextSegment":frames.len(),"frames":frames},"solution":null}));
+            }
         }else{
             let impact=&result["integration"]["terminalContactImpact"];
             if frames.is_empty()&&impact.is_null(){return Ok(result);}
