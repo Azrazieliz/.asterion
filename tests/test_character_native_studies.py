@@ -39,7 +39,10 @@ def authored_study(feature="anchor"):
     locator = lambda command, parameter: {"kind":"bezier-parameter", "path":"/paths/0", "id":"actual-cubic-study", "command":command, "parameter":parameter}
     target = {"kind":"affine", "sourceDimensions":2, "sourcePath":f"/features/{feature}/native/position",
         "sourceFrame":"canonical-authored-planar", "sourceUnits":"px", "sourceFramePath":f"/features/{feature}/native/frame",
-        "sourceUnitsPath":f"/features/{feature}/native/units", "matrix":[[1.0, 0.0], [0.0, 1.0]], "offset":[0.0, 0.0]}
+        "sourceUnitsPath":f"/features/{feature}/native/units",
+        "side":"left", "sidePath":f"/features/{feature}/native/side",
+        "orientation":"outward", "orientationPath":f"/features/{feature}/native/orientation",
+        "matrix":[[1.0, 0.0], [0.0, 1.0]], "offset":[0.0, 0.0]}
     model = {"representation":"canonical", "frame":native["frame"], "units":native["units"], "evidence":[root],
         "paths":[{"pointer":"/paths/0", "id":"actual-cubic-study"}],
         "policy":{"editWeight":1.0, "curvatureWeight":1.0, "constraintTolerance":1e-8, "stationarityTolerance":1e-8,
@@ -55,7 +58,7 @@ def authored_study(feature="anchor"):
                 {"pointer":"/palette/swatches/0/rgb", "encoding":"byte", "role":"palette", "matrix":[[255, 0, 0], [0, 255, 0], [0, 0, 255]],
                     "offset":[0, 0, 0], "tolerance":0}]}}}
     feature_value = {"role":"authored-test-anchor", "native":{"position":[3.0, 0.0], "frame":"canonical-authored-planar", "units":"px",
-        "colour":[.2, .3, .4], "colorSpace":"srgb"}, "evidence":[root]}
+        "colour":[.2, .3, .4], "colorSpace":"srgb", "side":"left", "orientation":"outward"}, "evidence":[root]}
     return root, native, model, feature_value
 
 
@@ -117,8 +120,8 @@ class NativeCharacterStudyTests(unittest.TestCase):
             "before":self.knowledge, "candidate":candidate, "records":[self.original], "affected":[self.feature], "allocated":{}, "seed":19},
             ["knowledge", "records", "chunks", "witnesses", "uncertainty"])
 
-    def verify(self, candidate, record, *, before_override=None):
-        before = {"objects":{self.study:self.original}}
+    def verify(self, candidate, record, *, before_override=None, source_override=None):
+        before = {"objects":{self.study:self.original if source_override is None else source_override}}
         if before_override is not None:
             before["objects"][self.specification["profileObject"]] = before_override
         return self.invoke(compile_study_verification(self.namespace, self.specification), {
@@ -157,6 +160,31 @@ class NativeCharacterStudyTests(unittest.TestCase):
         tampered = deepcopy(record)
         tampered["payload"]["paths"][0]["commands"][1]["control1"][1] += .2
         self.assertFalse(self.verify(candidate, tampered, before_override=forged_profile)["valid"])
+
+    def test_actual_signed_study_cannot_be_substituted_in_the_staged_before_snapshot(self):
+        candidate = deepcopy(self.knowledge)
+        candidate["features"][self.feature]["native"]["position"] = [3.0, 1.0]
+        record = self.reconstruct(candidate)["records"]["objects"][self.study]
+        self.assertTrue(self.verify(candidate, record)["valid"])
+        forged_source = deepcopy(self.original)
+        forged_candidate = deepcopy(record)
+        for media in (forged_source, forged_candidate):
+            # Changing both snapshots identically used to make the
+            # independent-field comparison certify substituted artwork.
+            media["payload"]["paths"][1]["points"][0][0] += 1
+        self.assertFalse(self.verify(candidate, forged_candidate, source_override=forged_source)["valid"])
+        self.assertFalse(self.verify(self.knowledge, forged_source, source_override=forged_source)["valid"])
+
+    def test_signed_same_sided_native_study_refuses_mirrored_canonical_anchor(self):
+        for key, value in (("side", "right"), ("orientation", "inward")):
+            candidate = deepcopy(self.knowledge)
+            candidate["features"][self.feature]["native"][key] = value
+            # Unchanged numeric coordinates cannot disguise altered
+            # anatomical authority as an unaffected independent drawing.
+            with self.assertRaises(Exception, match="(?i)(actual-canonical-feature-dimension|native|require)"):
+                self.reconstruct(candidate)
+            with self.assertRaises(Exception):
+                self.verify(candidate, self.original)
 
     def test_independent_verification_rejects_unrelated_edit_and_forged_minimum(self):
         candidate = deepcopy(self.knowledge)
