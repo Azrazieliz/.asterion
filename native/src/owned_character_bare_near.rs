@@ -58,13 +58,51 @@ fn l1(a:Point,z:Point)->Interval{
         sum.add(Interval::enclosing(if diff.lo<=0.&&diff.hi>=0.{0.}else{diff.lo.abs().min(diff.hi.abs())},diff.lo.abs().max(diff.hi.abs())))
     })
 }
+// The exact L1 acceptance can only hold within the signed one-axis
+// maximum. An outward slab skips distant vertices without nominating a
+// nearest point or dropping any possibly ambiguous alternative.
+struct NearVertexIndex{axis:usize,entries:Vec<(f64,usize)>}
+impl NearVertexIndex{
+    fn build(mesh:&Mesh,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let mut lo=[f64::INFINITY;3];let mut hi=[f64::NEG_INFINITY;3];
+        let count=mesh.vertices.len();
+        b.reserve(u64::try_from(count)?.checked_mul(48).ok_or("E_LIMIT: actual reciprocal Character vertex index")?)?;
+        for v in &mesh.vertices{
+            b.charge(48,c)?;
+            if v.xyz.iter().any(|v|!v.is_finite()){return Err("E_BINDING: actual finite measured Character original vertex".into());}
+            for axis in 0..3{lo[axis]=lo[axis].min(v.xyz[axis]);hi[axis]=hi[axis].max(v.xyz[axis]);}
+        }
+        let axis=(1..3).fold(0,|best,axis|if hi[axis]-lo[axis]>hi[best]-lo[best]{axis}else{best});
+        let levels=u64::from(usize::BITS-count.leading_zeros());
+        b.charge(u64::try_from(count)?.checked_mul(levels+2).and_then(|n|n.checked_mul(24))
+            .ok_or("E_LIMIT: observed reciprocal vertex index ordering work")?,c)?;
+        let mut entries=Vec::new();entries.try_reserve_exact(count)?;
+        entries.extend(mesh.vertices.iter().enumerate().map(|(i,v)|(v.xyz[axis],i)));
+        entries.sort_unstable_by(|a,z|a.0.total_cmp(&z.0).then_with(||a.1.cmp(&z.1)));
+        Ok(Self{axis,entries})
+    }
+    fn candidates(&self,point:Point,limit:f64,b:&mut Budget,c:&AtomicBool)->Result<&[(f64,usize)]>{
+        let charged=u64::from(usize::BITS-self.entries.len().leading_zeros())*32+32;
+        b.charge(charged,c)?;
+        let x=Interval::exact(point[self.axis]);
+        let delta=Interval::exact(limit);
+        let lo=x.sub(delta).lo;let hi=x.add(delta).hi;
+        if lo.is_nan()||hi.is_nan()||lo>hi{return Err("E_NUMERIC: actual independently outward reciprocal vertex slab".into());}
+        let begin=self.entries.partition_point(|(value,_)|*value<lo);
+        let end=self.entries.partition_point(|(value,_)|*value<=hi);
+        Ok(&self.entries[begin..end])
+    }
+}
+
 fn matching(a:&Mesh,z:&Mesh,limits:&Limits,comparisons:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Map>{
     if a.vertices.len()!=z.vertices.len()||a.faces.len()!=z.faces.len(){return Ok(Map::Absent);}
     b.reserve(u64::try_from(a.vertices.len())?.checked_mul(128).ok_or("E_LIMIT: reciprocal uncertainty correspondence")?)?;
+    let index=NearVertexIndex::build(z,b,c)?;
     let mut map=Vec::new();let mut used=BTreeSet::new();let mut largest=0f64;
     for x in &a.vertices{
         let mut candidate=None;
-        for (i,y) in z.vertices.iter().enumerate(){
+        for &(_,i) in index.candidates(x.xyz,limits.max,b,c)?{
+            let y=&z.vertices[i];
             if *comparisons==limits.vertex_pairs{return Ok(Map::Exhausted);}
             *comparisons+=1;b.charge(48,c)?;
             let bound=Interval::exact(x.uncertainty).add(Interval::exact(y.uncertainty));
@@ -169,10 +207,12 @@ pub(super) fn partial(rep:&ExactPatch<'_>,rep_value:&Value,alt:&ExactPatch<'_>,a
         let Some(first)=mesh(rep,rep_value,&context.pairs[a],&context.clouds[a],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported)};
         let Some(mut second)=mesh(alt,alt_value,&context.pairs[z],&context.clouds[z],context.regions,context.settings,b,c)?else{return Ok(Proof::Unsupported)};
         b.reserve(u64::try_from(first.vertices.len()+second.vertices.len())?.checked_mul(128).ok_or("E_LIMIT: reciprocal partial measured incidence")?)?;
+        let index=NearVertexIndex::build(&first,b,c)?;
         let mut match_vertex=Vec::new();let mut used=BTreeSet::new();
         for source in &second.vertices{
             let mut related=None;
-            for (target,chosen) in first.vertices.iter().enumerate(){
+            for &(_,target) in index.candidates(source.xyz,context.limits.max,b,c)?{
+                let chosen=&first.vertices[target];
                 if *checks==context.limits.vertex_pairs{return Ok(Proof::Exhausted);}
                 *checks+=1;b.charge(48,c)?;
                 let bound=Interval::exact(source.uncertainty).add(Interval::exact(chosen.uncertainty));
@@ -412,6 +452,21 @@ mod tests{
             }
         }
     }
+    #[test]
+    fn outward_slabs_avoid_exhausting_exact_near_pairs_without_discarding_ambiguous_candidates(){
+        let p=|y|super::super::Backprojected{xyz:[0.,y,1.],uncertainty:0.0006,pixel:0,depth:[1.,1.]};
+        let a=Mesh{vertices:(0..512).map(|i|p(i as f64/16.)).collect(),faces:vec![]};
+        let mut z=Mesh{vertices:(0..512).rev().map(|i|p(i as f64/16.+1e-5)).collect(),faces:vec![]};
+        let limits=Limits{patch_pairs:8,vertex_pairs:512,max:0.002,allow_seam_rebind:false};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);let mut work=0;
+        let Map::Exact(map,_)=matching(&a,&z,&limits,&mut work,&mut b,&c).unwrap()else{panic!("measured bijection");};
+        assert_eq!(map,(0..512).rev().collect::<Vec<_>>());
+        assert_eq!(work,512);
+        z.vertices[510].xyz[1]=0.0003;
+        work=0;
+        assert!(matches!(matching(&a,&z,&limits,&mut work,&mut b,&c).unwrap(),Map::Absent));
+    }
+
     #[test]
     fn near_vertex_candidates_require_unique_uncertainty_bijection_instead_of_a_nearest_guess(){
         let p=|x|super::super::Backprojected{xyz:[x,0.,1.],uncertainty:0.0006,pixel:0,depth:[1.,1.]};

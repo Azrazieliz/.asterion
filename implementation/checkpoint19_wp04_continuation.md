@@ -4583,3 +4583,10 @@ needs no prompt or context model when the scene and controls are
 already supplied. Competing geometry sources are rejected and
 correction preserves the original pinned scene. This is a partial
 measured Character surface, not a claim of complete anatomy.
+
+Reciprocal independently observed Character charts no longer spend
+exact pair work comparing every distant vertex. A directed slab over
+the broadest actual axis excludes only points that cannot meet the
+signed metric bound; every plausible pair still receives the same
+independent uncertainty and ambiguity checks. This applies to both
+complete and partial measured regional comparisons.
