@@ -747,6 +747,53 @@ fn normalized_contact_polynomial(expr:&Value,preview:&Value,accel:&[f64],jerk:&[
 /// of contact and the subsequent momentum change remain separate. Bernstein
 /// signs prove no earlier inward zero; a scale-free dyadic time partition
 /// cannot skip a narrow earlier negative pocket or assume a touching zero.
+// This is an existence and order witness, not a fabricated event key.
+// Both endpoints of the open cell have opposite strict signs, and the
+// exact derivative controls prove a unique inward zero. Do not equate
+// exhausted rational nomination with proof that the root is irrational.
+#[derive(Debug)]
+struct UnresolvedInwardClock{
+    lower:(BigInt,BigInt),upper:(BigInt,BigInt),
+    slot:u64,depth:usize,degree:usize,visited:usize,
+}
+impl std::fmt::Display for UnresolvedInwardClock{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        write!(f,"E_UNIDENTIFIED: certified earliest inward polynomial root in open exact interval ({}/{}, {}/{}); no admitted exact event key",
+            self.lower.0,self.lower.1,self.upper.0,self.upper.1)
+    }
+}
+impl std::error::Error for UnresolvedInwardClock{}
+impl UnresolvedInwardClock{
+    fn read(start:crate::operative::contracts::Rational,end:crate::operative::contracts::Rational,
+        slot:u64,depth:usize,degree:usize,visited:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        b.charge(2048,c)?;
+        let unit=BigInt::from(1u8)<<depth;
+        let width=BigInt::from(end.numerator)*BigInt::from(start.denominator)
+            -BigInt::from(start.numerator)*BigInt::from(end.denominator);
+        let denominator=BigInt::from(start.denominator)*BigInt::from(end.denominator)*&unit;
+        let origin=BigInt::from(start.numerator)*BigInt::from(end.denominator)*&unit;
+        let reduce=|step:u64,b:&mut Budget|->Result<(BigInt,BigInt)>{
+            let numerator=&origin+&width*BigInt::from(step);
+            let common=coefficient_gcd(numerator.clone(),denominator.clone(),b,c)?;
+            Ok((numerator/&common,&denominator/&common))
+        };
+        let lower=reduce(slot,b)?;
+        let upper=reduce(slot.checked_add(1).ok_or("E_LIMIT: exact inward cell upper index")?,b)?;
+        b.reserve(1024)?;
+        Ok(Self{lower,upper,slot,depth,degree,visited})
+    }
+    fn witness(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        b.charge(256,c)?;b.reserve(2048)?;
+        Ok(json!({"state":"certified-open-inward-root-without-admitted-exact-key",
+            "lower":{"numerator":self.lower.0.to_string(),"denominator":self.lower.1.to_string()},
+            "upper":{"numerator":self.upper.0.to_string(),"denominator":self.upper.1.to_string()},
+            "partitionSlot":self.slot,"partitionDepth":self.depth,"gapDegree":self.degree,
+            "actualIsolationCellsVisited":self.visited,"strictOppositeEndpointSigns":true,
+            "strictlyInwardInOpenCell":true,"earlierSearchedCellsNonnegative":true,
+            "rationalityDecided":false,"eventKey":Value::Null}))
+    }
+}
+
 fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let n=degree(&p);
     if n<=2{
@@ -827,7 +874,14 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
                 return exact_clock_from_offset(start,end,&width_num*BigInt::from(numerator),&width_den*BigInt::from(denominator),b,c);
             }
         }
-        if depth==maximum_depth{return Err("E_UNIDENTIFIED: earliest polynomial impact has no verified exact key in the admitted partition".into());}
+        if depth==maximum_depth{
+            if strictly_descending_zero{
+                return Err(Box::new(UnresolvedInwardClock::read(start,end,slot,depth,n,visited,b,c)?));
+            }
+            // Mixed or flat cells have not established an inward root;
+            // exhausted isolation is not a deferable event certificate.
+            return Err("E_UNIDENTIFIED: earliest polynomial impact has no verified exact key in the admitted partition".into());
+        }
         let (left,right)=split_controls(controls,n,b,c)?;
         pending.push((slot*2+1,depth+1,right));pending.push((slot*2,depth+1,left));
     }
@@ -857,8 +911,8 @@ fn first_clock<'a,'b>(candidates:&'a [(Value,&'b Value)],b:&mut Budget,c:&Atomic
     Ok(selection.map(|(value,_)|(value,active)))
 }
 
-fn is_unrepresentable_contact_clock(error:&dyn std::error::Error)->bool{
-    matches!(error.to_string().as_str(),
+fn is_unrepresentable_contact_clock(error:&(dyn std::error::Error+'static))->bool{
+    error.downcast_ref::<UnresolvedInwardClock>().is_some()||matches!(error.to_string().as_str(),
         "E_UNIDENTIFIED: genuine ballistic impact clock is not exactly rational in this source profile"|
         "E_CLOCK: discovered impact numerator exceeds signed exact source range"|
         "E_CLOCK: discovered impact denominator exceeds exact source range")
@@ -874,7 +928,7 @@ fn nominate_exact_boundaries<'a>(
     authored:&[(&'a Value,&'a Value)],end:&Value,
     mut observe:impl FnMut(&Value,&Value,&mut Budget)->Result<Option<Value>>,
     b:&mut Budget,c:&AtomicBool,
-)->Result<(Vec<(Value,&'a Value)>,Vec<&'a Value>)>{
+)->Result<(Vec<(Value,&'a Value)>,Vec<(&'a Value,Value)>)>{
     b.reserve(bytes(authored.len(),128)?)?;
     let mut candidates=Vec::new();candidates.try_reserve_exact(authored.len())?;
     let mut deferred=Vec::new();
@@ -896,11 +950,15 @@ fn nominate_exact_boundaries<'a>(
     };
     if limit==end{return Err(deferred.swap_remove(0).2);}
     let limit=copy(limit,b,c)?;
-    for (request,equation,_) in deferred{
+    for (request,equation,original_error) in deferred{
         if let Some(boundary)=observe(equation,&limit,b)?{
             b.reserve(512)?;candidates.push((boundary,request));
         }else{
-            b.reserve(32)?;excluded.push(request);
+            b.reserve(128)?;
+            let original=if let Some(cell)=original_error.downcast_ref::<UnresolvedInwardClock>(){
+                cell.witness(b,c)?
+            }else{json!({"state":"unrepresentable-exact-clock","originalFailure":original_error.to_string()})};
+            excluded.push((request,original));
         }
     }
     Ok((candidates,excluded))
@@ -1209,8 +1267,9 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 json!({"clock":clock,"constraint":request["constraint"]})).collect::<Vec<_>>());
             if !past_prefix.is_empty(){
                 b.reserve(bytes(past_prefix.len(),768)?)?;
-                result["integration"]["independentlyExcludedImpactBeforeExactBoundary"]=json!(past_prefix.iter().map(|request|
+                result["integration"]["independentlyExcludedImpactBeforeExactBoundary"]=json!(past_prefix.iter().map(|(request,original)|
                     json!({"constraint":request["constraint"],"checkedClosedPrefix":interval["clock"],
+                        "originalUnresolvedEvent":original,
                         "laterRelationRecomputedFromActualPostImpactFlight":true})).collect::<Vec<_>>());
             }
             if boundary==clock["end"]{
@@ -1319,11 +1378,42 @@ mod source_fixtures{
             assert_eq!(time,&json!({"numerator":1,"denominator":1}));
             assert_eq!(active.len(),2);
             assert!(active.contains(&&z)&&active.contains(&&y));
-            assert_eq!(excluded,vec![&a]);
+            assert_eq!(excluded.len(),1);assert_eq!(excluded[0].0,&a);
+            assert_eq!(excluded[0].1["state"],"unrepresentable-exact-clock");
         }
         let later=json!([3.,-2.,0.]);
         let err=nominate_exact_boundaries(&[(&z,&later),(&a,&irrational)],&end,&mut observe,&mut b,&c).unwrap_err();
         assert!(is_unrepresentable_contact_clock(err.as_ref()));
+    }
+
+    #[test]
+    fn strictly_inward_nonrepresentable_cubic_cell_retains_exact_bracket_and_can_exclude_an_earlier_prefix(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        // 1 - 2 t^2 - t^3 has its unique inward root between 1/2
+        // and 3/4. It has no simple rational root in that cell.
+        let unresolved=json!([1,0,-2,-1,0,0,0]);
+        let early=json!([1,-4,0,0,0,0,0]);
+        let late=json!([1,-1,0,0,0,0,0]);
+        let a=json!({"constraint":"certified-unresolved"});let z=json!({"constraint":"earlier-exact"});
+        let y=json!({"constraint":"too-late"});
+        let coeff=|e:&Value|std::array::from_fn(|i|BigInt::from(e[i].as_i64().unwrap()));
+        let mut observe=|e:&Value,ceiling:&Value,b:&mut Budget|polynomial_clock(&start,ceiling,coeff(e),64,2,b,&c);
+        let error=observe(&unresolved,&end,&mut b).unwrap_err();
+        let bracket=error.downcast_ref::<UnresolvedInwardClock>().expect("certified strictly inward open cell");
+        let witness=bracket.witness(&mut b,&c).unwrap();
+        assert_eq!(witness["lower"],json!({"numerator":"1","denominator":"2"}));
+        assert_eq!(witness["upper"],json!({"numerator":"3","denominator":"4"}));
+        assert!(witness["eventKey"].is_null());
+        let (events,excluded)=nominate_exact_boundaries(&[(&a,&unresolved),(&z,&early)],&end,&mut observe,&mut b,&c).unwrap();
+        assert_eq!(first_clock(&events,&mut b,&c).unwrap().unwrap().0,&json!({"numerator":1,"denominator":4}));
+        assert_eq!(excluded.len(),1);
+        assert_eq!(excluded[0].0,&a);
+        assert_eq!(excluded[0].1["state"],"certified-open-inward-root-without-admitted-exact-key");
+        assert!(nominate_exact_boundaries(&[(&a,&unresolved),(&y,&late)],&end,&mut observe,&mut b,&c).is_err());
+        let flat=json!([1,-6,12,-8,0,0,0]); // (1-2t)^3, zero normal speed at crossing
+        let error=observe(&flat,&end,&mut b).unwrap_err();
+        assert!(error.downcast_ref::<UnresolvedInwardClock>().is_none());
     }
 
     #[test]
