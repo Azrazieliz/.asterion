@@ -910,7 +910,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
     from .animation_original_layers import original_plane_terms
     retained_planes=material_policy is not None and original_plane_terms(
         plan.get("observedArtworkLayers",()),define,call)
-    all_planes=G(V("source"),"/completeObservedOriginalLayerDomain",C(False)) if retained_planes else C(False)
+    all_planes=G(V("source"),"/completeLayerMaterialDomain",C(False)) if retained_planes else C(False)
     read_plane=call("read-observed-original-plane",V("source"),V("region"),V("layer"),V("position")) if retained_planes else C(None)
     enrich_planes=call("admit-original-render-planes",V("source"),V("artwork"),V("originalCells")) if retained_planes else V("source")
     # A complete output ray can be reconstructed from separately visible
@@ -937,7 +937,9 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
                     T(Q("eq", Len(V("taps")), C(1)), lattice_sample,call("bilinear-visible", V("source"), V("taps"))))),
                     ("paint", call("pigment", V("sample"), G(V("hit"), "/cell/pigment")))],
                     R(region=V("region"), sourceCoordinate=V("position"), values=V("paint"),
-                        **({"originalPlaneSha256":G(V("plane"),"/sourceSha256",C(None))} if retained_planes else {}),
+                        **({"originalPlaneSha256":G(V("plane"),"/sourceSha256",C(None)),
+                            "calibratedDerivedPlaneSha256":G(V("plane"),"/derivedSha256",C(None))}
+                            if retained_planes else {}),
                         coverage=A("mul", G(V("hit"), "/cell/opacity"),
                             A("div", A("add", At(V("paint"), C(3)), C(1.0)), C(2.0))) if channels==4
                             else G(V("hit"), "/cell/opacity"))), C(None))))
@@ -951,7 +953,9 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
     layer_rgb=Map(C([0,1,2]),At(G(V("observed"),"/values"),V("item")))
     layer_record=R(region=G(V("observed"),"/region"),sourceCoordinate=G(V("observed"),"/sourceCoordinate"),
         coverage=G(V("observed"),"/coverage"),
-        **({"originalPlaneSha256":G(V("observed"),"/originalPlaneSha256",C(None))} if retained_planes else {}))
+        **({"originalPlaneSha256":G(V("observed"),"/originalPlaneSha256",C(None)),
+            "calibratedDerivedPlaneSha256":G(V("observed"),"/calibratedDerivedPlaneSha256",C(None))}
+            if retained_planes else {}))
     opaque_stack=R(known=C(True),coverage=C(1.0),rgb=layer_rgb,layers=List(layer_record))
     mixed_rgb=Map(C([0,1,2]),A("div",A("add",A("mul",V("alpha"),At(G(V("observed"),"/values"),V("item"))),
         A("mul",V("retained"),At(G(V("acc"),"/rgb"),V("item")))),V("coverage")))
@@ -1458,9 +1462,15 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
             V("completionIndex"), V("pixel")), "pixel"))],
         R(cells=V("cells"), pixels=V("pixels"), protectedConflicts=Len(Filter(V("pixels"), G(V("item"), "/protectedConflict"))),
             inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred"))),
-            **({"originalRenderPlanes":Map(G(V("source"),"/observedOriginalRenderPlanes"),
+            **({"originalRenderPlanes":Map(Filter(G(V("source"),"/observedOriginalRenderPlanes"),
+                Q("ne",G(V("item"),"/sourceSha256",C(None)),C(None))),
                 R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),sourceSha256=G(V("item"),"/sourceSha256"))),
-                "completeOriginalLayerDomain":all_planes} if retained_planes else {}),
+                "derivedRenderPlanes":Map(Filter(G(V("source"),"/observedOriginalRenderPlanes"),
+                    Q("ne",G(V("item"),"/derivedSha256",C(None)),C(None))),
+                    R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),derivedSha256=G(V("item"),"/derivedSha256"),
+                        inverseCalibration=G(V("item"),"/inverseCalibration"))),
+                "completeOriginalLayerDomain":G(V("source"),"/completeObservedOriginalLayerDomain",C(False)),
+                "completeLayerMaterialDomain":all_planes} if retained_planes else {}),
             **({"nativeChartCandidateBudgetSaturated":G(V("source"),"/nativeChartCandidates/candidateBudgetSaturated")}
                 if local_native is not None else {})))
     define("render-frame", ["artwork", "sampled", "solved", "source", "completion", "originalCells", "sampleIndex", "completionIndex"], frame)
@@ -1511,7 +1521,9 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
         revealedMaterialWitnesses=G(V("witnesses"),"/revealedPairs"),
         newlyRevealedMaterialPixels=G(V("witnesses"),"/revealedMaterialCount"),completionIsCanonicalObservation=C(False),
         **({"independentlyObservedOriginalRenderPlanes":G(V("frame"),"/originalRenderPlanes"),
-            "completeOriginalLayerDomain":G(V("frame"),"/completeOriginalLayerDomain")} if retained_planes else {}),
+            "completeOriginalLayerDomain":G(V("frame"),"/completeOriginalLayerDomain"),
+            "independentlyReconstructedRenderPlanes":G(V("frame"),"/derivedRenderPlanes"),
+            "completeLayerMaterialDomain":G(V("frame"),"/completeLayerMaterialDomain")} if retained_planes else {}),
         **({"registeredPaintPixels":Len(Filter(G(V("frame"),"/pixels"),Q("gt",
              Len(G(V("item"),"/registeredPaintProvenance",C([]))),C(0)))),
             "registeredPaintCharts":{"op":"unique","value":_flat(Map(G(V("frame"),"/pixels"),

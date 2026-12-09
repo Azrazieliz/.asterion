@@ -225,7 +225,7 @@ impl<'a> Media<'a>{
 /// Borrow the exact independently reopened source-plane bytes from the
 /// enrolled program. They are authenticated original material, not outputs
 /// of the learned continuation or observations of the flattened cover.
-struct OriginalPlane<'a>{rect:[usize;4],hex:&'a [u8],sha:&'a str}
+struct OriginalPlane<'a>{rect:[usize;4],hex:&'a [u8],sha:&'a str,inverse:Option<&'a Value>}
 type OriginalPlanes<'a>=BTreeMap<(&'a str,u64),OriginalPlane<'a>>;
 fn hex_nibble(v:u8)->Option<u8>{match v{b'0'..=b'9'=>Some(v-b'0'),b'a'..=b'f'=>Some(v-b'a'+10),_=>None}}
 fn sha_text(value:&Value)->Option<&str>{
@@ -256,7 +256,16 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
         b.charge(96,c)?;
         let region=row["region"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: observed original region")?;
         let layer=row["layer"].as_u64().ok_or("E_BINDING: observed original layer order")?;
-        let sha=sha_text(&row["sourceSha256"]).filter(|v|*v!=source&&*v!=authority).ok_or("E_BINDING: independent original layer source")?;
+        let inverse=row.get("inverseCompositing");
+        let sha=match inverse{
+            Some(proof) if row["sourceSha256"].is_null()&&proof["schema"]=="asterion.native-independent-inverse-composited-layer/1"
+                &&proof["derivedSha256"]==row["derivedSha256"]&&proof["observedOriginalPixels"]==false
+                &&proof["fitStatus"]=="unique-rgba8-before-holdout"&&proof["heldOutStatus"]=="exact-independent-composite"=>{
+                sha_text(&row["derivedSha256"])
+            },
+            None if row["derivedSha256"].is_null()=>sha_text(&row["sourceSha256"]),
+            _=>return Err("E_BINDING: separately reconstructed appearance cannot claim an original layer source".into()),
+        }.filter(|v|*v!=source&&*v!=authority).ok_or("E_BINDING: independent original or separately calibrated native layer identity")?;
         let dimensions=array(&row["rect"])?;
         if dimensions.len()!=4{return Err("E_SHAPE: exact observed original retention rectangle".into());}
         let [x,y,w,h]=[qty(&dimensions[0])?,qty(&dimensions[1])?,qty(&dimensions[2])?,qty(&dimensions[3])?];
@@ -268,7 +277,7 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
             b.charge(8,c)?;
             if cell.region==region&&cell.layer==layer{owns=true;break;}
         }
-        if !owns||!sha_seen.insert(sha)||planes.insert((region,layer),OriginalPlane{rect:[x,y,w,h],hex,sha}).is_some(){
+        if !owns||!sha_seen.insert(sha)||planes.insert((region,layer),OriginalPlane{rect:[x,y,w,h],hex,sha,inverse}).is_some(){
             return Err("E_BINDING: original material needs distinct source custody and exact enrolled layer".into());
         }
     }
@@ -1133,6 +1142,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
     let planes=original_planes(program,input,&original,channels,b,c)?;
     let original_coverage=complete_planes(&planes,&original,b,c)?;
+    let only_observed=planes.values().all(|plane|plane.inverse.is_none());
     let maximum_layer_bank=program.get("maximumLearnedMaterialRegions").map(qty).transpose()?.unwrap_or(0);
     if maximum_layer_bank>64{return Err("E_LIMIT: actual learned layer policy population".into());}
     // A non-emitting terminal inspection may borrow frame zero of the
@@ -1141,7 +1151,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let completion_frames=if !emit&&input["completion"]["shape"].get(2).and_then(Value::as_u64)==Some(u64::try_from(maximum_frames)?){
         maximum_frames
     }else{encoded};
-    let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,original_coverage,b,c)?;
+    let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,original_coverage&&only_observed,b,c)?;
     let mut records=Vec::new();
     let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
@@ -1208,9 +1218,15 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "firstRevealedMaterial":first_revealed,"revealedMaterialWitnesses":witnesses,"newlyRevealedMaterialPixels":revealed_count,
                 "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1",
                 "separatelyConditionedLayerCandidates":completion.layers.len(),
-                "independentlyObservedOriginalRenderPlanes":planes.iter().map(|((region,layer),plane)|
+                "independentlyObservedOriginalRenderPlanes":planes.iter().filter(|(_,plane)|plane.inverse.is_none()).map(|((region,layer),plane)|
                     json!({"region":region,"layer":layer,"sourceSha256":plane.sha})).collect::<Vec<_>>(),
-                "completeOriginalLayerDomain":complete,
+                "independentlyReconstructedRenderPlanes":planes.iter().filter_map(|((region,layer),plane)|plane.inverse.map(|proof|
+                    json!({"region":region,"layer":layer,"derivedSha256":plane.sha,"inverseCalibration":{
+                        "fitComposites":proof["fitEvidence"].as_array().into_iter().flatten()
+                            .map(|pair|&pair["composite"]["mediaSha256"]).collect::<Vec<_>>(),
+                        "heldOutComposite":proof["heldOutEvidence"]["composite"]["mediaSha256"],
+                        "observedOriginalPixels":false}}))).collect::<Vec<_>>(),
+                "completeOriginalLayerDomain":complete&&only_observed,"completeLayerMaterialDomain":complete,
                 "sourceChartMaterialHypothesisPixels":source_chart_pixels,"sourceChartNoncollinearHypothesisPixels":noncollinear_pixels,
                 "sourceChartRepeatedPatternHypothesisPixels":repeated_pattern_pixels,
                 "learnedLayerCandidatesAreTaskLocal":true}))

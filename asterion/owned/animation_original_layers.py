@@ -9,6 +9,7 @@ canonical identity is assigned.
 from __future__ import annotations
 
 import math
+from hashlib import sha256
 
 from .animation_feature_tracking_native import checked_feature_tracks, pin_feature_tracks
 from .animation_material_registration_native import _pin, _read_capture
@@ -196,18 +197,70 @@ def _layout(record):
     native=record.get("native")
     row=native.get("originalArtworkLayerLayout") if isinstance(native,dict) else None
     fields={"schema","derivative","partition","observationKind","extent","compositeOriginal","layers"}
-    overlap=isinstance(row,dict) and row.get("schema")=="asterion.native-observed-original-artwork-layers/2"
+    schemas=("asterion.native-observed-original-artwork-layers/1","asterion.native-observed-original-artwork-layers/2",
+        "asterion.native-observed-original-artwork-layers/3")
+    variant=row.get("schema") if isinstance(row,dict) else None
+    overlap=variant in schemas[1:]
     if overlap:
         fields.add("blend")
+    observation="inverse-composited-material-and-original-rgba-planes" if variant==schemas[2] else "separate-original-rgba-compositing-layers"
     if (record.get("mime")!="application/asterion-native+json" or not isinstance(row,dict)
-            or set(row)!=fields or row["schema"] not in ("asterion.native-observed-original-artwork-layers/1",
-                "asterion.native-observed-original-artwork-layers/2") or row["derivative"]!="E04"
+            or set(row)!=fields or variant not in schemas or row["derivative"]!="E04"
             or overlap and row["blend"]!="rgba8-srgb-straight-over-round-even"
-            or row["partition"]!="protected-independent" or row["observationKind"]!="separate-original-rgba-compositing-layers"
+            or row["partition"]!="protected-independent" or row["observationKind"]!=observation
             or not isinstance(row["extent"],list) or len(row["extent"])!=2 or any(type(v) is not int or v<=0 for v in row["extent"])
             or not isinstance(row["layers"],list) or not row["layers"]):
         _fail("No original-layer calibration attests to the exact observed compositing inputs")
     return row
+
+
+def _capture_inverse_matte(contract,actual,allowed,value,source_roots,source_digests,budget):
+    from .animation_inverse_alpha import inverse_alpha_matte
+    keys={"schema","registration","fit","holdout","maximumCandidatesPerPixel"}
+    if (not isinstance(contract,dict) or set(contract)!=keys
+            or contract["schema"]!="asterion.native-calibrated-original-alpha-matte/1"
+            or contract["registration"]!="same-canvas-exact-byte-lattice"
+            or not isinstance(contract["fit"],list) or not 2<=len(contract["fit"])<=8
+            or type(contract["maximumCandidatesPerPixel"]) is not int or not 1<=contract["maximumCandidatesPerPixel"]<=256):
+        _fail("Inverse artwork layers require independently calibrated registered composite/backdrop pairs")
+    requested=[*contract["fit"],contract["holdout"]]
+    inputs=[];pins=[];occupied=0
+    try:
+        for row in requested:
+            if not isinstance(row,dict) or set(row)!={"composite","opaqueBackground"}:
+                _fail("Inverse artwork layer must identify both original members of every pair")
+            vessels=[];evidence={}
+            for name in ("composite","opaqueBackground"):
+                original=_records(row[name],actual,allowed,"inverse compositing "+name)
+                if original["root"] in source_roots or original["sha256"] in source_digests:
+                    _fail("Inverse matte fit and held-out originals must be distinct from each other and the active flattened artwork")
+                source_roots.add(original["root"]);source_digests.add(original["sha256"])
+                decoded,live=_read_capture(original,value["maximumOriginalBytes"],value["maximumPixels"],budget)
+                occupied+=live
+                vessels.append(decoded);evidence[name]=_pin(original)
+            inputs.append(vessels);pins.append(evidence)
+        pixels,retained=inverse_alpha_matte(inputs[:-1],inputs[-1],contract["maximumCandidatesPerPixel"],budget)
+    finally:
+        inputs.clear()
+        if 'vessels' in locals():
+            vessels.clear()
+        if 'decoded' in locals():
+            del decoded
+        budget.release(occupied)
+    try:
+        size=pixels.shape[0]*pixels.shape[1]*4
+        budget.charge(work=size)
+        identity=sha256(b"asterion-e04-independent-inverse-composited-rgba8/1\0")
+        identity.update(pixels.shape[0].to_bytes(8,"little"))
+        identity.update(pixels.shape[1].to_bytes(8,"little"))
+        identity.update(memoryview(pixels))
+        proof={"schema":"asterion.native-independent-inverse-composited-layer/1","derivedSha256":identity.hexdigest(),
+               "fitEvidence":pins[:-1],"heldOutEvidence":pins[-1],"observedOriginalPixels":False,
+               "fitStatus":"unique-rgba8-before-holdout","heldOutStatus":"exact-independent-composite"}
+        return pixels,retained,proof
+    except BaseException:
+        budget.release(retained)
+        raise
 
 
 def _round_even_fraction(numerator,denominator):
@@ -302,7 +355,8 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
             layout=_layout(layout_record)
             if layout["extent"]!=[width,height]:
                 continue
-            overlap=layout["schema"]=="asterion.native-observed-original-artwork-layers/2"
+            inverse_layout=layout["schema"].endswith("/3")
+            overlap=inverse_layout or layout["schema"].endswith("/2")
             if overlap and (channels!=4 or not value.get("maximumRetainedPlaneBytes")):
                 _fail("Independently retained translucent planes need RGBA and a signed complete retention bound")
             original=_records(layout["compositeOriginal"],actual,allowed,"composited plate")
@@ -332,19 +386,30 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                     occupied+=composite_mem
                     premult=np.zeros((height,width,3),dtype=np.float64)
                     coverage=np.zeros((height,width),dtype=np.float64)
+                recovered=0
                 for layer in layers:
                     budget.charge(work=1)
-                    if (not isinstance(layer,dict) or set(layer)!={"id","role","layer","original","articulationFeatures"}
+                    derived=inverse_layout and isinstance(layer,dict) and "inverseMatte" in layer
+                    source_kind="inverseMatte" if derived else "original"
+                    if (not isinstance(layer,dict) or set(layer)!={"id","role","layer",source_kind,"articulationFeatures"}
                             or any(not isinstance(layer[k],str) or not 0<len(layer[k].encode("utf-8"))<=limits["label_bytes"]
                                    for k in ("id","role")) or layer["id"] in region_ids
                             or type(layer["layer"]) is not int or not 0<=layer["layer"]<2**53 or layer["layer"] in depths):
                         _fail("Original layer requires its existing unique semantic identity and actual compositing order")
                     region_ids.add(layer["id"]);depths.add(layer["layer"])
-                    direct=_records(layer["original"],actual,allowed,"render-layer original")
-                    if direct["root"] in source_roots or direct["sha256"] in source_digests:
-                        _fail("Composited plate, independent layer renders and scope calibration cannot be aliases")
-                    source_roots.add(direct["root"]);source_digests.add(direct["sha256"])
-                    pixels,live=_read_capture(direct,value["maximumOriginalBytes"],value["maximumPixels"],budget)
+                    if derived:
+                        recovered+=1
+                        pixels,live,proof=_capture_inverse_matte(layer["inverseMatte"],actual,allowed,value,source_roots,source_digests,budget)
+                        plane_identity={"derivedSha256":proof["derivedSha256"],"inverseCompositing":proof}
+                        appearance_evidence=proof["heldOutEvidence"]["composite"]["mediaSha256"]
+                    else:
+                        direct=_records(layer["original"],actual,allowed,"render-layer original")
+                        if direct["root"] in source_roots or direct["sha256"] in source_digests:
+                            _fail("Composited plate, independent layer renders and scope calibration cannot be aliases")
+                        source_roots.add(direct["root"]);source_digests.add(direct["sha256"])
+                        pixels,live=_read_capture(direct,value["maximumOriginalBytes"],value["maximumPixels"],budget)
+                        plane_identity={"sourceSha256":direct["sha256"]}
+                        appearance_evidence=direct["sha256"]
                     try:
                         if pixels.shape[:2]!=(height,width):
                             _fail("Actual render layer does not possess the exact shared authored canvas")
@@ -368,7 +433,7 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                             retained+=length*4+1024
                             cropped=pixels[y0:y1,x0:x1,:].tobytes()
                             planes.append({"region":layer["id"],"layer":layer["layer"],"rect":[x0,y0,x1-x0,y1-y0],
-                                "rgbaHex":cropped.hex(),"sourceSha256":direct["sha256"]})
+                                "rgbaHex":cropped.hex(),**plane_identity})
                             del cropped,input_alpha
                         elif (owned&alpha).any() or np.any((pixels!=raster).any(axis=2)&alpha):
                             _fail("Independent view renders overlap or disagree with the actual produced composited pixels")
@@ -402,7 +467,7 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                                 _fail("Actual original layout exceeds the aggregate native editable geometry limit")
                             payload={"id":layer["id"],"role":layer["role"],"points":points,"faces":faces,
                                 "anchors":anchors,"localFrame":basis,"opacity":1.,"layer":layer["layer"],
-                                "responseUnits":None,"stateLawUnits":None,"evidence":[layout_record["sha256"],direct["sha256"]]}
+                                "responseUnits":None,"stateLawUnits":None,"evidence":[layout_record["sha256"],appearance_evidence]}
                             keep=len(points)*544+len(faces)*384+len(anchors)*64+2048
                             budget.charge(reserve=keep)
                             retained+=keep
@@ -412,6 +477,8 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                     finally:
                         del pixels
                         budget.release(live)
+                if inverse_layout and not recovered:
+                    _fail("An inverse-composited layout must contain a real independently fitted non-original plane")
                 if np.any(owned!=(raster[:,:,3]>0)):
                     _fail("Claimed visible layers do not completely reproduce the actual composited original's alpha domain")
                 if overlap:
@@ -512,7 +579,8 @@ def recomposition_inventory(layouts):
     return [{"schema":"asterion.e04-original-layer-recomposition/1","artworkSha256":row["artworkSha256"],
         "authoritySha256":row["sourceAuthority"]["mediaSha256"],
         "planes":[{key:plane[key] for key in ("region","layer","sourceSha256")} for plane in row["observedRenderPlanes"]]}
-        for row in layouts if row["observedRenderPlanes"]]
+        for row in layouts if row["observedRenderPlanes"] and
+            all("sourceSha256" in plane for plane in row["observedRenderPlanes"])]
 
 
 def original_plane_terms(layouts, define, call):
@@ -523,7 +591,11 @@ def original_plane_terms(layouts, define, call):
     for layout in layouts:
         rows=[]
         for plane in layout["observedRenderPlanes"]:
-            meta={k:v for k,v in plane.items() if k!="rgbaHex"}
+            meta={k:v for k,v in plane.items() if k not in ("rgbaHex","inverseCompositing")}
+            if "inverseCompositing" in plane:
+                proof=plane["inverseCompositing"]
+                meta["inverseCalibration"]={"fitComposites":[row["composite"]["mediaSha256"] for row in proof["fitEvidence"]],
+                    "heldOutComposite":proof["heldOutEvidence"]["composite"]["mediaSha256"],"observedOriginalPixels":False}
             meta["slot"]=len(tiles)
             rows.append(meta);tiles.append(plane)
         if rows:
@@ -546,8 +618,9 @@ def original_plane_terms(layouts, define, call):
     complete=Both(Q("gt",Len(V("planes")),C(0)),
         all_of(V("originalCells"),Q("eq",Len(Filter(V("planes"),same(V("cell"),V("plane")),"plane")),C(1)),"cell"))
     define("admit-original-render-planes",["source","artwork","originalCells"],
-        L([("planes",admitted)],Merge(V("source"),R(observedOriginalRenderPlanes=V("planes"),
-            completeObservedOriginalLayerDomain=complete))))
+        L([("planes",admitted),("complete",complete)],Merge(V("source"),R(observedOriginalRenderPlanes=V("planes"),
+            completeLayerMaterialDomain=V("complete"),completeObservedOriginalLayerDomain=Both(V("complete"),
+                all_of(V("planes"),Q("ne",G(V("item"),"/sourceSha256",C(None)),C(None))))))))
 
     def x_block(tile,y,left,right):
         x0,_,w,_=tile["rect"]
@@ -608,5 +681,7 @@ def original_plane_terms(layouts, define, call):
         ("matches",Filter(G(V("source"),"/observedOriginalRenderPlanes",C([])),Both(
             Q("eq",G(V("item"),"/region"),V("region")),Q("eq",G(V("item"),"/layer"),V("layer")))))],
         T(Q("eq",Len(V("matches")),C(1)),L([("plane",At(V("matches"),C(0)))],
-            R(values=T(support,filtered,C([-1.,-1.,-1.,-1.])),sourceSha256=G(V("plane"),"/sourceSha256"))),C(None))))
+            R(values=T(support,filtered,C([-1.,-1.,-1.,-1.])),sourceSha256=G(V("plane"),"/sourceSha256",C(None)),
+                derivedSha256=G(V("plane"),"/derivedSha256",C(None)),
+                inverseCalibration=G(V("plane"),"/inverseCalibration",C(None)))),C(None))))
     return True
