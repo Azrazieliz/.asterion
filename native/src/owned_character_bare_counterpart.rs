@@ -8,6 +8,7 @@ use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_near.rs"]mod near_support;
 #[path="owned_character_bare_partial.rs"]mod partial_support;
+#[path="owned_character_bare_fusion.rs"]mod surface_fusion;
 
 pub(super) struct Settings{
     primary:String,alternates:Vec<String>,near_support:Option<near_support::Limits>,exact_partial_support:bool,exact_planar_overlay_steps:usize,exact_planar_projection_tolerance:f64,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
@@ -423,7 +424,7 @@ fn extract(mesh:&Mesh,counts:&[FitCheck],s:&Settings,frame:&Value,b:&mut Budget,
     Ok(Value::Array(patches))
 }
 
-pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions:&Value,partial:&Value,faces:usize,subdivisions:usize,near:f64,band:usize,frame:&Value,
+pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions:&Value,partial:&Value,faces:usize,subdivisions:usize,near:f64,band:usize,frame:&Value,fusion_policy:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         if pairs.len()!=clouds.len(){return Err("E_INTEGRITY: actual paired capture records and measured rays correspond".into());}
@@ -442,6 +443,29 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
             let cross=s.near_support.as_ref().map(|limits|near_support::Context{limits,settings:s,pairs,clouds,regions:&mapping,near,band});
             let supplemental=select_supplement(&output["patches"],&charts,s.supplemental_checks,s.supplemental_triangles,s.supplemental_gap,
                 cross.as_ref(),s.exact_partial_support,s.exact_planar_overlay_steps,s.exact_planar_projection_tolerance,b,c)?;
+            let mut supplemental=supplemental;
+            if let Some(limits)=surface_fusion::Limits::read(fusion_policy)?{
+                // Exact/proven registration remains the first choice. A
+                // competing third measured chart cannot disappear into the
+                // two-source remesh, and originals remain independently editable.
+                let one=output["patches"].as_array().and_then(|v|(v.len()==1).then(||&v[0]));
+                let two=charts.first().and_then(|v|v["patches"].as_array()).and_then(|v|(v.len()==1).then(||&v[0]));
+                let competing=supplemental["overlappingAlternatives"].as_array().is_some_and(|v|v.len()==1);
+                if charts.len()==1&&competing{
+                    if let (Some(a),Some(z))=(one,two){
+                        if let (Some(first),Some(second))=(exact_patch(a,b,c)?,exact_patch(z,b,c)?){
+                            let i=pairs.iter().position(|v|!v.heldout&&v.root==second.root).ok_or("E_EVIDENCE: exact second fit source for reconstructed bare body")?;
+                            if let Some(patch)=surface_fusion::fuse(&first,&second,[a,z],[primary,i],pairs,clouds,&mapping,s,&limits,near,band,frame,b,c)?{
+                                let raw=std::mem::replace(&mut output["patches"],json!([patch]));
+                                output["unmodifiedPrimaryPatches"]=raw;
+                                supplemental["state"]=json!("independently-checked-nonmatching-surface-fusion");
+                                supplemental["overlapFusionIsDerivedNotOriginal"]=json!(true);
+                                supplemental["overlappingAlternativesRetainedInFull"]=json!(true);
+                            }
+                        }
+                    }
+                }
+            }
             output["alternateFitCharts"]=Value::Array(charts);
             output["multiViewSupplement"]=supplemental;
             if output["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty())

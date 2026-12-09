@@ -665,17 +665,33 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                 piece.partial_face_incidence=Some(observations);piece.rational_refinement=rational;piece
             }else{
                 let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
-                Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
+                let family=if patch["checkedSurfaceFusion"].is_object(){"observed-fused-bare-surface"}else{"measured-bare-counterpart"};
+                Piece::read(family,i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
                     indices,frame,&mut vertices,&mut faces,b,c)?
             };
+            if let Some(fusion)=patch.get("checkedSurfaceFusion"){
+                if bare["multiViewSupplement"]["state"]!="independently-checked-nonmatching-surface-fusion"
+                    ||fusion["schema"]!="asterion.character-checked-metric-surface-fusion/1"
+                    ||fusion["unobservedFilled"]!=false||fusion["heldoutUsedForProposals"]!=false
+                    ||fusion["completeProjectedOriginalFootprints"]!=true
+                    ||count(&fusion["overlapFaces"])?==0
+                    ||fusion["actualOriginalTrianglePointAuthority"].as_array().is_none_or(|v|v.len()!=source.vertices.len()){
+                    return Err("E_BINDING: fused measured local body surface must retain exact independent original support".into());
+                }
+            }
             if !patch["sourceFitPair"].is_null(){
+                let fusion=patch.get("checkedSurfaceFusion");
+                if let Some(fusion)=fusion{
+                    b.reserve(crate::native_program::value_bytes(fusion,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                }
                 b.reserve(1024)?;
                 source.bare_patch_incidence=Some(json!({"primaryPatch":primary,"alternateChartAndPatch":alternate,
                     "sourceFitPair":patch["sourceFitPair"],"sourceFitBareSha256":patch["sourceFitBareSha256"],
                     "priorEquippedRegionKey":patch.get("priorEquippedRegionKey").unwrap_or(&patch["priorEquippedRegionSeedFace"]),
                     "priorEquippedMeasuredSubregion":patch["priorEquippedMeasuredSubregion"],
                     "exactSupportReconciliationInMeasuredBareCounterpart":reconciliation_ids.get(&(primary,alternate)),
-                    "crossVerifiedNearSupportInMeasuredBareCounterpart":cross_verified_ids.get(&(primary,alternate))}));
+                    "crossVerifiedNearSupportInMeasuredBareCounterpart":cross_verified_ids.get(&(primary,alternate)),
+                    "nonmatchingSourceSurfaceFusion":fusion}));
             }
             out.push(source);
         }

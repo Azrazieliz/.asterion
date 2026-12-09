@@ -832,7 +832,7 @@ fn separate_with_preexisting_originals<'a>(request:&'a Value,policy:&Value,shell
             equipment["detachedOriginalCandidate"]=candidate;
         }
         let bare=if let Some(spec)=counterpart{
-            bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,&partial,triangles.len(),s.cells,near,s.band,&request["frame"],b,c)?
+            bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,&partial,triangles.len(),s.cells,near,s.band,&request["frame"],&policy["bareCounterpart"]["surfaceNeighborhoodFusion"],b,c)?
         }else{Value::Null};
         let body=if request["composeIndependentBody"]==true{
             let composition=&policy["independentBody"];
