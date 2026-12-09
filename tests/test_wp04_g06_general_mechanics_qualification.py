@@ -102,12 +102,19 @@ def _run(library,case,spec,root,*,interrupt,permit_failure=False):
     assert row["task"]["stage"]>max(historical,default=-1)
     actual=next(rec["payload"] for rec in native["objects"] if rec["id"]==native["construction"])
     artifact=next(item for item in native["artifacts"] if item["filename"].endswith(".apng"))
+    index={}
+    raw_ids=checkpoint["artifacts"]
+    assert spec["request"]["frameCount"]+1<=len(raw_ids)<=spec["request"]["frameCount"]+3
+    for raw_id in raw_ids:
+        info=library.task({**host,"operation":"artifactInfo","task":task,"stage":row["task"]["stage"],"artifact":raw_id})
+        assert info["name"] not in index
+        index[info["name"]]=raw_id
     return {"terminal":"completed","check":actual,"artifact":artifact,"stage":row["task"]["stage"],"task":task,
-            "pauseBoundary":interruption},host
+            "pauseBoundary":interruption,"journalNames":index},host
 
 
 def _read(library,host,run,which,expected,maximum,budget,consume):
-    common={**host,"task":run["task"],"artifact":which,"stage":run["stage"]}
+    common={**host,"task":run["task"],"artifact":run["journalNames"][which],"stage":run["stage"]}
     info=library.task({**common,"operation":"artifactInfo"})
     size=info["bytes"]
     assert type(size) is int and 0<size<=maximum
@@ -246,7 +253,7 @@ def test_future_ordinary_g06_spatial_journal_mechanics_and_actual_playback(varia
             adverse,clock,unconstrained=_free_adverse(case["specification"],case["adverseInitialVelocity"])
             geometry=resumed["check"]["mechanicalResult"]["collisionGeometry"]
             with pytest.raises(OwnedFault) as failure:
-                observe_swept_triangles(geometry,geometry["sourceBindings"],clock,unconstrained,"cubic-hermite",case["sweptPolicy"],budget)
+                observe_swept_triangles(geometry,geometry["sourceBindings"],clock,unconstrained,"cubic-hermite",{**case["sweptPolicy"],"contacts":[]},budget)
             assert failure.value.code=="independent_between_key_piercing"
             negative,_=_run(library,case,adverse,root/"adverse",interrupt=False,permit_failure=True)
             if negative["terminal"]=="completed":
