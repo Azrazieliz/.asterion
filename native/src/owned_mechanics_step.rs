@@ -3,6 +3,7 @@
 use super::{bytes,expression,metric,real,size,vector,Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_mechanics_force_acceleration.rs"]mod acceleration;
 
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool}
 #[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool,friction:Option<super::friction::Residual>}
@@ -224,14 +225,16 @@ pub(super) fn journal_digest(program:&Value,inputs:&Value,b:&mut Budget,c:&Atomi
     Ok(format!("{:x}",hash.finalize()))
 }
 fn checkpoint_bits(value:f64)->String{format!("{:016x}",value.to_bits())}
-fn force_yield(digest:&str,guess:&[f64],guess_velocity:&[f64],trace:&[(usize,f64,f64)],projection:Value,b:&mut Budget)->Result<Value>{
+fn force_yield(digest:&str,guess:&[f64],guess_velocity:&[f64],trace:&[(usize,f64,f64)],projection:Value,accelerator:&acceleration::History,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.reserve(bytes(guess.len(),192)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(4096))
         .ok_or("E_LIMIT: actual retained native force-solve checkpoint")?)?;
     let mut result=json!({"state":"yielded","frontier":{"schema":"asterion.native-force-solve-frontier/1","equationDigest":digest,
         "coordinatesBits":encode_bits(guess),"velocitiesBits":encode_bits(guess_velocity),"projection":null,
         "trace":trace.iter().map(|&(i,maximum,change)|json!({"iteration":i,"maximumBits":checkpoint_bits(maximum),
             "changeBits":checkpoint_bits(change)})).collect::<Vec<_>>()},"solution":null});
-    result["frontier"]["projection"]=projection;Ok(result)
+    result["frontier"]["projection"]=projection;
+    if let Some(record)=accelerator.checkpoint(b,c)?{result["frontier"]["nonlinearCorrection"]=record;}
+    Ok(result)
 }
 #[derive(Clone,Copy)]struct StageLimits{force_iterations:usize,projection_sweeps:Option<usize>}
 enum ForceWork{Complete(Projection,Vec<f64>,Vec<f64>,f64,f64),Yielded(Value)}
@@ -291,6 +294,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     if state_scale.iter().chain(&force_scale).any(|s|*s<=0.){return Err("E_TYPE: positive declared physical residual scales".into());}
     b.reserve(bytes(n,16)?.checked_add(bytes(iterations,128)?).ok_or("E_LIMIT: coupled force state admission")?)?;let mut guess=previous.clone();let mut guess_velocity=old_velocity.clone();let mut force_trace=Vec::new();force_trace.try_reserve_exact(iterations)?;
     let digest=if staged.is_some(){Some(journal_digest(program,inputs,b,c)?)}else{None};
+    let mut accelerator=acceleration::History::new(n,coupled,iterations,b)?;
     static EMPTY:Value=Value::Null;
     let mut received_projection=&EMPTY;
     let mut projection_budget=staged.and_then(|limits|limits.projection_sweeps);
@@ -314,6 +318,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
                 if maximum<0.||change<0.{return Err("E_NUMERIC: actual nonnegative force iteration residuals".into());}
                 force_trace.push((index,maximum,change));
             }
+            accelerator.restore(&frontier["nonlinearCorrection"],trace.len(),b,c)?;
             for (key,values) in [("coordinatesBits",&mut guess),("velocitiesBits",&mut guess_velocity)]{
                 let bits=frontier[key].as_array().filter(|rows|rows.len()==n).ok_or("E_SHAPE: actual journaled force iterate extent")?;
                 for (value,bits) in values.iter_mut().zip(bits){b.charge(16,c)?;*value=super::cycle::exact_float(bits)?;}
@@ -376,7 +381,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
             ForceWork::Yielded(value)=>{
                 b.live_bytes=start;let retained=super::held(&value,b,c)?;b.reserve(retained)?;
                 let digest=digest.as_ref().ok_or("E_INVARIANT: actual bounded XPBD force stage")?;
-                return force_yield(digest,&guess,&guess_velocity,&force_trace,value,b);
+                return force_yield(digest,&guess,&guess_velocity,&force_trace,value,&accelerator,b,c);
             },
         };
         received_projection=&EMPTY;advanced=iteration+1;
@@ -387,7 +392,15 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         if let Some(old)=selected.take(){let old_bytes=old.bytes()?;drop(old);b.release(old_bytes);}let old_bytes=bytes(evaluated_forces.capacity().checked_add(force_residual.capacity()).ok_or("E_LIMIT: prior force state")?,8)?;drop(evaluated_forces);drop(force_residual);b.release(old_bytes);
         force_maximum=maximum;state_maximum=change;force_trace.push((iteration,maximum,change));
         let ready=projection.converged&&maximum<=tolerance&&(!requires_state_iteration||change<=tolerance);
-        for index in 0..n{b.charge(4,c)?;guess[index]+=relaxation*(projection.coordinates[index]-guess[index]);guess_velocity[index]+=relaxation*(projection.velocity[index]-guess_velocity[index]);}
+        if !ready{
+            let constraint_error=projection.trace.last().copied().unwrap_or(0.);
+            let merit=maximum.max(change).max(constraint_error);
+            // Work on the full actual projected phase map. An acceleration
+            // proposal has no physical authority: it must be evaluated by
+            // another real metric/force/contact solve and independent check.
+            accelerator.advance(&mut guess,&mut guess_velocity,&projection.coordinates,&projection.velocity,
+                &state_scale,relaxation,merit,b,c)?;
+        }
         selected=Some(projection);evaluated_forces=forces;force_residual=residual;if ready{done=true;break;}
     }
     if !done&&advanced<iterations{
@@ -395,7 +408,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
             return Err("E_NUMERIC: actual finite coupled force proposal required at checkpoint".into());
         }
         let digest=digest.as_ref().ok_or("E_INVARIANT: actual bounded force scheduler")?;
-        return force_yield(digest,&guess,&guess_velocity,&force_trace,Value::Null,b);
+        return force_yield(digest,&guess,&guess_velocity,&force_trace,Value::Null,&accelerator,b,c);
     }
     let selected=selected.ok_or("E_INVARIANT: actual coupled physical candidate is absent")?;let force_converged=force_maximum<=tolerance&&(!requires_state_iteration||state_maximum<=tolerance);
     let output_bytes=bytes(n,1024)?.checked_add(bytes(source.len(),4096)?).and_then(|v|v.checked_add(bytes(iterations.checked_add(selected.trace.len())?,2048).ok()?)).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual mechanical output projection")?;b.reserve(output_bytes)?;
@@ -435,6 +448,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
          "integration":{"method":if viscous.is_some(){"mixed-inertial-and-overdamped-implicit-step-with-directed-balance"}else if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
              "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
+    if coupled{result["forceVerification"]["nonlinearCorrection"]=accelerator.receipt();}
     if let Some(viscous)=&viscous{
         result["integration"]["viscousMetric"]=viscous.receipt();
         if !viscous_continuous.is_null(){result["integration"]["independentViscousContinuousBalance"]=viscous_continuous;}
@@ -473,6 +487,44 @@ mod force_stage_source_fixtures{
             input["frontier"]=serde_json::from_slice(&serde_json::to_vec(&reply["frontier"]).unwrap()).unwrap();
         }
         panic!("source fixture did not resume the actual admitted XPBD sweep sequence");
+    }
+
+    #[test]
+    fn actual_stiff_coupled_feedback_converges_through_projected_multisecants_and_exact_resume(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let mut program=json!({"schema":"asterion.mechanics/1","operation":"constrained-step","numericPolicy":"strict-reference-v1",
+            "maximumExpressionNodes":128,"maximumExpressionDepth":32,"maximumIterations":16,"residualTolerance":1e-10,"warmStart":false,
+            "forceSolve":{"maximumIterations":16,"residualTolerance":1e-9,"relaxation":1.,"maximumForceIterationsPerStage":1}});
+        let coord=|i|json!({"op":"coordinate","index":i});
+        let mul=|a:f64,e:Value|json!({"op":"mul","args":[a,e]});
+        // Positive definite coupled stiffness [[100,20],[20,70]].
+        // Endpoint implicit equations are (I+K)q=[1,2], v=q.
+        let mut input=json!({"state":{"coordinates":[0.,0.],"velocity":[0.,0.]},"coordinateUnits":["m","m"],
+            "time":0.,"dt":1.,"damping":0.,"inverseMass":{"diagonal":[1.,1.]},"forces":[1.,2.],
+            "forceExpressions":[{"op":"sub","args":[mul(-100.,coord(0)),mul(20.,coord(1))]},
+                {"op":"sub","args":[mul(-70.,coord(1)),mul(20.,coord(0))]}],
+            "forceScale":[1.,1.],"stateScale":[1.,1.,1.,1.],"constraints":[]});
+        let ordinary=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(ordinary["converged"],true);
+        let det=101.*71.-400.;
+        for (i,wanted) in [(71.-40.)/det,(202.-20.)/det].into_iter().enumerate(){
+            assert!((ordinary["state"]["coordinates"][i].as_f64().unwrap()-wanted).abs()<1e-9);
+            assert!((ordinary["state"]["velocity"][i].as_f64().unwrap()-wanted).abs()<1e-9);
+        }
+        assert!(ordinary["forceVerification"]["nonlinearCorrection"]["proposals"].as_u64().unwrap()>0);
+        program["operation"]=json!("constrained-step-stage");
+        let mut resumed=None;
+        for _ in 0..16{
+            let r=super::super::execute(&program,&input,&mut b,&c).unwrap();
+            if r["state"]=="completed"{resumed=Some(r["solution"].clone());break;}
+            assert!(r["solution"].is_null());
+            assert!(!r["frontier"]["nonlinearCorrection"].is_null());
+            input["frontier"]=serde_json::from_slice(&serde_json::to_vec(&r["frontier"]).unwrap()).unwrap();
+        }
+        assert_eq!(resumed,Some(ordinary));
+        // A forged numerical frontier cannot change the equation authority.
+        input["forces"][0]=json!(2.);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
     }
 
     #[test]
