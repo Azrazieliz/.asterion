@@ -4,13 +4,16 @@ from ..knowledge_motion import _rational
 from .animation_exports import admitted_ugoira_task_clock,playback_functions
 from .animation_vector_native import read_functions
 from .animation_vector_motion import vector_motion_functions
+from . import animation_vector_paint_observation as paint
 from .visual_tiling_native import _request
-from .production_native import native_invocation,native_result,scoped_request,uuid_functions
+from .production_native import native_invocation,native_result,scoped_request,uuid_functions,resource_functions
 
 
 def vector_task_program(namespace,plan,operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
-    functions={**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"])}
+    evidence=paint.functions(namespace,entries,plan)
+    functions={**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"]),
+        **(resource_functions() if evidence else {}),**evidence}
     def define(name,args,body):functions["vector.task."+name]={"parameters":args,"body":body}
     def call(name,*args):return Call("vector.task."+name,*args)
     def invoke(name,media):return G(native_invocation(namespace,entries[name],media),"/result")
@@ -24,6 +27,7 @@ def vector_task_program(namespace,plan,operations):
     duration=_rational(G(captured,"/duration"))
     scope=V("scope")
     schedule=G(state,"/journal")
+    witness=G(state,"/paintWitness",C(None))
     count=G(state,"/frameCount")
     delay=G(state,"/delay")
     format_=G(captured,"/outputFormat")
@@ -69,10 +73,12 @@ def vector_task_program(namespace,plan,operations):
             C(True),"exact durable editable vector frame clock")),
         ("clocks",Map(Range(C(0),Z("add",chosen,C(1))),_rational(V("delay"),scale=V("item")))),
         ("motion",Call("vector.motion.fields",clips,sampled_source,V("pin"),clocks,duration)),
+        ("paintWitness",Call("vector.paint.observe",V("pin"),V("motion"),chosen,V("delay")) if evidence else C(None)),
         ("actions",T(Q("gt",Len(authored),C(0)),authored,T(Both(Q("gt",Len(clips),C(0)),no_authored),C([]),List(control)))),
         ("law",law_digest(R(actions=V("actions"),motion=V("motion"),delay=V("delay"),frameCount=chosen))),
     ],R(source=sampled_source,pin=V("pin"),actions=V("actions"),motion=V("motion"),law=V("law"),frameCount=chosen,
-        delay=V("delay"),journal=C([]),timeline=C(None),terminal=C(None))))
+        delay=V("delay"),journal=C([]),timeline=C(None),terminal=C(None),
+        paintWitness=V("paintWitness"),paintSamples=C([]))))
     scene_renew={"op":"native.query","request":scoped_request(handle,kind=C("objects"),operation=C("get"),id=G(pin,"/object"),
         pointer=C("/payload/native/nativeConstruction/schema"),limit=C(1))}
     original=At(G(V("renew"),"/records"),C(0))
@@ -92,13 +98,14 @@ def vector_task_program(namespace,plan,operations):
             C(True),"live original vector authority before resuming")),
         ("motions",Call("vector.motion.fields",clips,G(state,"/source"),pin,
             List(C({"numerator":0,"denominator":1}),duration),duration)),
+        ("paintLive",T(Q("eq",witness,C(None)),C(True),Call("vector.paint.live",witness)) if evidence else C(True)),
     ],Require(Q("eq",fields_pin(V("motions")),clip_pins),C(True),"live original K06 permissions and law remain exact during vector resume")))
     at=Len(schedule)
     sampled=V("sample")
     raw=G(sampled,"/observation/rawDigest")
     timeline=G(sampled,"/timeline")
     sample=invoke("frame",R(source=G(state,"/source"),actions=G(state,"/actions"),motion=G(state,"/motion"),
-        previous=C(None),frame=at,frameCount=count))
+        previous=C(None),frame=at,frameCount=count,paintObservation=paint.addresses(witness)))
     png=V("png")
     identity_scope=R(operation=C(plan["operation"]),revision=G(captured,"/revision"),input=captured)
     define("append",["state","captured","scope","taskContext"],L([
@@ -114,7 +121,8 @@ def vector_task_program(namespace,plan,operations):
         ("file",Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),V("id"))),
         ("owner",Call("identity",C(namespace),G(captured,"/seed"),R(scope=identity_scope,role=C("construction")))),
         ("record",R(index=at,rawDigest=raw,sha256=G(png,"/sha256"),name=V("file"),duration=delay)),
-    ],R(state=Merge(state,R(journal=Concat(schedule,List(V("record"))),timeline=timeline)),
+    ],R(state=Merge(state,R(journal=Concat(schedule,List(V("record"))),timeline=timeline,
+        paintSamples=Concat(G(state,"/paintSamples",C([])),G(sampled,"/observation/paintSamples",C([]))))),
         artifact=R(id=V("id"),construction=V("owner"),bytes=G(png,"/bytes"),mime=G(png,"/mime"),
             sha256=G(png,"/sha256"),filename=Concat(V("id"),C(".png")),taskArtifactName=V("file"),nativeRole=C("retained-native-vector-frame")))))
     # The terminal time is observed but never exported as a duplicate frame.
@@ -135,7 +143,8 @@ def vector_task_program(namespace,plan,operations):
     construction=R(schema=C("asterion.native-vector-animation-state/2"),sourcePin=pin,producer=C(plan["operation"]),
         sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),motionClips=clip_pins,clock=delay,
         vectorTimeline=G(state,"/timeline"),frameJournal=schedule,playback=V("playback"),lawDigest=G(state,"/law"),
-        rendererObservation=G(terminal,"/observation"),empiricalAcceptance=C("pending"))
+        rendererObservation=G(terminal,"/observation"),independentOriginalVectorPigment=V("paintRelease"),
+        empiricalAcceptance=C("pending"))
     final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=encoded,format_=format_,
         medium="media:animation",acquisition_state=C("direct-native-construction"))
     define("finish",["state","captured","taskContext"],L([
@@ -144,10 +153,25 @@ def vector_task_program(namespace,plan,operations):
             Q("eq",G(terminal,"/observation/startRasterDigest"),G(At(schedule,C(0)),"/rawDigest")),
             Q("eq",G(terminal,"/observation/terminalRasterDigest"),raw)),C(True),"reopened exact vector seam and frame-zero materialization")),
         ("playback",Call("animation.loop",G(captured,"/playback"),Both(format_apng,G(terminal,"/observation/closed")))),
+        ("paintComparison",T(Q("eq",witness,C(None)),C(None),Call("vector.paint.compare",witness,
+            G(state,"/paintSamples"))) if evidence else C(None)),
         ("manifest",R(media=R(schema=C("asterion.native-animation-frames/1"),width=G(terminal,"/observation/width"),
-            height=G(terminal,"/observation/height"),frames=Map(schedule,bound,"frame"),plays=T(G(V("playback"),"/repeat"),C(0),C(1))))),
+            height=G(terminal,"/observation/height"),frames=Map(schedule,bound,"frame"),plays=T(G(V("playback"),"/repeat"),C(0),C(1)),
+            temporalPaintComparison=V("paintComparison")))),
         ("encoded",T(format_apng,invoke("apng",V("manifest")),
             T(format_ugoira,invoke("ugoira",V("manifest")),invoke("mov",V("manifest"))))),
+        ("paintRelease",T(Q("eq",V("paintComparison"),C(None)),C(None),L([
+            ("receipt",G(encoded,"/metadata/byteObservation/temporalPaint")),
+        ],Require(Both(
+            Q("eq",G(V("receipt"),"/schema"),C("asterion.native-conventional-playback-paint-observation/1")),
+            Q("eq",G(V("receipt"),"/witnessId"),G(V("paintComparison"),"/witnessId")),
+            Q("eq",G(V("receipt"),"/independentSourceSha256"),G(V("paintComparison"),"/independentSourceSha256")),
+            Q("eq",G(V("receipt"),"/materialRegion"),G(V("paintComparison"),"/materialRegion")),
+            Q("eq",G(V("receipt"),"/restPixel"),G(V("paintComparison"),"/restPixel")),
+            Q("eq",Len(G(V("receipt"),"/actualPaintProbes")),C(2)),
+            Q("gt",G(V("receipt"),"/reopenedColorChange"),C(0))),
+            R(observed=V("paintComparison"),conventional=V("receipt")),
+            "reopened-conventional-vector-paint-retains-both-originally-observed-phases")))),
         ("final",_request(final,captured)),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
 

@@ -423,6 +423,7 @@ class ExecutableNativeConstructor:
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit",
                             ugoiraClock=plan["ugoira_clock"])
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        vector_short_plan=None
                         if extent[0]>=2:
                             from .animation_vector_native import ROLE as vector_source_role,SOURCE_OPERATION as vector_source_export,source_contract as vector_source_contract,vector_controls,vector_defaults
                             vector_kernel=prefix+"render-native-vector-timeline"
@@ -436,12 +437,14 @@ class ExecutableNativeConstructor:
                                 "format":"png","frames":extent[0],"maximumPixels":math.prod(extent[1:]),
                                 "maximumActions":artwork["limits"]["drivers"],"maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
-                                "contract":contract(vector_kernel,["source","actions","previous","motion"],["media","timeline","observation"],nullable=["previous"])})
-                            plans.append({**plan,"operation":vector_operation,"kind":"native-vector-animation","entries":vector_entries,
+                                "contract":contract(vector_kernel,["source","actions","previous","motion","paintObservation"],["media","timeline","observation"],
+                                    nullable=["previous","paintObservation"])})
+                            vector_short_plan={**plan,"operation":vector_operation,"kind":"native-vector-animation","entries":vector_entries,
                                 "input_defaults":vector_input_defaults,"vector_motion_policy":{
                                     "limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
                                 "contract":contract(vector_operation,["seed","revision",*vector_input_defaults],vector_outputs,
-                                    nullable=set(vector_input_defaults)-{"drawingSource"})})
+                                    nullable=set(vector_input_defaults)-{"drawingSource"})}
+                            plans.append(vector_short_plan)
                             from ..knowledge_motion_samples import sample_contract as vector_motion_contract
                             assembly.object("production/planar-vector/"+label,"owned:production-interface",{
                                 "title":"Animate editable artwork","description":"Move chosen vector layers of an authorized saved drawing without flattening the original paths.",
@@ -484,6 +487,12 @@ class ExecutableNativeConstructor:
                                 if spec.input_channels not in (3,4) and any("resource" in row["original"] for row in window_policy["heldOutTemporalFlow"]):
                                     raise OwnedFault("invalid_planar_temporal_flow","An exact raw-video locator needs compatible signed RGB(A) raster patch observability")
                             pin_temporal_material_change(window_policy)
+                            flow_capture=prefix+"reopen-exact-original-planar-flow-capture"
+                            from .animation_vector_paint_observation import enroll_vector_paint
+                            vector_paint=enroll_vector_paint(window_policy.get("heldOutTemporalFlow",()),actual,extent)
+                            if vector_paint and vector_short_plan is not None:
+                                vector_short_plan["vector_paint_evidence"]=vector_paint
+                                vector_short_plan["entries"]["vector_paint_original"]=flow_capture
                             temporal_flow_controls=[]
                             if "heldOutTemporalFlow" in window_policy:
                                 layer_completion=window_policy.get("learnedLayerCompletion",{})
@@ -540,12 +549,15 @@ class ExecutableNativeConstructor:
                                     "maximumPixels":math.prod(extent[1:]),"maximumActions":artwork["limits"]["drivers"],
                                     "maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
                                     "kernel":"media.encode","max_input_bytes":maximum_input,
-                                    "contract":contract(vector_frame,["source","actions","motion","previous","frame","frameCount"],
-                                        ["media","timeline","observation"],nullable=["previous"])})
+                                    "contract":contract(vector_frame,["source","actions","motion","previous","frame","frameCount","paintObservation"],
+                                        ["media","timeline","observation"],nullable=["previous","paintObservation"])})
                                 task_entries={"frame":vector_frame,"png":codec(prefix+"editable-vector-frame-png","png",layout="RGBA8"),
                                     "apng":native_entries["export_animation_windows"],"mov":native_entries["export_animation_windows_mov"],
                                     "ugoira":native_entries["export_animation_windows_ugoira"]}
+                                if vector_paint:
+                                    task_entries["vector_paint_original"]=flow_capture
                                 plans.append({**plan,"operation":vector_task,"kind":"native-vector-animation-task","entries":task_entries,
+                                    "vector_paint_evidence":vector_paint,
                                     "vector_long_policy":{k:window_policy[k] for k in ("maximumFrames","maximumEncodedFrameBytes")},
                                     "vector_motion_policy":{"limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
                                     "mode":"creative","continuation_protocol":"asterion.continuation/1","input_defaults":{},

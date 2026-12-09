@@ -102,10 +102,14 @@ def vector_defaults(controls):
 
 def vector_program(namespace,plan,operations):
     from .animation_vector_motion import vector_motion_functions
+    from . import animation_vector_paint_observation as paint
+    from .production_native import resource_functions
     from ..knowledge_motion import _rational
     entries={role:operations[name] for role,name in plan["entries"].items()}
     handle=V("handle"); source=V("source")
     count=plan["extent"][0]
+    evidence=paint.functions(namespace,entries,plan)
+    witness=V("paintWitness")
     fields=R(offset=R(x=G(I(),"/vectorReachX"),y=G(I(),"/vectorReachY")),
         angle=G(I(),"/vectorAngle"),opacity={"op":"arithmetic","operator":"div","args":[G(I(),"/vectorOpacity"),C(100.)]})
     rest=C({"offset":{"x":0.,"y":0.},"angle":0.,"opacity":1.})
@@ -153,11 +157,24 @@ def vector_program(namespace,plan,operations):
             "a-selective-vector-revision-must-retain-the-saved-source-geometry-and-frame-clock"))),
         ("actions",T(Q("eq",Len(drafted),C(0)),T(Both(Q("gt",Len(clips),C(0)),no_authored_change),C([]),
             {"op":"array","items":[control]}),drafted)),
+        ("paintWitness",T(Q("in",G(I(),"/outputFormat"),C(["apng","mov","ugoira"])),
+            Call("vector.paint.observe",V("pin"),V("motions"),C(count),V("delay")),C(None)) if evidence else C(None)),
         ("raster",G(native_invocation(namespace,entries["vector_raster"],R(source=source,actions=V("actions"),
-            previous=V("priorGeometry"),motion=V("motions"))),"/result")),
+            previous=V("priorGeometry"),motion=V("motions"),paintObservation=paint.addresses(witness))),"/result")),
+        ("paintComparison",T(Q("eq",witness,C(None)),C(None),
+            Call("vector.paint.compare",witness,G(V("raster"),"/observation/paintSamples"))) if evidence else C(None)),
         ("playback",Call("animation.loop",G(I(),"/playback"),G(V("raster"),"/observation/closed"))),
         ("encoded",selected_export(namespace,entries,I(),G(V("raster"),"/media"),V("durations"),periodic=G(V("playback"),"/repeat"))),
+        ("paintRelease",T(Q("eq",V("paintComparison"),C(None)),C(None),Require(Both(
+            Q("in",G(V("encoded"),"/format"),C(["apng","mov","ugoira"])),
+            Q("eq",G(V("encoded"),"/metadata/decodedOrderedRgba",C(None)),C("exact")),
+            Q("eq",G(V("encoded"),"/metadata/decodedFrames",C(None)),C(count)),
+            Q("eq",G(V("encoded"),"/metadata/decodedOrderedTiming",C(None)),C("exact-rational"))),
+            R(observed=V("paintComparison"),conventional=G(V("encoded"),"/metadata"),
+                scope=C("native samples match protected originals and the independently reopened conventional raster exactly")),
+            "vector-pigment-evidence-requires-actual-independent-lossless-conventional-readback"))),
         ("construction",R(schema=C("asterion.native-vector-animation-state/1"),sourcePin=V("pin"),
+            independentOriginalVectorPigment=V("paintRelease"),
             sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),producer=C(plan["operation"]),
             revisedConstruction=T(Q("eq",previous,C(None)),C(None),previous_id),
             motionBinding=V("motionBinding"),motionClips=Map(V("motions"),R(source=G(V("item"),"/source"),
@@ -171,4 +188,5 @@ def vector_program(namespace,plan,operations):
         construction=V("construction"),encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",
         acquisition_state=C("direct-native-construction")))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
-        "functions":{**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"])},"body":body}
+         "functions":{**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"]),
+            **(resource_functions() if evidence else {}),**evidence},"body":body}

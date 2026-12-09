@@ -266,7 +266,7 @@ fn transform(element:&mut Value,apply:&dyn Fn([f64;2])->Result<[f64;2]>,b:&mut B
     Ok(())
 }
 fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selection:Option<&BTreeSet<usize>>,
-    max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
+    max_shift:f64,paint_enabled:bool,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
     let source_bytes=crate::native_program::value_bytes(source,b.max_bytes,0)?;
     b.reserve(source_bytes.checked_mul(2).ok_or("E_LIMIT: editable frame scratch")?)?;
     b.charge(source_bytes.div_ceil(16),c)?;
@@ -313,7 +313,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
             layer["opacity"]=json!(alpha*affine.opacity);
         }
         let changes_geometry=!cuts.is_empty()||affine.matrix!=[[1.,0.],[0.,1.]]||affine.shift!=[0.,0.];
-        let has_pigment=drivers.iter().any(|m|m.effect==Effect::Pigment);
+        let has_pigment=paint_enabled&&drivers.iter().any(|m|m.effect==Effect::Pigment);
         if !changes_geometry&&!has_pigment{continue;}
         let apply=|part:Affine,point:[f64;2]|->Result<[f64;2]>{
             let result=part.point(point);
@@ -359,7 +359,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
 
 fn render(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selection:Option<&BTreeSet<usize>>,
     max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
-    let image=b.with_live_scope(|b|materialize(source,actions,motions,frame,selection,max_shift,b,c))?;
+    let image=b.with_live_scope(|b|materialize(source,actions,motions,frame,selection,max_shift,true,b,c))?;
     b.reserve((image.as_raw().capacity()as u64).checked_add(128).ok_or("E_LIMIT: retained vector sample")?)?;
     Ok(image)
 }
@@ -496,6 +496,35 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     }
     let area=w.checked_mul(h).ok_or("E_LIMIT: vector frame area")?;
     let bytes_per_frame=area.checked_mul(4).ok_or("E_LIMIT: exact observed vector RGBA bytes")?;
+    let mut paint_addresses=BTreeMap::new();
+    if !input["paintObservation"].is_null(){
+        let addresses=input["paintObservation"].as_array().filter(|rows|matches!(rows.len(),0|2))
+            .ok_or("E_EVIDENCE: exact pair of independently calibrated native vector pixels")?;
+        if !addresses.is_empty()&&!motions.iter().any(|m|m.effect==Effect::Pigment){
+            return Err("E_SCOPE: vector paint observation must observe actual clipped pigment".into());
+        }
+        for address in addresses{
+            b.charge(32,c)?;
+            let frame=usize_value(&address["frame"])?;let pixel=usize_value(&address["pixelIndex"])?;
+            if frame>=frames||pixel>=area||paint_addresses.insert(frame,pixel).is_some(){
+                return Err("E_EVIDENCE: distinct actual emitted vector paint phases".into());
+            }
+        }
+    }
+    let paint_sample=|frame:usize,image:&image::RgbaImage,b:&mut Budget|->Result<Option<Value>>{
+        let Some(&pixel)=paint_addresses.get(&frame) else{return Ok(None);};
+        // Re-run the same unaffected source, geometry, and opacity with just
+        // the clipped pigment disabled. This proves the nominated pixel is
+        // actually influenced by original vector pigment, not the background
+        // or an occluding static region with coincidentally matching RGB.
+        let without=b.with_live_scope(|b|{
+            let alternative=materialize(source,&actions,&motions,frame,None,max_shift,false,b,c)?;
+            Ok(alternative.get_pixel(u32::try_from(pixel%w)?,u32::try_from(pixel/w)?).0)
+        })?;
+        let actual=image.get_pixel(u32::try_from(pixel%w)?,u32::try_from(pixel/w)?).0;
+        b.reserve(1024)?;
+        Ok(Some(json!({"frame":frame,"pixelIndex":pixel,"rgba":actual,"withoutClippedPigmentRgba":without})))
+    };
     let motion_closed=motions.iter().all(|motion|motion.closed);
     let authored_closed=actions.iter().all(|a|a.terminal==REST);
     let piecewise=motions.iter().filter(|motion|!motion.influence.knots.is_empty()).count();
@@ -527,11 +556,12 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             let image=render(source,&actions,&motions,0,None,max_shift,b,c)?;
             digest(&image,b)
         })?)}else{None};
-        let (image,hash,protected)=b.with_live_scope(|b|{
+        let (image,hash,protected,paint_observation)=b.with_live_scope(|b|{
             let image=render(source,&actions,&motions,frame,None,max_shift,b,c)?;
             let hash=digest(&image,b)?;
             let protected=settle_prior(frame,&hash,&image,b)?;
-            Ok((image,hash,protected))
+            let paint=paint_sample(frame,&image,b)?;
+            Ok((image,hash,protected,paint))
         })?;
         let closed=start.as_ref().map(|digest|digest==&hash&&authored_closed&&motion_closed);
         let terminal=(frame==frames).then_some(hash.as_str());
@@ -547,7 +577,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                 "closed":closed,"endpointIsObservationOnly":frame==frames,"terminalFrameEmitted":false,
                 "exactAuthoredSeam":authored_closed,"exactClippedValueAndDerivativeSeam":motion_closed,
                  "actualK06ClippedFields":motions.len(),"nativePiecewiseWeightLaws":piecewise,
-                "nativeVectorPigmentLaws":pigment,
+                "nativeVectorPigmentLaws":pigment,"paintSamples":paint_observation.into_iter().collect::<Vec<_>>(),
                 "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSampleExactlyRechecked":protected.0,
                 "protectedPixelSamplesExactlyRechecked":protected.1}});
         let mut plane=serde_json::Map::new();plane.insert("nativeBytes".into(),rgba);
@@ -559,6 +589,8 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let mut media=vec![Value::Null;samples];
     b.reserve((frames as u64+1).checked_mul(256).ok_or("E_LIMIT: vector frame receipts")?)?;
     let mut hashes=Vec::<String>::new();let mut protected_frames=0;let mut protected_pixels=0_u64;
+    let mut paint_observations=Vec::new();
+    b.reserve(u64::try_from(paint_addresses.len())?*1024)?;
     for k in 0..=frames{
         let observed=b.with_live_scope(|b|{
             let image=render(source,&actions,&motions,k,None,max_shift,b,c)?;
@@ -575,8 +607,10 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             }
             let hash=format!("{:x}",sha.finalize());
             let protected=settle_prior(k,&hash,&image,b)?;
-            Ok((hash,protected.0,protected.1))
+            let paint=paint_sample(k,&image,b)?;
+            Ok((hash,protected.0,protected.1,paint))
         })?;
+        paint_observations.extend(observed.3);
         if observed.1{protected_frames+=1;}
         protected_pixels=protected_pixels.checked_add(observed.2 as u64).ok_or("E_LIMIT: verified protected pixels")?;
         hashes.push(observed.0);
@@ -591,7 +625,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
             "actualK06ClippedFields":motions.len(),"exactClippedValueAndDerivativeSeam":motion_closed,
             "nativePiecewiseWeightLaws":piecewise,"nativeVectorPigmentLaws":pigment,
-            "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
+            "paintSamples":paint_observations,"revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
             "protectedPixelSamplesExactlyRechecked":protected_pixels}});
     result["media"]["values"]=media;Ok(result)
 }
@@ -675,9 +709,12 @@ mod future {
             "samples":[{"value":[0.,0.],"derivative":[0.,0.]},{"value":[4.,0.],"derivative":[0.,0.]},
                 {"value":[4.,0.],"derivative":[0.,0.]},{"value":[0.,0.],"derivative":[0.,0.]},{"value":[0.,0.],"derivative":[0.,0.]}]});
         let cancel=AtomicBool::new(false);
-        let input=json!({"source":source,"motion":[pigment("target-ink",0.25),pigment("target-ink",0.25),displace],"actions":[]});
+        let input=json!({"source":source,"motion":[pigment("target-ink",0.25),pigment("target-ink",0.25),displace],
+            "paintObservation":[{"frame":0,"pixelIndex":122},{"frame":1,"pixelIndex":128}],"actions":[]});
         let output=run(&program,&input,&mut Budget::new(16<<20,16<<20),&cancel)?;
         assert_eq!(output["observation"]["nativeVectorPigmentLaws"],2);
+        assert_eq!(output["observation"]["paintSamples"][1]["rgba"],json!([128,128,0,255]));
+        assert_eq!(output["observation"]["paintSamples"][1]["withoutClippedPigmentRgba"],json!([128,0,0,255]));
         assert_eq!(output["observation"]["closed"],true);
         let value=|ch:usize,t:usize,x:usize,y:usize|->u8{
             let v=output["media"]["values"][(ch*4+t)*24*16+y*24+x].as_f64().unwrap();
