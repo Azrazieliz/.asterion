@@ -779,7 +779,7 @@ def _raster_functions(functions, define, call, plan, policy):
             Require(_all(V("atDepth"), Q("eq", G(V("item"), "/cell/region"), G(V("first"), "/cell/region"))),
                 V("first"), "explicit-order-for-overlapping-planar-regions")), "depth")))
     def nearest(ray):
-        return T(Q("gt", Len(ray), C(0)), At(ray, A("sub", Len(ray), C(1))), C(None))
+        return T(Q("gt", Len(ray), C(0)), At(ray, Z("sub", Len(ray), C(1))), C(None))
     define("hit", ["cells", "point"], L([("ray", call("ordered-hits", V("cells"), V("point")))], nearest(V("ray"))))
     define("pixel", ["pixels", "channel", "x", "y"], At(G(V("pixels"), "/values"),
         Z("add", Z("mul", V("channel"), C(count)), Z("add", Z("mul", V("y"), C(width)), V("x")))))
@@ -811,8 +811,12 @@ def _raster_functions(functions, define, call, plan, policy):
     else:
         sampled = Map(Range(C(0),C(channels)),color,"channel")
     define("bilinear-visible", ["source","taps"], sampled)
+    # A flattened pixel underneath a partially transparent front region
+    # is not an isolated observation of that region's material.
     define("tap-observed", ["tap","originalCells","region"],
-        Q("eq",G(call("hit",V("originalCells"),G(tap,"/point")),"/cell/region",C(None)),V("region")))
+        L([("observed",call("hit",V("originalCells"),G(tap,"/point")))],
+            Both(Q("eq",G(V("observed"),"/cell/region",C(None)),V("region")),
+                Q("eq",G(V("observed"),"/cell/opacity",C(None)),C(1.0)))))
     generated = Map(Range(C(0), C(channels)), At(G(V("completion"), "/values"), Z("add",
         Z("mul", Z("add", Z("mul", V("channel"), At(G(V("completion"), "/shape"), C(2))), V("completionIndex")), C(count)), V("pixel"))), "channel")
     original = Map(Range(C(0), C(channels)), call("pixel", G(V("source"), "/pixels"), V("channel"), At(V("point"), C(0)), At(V("point"), C(1))), "channel")
@@ -1001,18 +1005,22 @@ def _raster_functions(functions, define, call, plan, policy):
         ("visibleCentre", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")))),
         ("stationary", Both(V("visibleCentre"),Q("eq",V("position"),V("point")))),
         ("taps", T(Both(V("visibleCentre"),{"op":"not","value":V("stationary")}),call("bilinear-taps",V("position")),C([]))),
-        ("known", T(V("stationary"),C(True),
-            Both(V("visibleCentre"),Q("gt",Len(V("taps")),C(0)),
-                _all(V("taps"),call("tap-observed",V("item"),V("originalCells"),V("region")))))),
-        ("unchanged", Both(V("stationary"), Q("eq", G(V("hit"), "/cell/opacity"), C(1.0)),
-            Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)))),
+        ("known", Both(V("visibleCentre"), Q("eq",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),
+            T(V("stationary"),C(True),Both(Q("gt",Len(V("taps")),C(0)),
+                _all(V("taps"),call("tap-observed",V("item"),V("originalCells"),V("region"))))))),
+        ("unchanged", Both(V("stationary"), V("known"), Q("eq", G(V("hit"), "/cell/opacity"), C(1.0)),
+            Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)),
+            Q("eq", At(V("original"), C(3)), C(1.0)) if channels==4 else C(True))),
         ("revealedMaterial",Both(Q("eq",V("known"),C(False)),Q("ne",V("visible"),C(None)),
             Q("ne",G(V("visible"),"/cell/region",C(None)),V("region")),
             Q("ge",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),
             Q("gt",G(V("visible"),"/cell/layer",C(-1)),G(V("hit"),"/cell/layer")))),
         ("inferredReason", T(V("known"), C(None),T(V("revealedMaterial"),C("newly-revealed-originally-occluded-material"),
-            T(V("visibleCentre"),C("occlusion-crosses-source-filter-footprint"),C("no-observed-source-at-inverse-coordinate"))))),
-        ("sample", T(V("stationary"),V("original"),T(V("known"),call("bilinear-visible",V("source"),V("taps")), V("generated")))),
+            T(V("visibleCentre"),
+                T(Q("lt",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),C("original-source-layer-mixture-not-isolated"),
+                    C("occlusion-crosses-source-filter-footprint")),
+                C("no-observed-source-at-inverse-coordinate"))))),
+        ("sample", T(V("known"),T(V("stationary"),V("original"),call("bilinear-visible",V("source"),V("taps"))), V("generated"))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
         ("alpha", A("mul", G(V("hit"), "/cell/opacity"), A("div", A("add", At(V("sample"), C(3)), C(1.0)), C(2.0))) if channels == 4 else G(V("hit"), "/cell/opacity")),
         ("isolatedBacking",T(Both(V("revealedMaterial"),Q("lt",V("alpha"),C(1.0))),
