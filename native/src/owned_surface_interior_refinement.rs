@@ -175,9 +175,9 @@ fn rotating_appearance(asset:&Value,part:&Value,reopened:Option<&Value>,b:&mut B
     let faces=rows(part,"triangles")?;
     let per_face=part.get("faceMaterials").filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==faces.len())
         .ok_or("E_BINDING: exact source rotating face/material incidence")).transpose()?;
-    let classify=|material:&Value|->Result<RotatingAppearance>{
+    let classify=|material:&Value,wire_schema:bool|->Result<RotatingAppearance>{
         if !material.is_object(){return Err("E_BINDING: actual rotating interior material".into());}
-        if material.pointer("/extensions/KHR_materials_unlit").is_some_and(Value::is_object){
+        if wire_schema&&material.pointer("/extensions/KHR_materials_unlit").is_some_and(Value::is_object){
             return Ok(RotatingAppearance::Unlit);
         }
         // Renderers may synthesize vertex tangents at bind. Do not equate
@@ -198,9 +198,14 @@ fn rotating_appearance(asset:&Value,part:&Value,reopened:Option<&Value>,b:&mut B
         b.reserve(64)?;
         verified.insert(slot);
         let source=materials.get(slot).ok_or("E_BINDING: actual original surface material slot")?;
-        let native=classify(&source["gltf"])?;
+        // Owned authored rows use the ordinary native material port;
+        // imported GLB rows instead carry an explicit preserved object.
+        let native=match source.get("gltf"){
+            Some(material)=>classify(material,true)?,
+            None=>classify(source,false)?,
+        };
         if let Some(decoded)=reopened{
-            if classify(&decoded["document"]["materials"][slot])?!=native{
+            if classify(&decoded["document"]["materials"][slot],true)?!=native{
                 return Err("E_EXPORT: actual rotating interior draw material changed shading class".into());
             }
         }
@@ -824,8 +829,9 @@ mod tests{
         // each independently rotating joint fixes z, despite different
         // clocks and weight palettes. A material that consumes tangent
         // space, or a differently oriented normal, is not equivalent.
-        source["materials"][0]["gltf"]=json!({"name":"authored-lit","pbrMetallicRoughness":{"metallicFactor":0.}});
-        glb["document"]["materials"][0]=source["materials"][0]["gltf"].clone();
+        source["materials"][0]=json!({"id":"authored-lit","base_color":[1.,1.,1.,1.],"metallic":0.});
+        glb["document"]["materials"][0]=json!({"name":"authored-lit","pbrMetallicRoughness":{
+            "metallicFactor":0.,"baseColorFactor":[1.,1.,1.,1.]}});
         source["components"][0].as_object_mut().unwrap().remove("tangents");
         source["components"][0]["morphTargets"][0].as_object_mut().unwrap().remove("normals");
         let lit=apply(&source,&scope(),&mut b,&c).unwrap();
