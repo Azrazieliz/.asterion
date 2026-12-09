@@ -1,0 +1,234 @@
+"""Independent observation of a fitted K06 hinge from two original views."""
+from fractions import Fraction
+from hashlib import sha256
+import math
+from .conformance import rational, reserved, strict_json
+from .contracts import OwnedFault
+from .native_experiments import exact_pointer
+from .wp04_depth_observation import projection, sub, dot, vec
+
+
+def fail(message, **details):
+    raise OwnedFault("incomplete_worked_fixture", message, **details)
+
+
+def finite(value):
+    if type(value) not in (int,float) or (type(value) is int and value.bit_length()>128) or not math.isfinite(value):
+        fail("D15 requires actual finite measured values and tolerances")
+    return float(value)
+
+
+def intersect_stereo(left,right,maximum_error):
+    """Use actual two-ray geometry; reject rank loss and unseen extrapolation."""
+    o,d=left
+    p,e=right
+    w=sub(o,p)
+    a,b,c=dot(d,d),dot(d,e),dot(e,e)
+    v,u=dot(d,w),dot(e,w)
+    denominator=a*c-b*b
+    if denominator<=0:
+        fail("D15 actual stereo cameras do not triangulate the selected native anchor")
+    t=(b*u-c*v)/denominator
+    s=(a*u-b*v)/denominator
+    if t<=0 or s<=0:
+        fail("D15 independently triangulated actual anchor lies behind an observed camera")
+    x=tuple(q+t*k for q,k in zip(o,d,strict=True))
+    y=tuple(q+s*k for q,k in zip(p,e,strict=True))
+    if dot(sub(x,y),sub(x,y))>Fraction(maximum_error)**2:
+        fail("D15 actual stereo rays disagree beyond independently measured uncertainty")
+    return tuple((q+k)/2 for q,k in zip(x,y,strict=True))
+
+
+def _capture(native,item,budget,maxbytes):
+    if (not isinstance(item,dict) or set(item)!={"step","pointer","sha256","projectionPointer","framesPointer","workPointer"}
+            or not isinstance(item["step"],str) or not (item["step"]=="evidence" or item["step"].startswith("evidence:"))
+            or not isinstance(item["sha256"],str) or len(item["sha256"])!=64):
+        fail("D15 exact original calibrated capture selector is invalid")
+    step=native["steps"].get(item["step"])
+    if not isinstance(step,dict) or step.get("observation",{}).get("operation")!="nativeResourceRead":
+        fail("D15 independent stereo uses actual original native resource bytes")
+    raw=exact_pointer(step["result"],item["pointer"])
+    if not isinstance(raw,list) or not 0<len(raw)<=maxbytes:
+        fail("D15 original stereo bytes exceed the independently granted extent")
+    budget.charge(work=2*len(raw))
+    if any(type(n) is not int or not 0<=n<=255 for n in raw):
+        fail("D15 actual immutable original capture did not return byte values")
+    encoded=bytes(raw)
+    if sha256(encoded).hexdigest()!=item["sha256"]:
+        fail("D15 actual original calibrated capture does not match the independent source pin")
+    capture=strict_json(encoded,budget)
+    work=exact_pointer(capture,item["workPointer"])
+    if not isinstance(work,str) or not work:
+        fail("D15 actual original stereo capture has no acquisition source work")
+    origin,inverse,_=projection(exact_pointer(capture,item["projectionPointer"]))
+    rows=exact_pointer(capture,item["framesPointer"])
+    if not isinstance(rows,list) or not rows:
+        fail("D15 original calibrated capture lacks actual observed hinge frames")
+    phases={}
+    for row in rows:
+        budget.charge(work=15)
+        if not isinstance(row,dict):
+            fail("D15 original stereo key needs a phase and measured image correspondences")
+        time=rational(row.get("phase"))
+        if not 0<=time<=1 or time in phases:
+            fail("D15 original capture contains an ambiguous measured phase")
+        refs={}
+        for name in ("root","hinge","tip"):
+            u,v=vec(row.get(name),2)
+            refs[name]=(origin,inverse((u,v,1)))
+        phases[time]=refs
+    return work,phases
+
+
+def observe_motion_acquisition(native,reference,budget):
+    """Original stereo fits, off-grid independent selection, and actual K06 retargeting."""
+    keys={"fitViews","heldoutViews","frame","maximumBytes","maximumRayError","maximumLengthError",
+          "maximumAngleError","maximumPositionError","maximumVelocityError","fitPointer","samplePointer","retargetPointer","driver","receiverPoints"}
+    if not isinstance(reference,dict) or set(reference)!=keys:
+        fail("D15 needs a separately frozen stereo and native Motion acquisition witness")
+    maximum_bytes=reference["maximumBytes"]
+    frame=reference["frame"]
+    if (type(maximum_bytes) is not int or not 0<maximum_bytes<=2**31 or not isinstance(frame,dict)
+            or set(frame)!={"forward","lateral","normal"}):
+        fail("D15 needs a bounded original acquisition grant and independent hinge frame")
+    error=finite(reference["maximumRayError"])
+    length_error=finite(reference["maximumLengthError"])
+    angle_error=finite(reference["maximumAngleError"])
+    position_error=finite(reference["maximumPositionError"])
+    velocity_error=finite(reference["maximumVelocityError"])
+    if not (0<error<.03 and 0<length_error<.1 and 0<angle_error<=.004 and 0<position_error<.02 and 0<velocity_error<.025):
+        fail("D15 tolerances do not distinguish the independent measured alternatives")
+    axis=tuple(tuple(map(float,vec(frame[name],3))) for name in ("forward","lateral","normal"))
+    a,b,n=axis
+    if (any(abs(dot(v,v)-1.)>1e-8 for v in axis)
+            or any(abs(dot(x,y))>1e-8 for x,y in ((a,b),(a,n),(b,n)))
+            or a[1]*b[2]*n[0]-a[2]*b[1]*n[0]+a[2]*b[0]*n[1]-a[0]*b[2]*n[1]+a[0]*b[1]*n[2]-a[1]*b[0]*n[2]<.999999):
+        fail("D15 frozen anatomical hinge frame is not a right-handed calibrated basis")
+    work_sets={}
+    read_hashes=set()
+    fit_angles={}
+    roots=[]
+    for label,request,phases in (("fit",reference["fitViews"],tuple(Fraction(k,4) for k in range(5))),
+                                 ("heldout",reference["heldoutViews"],(Fraction(0),Fraction(1,16),Fraction(1)))):
+        if not isinstance(request,list) or len(request)!=2:
+            fail("D15 fit and held-out motion each require actual stereo originals")
+        with reserved(budget,2*maximum_bytes*64+8192):
+            pair=[]
+            work=[]
+            for item in request:
+                if not isinstance(item,dict) or item.get("sha256") in read_hashes:
+                    fail("D15 fitting and held-out stereo may not reuse original bytes")
+                actual,values=_capture(native,item,budget,maximum_bytes)
+                read_hashes.add(item["sha256"])
+                roots.append(item["sha256"])
+                work.append(actual)
+                pair.append(values)
+            work_sets[label]=set(work)
+            if label=="heldout" and work_sets["fit"]&work_sets["heldout"]:
+                fail("D15 independent stereo test reuses actual fitting work")
+            for phase in phases:
+                if any(phase not in capture for capture in pair):
+                    fail("D15 actual original stereo lacks an independently controlling phase")
+                root,hinge,tip=[intersect_stereo(pair[0][phase][name],pair[1][phase][name],error)
+                                for name in ("root","hinge","tip")]
+                first,second=sub(hinge,root),sub(tip,hinge)
+                for arm in (first,second):
+                    if abs(math.sqrt(float(dot(arm,arm)))-.30)>length_error or abs(dot(n,arm))>length_error:
+                        fail("D15 actual triangulated articulated edges violate the original measured hinge geometry")
+                if dot(a,first)<=0 or abs(dot(b,first))>length_error:
+                    fail("D15 actual first articulated edge does not retain its calibrated root-frame direction")
+                angle=math.atan2(dot(b,second),dot(a,second))
+                target=.1*math.sin(2*math.pi*float(phase))
+                if abs(angle-target)>angle_error:
+                    fail("D15 independent measured stereo phase contradicts the selected physical flap law")
+                if label=="fit":
+                    fit_angles[phase]=angle
+                elif phase==Fraction(1,16):
+                    rival=target+.025*math.sin(8*math.pi*float(phase))
+                    if abs(angle-rival)<=angle_error:
+                        fail("D15 actual off-grid stereo observation does not resolve the competing alias")
+    # Independent least squares on the four independent basis rows. The
+    # closing endpoint is observed above and deliberately not counted twice.
+    bias=sum(fit_angles[Fraction(i,4)] for i in range(4))/4.
+    cos=(fit_angles[Fraction(0)]-fit_angles[Fraction(1,2)])/2.
+    sin=(fit_angles[Fraction(1,4)]-fit_angles[Fraction(3,4)])/2.
+    steps=native["steps"]
+    fit=exact_pointer(steps["reconstruct-motion"]["result"],reference["fitPointer"])
+    if not isinstance(fit,dict) or fit.get("derivative")!="K06" or fit.get("independentlyAccepted") is not False:
+        fail("D15 reconstruction did not yield an actual unaccepted operative K06 fit")
+    admitted=fit.get("sourceScope")
+    if not isinstance(admitted,dict) or not isinstance(admitted.get("sourceRoots"),list) or not set(roots[:2])<=set(admitted["sourceRoots"]):
+        fail("D15 native K06 fit does not cite its actual original fitting stereo roots")
+
+    driver=reference["driver"]
+    if not isinstance(driver,str) or not driver:
+        fail("D15 requires the exact actual K06 driver selected for independent replay")
+    def field(step,pointer):
+        result=exact_pointer(steps[step]["result"],pointer)
+        if (not isinstance(result,dict) or result.get("state")!="native-sampled-fields"
+                or result.get("receiverModified") is not False or result.get("sourceAuthorityUnchanged") is not True
+                or not isinstance(result.get("fields"),list)):
+            fail("D15 independent observation did not reopen the actual K06 sampled role contract")
+        selected=[]
+        for row in result["fields"]:
+            budget.charge(work=1)
+            if isinstance(row,dict) and row.get("id")==driver:
+                selected.append(row)
+        if len(selected)!=1:
+            fail("D15 actual scoped K06 output does not bind the selected native driver")
+        row=selected[0]
+        if (rational(row.get("nativeDriver",{}).get("period"))!=2 or not isinstance(row.get("samples"),list) or not row["samples"]):
+            fail("D15 actual reconstructed native driver does not retain its two-second phase law")
+        return result,row
+
+    def sampled(row):
+        phases={}
+        for sample in row["samples"]:
+            budget.charge(work=80)
+            if not isinstance(sample,dict):
+                fail("D15 actual native Motion clock lacks typed retained samples")
+            phase=rational(sample.get("time"))/2
+            q,dq=sample.get("value"),sample.get("derivative")
+            if (phase in phases or not 0<=phase<=1 or not isinstance(q,list) or len(q)!=1
+                    or not isinstance(dq,list) or len(dq)!=1):
+                fail("D15 actual native rotational sample repeats or has invalid dimension")
+            phases[phase]=(finite(q[0]),finite(dq[0]))
+        return phases
+    actual,captured=field("sample-motion",reference["samplePointer"])
+    native_file=native["files"]["motion"]
+    if not all(actual.get("source",{}).get(k)==native_file.get(k) for k in ("namespace","revision")):
+        fail("D15 actual native driver sample came from a substituted K06 file")
+    samples=sampled(captured)
+    for phase,(q,dq) in samples.items():
+        budget.charge(work=96)
+        angle=2*math.pi*float(phase)
+        predicted=bias+cos*math.cos(angle)+sin*math.sin(angle)
+        velocity=math.pi*(-cos*math.sin(angle)+sin*math.cos(angle))
+        if abs(q-predicted)>angle_error or abs(dq-velocity)>velocity_error:
+            fail("D15 actual native sampled K06 differs from independent reconstructed phase or derivative")
+    if not {Fraction(0),Fraction(1,16),Fraction(1)}<=samples.keys():
+        fail("D15 actual reopened K06 did not permit independent endpoint and off-grid sampling")
+    transfer,mapped=field("retarget-motion",reference["retargetPointer"])
+    mapped_samples=sampled(mapped)
+    band=mapped_samples.get(Fraction(1,8))
+    receiver_port=transfer.get("retargeting")
+    if (band is None or not isinstance(receiver_port,dict) or receiver_port.get("state")!="native-retarget-candidate"
+            or not isinstance(mapped.get("transfer"),dict) or abs(band[0]-.1/math.sqrt(2))>angle_error
+            or not all(transfer.get("source",{}).get(k)==native_file.get(k) for k in ("namespace","revision"))):
+        fail("D15 actual retargeted native channel did not preserve the source hinge law")
+    bound=receiver_port.get("receiver",{})
+    receiver=native["files"]["receiver"]
+    if not isinstance(bound,dict) or not all(bound.get(k)==receiver.get(k) for k in ("namespace","revision")):
+        fail("D15 actual measured segment was not bound to the independent receiver")
+    pointers=reference["receiverPoints"]
+    if not isinstance(pointers,dict) or set(pointers)!={"hinge","tip"}:
+        fail("D15 independent observer needs the actual enrolled receiver segment points")
+    receiver_result=steps["receiver"]["result"]
+    hinge,tip=(vec(exact_pointer(receiver_result,pointers[name]),3) for name in ("hinge","tip"))
+    segment=math.sqrt(float(dot(sub(tip,hinge),sub(tip,hinge))))
+    lateral=segment*math.sin(band[0])
+    if abs(segment-.4)>length_error or abs(lateral-.4*math.sin(.1/math.sqrt(2)))>position_error:
+        fail("D15 retargeting did not preserve actual independently measured receiver dimensions")
+    return {"actualFitBiasCosSin":[bias,cos,sin],"independentSourceWorksDisjoint":True,
+            "actualSampledPhases":len(samples),"actualRetargetLateralMetres":lateral,
+            "forceIdentification":"not-established-by-kinematic-evidence"}
