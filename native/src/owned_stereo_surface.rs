@@ -81,7 +81,7 @@ impl Numerics{
 struct View<'a>{image:&'a RgbaImage,camera:Camera}
 fn luma(pixel:[u8;4],alpha:u8)->Option<f64>{(pixel[3]>=alpha).then(|| (54.*f64::from(pixel[0])+183.*f64::from(pixel[1])+19.*f64::from(pixel[2]))/65280.)}
 fn sample(view:&RgbaImage,[x,y]:[f64;2],alpha:u8)->Option<f64>{
-    if x<0.||y<0.||x>=f64::from(view.width().saturating_sub(1))||y>=f64::from(view.height().saturating_sub(1)){return None;}
+    if !x.is_finite()||!y.is_finite()||x<0.||y<0.||x>=f64::from(view.width().saturating_sub(1))||y>=f64::from(view.height().saturating_sub(1)){return None;}
     let (a,b)=(x as u32,y as u32);let(u,v)=(x-f64::from(a),y-f64::from(b));
     let p=luma(view.get_pixel(a,b).0,alpha)?;
     let q=luma(view.get_pixel(a+1,b).0,alpha)?;
@@ -89,35 +89,66 @@ fn sample(view:&RgbaImage,[x,y]:[f64;2],alpha:u8)->Option<f64>{
     let s=luma(view.get_pixel(a+1,b+1).0,alpha)?;
     Some((1.-v)*((1.-u)*p+u*q)+v*((1.-u)*r+u*s))
 }
-fn score(from:View<'_>,to:View<'_>,xy:[f64;2],sample_model:Match,p:Numerics,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+// A reference pixel window is exact immutable source data for the entire
+// depth/slope search. Retain its luma moments once instead of rereading the
+// same original pixels for every proposed 3D plane.
+struct ReferencePatch{luma:Vec<f64>,sum:f64,variance:f64}
+fn reference_patch(from:View<'_>,xy:[f64;2],p:Numerics,b:&mut Budget,c:&AtomicBool)->Result<Option<ReferencePatch>>{
     let diameter=u64::try_from(2*p.radius+1)?;
-    b.charge(diameter.checked_mul(diameter).and_then(|n|n.checked_mul(112)).ok_or("E_LIMIT: stereo moment cost")?,c)?;
-    let (mut n,mut sx,mut sy,mut sxx,mut syy,mut sxy)=(0.,0.,0.,0.,0.,0.);
+    let count=diameter.checked_mul(diameter).ok_or("E_LIMIT: stereo patch sample count")?;
+    b.reserve(count.checked_mul(8).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: retained original patch luminance")?)?;
+    b.charge(count.checked_mul(36).ok_or("E_LIMIT: original stereo reference statistics")?,c)?;
+    let mut lumas=Vec::new();
+    lumas.try_reserve_exact(usize::try_from(count)?)?;
+    let(mut sum,mut square)=(0.,0.);
     for dy in -p.radius..=p.radius{for dx in -p.radius..=p.radius{
-        let d=[f64::from(dx),f64::from(dy)];
-        let [x,y]=[xy[0]+d[0],xy[1]+d[1]];
-        let original=if x.fract()==0.&&y.fract()==0.&&x>=0.&&y>=0.
+        let [x,y]=[xy[0]+f64::from(dx),xy[1]+f64::from(dy)];
+        let value=if x.fract()==0.&&y.fract()==0.&&x>=0.&&y>=0.
             &&x<f64::from(from.image.width())&&y<f64::from(from.image.height()){
             luma(from.image.get_pixel(x as u32,y as u32).0,p.alpha)
         }else{sample(from.image,[x,y],p.alpha)};
-        let Some(a)=original else{return Ok(None);};
-        // The inverse projective denominator is affine over an actual
-        // physical plane. Search its two image-space slopes rather than
-        // assigning every texel in the patch the centre's metric depth.
+        let Some(value)=value else{return Ok(None);};
+        sum+=value;square+=value*value;lumas.push(value);
+    }}
+    let n=count as f64;
+    let variance=square-sum*sum/n;
+    if variance<=n*p.texture{return Ok(None);}
+    Ok(Some(ReferencePatch{luma:lumas,sum,variance}))
+}
+fn score_reference(reference:&ReferencePatch,from:View<'_>,to:View<'_>,xy:[f64;2],sample_model:Match,
+    p:Numerics,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    b.charge(u64::try_from(reference.luma.len())?.checked_mul(96).ok_or("E_LIMIT: stereo bound-plane score cost")?,c)?;
+    let n=reference.luma.len()as f64;
+    let(mut sy,mut syy,mut sxy)=(0.,0.,0.);
+    let mut i=0;
+    for dy in -p.radius..=p.radius{for dx in -p.radius..=p.radius{
+        let d=[f64::from(dx),f64::from(dy)];
+        let [x,y]=[xy[0]+d[0],xy[1]+d[1]];
+        let original=reference.luma[i];i+=1;
+        // An actual triangulated plane has affine inverse depth, rather
+        // than assigning every sample its central metric depth.
         let relative=1.+(sample_model.slopes[0]*d[0]+sample_model.slopes[1]*d[1])/f64::from(p.radius);
         if relative<=0.||!relative.is_finite(){return Ok(None);}
         let Some(q)=to.camera.project(from.camera.unproject(x,y,sample_model.depth/relative))else{return Ok(None);};
         let Some(z)=sample(to.image,q,p.alpha)else{return Ok(None);};
-        n+=1.;sx+=a;sy+=z;sxx+=a*a;syy+=z*z;sxy+=a*z;
+        sy+=z;syy+=z*z;sxy+=original*z;
     }}
-    let (vx,vy)=(sxx-sx*sx/n,syy-sy*sy/n);
-    if vx<=n*p.texture||vy<=n*p.texture{return Ok(None);}
-    let result=((sxy-sx*sy/n)/libm::sqrt(vx*vy)).clamp(-1.,1.);
+    let vy=syy-sy*sy/n;
+    if vy<=n*p.texture{return Ok(None);}
+    let result=((sxy-reference.sum*sy/n)/libm::sqrt(reference.variance*vy)).clamp(-1.,1.);
     Ok(result.is_finite().then_some(result))
+}
+fn score(from:View<'_>,to:View<'_>,xy:[f64;2],sample_model:Match,p:Numerics,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    b.with_live_scope(|b|{
+        let Some(reference)=reference_patch(from,xy,p,b,c)?else{return Ok(None);};
+        score_reference(&reference,from,to,xy,sample_model,p,b,c)
+    })
 }
 #[derive(Clone,Copy)]
 struct Match{depth:f64,correlation:f64,slopes:[f64;2]}
 fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Match>>{
+    b.with_live_scope(|b|{
+    let Some(reference)=reference_patch(from,xy,p,b,c)?else{return Ok(None);};
     let near=1./range[0];let step=(near-1./range[1])/(p.width-1)as f64;
     let depth=|sample:f64|1./(near-step*sample);
     let at=|i:usize|if p.slope_samples==1{0.}else{p.slope_limit*(2.*i as f64/(p.slope_samples-1)as f64-1.)};
@@ -126,7 +157,7 @@ fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mu
         *s=f64::NEG_INFINITY;
         for x in 0..p.slope_samples{for y in 0..p.slope_samples{
             let candidate=Match{depth:depth(i as f64),correlation:0.,slopes:[at(x),at(y)]};
-            let quality=score(from,to,xy,candidate,p,b,c)?.unwrap_or(f64::NEG_INFINITY);
+            let quality=score_reference(&reference,from,to,xy,candidate,p,b,c)?.unwrap_or(f64::NEG_INFINITY);
             *s=(*s).max(quality);
             if quality>optimum.correlation{
                 index=i;optimum=Match{correlation:quality,..candidate};
@@ -141,7 +172,7 @@ fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mu
     let shift=if denominator.is_finite()&&denominator<0.{(.5*(left-right)/denominator).clamp(-.5,.5)}else{0.};
     let mut centre=index as f64;
     let refined=Match{depth:depth(centre+shift),..optimum};
-    if let Some(quality)=score(from,to,xy,refined,p,b,c)?.filter(|v|*v>=optimum.correlation){
+    if let Some(quality)=score_reference(&reference,from,to,xy,refined,p,b,c)?.filter(|v|*v>=optimum.correlation){
         centre+=shift;optimum=Match{correlation:quality,..refined};
     }
     let mut slope_step=p.slope_limit/(p.slope_samples.saturating_sub(1).max(1)as f64);
@@ -155,13 +186,14 @@ fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mu
             let slopes=[prior.slopes[0]+f64::from(dx)*slope_step,prior.slopes[1]+f64::from(dy)*slope_step];
             if slopes.iter().any(|v|v.abs()>p.slope_limit){continue;}
             let candidate=Match{depth:depth(coordinate),correlation:0.,slopes};
-            if let Some(quality)=score(from,to,xy,candidate,p,b,c)?.filter(|v|*v>optimum.correlation){
+            if let Some(quality)=score_reference(&reference,from,to,xy,candidate,p,b,c)?.filter(|v|*v>optimum.correlation){
                 centre=coordinate;optimum=Match{correlation:quality,..candidate};
             }
         }}}
         depth_step*=0.5;slope_step*=0.5;
     }
     Ok(Some(optimum))
+    })
 }
 const MAX_STEREO_VIEWS:usize=8;
 #[derive(Clone,Copy)]
