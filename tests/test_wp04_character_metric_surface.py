@@ -414,6 +414,11 @@ def test_creator_independent_element_plate_requires_a_separate_pinned_source():
     portable=list(walk(portable_element_program()))
     assert "/illustration/object" in portable
     assert "media.verify-independent-element-plate" in portable
+    # The owned-program packaging layer must accept exactly the carried
+    # native primitive, not merely the Rust expression dispatcher.
+    from asterion.knowledge_providers import _validate_program
+    _validate_program(portable_element_program(), set())
+    _validate_program(assembly.programs[scope_port["operation"]], set())
 
     plate["source"]=pin["source"]
     with pytest.raises(OwnedFault,match="another evidence lane"):
