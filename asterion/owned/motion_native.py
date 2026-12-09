@@ -149,8 +149,18 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-two-way-immersed-tracer/1"},"component":label,"cell":integer_,
         "worldAxis":{**integer_,"maximum":2},"massKg":positive,"liquidDensityKgPerCubicMetre":positive,
         "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
+    resident_displaced_solid=object_schema({
+        "schema":{"const":"asterion.native-resident-convex-solid-liquid-displacement/1"},
+        "maximumEquivalentBedErrorMetres":positive})
+    resident_displaced_solid["properties"]["prescribedYaw"]=object_schema({
+        "schema":{"const":"asterion.native-resident-prescribed-yaw/1"},
+        "pivotMetres":vector(3),"stereographicGainPerSecondSquared":number,
+        "maximumProjectionErrorMetres":positive})
+    schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"][
+        "residentDisplacedSolid"]=resident_displaced_solid
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
+    bottom_cells=arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)
     partial_bottom=object_schema({"stationaryRemainderAtOriginalDatum":{"const":True},"patches":arr(object_schema({
         "cell":integer_,"areaFraction":{**positive,"exclusiveMaximum":1},
         "triangles":arr(integer_,limits["coordinates"],1)}),limits["coordinates"],1)})
@@ -160,10 +170,12 @@ def mechanical_schema(limits):
         "liquidDensityKgPerCubicMetre":positive,"maximumStepSeconds":positive,
         "maximumBottomTravelMetresPerSubstep":positive,"maximumImpulseResidualNewtonSeconds":positive,
         "maximumWorkResidualJoules":positive,"maximumCumulativeWorkResidualJoules":positive,
-        "bodies":arr({"oneOf":[object_schema({**moving_bottom_body,
-            "cellFaces":arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)}),
+        "bodies":arr({"oneOf":[object_schema({**moving_bottom_body,"cellFaces":bottom_cells}),
             object_schema({**moving_bottom_body,"meshFootprint":bottom_footprint}),
-            object_schema({**moving_bottom_body,"partialFootprint":partial_bottom})]},limits["surface_components"],1)})
+            object_schema({**moving_bottom_body,"partialFootprint":partial_bottom}),
+            object_schema({**moving_bottom_body,"cellFaces":bottom_cells,"partialFootprint":partial_bottom}),
+            object_schema({**moving_bottom_body,"meshFootprint":bottom_footprint,"partialFootprint":partial_bottom})]},
+            limits["surface_components"],1)})
     link={"firstComponent":label,"secondComponent":label,"stiffnessNewtonsPerMetre":nonnegative,"dampingNewtonSecondsPerMetre":nonnegative}
     schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]["properties"]["suspensionLinks"]=arr({"oneOf":[
         object_schema({**link,"restOffsetDifferenceMetres":number}),
