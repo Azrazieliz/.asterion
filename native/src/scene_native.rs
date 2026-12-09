@@ -176,7 +176,7 @@ impl<'a> Textures<'a>{
         if original.get("extensions").is_some_and(|v|!v.is_object())||original.get("pbrMetallicRoughness").is_some_and(|v|!v.is_object()){return Err("E_TYPE: original material property object".into());}
         if let Some(index)=optional_unsigned(&value["source"],"material")?{if root["sourceGltf"]["document"]["materials"].get(usize::try_from(index)?)!=Some(original){return Err("E_INTEGRITY: retained material differs from its owned original document".into());}}
         for extension in original["extensions"].as_object().into_iter().flat_map(|v|v.keys()){
-            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
+            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
             if !original["extensions"][extension].is_object(){return Err("E_TYPE: original material extension object".into());}}
         let pbr=&original["pbrMetallicRoughness"];let mut normalized=json!({
             "baseColor":value.get("base_color").or_else(||pbr.get("baseColorFactor")).cloned().unwrap_or(json!([1,1,1,1])),
@@ -204,6 +204,18 @@ impl<'a> Textures<'a>{
             if scale.abs()>f32::MAX as f64{return Err("E_RANGE: glTF normal strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,scale as f32))}).transpose()?;
         material.occlusion_texture=original.get("occlusionTexture").map(|v|->Result<_>{let strength=optional_number(v,"strength",1.)?;
             if !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_RANGE: glTF occlusion strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,strength as f32))}).transpose()?;
+        if let Some(specular)=original["extensions"].get("KHR_materials_specular"){
+            if material.diffuse_reflectance.is_some()||material.mirror_reflectance.is_some()||
+                material.rough_conductor.is_some()||material.volume_absorption.is_some(){
+                return Err("E_CONFLICT: ordinary standard specular cannot own a separate native scattering law".into());
+            }
+            let strength=optional_number(specular,"specularFactor",1.)?;
+            if !(0.0..=1.0).contains(&strength){return Err("E_RANGE: original specular weight".into());}
+            let color=specular.get("specularColorFactor").map(super::vector3).transpose()?.unwrap_or([1.;3]);
+            let strength_map=specular.get("specularTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
+            let color_map=specular.get("specularColorTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
+            material.specular=Some(Specular::checked(strength as f32,color,strength_map,color_map)?);
+        }
         Ok(material)
     }
     fn ray_transmission(value:&Value)->Result<Option<V3>>{
@@ -313,7 +325,7 @@ impl<'a> Textures<'a>{
         let ior=explicit_ior.map(super::ordinary_ior).transpose()?.unwrap_or(1.5);
         let dielectric_f0=super::dielectric_fresnel(ior)?;
         Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_ior:ior,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
-            mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
+            mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,specular:None,
             ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption,volume_density:1.})
     }
 }

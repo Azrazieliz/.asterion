@@ -231,6 +231,8 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
         "metalness"=>("/pbrMetallicRoughness/metallicFactor",json!(1),1,[0.,1.]),
         "roughness"=>("/pbrMetallicRoughness/roughnessFactor",json!(1),1,[0.,1.]),
         "dielectric-ior"=>("/extensions/KHR_materials_ior/ior",json!(1.5),1,[1.,f32::MAX]),
+        "specular-strength"=>("/extensions/KHR_materials_specular/specularFactor",json!(1),1,[0.,1.]),
+        "specular-color"=>("/extensions/KHR_materials_specular/specularColorFactor",json!([1,1,1]),3,[0.,f32::MAX]),
         "emissive-color"=>("/emissiveFactor",json!([0,0,0]),3,[0.,1.]),
         "emissive-strength"=>("/extensions/KHR_materials_emissive_strength/emissiveStrength",json!(1),1,[0.,f32::MAX]),
         "normal-scale"=>("/normalTexture/scale",json!(1),1,[-f32::MAX,f32::MAX]),
@@ -260,6 +262,7 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
     let slot=ed.dedicated_material(doc,node,primitive,b,c)?;
     replace_material_field(&mut doc["materials"][slot],path,after.clone())?;
     if name=="dielectric-ior"{ensure_extension(doc,"KHR_materials_ior",b,c)?;}
+    if matches!(name,"specular-strength"|"specular-color"){ensure_extension(doc,"KHR_materials_specular",b,c)?;}
     if name=="emissive-strength"{ensure_extension(doc,"KHR_materials_emissive_strength",b,c)?;}
     Ok(json!({"action":"set-material-factor","node":node,"primitive":primitive,"sourceMaterial":material,"material":slot,
         "property":name,"path":path,"before":before,"after":after,"otherAnimatedMaterialChannelsRetained":true}))
@@ -269,6 +272,8 @@ fn map_scope(name:&str)->Result<&'static str>{match name{
     "base-color"=>Ok("/pbrMetallicRoughness/baseColorTexture"),
     "metallic-roughness"=>Ok("/pbrMetallicRoughness/metallicRoughnessTexture"),
     "normal"=>Ok("/normalTexture"),"occlusion"=>Ok("/occlusionTexture"),"emissive"=>Ok("/emissiveTexture"),
+    "specular-strength"=>Ok("/extensions/KHR_materials_specular/specularTexture"),
+    "specular-color"=>Ok("/extensions/KHR_materials_specular/specularColorTexture"),
     _=>Err("E_SCOPE: exact standard texture usage selector".into()),
 }}
 fn bound_map(doc:&Value,part:&Value,map:usize,uv:usize)->Result<()>{
@@ -1026,6 +1031,36 @@ mod tests{
         let mut wrong=request;
         wrong["edits"][0]["property"]=json!("uv-set");wrong["edits"][0]["expected"]=json!(0);wrong["edits"][0]["value"]=json!(1);
         assert!(revise(&bytes,&digest,&wrong,&policy(),&mut b,&c).unwrap_err().to_string().contains("unauthored UV set"));
+    }
+
+    #[test]
+    fn selected_original_specular_tint_changes_lit_pixels_without_retinting_sibling(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let raw=original(&mut b,&c);let core=original_core(&raw).unwrap();
+        let mut doc:Value=serde_json::from_slice(&core.json).unwrap();
+        doc["materials"][0]=json!({"doubleSided":true,"pbrMetallicRoughness":{
+            "roughnessFactor":0.35,"metallicFactor":0,"baseColorFactor":[0,0,0,1]}});
+        let original=material_glb::serialize(&doc,core.bin.as_deref().unwrap(),&[],&mut b,&c).unwrap();
+        let request=json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[
+            {"action":"set-material-factor","node":1,"primitive":0,"property":"specular-color","expected":[1,1,1],"value":[2,0,0]},
+            {"action":"set-material-factor","node":1,"primitive":0,"property":"specular-strength","expected":1,"value":0.5}]});
+        let result=revise(&json!({"nativeBytes":original.clone()}),&json!(format!("{:x}",Sha256::digest(&original))),
+            &request,&policy(),&mut b,&c).unwrap();
+        assert_eq!(result["proof"]["independentlyReopenedFinalChangedLanes"],2);
+        let edited=result["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let budget=crate::scene_asset::RenderBudget::default();
+        let render=|raw:&[u8],node:usize|{
+            let asset=crate::scene_asset::NativeAsset::load(raw,&Value::Null,json!({}),&budget,&c).unwrap();
+            let view=crate::scene_asset::NativeView::from_value(&json!({"authoredCameraNode":4,
+                "isolation":[node],"background":[0,0,0,0],"lighting":{"ambient":[0,0,0],"hemisphere":[0,0,0],
+                "directional":[{"direction":[0,0,1],"radiance":[4,4,4]}],"exposure":1,"toneMap":"linear"}})).unwrap();
+            let pixels=asset.render(48,48,&view,&budget,&c).unwrap();
+            let pixel=24*48+24;assert_ne!(pixels.face_ids()[pixel],u32::MAX);
+            let value=pixels.rgba();[value[4*pixel],value[4*pixel+1],value[4*pixel+2]]
+        };
+        let reference=render(&original,1);assert!(reference[0]>24&&reference[0]==reference[1]&&reference[1]==reference[2]);
+        let changed=render(&edited,1);assert!(changed[0]>24&&changed[1]<4&&changed[2]<4);
+        assert_eq!(render(&original,2),render(&edited,2));
     }
 
     #[test]

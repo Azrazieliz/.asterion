@@ -159,9 +159,27 @@ struct Texture{image:usize,texcoord:u32,wrap_s:gltf::texture::WrappingMode,wrap_
 #[derive(Clone,Copy)]
 struct RoughAxes{world:V3,alpha:[f32;2]}
 #[derive(Clone)]
+struct Specular{strength:f32,color:V3,strength_map:Option<Texture>,color_map:Option<Texture>}
+impl Specular{
+    fn checked(strength:f32,color:V3,strength_map:Option<Texture>,color_map:Option<Texture>)->Result<Self>{
+        if !strength.is_finite()||!(0.0..=1.0).contains(&strength)||color.iter().any(|v|!v.is_finite()||*v<0.){
+            return Err("E_RANGE: nonnegative standard dielectric specular color and normalized weight".into());
+        }
+        Ok(Self{strength,color,strength_map,color_map})
+    }
+}
+#[derive(Clone)]
 struct Material{base:[f32;4],metallic:f32,roughness:f32,dielectric_ior:f32,dielectric_f0:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
-    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>,volume_density:f32}
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,specular:Option<Specular>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>,volume_density:f32}
+impl Material{
+    fn active_maps(&self)->impl Iterator<Item=&Texture>{
+        [&self.base_texture,&self.metal_texture,&self.emissive_texture].into_iter().flatten()
+            .chain(self.normal_texture.as_ref().map(|(texture,_)|texture))
+            .chain(self.occlusion_texture.as_ref().map(|(texture,_)|texture))
+            .chain(self.specular.iter().flat_map(|spec|[spec.strength_map.as_ref(),spec.color_map.as_ref()].into_iter().flatten()))
+    }
+}
 #[derive(Clone)]
 struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value,rig:Option<Arc<dynamic::Rig>>}
 
@@ -315,7 +333,7 @@ fn dielectric_fresnel(ior:f32)->Result<f32>{
     Ok(((ior-1.)/(ior+1.)).powi(2) as f32)
 }
 fn material(m:gltf::Material)->Result<Material>{
-    supported_extensions(m.extensions(),&["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_materials_ior"])?;
+    supported_extensions(m.extensions(),&["KHR_materials_unlit","KHR_materials_emissive_strength","KHR_materials_ior","KHR_materials_specular"])?;
     let dielectric_ior=m.ior().unwrap_or(1.5);
     let dielectric_f0=dielectric_fresnel(dielectric_ior)?;
     let p=m.pbr_metallic_roughness();let strength=m.emissive_strength().unwrap_or(1.);let mut emissive=m.emissive_factor();
@@ -324,7 +342,9 @@ fn material(m:gltf::Material)->Result<Material>{
     let base=p.base_color_factor();let metallic=p.metallic_factor();let roughness=p.roughness_factor();
     if base.iter().chain([&metallic,&roughness]).any(|n|!n.is_finite()||!(0.0..=1.0).contains(n)){return Err("E_RANGE: GLB material factors".into());}
     let mask=if m.alpha_mode()==gltf::material::AlphaMode::Mask{let cutoff=m.alpha_cutoff().unwrap_or(0.5);if !cutoff.is_finite()||cutoff<0.{return Err("E_RANGE: GLB alpha cutoff".into());}Some(cutoff)}else{None};
-    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.,
+    let specular=m.specular().map(|s|Specular::checked(s.specular_factor(),s.specular_color_factor(),
+        s.specular_texture().map(texture_info).transpose()?,s.specular_color_texture().map(texture_info).transpose()?)).transpose()?;
+    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,specular,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.,
         base_texture:p.base_color_texture().map(texture_info).transpose()?,metal_texture:p.metallic_roughness_texture().map(texture_info).transpose()?,
         normal_texture:m.normal_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let scale=t.scale();
             if !scale.is_finite(){return Err("E_RANGE: GLB normal scale".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,scale))}).transpose()?,
@@ -463,7 +483,7 @@ impl Asset{
             unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
         }else{validate_buffers(doc,blob)?;}
         let punctual=doc.extensions_used().any(|name|name=="KHR_lights_punctual");
-        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_lights_punctual"){
+        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|"KHR_lights_punctual"){
             unsupported.push(json!({"kind":"extension","name":extension}));}}
         if !native_dynamic&&doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
         let clip_count=pointer.as_ref().map_or_else(||doc.animations().len(),|v|v.clips.len());
@@ -560,7 +580,7 @@ impl Asset{
         }else{load_images(doc,blob,budget,c,observed)?};
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
-            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
+            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,specular:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();let mut light_nodes=Vec::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;
@@ -608,8 +628,7 @@ impl Asset{
                     total_vertices=total_vertices.checked_add(geometry.positions.len()).filter(|n|*n<=budget.vertices).ok_or("E_LIMIT: instantiated scene vertices")?;
                     total_triangles=total_triangles.checked_add(geometry.triangles.len()).filter(|n|*n<=budget.triangles).ok_or("E_LIMIT: instantiated scene triangles")?;
                     let mat=p.material().index().unwrap_or(default_material);let m=&materials[mat];
-                    for tex in [&m.base_texture,&m.metal_texture,&m.emissive_texture].into_iter().flatten()
-                        .chain(m.normal_texture.as_ref().map(|(t,_)|t)).chain(m.occlusion_texture.as_ref().map(|(t,_)|t)){
+                    for tex in m.active_maps(){
                         if !geometry.uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: texture coordinate binding missing".into());}
                     }
                     for (at,p) in geometry.positions.iter().enumerate(){if at%4096==0{check(c)?;}let p=position(world,*p);
@@ -890,7 +909,17 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         metallic=metallic.clamp(0.,1.);roughness=roughness.clamp(0.04,1.);
         let world=std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].world[c]*weights[i]).sum());
         let view=orthographic_outgoing.unwrap_or_else(||norm(sub(eye,world)));let ndv=dot(normal,view).max(0.0001);
-        let f0=std::array::from_fn::<_,3,_>(|c|material.dielectric_f0*(1.-metallic)+rgb[c]*metallic);
+        // Khronos KHR_materials_specular: separate ordinary dielectric
+        // reflection from the metallic lobe. Strength consumes alpha in
+        // linear space; RGB tint consumes decoded sRGB texture channels.
+        let (dielectric_f0,dielectric_f90)=if let Some(spec)=&material.specular{
+            let alpha=spec.strength_map.as_ref().map_or(1.,|map|tex(map,false)[3]);
+            let color=spec.color_map.as_ref().map_or([1.;4],|map|tex(map,true));
+            let strength=alpha*spec.strength;
+            (std::array::from_fn(|k|
+                ((f64::from(color[k])*f64::from(spec.color[k])*f64::from(material.dielectric_f0)).min(1.)as f32)*strength),strength)
+        }else{([material.dielectric_f0;3],1.)};
+        let f0=std::array::from_fn::<_,3,_>(|c|dielectric_f0[c]*(1.-metallic)+rgb[c]*metallic);
         let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
         let mut light=std::array::from_fn::<_,3,_>(|c|f64::from((rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion));
         if environment{
@@ -898,7 +927,9 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
             let mut outward=norm(cross(sub(z,a),sub(q,a)));
             if dot(outward,pre_bump)<0.{outward=mul(outward,-1.);}
             let diffuse=light_sample(world,LightingSample::DiffuseEnvironment{shading:normal,geometric:outward})?;
-            for k in 0..3{light[k]+=f64::from(diffuse[k]*rgb[k]*(1.-f0[k])*(1.-metallic));}
+            let remaining=1.-dielectric_f0.into_iter().fold(0.,f32::max);
+            for k in 0..3{light[k]+=f64::from(diffuse[k]*rgb[k]*
+                (if material.specular.is_some(){remaining}else{1.-f0[k]})*(1.-metallic));}
         }
         let mut illuminate=|l:V3,radiance:[f64;3],source:LightingSample|->Result<()>{
             let ndl=dot(normal,l).max(0.);
@@ -907,8 +938,13 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
             let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
             let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
             let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
-            for c in 0..3{let fresnel=f0[c]+(1.-f0[c])*(1.-vdh).powi(5);
-                let diffuse=(1.-fresnel)*(1.-metallic)*rgb[c]/std::f32::consts::PI;
+            let grazing=(1.-vdh).powi(5);
+            let dielectric=dielectric_f0.map(|f0|f0+(dielectric_f90-f0)*grazing);
+            let remaining=1.-dielectric.into_iter().fold(0.,f32::max);
+            for c in 0..3{let fresnel=if material.specular.is_some(){
+                    dielectric[c]*(1.-metallic)+(rgb[c]+(1.-rgb[c])*grazing)*metallic
+                }else{f0[c]+(1.-f0[c])*grazing};
+                let diffuse=(if material.specular.is_some(){remaining}else{1.-fresnel})*(1.-metallic)*rgb[c]/std::f32::consts::PI;
                 let specular=fresnel*d*g/(4.*ndl*ndv).max(1e-8);
                 light[c]+=f64::from((diffuse+specular)*ndl)*radiance[c]*f64::from(transmission[c]);}
             Ok(())
@@ -1565,6 +1601,10 @@ impl NativeRendered{
             "metallicRoughnessTexture":map(material.metal_texture.as_ref())?,
             "occlusionTexture":map(material.occlusion_texture.as_ref().map(|(texture,_)|texture))?,
             "emissiveTexture":map(material.emissive_texture.as_ref())?,
+            "standardSpecular":if let Some(value)=&material.specular{
+                json!({"strength":value.strength,"linearColor":value.color,"strengthTexture":map(value.strength_map.as_ref())?,
+                    "colorTexture":map(value.color_map.as_ref())?})
+            }else{Value::Null},
             "source":"actual current rendered geometry and posed material; base factors alone do not describe illuminated appearance"}))
     }
     pub fn fragment_work(&self)->u64{self.rendered.work}
@@ -1679,7 +1719,7 @@ impl NativeAsset{
             let deformation=dynamic::native_deformation(part,count,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c)?;bytes+=deformation.bytes();
             let material_value=if let Some(index)=part["material"].as_u64(){value["materials"].get(usize::try_from(index)?).ok_or("E_SCOPE: native material index")?}else{part.get("material").unwrap_or(&Value::Null)};
             let material=textures.material_for(value,material_value,bytes,c)?;
-            for tex in [&material.base_texture,&material.metal_texture,&material.emissive_texture].into_iter().flatten().chain(material.normal_texture.as_ref().map(|(t,_)|t)).chain(material.occlusion_texture.as_ref().map(|(t,_)|t)){
+            for tex in material.active_maps(){
                 if !uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: native texture requires its actual UV set".into());}}
             let mat=materials.len();materials.push(material);
             let face_materials=if part["faceMaterials"].is_null(){None}else{
@@ -1696,8 +1736,7 @@ impl NativeAsset{
                             .ok_or("E_LIMIT: native face material catalog")?;
                         let pinned=value["materials"].get(id).ok_or("E_SCOPE: native face material index")?;
                         let material=textures.material_for(value,pinned,bytes,c)?;
-                        for tex in [&material.base_texture,&material.metal_texture,&material.emissive_texture].into_iter().flatten()
-                            .chain(material.normal_texture.as_ref().map(|(t,_)|t)).chain(material.occlusion_texture.as_ref().map(|(t,_)|t)){
+                        for tex in material.active_maps(){
                             if !uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: native face texture requires its actual UV set".into());}
                         }
                         let resolved=materials.len();materials.push(material);local.insert(id,resolved);resolved
@@ -1785,6 +1824,8 @@ impl NativeAsset{
         }
         let fragment_cost=fragment_cost.checked_add(u64::try_from(view.lighting.positional.len())?.checked_mul(256)
             .ok_or("E_LIMIT: explicit positional light fragment work")?).ok_or("E_LIMIT: combined view fragment cost")?;
+        let fragment_cost=fragment_cost.checked_add(if self.asset.materials.iter().any(|m|m.specular.is_some()){384}else{0})
+            .ok_or("E_LIMIT: authored dielectric texture response fragment work")?;
         let light_source=&self.asset.description["portableDirectionalLighting"];
         let camera_source=&self.asset.description["portableProductionCamera"];
         let use_lighting=!view.lighting_explicit&&!light_source.is_null();
