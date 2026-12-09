@@ -115,30 +115,34 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
                 positive(&ray["coordinateSigmaMetres"])?,limit,b,c)?;
             worst=worst.max(error);
         }
-        let mut cavity_origins=0usize;
-        if let Some(cavities)=witness.get("originalCavityInteriorWitnesses"){
+        let mut cavity_origins=0usize;let mut island_origins=0usize;
+        let mut shell_ids=BTreeSet::new();
+        for (key,hit_key,verified) in [
+            ("originalCavityInteriorWitnesses","independentOriginalInteriorFirstHits",&mut cavity_origins),
+            ("originalNestedIslandExteriorWitnesses","independentOriginalAdjacentVoidFirstHits",&mut island_origins),
+        ]{
             use crate::native_geometry::ShellLocation;
-            let mut ids=BTreeSet::new();
-            for cavity in array(cavities)?{
+            let Some(shells)=witness.get(key) else{continue};
+            for shell in array(shells)?{
                 b.charge(32,c)?;
-                let id=count(&cavity["shellIndex"])?;
-                let cameras=array(&cavity["independentOriginalInteriorFirstHits"])?;
-                if cameras.len()!=2||ids.contains(&id)||cameras[0]["source"]==cameras[1]["source"]||
+                let id=count(&shell["shellIndex"])?;
+                let cameras=array(&shell[hit_key])?;
+                if cameras.len()!=2||shell_ids.contains(&id)||cameras[0]["source"]==cameras[1]["source"]||
                     cameras[0]["cameraMetres"]==cameras[1]["cameraMetres"]{
-                    return Err("E_EVIDENCE: each cavity needs distinct retained interior first-hit originals".into());
+                    return Err("E_EVIDENCE: each nested boundary needs distinct retained adjacent-void first-hit originals".into());
                 }
-                b.reserve(112)?;ids.insert(id);
+                b.reserve(112)?;shell_ids.insert(id);
                 for camera in cameras{
                     let key=(count(&camera["source"])?,count(&camera["originalPixel"])?);
                     let origin=vector(&camera["cameraMetres"])?;
                     if retained.get(&key)!=Some(&origin)||
                         h.strict_oriented_shell_location(origin,&completion::SHELL_RAYS,true,b,c)?.0!=ShellLocation::Outside{
-                        return Err("E_UNACCEPTED: actual reopened winding does not preserve the original cavity camera's material-free location".into());
+                        return Err("E_UNACCEPTED: actual reopened winding does not preserve the original nested-boundary camera's material-free location".into());
                     }
-                    cavity_origins+=1;
+                    *verified+=1;
                 }
             }
-            if cavity_origins==0{return Err("E_EVIDENCE: a retained cavity proof needs original camera witnesses".into());}
+            if *verified==0{return Err("E_EVIDENCE: a retained nested-boundary proof needs original camera witnesses".into());}
         }
         let mut seen=BTreeSet::new();
         for ray in free{
@@ -157,7 +161,7 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
             }
         }
         Ok(json!({"verifiedHits":rays.len(),"maximumErrorSigma":worst,"allowedErrorSigma":limit,"verifiedFreeSpaceRays":free.len(),
-            "verifiedOriginalCavityCameraLocations":cavity_origins,
+            "verifiedOriginalCavityCameraLocations":cavity_origins,"verifiedOriginalIslandCameraLocations":island_origins,
             "scope":"actual reopened visible triangles compared to original held-out depths"}))
     })
 }

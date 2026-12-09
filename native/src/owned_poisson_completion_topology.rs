@@ -4,15 +4,16 @@ use super::*;
 use crate::native_geometry::{shell_orientation,ShellLocation};
 use std::cmp::Ordering;
 
-struct Shell{faces:Vec<usize>,minimum:Point,maximum:Point,normalized_volume:f64,parent:Option<usize>}
+struct Shell{faces:Vec<usize>,minimum:Point,maximum:Point,normalized_volume:f64,parent:Option<usize>,depth:usize}
 struct Mesh{
     vertices:Vec<Point>, faces:Vec<[usize;3]>, face_sources:Vec<Option<usize>>,
     normals:Vec<Point>, topology:[usize;3], pairs:usize, volume:f64,normalized_volume:f64,
-    shells:Vec<Shell>,face_shells:Vec<usize>,
+    shells:Vec<Shell>,face_shells:Vec<usize>,forest_digest:String,
 }
 impl Mesh{
-    fn cavities(&self)->usize{self.shells.iter().filter(|shell|shell.parent.is_some()).count()}
-    fn signature(&self)->([usize;3],usize){(self.topology,self.cavities())}
+    fn cavities(&self)->usize{self.shells.iter().filter(|shell|shell.depth%2==1).count()}
+    fn islands(&self)->usize{self.shells.iter().filter(|shell|shell.depth>0&&shell.depth%2==0).count()}
+    fn signature(&self)->([usize;3],usize,String){(self.topology,self.cavities(),self.forest_digest.clone())}
 }
 
 fn request_digest(component:&Value,frame:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
@@ -60,7 +61,7 @@ fn boundary(faces:impl Iterator<Item=[usize;3]>,b:&mut Budget,c:&AtomicBool)->Re
     })
 }
 
-fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:usize,allow_voids:bool,p:&Policy,b:&mut Budget,c:&AtomicBool)
+fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:usize,max_depth:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<(Vec<Shell>,Vec<usize>)>>{
     let capacity=u64::try_from(points.len())?.checked_mul(32)
         .and_then(|v|v.checked_add(u64::try_from(faces.len()).ok()?.checked_mul(96)?))
@@ -88,7 +89,7 @@ fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:us
         let r=root(&mut parent,f[0],b,c)?;
         let shell=*roots.entry(r).or_insert_with(||{
             let id=shells.len();
-            shells.push(Shell{faces:vec![],minimum:points[f[0]],maximum:points[f[0]],normalized_volume:0.,parent:None});
+            shells.push(Shell{faces:vec![],minimum:points[f[0]],maximum:points[f[0]],normalized_volume:0.,parent:None,depth:0});
             id
         });
         let s=&mut shells[shell];
@@ -110,8 +111,8 @@ fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:us
     // The full BVH already ruled out crossing and contact. With connected
     // disjoint shells, one exact strict query then determines containment.
     // Box comparisons are broad-phase rejection only, never a void proof.
-    b.reserve(u64::try_from(shells.len())?.checked_mul(16).ok_or("E_LIMIT: exact shell parents")?)?;
-    let mut parents=vec![None;shells.len()];
+    b.reserve(u64::try_from(shells.len())?.checked_mul(64).ok_or("E_LIMIT: exact shell ancestry")?)?;
+    let mut enclosures=vec![Vec::<usize>::new();shells.len()];
     for (i,s) in shells.iter().enumerate(){
         let mut hierarchy=None;
         for (j,other) in shells.iter().enumerate(){
@@ -125,16 +126,36 @@ fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:us
                 ShellLocation::Outside=>{},
                 ShellLocation::Unresolved=>return Ok(None),
                 ShellLocation::Inside=>{
-                    if !allow_voids||parents[j].replace(i).is_some(){return Ok(None);}
+                    if enclosures[j].len()>=max_depth{return Ok(None);}
+                    b.reserve(32)?;enclosures[j].try_reserve_exact(1)?;enclosures[j].push(i);
                 }
             }
         }
         if let Some(h)=hierarchy{b.release(h.resident_bytes());}
     }
     for (i,shell) in shells.iter_mut().enumerate(){
-        shell.parent=parents[i];
-        if shell.parent.is_some_and(|parent|parents[parent].is_some()){return Ok(None);}
-        let expected=if shell.parent.is_some(){Ordering::Less}else{Ordering::Greater};
+        let ancestors=&enclosures[i];
+        shell.depth=ancestors.len();
+        if !ancestors.is_empty(){
+            // Every containing shell was found by a strict exact test on
+            // a disjoint watertight surface. The immediate containing shell
+            // must have exactly the other ancestors, in outer-to-inner
+            // order independent of the order of the signed mesh.
+            let mut parent=None;
+            for &ancestor in ancestors{
+                b.charge(16,c)?;
+                let above=&enclosures[ancestor];
+                if above.len()+1!=shell.depth{continue;}
+                if parent.replace(ancestor).is_some(){return Ok(None);}
+                for prior in above{
+                    b.charge(u64::from(usize::BITS),c)?;
+                    if ancestors.binary_search(prior).is_err(){return Ok(None);}
+                }
+            }
+            shell.parent=parent;
+            if shell.parent.is_none(){return Ok(None);}
+        }
+        let expected=if shell.depth%2==1{Ordering::Less}else{Ordering::Greater};
         let exact=b.with_live_scope(|b|{
             b.reserve(u64::try_from(shell.faces.len())?.checked_mul(72).ok_or("E_LIMIT: exact shell winding buffer")?)?;
             let mut triangles=Vec::new();triangles.try_reserve_exact(shell.faces.len())?;
@@ -147,6 +168,44 @@ fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:us
         if exact!=expected||shell.normalized_volume.total_cmp(&0.)!=expected{return Ok(None);}
     }
     Ok(Some((shells,face_shells)))
+}
+
+/// Canonical topology, not a component label or authored ordering. Include
+/// every independently computed shell genus and the full containment tree so
+/// equal aggregate genus/counts cannot conflate two material topologies.
+fn forest_signature(shells:&[Shell],faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<String>{
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(shells.len())?.checked_mul(256).ok_or("E_LIMIT: canonical shell topology tree")?)?;
+        let mut order=(0..shells.len()).collect::<Vec<_>>();
+        let mut child_digests=vec![Vec::<String>::new();shells.len()];
+        let mut roots=Vec::new();
+        b.charge(u64::try_from(shells.len())?.checked_mul(u64::from(usize::BITS)*8)
+            .ok_or("E_LIMIT: canonical shell order")?,c)?;
+        order.sort_unstable_by_key(|i|std::cmp::Reverse(shells[*i].depth));
+        for i in order{
+            b.charge(64,c)?;
+            let shell=&shells[i];
+            let topology=b.with_live_scope(|b|{
+                b.reserve(u64::try_from(shell.faces.len())?.checked_mul(24).ok_or("E_LIMIT: actual shell genus incidence")?)?;
+                let mut local=Vec::new();local.try_reserve_exact(shell.faces.len())?;
+                for &f in &shell.faces{
+                    b.charge(16,c)?;
+                    local.push(faces[f]);
+                }
+                crate::owned_surface_edit::inspect_closed_topology(&local,b,c)
+            })?;
+            if topology[0]!=1||topology[1]!=0{return Err("E_INVARIANT: canonical topology requires one closed shell".into());}
+            let mut children=std::mem::take(&mut child_digests[i]);
+            b.charge(u64::try_from(children.len())?.checked_mul(1024).ok_or("E_LIMIT: canonical shell children")?,c)?;
+            children.sort_unstable();
+            let pin=crate::operative::digest("K01-measured-laminar-topology-node/v1",
+                &json!({"genus":topology[2],"children":children}))?;
+            if let Some(parent)=shell.parent{child_digests[parent].push(pin);}else{roots.push(pin);}
+        }
+        b.charge(u64::try_from(roots.len())?.checked_mul(1024).ok_or("E_LIMIT: canonical shell roots")?,c)?;
+        roots.sort_unstable();
+        crate::operative::digest("K01-measured-laminar-topology-forest/v1",&json!(roots))
+    })
 }
 
 fn shell_capture_sources(h:&Bvh,mesh:&Mesh,base:&Evidence,domain:Domain,limit:f64,b:&mut Budget,c:&AtomicBool)
@@ -171,31 +230,41 @@ fn shell_capture_sources(h:&Bvh,mesh:&Mesh,base:&Evidence,domain:Domain,limit:f6
     }else{Ok(Some(sources))}
 }
 
-/// A cavity is positively evidenced by first-hit views from inside the
-/// inferred void, not inferred from absence of external observations.
-fn cavity_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,limit:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)
+/// A nested wall is positively evidenced by first hits from the adjacent
+/// material-free region: within the void for a negative wall and outside a
+/// positive island but within its negative parent for an island wall.
+fn nested_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,limit:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<Value>>{
     b.with_live_scope(|b|{
-        let mut proven=Vec::new();
+        let mut cavities=Vec::new();let mut islands=Vec::new();
         for (i,shell) in mesh.shells.iter().enumerate(){
             let Some(parent)=shell.parent else{continue};
-            let cavity=Bvh::build(shell.faces.len(),8,|f|Ok(mesh.faces[shell.faces[f]].map(|v|mesh.vertices[v])),b,c)?;
+            let negative=shell.depth%2==1;
+            let void=&mesh.shells[if negative{i}else{parent}];
+            let volume=Bvh::build(void.faces.len(),8,|f|Ok(mesh.faces[void.faces[f]].map(|v|mesh.vertices[v])),b,c)?;
+            let island=if negative{None}else{
+                Some(Bvh::build(shell.faces.len(),8,|f|Ok(mesh.faces[shell.faces[f]].map(|v|mesh.vertices[v])),b,c)?)
+            };
             let mut observed=BTreeMap::<usize,(&Sample,Point,usize)>::new();
             for sample in &selection.samples{
                 b.charge(16,c)?;
                 if !sample.heldout||observed.contains_key(&sample.source){continue;}
                 let Some(camera)=sample.depth_camera else{continue};
-                if (0..3).any(|axis|camera[axis]<=shell.minimum[axis]||camera[axis]>=shell.maximum[axis]){continue;}
+                if (0..3).any(|axis|camera[axis]<=void.minimum[axis]||camera[axis]>=void.maximum[axis]){continue;}
                 let point=domain.world(sample.point)?;
                 let sigma=finite(sample.sigma*domain.size)?;
                 let DepthHit::Exact{hit,..}=checked_depth_hit(h,camera,point,sigma,limit,b,c)? else{continue};
                 if mesh.face_shells[hit.index]!=i||!hit.barycentric_bounds.iter().all(|axis|axis[0]>0.){continue;}
-                if cavity.strict_shell_location(camera,&SHELL_RAYS,b,c)?.0!=ShellLocation::Inside||
+                if volume.strict_shell_location(camera,&SHELL_RAYS,b,c)?.0!=ShellLocation::Inside||
                     h.strict_oriented_shell_location(camera,&SHELL_RAYS,true,b,c)?.0!=ShellLocation::Outside{continue;}
+                if let Some(island)=&island{
+                    if island.strict_shell_location(camera,&SHELL_RAYS,b,c)?.0!=ShellLocation::Outside{continue;}
+                }
                 b.reserve(144)?;
                 observed.insert(sample.source,(sample,camera,hit.index));
             }
-            b.release(cavity.resident_bytes());drop(cavity);
+            b.release(volume.resident_bytes());drop(volume);
+            if let Some(island)=island{b.release(island.resident_bytes());drop(island);}
             let mut pair=None;
             'pairs:for (a,(sa,ca,fa)) in &observed{
                 for (z,(sz,cz,fz)) in observed.range((std::ops::Bound::Excluded(*a),std::ops::Bound::Unbounded)){
@@ -208,9 +277,15 @@ fn cavity_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,li
             }
             let Some(witnesses)=pair else{return Ok(None);};
             b.reserve(2048)?;
-            proven.push(json!({"shellIndex":i,"parentExteriorShellIndex":parent,"independentOriginalInteriorFirstHits":witnesses}));
+            if negative{
+                cavities.push(json!({"shellIndex":i,"parentExteriorShellIndex":parent,
+                    "independentOriginalInteriorFirstHits":witnesses}));
+            }else{
+                islands.push(json!({"shellIndex":i,"parentCavityShellIndex":parent,
+                    "independentOriginalAdjacentVoidFirstHits":witnesses}));
+            }
         }
-        Ok(Some(json!(proven)))
+        Ok(Some(json!({"cavities":cavities,"islands":islands})))
     })
 }
 
@@ -242,7 +317,7 @@ fn independent_selection_pair(reports:&[Value],a:usize,z:usize,p:&Policy,b:&mut 
 }
 
 fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:&BTreeSet<usize>,permitted:&BTreeSet<usize>,
-    seam:&BTreeMap<[usize;2],i8>,domain:Domain,allow_voids:bool,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
+    seam:&BTreeMap<[usize;2],i8>,domain:Domain,max_depth:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
     let extra=array(&row["newVerticesMetres"])?;
     let new_faces=array(&row["triangles"])?;
     let vertices=base_points.len().checked_add(extra.len()).ok_or("E_LIMIT: exact hidden patch vertices")?;
@@ -310,10 +385,12 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
     let (pairs,hits)=mesh.surface_intersections(&incidence,p.pairs,1,b,c)?;
     b.release(mesh.resident_bytes());drop(mesh);
     if !hits.is_empty(){return Ok(None);}
-    let Some((shells,face_shells))=connected_shells(&compact,&incidence,domain,topology[0],allow_voids,p,b,c)? else{return Ok(None);};
+    let Some((shells,face_shells))=connected_shells(&compact,&incidence,domain,topology[0],max_depth,p,b,c)? else{return Ok(None);};
     let volume=finite(shells.iter().map(|s|s.normalized_volume).sum::<f64>())?;
     if volume<p.minimum_component_volume{return Ok(None);}
-    Ok(Some(Mesh{vertices:compact,faces:incidence,face_sources:origin,normals,topology,pairs,shells,face_shells,
+    let forest_digest=if max_depth>1{forest_signature(&shells,&incidence,b,c)?}else{String::new()};
+    b.reserve(u64::try_from(forest_digest.len())?.checked_add(128).ok_or("E_LIMIT: actual shell topology digest retention")?)?;
+    Ok(Some(Mesh{vertices:compact,faces:incidence,face_sources:origin,normals,topology,pairs,shells,face_shells,forest_digest,
         volume:finite(volume*domain.size*domain.size*domain.size)?,normalized_volume:volume}))
 }
 
@@ -321,7 +398,8 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
     p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         if spec.as_object().is_none_or(|x|x.len()!=5){return Err("E_SCOPE: exact source-bound hidden topology family".into());}
-        let allow_voids=spec["schema"]==HIDDEN_CAVITY_FAMILY;
+        let max_depth=if spec["schema"]==HIDDEN_LAMINAR_FAMILY{usize::MAX}
+            else if spec["schema"]==HIDDEN_CAVITY_FAMILY{1}else{0};
         let component=&extracted["component"];
         let baseline=request_digest(component,frame,b,c)?;
         if digest(&spec["baseBindingGeometryDigest"])?!=baseline{return Err("E_BINDING: signed hidden topology must target the exact freshly fitted geometry".into());}
@@ -365,7 +443,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
             if !seen.insert(id.clone()){return Err("E_SCOPE: duplicate topology candidate identity".into());}
             let prior=b.live_bytes;
             let candidate=(||->Result<Option<(Mesh,Value,Value,Value,Value)>>{
-                let Some(mesh)=proposed(row,&base_points,&base_faces,&replacement,&permitted,&seam,domain,allow_voids,p,b,c)? else{return Ok(None);};
+                let Some(mesh)=proposed(row,&base_points,&base_faces,&replacement,&permitted,&seam,domain,max_depth,p,b,c)? else{return Ok(None);};
                 let h=Bvh::build(mesh.faces.len(),8,|i|Ok(mesh.faces[i].map(|v|mesh.vertices[v])),b,c)?;
                 let Some(common)=original_checks(&h,Some(&reference),Some(&mesh.face_sources),base,domain,limit,b,c)? else{return Ok(None);};
                 let support=if mesh.shells.len()>1{
@@ -375,7 +453,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                 }else{Value::Null};
                 let extra=original_checks(&h,None,None,selection,domain,limit,b,c)?.unwrap_or(Value::Null);
                 let interior=if mesh.cavities()>0&&!extra.is_null(){
-                    let actual=cavity_capture_sources(&h,&mesh,selection,domain,limit,p,b,c)?.unwrap_or(Value::Null);
+                    let actual=nested_capture_sources(&h,&mesh,selection,domain,limit,p,b,c)?.unwrap_or(Value::Null);
                     b.reserve(crate::native_program::value_bytes(&actual,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
                     actual
                 }else{json!([])};
@@ -385,10 +463,12 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
             let Some((mesh,common,extra,support,interior))=candidate? else{
                 outcomes.push(json!({"id":id,"state":"incompatible-topology-or-base-originals"}));continue;};
             let topology=mesh.signature();
-            valid_topologies.insert(topology);
+            valid_topologies.insert(topology.clone());
             let compatible=!extra.is_null();
-            outcomes.push(json!({"id":id,"state":if !compatible{"incompatible-selection-originals"}else if interior.is_null(){"compatible-awaiting-independent-cavity-originals"}else{"compatible"},
-                "topology":mesh.topology,"cavityCount":topology.1,"checkedPairCount":mesh.pairs,"worldSignedVolume":mesh.volume}));
+            outcomes.push(json!({"id":id,"state":if !compatible{"incompatible-selection-originals"}else if interior.is_null()&&max_depth>1{"compatible-awaiting-independent-nested-originals"}
+                else if interior.is_null(){"compatible-awaiting-independent-cavity-originals"}else{"compatible"},
+                "topology":mesh.topology,"cavityCount":topology.1,"materialIslandCount":mesh.islands(),
+                "laminarTopologyDigest":if mesh.forest_digest.is_empty(){None}else{Some(mesh.forest_digest.as_str())},"checkedPairCount":mesh.pairs,"worldSignedVolume":mesh.volume}));
             if compatible{
                 accepted+=1;
                 if accepted==1&&!interior.is_null(){
@@ -407,12 +487,16 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                 }else if let Some((_,_,_,_,_,_,bytes))=winner.take(){b.release(bytes);}
             }else{rejected_topologies.insert(topology);}
         }
-        let distinguish=winner.as_ref().is_some_and(|(_,mesh,_,_,_,_,_)|rejected_topologies.iter().any(|z|*z!=mesh.signature()));
+        let distinguish=winner.as_ref().is_some_and(|(_,mesh,_,_,_,_,_)|{
+            let signature=mesh.signature();
+            rejected_topologies.iter().any(|z|z!=&signature)
+        });
         let selected=if distinguish{
             let (id,mesh,mut common,mut extra,support,interior,_)=winner.ok_or("E_INVARIANT: directly distinguished hidden topology")?;
             if mesh.cavities()>0{
                 b.reserve(crate::native_program::value_bytes(&interior,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
-                common["originalCavityInteriorWitnesses"]=interior.clone();
+                common["originalCavityInteriorWitnesses"]=interior["cavities"].clone();
+                if mesh.islands()>0{common["originalNestedIslandExteriorWitnesses"]=interior["islands"].clone();}
             }
             install(extracted,mesh,&id,&baseline,support,interior,b,c)?;
             let rays=array(&extra["originalHeldoutRays"])?.len();
@@ -475,12 +559,17 @@ fn install(extracted:&mut Value,mesh:Mesh,id:&str,baseline:&str,support:Value,in
             b.charge(64,c)?;
             b.reserve(u64::try_from(shell.faces.len())?.checked_mul(48).and_then(|n|n.checked_add(1024))
                 .ok_or("E_LIMIT: retained nested shell face scope")?)?;
-            assembly.push(json!({"shellIndex":i,"parentExteriorShellIndex":shell.parent,"candidateFaceIndices":shell.faces,
-                "boundaryRole":if shell.parent.is_some(){"negative-cavity"}else{"positive-material-exterior"},
+            let negative=shell.depth%2==1;
+            assembly.push(json!({"shellIndex":i,"parentShellIndex":shell.parent,"nestingDepth":shell.depth,
+                "parentExteriorShellIndex":if negative{shell.parent}else{None},
+                "parentCavityShellIndex":if negative{None}else{shell.parent},"candidateFaceIndices":shell.faces,
+                "boundaryRole":if negative{"negative-cavity"}else if shell.depth>0{"positive-material-island"}else{"positive-material-exterior"},
                 "baseOriginalPartitions":support[i]}));
         }
         if let Some(fields)=evidence.as_object_mut(){fields.remove("separateMeasuredShells");}
-        evidence["nestedMeasuredMaterialAssembly"]=json!({"shells":assembly,"cavityInteriorOriginalWitnesses":interior,
+        evidence["nestedMeasuredMaterialAssembly"]=json!({"shells":assembly,"cavityInteriorOriginalWitnesses":interior["cavities"],
+            "materialIslandOriginalWitnesses":interior["islands"],
+            "laminarTopologyDigest":if mesh.forest_digest.is_empty(){None}else{Some(mesh.forest_digest.as_str())},
             "standaloneShellReadback":false,"canonicalMutation":false,"materialRule":"oriented-nonzero-winding"});
     }else if mesh.shells.len()>1{
         let mut separated=Vec::new();
@@ -520,6 +609,7 @@ fn install(extracted:&mut Value,mesh:Mesh,id:&str,baseline:&str,support:Value,in
     let report=&mut extracted["report"];
     report["vertices"]=json!(v);report["faces"]=json!(f);
     report["cavityCount"]=json!(mesh.cavities());
+    report["materialIslandCount"]=json!(mesh.islands());
     report["materialComponents"]=json!(mesh.topology[0].saturating_sub(mesh.cavities()));
     report["connectedComponents"]=json!(mesh.topology[0]);report["boundaryLoops"]=json!(mesh.topology[1]);report["genusSum"]=json!(mesh.topology[2]);
     report["worldVolume"]=json!(mesh.volume);report["exactSelfIntersectionPairChecks"]=json!(mesh.pairs);
@@ -542,11 +632,11 @@ mod future_distinct_topology_fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let mut p=Policy::read(&tests::policy())?;p.minimum_component_volume=1e-8;
         let domain=Domain{origin:[0.;3],size:1.};
-        let (shells,face_shells)=connected_shells(&points,&faces,domain,2,false,&p,&mut b,&c)?
+        let (shells,face_shells)=connected_shells(&points,&faces,domain,2,0,&p,&mut b,&c)?
             .ok_or("E_FIXTURE: two independently separated shells")?;
         assert_eq!(face_shells,[0,0,0,0,1,1,1,1]);
         let mesh=Mesh{vertices:points,faces:faces.clone(),face_sources:(0..8).map(Some).collect(),
-            normals:vec![],topology:[2,0,0],pairs:0,volume:0.,normalized_volume:0.,shells,face_shells};
+            normals:vec![],topology:[2,0,0],pairs:0,volume:0.,normalized_volume:0.,shells,face_shells,forest_digest:String::new()};
         let h=Bvh::build(faces.len(),8,|f|Ok(faces[f].map(|i|mesh.vertices[i])),&mut b,&c)?;
         let ray=|x,source,heldout|Sample{source,heldout,pixel:7,point:[x,0.14,0.2],
             depth_camera:Some([x,0.14,-1.]),sigma:0.0001,normal:[0.,0.,-1.],area:1.,weight:1.};
@@ -559,7 +649,7 @@ mod future_distinct_topology_fixtures{
         assert_eq!(sources[1],(BTreeSet::from([2]),BTreeSet::from([3])));
         let mut nested=tetra([0.1,0.1,0.1],0.7).to_vec();
         nested.extend(tetra([0.24,0.23,0.22],0.09));
-        assert!(connected_shells(&nested,&faces,domain,2,false,&p,&mut b,&c)?.is_none());
+        assert!(connected_shells(&nested,&faces,domain,2,0,&p,&mut b,&c)?.is_none());
         Ok(())
     }
 
@@ -626,6 +716,83 @@ mod future_distinct_topology_fixtures{
         wrong["alternatives"][1]["triangles"]=json!(std::iter::once(faces[2])
             .chain(faces.iter().map(|f|f.map(|v|v+8))).collect::<Vec<_>>());
         assert!(apply(&mut original.clone(),&wrong,&base,&selection,domain,&frame,&p,&mut b,&c)?["selectedCandidate"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn contained_positive_island_needs_independent_views_from_the_actual_adjacent_void()->Result<()>{
+        fn cube(lo:f64,hi:f64)->[Point;8]{
+            [[lo,lo,lo],[hi,lo,lo],[hi,hi,lo],[lo,hi,lo],
+             [lo,lo,hi],[hi,lo,hi],[hi,hi,hi],[lo,hi,hi]]
+        }
+        let faces=[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],
+                   [1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]];
+        let original=json!({"component":{"id":"fixture","vertices":cube(0.1,0.9),"triangles":faces,"faceLabels":vec!["body";12],
+            "reconstructionEvidence":{"faceState":(0..12).map(|i|if i<2{"measured-first-hit-fit"}else{"constructed-completion"}).collect::<Vec<_>>(),
+                "faceCells":(0..12).collect::<Vec<_>>(),"measuredFitFaceCorrespondence":{"hits":[{"face":0,"source":0,"pixel":7}]}}},"report":{}});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let frame=json!("registered");
+        let pin=request_digest(&original["component"],&frame,&mut b,&c)?;
+        let mut negative=vec![faces[2]];
+        negative.extend(faces.iter().map(|&[a,b,d]|[a+8,d+8,b+8]));
+        let mut nested=negative.clone();
+        nested.extend(faces.iter().map(|f|f.map(|v|v+16)));
+        let depth=|source,heldout,origin,point|Sample{source,heldout,pixel:7,point,depth_camera:Some(origin),
+            sigma:0.0001,normal:[0.,0.,1.],area:1.,weight:1.};
+        let base=Evidence{samples:vec![depth(0,false,[0.61,0.41,-0.5],[0.61,0.41,0.1]),
+            depth(1,true,[0.58,0.41,-0.5],[0.58,0.41,0.1])],rays:vec![],reports:vec![]};
+        let report=|source|json!({"source":source,"state":"source-asserted-measured","partition":"heldout",
+            "sourceGroup":format!("group-{source}"),"sha256":format!("{source:064x}"),
+            "independentCaptureScope":{"sourceWork":format!("work-{source}"),"captureLineage":[format!("capture-{source}")]}});
+        let mut selection=Evidence{samples:vec![depth(2,true,[0.31,0.29,0.45],[0.31,0.29,0.2]),
+            depth(3,true,[0.35,0.28,0.66],[0.35,0.28,0.2]),depth(4,true,[0.49,0.46,0.31],[0.49,0.46,0.42])],
+            rays:vec![],reports:vec![report(2),report(3),report(4)]};
+        let nested_points=cube(0.2,0.8).into_iter().chain(cube(0.42,0.58)).collect::<Vec<_>>();
+        let spec=json!({"schema":HIDDEN_LAMINAR_FAMILY,"baseBindingGeometryDigest":pin,"replaceFaces":[2],
+            "selectionDepthSources":[2,3,4,5],"alternatives":[
+                {"id":"cavity","newVerticesMetres":cube(0.2,0.8),"triangles":negative},
+                {"id":"island","newVerticesMetres":nested_points,"triangles":nested}]});
+        let domain=Domain{origin:[0.;3],size:1.};
+        let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(3.);
+        p.vertices=100;p.faces=100;p.pairs=10000;
+        let mut actual=original.clone();
+        let pending=apply(&mut actual,&spec,&base,&selection,domain,&frame,&p,&mut b,&c)?;
+        assert!(pending["selectedCandidate"].is_null());
+        assert_eq!(pending["candidateAlternatives"][1]["state"],"compatible-awaiting-independent-nested-originals");
+        assert_eq!(actual,original);
+        // From inside solid the view to the island's upper exterior wall is
+        // back-facing. An accepted negative cavity must not legitimize it.
+        selection.samples.push(depth(5,true,[0.53,0.46,0.53],[0.53,0.46,0.58]));
+        selection.reports.push(report(5));
+        assert!(apply(&mut actual,&spec,&base,&selection,domain,&frame,&p,&mut b,&c)?["selectedCandidate"].is_null());
+        assert_eq!(actual,original);
+        selection.samples[3]=depth(5,true,[0.53,0.46,0.67],[0.53,0.46,0.58]);
+        let selection_result=apply(&mut actual,&spec,&base,&selection,domain,&frame,&p,&mut b,&c)?;
+        assert_eq!(selection_result["selectedCandidate"],"island");
+        assert_eq!(actual["report"]["cavityCount"],1);
+        assert_eq!(actual["report"]["materialIslandCount"],1);
+        assert_eq!(actual["report"]["materialComponents"],2);
+        let assembly=&actual["component"]["reconstructionEvidence"]["nestedMeasuredMaterialAssembly"];
+        assert_eq!(assembly["shells"][1]["parentExteriorShellIndex"],0);
+        assert_eq!(assembly["shells"][2]["parentCavityShellIndex"],1);
+        assert_eq!(assembly["shells"][2]["boundaryRole"],"positive-material-island");
+        let candidate_points=array(&actual["component"]["vertices"])?;
+        let candidate_faces=array(&actual["component"]["triangles"])?;
+        let mut points=Vec::new();let mut parsed=Vec::new();
+        for p in candidate_points{points.push(vector(p)?);}
+        for f in candidate_faces{parsed.push(indices(f,points.len())?);}
+        let mut decoded=parsed.iter().map(|&f|f.map(|i|points[i])).collect::<Vec<_>>();
+        let witness=&actual["closedDepthWitness"];
+        let reopened=extract::observe_reopened_depth(witness,&decoded,&mut b,&c)?;
+        assert_eq!(reopened["verifiedOriginalCavityCameraLocations"],2);
+        assert_eq!(reopened["verifiedOriginalIslandCameraLocations"],2);
+        decoded.truncate(24);
+        assert!(extract::observe_reopened_depth(witness,&decoded,&mut b,&c).is_err());
+        parsed.reverse();
+        let (shells,_)=connected_shells(&points,&parsed,domain,3,usize::MAX,&p,&mut b,&c)?
+            .ok_or("E_FIXTURE: exact reordering of the laminar shell set")?;
+        assert_eq!(assembly["laminarTopologyDigest"],json!(forest_signature(&shells,&parsed,&mut b,&c)?));
+        assert!(connected_shells(&points,&parsed,domain,3,1,&p,&mut b,&c)?.is_none());
         Ok(())
     }
 

@@ -6,6 +6,7 @@ use sha2::{Digest,Sha256};
 const LOCAL_VECTOR_FAMILY:&str="asterion.hidden-solid-displacement-families/1";
 const HIDDEN_TOPOLOGY_FAMILY:&str="asterion.hidden-solid-topology-families/1";
 const HIDDEN_CAVITY_FAMILY:&str="asterion.hidden-solid-cavity-families/1";
+const HIDDEN_LAMINAR_FAMILY:&str="asterion.hidden-solid-laminar-families/1";
 pub(super) const SHELL_RAYS:[Point;6]=[[1.,0.4375,0.3125],[0.25,1.,-0.1875],[-0.625,0.375,1.],
     [-1.,0.1875,-0.3125],[0.3125,-1.,0.5625],[0.1875,0.625,-1.]];
 #[path="owned_poisson_completion_topology.rs"]mod topology;
@@ -22,12 +23,12 @@ use extract::{checked_depth_hit,DepthHit};
 pub(super) fn split(
     evidence:&mut Evidence,spec:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Evidence>{
-    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY)
+    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY&&spec["schema"]!=HIDDEN_LAMINAR_FAMILY)
         ||p.closed_heldout_first_hit_sigma.is_none(){
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
     let indices=array(&spec["selectionDepthSources"])?;
-    if spec["schema"]==HIDDEN_CAVITY_FAMILY&&indices.len()<2{
+    if (spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY)&&indices.len()<2{
         return Err("E_EVIDENCE: enclosed void comparison requires two separately enrolled selecting originals".into());
     }
     let mut ids=BTreeSet::new();
@@ -230,7 +231,7 @@ pub(super) fn apply(
     extracted:&mut Value,spec:&Value,base_evidence:&Evidence,selection:&Evidence,domain:Domain,frame:&Value,
     p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Value>{
-    if spec["schema"]==HIDDEN_TOPOLOGY_FAMILY||spec["schema"]==HIDDEN_CAVITY_FAMILY{return topology::apply(extracted,spec,base_evidence,selection,domain,frame,p,b,c);}
+    if spec["schema"]==HIDDEN_TOPOLOGY_FAMILY||spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY{return topology::apply(extracted,spec,base_evidence,selection,domain,frame,p,b,c);}
     b.with_live_scope(|b|{
         let component=&extracted["component"];
         let baseline_rows=array(&component["vertices"])?;

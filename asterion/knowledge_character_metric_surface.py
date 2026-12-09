@@ -271,6 +271,7 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
     schemas={"asterion.character-hidden-metric-displacement-families/1":vector_keys,
         "asterion.character-hidden-metric-topology-families/1":topology_keys,
         "asterion.character-hidden-metric-cavity-families/1":topology_keys,
+        "asterion.character-hidden-metric-laminar-families/1":topology_keys,
         "asterion.character-hidden-metric-completions/1":scalar_keys}
     schema=raw.get("schema")
     if not isinstance(schema,str) or set(raw)!=schemas.get(schema):
@@ -303,10 +304,14 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
             or len(set(selection))!=len(selection) or len(selection)>=len(heldout)):
         fail(fault,"Hidden selection requires distinct enrolled held-out originals and must leave an independent base held-out original")
     depth_indices=[heldout[root] for root in selection]
-    if schema in ("asterion.character-hidden-metric-topology-families/1","asterion.character-hidden-metric-cavity-families/1"):
-        cavity=schema=="asterion.character-hidden-metric-cavity-families/1"
-        if cavity and len(depth_indices)<2:
-            fail(fault,"Enclosed void comparison requires at least two separately enrolled selecting originals")
+    topology_schemas={
+        "asterion.character-hidden-metric-topology-families/1":"asterion.hidden-solid-topology-families/1",
+        "asterion.character-hidden-metric-cavity-families/1":"asterion.hidden-solid-cavity-families/1",
+        "asterion.character-hidden-metric-laminar-families/1":"asterion.hidden-solid-laminar-families/1"}
+    if schema in topology_schemas:
+        nested=schema!="asterion.character-hidden-metric-topology-families/1"
+        if nested and len(depth_indices)<2:
+            fail(fault,"Nested material comparison requires at least two separately enrolled selecting originals")
         pin=raw["baseBindingGeometryDigest"]
         indices=raw["replaceFaces"]
         rows=raw["alternatives"]
@@ -332,8 +337,7 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
                 fail(fault,"Alternate topology vertices must stay in the registered reconstruction domain")
             seen.add(row["id"])
             alternatives.append({"id":row["id"],"newVerticesMetres":points,"triangles":deepcopy(row["triangles"])})
-        return {"schema":"asterion.hidden-solid-cavity-families/1" if cavity else "asterion.hidden-solid-topology-families/1",
-            "baseBindingGeometryDigest":pin,
+        return {"schema":topology_schemas[schema],"baseBindingGeometryDigest":pin,
             "replaceFaces":indices[:],"alternatives":alternatives,"selectionDepthSources":depth_indices}
     if schema=="asterion.character-hidden-metric-displacement-families/1":
         rows,variants=raw["supports"],raw["alternatives"]
@@ -453,8 +457,8 @@ def prepare_metric_surface(source, identity, form, authorized):
                 fail(fault,"Registered bare configuration must carry its exact signed digest")
             scope["registeredConfigurationSha256"]=configuration
         completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size,p["maximumLabelBytes"])
-        if (completion is not None and completion["schema"] in ("asterion.hidden-solid-topology-families/1","asterion.hidden-solid-cavity-families/1")
-                and (components is not None or genus is not None)):
+        if (completion is not None and completion["schema"] in ("asterion.hidden-solid-topology-families/1","asterion.hidden-solid-cavity-families/1",
+                    "asterion.hidden-solid-laminar-families/1") and (components is not None or genus is not None)):
             fail(fault,"Do not assert a topology before comparing independently evidenced hidden alternatives")
         prepared[key]={"scope":scope,"originals":entries,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
