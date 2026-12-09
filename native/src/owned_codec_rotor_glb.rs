@@ -512,6 +512,35 @@ mod spatial_fixtures{
             "maximumPositionErrorMetres":0.025,"maximumAngleErrorRadians":0.02,"maximumKeys":256})
     }
     #[test]
+    fn spatial_glb_keeps_the_actual_moving_camera_lens_with_its_independent_rigid_carrier()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<30,1<<30);
+        let mut scene=fixture();
+        let time=|n,d|json!({"numerator":n,"denominator":d});
+        scene["explicitNativeViewCamera"]=json!({"width":160,"height":100,"camera":{
+            "position":[0.,2.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+            "projection":"perspective","verticalFovDegrees":52.,"near":0.1,"far":100.},
+            "dolly":{"schema":"asterion.native-camera-transform-track/1","interpolation":"step",
+                "times":[time(0,1),time(1,2),time(1,1)],"positions":[[0.,2.,3.],[1.,2.,3.],[2.,2.,3.]],
+                "orientations":[[0.,0.,0.,1.],[0.,0.,0.,1.],[0.,0.,0.,1.]],
+                "verticalFovDegrees":[52.,48.,40.]}});
+        let (bytes,evidence)=encode_spatial(&scene,&Value::Null,&policy(),&mut b,&c)?;
+        let proof=&evidence["spatialRigidConventionalObservation"];
+        assert_eq!(proof["glbBytesVerified"],true);
+        assert_eq!(evidence["productionCameraObservation"]["actualStandardPerspectiveFieldChannel"],true);
+        let actual=super::super::direct_light_glb::document(&bytes,&mut b,&c)?;
+        let lens=super::super::view_camera_glb::read_scene_camera(&actual,&bytes,0,&c)?.unwrap();
+        assert_eq!(lens["decodedPerspectiveFieldKeysRadians"].as_array().unwrap().len(),3);
+        let reopened=decode_carrier(&scene,&bytes,"body",256,true,&mut b,&c)?;
+        assert!(reopened["keys"].as_array().unwrap().len()>3);
+        let mut wrong=actual.clone();
+        let lane=wrong["animations"][0]["channels"].as_array_mut().unwrap().iter_mut().find(|row|
+            row["target"]["extensions"]["KHR_animation_pointer"]["pointer"]=="/cameras/0/perspective/yfov").unwrap();
+        lane["target"]["extensions"]["KHR_animation_pointer"]["pointer"]=json!("/cameras/0/perspective/near");
+        assert!(super::super::view_camera_glb::read_scene_camera(&wrong,&bytes,0,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn spatial_glb_reopens_both_standard_transform_accessors_and_preserves_other_geometry(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<29);
         let scene=fixture();let signed=policy();
