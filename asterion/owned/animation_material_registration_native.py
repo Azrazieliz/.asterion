@@ -1,7 +1,7 @@
 """Lossless registration of grant-resolved isolated E04 layer originals.
 
-Only exact observed planar raster lattice isometries are admitted. This does
-not infer a camera view, synthesize unseen paint, or transfer an identity.
+Only exact measured planar maps whose grid lands on observed original
+texels are admitted. No novel view, unseen paint, or identity is inferred.
 """
 from __future__ import annotations
 
@@ -139,26 +139,33 @@ def _projective_capture_sampler(row,observed,target,budget):
     x0,y0=target[:2]
     # Normalize denominator to one at the top-left target anchor. That point
     # must be observed and therefore cannot be a projective pole.
-    equations=[]
-    for (x,y),(u,v) in fit:
-        x-=x0;y-=y0
-        equations.append(list(map(Fraction,(x,y,1,0,0,0,-u*x,-u*y,u))))
-        equations.append(list(map(Fraction,(0,0,0,x,y,1,-v*x,-v*y,v))))
-    budget.charge(work=64*len(equations))
-    for k in range(8):
-        pivot=next((i for i in range(k,len(equations)) if equations[i][k]),None)
-        if pivot is None:
-            _fail("Measured fit landmarks do not identify a unique projective map")
-        equations[k],equations[pivot]=equations[pivot],equations[k]
-        factor=equations[k][k]
-        equations[k]=[q/factor for q in equations[k]]
-        for i,eq in enumerate(equations):
-            budget.charge(work=10)
-            if i!=k and eq[k]:
-                equations[i]=[a-eq[k]*b for a,b in zip(eq,equations[k],strict=True)]
-    if any(eq[-1] for eq in equations[8:]):
-        _fail("Measured fit anchors disagree on the actual source perspective")
-    a,b,u,c,d,v,f,g=(eq[-1] for eq in equations[:8])
+    # Bounded exact arithmetic can retain both old and newly eliminated
+    # row objects at once; admit them before creating the Fraction matrix.
+    temporary=2*len(fit)*9*1024
+    budget.charge(reserve=temporary)
+    try:
+        equations=[]
+        for (x,y),(u,v) in fit:
+            x-=x0;y-=y0
+            equations.append(list(map(Fraction,(x,y,1,0,0,0,-u*x,-u*y,u))))
+            equations.append(list(map(Fraction,(0,0,0,x,y,1,-v*x,-v*y,v))))
+        budget.charge(work=64*len(equations))
+        for k in range(8):
+            pivot=next((i for i in range(k,len(equations)) if equations[i][k]),None)
+            if pivot is None:
+                _fail("Measured fit landmarks do not identify a unique projective map")
+            equations[k],equations[pivot]=equations[pivot],equations[k]
+            factor=equations[k][k]
+            equations[k]=[q/factor for q in equations[k]]
+            for i,eq in enumerate(equations):
+                budget.charge(work=10)
+                if i!=k and eq[k]:
+                    equations[i]=[a-eq[k]*b for a,b in zip(eq,equations[k],strict=True)]
+        if any(eq[-1] for eq in equations[8:]):
+            _fail("Measured fit anchors disagree on the actual source perspective")
+        a,b,u,c,d,v,f,g=(eq[-1] for eq in equations[:8])
+    finally:
+        budget.release(temporary)
     if not (f or g):
         _fail("An affine capture should use the existing affine evidence contract")
     u-=a*x0+b*y0;v-=c*x0+d*y0
