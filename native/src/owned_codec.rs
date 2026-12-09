@@ -1118,6 +1118,7 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
     Ok(json!({"nativeRGBInterfaceLawDeclared":transmits,"nativeDiffuseReflectorDeclared":reflects,
         "nativeDirectionalVisibilityRequested":!view.is_null(),"nativeDiffuseEnvironmentRequested":sampled_environment,
         "nativeAreaEmissionTransportRequested":area,"nativeReflectedLightRequested":bounce,
+        "nativeMaximumDiffuseBounces":bounce.then_some(view["maximumDiffuseBounces"].as_u64().unwrap_or(1)),
         "representedByOrdinaryGlb":false,"scope":"native light-transport declarations only; conventional geometry can remain independently editable"}))
 }
 pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{

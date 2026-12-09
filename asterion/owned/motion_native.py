@@ -94,6 +94,7 @@ def mechanical_schema(limits):
         "angularSamples":{"enum":[1,4,8,16]},
         "allowScalarAlphaTransmission":{"type":"boolean"},"allowRGBSurfaceTransmission":{"type":"boolean"},
         "includeEmissiveSurfaces":{"type":"boolean"},"diffuseReflectionSamples":{"enum":[4,8,16]},
+        "maximumDiffuseBounces":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
         "diffuseEnvironment":object_schema({"schema":{"const":"asterion.native-cosine-sampled-diffuse-environment/1"},
             "worldUp":vector(3),"skyRadiance":vector(3),"groundRadiance":vector(3),
             "samples":{"type":"integer","minimum":4,"maximum":128,"maxDigits":3}})})

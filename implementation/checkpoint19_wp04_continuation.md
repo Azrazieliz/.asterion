@@ -3978,3 +3978,14 @@ It requires a calibrated signal margin at each one-sided tangent,
 and never bridges a depth jump or treats inferred depth as a new
 measured edge. Conventional first-hit, free-space and decoded
 geometry observations still own acceptance.
+
+### Actual finite multi-bounce native diffuse transport
+
+A separately signed native depth gate can now follow further
+Lambertian reflections through real posed triangles, the original
+alpha/interface laws and sensed area or directional sources. An
+iterative, budgeted path stack accumulates actual sampled
+throughput. Existing one-bounce behavior is preserved. The future
+two-wall fixture distinguishes one and two reflected contributions
+with analytically separate expected values. Conventional geometry
+does not claim these native optical effects are portable.
