@@ -87,7 +87,7 @@ def motion_source_functions(namespace,plan,operations):
     companion_root=G(stereo_pin,"/companionRoot",None)
     stereo_point=Q("eq",G(stereo_pin,"/kind",None),C("stereo-world-point"))
     view_ref=V("viewRef")
-    fixed_hinge=Q("in",G(V("row"),"/domain/quantity",None),C(["component-hinge-angle","joint-hinge-angle"]))
+    fixed_hinge=Q("in",G(V("row"),"/domain/quantity",None),C(["component-hinge-angle","joint-hinge-angle","relative-joint-hinge-angle"]))
     fixed_pointer=G(view_ref,"/kinematicBindingPointer",None)
     observed_view=L([
         ("candidates",Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),G(view_ref,"/root")))),
@@ -133,7 +133,7 @@ def motion_source_functions(namespace,plan,operations):
             Q("eq",G(V("observed"),"/sourceRoots"),List(G(stereo_pin,"/sourceRoot"),companion_root)),
             Q("eq",G(V("observed"),"/forceEvidence"),C(False)),Q("eq",G(V("observed"),"/canonicalMutation"),C(False)),
             T(fixed_hinge,Both(Q("eq",stereo_point,C(False)),Q("eq",G(V("row"),"/kind"),C("finite-observed-field")),
-                Q("eq",G(V("observed"),"/fixedHingeWitness/state",None),C("verified-original-fixed-hinge-binding"))),C(True))),
+                Q("in",G(V("observed"),"/fixedHingeWitness/state",None),C(["verified-original-fixed-hinge-binding","verified-original-relative-joint-binding"]))),C(True))),
             Merge(V("row"),T(fixed_hinge,R(domain=G(V("observed"),"/fixedHingeDomain")),C({})),
                 R(samples=G(V("observed"),"/samples"),phaseOrigin=G(V("observed"),"/phaseOrigin"),
                 representation=C("native-3d"),originalInterpolation=C("LINEAR"),

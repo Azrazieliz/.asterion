@@ -15,6 +15,7 @@ KIND="native-finite-spatial-motion"
 TASK="native-finite-spatial-motion-task"
 HINGE="component-hinge-angle"
 JOINT_HINGE="joint-hinge-angle"
+RELATIVE_HINGE="relative-joint-hinge-angle"
 
 
 def clip_slot(*,additional=False):
@@ -57,7 +58,8 @@ def build(namespace,plan,operations):
     clip_response=V("sample")
     selected=Filter(G(clip_response,"/supportedSegments"),Both(Q("gt",G(row,"/end"),start),Q("lt",G(row,"/start"),end)))
     parts=G(scene,"/components")
-    on_joint=Q("eq",g(clip_response,"/domain/quantity"),C(JOINT_HINGE))
+    on_joint=Q("in",g(clip_response,"/domain/quantity"),C([JOINT_HINGE,RELATIVE_HINGE]))
+    relative_joint=Q("eq",g(clip_response,"/domain/quantity"),C(RELATIVE_HINGE))
     joints=T(Q("eq",g(scene,"/joints"),C(None)),C([]),G(scene,"/joints"))
     signed_target=T(on_joint,g(clip_response,"/domain/joint"),g(clip_response,"/domain/component"))
     selected_target=T(Q("eq",V("requestedTarget"),C("")),signed_target,
@@ -90,7 +92,7 @@ def build(namespace,plan,operations):
     translation=Map(plot,L([("point",G(row,"/value"))],
         Map(Range(C(0),C(3)),A("add",At(rest,xyz),At(V("point"),xyz)),"xyz")))
     frame_domain=G(V("sampled"),"/domain")
-    angular=Q("in",G(frame_domain,"/quantity"),C([HINGE,JOINT_HINGE]))
+    angular=Q("in",G(frame_domain,"/quantity"),C([HINGE,JOINT_HINGE,RELATIVE_HINGE]))
     signed_axis=V("signedAxis")
     axis_norm=lambda axis:Fold(Range(C(0),C(3)),C(0.0),
         A("add",V("acc"),A("mul",At(axis,V("lane")),At(axis,V("lane")))),"lane")
@@ -116,7 +118,7 @@ def build(namespace,plan,operations):
         A("abs",A("sub",At(G(joint_frame,"/axis"),row),At(signed_axis,row))),C(1e-8)))
     def in_limits(value):
         return Both(Q("ge",value,At(joint_limits,C(0))),Q("le",value,At(joint_limits,C(1))))
-    joint_scope=Both(Q("eq",g(output_component,"/rotation"),C(None)),
+    joint_scope=Both(T(relative_joint,Q("eq",root_joint,C(False)),C(True)),Q("eq",g(output_component,"/rotation"),C(None)),
         T(Both(Q("eq",Len(joint_axis),C(3)),Q("eq",Len(signed_axis),C(3))),same_axis,C(False)),
         T(Q("eq",Len(joint_limits),C(2)),Both(in_limits(joint_rest),
             every(plot,in_limits(absolute_joint_angle(row)))),C(False)))
@@ -155,11 +157,13 @@ def build(namespace,plan,operations):
                         ("sineScale",A("div",A("sin",V("halfAngle")),A("sqrt",axis_norm(signed_axis))))],
         mul(List(*(A("mul",lane(signed_axis,i),V("sineScale")) for i in range(3)),
                  A("cos",V("halfAngle"))),T(on_joint,C([0,0,0,1]),rest_quaternion))))
-    motion_kind=T(on_joint,T(root_joint,C("kinematic-fixed-root-joint-hinge"),C("kinematic-stationary-chain-joint-hinge")),
+    motion_kind=T(on_joint,T(relative_joint,C("kinematic-measured-parent-relative-joint-hinge"),
+        T(root_joint,C("kinematic-fixed-root-joint-hinge"),C("kinematic-stationary-chain-joint-hinge"))),
         T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only")))
     channel=Merge(R(target=R(kind=T(on_joint,C("joint"),C("component")),id=target),path=T(angular,C("rotation"),C("translation")),
         interpolation=C("LINEAR"),samples=T(angular,rotation,translation)),
-        T(on_joint,R(nativeBinding=T(root_joint,C("observed-root-joint-skin"),C("observed-stationary-joint-skin"))),C({})))
+        T(on_joint,R(nativeBinding=T(relative_joint,C("observed-relative-joint-skin"),
+            T(root_joint,C("observed-root-joint-skin"),C("observed-stationary-joint-skin")))),C({})))
     source_pin=R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),operation=C(SAMPLE),system=G(V("sampled"),"/system"))
     tracks=V("tracks")
     first=At(tracks,C(0))
@@ -220,7 +224,7 @@ def build(namespace,plan,operations):
             T(angular,angular_domain,Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),
                 Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]]))))),
             C(True),"compatible original translation or signed bounded fixed hinge in the exact scene frame and clock")),
-    ],R(knots=V("knots"),sampled=V("sampled"),channel=channel,pin=source_pin,interpretation=motion_kind,stationaryAncestors=ancestors))
+    ],R(knots=V("knots"),sampled=V("sampled"),channel=channel,pin=source_pin,interpretation=motion_kind,stationaryAncestors=T(relative_joint,C([]),ancestors)))
     f["finite.observe-track"]={"parameters":["driver","requestedSystem","requestedTarget","sourceScene","start","end"],"body":track}
     f["finite.read-authority"]={"parameters":["driver","system"],"body":admitted(actual_ordinary(C([]),V("system")))}
     setup=[

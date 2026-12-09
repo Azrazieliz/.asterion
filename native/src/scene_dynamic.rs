@@ -224,8 +224,9 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         if node>=nodes.len(){return Err("E_SCOPE: retained channel node".into());}
         let observed_root=row["nativeBinding"]=="observed-root-joint-skin";
         let observed_chain=row["nativeBinding"]=="observed-stationary-joint-skin";
-        if (observed_root||observed_chain)
-            &&(node<joint_start||property!=Property::Rotation||nodes[node].parent.is_none()==observed_chain||row["interpolation"]!="LINEAR"){
+        let observed_relative=row["nativeBinding"]=="observed-relative-joint-skin";
+        if (observed_root||observed_chain||observed_relative)
+            &&(node<joint_start||property!=Property::Rotation||nodes[node].parent.is_none()!=observed_root||row["interpolation"]!="LINEAR"){
             return Err("E_SCOPE: an observed finite hinge must rotate its actual scoped skinned joint".into());
         }
         if !used.insert((node,property as u8)){return Err("E_CONFLICT: repeated retained animation property".into());}
@@ -409,14 +410,14 @@ impl Rig{
             nodes[start+index]=Node{matrix:None,translation,rotation,scale,weights:Vec::new(),skin:None,parent};
         }
         let mut direct=BTreeSet::<&str>::new();
-        let mut observed_joints=BTreeSet::<usize>::new();
+        let mut observed_joints=BTreeMap::<usize,bool>::new();
         if let Some(channels)=value["timeline"]["channels"].as_array(){
             for channel in channels{
                 admit(64)?;
-                if matches!(channel["nativeBinding"].as_str(),Some("observed-root-joint-skin"|"observed-stationary-joint-skin")){
+                if matches!(channel["nativeBinding"].as_str(),Some("observed-root-joint-skin"|"observed-stationary-joint-skin"|"observed-relative-joint-skin")){
                     let id=channel["target"]["id"].as_str().ok_or("E_BINDING: original fixed root joint identity")?;
                     let index=*names.get(id).ok_or("E_SCOPE: original observed root joint is absent")?;
-                    if channel["target"]["kind"]!="joint"||!observed_joints.insert(index){
+                    if channel["target"]["kind"]!="joint"||observed_joints.insert(index,channel["nativeBinding"]!="observed-relative-joint-skin").is_some(){
                         return Err("E_CONFLICT: original observed joint must have one retained hierarchy lane".into());
                     }
                     bytes=bytes.checked_add(96).filter(|n|*n<=limit).ok_or("E_LIMIT: retained observed joint index")?;
@@ -436,7 +437,7 @@ impl Rig{
         }else{None};
         let mut positive_skin=Vec::new();
         if !observed_joints.is_empty(){
-            bytes=bytes.checked_add(joints.len().checked_mul(3).ok_or("E_LIMIT: original observed hinge scratch masks")?).filter(|n|*n<=limit).ok_or("E_LIMIT: original joint skin validation palette")?;
+            bytes=bytes.checked_add(joints.len().checked_mul(4).ok_or("E_LIMIT: original observed hinge scratch masks")?).filter(|n|*n<=limit).ok_or("E_LIMIT: original joint skin validation palette")?;
             admit(u64::try_from(joints.len())?)?;
             positive_skin.try_reserve_exact(joints.len())?;
             positive_skin.resize(joints.len(),false);
@@ -501,28 +502,29 @@ impl Rig{
                     if positive_skin[node-start]{positive_skin[parent-start]=true;}
                 }
             }
-            if observed_joints.iter().any(|&joint|!positive_skin[joint]){
+            if observed_joints.keys().any(|&joint|!positive_skin[joint]){
                 return Err("E_INCOMPLETE: original observed hinge owns no positively weighted posed geometry".into());
             }
-            let mut active=vec![false;joints.len()];
+            let mut active=vec![0u8;joints.len()];
             let mut nonstationary_ancestor=vec![false;joints.len()];
+            let mut nonrigid_ancestor=vec![false;joints.len()];
             for row in value["timeline"]["channels"].as_array().into_iter().flatten(){
                 admit(64)?;
                 if row["target"]["kind"]=="joint"{
                     let id=row["target"]["id"].as_str().ok_or("E_IDENTITY: original hinge chain joint")?;
                     let index=*names.get(id).ok_or("E_SCOPE: original hinge chain missing actual joint")?;
-                    active[index]=true;
+                    active[index]|=if row["path"]=="scale"{3}else{1};
                 }
             }
             for &node in &order{
                 if node<start{continue;}
                 admit(16)?;
                 if let Some(parent)=nodes[node].parent{
-                    nonstationary_ancestor[node-start]=nonstationary_ancestor[parent-start]||active[parent-start]
-                        ||nodes[parent].scale!=[1.;3];
+                    nonstationary_ancestor[node-start]=nonstationary_ancestor[parent-start]||(active[parent-start]&1)!=0;
+                    nonrigid_ancestor[node-start]=nonrigid_ancestor[parent-start]||(active[parent-start]&2)!=0||nodes[parent].scale!=[1.;3];
                 }
             }
-            if observed_joints.iter().any(|&joint|nonstationary_ancestor[joint]){
+            if observed_joints.iter().any(|(&joint,&stationary)|nonrigid_ancestor[joint]||(stationary&&nonstationary_ancestor[joint])){
                 return Err("E_CONFLICT: original world hinge cannot use a moving or nonrigid ancestor coordinate frame".into());
             }
         }

@@ -165,10 +165,13 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     if views[0]["sourceRoot"]==views[1]["sourceRoot"]||views[0]["sourceSha256"]==views[1]["sourceSha256"]{
         return Err("E_EVIDENCE: stereo Motion inputs cannot share an original occurrence".into());
     }
+    struct RelativeRest{clock:Clock,forward:V3,axis:V3,reference:f64}
     let fixed_binding=if request["requireFixedHingeBinding"]==true{
         let a=&views[0]["fixedHingeBinding"];let z=&views[1]["fixedHingeBinding"];
         let fields=a.as_object().ok_or("E_EVIDENCE: exact original fixed-hinge chart fields")?;
-        if a!=z||a["frame"]!=chart["frame"]||moving_reference||moving_plane{
+        let relative=a["schema"]=="asterion.native-relative-joint-source-chart/1";
+        let wrong_reference=if relative{!moving_reference||!moving_plane}else{moving_reference||moving_plane};
+        if a!=z||a["frame"]!=chart["frame"]||wrong_reference{
             return Err("E_EVIDENCE: both signed camera originals must bind the same fixed component or joint and stationary metrology chart".into());
         }
         let axis=finite_row::<3>(&a["axis"])?;let pivot=finite_row::<3>(&a["pivot"])?;
@@ -177,6 +180,7 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
             return Err("E_UNACCEPTED: signed fixed-hinge axis or pivot envelope disagrees with the calibrated acquisition chart".into());
         }
         let valid_id=|v:&Value|v.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=512);
+        let mut relative_rest=None;
         let domain=match a["schema"].as_str(){
             Some("asterion.native-fixed-hinge-source-chart/1") if fields.len()==7
                 && fields.keys().all(|key|matches!(key.as_str(),"schema"|"authority"|"frame"|"component"|"axis"|"pivot"|"maximumPivotErrorMetres"))
@@ -196,11 +200,26 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
                 json!({"quantity":"joint-hinge-angle","axis":a["axis"],"pivot":a["pivot"],
                     "joint":a["joint"],"referenceAngleRadians":reference,"maximumPivotErrorMetres":max})
             },
+            Some("asterion.native-relative-joint-source-chart/1") if fields.len()==10
+                && fields.keys().all(|key|matches!(key.as_str(),"schema"|"authority"|"frame"|"joint"|"axis"|"pivot"|"maximumPivotErrorMetres"|"referenceAngleRadians"|"restTime"|"restParentForward"))
+                && a["authority"]=="independently-measured-parent-relative-skeleton-joint"&&valid_id(&a["joint"])=>{
+                let reference=real(&a["referenceAngleRadians"])?;
+                let rest_clock=clock(&a["restTime"])?;
+                let forward=finite_row::<3>(&a["restParentForward"])?;
+                if reference.abs()>std::f64::consts::PI||rest_clock.0<0||
+                    (dot(forward,forward)-1.).abs()>1.0e-7||dot(forward,axis).abs()>1.0e-7{
+                    return Err("E_EVIDENCE: valid separate native joint rest angle, forward and exact acquisition clock required".into());
+                }
+                relative_rest=Some(RelativeRest{clock:rest_clock,forward,axis,reference});
+                json!({"quantity":"relative-joint-hinge-angle","axis":a["axis"],"pivot":a["pivot"],
+                    "joint":a["joint"],"referenceAngleRadians":reference,"maximumPivotErrorMetres":max})
+            },
             _=>return Err("E_EVIDENCE: exact signed original component or skeleton joint binding".into()),
         };
-        Some((pivot,max,domain))
+        Some((pivot,max,domain,relative_rest))
     }else{None};
     let mut maximum_pivot_error=0.0f64;
+    let mut relative_branch_shift=None;
     let a=Camera::new(&views[0]["projection"])?;let z=Camera::new(&views[1]["projection"])?;
     if length(sub(a.origin,z.origin))<real(&policy["minimumBaselineMetres"])?{
         return Err("E_EVIDENCE: actual original camera centers must be separately resolved".into());
@@ -239,7 +258,7 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
         }
         let point=|key:&str|triangulate(a,z,finite_row::<2>(&x[key])?,finite_row::<2>(&y[key])?,leverage,gap,reprojection);
         let root=point("root")?;let hinge=point("hinge")?;let tip=point("tip")?;
-        if let Some((fixed,tolerance,_))=fixed_binding.as_ref(){
+        if let Some((fixed,tolerance,_,None))=fixed_binding.as_ref(){
             let error=length(sub(hinge,*fixed));
             if !error.is_finite()||error>*tolerance{
                 return Err("E_UNACCEPTED: actual visible original hinge marker leaves the independently signed stationary pivot".into());
@@ -283,6 +302,20 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
                 }
             }
         }
+        if let Some((pivot,maximum,_,Some(rest)))=fixed_binding.as_ref(){
+            if raw==rest.clock{
+                let error=length(sub(hinge,*pivot));
+                let span=axis_length.ok_or("E_EVIDENCE: relative joint needs the actual moving axis marker")?;
+                let shift=((rest.reference-angle)/std::f64::consts::TAU).round()*std::f64::consts::TAU;
+                if error>*maximum||length(sub(axis,rest.axis))>2.*gap/span||
+                    dot(rest.forward,first)<=0.||length(cross(rest.forward,first))>tolerance||
+                    (angle+shift-rest.reference).abs()>2.*sigma{
+                    return Err("E_UNACCEPTED: actual original registered rest parent frame and neutral angle disagree".into());
+                }
+                maximum_pivot_error=error;
+                relative_branch_shift=Some(shift);
+            }
+        }
         gap_since_last=false;
         previous_visible=Some((raw,angle));
         output.push(json!({"time":exact_time,"value":[angle],"visible":[true],"sigma":sigma}));
@@ -290,16 +323,26 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     if ((output.len()-missing)as u64)<min{
         return Err("E_EVIDENCE: too few independently observed original stereo hinge samples".into());
     }
+    if fixed_binding.as_ref().is_some_and(|(_,_,_,rest)|rest.is_some()){
+        let shift=relative_branch_shift.ok_or("E_EVIDENCE: independently signed original relative joint rest clock was not observed")?;
+        if shift!=0.{
+            for row in &mut output{
+                b.charge(96,c)?;
+                if row["visible"][0]==true{row["value"][0]=json!(real(&row["value"][0])?+shift);}
+            }
+        }
+    }
     Ok(json!({"samples":output,"phaseOrigin":output.first().ok_or("E_EVIDENCE: actual first original hinge frame")?["time"],
         "sourceRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],"sourceSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
         "state":"actual-observed-stereo-hinge","occludedOriginalSamples":missing,
-        "fixedHingeDomain":fixed_binding.as_ref().map(|(_,_,domain)|domain),
-        "fixedHingeWitness":fixed_binding.as_ref().map(|(_,tolerance,domain)|json!({
-            "state":"verified-original-fixed-hinge-binding","domain":domain,"frame":chart["frame"],
+        "fixedHingeDomain":fixed_binding.as_ref().map(|(_,_,domain,_)|domain),
+        "fixedHingeWitness":fixed_binding.as_ref().map(|(_,tolerance,domain,rest)|json!({
+            "state":if rest.is_some(){"verified-original-relative-joint-binding"}else{"verified-original-fixed-hinge-binding"},"domain":domain,"frame":chart["frame"],
             "originalRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],
             "originalSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
             "observedPivotResidualMetres":maximum_pivot_error,"maximumPivotErrorMetres":tolerance,
-            "visiblePivotObservations":output.len()-missing,"occludedPivotProved":false})),
+            "visiblePivotObservations":if rest.is_some(){1}else{output.len()-missing},"occludedPivotProved":false,
+            "restParentCoobserved":rest.is_some(),"worldPivotStationary":rest.is_none()})),
         "usedActualMovingProximalArmReference":moving_reference,"usedActualMovingAxisMarker":moving_plane,"hiddenTrajectoryObserved":false,
         "forceEvidence":false,"canonicalMutation":false}))
 }
@@ -338,7 +381,7 @@ mod future_calibrated_stereo_hinge_source{
         let samples=|camera:Camera|(0..5).map(|i|{
             let angle=0.11+f64::from(i)*0.07;
             let turn=0.12+f64::from(i)*0.02;
-            let hinge=[0.1,0.,2.];
+            let hinge=[0.1+f64::from(i)*0.02,0.,2.];
             let root=add(hinge,[-0.3,0.,0.]);
             let distal=add(hinge,[0.3*turn.cos(),0.3*turn.sin()*angle.cos(),0.3*turn.sin()*angle.sin()]);
             let axis=add(hinge,[0.,-0.2*angle.sin(),0.2*angle.cos()]);
@@ -358,6 +401,26 @@ mod future_calibrated_stereo_hinge_source{
         let out=run(&request).unwrap();
         assert_eq!(out["usedActualMovingAxisMarker"],true);
         assert!((out["samples"][3]["value"][0].as_f64().unwrap()-0.18).abs()<1.0e-9);
+        let mut relative=request.clone();
+        let tilt=0.11f64;
+        relative["chart"]["frameBasis"]=json!({"forward":[1.,0.,0.],"lateral":[0.,tilt.cos(),tilt.sin()],
+            "normal":[0.,-tilt.sin(),tilt.cos()]});
+        relative["requireFixedHingeBinding"]=json!(true);
+        let source=json!({"schema":"asterion.native-relative-joint-source-chart/1",
+            "authority":"independently-measured-parent-relative-skeleton-joint","frame":"bench-metric","joint":"wrist",
+            "axis":[0.,-tilt.sin(),tilt.cos()],"pivot":[0.1,0.,2.],"maximumPivotErrorMetres":0.001,
+            "restParentForward":[1.,0.,0.],"referenceAngleRadians":0.12,"restTime":[0,1]});
+        for view in relative["views"].as_array_mut().unwrap(){view["fixedHingeBinding"]=source.clone();}
+        let measured=run(&relative).unwrap();
+        assert_eq!(measured["fixedHingeDomain"]["quantity"],"relative-joint-hinge-angle");
+        assert_eq!(measured["fixedHingeWitness"]["worldPivotStationary"],false);
+        assert_eq!(measured["fixedHingeWitness"]["restParentCoobserved"],true);
+        assert!((measured["samples"][4]["value"][0].as_f64().unwrap()-0.20).abs()<1.0e-9);
+        let mut unseen=relative.clone();
+        for view in unseen["views"].as_array_mut().unwrap(){view["fixedHingeBinding"]["restTime"]=json!([1,100]);}
+        assert!(run(&unseen).unwrap_err().to_string().contains("rest clock was not observed"));
+        for view in relative["views"].as_array_mut().unwrap(){view["fixedHingeBinding"]["restParentForward"]=json!([-1.,0.,0.]);}
+        assert!(run(&relative).unwrap_err().to_string().contains("rest parent frame"));
         request["chart"]["axisMarkerDistanceMetres"]=json!(0.08);
         assert!(run(&request).is_err());
     }
