@@ -867,7 +867,11 @@ def _raster_functions(functions, define, call, plan, policy):
             T(Both(Q("ne",V("cover"),C(None)),Q("ne",G(V("cover"),"/cell/region",C(None)),G(lower,"/cell/region")),
                 Q("ge",G(V("cover"),"/cell/opacity",C(None)),C(1.)),
                 Q("gt",G(V("cover"),"/cell/layer",C(-1)),G(lower,"/cell/layer")),
-                Q("eq",At(V("position"),C(0)),V("xFloor")),Q("eq",At(V("position"),C(1)),V("yFloor")),
+                # Compare represented real coordinates; an unwarped
+                # integer lattice coordinate need not have the same JSON
+                # number type as floor()'s binary64 result.
+                Q("le",At(V("position"),C(0)),V("xFloor")),Q("ge",At(V("position"),C(0)),V("xFloor")),
+                Q("le",At(V("position"),C(1)),V("yFloor")),Q("ge",At(V("position"),C(1)),V("yFloor")),
                 Q("eq",Len(G(lower,"/cell/pigment")),C(0)),
                 Q("ge",V("lowerOpacity"),C(1.)) if channels==3 else Q("gt",V("lowerOpacity"),C(0.)),
                 # No unobserved, distinct lower layer beneath the isolated backing.
