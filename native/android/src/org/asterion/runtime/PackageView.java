@@ -82,7 +82,7 @@ public final class PackageView extends View implements AutoCloseable {
     }
     /** Existing owner research pane; no implicit grant is created by UI. */
     public void openResearch(){researchPane.open();}
-    void openPortraitReference(){if(portraitReferencePane!=null)portraitReferencePane.open();}
+    public void openPortraitReference(){if(portraitReferencePane!=null)portraitReferencePane.open();}
     public void refresh() { render(null); }
     private void render(String event) {
         if (closed || resultPane!=null || getWidth() <= 0 || getHeight() <= 0) return;

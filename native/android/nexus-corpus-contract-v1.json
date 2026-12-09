@@ -222,6 +222,35 @@
         "snapshotId"
       ],
       "invariant": "Release only this caller's grant; original assets and canonical records are unaffected."
+    },
+    "asterion.corpus.v1.researchBegin": {
+      "scope": "Same-APK owner-authorized research only; not ordinary inherited Library read.",
+      "request": [
+        "query",
+        "purposes",
+        "authorizationId"
+      ],
+      "reply": [
+        "snapshot"
+      ],
+      "invariants": [
+        "Exact verified immutable query, retained owner authorization identity, current finite expiry, and independent construction receipt if authorized.",
+        "Source authorization revocation does not erase historical research. Renewal cannot alter authorization, query, purposes, or source population."
+      ]
+    },
+    "asterion.corpus.v1.researchCheck": {
+      "scope": "Same-APK existing research authorization only.",
+      "request": [
+        "snapshot",
+        "optional exact tuple: assetId, assetRevision, originalSha256, purpose"
+      ],
+      "reply": [
+        "live",
+        "snapshotId",
+        "revision",
+        "exact original tuple when requested"
+      ],
+      "invariant": "Recheck live authorization and pinned source metadata/evidence before using a retained research snapshot or an opened original descriptor. No new byte retrieval, hash, discovery, authority, or canonical effect."
     }
   },
   "snapshot": [
