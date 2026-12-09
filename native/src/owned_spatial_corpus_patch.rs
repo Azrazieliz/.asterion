@@ -40,7 +40,7 @@ fn normal(m:M4,p:V3)->Result<V3>{
     Ok(out.map(|v|v/scale))
 }
 
-fn source_instance(decoded:&Value,target:usize,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<M4>{
+fn source_scene(decoded:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Option<M4>>>{
     let nodes=decoded["nodes"].as_array().filter(|v|!v.is_empty()&&v.len()<=maximum)
         .ok_or("E_LIMIT: decoded active original spatial node roster")?;
     let doc=&decoded["document"];
@@ -48,7 +48,7 @@ fn source_instance(decoded:&Value,target:usize,maximum:usize,b:&mut Budget,c:&At
     let active=doc["scenes"].as_array().and_then(|v|v.get(scene)).and_then(|v|v["nodes"].as_array())
         .filter(|v|!v.is_empty()&&v.len()<=nodes.len()).ok_or("E_SCOPE: original GLB active scene roots")?;
     b.reserve(u64::try_from(nodes.len())?.checked_mul(320).ok_or("E_LIMIT: original scene path workspace")?)?;
-    let mut stack=Vec::with_capacity(nodes.len());let mut seen=vec![false;nodes.len()];let mut actual=None;
+    let mut stack=Vec::with_capacity(nodes.len());let mut actual=vec![None;nodes.len()];
     let identity=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
     for root in active{stack.push((cap(root)?,identity));}
     let mut supplied=stack.len();
@@ -56,7 +56,7 @@ fn source_instance(decoded:&Value,target:usize,maximum:usize,b:&mut Budget,c:&At
         b.charge(192,c)?;
         let node=nodes.get(id).filter(|v|v["index"].as_u64()==Some(id as u64)&&v["matrixLayout"]=="column-major")
             .ok_or("E_BINDING: exact active source node coordinate order")?;
-        if std::mem::replace(&mut seen[id],true){return Err("E_TOPOLOGY: decoded source graph reuses a single active node path".into());}
+        if actual[id].is_some(){return Err("E_TOPOLOGY: decoded source graph reuses a single active node path".into());}
         let local=node["matrix"].as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: original node transformation")?;
         let local=[row::<4>(&local[0])?,row::<4>(&local[1])?,row::<4>(&local[2])?,row::<4>(&local[3])?];
         if local[0][3]!=0.||local[1][3]!=0.||local[2][3]!=0.||local[3][3]!=1.{
@@ -64,12 +64,12 @@ fn source_instance(decoded:&Value,target:usize,maximum:usize,b:&mut Budget,c:&At
         }
         let world=mul(parent,local);
         if world.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: original active scene transform overflow".into());}
-        if id==target{actual=Some(world);}
+        actual[id]=Some(world);
         let children=node["children"].as_array().ok_or("E_SHAPE: decoded source node children")?;
         supplied=supplied.checked_add(children.len()).filter(|n|*n<=nodes.len()).ok_or("E_TOPOLOGY: complete exact active node path extent")?;
         for child in children{stack.push((cap(child)?,world));}
     }
-    actual.ok_or_else(||"E_EVIDENCE: selected geometry is not active in the actual primary GLB scene".into())
+    Ok(actual)
 }
 
 pub(crate) fn extract(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -82,7 +82,8 @@ pub(crate) fn extract(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
         let (node_no,part_no,first,count)=(cap(&selection["node"])?,cap(&selection["primitive"])?,
             cap(&selection["firstFace"])?,cap(&selection["faceCount"])?);
         if count==0||count>nf{return Err("E_LIMIT: selected full genuine face window exceeds prepared shape".into());}
-        let world=source_instance(decoded,node_no,nn,b,c)?;
+        let world=source_scene(decoded,nn,b,c)?.get(node_no).copied().flatten()
+            .ok_or("E_EVIDENCE: selected geometry is not active in the actual primary GLB scene")?;
         let node=&decoded["nodes"][node_no];let mesh=cap(&node["mesh"])?;
         let parts=decoded["parts"].as_array().ok_or("E_SHAPE: decoded original GLB primitives")?;
         b.charge(u64::try_from(parts.len())?.saturating_mul(8),c)?;
@@ -164,9 +165,129 @@ pub(crate) fn extract(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budge
     })
 }
 
+pub(crate) fn original_animation(decoded:&Value,selection:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        if selection["schema"]!="asterion.original-spatial-key-windows/1"
+            ||decoded["sourceSha256"].as_str().is_none_or(|v|v.len()!=64){
+            return Err("E_EVIDENCE: actual pinned original conventional key observations".into());
+        }
+        let (nc,nk,nv,nn)=(cap(&policy["maximumChannels"])?,cap(&policy["maximumKeys"])?,
+            cap(&policy["maximumWidth"])?,cap(&policy["maximumNodes"])?);
+        if [nc,nk,nv,nn].contains(&0){return Err("E_LIMIT: actual signed temporal tensor dimensions".into());}
+        let clock_extent=nc.checked_mul(nk).ok_or("E_LIMIT: original authored clocks")?;
+        let amount=clock_extent.checked_mul(nv).ok_or("E_LIMIT: actual selected temporal channels and samples")?;
+        let samples=selection["windows"].as_array().filter(|v|!v.is_empty()&&v.len()<=nc)
+            .ok_or("E_EVIDENCE: actual original spatial key window selections")?;
+        let clip=cap(&selection["clip"])?;
+        let clips=decoded["animations"].as_array().ok_or("E_SHAPE: decoded actual conventional clips")?;
+        b.charge(u64::try_from(clips.len())?.saturating_mul(16),c)?;
+        let mut named=clips.iter().filter(|v|v["index"].as_u64()==Some(clip as u64));
+        let animation=named.next().ok_or("E_SCOPE: the actual original conventional clip is absent")?;
+        if named.next().is_some(){return Err("E_EVIDENCE: original authored clip identity is ambiguous".into());}
+        let observed=animation["channels"].as_array().ok_or("E_EVIDENCE: actual original transform or morph tracks are absent")?;
+        let active=source_scene(decoded,nn,b,c)?;
+        let held=u64::try_from(amount)?.checked_mul(384).and_then(|n|n.checked_add(u64::try_from(clock_extent).ok()?.checked_mul(256)?))
+            .and_then(|n|n.checked_add(u64::try_from(nc).ok()?.checked_mul(8192)?))
+            .ok_or("E_LIMIT: exact temporal source projections, masks and associated samples")?;
+        b.reserve(held)?;
+        let mut times=vec![0f32;clock_extent];
+        let (mut value,mut in_rate,mut out_rate,mut value_valid,mut tangent_valid)=(vec![0f32;amount],vec![0f32;amount],
+            vec![0f32;amount],vec![0f32;amount],vec![0f32;amount]);
+        let mut clock_valid=vec![0f32;clock_extent];let mut path=vec![-100i64;nc];let mut interpolation=vec![-100i64;nc];
+        let mut provenance=Vec::with_capacity(samples.len());let mut seen=std::collections::BTreeSet::new();
+        for (i,pin) in samples.iter().enumerate(){
+            let node=cap(&pin["node"])?;
+            if active.get(node).is_none_or(Option::is_none){return Err("E_EVIDENCE: selected original animation target is not an active scene node".into());}
+            let selector=pin["path"].as_str().ok_or("E_EVIDENCE: exact original local animation property")?;
+            let key=match selector{"translation"=>0,"rotation"=>1,"scale"=>2,"weights"=>3,
+                _=>return Err("E_SCOPE: actual core authored GLB motion lane selection".into())};
+            if !seen.insert((node,key)){return Err("E_SCOPE: duplicate selected original temporal lane".into());}
+            b.charge(u64::try_from(observed.len())?.saturating_mul(16).saturating_add(64),c)?;
+            let mut rows=observed.iter().filter(|row|row["target"]["node"].as_u64()==Some(node as u64)&&row["target"]["path"]==selector);
+            let row=rows.next().ok_or("E_EVIDENCE: actual named original animation samples are absent")?;
+            if rows.next().is_some(){return Err("E_EVIDENCE: multiple original curves compete for the same selected lane".into());}
+            let width=cap(&row["sampleWidth"])?;
+            if width==0||width>nv||key<3&&width!=(if key==1{4}else{3}){
+                return Err("E_LIMIT: exact original curve width exceeds its authored tensor shape".into());
+            }
+            let clocks=row["times"].as_array().ok_or("E_CLOCK: original authored keys")?;
+            let values=row["samples"].as_array().ok_or("E_SHAPE: original authored sample rows")?;
+            let from=cap(&pin["firstKey"])?;let take=cap(&pin["keyCount"])?;
+            let end=from.checked_add(take).filter(|n|take>0&&take<=nk&&*n<=clocks.len())
+                .ok_or("E_SCOPE: actual contiguous original key window exceeds its grant")?;
+            let scheme=match row["interpolation"].as_str(){
+                Some("STEP")=>0,Some("LINEAR")=>1,Some("CUBICSPLINE")=>2,
+                _=>return Err("E_EVIDENCE: actual conventional interpolation type".into()),
+            };
+            let lanes=if scheme==2{3}else{1};
+            if clocks.len().checked_mul(lanes)!=Some(values.len()){
+                return Err("E_SHAPE: accessors must retain their exact authored key/tangent incidence".into());
+            }
+            path[i]=key;interpolation[i]=scheme;
+            let mut previous=None;
+            for (relative,k) in (from..end).enumerate(){
+                b.charge(u64::try_from(width)?.saturating_mul(96).saturating_add(64),c)?;
+                let t=portable(finite(&clocks[k])?)?;
+                if t<0.||previous.is_some_and(|earlier|t<=earlier){return Err("E_CLOCK: actual source key times are not strictly increasing".into());}
+                previous=Some(t);times[i*nk+relative]=t;clock_valid[i*nk+relative]=1.;
+                let first=k*lanes;
+                let scalar=|ordinal:usize,channel:usize|->Result<f32>{
+                    let selected=values[ordinal].as_array().filter(|x|x.len()==width)
+                        .ok_or("E_SHAPE: actual conventional sample vector width")?;
+                    portable(finite(&selected[channel])?)
+                };
+                for j in 0..width{
+                    let dest=(i*nk+relative)*nv+j;
+                    value[dest]=scalar(if scheme==2{first+1}else{first},j)?;
+                    value_valid[dest]=1.;
+                    if scheme==2{in_rate[dest]=scalar(first,j)?;out_rate[dest]=scalar(first+2,j)?;tangent_valid[dest]=1.;}
+                }
+            }
+            provenance.push(json!({"node":node,"property":selector,"firstOriginalKey":from,
+                "pastLastOriginalKey":end,"originalInterpolation":row["interpolation"],"originalPropertyWidth":width}));
+        }
+        let tensor=|shape:&[usize],values:Vec<f32>|json!({"shape":shape,"dtype":"f32","values":values});
+        let shape=[1,nc,nk,nv];let clocks=[1,nc,nk];
+        Ok(json!({"fields":{"timeSeconds":tensor(&clocks,times),"values":tensor(&shape,value),
+            "incomingTangents":tensor(&shape,in_rate),"outgoingTangents":tensor(&shape,out_rate),
+            "tangentValid":tensor(&shape,tangent_valid),"valueValid":tensor(&shape,value_valid),
+            "clockValid":tensor(&clocks,clock_valid),"property":{"dtype":"int64","shape":[1,nc],"values":path},
+            "interpolation":{"dtype":"int64","shape":[1,nc],"values":interpolation}},
+            "source":{"originalSha256":decoded["sourceSha256"],"actualClip":clip,"windows":provenance,
+                "coordinateFrame":"original authored node-local transform or morph accessor",
+                "valuesPaddedOnlyUnderInvalidMask":true,"didNotInventTemporalSamples":true,"claimsCanonicalTruth":false}}))
+    }).and_then(|out|{
+        let size=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(size)?;b.charge(size.div_ceil(16)+1,c)?;Ok(out)
+    })
+}
+
 #[cfg(test)]
 mod authored_fixture{
     use super::*;
+    #[test]
+    fn original_core_motion_preserves_cubic_tangents_and_step_validity_as_different_facts(){
+        let decoded=json!({"sourceSha256":"a".repeat(64),"document":{"scenes":[{"nodes":[0]}]},
+            "nodes":[{"index":0,"matrixLayout":"column-major","children":[],
+                      "matrix":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]}],
+            "animations":[{"index":0,"channels":[
+                {"target":{"node":0,"path":"translation"},"times":[0.,1.],
+                 "interpolation":"CUBICSPLINE","sampleWidth":3,
+                 "samples":[[0.,0.,0.],[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[1.,0.,0.],[0.,0.,0.]]},
+                {"target":{"node":0,"path":"scale"},"times":[0.,1.],
+                 "interpolation":"STEP","sampleWidth":3,"samples":[[1.,1.,1.],[2.,2.,2.]]}]}]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let selected=json!({"schema":"asterion.original-spatial-key-windows/1","clip":0,
+            "windows":[{"node":0,"path":"translation","firstKey":0,"keyCount":2},
+                       {"node":0,"path":"scale","firstKey":1,"keyCount":1}]});
+        let policy=json!({"maximumChannels":2,"maximumKeys":2,"maximumWidth":3,"maximumNodes":8});
+        let out=original_animation(&decoded,&selected,&policy,&mut b,&c).unwrap();
+        assert_eq!(out["fields"]["incomingTangents"]["values"],json!([0.,0.,0.,2.,0.,0.,0.,0.,0.,0.,0.,0.]));
+        assert_eq!(out["fields"]["tangentValid"]["values"],json!([1.,1.,1.,1.,1.,1.,0.,0.,0.,0.,0.,0.]));
+        assert_eq!(out["fields"]["clockValid"]["values"],json!([1.,1.,1.,0.]));
+        assert_eq!(out["fields"]["interpolation"]["values"],json!([2,0]));
+        assert_eq!(out["source"]["didNotInventTemporalSamples"],true);
+    }
     #[test]
     fn original_glb_children_publish_fixed_tensor_from_measured_accessors_only(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);

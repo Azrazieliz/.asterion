@@ -58,6 +58,36 @@ def spatial_patch_preparation(operation,source,*,node,primitive,first_face,face_
         "fields":{field_prefix+"."+name:"/"+name for name in _SPATIAL_FIELDS}}
 
 
+_MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
+
+
+def spatial_motion_policy(value):
+    required={"maximumChannels","maximumKeys","maximumWidth","maximumNodes"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or not 1<=n<=2**31 for n in value.values())):
+        raise OwnedFault("invalid_geometry_preparation","Original animation curriculum needs signed channel, key, width and scene grants")
+    return deepcopy(value)
+
+
+def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="motion"):
+    """Choose recorded node/property windows; no caller-supplied key values."""
+    if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/geometry/")
+            or type(clip) is not int or clip<0 or not isinstance(windows,list) or not windows):
+        raise OwnedFault("invalid_geometry_preparation","Select an actual original GLB clip and its exact recorded key windows")
+    seen=set()
+    for window in windows:
+        if (not isinstance(window,dict) or set(window)!={"node","path","firstKey","keyCount"}
+                or any(type(window[k]) is not int or window[k]<0 for k in ("node","firstKey","keyCount"))
+                or window["keyCount"]<=0 or window["path"] not in ("translation","rotation","scale","weights")
+                or (window["node"],window["path"]) in seen):
+            raise OwnedFault("invalid_geometry_preparation","Each actual animated target needs one independently identified original source window")
+        seen.add((window["node"],window["path"]))
+    return {"operation":operation,"source":source,"selection":{"originalAnimation":{
+            "schema":"asterion.original-spatial-key-windows/1","clip":clip,"windows":deepcopy(windows)}},
+        "fields":{field_prefix+"."+name:"/"+name for name in _MOTION_FIELDS}}
+
+
 def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):
     modality = plan["modality"]
     inputs = {"op": "input", "path": ""}
@@ -118,20 +148,30 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
         # Exact decoded geometry remains native: point/face/rig fields can be
         # selected directly or projected by an owned fitted construction graph.
         patch=get(selection,"/geometryPatch",None)
-        if plan.get("geometry_patch") is not None:
-            prefix.extend([
-                ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
-                    const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
-                ("patch",branch(compare("ne",patch,const(None)),
-                    {"op":"geometry.prepare-acquisition-patch","decoded":var("decoded"),"selection":patch,
-                        "policy":const(spatial_patch_policy(plan["geometry_patch"]))},const(None))),
-            ])
-            fields=branch(compare("ne",var("patch"),const(None)),get(var("patch"),"/fields"),record(native=var("decoded")))
-            source=merge(source,record(spatialPatch=branch(compare("ne",var("patch"),const(None)),get(var("patch"),"/source"),const(None))))
-        else:
-            prefix.append(("withoutPatch",require(compare("eq",patch,const(None)),const(True),
-                "requested geometry patch requires an actual signed bounded preparation profile")))
-            fields = record(native=var("decoded"))
+        motion=get(selection,"/originalAnimation",None)
+        has_patch=compare("ne",patch,const(None))
+        has_motion=compare("ne",motion,const(None))
+        prefix.extend([
+            ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
+                const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
+            ("scope",require(compare("eq",and_(has_patch,has_motion),const(False)),const(True),
+                "each original geometry operation must have one exact tensor profile at a time")),
+        ])
+        for found,selection_,key,validation,operator,name in (
+                (has_patch,patch,"geometry_patch",spatial_patch_policy,"geometry.prepare-acquisition-patch","patch"),
+                (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion")):
+            if plan.get(key) is not None:
+                prefix.append((name,branch(found,{"op":operator,"decoded":var("decoded"),
+                    "selection":selection_,"policy":const(validation(plan[key]))},const(None))))
+            else:
+                prefix.append(("without_"+name,require(compare("eq",found,const(False)),const(True),
+                    "requested observation requires the actual signed bounded "+name+" preparation")))
+                prefix.append((name,const(None)))
+        chosen=branch(has_patch,var("patch"),var("motion"))
+        prefix.append(("compactSpatial",chosen))
+        compact=compare("ne",var("compactSpatial"),const(None))
+        fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))
+        source=merge(source,record(spatialObservation=branch(compact,get(var("compactSpatial"),"/source"),const(None))))
     else:
         raise OwnedFault("unavailable_preparation", "Actual native source modality has no preparation mechanism")
     body = bind(prefix, record(fields=fields, source=source, sourceRevision=get(inputs, "/revision"),
