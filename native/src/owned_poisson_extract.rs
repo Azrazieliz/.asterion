@@ -17,25 +17,62 @@ fn clear_segment(tree:&Tree,grid:&Grid,solution:&Solution,ray:&Ray,p:&Policy,b:&
 }
 
 // Cast against emitted triangles, never against the fitted potential.
-fn depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
-    b:&mut Budget,c:&AtomicBool)->Result<f64>{
+enum DepthHit{Miss,Outside,Exact{hit:crate::native_geometry::Hit,error:f64}}
+
+fn checked_depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<DepthHit>{
     use crate::native_geometry::{Interval,Ray};
     b.charge(64,c)?;
     let direction=sub(point,origin);
     let distance=norm(direction);
     if !distance.is_finite()||distance<=0.{return Err("E_CAMERA: unresolved held-out mesh verification ray".into());}
     let radius=finite(limit*sigma/distance)?;
-    if radius<=0.||radius>=1.{return Err("E_EVIDENCE: held-out depth interval cannot exclude the camera".into());}
+    if radius<=0.||radius>=1.{return Ok(DepthHit::Outside);}
     let inner_radius=f64::from_bits(radius.to_bits()-1);
     let lo=f64::from_bits((1.-inner_radius).to_bits()+1);
     let hi=f64::from_bits((1.+inner_radius).to_bits()-1);
-    let hit=h.closest(Ray{origin,direction},Interval::open(0.,f64::INFINITY),&[],b,c)?
-        .ok_or("E_UNACCEPTED: extracted surface misses an observed held-out depth pixel")?;
-    if !hit.front_facing||hit.parameter_bounds[0]<lo||hit.parameter_bounds[1]>hi{
-        return Err("E_UNACCEPTED: actual first-hit depth or orientation disagrees with a held-out original".into());
-    }
+    let Some(hit)=h.closest(Ray{origin,direction},Interval::open(0.,f64::INFINITY),&[],b,c)?else{return Ok(DepthHit::Miss);};
+    if !hit.front_facing||hit.parameter_bounds[0]<lo||hit.parameter_bounds[1]>hi{return Ok(DepthHit::Outside);}
     let error=(hit.parameter_bounds[0]-1.).abs().max((hit.parameter_bounds[1]-1.).abs());
-    finite(error*distance/sigma)
+    Ok(DepthHit::Exact{hit,error:finite(error*distance/sigma)?})
+}
+
+fn depth_hit(h:&crate::native_geometry::Bvh,origin:Point,point:Point,sigma:f64,limit:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    match checked_depth_hit(h,origin,point,sigma,limit,b,c)?{
+        DepthHit::Miss=>Err("E_UNACCEPTED: extracted surface misses an observed held-out depth pixel".into()),
+        DepthHit::Outside=>Err("E_UNACCEPTED: actual first-hit depth or orientation disagrees with a held-out original".into()),
+        DepthHit::Exact{error,..}=>Ok(error),
+    }
+}
+
+// Cell proximity is not face evidence. Retain a fitted original only on
+// the interior of the unique frontmost triangle actually hit by that ray.
+// Edge/vertex ties deliberately leave the involved faces unattributed.
+fn bind_measured_fit_faces(h:&crate::native_geometry::Bvh,samples:&[Sample],domain:Domain,limit:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<(BTreeSet<usize>,Value)>{
+    let mut supported=BTreeSet::new();
+    let mut hits=Vec::new();
+    let mut ambiguous=0usize;
+    let mut no_binding=0usize;
+    for sample in samples.iter().filter(|s|!s.heldout){
+        b.charge(8,c)?;
+        let Some(origin)=sample.depth_camera else{continue;};
+        let point=domain.world(sample.point)?;
+        let sigma=finite(sample.sigma*domain.size)?;
+        match checked_depth_hit(h,origin,point,sigma,limit,b,c)?{
+            DepthHit::Exact{hit,error} if hit.barycentric_bounds.iter().all(|axis|axis[0]>0.)=>{
+                supported.insert(hit.index);
+                hits.push(json!({"face":hit.index,"source":sample.source,"pixel":sample.pixel,
+                    "barycentric":hit.barycentric,"barycentricEnclosure":hit.barycentric_bounds,
+                    "pointMetres":point,"errorSigma":error}));
+            }
+            DepthHit::Exact{..}=>ambiguous+=1,
+            DepthHit::Miss|DepthHit::Outside=>no_binding+=1,
+        }
+    }
+    Ok((supported,json!({"hits":hits,"unattributedBoundaryHits":ambiguous,"incompatibleOrMissedOriginals":no_binding,
+        "scope":"measured fitting-ray correspondence only, not held-out evidence or semantic identity"})))
 }
 
 fn independent_depth_hits(h:&crate::native_geometry::Bvh,samples:&[Sample],domain:Domain,limit:f64,
@@ -111,7 +148,7 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
     if volume<p.minimum_component_volume{return Err("E_UNACCEPTED: unresolved or inverted reconstructed solid volume".into());}
     for n in &mut normals{b.charge(8,c)?;let length=norm(*n);if !length.is_finite()||length==0.{return Err("E_GEOMETRY: extracted smooth normal is unresolved".into());}*n=scale(*n,1./length);}
     let hierarchy=crate::native_geometry::Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
-    let inspect=(||->Result<(usize,Vec<Value>,Value,Value)>{let(tested,findings)=hierarchy.surface_intersections(&faces,p.pairs,1,b,c)?;if !findings.is_empty(){return Err("E_GEOMETRY: actual extracted world surface intersects itself".into());}
+    let inspect=(||->Result<(usize,Vec<Value>,Value,Value,Option<(BTreeSet<usize>,Value)>)>{let(tested,findings)=hierarchy.surface_intersections(&faces,p.pairs,1,b,c)?;if !findings.is_empty(){return Err("E_GEOMETRY: actual extracted world surface intersects itself".into());}
         let mut checks=Vec::new();for ray in &evidence.rays{let elements=clear_segment(tree,grid,solution,ray,p,b,c)?;let origin=domain.world(ray.origin)?;let end=domain.world(ray.end)?;
             let direction=sub(end,origin);if direction.iter().all(|v|*v==0.){return Err("E_NUMERIC: unresolved actual source free-space interval".into());}
             let hit=hierarchy.closest(crate::native_geometry::Ray{origin,direction},crate::native_geometry::Interval::closed(0.,1.),&[],b,c)?;
@@ -123,14 +160,23 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
             Some(limit)=>independent_depth_hits(&hierarchy,&evidence.samples,domain,limit,b,c)?,
             None=>(Value::Null,Value::Null),
         };
-        Ok((tested,checks,depth_hits,depth_witness))
-    })();b.release(hierarchy.resident_bytes());let(tested,free,depth_hits,depth_witness)=inspect?;
+        let fit_faces=match p.closed_heldout_first_hit_sigma{
+            Some(limit)=>Some(bind_measured_fit_faces(&hierarchy,&evidence.samples,domain,limit,b,c)?),
+            None=>None,
+        };
+        Ok((tested,checks,depth_hits,depth_witness,fit_faces))
+    })();b.release(hierarchy.resident_bytes());let(tested,free,depth_hits,depth_witness,fit_faces)=inspect?;
     let mut support=BTreeMap::<usize,Vec<Value>>::new();for sample in evidence.samples.iter().filter(|s|!s.heldout){let cell=tree.locate(sample.point,b,c)?;
         support.entry(cell).or_default().push(json!({"source":sample.source,"pixel":sample.pixel,"point":sample.point,"normal":sample.normal,"sigma":sample.sigma,"confidence":sample.weight}));}
-    let status=cells.iter().map(|cell|if support.contains_key(cell){"sample-supported-fit"}else{"constructed-completion"}).collect::<Vec<_>>();let completion=status.iter().filter(|v|**v=="constructed-completion").count();
+    let (status,fit_correspondence) = match fit_faces{
+        Some((faces,proof))=>(cells.iter().enumerate().map(|(face,_)|
+            if faces.contains(&face){"measured-first-hit-fit"}else{"constructed-completion"}).collect::<Vec<_>>(),proof),
+        None=>(cells.iter().map(|cell|if support.contains_key(cell){"sample-supported-fit"}else{"constructed-completion"}).collect::<Vec<_>>(),Value::Null),
+    };
+    let completion=status.iter().filter(|v|**v=="constructed-completion").count();
     Ok(json!({"component":{"id":original["id"],"vertices":vertices,"triangles":faces,"normals":normals,"uv":vec![[0.;2];coordinates.len()],
             "material":original["material"],"weights":[],"joint_indices":[],"faceLabels":vec![role;cells.len()],
-            "reconstructionEvidence":{"faceIndexSpace":"original extracted faces; later retopology uses the actual sourceFaces ancestry map","faceCells":cells,"faceState":status,"samplesByCell":support.iter().map(|(cell,samples)|json!({"cell":cell,"samples":samples})).collect::<Vec<_>>(),
+            "reconstructionEvidence":{"faceIndexSpace":"original extracted faces; later retopology uses the actual sourceFaces ancestry map","faceCells":cells,"faceState":status,"measuredFitFaceCorrespondence":fit_correspondence,"samplesByCell":support.iter().map(|(cell,samples)|json!({"cell":cell,"samples":samples})).collect::<Vec<_>>(),
                 "canonicalFact":false,"unobservedRegionAuthority":"constructed completion, not recovered observation"}},
         "closedDepthWitness":depth_witness,
         "report":{"vertices":coordinates.len(),"faces":cells.len(),"normalizedSignedVolume":volume,"worldVolume":finite(volume*domain.size.powi(3))?,
@@ -158,6 +204,14 @@ mod future_independent_first_hit_fixtures{
         assert_eq!(observe_reopened_depth(&witness,&[sheet(0.75)],&mut b,&c)?["verifiedHits"],1);
         assert!(observe_reopened_depth(&witness,&[sheet(0.753)],&mut b,&c).is_err());
         assert!(observe_reopened_depth(&witness,&[sheet(0.75),sheet(0.25)],&mut b,&c).is_err());
+        let mut fitting=observed.clone();fitting.heldout=false;
+        let (linked,proof)=bind_measured_fit_faces(&isolated,std::slice::from_ref(&fitting),domain,2.,&mut b,&c)?;
+        assert_eq!(linked,BTreeSet::from([0]));
+        assert_eq!(proof["hits"][0]["pixel"],7);
+        fitting.depth_camera=Some([0.5,0.5,-0.25]);fitting.point=[0.5,0.5,0.75];
+        let (unattributed,tied)=bind_measured_fit_faces(&isolated,&[fitting],domain,2.,&mut b,&c)?;
+        assert!(unattributed.is_empty());
+        assert_eq!(tied["unattributedBoundaryHits"],1);
         let obscured=crate::native_geometry::Bvh::build(2,8,|i|Ok(sheet(if i==0{0.75}else{0.25})),&mut b,&c)?;
         let error=independent_depth_hits(&obscured,std::slice::from_ref(&observed),domain,2.,&mut b,&c).unwrap_err();
         assert!(error.to_string().contains("disagrees"));

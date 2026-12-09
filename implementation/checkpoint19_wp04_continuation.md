@@ -4638,3 +4638,12 @@ comparison reuses the admitted original held-out rays rather than
 rereading or refitting their captures. It does not claim cross-component
 optical, artistic or device parity. Ordinary targeted revisions do not
 relabel past reconstruction evidence as fresh independent evidence.
+
+Measured K01/E03 first-hit capture now attributes an actual native
+triangle only for a calibrated original fitting ray whose directed
+intersection is inside the face and the source uncertainty interval.
+The original source index, pixel, exact bounded barycentric location
+and metric point are kept on the corresponding extracted face. Edge or
+vertex ambiguity, misses and unsupported faces remain separate, and a
+shared Poisson cell no longer makes all its faces observed under this
+profile. Held-out observations are not reused as fitting evidence.

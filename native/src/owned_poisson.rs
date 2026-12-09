@@ -230,7 +230,7 @@ fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,one_sided_sig
             let direction=sub(local_origin,point);let distance=norm(direction);if distance==0.||!distance.is_finite(){return Err("E_CAMERA: surface at the depth camera center".into());}
             let facing=dot(normal,scale(direction,1./distance));if facing<0.{normal=scale(normal,-1.);}if facing.abs()<p.min_normal{*rejected.entry("grazing-normal-support".into()).or_default()+=1;continue;}
             if used_asymmetric{asymmetric+=1;}
-            samples.push(Sample{point,depth_camera:heldout.then_some(origin),normal,area,sigma:uncertainties[i],weight:probabilities[i],source:id,pixel:i,heldout});
+            samples.push(Sample{point,depth_camera:(state=="source-asserted-measured").then_some(origin),normal,area,sigma:uncertainties[i],weight:probabilities[i],source:id,pixel:i,heldout});
             if samples.len()>p.samples{return Err("E_LIMIT: complete oriented source sample set".into());}
         }}
         reports.push(json!({"source":id,"handle":source["handle"],"resourcePin":source["resourcePin"],"sha256":hash,"sourceGroup":group,"frame":frame,"state":state,
