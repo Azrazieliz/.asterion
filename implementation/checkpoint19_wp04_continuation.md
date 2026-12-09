@@ -3620,3 +3620,12 @@ metre-per-Newton bounds are explicit. The operative profile rejects
 state-dependent impostors; arbitrary state/velocity constitutive laws
 and actuator energy remain distinct. Future source compares an authored
 time-varying equilibrium against a frozen-compliance rival.
+
+The independent prescribed-compliance witness also measures signed
+work supplied or withdrawn by the stiffness actuator. It uses the
+time derivative of the original compliance law at the actual retained
+gap and integrates a directed per-cell power enclosure. Unknown rates
+do not fabricate a zero-work receipt; a signed profile may require
+proof. This work is distinct from body work or passive viscous loss.
+Future source encloses the analytical loss of 0.25 J for its
+time-prescribed equilibrium.

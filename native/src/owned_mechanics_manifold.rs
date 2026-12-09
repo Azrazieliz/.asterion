@@ -357,9 +357,9 @@ fn gram(laws:&[ForceLaw<'_>],active:&[Axis],b:&mut Budget,c:&AtomicBool)->Result
     Factor::read(&matrix,n,b,c)
 }
 struct Local{state:Status,gaps:Vec<Range>,loads:Option<Vec<Range>>,tangent:Option<Vec<Option<[Range;2]>>>,
-    friction_state:Option<Vec<Option<&'static str>>>,residuals:Option<Vec<Range>>,dashpot_power:Option<Vec<Option<Range>>>}
+    friction_state:Option<Vec<Option<&'static str>>>,residuals:Option<Vec<Range>>,dashpot_power:Option<Vec<Option<Range>>>,actuator_power:Option<Vec<Option<Range>>>}
 impl Local{
-    fn early(state:Status,gaps:Vec<Range>)->Self{Self{state,gaps,loads:None,tangent:None,friction_state:None,residuals:None,dashpot_power:None}}
+    fn early(state:Status,gaps:Vec<Range>)->Self{Self{state,gaps,loads:None,tangent:None,friction_state:None,residuals:None,dashpot_power:None,actuator_power:None}}
 }
 struct Problem<'a,'p>{
     path:&'a Path<'p>,time:f64,metric:Kinetic<'a>,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
@@ -507,6 +507,10 @@ impl Problem<'_,'_>{
             b.reserve(bytes(self.laws.len(),std::mem::size_of::<Option<Range>>())?)?;
             Some(vec![None;self.laws.len()])
         }else{None};
+        let mut actuator_power=if self.laws.iter().any(|v|v.prescribed_compliance.is_some()){
+            b.reserve(bytes(self.laws.len(),std::mem::size_of::<Option<Range>>())?)?;
+            Some(vec![None;self.laws.len()])
+        }else{None};
         for (i,law) in self.laws.iter().enumerate().filter(|(_,v)|v.compliance>0.){
             b.charge(12,c)?;
             // XPBD equilibrium: C + alpha * lambda / dt^2 = 0;
@@ -523,6 +527,17 @@ impl Problem<'_,'_>{
                 let value=evaluate(source.expression,&authored,program,b,c)?;
                 if !value.defined||value.low<source.minimum||value.high>source.maximum{
                     return Ok(Local::early(Status::Unknown,gaps));
+                }
+                if let Some(rows)=&mut actuator_power{
+                    let rate=evaluate_with_rate(source.expression,&authored,&|i|self.path.acceleration(i,u),program,b,c)?.1;
+                    // At fixed material gap the spring's stored energy
+                    // is g²/(2c). This term is work by the author-controlled
+                    // stiffness, not body motion or passive dissipation.
+                    let term=numerator.square().mul(rate.neg()).div(exact(2.).mul(value.square()));
+                    if term.defined{rows[i]=Some(term);}
+                    else if program["continuous"]["forceBalance"]["requireComplianceActuatorWork"]==true{
+                        return Ok(Local::early(Status::Unknown,gaps));
+                    }
                 }
                 value
             }else{exact(law.compliance)};
@@ -619,7 +634,7 @@ impl Problem<'_,'_>{
                 }
             }
             if admissible{return Ok(Local{state:Status::Bound,gaps,loads:Some(loads),tangent:Some(tangent),
-                friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power});}
+                friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power,actuator_power});}
         }
         if !self.directions.is_empty()||!moving_stick.is_empty()||!nonlinear_rigid.is_empty(){
             let capacity=self.directions.len().checked_add(moving_stick.len().checked_mul(2).ok_or("E_LIMIT: moving friction dual axes")?)
@@ -717,7 +732,7 @@ impl Problem<'_,'_>{
                 friction_state[*i]=Some(if admitted==Status::Bound{"stick-in-moving-material-frame"}else{"unresolved-moving-static-cone"});
             }
             return Ok(Local{state:balance.merge(nonnegative).merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),
-                friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power});
+                friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power,actuator_power});
         }
         let balance=remaining.iter().fold(Status::Bound,|old,&r|old.merge(residual(r,self.tolerance)));
         let mut friction=Status::Bound;
@@ -727,7 +742,7 @@ impl Problem<'_,'_>{
                 friction=friction.merge(status);friction_state[i]=Some(name);
             }
         }
-        Ok(Local{state:balance.merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power})
+        Ok(Local{state:balance.merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power,actuator_power})
     }
 }
 pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
@@ -842,8 +857,11 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             .collect::<Vec<_>>();
         let prescribed_frames=moving_frames(false);let holonomic_frames=moving_frames(true);
         let has_dashpot=problem.laws.iter().any(|law|law.normal_damping>0.);
+        let has_actuator=problem.laws.iter().any(|law|law.prescribed_compliance.is_some());
         let mut relative_dissipation=exact(0.);
-        let duration=if has_dashpot&&!inputs["clock"].is_null(){
+        let mut stiffness_actuator_work=exact(0.);
+        let mut actuator_coverage=has_actuator;
+        let duration=if (has_dashpot||has_actuator)&&!inputs["clock"].is_null(){
             let time=|endpoint|->Result<Range>{Ok(super::super::interval::rational_clock_key(
                 super::super::cycle::rational(&inputs["clock"][endpoint])?))};
             let duration=time("end")?.sub(time("start")?);
@@ -866,8 +884,17 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             if edge!=left||left>=right{return Err("E_INVARIANT: actual manifold interval partition coverage".into());}
             edge=right;overall=overall.merge(evidence.state);
             if evidence.state==Status::Bound{
+                let duration=exact(right).sub(exact(left)).mul(duration);
+                if let Some(power)=&evidence.actuator_power{
+                    for (law,measurement) in problem.laws.iter().zip(power){
+                        if law.prescribed_compliance.is_none(){continue;}
+                        b.charge(48,c)?;
+                        if let Some(value)=measurement{stiffness_actuator_work=stiffness_actuator_work.add(value.mul(duration));}
+                        else{actuator_coverage=false;}
+                    }
+                    if !stiffness_actuator_work.defined{return Err("E_NUMERIC: actual signed stiffness actuator work".into());}
+                }else if has_actuator{actuator_coverage=false;}
                 if let Some(power)=&evidence.dashpot_power{
-                    let duration=exact(right).sub(exact(left)).mul(duration);
                     for value in power.iter().flatten(){
                         b.charge(48,c)?;
                         relative_dissipation=relative_dissipation.add(value.mul(duration));
@@ -881,6 +908,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
                 "dualCoefficientsNewtons":if evidence.state==Status::Bound{evidence.loads.as_ref().map(|r|r.iter().copied().map(bounds).collect::<Vec<_>>())}else{None},
                 "tangentCoefficientsNewtons":if evidence.state==Status::Bound{evidence.tangent.as_ref().map(|r|r.iter().map(|v|v.map(|p|p.map(bounds))).collect::<Vec<_>>())}else{None},
                 "frictionState":evidence.friction_state,
+                "stiffnessActuatorPowerWatts":if evidence.state==Status::Bound{evidence.actuator_power.as_ref()
+                    .map(|rows|rows.iter().map(|v|(*v).and_then(bounds)).collect::<Vec<_>>())}else{None},
                 "relativeDashpotPowerWatts":if evidence.state==Status::Bound{evidence.dashpot_power.as_ref()
                     .map(|rows|rows.iter().map(|v|(*v).and_then(bounds)).collect::<Vec<_>>())}else{None},
                 "forceResidualNewtons":evidence.residuals.as_ref().map(|r|r.iter().copied().map(bounds).collect::<Vec<_>>())});
@@ -903,7 +932,9 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             "compliantLoadProved":overall==Status::Bound&&!compliant_rows.is_empty(),"compliantRows":compliant_rows,
             "relativeDashpotDissipationJoules":(overall==Status::Bound&&has_dashpot).then(||
                 [relative_dissipation.low.max(0.),relative_dissipation.high]),
-            "dashpotEnergyScope":"relative dissipated work only; external work by a moving support is distinct"})))
+            "dashpotEnergyScope":"relative dissipated work only; external work by a moving support is distinct",
+            "stiffnessActuatorWorkJoules":if overall==Status::Bound&&actuator_coverage{bounds(stiffness_actuator_work)}else{None},
+            "stiffnessActuatorWorkScope":"partial time derivative of stored elastic energy at the actual gap, distinct from body work"})))
     })();
     b.live_bytes=baseline;
     if let Ok(Some(value))=&result{let amount=super::super::held(value,b,c)?;b.reserve(amount)?;}
@@ -1043,7 +1074,10 @@ mod tests{
         assert_eq!(profile.at(Some(0.),&program,&mut b,&c).unwrap(),1.);
         assert_eq!(profile.at(Some(1.),&program,&mut b,&c).unwrap(),2.);
         let witness=|inputs:&Value,b:&mut Budget|observe(&program,inputs,&path,0.,&program["continuous"]["forceBalance"],b,&c);
-        assert_eq!(witness(&inputs,&mut b).unwrap().unwrap()["state"],"proved");
+        let verified=witness(&inputs,&mut b).unwrap().unwrap();
+        assert_eq!(verified["state"],"proved");
+        let work=verified["stiffnessActuatorWorkJoules"].as_array().unwrap();
+        assert!(work[0].as_f64().unwrap()<=-0.25&&work[1].as_f64().unwrap()>=-0.25);
         inputs["constraints"][0]["prescribedCompliance"]["expression"]=json!(1.);
         assert_ne!(witness(&inputs,&mut b).unwrap().unwrap()["state"],"proved");
         inputs["constraints"][0]["prescribedCompliance"]["expression"]=json!({"op":"coordinate","index":0});
