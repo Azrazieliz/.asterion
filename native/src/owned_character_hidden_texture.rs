@@ -319,7 +319,7 @@ pub(super) fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangl
 pub(super) fn check_chart_edges(field:&Value,triangles:&[[usize;3]],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let charts=values(&field["charts"],triangles.len())?;
     let degree=size(&field["degree"])?;
-    if !(2..=6).contains(&degree){return Err("E_LIMIT: actual editable chart degree for shared edges".into());}
+    if !(1..=12).contains(&degree){return Err("E_LIMIT: actual editable chart degree for shared edges".into());}
     let tolerance=positive(&policy["maximumSharedEdgeChannelDifference"])?;
     if tolerance>1.{return Err("E_TYPE: actual normalized shared chart edge error".into());}
     let control_count=(degree+1)*(degree+2)/2;
@@ -362,6 +362,18 @@ pub(super) fn check_chart_edges(field:&Value,triangles:&[[usize;3]],policy:&Valu
                 let difference=Interval::exact(a[k]).sub(Interval::exact(z[k]));
                 if !difference.finite(){return Err("E_INTEGRITY: actual finite shared-edge chart control difference".into());}
                 maximum=maximum.max(difference.lo.abs().max(difference.hi.abs()));
+            }
+        }
+        // A reparameterized chart's displayed coefficient is itself
+        // accompanied by a directed source-transport error. Carry both
+        // allowances, never accept continuity by hiding heritable error.
+        for face in [first,second]{
+            if let Some(value)=charts[face].get("maximumSubtriangleCoefficientError"){
+                let error=value.as_f64().filter(|v|v.is_finite()&&*v>=0.)
+                    .ok_or("E_INTEGRITY: actual directed reparameterized chart uncertainty")?;
+                let combined=Interval::exact(maximum).add(Interval::exact(error));
+                if !combined.finite(){return Err("E_NUMERIC: effective continuous native seam error".into());}
+                maximum=combined.hi;
             }
         }
         // Bernstein weights are nonnegative and sum to one on the exact

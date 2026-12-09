@@ -90,6 +90,8 @@ def prepare_body_appearance(raw,membership,authorized,already_used):
         "maximumCalibratedChannelUncertainty":real(raw,"maximumCalibratedChannelUncertainty",0.1),
         "maximumHeldoutChannelError":real(raw,"maximumHeldoutChannelError",1.),
     }
+    if "maximumSharedEdgeChannelDifference" in raw:
+        policy["maximumSharedEdgeChannelDifference"]=real(raw,"maximumSharedEdgeChannelDifference",1.)
     if policy["maximumCalibratedChannelUncertainty"]>=policy["maximumHeldoutChannelError"]:
         fail("invalid_character_body_appearance","The independent channel residual tolerance cannot be less than the measurement uncertainty")
     source=raw.get("retainedField")

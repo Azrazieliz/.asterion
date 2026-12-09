@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current Character correspondence batch:
-`6b8b42aa1e881dba5e638cd1c47dafae3ff9a26d`.
+WP04 remains source-open. Latest verified remote checkpoint before the current diffuse-seam verification batch:
+`f11505eed424f5da33f53828a634282bd2a1eb58`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5375,3 +5375,12 @@ fail, without requiring one closest feature for the whole interval.
 It supplies a strictly separated distance witness, never an exact
 contact, load or traction claim. Future E04 oblique far/near and
 radius boundary fixtures were authored, not run.
+
+
+Retained or transferred K01 diffuse charts optionally certify the
+actual shared native triangle edges with an owner-signed field error
+bound. Whole-edge Bernstein comparisons use the exact neighbor
+incidence and include both directed reparameterization uncertainties.
+Unsupported edges and genuine apparent discontinuities remain as
+distinct charts, not synthesized seam colors. A future asymmetric
+edge test covers both outcomes.

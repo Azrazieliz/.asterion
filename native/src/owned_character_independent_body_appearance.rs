@@ -469,8 +469,14 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
                         "independentNewHeldoutViews":check.views,"firstDefiniteMismatch":check.contradiction}));}
                 local_triangles.push(native.1[global].map(|i|i-part.vertex_base));
             }
-            let field=json!({"schema":"asterion.character-depth-diffuse-texture-field/1","component":part.id,"colorSpace":"linear-srgb",
+            let mut field=json!({"schema":"asterion.character-depth-diffuse-texture-field/1","component":part.id,"colorSpace":"linear-srgb",
                 "degree":degree,"controlExponents":exponent,"charts":part_charts,"independentlyVerifiedTransferredFaces":part_supported});
+            if !policy["maximumSharedEdgeChannelDifference"].is_null(){
+                let proof=b.with_live_scope(|b|check_chart_edges(&field,&local_triangles,policy,b,c))?;
+                let held=crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(held)?;
+                field["independentSharedEdgeObservation"]=proof;
+            }
             if let Some(level)=preview_level{
                 let face_count=level.checked_mul(level).and_then(|n|part_supported.checked_mul(n)).ok_or("E_LIMIT: complete body preview triangle extent")?;
                 let point_count=level.checked_add(1).and_then(|n|n.checked_mul(level.checked_add(2)?)).and_then(|n|part_supported.checked_mul(n/2))
@@ -1015,6 +1021,23 @@ mod tests{
     fn run(body:&Value,request:&Value,policy:&Value,membership:&Value)->Result<Value>{
         transfer(body,request,policy,membership,&BTreeSet::new(),0.01,&mut Budget::new(1<<28,1<<27),&AtomicBool::new(false))
     }
+    #[test]
+    fn actual_shared_chart_edge_includes_directed_reparameterization_error(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let faces=[[0,1,2],[1,0,3]];
+        let mut field=json!({"degree":1,"charts":[
+            {"controls":[[0.5,0.5,0.5],[0.2,0.2,0.2],[0.3,0.3,0.3]],"maximumSubtriangleCoefficientError":0.001},
+            {"controls":[[0.7,0.7,0.7],[0.3,0.3,0.3],[0.2,0.2,0.2]],"maximumSubtriangleCoefficientError":0.001}]});
+        let policy=json!({"maximumSharedEdgeChannelDifference":0.003});
+        let checked=check_chart_edges(&field,&faces,&policy,&mut b,&c).unwrap();
+        assert_eq!(checked["edges"][0]["state"],"bounded-continuous-chart-edge");
+        assert!(checked["edges"][0]["maximumLinearChannelDifferenceUpperBound"].as_f64().unwrap()>=0.002);
+        field["charts"][1]["controls"][1]=json!([0.303,0.3,0.3]);
+        let unresolved=check_chart_edges(&field,&faces,&policy,&mut b,&c).unwrap();
+        assert_eq!(unresolved["edges"][0]["state"],"unresolved-edge-continuity-keep-distinct-charts");
+        assert_eq!(unresolved["synthesizedSeamColors"],false);
+    }
+
     #[test]
     fn exact_child_chart_restriction_matches_independent_quadratic_evaluation(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
