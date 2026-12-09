@@ -21368,7 +21368,8 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "ca03770d97fdf662eaf50aff2dd011b8a404ab3c",
+      "current_verified_checkpoint_before_source_update": "4846d45d5f5ce966f44eae702dd4a19c1726c793",
+      "same_support_independent_motion_period_comparison": "4846d45d5f5ce966f44eae702dd4a19c1726c793",
       "revision_pinned_native_character_subregion_query": "ca03770d97fdf662eaf50aff2dd011b8a404ab3c",
       "actual_native_transport_receipts": "2b7eff6828735afb9393ce716b2ded56e7d4855b",
       "directed_actual_light_hit_geometry": "17144fc84f0bf57375b5bbc28b84034f8a97ba29",

@@ -3585,3 +3585,10 @@ source works. Selection does not change the fitted coefficients,
 unopened test works or canonical files. Missing independent evidence
 and ties remain unresolved. Future source makes the wrong period win
 the raw fit score, then distinguishes it on actual independent values.
+
+An unresolved phase alternative or a fitted clock outside the signed
+scale range now stays in the diagnostic record without entering even
+a provisional common coefficient fit. An optional independent
+per-source ceiling also prevents strong works from masking a failed
+work in the pooled period comparison. Future source represents that
+failure case separately.

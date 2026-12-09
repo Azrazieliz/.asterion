@@ -582,6 +582,10 @@ def _aligned_candidate(tracks, candidate, basis, policy, budget):
                 "phaseAlternatives": [{"offset": row[2], "cost": row[0], "path": row[4]["path"]} for row in competitors]})
             if competitors:
                 unresolved.append({"track": track["id"], "cycle": cycle, "reason": "retained-confounded-phase-alternatives"})
+                # A deterministic ordering makes the receipt reproducible,
+                # but does not identify a physical phase. Only independently
+                # distinguishable cycles may estimate the common model.
+                continue
             by_sample = defaultdict(list)
             for i, j in result["path"]:
                 by_sample[j].append(i / (samples - 1))
@@ -596,11 +600,13 @@ def _aligned_candidate(tracks, candidate, basis, policy, budget):
             unresolved.append({"track": track["id"], "reason": "insufficient-complete-aligned-cycles"})
             continue
         clock = _continuous_clock(rows, policy, budget)
-        clocks.append({"track": track["id"], "sourceWork": track["sourceWork"], **clock})
-        if clock["state"] != "native-continuous-clock-fit" or not alignment["minimumClockScale"] <= clock["period"] / period <= alignment["maximumClockScale"]:
+        in_scope=clock["state"]=="native-continuous-clock-fit" and alignment["minimumClockScale"]<=clock["period"]/period<=alignment["maximumClockScale"]
+        clocks.append({"track":track["id"],"sourceWork":track["sourceWork"],"withinOwnedClockScale":in_scope,**clock})
+        if not in_scope:
             unresolved.append({"track": track["id"], "reason": "continuous-clock-outside-owned-alignment-scope"})
+            continue
         fitted_rows.extend(rows)
-    complete_clocks = [clock for clock in clocks if clock["state"] == "native-continuous-clock-fit"]
+    complete_clocks = [clock for clock in clocks if clock["withinOwnedClockScale"]]
     if not complete_clocks:
         return {"state": "unidentified-period-candidate", "period": candidate["period"], "alignments": receipts, "clocks": clocks, "unresolved": unresolved}
     by_work = defaultdict(list)
@@ -636,6 +642,9 @@ def _compare_native_period_candidates(candidates, selection, basis, policy, budg
     if margin is None:
         return {"state":"unresolved-independent-period-comparison","reason":"signed-independent-score-margin-not-enrolled"}
     margin=_positive(margin,"minimumIndependentWinnerMargin",zero=True)
+    max_work=policy.get("maximumIndependentSourceNormalizedRmse")
+    if max_work is not None:
+        max_work=_positive(max_work,"maximumIndependentSourceNormalizedRmse",zero=True)
     if not selection or any(track["phaseAnchor"] is None for track in selection):
         return {"state":"unresolved-independent-period-comparison","reason":"actual-independent-selection-phase-anchors-missing"}
     if not candidates:
@@ -684,14 +693,18 @@ def _compare_native_period_candidates(candidates, selection, basis, policy, budg
                         per_work[track["sourceWork"]].append(error)
                         count+=1
             each={work:math.fsum(values)/len(values) for work,values in per_work.items()}
+            worst=math.sqrt(max(each.values()))
             scores.append({"candidate":candidate["id"],"normalizedRmse":math.sqrt(math.fsum(each.values())/len(each)),
+                "maximumSourceNormalizedRmse":worst,"passedIndependentSourceBounds":max_work is None or worst<=max_work,
                 "sourceWorkCount":len(each),"observedScalars":count,"sourceMeanSquaredResiduals":each})
         scores.sort(key=lambda row:(row["normalizedRmse"],row["candidate"]))
-        separation=scores[1]["normalizedRmse"]-scores[0]["normalizedRmse"] if len(scores)>1 else None
-        winner=scores[0]["candidate"] if separation is None or separation>margin else None
+        supported=[row for row in scores if row["passedIndependentSourceBounds"]]
+        separation=supported[1]["normalizedRmse"]-supported[0]["normalizedRmse"] if len(supported)>1 else None
+        winner=supported[0]["candidate"] if supported and (separation is None or separation>margin) else None
         return {"state":"independently-compared-period-candidates" if winner else "unresolved-independent-period-comparison",
             "method":"common original source-clock samples; actual phase anchors; source-work-balanced normalized error",
-            "selectedCandidate":winner,"minimumIndependentWinnerMargin":margin,"winnerMargin":separation,"scores":scores}
+            "selectedCandidate":winner,"minimumIndependentWinnerMargin":margin,"winnerMargin":separation,
+            "maximumIndependentSourceNormalizedRmse":max_work,"scores":scores}
     finally:
         budget.release(allocation)
 
@@ -740,7 +753,7 @@ def acquire_motion_driver(tracks, basis, policy, *, evidence, context, budget):
         selected = None
         comparison = None
         if viable and len(viable) == len(candidates) and period_search["completePeakEnumeration"] and not unresolved:
-            if len(viable)==1 and "minimumIndependentWinnerMargin" not in policy:
+            if len(viable)==1 and not any(key in policy for key in ("minimumIndependentWinnerMargin","maximumIndependentSourceNormalizedRmse")):
                 selected=viable[0]
             else:
                 comparison=_compare_native_period_candidates(viable,

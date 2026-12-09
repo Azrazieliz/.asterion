@@ -25,3 +25,20 @@ def test_motion_period_ranking_uses_the_same_independent_observations_not_raw_fi
     assert tie["selectedCandidate"] is None
     selection[0]["phaseAnchor"] = None
     assert _compare_native_period_candidates([actual, rival], selection, basis, policy, budget)["state"] ==         "unresolved-independent-period-comparison"
+
+
+
+def test_independent_period_threshold_cannot_hide_a_failed_source_work_in_the_mean():
+    budget = Budget(1 << 24, 1 << 24, 1 << 24)
+    n = {"offset": [0.0], "harmonics": [{"order": 1, "sin": [1.0], "cos": [0.0]}]}
+    candidate = {"id": "period", "native": n, "nativePeriod": {"numerator": 1, "denominator": 1}}
+    observed = lambda values: [{"time": Fraction(i, 4), "value": [v], "sigma": [1.0], "visible": [True]}
+                               for i, v in enumerate(values)]
+    selection = [{"id": str(i), "sourceWork": str(i), "dimensions": 1, "rows": observed(values),
+                  "phaseAnchor": {"time": 0, "phase": 0, "evidence": ["original-phase"]}}
+                 for i, values in enumerate(([0., 1., 0., -1.], [0., 1., 0., -1.], [0., -1., 0., 1.]))]
+    receipt = _compare_native_period_candidates([candidate], selection, {"kind": "harmonic", "order": 1},
+        {"minimumIndependentWinnerMargin": 0.0, "minimumTrackSamples": 3, "maximumIndependentSourceNormalizedRmse": 1.0}, budget)
+    assert receipt["scores"][0]["normalizedRmse"] < 1.0
+    assert receipt["scores"][0]["maximumSourceNormalizedRmse"] > 1.0
+    assert receipt["selectedCandidate"] is None
