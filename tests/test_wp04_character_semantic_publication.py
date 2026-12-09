@@ -19,6 +19,9 @@ class Enrollment:
         self.records[slot] = (kind, value, fields)
         return slot
 
+    def identity(self, name):
+        return "character:" + name
+
     def operation(self, name):
         assert name in (BODY, OBSERVE)
         return "character:" + name
@@ -52,6 +55,7 @@ def test_owned_publication_prepares_native_cas_and_offline_readback():
     assert "character:"+OBSERVE in list(_walk(reconcile))
     assert "character:"+BODY in list(_walk(reconcile))
     assert "actually-reopened-portable-Character-correspondence" in list(_walk(reconcile))
+    assert "ordinary-profile-edits-preserve-retained-Character-semantic-authority" in list(_walk(reconcile))
     assert "original-pixel" in list(_walk(read))
     assert "feature" in list(_walk(read))
     assert "face" in list(_walk(read))

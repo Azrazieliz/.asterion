@@ -59,6 +59,7 @@ def install_publication(assembly, layer_names, witnesses):
     slot=assembly.object("character/reconstructed-semantic-correspondence", "character:registered-semantic-correspondence",
         {"correspondence":{"schema":SCHEMA,"state":"unacquired"}}, evidence=tuple(row["evidence"] for row in witnesses))
     ns=assembly.namespace
+    profile=assembly.identity("asterion.profile")
     known_layers=sorted(layer_names)
     empty=C({"schema":SCHEMA,"state":"unacquired"})
     layer=G(I("/request"),"/layer")
@@ -114,6 +115,14 @@ def install_publication(assembly, layer_names, witnesses):
             Require(_verified(incoming),_receipt(candidate,slot,acquired=False),"actually-reopened-portable-Character-correspondence")),
             "do-not-replace-Character-correspondence-record-authority-or-provenance")),
         _receipt(candidate,slot,acquired=False))
+    # Do not let an ordinary profile edit silently unregister the durable
+    # authority, then bypass the guard in a subsequent patch.
+    portable_role=R(record=C(slot),stage=C(STAGE),read=C(READ),schema=C(SCHEMA))
+    if_profile=G(At(G(candidate,"/objects"),C(profile)),"/payload/data")
+    checked=Require(T(Q("in",C(profile),I("/affected")),Both(
+        Q("eq",G(if_profile,"/retainedReconstructedSemantics"),portable_role),
+        Q("in",C(RECONCILE),G(if_profile,"/mandatoryReconciliation"))),C(True)),checked,
+        "ordinary-profile-edits-preserve-retained-Character-semantic-authority")
     assembly.program(RECONCILE,Program(checked),ordinary_contract("character","surface-reconcile-reconstructed-semantics",
         ["before","candidate","affected"],["complete","valid","candidate","slot","sourceDerivedExport","canonicalIdentityAssigned","interpretation"]),
         dependencies=[slot,{"table":"mechanisms","id":assembly.operation(OBSERVE)},{"table":"mechanisms","id":assembly.operation(BODY)}])
