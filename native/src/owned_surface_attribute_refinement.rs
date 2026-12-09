@@ -47,6 +47,27 @@ fn exact_encoded_field<const N:usize>(source:&Value,decoded:&Value,extent:usize,
     Ok(())
 }
 
+/// Ordinary E03 color readback: accessor contents are independently
+/// compared to the exact binary32 encoding of every signed native lane.
+pub(super) fn observe_color_catalogue(native:&Value,decoded:&Value,extent:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let lanes=decoded.as_object().ok_or("E_EXPORT: actual decoded COLOR_n catalogue")?;
+    if native.is_null()||native.as_array().is_some_and(Vec::is_empty){
+        if !lanes.is_empty(){return Err("E_EXPORT: unexpected actual decoded COLOR_n lane".into());}
+    }else if native.is_array(){
+        if lanes.len()!=1||!lanes.contains_key("0"){return Err("E_EXPORT: original primary vertex color accessor".into());}
+        exact_encoded_field::<4>(native,&lanes["0"],extent,b,c)?;
+    }else{
+        let expected=native.as_object().ok_or("E_BINDING: exact owned COLOR_n lanes")?;
+        if lanes.len()!=expected.len(){return Err("E_EXPORT: actual vertex color accessor catalogue changed".into());}
+        for (key,field) in expected{
+            b.charge(16,c)?;
+            let actual=lanes.get(key).ok_or("E_EXPORT: independently decoded vertex color accessor is absent")?;
+            exact_encoded_field::<4>(field,actual,extent,b,c)?;
+        }
+    }
+    Ok(lanes.len())
+}
+
 pub(super) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],weights:&[Vec<f64>],
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(history)=component.get("surfaceEdgeSubdivisions").filter(|v|!v.is_null())else{return Ok(Value::Null)};

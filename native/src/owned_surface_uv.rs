@@ -375,6 +375,70 @@ fn preserve_fields(source:&Value,coordinates:&[[f64;2]],origins:&[Vec<(usize,f64
     Ok(Some(Value::Object(result)))
 }
 
+pub(super) fn has_color_fields(source:&Value)->bool{
+    source.get("colors").is_some_and(|v|!v.is_null()&&
+        v.as_array().is_none_or(|a|!a.is_empty())&&v.as_object().is_none_or(|m|!m.is_empty()))
+}
+fn transport_color(source:&Value,origins:&[Vec<(usize,f64)>],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if !has_color_fields(source){return Ok(None);}
+    let raw=&source["colors"];let count=array(&source["vertices"])?.len();
+    let transport_lane=|raw:&Value,b:&mut Budget|->Result<Value>{
+        b.reserve(bytes(origins.len(),320)?.checked_add(128).ok_or("E_LIMIT: retained vertex RGBA lane")?)?;
+        b.with_live_scope(|b|{
+            let rows=array(raw)?;
+            if rows.len()!=count{return Err("E_BINDING: complete authored RGBA lane incidence".into());}
+            b.reserve(bytes(count,32)?.checked_add(bytes(origins.len(),32)?).ok_or("E_LIMIT: source RGBA and interpolated values")?)?;
+            let mut original=Vec::new();original.try_reserve_exact(count)?;
+            for row in rows{
+                b.charge(32,c)?;
+                let color=vector::<4>(row)?;
+                if color.iter().any(|v|!(0. ..=1.).contains(v)){
+                    return Err("E_RANGE: original linear RGBA values must lie inside the standard color domain".into());
+                }
+                original.push(color);
+            }
+            let mut result=Vec::new();result.try_reserve_exact(origins.len())?;
+            for stencil in origins{
+                if let [(i,weight)] = stencil.as_slice(){
+                    if *weight==1.{
+                        b.charge(16,c)?;
+                        result.push(*original.get(*i).ok_or("E_BINDING: original RGBA vertex provenance")?);
+                        continue;
+                    }
+                }
+                let mut low=[f64::INFINITY;4];let mut high=[f64::NEG_INFINITY;4];
+                let mut actual=[0.;4];let mut total=0.;
+                for &(origin,weight) in stencil{
+                    b.charge(64,c)?;
+                    if !weight.is_finite()||weight<0.{return Err("E_BINDING: nonnegative actual source RGBA weight".into());}
+                    let color=original.get(origin).ok_or("E_BINDING: original RGBA vertex inside source authority")?;
+                    for k in 0..4{
+                        low[k]=low[k].min(color[k]);high[k]=high[k].max(color[k]);
+                        actual[k]=finite(actual[k]+weight*color[k])?;
+                    }
+                    total+=weight;
+                }
+                if !total.is_finite()||total<=0.{return Err("E_BINDING: normalized original RGBA ancestry".into());}
+                // The construction is affine. Enforce the actual original
+                // convex component bounds against finite rounding only.
+                for k in 0..4{actual[k]=(actual[k]/total).clamp(low[k],high[k]);}
+                result.push(actual);
+            }
+            Ok(json!(result))
+        })
+    };
+    if raw.is_array(){return transport_lane(raw,b).map(Some);}
+    let sets=raw.as_object().ok_or("E_SHAPE: named actual COLOR_n fields")?;
+    let mut result=serde_json::Map::new();
+    for (n,raw) in sets{
+        b.charge(32,c)?;
+        let set=n.parse::<u32>()?;
+        if set.to_string()!=*n{return Err("E_BINDING: canonical actual COLOR_n lane".into());}
+        result.insert(n.clone(),transport_lane(raw,b)?);
+    }
+    Ok(Some(Value::Object(result)))
+}
+
 pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     construct_with_texture_scope(source,mesh,t,p,false,b,c)
 }
@@ -433,6 +497,7 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
     for face in &faces{let points=face.map(|v|coordinates[v]);let direction=crate::native_geometry::orientation_2d(points,b,c)?;
         if direction==std::cmp::Ordering::Equal||(mesh.recover_uv||p.positive_uv)&&direction!=std::cmp::Ordering::Greater{return Err("E_UV: actual packed triangle orientation".into());}}
     let primary=if retain_bound_primary{&original_primary}else{&coordinates};
+    let transferred_colors=transport_color(source,&origins,b,c)?;
     let mut transferred=preserve_fields(source,primary,&origins,b,c)?;
     if retain_bound_primary{
         b.reserve(bytes(coordinates.len(),192)?.checked_add(256).ok_or("E_LIMIT: independent recovered atlas coordinate records")?)?;
@@ -446,6 +511,12 @@ pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,
         report["materialsResampled"]=json!(false);
     }
     let mut result=source.clone();
+    if let Some(colors)=transferred_colors{
+        result["colors"]=colors;
+        report["originalColorFieldsTransferred"]=json!(true);
+    }else if source.get("colors").is_some(){
+        result.as_object_mut().ok_or("E_TYPE: editable surface color catalogue")?.remove("colors");
+    }
     if let Some(fields)=transferred{
         let map=result.as_object_mut().ok_or("E_TYPE: editable surface object")?;
         map.remove("uvSets");
@@ -586,6 +657,40 @@ mod developed_atlas_fixtures{
         assert!(component["topology"]["boundaryLoops"].as_array().unwrap().is_empty());
         assert_eq!(component["decodedUvDistortion"]["charts"][0]["actualFaceCount"],32);
         assert_eq!(component["decodedUvDistortion"]["actualDecodedSeamEdges"],atlas["seamEdges"]);
+        Ok(())
+    }
+
+    #[test]
+    fn native_rgba_fields_are_actually_subdivided_and_reopened_without_source_appearance_rewrite()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"joints":[],"frame":"metered","lengthUnit":"m","materials":[{"id":"surface","base_color":[1.,1.,1.,1.]}],
+            "components":[{"id":"colored-panel","material":0,
+                "vertices":[[0.,0.,0.],[2.,0.,0.],[2.,1.,0.],[0.,1.,0.]],
+                "triangles":[[0,1,2],[0,2,3]],"weights":[],"joint_indices":[],
+                "colors":{"0":[[0.,0.,0.,1.],[1.,0.,0.,0.75],[1.,0.,0.5,0.5],[1.,1.,0.,0.25]],
+                          "1":[[1.,0.125,0.,0.25],[0.,1.,0.,0.],[0.,0.875,1.,1.],[0.,0.,0.,0.75]]}}]});
+        let requirements=json!({"components":[{
+            "component":"colored-panel","targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["shell","shell"],"uvMode":"recover"}]});
+        let mut policy=policy();
+        policy["splitRatio"]=json!(1.4);
+        let prepared=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];let surface=&asset["components"][0];
+        let inserted=surface["sourceVertexWeights"].as_array().unwrap().iter().position(|v|*v==json!([[0,0.5],[1,0.5]])).unwrap();
+        assert_eq!(surface["colors"]["0"][inserted],json!([0.5,0.,0.,0.875]));
+        assert_eq!(surface["colors"]["1"][inserted],json!([0.5,0.5625,0.,0.125]));
+        assert_eq!(prepared["components"][0]["atlas"]["originalColorFieldsTransferred"],true);
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        assert_eq!(proof["components"][0]["decodedVertexColorSets"],2);
+        let mut wrong=asset.clone();
+        wrong["components"][0]["colors"]["1"][inserted][3]=json!(0.875);
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":wrong}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
+            .unwrap_err().to_string().contains("differs from its pinned original native field"));
         Ok(())
     }
 

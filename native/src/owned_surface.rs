@@ -176,7 +176,7 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
     let weights=array(&component["weights"])?;let indices=array(&component["joint_indices"])?;let labels=array(&requirements["faceLabels"])?;
     if positions.len()>p.vertices||faces.len()>p.faces||positions.len()<3||uv.is_some_and(|v|v.len()!=positions.len())||labels.len()!=faces.len()
         ||(!weights.is_empty()&&(weights.len()!=positions.len()||indices.len()!=positions.len()))||weights.is_empty()!=indices.is_empty(){return Err("E_TYPE: complete actual geometry, UV, labels and skin correspondence".into());}
-    for field in ["tangents","morphTargets","morph_targets","colors","jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
+    for field in ["tangents","morphTargets","morph_targets","jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
         return Err(format!("E_UNSUPPORTED: explicit {field} transfer contract is required before topology editing").into());}}
     let mut vertices=Vec::new();vertices.try_reserve_exact(positions.len())?;
     for(i,position)in positions.iter().enumerate(){b.charge(8,c)?;let mut skin=BTreeMap::new();
@@ -195,7 +195,8 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
         expected_components:if derive_topology{0}else{count(&requirements["connectedComponents"])?},
         expected_boundaries:requirements.get("boundaryLoops").filter(|v|!v.is_null()).map(count).transpose()?,
         expected_genus:requirements.get("genusSum").filter(|v|!v.is_null()).map(count).transpose()?,recover_uv:mode=="recover",
-        exact_appearance:uv_fields.is_some_and(|v|v.keys().any(|key|key!="0")),history:vec![],deviation:0.};
+        exact_appearance:uv_fields.is_some_and(|v|v.keys().any(|key|key!="0"))||uv::has_color_fields(component),
+        history:vec![],deviation:0.};
     let actual=topology(&mesh,p,b,c)?;
     if derive_topology{
         mesh.expected_components=actual.components;mesh.expected_boundaries=Some(actual.boundaries.len());mesh.expected_genus=Some(actual.genus);
