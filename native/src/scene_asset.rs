@@ -966,6 +966,26 @@ impl Camera{
         let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
         Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height,near:(radius*1e-6).max(f32::MIN_POSITIVE),far:f32::MAX,orthographic:false})
     }
+    fn volume_ray_basis(&self)->Result<[[f64;3];3]>{
+        // Inverse of the actual retained projection basis. Do not assume
+        // the independently rounded camera axes are exactly orthogonal.
+        let [x,y,z]=[self.right,self.up,self.forward].map(|row|row.map(f64::from));
+        let cross=|a:[f64;3],v:[f64;3]|[a[1]*v[2]-a[2]*v[1],a[2]*v[0]-a[0]*v[2],a[0]*v[1]-a[1]*v[0]];
+        let xyz=[cross(y,z),cross(z,x),cross(x,y)];
+        let det=(0..3).map(|k|x[k]*xyz[0][k]).sum::<f64>();
+        if !det.is_finite()||det==0.{return Err("E_BINDING: finite nonsingular actual camera volume ray basis".into());}
+        let basis=xyz.map(|axis|axis.map(|v|v/det));
+        if basis.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual camera background world ray basis".into());}
+        Ok(basis)
+    }
+    fn background_volume_ray(&self,basis:[[f64;3];3],x:u32,y:u32)->([f64;3],[f64;3]){
+        let u=(f64::from(x)+0.5-f64::from(self.width)*0.5)/f64::from(self.scale);
+        let v=(f64::from(self.height)*0.5-f64::from(y)-0.5)/f64::from(self.scale);
+        let offset=std::array::from_fn::<_,3,_>(|axis|basis[0][axis]*u+basis[1][axis]*v);
+        if self.orthographic{
+            (std::array::from_fn(|axis|f64::from(self.eye[axis])+offset[axis]),basis[2])
+        }else{(self.eye.map(f64::from),std::array::from_fn(|axis|basis[2][axis]+offset[axis]))}
+    }
     fn project(&self,world:V3,normal:V3)->Option<Screen>{let p=sub(world,self.eye);let depth=dot(p,self.forward);
         if !depth.is_finite()||depth<=0.{return None;}
         let inverse=if self.orthographic{1.}else{1./depth};let xy=[self.width as f32*0.5+self.scale*dot(p,self.right)*inverse,self.height as f32*0.5-self.scale*dot(p,self.up)*inverse];
@@ -1195,6 +1215,24 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
             }}
             }
         }
+    }
+    if let Some(shadow)=shadow.as_mut().filter(|shadow|shadow.has_camera_background_absorption()){
+        let basis=camera.volume_ray_basis()?;
+        for y in 0..height{for x in 0..width{
+            *work=work.checked_add(12).filter(|v|*v<=budget.fragment_work).ok_or("E_LIMIT: actual camera background sample work")?;
+            if x%512==0{check(c)?;}
+            let i=(y*width+x)as usize;
+            if depth[i].is_finite()||rgba[i*4+3]==0{continue;}
+            let (origin,direction)=camera.background_volume_ray(basis,x,y);
+            let transport=shadow.background_transmission(origin,direction,f64::from(camera.far),work,budget.fragment_work,c)?;
+            for k in 0..3{
+                let target=&mut rgba[i*4+k];
+                if transport[k]!=1.{
+                    let linear=srgb_decode(f32::from(*target)/255.);
+                    *target=(srgb_encode(linear*transport[k]).clamp(0.,1.)*255.).round()as u8;
+                }
+            }
+        }}
     }
     if !transparent.is_empty(){
         check(c)?;let sort_work=(transparent.len() as u64).checked_mul(u64::from(usize::BITS-transparent.len().leading_zeros())).ok_or("E_LIMIT: transparency sort")?;

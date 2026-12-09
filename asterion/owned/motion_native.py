@@ -98,6 +98,7 @@ def mechanical_schema(limits):
         "allowIdealMirrorTransport":{"type":"boolean"},
         "maximumMirrorBounces":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
         "roughReflectionSamples":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
+        "attenuateCameraBackground":{"type":"boolean"},
         "volumeAbsorption":{"oneOf":[object_schema({
             "schema":{"const":"asterion.native-posed-"+kind+"-absorption/1"},
             "maximumIndependentShellPairs":{"type":"integer","minimum":1,"maximum":16_777_216},

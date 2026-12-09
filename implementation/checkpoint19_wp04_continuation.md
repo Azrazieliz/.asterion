@@ -4492,3 +4492,11 @@ remain those of the original unshifted ray. Coincident rays along a
 fan plane or missing/disconnected source incidence still abstain.
 Future source compares an analytic cube body diagonal, an isolated
 vertex graze and a boundary-parallel ambiguous path.
+
+The same native attenuation now reaches the actual uncovered camera
+background when explicitly enrolled. Rays are reconstructed from the
+inverse of the retained camera projection basis and evaluated before
+transparency composition. Original opaque surfaces and fully
+transparent background pixels are unchanged; medium attenuation
+does not invent an alpha layer. Actual background rays are recorded
+against the same signed ray and work budget.

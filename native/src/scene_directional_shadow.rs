@@ -30,13 +30,13 @@ impl Environment{
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Policy{maximum_rays:u64,maximum_hits:usize,bias:f64,angular_radius:f64,angular_samples:usize,alpha_transmission:bool,
     environment:Option<Environment>,rgb_transmission:bool,emissive_area:bool,reflection_samples:usize,reflection_depth:usize,ideal_mirror:bool,mirror_depth:usize,rough_samples:usize,
-    volume:Option<volume_absorption::Policy>}
+    volume:Option<volume_absorption::Policy>,camera_background_absorption:bool}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
         if v["schema"]!="asterion.native-directional-hard-shadow/1"
             ||v.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),
                 "schema"|"maximumRays"|"maximumIntersectionsPerRay"|"surfaceBiasMetres"|"angularRadiusDegrees"|"angularSamples"|
-                "allowScalarAlphaTransmission"|"diffuseEnvironment"|"allowRGBSurfaceTransmission"|"includeEmissiveSurfaces"|"diffuseReflectionSamples"|"maximumDiffuseBounces"|"allowIdealMirrorTransport"|"maximumMirrorBounces"|"roughReflectionSamples"|"volumeAbsorption"))){
+                "allowScalarAlphaTransmission"|"diffuseEnvironment"|"allowRGBSurfaceTransmission"|"includeEmissiveSurfaces"|"diffuseReflectionSamples"|"maximumDiffuseBounces"|"allowIdealMirrorTransport"|"maximumMirrorBounces"|"roughReflectionSamples"|"volumeAbsorption"|"attenuateCameraBackground"))){
             return Err("E_TYPE: exact signed directional shadow sampling profile".into());
         }
         let maximum_rays=v["maximumRays"].as_u64().filter(|n|(1..=8_000_000).contains(n)).ok_or("E_LIMIT: native shadow ray grant")?;
@@ -74,8 +74,13 @@ impl Policy{
         let rough_samples=v.get("roughReflectionSamples").map(|v|v.as_u64().filter(|n|*n>0&&*n<=maximum_rays)
             .ok_or("E_LIMIT: actual signed rough-reflection sampling within the ray grant")).transpose()?.unwrap_or(0);
         let volume=v.get("volumeAbsorption").map(volume_absorption::Policy::read).transpose()?;
+        let camera_background_absorption=v.get("attenuateCameraBackground").map(|x|x.as_bool()
+            .ok_or("E_TYPE: explicit native camera background absorption grant")).transpose()?.unwrap_or(false);
+        if camera_background_absorption&&volume.is_none(){
+            return Err("E_SCOPE: native camera background attenuation requires signed volume transport".into());
+        }
         Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission,environment,rgb_transmission,emissive_area,
-            reflection_samples,reflection_depth,ideal_mirror,mirror_depth,rough_samples:usize::try_from(rough_samples)?,volume})
+            reflection_samples,reflection_depth,ideal_mirror,mirror_depth,rough_samples:usize::try_from(rough_samples)?,volume,camera_background_absorption})
     }
     pub(super) fn value(self)->Value{
         let mut value=json!({"schema":"asterion.native-directional-hard-shadow/1","maximumRays":self.maximum_rays,
@@ -93,6 +98,7 @@ impl Policy{
         if self.mirror_depth>1{value["maximumMirrorBounces"]=json!(self.mirror_depth);}
         if self.rough_samples!=0{value["roughReflectionSamples"]=json!(self.rough_samples);}
         if let Some(volume)=self.volume{value["volumeAbsorption"]=volume.value();}
+        if self.camera_background_absorption{value["attenuateCameraBackground"]=json!(true);}
         value
     }
     pub(super) fn describe(self)->Value{json!({"source":self.value(),"actualPosedScene":true,
@@ -110,6 +116,7 @@ impl Policy{
         "homogeneousSecondaryLightAbsorption":self.volume.is_some_and(|policy|!policy.includes_affine()),
         "spatiallyAffineSecondaryLightAbsorptionAdmitted":self.volume.is_some_and(volume_absorption::Policy::includes_affine),
         "nativePrimaryCameraSurfaceVolumeAbsorption":self.volume.is_some(),
+        "nativeCameraBackgroundVolumeAbsorption":self.camera_background_absorption,
         "unrestrictedGlobalIllumination":false})}
     pub(super) fn has_environment(self)->bool{self.environment.is_some()}
     fn directions(self,direction:V3)->([V3;16],usize){
@@ -204,16 +211,17 @@ fn bind_transmission_mates(instance:&super::Instance,asset:&Asset,faces:&mut [Fa
 #[derive(Clone,Copy)]
 struct SurfaceBounce{face:u32,point:[f64;3],normal:V3,throughput:V3,mirror:bool}
 #[derive(Clone,Copy)]
-pub(super) struct Observation{triangles:usize,rays:u64,hits:u64,emitters:u64,reflections:u64,depth:usize,mirror_depth:usize,
+pub(super) struct Observation{triangles:usize,rays:u64,hits:u64,emitters:u64,reflections:u64,background_rays:u64,depth:usize,mirror_depth:usize,
     work:u64,peak_bytes:u64}
 impl Observation{
     pub(super) fn value(self)->Value{json!({"posedTriangles":self.triangles,"tracedRays":self.rays,
         "actualRayTriangleHits":self.hits,"emissiveHitEvents":self.emitters,"reflectedHitEvents":self.reflections,
+        "actualCameraBackgroundRays":self.background_rays,
         "maximumActualDiffuseBounceDepth":self.depth,"maximumActualMirrorBounceDepth":self.mirror_depth,
         "observedRayKernelWork":self.work,"rayKernelPeakBytes":self.peak_bytes,
         "scope":"actual native sampled transport counts, not an artistic or external-viewer verdict"})}
 }
-pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,hits:u64,emitters:u64,reflections:u64,
+pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,hits:u64,emitters:u64,reflections:u64,background_rays:u64,
     local_environment:Vec<[f64;3]>,local_reflection:Vec<[f64;3]>,reflection_lamps:Vec<(V3,V3)>,depth:usize,mirror_depth:usize,
     volumes:Option<volume_absorption::Volumes>,surface_eligible:Option<Vec<bool>>}
 #[derive(Clone,Copy)]
@@ -328,13 +336,27 @@ impl Shadow{
         })();
         *work=work.checked_add(meter.work).filter(|n|*n<=limit).ok_or("E_LIMIT: consumed directional shadow preparation work")?;
         let(faces,tree,local_environment,local_reflection,reflection_lamps,volumes,surface_eligible)=prepared?;
-        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes,surface_eligible})
+        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,background_rays:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes,surface_eligible})
     }
     pub(super) fn observation(&self)->Observation{
-        Observation{triangles:self.faces.len(),rays:self.rays,hits:self.hits,emitters:self.emitters,reflections:self.reflections,depth:self.depth,mirror_depth:self.mirror_depth,
+        Observation{triangles:self.faces.len(),rays:self.rays,hits:self.hits,emitters:self.emitters,reflections:self.reflections,background_rays:self.background_rays,depth:self.depth,mirror_depth:self.mirror_depth,
             work:self.meter.work,peak_bytes:self.meter.peak_bytes}
     }
     pub(super) fn camera_transmission(&mut self,point:V3,direction:[f64;3],parameter:f64,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        self.camera_transmission_world(point.map(f64::from),direction,parameter,work,limit,c)
+    }
+    pub(super) fn has_camera_background_absorption(&self)->bool{
+        self.policy.camera_background_absorption&&self.volumes.is_some()
+    }
+    pub(super) fn background_transmission(&mut self,origin:[f64;3],direction:[f64;3],parameter:f64,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        if !self.has_camera_background_absorption(){return Err("E_SCOPE: independently enrolled actual camera background ray".into());}
+        let value=self.camera_transmission_world(origin,direction,parameter,work,limit,c)?;
+        self.background_rays=self.background_rays.checked_add(1).ok_or("E_LIMIT: actual camera background sample receipt")?;
+        Ok(value)
+    }
+    fn camera_transmission_world(&mut self,point:[f64;3],direction:[f64;3],parameter:f64,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         let Some(volumes)=&self.volumes else{return Ok([1.;3]);};
         if !parameter.is_finite()||parameter<=0.{return Err("E_BINDING: actual finite camera surface path to its entrance plane".into());}
@@ -344,7 +366,7 @@ impl Shadow{
         self.rays=self.rays.checked_add(1).filter(|v|*v<=self.policy.maximum_rays)
             .ok_or("E_RESOURCE_EXHAUSTED: signed actual camera and light ray count")?;
         let value=self.meter.with_live_scope(|meter|{
-            let path=volumes.trace(Ray{origin:point.map(f64::from),direction},meter,c)?;
+            let path=volumes.trace(Ray{origin:point,direction},meter,c)?;
             path.at(Some([parameter;2]),meter,c)
         });
         *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual camera absorption work")?;
@@ -816,6 +838,18 @@ mod future_directional_shadow_source{
         assert!((behind[1]-libm::exp(-0.75)as f32).abs()<1e-6);
         let not_reached=affine_ray.camera_transmission([0.25,0.125,0.],[0.,0.,1.],0.5,&mut work,1<<29,&c).unwrap();
         assert_eq!(not_reached,[1.;3]);
+        let mut abyss=affine_view.value();
+        abyss["camera"]=json!({"position":[0.25,0.125,0.],"target":[0.25,0.125,1.],"up":[0.,1.,0.],
+            "projection":"perspective","verticalFovDegrees":45.,"near":0.01,"far":4.});
+        abyss["background"]=json!([255,255,255,255]);
+        abyss["lighting"]["directionalShadow"]["attenuateCameraBackground"]=json!(true);
+        let view_actual=NativeView::from_value(&abyss).unwrap();
+        let image=scene_affine.render(1,1,&view_actual,&budget,&c).unwrap();
+        let independent_srgb=|depth:f64|((1.055*libm::pow(libm::exp(-depth),1./2.4)-0.055)*255.).round()as u8;
+        assert_eq!(image.rgba(),&[independent_srgb(2.),independent_srgb(1.),255,255]);
+        abyss["background"]=json!([255,255,255,0]);
+        let transparent=scene_affine.render(1,1,&NativeView::from_value(&abyss).unwrap(),&budget,&c).unwrap();
+        assert_eq!(transparent.rgba(),&[255,255,255,0]);
         affine["materials"][1]["nativeVolumeAbsorption"]["inverseMetresLinearRGB"][0]=json!(-1.25);
         let invalid=NativeAsset::from_mesh(&affine,Value::Null,&budget,&c).unwrap();
         assert!(Shadow::new(&invalid.asset,&affine_view,affine_view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).is_err());
