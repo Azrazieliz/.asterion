@@ -700,6 +700,17 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             let mut row=json!({"state":{"coordinates":end,"velocity":velocity},"converged":true,
                 "integration":{"method":"conserved-shallow-liquid-channel","startTime":time,"dt":dt,"sourceClock":settings["clock"],
                     "initialContactImpact":null}});
+            if let Some(window)=input["clippedForceWindows"].get(i){
+                let observers=&window["observers"];
+                if !observers.is_null(){
+                    let observer=super::copy(observers,b,c)?;
+                    b.reserve(1024)?;
+                    let request=json!({"clock":settings["clock"],"time":time,"dt":dt,
+                        "trajectory":{"interpolation":"linear"},"controlReceipts":observer});
+                    row["integration"]["observations"]=super::observation::step(
+                        program,&request,&previous,&previous_velocity,&end,&velocity,b,c)?;
+                }
+            }
             row["continuousVerification"]=continuous;
             Ok((end,velocity,row))
         })?;

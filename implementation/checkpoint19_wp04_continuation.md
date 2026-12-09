@@ -5071,3 +5071,12 @@ not moving-body reaction, nonconstant fluid loads or inferred mass.
 The future source fixture covers actual flow divergence and direct/
 resumed equivalence, changed law on restart, foreign pin, and
 rejection of time-dependent substitutions. Nothing was run.
+
+Liquid force enrollment requires both independent momentum and energy
+policies. Selected source-owned observation laws now also run over
+the actual retained receiving path and reach the original K06
+verifier in the standard step records. They do not purport to observe
+unexposed internal fluid states. Long rendering reuses prevalidated
+definitions for these sources rather than reinvoking them at every
+interval, and retains shared collision geometry only once in the
+planned definition collection.

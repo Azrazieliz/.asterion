@@ -377,7 +377,16 @@ def realization_functions(namespace,plan,entries):
     # motion.combine-fields, including the receiver/q digest and unit checks.
     liquid_field=var("liquidField")
     liquid_indices=get(liquid_field,"/coordinateBinding/indices")
-    liquid_window=record(clock=get(var("definition"),"/clock"),forces=flat(map_(
+    controls=get(var("definition"),"/controlReceipts")
+    # Keep real observer laws separately from applied drive. They ask
+    # questions about the retained receiver path, not hidden fluid state.
+    observers=map_(controls,"control",record(fields=map_(
+        filter_(get(var("control"),"/result/fields"),"field",
+            compare("ne",get(var("field"),"/observationPlan",None),const(None))),
+        "field",record(id=get(var("field"),"/id"),source=get(var("field"),"/source"),
+            observationPlan=get(var("field"),"/observationPlan"),
+            nativeDriver=record(period=get(var("field"),"/nativeDriver/period"))))))
+    liquid_window=record(clock=get(var("definition"),"/clock"),observers=observers,forces=flat(map_(
         get(var("definition"),"/controlReceipts"),"control",bind([
             ("controlResult",require(and_(
                 compare("eq",get(var("control"),"/result/state"),const("native-continuous-fields")),

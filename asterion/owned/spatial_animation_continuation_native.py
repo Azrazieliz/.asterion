@@ -142,7 +142,9 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                     Call("motion.prepare-receiver",G(base,"/scene"),V("admitted"),G(base,"/observations"))))],
               T(Q("ne",G(V("admitted"),"/liquidChannel",C(None)),C(None)),
                 L([("liquidSource",Call("motion.liquid-source",G(V("ready"),"/motion"),G(base,"/observations"),V("ready")))],
-                    R(schema=solve_schema,setup=setup_fields,planned=V("ready"),frames=C([]),definitions=C([]),
+                    R(schema=solve_schema,setup=setup_fields,planned=Merge(V("ready"),R(
+                            definitions=Map(G(V("ready"),"/definitions",C([])),Merge(V("item"),R(collisionGeometry=C(None)))))),
+                        frames=C([]),definitions=C([]),
                         clock=C({"numerator":0,"denominator":1}),current=G(V("ready"),"/initial"),liquidSource=V("liquidSource"),
                         liquidPeriodic=G(V("admitted"),"/periodic"),liquidFrontier=C(None),liquidConservation=C(None),failed=C(None))),
                 T(G(V("admitted"),"/periodic"),
@@ -222,8 +224,10 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     define("advance-liquid",["state"],L([
         ("index",Len(G(state,"/frames"))),
         ("step",At(G(state,"/planned/motion/steps"),V("index"))),
-        ("definition",Call("motion.step-definition",G(state,"/planned/motion"),V("step"),G(state,"/clock"),
-            G(state,"/setup/observations"),G(state,"/planned/receiverState"))),
+        ("cached",G(state,"/planned/definitions",C([]))),
+        ("definition",T(Q("eq",Len(V("cached")),C(0)),Call("motion.step-definition",
+            G(state,"/planned/motion"),V("step"),G(state,"/clock"),G(state,"/setup/observations"),G(state,"/planned/receiverState")),
+            At(V("cached"),V("index")))),
         ("native",invoke("mechanical_fluid_stage",R(source=G(state,"/liquidSource"),frontier=G(state,"/liquidFrontier")))),
         ("frame",Require(Both(G(V("native"),"/frame/converged"),
             Q("eq",G(V("native"),"/frame/integration/sourceClock/start"),G(state,"/clock")),

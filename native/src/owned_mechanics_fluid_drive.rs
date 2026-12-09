@@ -9,6 +9,12 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let windows=array(raw)?;
     if windows.is_empty(){return Ok(None);}
     let config=&input["channel"];
+    // Do not publish a force receipt for an unobserved reaction on the
+    // fluid. The existing independent operators validate their complete
+    // signed parameters again against the actual admitted cell domain.
+    if config["momentumVerification"].is_null()||config["energyVerification"].is_null(){
+        return Err("E_EVIDENCE: clipped liquid force needs independent momentum and energy observations".into());
+    }
     let times=array(&input["times"])?;
     if windows.len()+1!=times.len(){return Err("E_CLOCK: complete clipped-force liquid schedule".into());}
     let policy=&program["fluid"]["clippedForcePolicy"];
@@ -83,6 +89,24 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
                 if newtons.abs()>cap||!acceleration.is_finite()||
                     observed.insert(key,(lane,newtons,mass,acceleration)).is_some(){
                     return Err("E_RANGE: bounded and unique actual K06 liquid force contribution".into());
+                }
+            }
+            if !window["observers"].is_null(){
+                let mut drivers=std::collections::BTreeSet::new();
+                for &(ns,revision,object,driver,_) in observed.keys(){
+                    b.charge(32,c)?;b.reserve(128)?;drivers.insert((ns,revision,object,driver));
+                }
+                for control in array(&window["observers"])?{
+                    b.charge(24,c)?;
+                    for field in array(&control["fields"])?{
+                        b.charge(48,c)?;
+                        let source=&field["source"];
+                        let key=(label(&source["namespace"],b,c)?,label(&source["revision"],b,c)?,
+                            label(&source["object"],b,c)?,label(&field["id"],b,c)?);
+                        if !drivers.remove(&key){
+                            return Err("E_BINDING: duplicate or unadmitted clipped liquid observer".into());
+                        }
+                    }
                 }
             }
             // Sum in signed-key order so changing equivalent selection order
