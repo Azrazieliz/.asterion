@@ -222,6 +222,50 @@ impl<'a> Media<'a>{
         Ok(values)
     }
 }
+/// A decoded layer candidate has its own file-owned conditioned invocation.
+/// Its pixels are task-local estimates, never isolated original observations.
+struct Completion<'a>{
+    scene:Media<'a>,
+    layers:BTreeMap<&'a str,(u64,Media<'a>)>,
+}
+impl<'a> Completion<'a>{
+    fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let scene=Media::read(value,shape,false)?;
+        let mut layers=BTreeMap::new();
+        if let Some(bank)=value.get("layerBank").filter(|bank|!bank.is_null()){
+            if bank["schema"]!="asterion.native-planar-learned-layer-bank/1"{return Err("E_TYPE: actual independent learned layer candidate bank".into());}
+            let rows=array(&bank["regions"])?;
+            if rows.is_empty()||rows.len()>bound{return Err("E_LIMIT: admitted learned planar material regions".into());}
+            reserve(b,rows.len(),512)?;
+            let mut invocations=std::collections::BTreeSet::new();
+            for row in rows{
+                b.charge(96,c)?;
+                let id=row["region"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_BINDING: exact learned material region")?;
+                let depth=row["layer"].as_u64().ok_or("E_BINDING: exact learned material layer")?;
+                let proof=row["conditionDigest"].as_str().filter(|sha|sha.len()==64&&sha.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')))
+                    .ok_or("E_BINDING: distinct actual material conditioning digest")?;
+                let mut owns_region=false;
+                for cell in &original.cells{
+                    b.charge(8,c)?;
+                    if cell.region==id&&cell.layer==depth{owns_region=true;break;}
+                }
+                if !owns_region||!invocations.insert(proof)||layers.insert(id,(depth,Media::read(&row["media"],shape,false)?)).is_some(){
+                    return Err("E_BINDING: one separately conditioned candidate per original native layer".into());
+                }
+            }
+        }
+        Ok(Self{scene,layers})
+    }
+    fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{self.scene.pixel(frame,x,y)}
+    fn layer(&self,cell:&Cell<'_>,frame:usize,x:usize,y:usize,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
+        b.charge(48,c)?;
+        match self.layers.get(cell.region){
+            Some((depth,layer)) if *depth==cell.layer=>Ok((layer.pixel(frame,x,y)?,true)),
+            None if self.layers.is_empty()=>Ok((self.pixel(frame,x,y)?,false)),
+            _=>Err("E_BINDING: unresolved visible layer has no separately conditioned native completion".into())
+        }
+    }
+}
 fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<(Option<Pixel>,&'static str)>{
     let same_chart=|owner:&Cell<'_>|owner.region==chart.region&&owner.layer==chart.layer;
     if !original.visible_under(p,None,b,c)?.is_some_and(|(cell,_)|same_chart(cell)){
@@ -253,7 +297,7 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b
 
 struct Revealed<'a>{
     region:&'a str,occluder:&'a str,layer:u64,cover:u64,source:Point,
-    generated:Pixel,opacity:f64,pigment:usize,generated_background:bool,background:Option<Pixel>,
+    generated:Pixel,opacity:f64,pigment:usize,generated_background:bool,background:Option<Pixel>,learned_per_layer:bool,
 }
 impl Revealed<'_>{
     fn receipt(&self,index:usize)->Value{
@@ -261,7 +305,8 @@ impl Revealed<'_>{
             "sourceCoverLayer":self.cover,"sourceCoordinate":self.source,"pixelIndex":index,
             "completionWasGenerated":true,"completionSample":self.generated,
             "surfaceOpacity":self.opacity,"pigmentOperationCount":self.pigment,
-            "usesGeneratedBackground":self.generated_background,"compositeBackgroundSample":self.background})
+            "usesGeneratedBackground":self.generated_background,"compositeBackgroundSample":self.background,
+            "separatelyConditionedLayerCandidate":self.learned_per_layer})
     }
 }
 fn inverse_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point)->Point{
@@ -295,7 +340,7 @@ fn unchanged_ray<'r,'a>(original:&'r Field<'a>,posing:&'r Field<'a>,point:Point,
 fn signed_alpha(p:Pixel,channels:usize)->f64{
     if channels==4{((p[3]+1.)/2.).clamp(0.,1.)}else{1.}
 }
-fn backdrop(source:&Media<'_>,completion:&Media<'_>,original:&Field<'_>,posing:&Field<'_>,
+fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,posing:&Field<'_>,
     frame:usize,xy:[usize;2],top:u64,old:Pixel,old_region_present:bool,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
     let [x,y]=xy;
     let point=xy.map(|v|v as f64);
@@ -314,7 +359,10 @@ fn backdrop(source:&Media<'_>,completion:&Media<'_>,original:&Field<'_>,posing:&
         let pp=inverse_coordinate(cell,bary,point);
         let (observed,_)=shaped_source(original,source,pp,cell,b,c)?;
         let known=observed.is_some();
-        let mut sample=observed.map_or_else(||completion.pixel(frame,x,y),Ok)?;
+        let mut sample=match observed{
+            Some(value)=>value,
+            None=>completion.layer(cell,frame,x,y,b,c)?.0,
+        };
         if let Some(pigment)=cell.pigment{b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
         let a=cell.opacity*signed_alpha(sample,source.channels);
         if a>0.{
@@ -337,7 +385,7 @@ fn backdrop(source:&Media<'_>,completion:&Media<'_>,original:&Field<'_>,posing:&
     Ok((result,unknown))
 }
 
-fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,posing:&Field<'a>,
+fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a>,posing:&Field<'a>,
     frame:usize,x:usize,y:usize,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,&'static str,Option<Revealed<'a>>)>{
     b.charge(96,c)?;
     let p=[x as f64,y as f64];
@@ -359,7 +407,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,pos
     let (paint,mut reason)=if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
     let mut reveal=None;
     let mut painted=if let Some(value)=paint{value}else{
-        let generated=completion.pixel(frame,x,y)?;
+        let (generated,learned_per_layer)=completion.layer(cell,frame,x,y,b,c)?;
         if let Some((cover,_))=original.visible_under(pp,None,b,c)?{
             if cover.region!=cell.region&&cover.layer>cell.layer&&cover.opacity==1.{
                 let base=[pp[0].floor() as usize,pp[1].floor() as usize];
@@ -373,7 +421,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,pos
                 if opaque{
                     reason="newly-revealed-originally-occluded-material";
                     reveal=Some(Revealed{region:cell.region,occluder:cover.region,layer:cell.layer,cover:cover.layer,
-                        source:pp,generated,opacity:cell.opacity,pigment:cell.pigment_count,generated_background:old_region.is_some(),background:None});
+                        source:pp,generated,opacity:cell.opacity,pigment:cell.pigment_count,generated_background:old_region.is_some(),background:None,learned_per_layer});
                 }
             }
         }
@@ -416,7 +464,6 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
         return Err("E_SCOPE: actual admitted native artwork window and facet-work grant".into());
     }
     let source=Media::read(&input["source"]["pixels"],[1,channels,1,height,width],true)?;
-    let completion=Media::read(&input["completion"],[1,channels,encoded,height,width],false)?;
     let editable=array(&input["source"]["locality"]["editable"])?;
     if editable.len()!=plane{return Err("E_BINDING: complete actual original-pixel permissions".into());}
     let total=extent(extent(channels,encoded)?,plane)?;
@@ -427,6 +474,9 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     reserve(b,frames.len(),2048)?;
     let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
+    let maximum_layer_bank=program.get("maximumLearnedMaterialRegions").map(qty).transpose()?.unwrap_or(0);
+    if maximum_layer_bank>64{return Err("E_LIMIT: actual learned layer policy population".into());}
+    let completion=Completion::read(&input["completion"],[1,channels,encoded,height,width],&original,maximum_layer_bank,b,c)?;
     let mut records=Vec::new();
     let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
@@ -491,7 +541,9 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "inferredPixels":inferred,"protectedConflicts":0,"firstInferred":first.map(|(i,reason)|json!({"pixelIndex":i,"reason":reason})),
                 "firstNewlyUncovered":first_unveiled,"newlyUncoveredPixels":unveiled,"completionIsCanonicalObservation":false,
                 "firstRevealedMaterial":first_revealed,"revealedMaterialWitnesses":witnesses,"newlyRevealedMaterialPixels":revealed_count,
-                "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1"}))
+                "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1",
+                "separatelyConditionedLayerCandidates":completion.layers.len(),
+                "learnedLayerCandidatesAreTaskLocal":true}))
         })?;
         let n=crate::native_program::value_bytes(&summary,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;
@@ -645,6 +697,32 @@ mod future_indexed_artwork_raster_fixtures{
         let mut conflict=input.clone();
         conflict["frames"][0].as_array_mut().unwrap().push(cell("wrong-owner",5,0.,z,a));
         assert!(render(&program,&conflict,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_learned_material_bank_composes_two_separate_previously_hidden_layers(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let a=[[0.,0.],[1.,0.],[0.,2.]];
+        let z=[[2.,0.],[3.,0.],[2.,2.]];
+        let cell=|region,layer,opacity,points,original|json!({"region":region,"layer":layer,"points":points,
+            "original":original,"opacity":opacity,"flow":[0.,0.],"pigment":[]});
+        let make=|pixel:Pixel| (0..4).flat_map(|ch|[pixel[ch];12]).collect::<Vec<_>>();
+        let scene=make([1.,1.,-1.,1.]);
+        let bank=|id:&str,layer,sha:&str,paint|json!({"region":id,"layer":layer,"conditionDigest":sha,
+            "media":{"shape":[1,4,1,3,4],"values":make(paint)}});
+        let mut input=json!({"source":{"pixels":{"shape":[1,4,3,4],"values":make([-1.,1.,-1.,1.])},"locality":{"editable":vec![true;12]}},
+            "completion":{"shape":[1,4,1,3,4],"values":scene,"layerBank":{"schema":"asterion.native-planar-learned-layer-bank/1",
+                "regions":[bank("near",2,&"a".repeat(64),[1.,-1.,-1.,1.]),bank("far",1,&"b".repeat(64),[-1.,-1.,1.,1.])]}},
+            "originalCells":[cell("near",2,1.,a,a),cell("far",1,1.,a,a),cell("old-cover",3,1.,a,a)],
+            "frames":[[cell("near",2,0.5,z,a),cell("far",1,0.5,z,a)]],"origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":3,"width":4,
+            "maximumFrames":1,"maximumCells":16,"minimumArea":0.01,"maximumLearnedMaterialRegions":2});
+        let out=render(&program,&input,&mut b,&c).unwrap();
+        for (k,expected) in [0.,-0.5,-0.5,1.].into_iter().enumerate(){assert_eq!(out["media"]["values"][12*k+2],expected);}
+        assert_eq!(out["inspection"]["firstRevealedMaterial"]["separatelyConditionedLayerCandidate"],true);
+        assert_eq!(out["inspection"]["completionIsCanonicalObservation"],false);
+        input["completion"]["layerBank"]["regions"][1]["conditionDigest"]=json!("a".repeat(64));
+        assert!(render(&program,&input,&mut b,&c).is_err());
     }
 
     #[test]
