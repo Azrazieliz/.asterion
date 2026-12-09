@@ -9,6 +9,8 @@ use num_bigint::BigUint;
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_environment_impedance.rs"]mod impedance;
+#[path="owned_mechanics_environment_continuity.rs"]mod continuity;
+use continuity::{Circuits,Transport};
 pub(super) const SCHEMA:&str="asterion.native-small-signal-environment-pressure/1";
 const FRONTIER:&str="asterion.native-liquid-window-frontier/2";
 fn e(x:f64)->Range{Range::exact(x)}
@@ -58,7 +60,7 @@ const REPLAY:&str="asterion.native-acoustic-diaphragm-midpoint-replay/1";
 struct Replay{max_segments:usize,position:f64,speed:f64}
 struct Plan<'a>{
     cells:Vec<Cell>,faces:Vec<Face>,outlets:Vec<Boundary>,panels:Vec<Panel<'a>>,sources:Vec<Port>,
-    screens:Vec<impedance::Screen<'a>>,volume:f64,limits:Limits,replay:Option<Replay>,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
+    screens:Vec<impedance::Screen<'a>>,circuits:Circuits,volume:f64,limits:Limits,replay:Option<Replay>,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
 }
 impl Replay{
     fn read(trajectory:&Value,auth:&Value)->Result<Option<Self>>{
@@ -397,7 +399,8 @@ impl<'a> Plan<'a>{
         }}
         let source_speed=super::super::vector(&value["initialInteriorFaceVelocityMetresPerSecond"],faces.len(),b)?;
         let initial=State{press,speed:source_speed,panels:vec![[0.;2];panels.len()]};
-        let plan=Self{cells,faces,outlets,panels,sources,screens,volume,limits,replay,times,collision,rest,initial};
+        let circuits=Circuits::read(cells.len(),&faces,b,c)?;
+        let plan=Self{cells,faces,outlets,panels,sources,screens,circuits,volume,limits,replay,times,collision,rest,initial};
         plan.check(&plan.initial,b,c)?;Ok(plan)
     }
     fn check(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -494,7 +497,7 @@ impl<'a> Plan<'a>{
         }
         Ok(Value::Array(rows))
     }
-    fn face(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn face(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,transport_ledger:&mut Transport,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(520,c)?;
         let f=self.faces[i];let a=self.cells[f.a];let z=self.cells[f.z];
         let screen=f.screen.map(|i|&self.screens[i]);
@@ -538,9 +541,10 @@ impl<'a> Plan<'a>{
             ledger.screen_loss=ledger.screen_loss.add(loss);
         }
         ledger.observed(after.sub(before),e(0.),loss,&self.limits)?;
+        transport_ledger.observe(self,f.a,e(0.),e(0.),p_residual.add(q_residual).mul(e(self.volume)),b,c)?;
         s.press[f.a]=p;s.press[f.z]=q;s.speed[i]=v;Ok(())
     }
-    fn drive(&self,s:&mut State,port:&Port,step:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn drive(&self,s:&mut State,port:&Port,step:usize,dt:f64,ledger:&mut Ledger,transport_ledger:&mut Transport,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(275,c)?;
         let cell=self.cells[port.cell];let old=s.press[port.cell];let q=port.flow[step];
         let p=old+dt*cell.bulk*q/self.volume;
@@ -551,9 +555,10 @@ impl<'a> Plan<'a>{
             return Err("E_EVIDENCE: actual prescribed volume-flow work or pressure excursion is not admitted".into());
         }
         ledger.observed(self.potential(p,cell).sub(self.potential(old,cell)),work,e(0.),&self.limits)?;
+        transport_ledger.observe(self,port.cell,displacement,e(0.),residual.mul(e(self.volume)),b,c)?;
         s.press[port.cell]=p;Ok(())
     }
-    fn absorb(&self,s:&mut State,boundary:&Boundary,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn absorb(&self,s:&mut State,boundary:&Boundary,dt:f64,ledger:&mut Ledger,transport_ledger:&mut Transport,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(300,c)?;
         let a=self.cells[boundary.cell];let before=s.press[boundary.cell];
         let impedance=a.rho*a.c;
@@ -566,9 +571,10 @@ impl<'a> Plan<'a>{
         if !inside(residual,self.limits.law_error){return Err("E_EVIDENCE: independently observed passive outgoing acoustic characteristic".into());}
         let loss=e(dt).mul(e(boundary.area)).div(e(impedance)).mul(p.square());
         ledger.observed(self.potential(after,a).sub(self.potential(before,a)),e(0.),loss,&self.limits)?;
+        transport_ledger.observe(self,boundary.cell,e(0.),displaced,residual.mul(e(self.volume)),b,c)?;
         s.press[boundary.cell]=after;Ok(())
     }
-    fn diaphragm(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn diaphragm(&self,s:&mut State,i:usize,dt:f64,ledger:&mut Ledger,transport_ledger:&mut Transport,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(595,c)?;
         let p=&self.panels[i];let a=self.cells[p.cell];let pressure=s.press[p.cell];let [x0,v0]=s.panels[i];
         // Positive travel expands the admitted lower/reference cell and
@@ -611,6 +617,11 @@ impl<'a> Plan<'a>{
                 return Err("E_EVIDENCE: original tensioned membrane signed pressure and material work do not independently agree".into());
             }
         }
+        // Compare actual endpoint geometry independently of the midpoint
+        // velocity the local reciprocal pressure/work equations rely on.
+        let physical_volume=e(next[0]).sub(e(x0)).mul(e(p.area));
+        let lower=e(after).sub(e(pressure)).div(e(a.bulk)).mul(e(self.volume)).add(physical_volume);
+        transport_ledger.observe(self,p.cell,e(0.),e(0.),lower,b,c)?;
         let mut aggregate=lower_work.add(panel_work);
         if let (Some((id,z,q)),Some(q_after))=(peer,peer_after){
             b.charge(410,c)?;
@@ -625,6 +636,8 @@ impl<'a> Plan<'a>{
                 !inside(panel_work.add(loss).sub(force.mul(displacement)),self.limits.residual){
                 return Err("E_EVIDENCE: independently observed two-reservoir diaphragm pressure/volume or work transfer disagrees".into());
             }
+            let upper=e(q_after).sub(e(q)).div(e(z.bulk)).mul(e(self.volume)).sub(physical_volume);
+            transport_ledger.observe(self,id,e(0.),e(0.),upper,b,c)?;
             aggregate=aggregate.add(upper_work);
             ledger.observed(aggregate,e(0.),loss,&self.limits)?;
             s.press[id]=q_after;
@@ -633,14 +646,26 @@ impl<'a> Plan<'a>{
         }
         s.panels[i]=next;s.press[p.cell]=after;Ok(())
     }
-    fn interval(&self,step:usize,s:&mut State,ledger:&mut Ledger,previous:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)
-        ->Result<(Value,Value)>{
+    fn clock(&self,step:usize,b:&mut Budget,c:&AtomicBool)->Result<(f64,f64,usize,f64)>{
         let (time,duration)=cycle::clock_projection(&self.times[step],&self.times[step+1])?;
         let ticks=self.ticks(duration)?;
+        let dt=if self.replay.is_some(){
+            let pieces=ticks.checked_mul(2).ok_or("E_LIMIT: actual acoustic replay subdivisions")?;
+            let first=cycle::rational(&self.times[step])?;let end=cycle::rational(&self.times[step+1])?;
+            let next=partition(first,end,1,pieces,b,c)?;
+            cycle::clock_projection(&self.times[step],&next)?.1
+        }else{duration/ticks as f64*0.5};
+        if !dt.is_finite()||dt<=0.||2.*dt>self.limits.step*(1.+8.*f64::EPSILON){
+            return Err("E_CLOCK: finite environmental wave resolution clock".into());
+        }
+        Ok((time,duration,ticks,dt))
+    }
+    fn interval(&self,step:usize,s:&mut State,ledger:&mut Ledger,transport:&mut Transport,previous:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)
+        ->Result<(Value,Value)>{
+        let (time,duration,ticks,dt)=self.clock(step,b,c)?;
         if ticks>self.limits.max_steps.saturating_sub(ledger.count){
             return Err("E_LIMIT: shared bounded acoustic clock requires more signed execution substeps".into());
         }
-        let mut dt=duration/ticks as f64*0.5;
         let mut emitted:Vec<Value>=Vec::new();let mut previous_clock=Value::Null;
         let schedule=if let Some(replay)=&self.replay{
             let pieces=ticks.checked_mul(2).ok_or("E_LIMIT: actual acoustic replay subdivisions")?;
@@ -648,21 +673,16 @@ impl<'a> Plan<'a>{
                 return Err("E_LIMIT: complete acoustic midpoint playback exceeds signed retained segment scope".into());
             }
             let first=cycle::rational(&self.times[step])?;let end=cycle::rational(&self.times[step+1])?;
-            let next=partition(first,end,1,pieces,b,c)?;
-            (_,dt)=cycle::clock_projection(&self.times[step],&next)?;
             b.reserve(bytes(pieces,48)?)?;emitted.try_reserve_exact(pieces)?;
             previous_clock=super::super::copy(&self.times[step],b,c)?;
             Some((first,end,pieces))
         }else{None};
-        if !dt.is_finite()||dt<=0.||2.*dt>self.limits.step*(1.+8.*f64::EPSILON){
-            return Err("E_CLOCK: finite environmental wave resolution clock".into());
-        }
         for tick in 0..ticks{
             ledger.count=ledger.count.checked_add(1).ok_or("E_LIMIT: actual pressure wave substep count")?;
-            for x in &self.sources{self.drive(s,x,step,dt,ledger,b,c)?;}
-            for x in &self.outlets{self.absorb(s,x,dt,ledger,b,c)?;}
-            for i in 0..self.panels.len(){self.diaphragm(s,i,dt,ledger,b,c)?;}
-            for i in 0..self.faces.len(){self.face(s,i,dt,ledger,b,c)?;}
+            for x in &self.sources{self.drive(s,x,step,dt,ledger,transport,b,c)?;}
+            for x in &self.outlets{self.absorb(s,x,dt,ledger,transport,b,c)?;}
+            for i in 0..self.panels.len(){self.diaphragm(s,i,dt,ledger,transport,b,c)?;}
+            for i in 0..self.faces.len(){self.face(s,i,dt,ledger,transport,b,c)?;}
             self.check(s,b,c)?;
             if let Some((first,end,pieces))=schedule{
                 let next=partition(first,end,tick*2+1,pieces,b,c)?;
@@ -670,10 +690,10 @@ impl<'a> Plan<'a>{
                 let piece=self.midpoint_frame(s,old,program,&previous_clock,&next,dt,b,c)?;
                 previous_clock=next;emitted.push(piece);
             }
-            for i in (0..self.faces.len()).rev(){self.face(s,i,dt,ledger,b,c)?;}
-            for i in (0..self.panels.len()).rev(){self.diaphragm(s,i,dt,ledger,b,c)?;}
-            for x in self.outlets.iter().rev(){self.absorb(s,x,dt,ledger,b,c)?;}
-            for x in self.sources.iter().rev(){self.drive(s,x,step,dt,ledger,b,c)?;}
+            for i in (0..self.faces.len()).rev(){self.face(s,i,dt,ledger,transport,b,c)?;}
+            for i in (0..self.panels.len()).rev(){self.diaphragm(s,i,dt,ledger,transport,b,c)?;}
+            for x in self.outlets.iter().rev(){self.absorb(s,x,dt,ledger,transport,b,c)?;}
+            for x in self.sources.iter().rev(){self.drive(s,x,step,dt,ledger,transport,b,c)?;}
             self.check(s,b,c)?;
             if let Some((first,end,pieces))=schedule{
                 let next=partition(first,end,tick*2+2,pieces,b,c)?;
@@ -924,15 +944,16 @@ fn confirm(p:&Plan<'_>,s:&State,proof:Ledger,b:&mut Budget,c:&AtomicBool)->Resul
     }
     Ok(())
 }
-fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,transport:&Transport,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     confirm(p,s,proof,b,c)?;
+    let continuity=transport.report(p,s,frames.len(),b,c)?;
     b.reserve(4096)?;
     let mut observation=json!({"state":"native-3d-small-signal-pressure-and-reciprocal-diaphragm",
         "environmentPressureSchema":SCHEMA,"closureRequired":false,"verifiedSubsteps":proof.count,
         "actualCellCount":p.cells.len(),"actualInteriorFluxCount":p.faces.len(),"actualAbsorbingFaceCount":p.outlets.len(),
         "actualDiaphragms":p.panels.iter().map(|r|r.component).collect::<Vec<_>>(),
         "initialEnergyJoules":row(p.energy(&p.initial,b,c)?),"verifiedTerminalEnergyJoules":row(p.energy(s,b,c)?),
-        "mechanicalEnergy":proof.wire(p),"exactSourceClock":&p.times[..=frames.len()],"frames":frames,
+        "mechanicalEnergy":proof.wire(p),"fluidContinuity":continuity,"exactSourceClock":&p.times[..=frames.len()],"frames":frames,
         "scope":"linear heterogeneous compressible pressure exchange; verified perturbation work, not nonlinear flow or pressure-wave visual raster equivalence"});
     let topology=p.interior_topology(b,c)?;
     if !topology.is_null(){observation["reciprocalInteriorDiaphragms"]=topology;}
@@ -951,24 +972,25 @@ pub(super) fn animate(program:&Value,source:&Value,b:&mut Budget,c:&AtomicBool)-
     let p=Plan::read(program,source,b,c)?;
     let mut s=State::read(&p.initial.wire(),&p,b,c)?;
     let mut proof=Ledger::empty();
+    let mut transport=Transport::new(&p,b)?;
     let mut frames=Vec::new();let mut native=Vec::new();
     b.reserve(bytes(p.times.len()-1,256)?)?;
     frames.try_reserve_exact(p.times.len()-1)?;native.try_reserve_exact(p.times.len()-1)?;
     let mut last=super::super::copy(&source["initial"],b,c)?;
     for step in 0..p.times.len()-1{
-        let (frame,signal)=p.interval(step,&mut s,&mut proof,&last,program,b,c)?;
+        let (frame,signal)=p.interval(step,&mut s,&mut proof,&mut transport,&last,program,b,c)?;
         last=super::super::copy(&frame["state"],b,c)?;
         native.push(frame);frames.push(signal);
     }
-    let conservation=conservation(&p,&s,proof,frames,b,c)?;
+    let conservation=conservation(&p,&s,proof,&transport,frames,b,c)?;
     Ok(json!({"state":last,"initial":source["initial"],"frames":native,"converged":true,"conservation":conservation}))
 }
 pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&input["source"];let prior=&input["frontier"];
     let p=Plan::read(program,source,b,c)?;
     let identity=super::super::integration::journal_digest(program,source,b,c)?;
-    let (step,mut s,mut proof,mut frames,last)=if prior.is_null(){
-        (0,State::read(&p.initial.wire(),&p,b,c)?,Ledger::empty(),Vec::new(),super::super::copy(&source["initial"],b,c)?)
+    let (step,mut s,mut proof,mut transport,mut frames,last)=if prior.is_null(){
+        (0,State::read(&p.initial.wire(),&p,b,c)?,Ledger::empty(),Transport::new(&p,b)?,Vec::new(),super::super::copy(&source["initial"],b,c)?)
     }else{
         let i=size(&prior["sourceStep"])?;
         let retained=&prior["conservation"];
@@ -1002,13 +1024,20 @@ pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Re
             return Err("E_BINDING: recovered linear pressure plan cannot substitute midpoint playback authority".into());
         }
         confirm(&p,&s,proof,b,c)?;
+        let transport=Transport::reopen(&p,&retained["fluidContinuity"],b,c)?;
+        b.with_live_scope(|b|->Result<()>{
+            if transport.report(&p,&s,i,b,c)?!=retained["fluidContinuity"]{
+                return Err("E_EVIDENCE: retained original environmental volume continuity or circuit changed after reopen".into());
+            }
+            Ok(())
+        })?;
         let copied=frames.iter().map(|r|super::super::copy(r,b,c)).collect::<Result<Vec<_>>>()?;
-        (i,s,proof,copied,super::super::copy(&prior["state"],b,c)?)
+        (i,s,proof,transport,copied,super::super::copy(&prior["state"],b,c)?)
     };
-    let (frame,snapshot)=p.interval(step,&mut s,&mut proof,&last,program,b,c)?;
+    let (frame,snapshot)=p.interval(step,&mut s,&mut proof,&mut transport,&last,program,b,c)?;
     b.reserve(256)?;frames.try_reserve(1)?;
     frames.push(snapshot);
-    let conservation=conservation(&p,&s,proof,frames,b,c)?;
+    let conservation=conservation(&p,&s,proof,&transport,frames,b,c)?;
     if step+2==p.times.len(){
         Ok(json!({"complete":true,"frame":frame,"frontier":null,"conservation":conservation,"solution":null}))
     }else{
@@ -1085,6 +1114,41 @@ mod authored_fixtures{
         gap["channel"]["initialInteriorFaceVelocityMetresPerSecond"]=json!([]);
         let blocked=animate(&program,&gap,&mut b,&c).unwrap();
         assert_eq!(real(&blocked["frames"][1]["state"]["coordinates"][0]).unwrap(),2.);
+    }
+    #[test]
+    fn independent_circuit_volume_closes_exact_non_dyadic_ports_and_rejects_forged_reopen(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<29);
+        let mut program=grant();let mut input=source();
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("conserved-liquid-channel");
+        input["times"]=json!([{"numerator":0,"denominator":1},{"numerator":1,"denominator":7},{"numerator":2,"denominator":7}]);
+        input["channel"]["volumeFlowSources"][0]["cubicMetresPerSecondByInterval"]=json!([0.01,-0.005]);
+        let ordinary=crate::owned_mechanics::execute(&program,&input,&mut b,&c).unwrap();
+        let result=&ordinary["conservation"]["fluidContinuity"];
+        assert_eq!(result["cellToCircuit"],json!([0,0]));
+        let proof=&result["circuits"][0];
+        let encloses=|v:&Value,x:f64|real(&v[0]).unwrap()<=x&&x<=real(&v[1]).unwrap();
+        assert!(encloses(&proof["exactAuthoredSourceCubicMetres"],0.005/7.));
+        assert!(real(&proof["signedOutgoingAbsorberCubicMetres"][0]).unwrap()>0.);
+        // Independently total the terminal gauge compressions and the
+        // physical X displacement of the whole original exterior panel.
+        let last=&ordinary["conservation"]["frames"][1];
+        let p=&last["pressureState"]["cellPressurePascals"];
+        let displacement=real(&last["mechanicalState"]["coordinates"][0]).unwrap()-2.;
+        let actual=(real(&p[0]).unwrap()+real(&p[1]).unwrap())/4.+displacement;
+        let residual=actual-0.02/4.-0.005/7.+real(&proof["signedOutgoingAbsorberCubicMetres"][0]).unwrap();
+        assert!(residual.abs()<1e-13);
+        program["operation"]=json!("conserved-liquid-channel-stage");
+        let first=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":null}),&mut b,&c).unwrap();
+        let second=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(second["frame"],ordinary["frames"][1]);
+        assert_eq!(second["conservation"],ordinary["conservation"]);
+        for key in ["numericallyIntegratedSourceCubicMetres","signedOutgoingAbsorberCubicMetres","absoluteLocalContinuityDefectBoundCubicMetres"]{
+            let mut corrupted=first["frontier"].clone();
+            corrupted["conservation"]["fluidContinuity"]["circuits"][0][key]=json!([0.1,0.1]);
+            assert!(crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":corrupted}),&mut b,&c).is_err());
+        }
     }
     #[test]
     fn original_midpoint_half_keys_replay_actual_pressure_tangents_before_and_after_resume(){
@@ -1285,6 +1349,12 @@ mod authored_fixtures{
         assert_eq!(topology["lowerCell"],0);assert_eq!(topology["upperCell"],1);
         assert_eq!(topology["directInteriorFlux"],false);
         assert_eq!(ordinary["conservation"]["actualInteriorFluxCount"],0);
+        let continuity=&ordinary["conservation"]["fluidContinuity"];
+        assert_eq!(continuity["cellToCircuit"],json!([0,1]));
+        for row in continuity["circuits"].as_array().unwrap(){
+            assert_eq!(row["exactAuthoredSourceCubicMetres"],json!([0.,0.]));
+            assert_eq!(row["signedOutgoingAbsorberCubicMetres"],json!([0.,0.]));
+        }
         for key in ordinary["conservation"]["frames"].as_array().unwrap(){
             let delta=real(&key["mechanicalState"]["coordinates"][0]).unwrap()-1.;
             let pressure=&key["pressureState"]["cellPressurePascals"];
