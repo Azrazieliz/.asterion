@@ -60,3 +60,10 @@ def test_actual_signed_capture_codec_split_and_independent_check_do_not_self_sea
         assert row["phase"]["strideFrames"] == fit_scope["strideFrames"]
     assert len({item["pixelWindowDigest"] for item in result["measurements"]}) == len(independent)
     assert all(row["truePhaseError"] < row["shuffledPhaseError"] for row in result["fit"]["checks"])
+
+    exposure = result["candidateLift"]["fitExposure"]
+    groups = [{*row["observation"]["exactChangingNonuniformFramePairs"]} for row in result["measurements"]]
+    all_pairs = set().union(*groups)
+    assert len(all_pairs) == sum(map(len, groups))
+    assert set(exposure["exactChangingNonuniformFramePairs"]) == all_pairs
+    assert result["fit"]["distinctDecodedChangingFramePairs"] == len(all_pairs)

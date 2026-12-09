@@ -41,6 +41,11 @@ def test_a_b_uses_independent_packet_capture_and_preserves_a_negative_without_se
     independent = case["independentActualCaptureWitnesses"]
     assert [row["root"] for row in checks] == [row["root"] for row in independent]
     assert len({row["pixelWindowDigest"] for row in checks}) == len(checks)
+    observed_pairs = [set(row["originalPacketClock"]["exactChangingNonuniformFramePairs"]) for row in checks]
+    assert len(set().union(*observed_pairs)) == sum(map(len, observed_pairs))
+    assert actual["transitionIndependence"]["schema"] == "asterion.native-decoded-changing-frame-pairs/1"
+    assert actual["transitionIndependence"]["duplicateFound"] is False
+    assert actual["transitionIndependence"]["comparedUniquePairs"] >= sum(map(len, observed_pairs))
     assert any(row["admitted"] for row in checks) and any(not row["admitted"] for row in checks)
     for current, witness in zip(checks, independent, strict=True):
         report = current["observation"]

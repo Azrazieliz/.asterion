@@ -4155,3 +4155,10 @@ lossless rewrapping even when the whole media digest is different.
 Uniform screens do not claim shared visual lineage. Future source
 uses actual differing windows with common measured transitions.
 This is exact overlap evidence, not a general near-duplicate model.
+
+Independently frozen production adjudication now consumes the same
+signed exposure evidence. A shifted training sequence is rejected
+before rendering either comparison arm, and overlapping production
+cases cannot pass the final aggregate. The raster-calibration
+consumer independently rebuilds the transition uniqueness condition
+from the signed lift and held-out observations.

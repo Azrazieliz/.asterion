@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from math import tau
 
-from ..knowledge_providers import A, At, Both, C, Call, Filter, Fold, G, I, L, Len, List, Map, Program, Q, R, Range, Require, T, V, Z
+from ..knowledge_providers import A, At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map, Program, Q, R, Range, Require, T, V, Z
 from .contracts import OwnedFault
 
 
@@ -24,6 +24,11 @@ WINDOW_OUTPUTS = ("schema", "state", "phase", "sourceLatent", "latent", "media",
     "nativeModelRevision", "fitScope", "operatorEvidenceAcquired", "rasterBindingProved", "productionRepeatAuthorized")
 PHASE_CLOCK_CONVENTION = "codec-cell-start-on-retained-original-packet-lattice"
 PHASE_SOURCE_PROJECTION = "temporal-owned-codec-encode-spatial-channel-mean"
+PHASE_TRANSITION_EVIDENCE = "asterion.native-decoded-changing-frame-pairs/1"
+
+
+def phase_transition_keys(rows, pointer):
+    return Fold(Map(rows, {"op":"unique","value":G(V("item"),pointer)}), C([]), Concat(V("acc"),V("item")))
 
 
 def phase_fit_scope(plan):
@@ -381,6 +386,9 @@ def compile_phase_conditioned_window(namespace, plan, operations, *, single_fram
     actual_base=V("baseRevision")
     signed_draft=G(calibration,"/rasterProductionReport",C(None))
     raster_comparison=C("true-vs-fixed-shuffled-phase-conditioned-independently-reopened-rgba8")
+    fit_transitions=G(lift,"/fitExposure/exactChangingNonuniformFramePairs",C(None))
+    heldout_transitions=phase_transition_keys(heldout,"/originalPacketClock/exactChangingNonuniformFramePairs")
+    all_transitions=Concat(fit_transitions,heldout_transitions)
     independently_accepted_raster=Both(
         Q("eq",G(calibration,"/comparison"),raster_comparison),
         Q("eq",G(calibration,"/acceptedByIndependentAuthority",C(False)),C(True)),
@@ -394,6 +402,12 @@ def compile_phase_conditioned_window(namespace, plan, operations, *, single_fram
         Q("eq",G(signed_draft,"/assignment/namespace",C(None)),G(calibration_pin,"/namespace")),
         Q("eq",G(signed_draft,"/assignment/object",C(None)),G(calibration_pin,"/object")),
         Q("eq",G(signed_draft,"/fitScope",C(None)),C(phase_fit_scope(plan))),
+        Q("eq",G(lift,"/fitExposure/transitionFingerprintSchema",C(None)),C(PHASE_TRANSITION_EVIDENCE)),
+        _array(fit_transitions),_all(heldout,_array(G(V("item"),"/originalPacketClock/exactChangingNonuniformFramePairs",C(None)))),
+        Q("eq",Len(all_transitions),Len({"op":"unique","value":all_transitions})),
+        Q("eq",G(signed_draft,"/transitionIndependence/schema",C(None)),C(PHASE_TRANSITION_EVIDENCE)),
+        Q("eq",G(signed_draft,"/transitionIndependence/comparedUniquePairs",C(None)),Len(all_transitions)),
+        Q("eq",G(signed_draft,"/transitionIndependence/duplicateFound",C(None)),C(False)),
         Q("eq",G(signed_draft,"/independentlyAssigned",C(None)),C(True)),
         Q("eq",G(signed_draft,"/signedProductionAdjudication",C(None)),C(False)),
         Q("eq",G(signed_draft,"/automaticEnrollment",C(None)),C(False)),

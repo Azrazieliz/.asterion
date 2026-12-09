@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ..knowledge_providers import At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, Map, Program, Q, R, Require, T, V, Z
 from .animation_phase_acquisition_native import ROOTS, phase_capture_functions
-from .animation_phase_native import phase_execution_functions, phase_fit_scope
+from .animation_phase_native import PHASE_TRANSITION_EVIDENCE, phase_execution_functions, phase_fit_scope, phase_transition_keys
 from .contracts import OwnedFault
 from .production_native import native_invocation
 
@@ -15,7 +15,7 @@ from .production_native import native_invocation
 POLICY_FIELDS=("maximumConditionedRmse","maximumConditionedTransitionRmse","minimumPixelImprovement",
     "minimumTransitionImprovement","minimumOriginalTransitionRms","minimumDirectionSeparation")
 OUTPUTS=("schema","state","assignment","liftPin","liftDigest","baseModelRevision","fitScope","comparison","checks",
-    "independentlyAssigned","signedProductionAdjudication","productionRepeatAuthorized","automaticEnrollment")
+    "transitionIndependence","independentlyAssigned","signedProductionAdjudication","productionRepeatAuthorized","automaticEnrollment")
 
 
 def adjudication_enrollment(raw, fit, actual):
@@ -88,6 +88,9 @@ def adjudication_functions(namespace, plan, operations):
         ("observed",G(window,"/observation")),
         ("digestScope",Require(Q("eq",Q("in",G(window,"/pixelWindowDigest"),G(fit_exposure,"/decodedPixelWindows")),C(False)),
             C(True),"production-adjudication-original-window-was-never-used-before-freeze")),
+        ("transitionScope",Require(every(G(observed,"/exactChangingNonuniformFramePairs"),Q("eq",
+            Q("in",V("item"),G(fit_exposure,"/exactChangingNonuniformFramePairs")),C(False))),C(True),
+            "production-adjudication-original-shares-no-exact-changing-frame-pair-with-training-or-calibration")),
         ("phase",shared("phase",G(observed,"/periodFrames"),G(observed,"/originFrame"))),
         ("controlPhase",shared("phase",G(observed,"/periodFrames"),Z("add",G(observed,"/originFrame"),C(plan["codec_factor"])))),
         ("locked",Require(Q("ne",G(phase,"/frameResidues"),G(control,"/frameResidues")),C(True),
@@ -140,7 +143,12 @@ def adjudication_functions(namespace, plan, operations):
             Q("eq",G(fit_exposure,"/roots"),C([root for k in ROOTS.values() for root in fit[k]])),
             is_a(G(fit_exposure,"/captureIdentityKeys"),"array"),Q("gt",Len(G(fit_exposure,"/captureIdentityKeys")),C(0)),
             is_a(G(fit_exposure,"/decodedPixelWindows"),"array"),
-            Q("eq",Len(G(fit_exposure,"/decodedPixelWindows")),Len(G(fit_exposure,"/roots")))),C(True),
+            Q("eq",Len(G(fit_exposure,"/decodedPixelWindows")),Len(G(fit_exposure,"/roots"))),
+            Q("eq",G(fit_exposure,"/transitionFingerprintSchema",C(None)),C(PHASE_TRANSITION_EVIDENCE)),
+            is_a(G(fit_exposure,"/exactChangingNonuniformFramePairs",C(None)),"array"),
+            Q("le",Len(G(fit_exposure,"/exactChangingNonuniformFramePairs")),C((plan["extent"][0]-1)*sum(len(fit[key]) for key in ROOTS.values()))),
+            every(G(fit_exposure,"/exactChangingNonuniformFramePairs"),Both(is_a(V("item"),"string"),Q("eq",Len(V("item")),C(64)))),
+            Q("eq",Len(G(fit_exposure,"/exactChangingNonuniformFramePairs")),Len(unique(G(fit_exposure,"/exactChangingNonuniformFramePairs"))))),C(True),
             "actual-source-fit-and-declared-capture-exposure-match-the-independently-pinned-lift")),
     ],R(assignment=assignment,lift=lift,baseModelRevision=V("base"),liftPin=scoped_lift,liftDigest=V("liftDigest"),
         assignmentDigest=digest("owned-E04-frozen-phase-production-assignment/v1",assignment))))
@@ -173,13 +181,19 @@ def adjudication_functions(namespace, plan, operations):
     ],call("measure",case,capture,G(authority,"/lift"))))
     define("finish",["authority","checks"],L([
         ("samePixels",Concat(G(fit_history,"/decodedPixelWindows"),Map(V("checks"),G(V("item"),"/pixelWindowDigest")))),
-        ("independentOriginals",Q("eq",Len(V("samePixels")),Len(unique(V("samePixels"))))),
+        ("pairedTransitions",Concat(G(fit_history,"/exactChangingNonuniformFramePairs"),
+            phase_transition_keys(V("checks"),"/originalPacketClock/exactChangingNonuniformFramePairs"))),
+        ("uniqueTransitions",Len(unique(V("pairedTransitions")))),
+        ("uniquePairs",Q("eq",Len(V("pairedTransitions")),V("uniqueTransitions"))),
+        ("independentOriginals",Both(Q("eq",Len(V("samePixels")),Len(unique(V("samePixels")))),V("uniquePairs"))),
         ("passed",Both(V("independentOriginals"),every(V("checks"),G(V("item"),"/admitted")))),
     ],R(schema=C("asterion.planar-phase-production-adjudication-draft/1"),
         state=T(V("independentOriginals"),T(V("passed"),C("all-paired-production-checks-observed"),C("negative-or-unresolved-production-checks")),
             C("duplicate-original-media-invalidates-independence")),assignment=assignment_pin,liftPin=G(authority,"/liftPin"),
         liftDigest=G(authority,"/liftDigest"),baseModelRevision=G(authority,"/baseModelRevision"),fitScope=C(fit_scope),
         comparison=C("true-vs-fixed-shuffled-phase-conditioned-independently-reopened-rgba8"),checks=V("checks"),
+        transitionIndependence=R(schema=C(PHASE_TRANSITION_EVIDENCE),comparedUniquePairs=V("uniqueTransitions"),
+            duplicateFound=Q("eq",V("uniquePairs"),C(False))),
         independentlyAssigned=C(True),signedProductionAdjudication=C(False),productionRepeatAuthorized=C(False),automaticEnrollment=C(False))))
     return functions
 

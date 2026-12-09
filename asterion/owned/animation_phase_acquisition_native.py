@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from ..knowledge_providers import At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map, Program, Q, R, Require, T, V
 from .animation_loop_observation_native import CODEC_LIMITS
-from .animation_phase_native import phase_fit_scope
+from .animation_phase_native import PHASE_TRANSITION_EVIDENCE, phase_fit_scope, phase_transition_keys
 from .contracts import OwnedFault
 from .production_native import native_invocation, resource_functions, scoped_request
 
@@ -217,13 +217,17 @@ def acquisition_program(namespace, plan, operations):
         ("noIdenticalDecodedWindows",Require(Q("eq",Len(unique(Map(V("measurements"),G(V("item"),"/pixelWindowDigest")))),
             Len(V("measurements"))),C(True),"identical-decoded-media-cannot-cross-phase-evidence-populations")),
         ("fit",invoke("phase_fit_kernel",observations=V("measurements"))),
+        ("transitionKeys",phase_transition_keys(V("measurements"),"/observation/exactChangingNonuniformFramePairs")),
+        ("transitionEvidence",Require(Q("eq",Len(V("transitionKeys")),G(fit,"/distinctDecodedChangingFramePairs")),
+            C(True),"exact-decoded-transition-evidence-rebinds-fit-kernel-observation")),
         ("candidate",T(Q("ne",G(fit,"/coefficients"),C(None)),R(
             schema=C("asterion.planar-phase-lift/1"),kind=C("fitted-harmonic-to-learned-source-latent"),
             baseModelRevision=V("baseModel"),harmonics=C(enrollment["harmonics"]),latentChannels=C(channels),
             channelOrder=C("cos-then-sin-for-each-increasing-harmonic"),fitScope=C(phase_fit_scope(plan)),coefficients=G(fit,"/coefficients"),
             bias=G(fit,"/bias"),fittingEvidence=C(enrollment["fittingEvidence"]),calibrationAuthority=C(enrollment["adjudicator"]),
             fitExposure=R(enrollmentRevision=C(enrollment["revision"]),roots=C([root for k in ROOTS.values() for root in enrollment[k]]),
-                captureIdentityKeys=V("keys"),decodedPixelWindows=Map(V("measurements"),G(V("item"),"/pixelWindowDigest")))),C(None))),
+                captureIdentityKeys=V("keys"),decodedPixelWindows=Map(V("measurements"),G(V("item"),"/pixelWindowDigest")),
+                transitionFingerprintSchema=C(PHASE_TRANSITION_EVIDENCE),exactChangingNonuniformFramePairs=V("transitionKeys"))),C(None))),
     ],R(schema=C("asterion.planar-phase-fit-candidate/1"),state=G(fit,"/state"),candidateLift=V("candidate"),
         measurements=V("measurements"),fit=fit,enrollment=R(revision=C(enrollment["revision"]),
             alignmentGroup=C(enrollment["alignmentGroup"]),baseModel=V("baseModel"),
