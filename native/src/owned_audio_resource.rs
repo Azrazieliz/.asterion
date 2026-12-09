@@ -19,7 +19,7 @@ fn pair(v:&Value)->Result<[usize;2]>{
 #[derive(Clone,Copy)]
 struct Window{origin:[usize;2],extent:[usize;2]}
 #[derive(Clone,Copy)]
-struct Profile{frames:usize,channels:usize,packet_frames:usize,packet_bytes:usize,metadata:usize}
+struct Profile{frames:usize,channels:usize,packet_frames:usize,packet_bytes:usize,metadata:usize,metadata_workspace:usize}
 fn product(a:usize,z:usize)->Result<usize>{a.checked_mul(z).ok_or_else(||"E_LIMIT: audio extent".into())}
 fn read_exact<const N:usize>(source:&mut impl ImageByteSource,offset:usize)->Result<[u8;N]>{let mut a=[0u8;N];source.read_at(offset,&mut a)?;Ok(a)}
 fn result(window:Option<Window>,channels:usize,frames:usize,rate:u32,sha:&str,values:Vec<f32>,mut native:Value)->Result<Value>{
@@ -128,7 +128,7 @@ fn wave_sample(raw:&[u8],w:&Wave)->Result<f32>{
     }else{
         let mut u=0u32;
         if w.big{for v in raw{u=(u<<8)|u32::from(*v);}}else{for(i,v)in raw.iter().enumerate(){u|=u32::from(*v)<<(8*i);}}
-        if w.bits==8{(f64::from(u)-128.)/128.}else{
+        if w.bits==8{let value=u>>(8-w.valid_bits);let midpoint=1u32<<(w.valid_bits-1);(f64::from(value)-f64::from(midpoint))/f64::from(midpoint)}else{
             let signed=((u<<(32-w.bits))as i32)>>(32-w.bits);
             // Extensible valid bits are left-aligned in the container.
             let value=signed>>(w.bits-w.valid_bits);
@@ -197,7 +197,7 @@ fn decode_compressed(source:RangeSource,profile:Profile,window:Option<Window>,tr
     b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
     let mut values=window_buffer(window,b)?;
     let scratch=(profile.packet_frames as u64).checked_mul(profile.channels as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: compressed audio packet scratch")?;
-    b.reserve(scratch.checked_add(profile.packet_bytes as u64).and_then(|v|v.checked_add((profile.metadata as u64).checked_mul(8)?)).and_then(|v|v.checked_add(2<<20)).ok_or("E_LIMIT: original audio decoder workspace")?)?;
+    b.reserve(scratch.checked_add(profile.packet_bytes as u64).and_then(|v|v.checked_add((profile.metadata_workspace as u64).checked_mul(8)?)).and_then(|v|v.checked_add(2<<20)).ok_or("E_LIMIT: original audio decoder workspace")?)?;
     let stream=MediaSourceStream::new(Box::new(source),Default::default());
     let options=FormatOptions{enable_gapless:true,prebuild_seek_index:false,..Default::default()};
     let metadata=MetadataOptions{limit_metadata_bytes:Limit::Maximum(profile.metadata),limit_visual_bytes:Limit::Maximum(profile.metadata)};
@@ -293,27 +293,28 @@ fn admitted_metadata(source:&mut impl ImageByteSource,mime:&str,maximum:usize,pa
     }else if matches!(mime,"audio/ogg"|"application/ogg"|"audio/vorbis"){
         // A packet may span many pages. Inspect actual lacing before any
         // decoder-owned packet allocation. Preserve serial-local continuation.
-        let mut pending=std::collections::BTreeMap::<u32,usize>::new();let mut metadata=0usize;
+        let mut pending=std::collections::BTreeMap::<u32,(usize,usize)>::new();let mut metadata=0usize;
         while at<len{
             b.charge(1,c)?;let h=read_exact::<27>(source,at)?;
             if &h[..4]!=b"OggS"||h[4]!=0{return Err("E_MEDIA: actual Ogg page signature".into());}
             let serial=u32::from_le_bytes(h[14..18].try_into()?);let n=usize::from(h[26]);let mut lacing=[0u8;255];
             let start=at.checked_add(27).ok_or("E_LIMIT: Ogg page offset")?;source.read_at(start,&mut lacing[..n])?;
-            if !pending.contains_key(&serial){b.reserve(128)?;pending.insert(serial,0);}
-            let partial=pending.get_mut(&serial).unwrap();
+            if !pending.contains_key(&serial){if h[5]&2==0{return Err("E_MEDIA: Ogg serial lacks beginning-of-stream authority".into());}b.reserve(128)?;pending.insert(serial,(0,0));}
+            let (partial,completed)=pending.get_mut(&serial).unwrap();
             if (h[5]&1!=0)!=(*partial>0){return Err("E_MEDIA: Ogg packet continuation".into());}
             let mut payload=0usize;
             for &lace in &lacing[..n]{let lace=usize::from(lace);payload=payload.checked_add(lace).ok_or("E_LIMIT: Ogg page extent")?;
-                *partial=partial.checked_add(lace).filter(|n|*n<=packet.max(maximum)).ok_or("E_BUDGET: Ogg actual packet extent")?;
-                if lace<255{*partial=0;}
+                // Vorbis has three headers; count their entire continued
+                // packet lengths, irrespective of a page's granule position.
+                let cap=if *completed<3{maximum}else{packet};
+                *partial=partial.checked_add(lace).filter(|n|*n<=cap).ok_or("E_BUDGET: Ogg actual packet extent")?;
+                if *completed<3{metadata=metadata.checked_add(lace).filter(|n|*n<=maximum).ok_or("E_BUDGET: Ogg actual header extent")?;}
+                if lace<255{*partial=0;*completed=completed.checked_add(1).ok_or("E_LIMIT: Ogg packet count")?;}
             }
-            if h[5]&2!=0||u64::from_le_bytes(h[6..14].try_into()?)==0{
-                metadata=metadata.checked_add(payload).filter(|n|*n<=maximum).ok_or("E_BUDGET: Ogg actual header extent")?;
-            }
-            if h[5]&4!=0{if *partial!=0{return Err("E_TRUNCATED: Ogg terminal partial packet".into());}pending.remove(&serial);b.release(128);}
+            if h[5]&4!=0{if *partial!=0||*completed<3{return Err("E_TRUNCATED: Ogg terminal partial packet or header set".into());}pending.remove(&serial);b.release(128);}
             at=start.checked_add(n).and_then(|v|v.checked_add(payload)).filter(|v|*v<=len).ok_or("E_TRUNCATED: Ogg page payload")?;
         }
-        if pending.values().any(|n|*n!=0){return Err("E_TRUNCATED: Ogg incomplete original packet".into());}
+        if !pending.is_empty(){return Err("E_TRUNCATED: Ogg original serial lacks a complete terminal page".into());}
         b.release((pending.len()as u64)*128);
         Ok(metadata.max(65536))
     }else if matches!(mime,"audio/mp4"|"audio/x-m4a"|"audio/m4a"|"video/mp4"){
@@ -342,7 +343,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
     let block=usize::try_from((1u64<<20).min(read_cap/8).min(b.limits.output_bytes))?;
     if block==0||read_cap<131072{return Err("E_BUDGET: bounded original audio range cache".into());}
     let metadata=usize::try_from(optional_positive(q,"maximumMetadataBytes",numeric_cap/16)?)?;
-    let mut profile=Profile{frames,channels,packet_frames,packet_bytes,metadata};
+    let mut profile=Profile{frames,channels,packet_frames,packet_bytes,metadata,metadata_workspace:0};
     let track=q.get("track").filter(|v|!v.is_null()).map(|v|->Result<u32>{Ok(u32::try_from(v.as_u64().ok_or("E_TYPE: explicit original audio track")?)?)}).transpose()?;
     let window=match q["mode"].as_str(){Some("describe")=>None,Some("window")=>{
         let origin=pair(&q["origin"])?;let extent=pair(&q["conditioningExtent"])?;
@@ -363,7 +364,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
         if matches!(mime,"audio/wav"|"audio/x-wav"|"audio/wave"|"audio/vnd.wave"){
             return decode_wave(&mut source,profile,window,track,&sha,&mut numeric,cancel);
         }
-        profile.metadata=admitted_metadata(&mut source,mime,profile.metadata,profile.packet_bytes,&mut numeric,cancel)?;
+        profile.metadata_workspace=admitted_metadata(&mut source,mime,profile.metadata,profile.packet_bytes,&mut numeric,cancel)?;
         let allowed=numeric_work.checked_sub(numeric.work).ok_or("E_LIMIT: original audio decoder work")?;
         let len=source.len();
         std::thread::scope(|scope|->Result<Value>{

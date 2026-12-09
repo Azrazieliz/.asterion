@@ -59,3 +59,52 @@ def audio_window_functions(plan):
                     paddingIsObserved=const(False),coordinateSystem=const("original-decoded-sample-index")),
                 sourceSha256=get(tile,"/sourceSha256"),native=native),"authenticated-original-audio-window"))),
     }
+
+
+def audio_interval_functions(limits, maximum_source_bytes):
+    """Actual source-described rectangular PCM reads shared by specialists.
+
+    The interval is never padded: the source clock and exact requested sample
+    and channel extent must agree with the returned projection. Describe and
+    read bind the same immutable lease, original digest and packet clock.
+    """
+    required = ("maximumFrames", "maximumChannels", "maximumPacketFrames")
+    if (type(maximum_source_bytes) is not int or maximum_source_bytes <= 0
+            or any(type(limits.get(k)) is not int or limits[k] <= 0 for k in required)):
+        raise OwnedFault("invalid_observation_profile", "Actual specialist audio source limits required")
+    limits = {k: limits[k] for k in (*required, "maximumPacketBytes", "maximumMetadataBytes") if k in limits}
+    handle, description = var("handle"), var("description")
+    shape = get(description, "/audio/shape")
+    def query(operation, **fields):
+        return {"op":"native.query", "request":scoped_request(handle, operation=const(operation),
+            id=get(handle,"/object"), **fields)}
+    def project(mode, track, **fields):
+        return query("conditionAudio",mode=const(mode),track=track,maximumSourceBytes=const(maximum_source_bytes),
+            **{name:const(value) for name,value in limits.items()}, **fields)
+    info, desc, tile = var("info"), var("desc"), var("tile")
+    channel, channels, start, end = (var(k) for k in ("channel","channels","start","end"))
+    extent = array(channels,integer("sub",end,start))
+    origin = array(channel,start)
+    return {
+        "audio.resource.describe":function(["handle","track"],bind([
+            ("info",get(query("resourceInfo"),"/info")),("desc",project("describe",var("track"))),
+        ],require(and_(compare("eq",get(desc,"/sourceSha256"),get(info,"/sha256")),
+            compare("gt",get(desc,"/sampleRate"),const(0)),compare("gt",get(desc,"/audio/shape/1"),const(0)),
+            compare("gt",get(desc,"/audio/shape/2"),const(0))),
+            record(metadata=info,sourceSha256=get(desc,"/sourceSha256"),native=get(desc,"/native"),
+                audio=get(desc,"/audio"),sampleRate=get(desc,"/sampleRate")),"exact-specialist-original-audio-description"))),
+        "audio.resource.interval":function(["handle","description","channel","channels","start","end"],bind([
+            ("bounds",require(and_(compare("ge",channel,const(0)),compare("gt",channels,const(0)),
+                compare("le",integer("add",channel,channels),at(shape,const(1))),
+                compare("ge",start,const(0)),compare("gt",end,start),compare("le",end,at(shape,const(2)))),
+                const(True),"exact-specialist-source-interval")),
+            ("tile",project("window",get(description,"/native/track"),origin=origin,conditioningExtent=extent)),
+        ],require(and_(compare("eq",get(tile,"/sourceSha256"),get(description,"/sourceSha256")),
+            compare("eq",get(tile,"/sampleRate"),get(description,"/sampleRate")),
+            compare("eq",get(tile,"/native/packetClockDigest"),get(description,"/native/packetClockDigest")),
+            compare("eq",get(tile,"/native/sourceShape"),shape),
+            compare("eq",get(tile,"/native/conditioning/origin"),origin),
+            compare("eq",get(tile,"/native/conditioning/validExtent"),extent),
+            compare("eq",get(tile,"/audio/shape"),array(const(1),channels,integer("sub",end,start)))),
+            tile,"actual-unpadded-specialist-source-interval"))),
+    }

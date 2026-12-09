@@ -7,8 +7,9 @@ from math import isfinite
 from .construction_native import and_
 from .contracts import OwnedFault
 from .identification_native import keys
-from .production_native import length, native_invocation, resource_functions, scoped_request
-from .resolver_native import at, bind, call, compare, const, function, get, map_, record, require, var
+from .production_native import integer, length, resource_functions
+from .audio_window_native import audio_interval_functions
+from .resolver_native import at, bind, call, compare, const, function, get, map_, merge, record, require, var
 
 
 def observer_policy(settings, evidence, max_audio_bytes):
@@ -71,34 +72,42 @@ def observer_policy(settings, evidence, max_audio_bytes):
 
 def identity_observer_program(namespace, plan, operations):
     policy = plan["vocal_identity_observer"]
-    decoder = operations[plan["entries"]["source_decode"]]
     feature_policy = const({key:value for key, value in policy.items() if key != "calibrations"})
     inputs = {"op":"input", "path":""}
     capture = var("capture")
     authority = var("handle")
-    info = {"op":"native.query", "request":scoped_request(authority, operation=const("resourceInfo"), id=get(authority, "/object"))}
+    spans = get(capture,"/spans")
+    span = var("span")
+    feature = var("feature")
+    limits = dict(plan["source_audio_limits"])
+    limits["maximumFrames"] = min(limits["maximumFrames"], policy["maximumSamples"])
+    interval = audio_interval_functions(limits, policy["maximumAudioBytes"])
     get_capture = function(["capture", "handle"], bind([
-        ("metadata", get(info, "/info")),
-        ("content_bound", require(and_(compare("eq", get(var("metadata"), "/sha256"), get(capture, "/sha256")),
-            compare("gt", get(var("metadata"), "/size"), const(0)),
-            compare("le", get(var("metadata"), "/size"), const(policy["maximumAudioBytes"]))),
-            const(True), "exact-bounded-vocal-similarity-source")),
-        ("original", get(call("read_resource_bounded", authority, const(policy["maximumAudioBytes"])), "/bytes")),
-        ("source_verified", require(compare("eq", {"op":"bytes.sha256", "bytes":var("original")}, get(capture, "/sha256")),
-            const(True), "verified-independent-vocal-comparison-waveform")),
-        ("decoded", get(native_invocation(namespace, decoder, record(bytes=var("original"), track=get(authority, "/track", None))), "/result")),
-        ("decoder_verified", require(compare("eq", get(var("decoded"), "/sourceSha256"), get(capture, "/sha256")), const(True),
-            "independent-vocal-comparison-decodes-exact-waveform")),
-    ], record(features={"op":"signal.observe-vocal-envelope", "request":record(policy=feature_policy,
-        signal=get(var("decoded"), "/audio"), sampleRate=get(var("decoded"), "/sampleRate"), spans=get(capture, "/spans"),
-        channel=get(capture, "/channel"))}, source=authority, sha256=get(capture, "/sha256"), work=get(capture, "/work"),
-        session=get(capture, "/session"), identity=get(capture, "/identity", None), partition=get(capture, "/partition"))))
+        ("description",call("audio.resource.describe",authority,get(authority,"/track",None))),
+        ("content_bound",require(compare("eq",get(var("description"),"/sourceSha256"),get(capture,"/sha256")),
+            const(True),"verified-independent-vocal-comparison-waveform")),
+        ("spans",require(and_(compare("gt",length(spans),const(0)),
+            compare("le",length(spans),const(policy["maximumSpans"]))),spans,"bounded-independent-vocal-spans")),
+        ("start",get(at(var("spans"),const(0)),"/startSample")),
+        ("end",get(at(var("spans"),integer("sub",length(var("spans")),const(1))),"/endSample")),
+        ("decoded",call("audio.resource.interval",authority,var("description"),get(capture,"/channel"),const(1),var("start"),var("end"))),
+        ("relativeSpans",map_(var("spans"),"span",merge(span,record(
+            startSample=integer("sub",get(span,"/startSample"),var("start")),
+            endSample=integer("sub",get(span,"/endSample"),var("start")))))),
+        ("features",{"op":"signal.observe-vocal-envelope","request":record(policy=feature_policy,
+            signal=get(var("decoded"),"/audio"),sampleRate=get(var("decoded"),"/sampleRate"),
+            spans=var("relativeSpans"),channel=const(0))}),
+    ], record(features=merge(var("features"),record(observations=map_(get(var("features"),"/observations"),"feature",
+        merge(feature,record(startSample=integer("add",get(feature,"/startSample"),var("start")),
+            endSample=integer("add",get(feature,"/endSample"),var("start"))))))),source=authority,
+        sha256=get(capture,"/sha256"),work=get(capture,"/work"),session=get(capture,"/session"),
+        identity=get(capture,"/identity",None),partition=get(capture,"/partition"))))
     calibration_choice = get(inputs, "/calibration")
     calibration_table = const(policy["calibrations"])
     probe = get(inputs, "/probe")
     handles = get(inputs, "/authorizedEvidence")
     return {"schema":"asterion.program/1", "numericPolicy":"strict-reference-v1",
-        "functions":{**resource_functions(), "vocal.evidence-capture":get_capture},
+        "functions":{**resource_functions(), **interval, "vocal.evidence-capture":get_capture},
         "body":bind([
             ("calibration", at(calibration_table, require(compare("in", calibration_choice, keys(calibration_table)),
                 calibration_choice, "exact-frozen-independent-vocal-calibration"))),

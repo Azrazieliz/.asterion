@@ -632,7 +632,7 @@ class ExecutableNativeConstructor:
                         contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                     plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate,
                         channels=spec.input_channels,master_ceiling=profile["master_ceiling"],maximum_output_samples=profile["maximum_output_samples"],
-                        maximum_source_bytes=profile["maximum_source_bytes"],physical_acoustics=physical_acoustics)
+                        maximum_source_bytes=profile["maximum_source_bytes"],source_audio_limits=profile["source_audio"],physical_acoustics=physical_acoustics)
                     if physical_acoustics["maximumSamples"]<profile["maximum_output_samples"]:
                         raise OwnedFault("invalid_resource_profile","Physical source and retained tail need their complete admitted native sample extent")
                     native_entries["structure"]=decoder(prefix+"structure",structure_schema(**{**assets["sound_structure_limits"],
@@ -827,7 +827,8 @@ class ExecutableNativeConstructor:
                     plan.update(kind="native-phonology-voice",phone_capacity=capacity,samples=extent[0],sample_rate=spec.sample_rate,
                         acoustic_hop_samples=assets["acoustic_hop_samples"],voice_registers=assets["voice_registers"],
                         score_limits=assets["voice_score_limits"],register_count=spec.region_classes,channels=spec.input_channels,
-                        source_feature_factor=4**len(spec.codec_widths),maximum_transcript_characters=profile["maximum_transcript_characters"])
+                        source_feature_factor=4**len(spec.codec_widths),maximum_transcript_characters=profile["maximum_transcript_characters"],
+                        source_audio_limits=profile["source_audio"])
                     inventory=inventory_record(assets["phone_inventory"],spec.vocabulary)
                     plan["inventory"]={str(key):value for key,value in inventory.items()}
                     if "pronunciation_lattice" in assets:
