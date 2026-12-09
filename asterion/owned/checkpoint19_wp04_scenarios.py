@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -200,7 +200,21 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             fail("A signed prepared Motion can bind only its worked D15 producer/receiver trial")
         validate_d15_enrollment(admitted_motion)
         steps.append({"id":"d15-prepared-motion","kind":"closure","file":"motion","includeReplay":False})
+    if d05_attachments is not None:
+        if fixture!="D05" or not isinstance(d05_attachments,dict) or set(d05_attachments)!={"character","breathing","wind","conflicting"}:
+            fail("D05 exact signed clip attachments belong only to its normal native scenario")
     for stage, role, methods, dependencies in recipe:
+        if d05_attachments is not None and stage=="solve":
+            # Clip authorization is a real native E04 operation. Trial data
+            # never gains package paths, owner signing keys or editing rights.
+            for clip_role in ("character","breathing","wind","conflicting"):
+                request=d05_attachments[clip_role]
+                if not isinstance(request,dict) or set(request)!={"method","namespace","revision","manifestChunk","policy"} or request["method"]!="clipAttach":
+                    fail("D05 must attach an actual independently owner-issued clip",role=clip_role)
+                identity="d05-attach-"+clip_role
+                steps.append({"id":identity,"kind":"request","file":role,"request":deepcopy(request)})
+                available.add(identity)
+                origin[identity]=clip_role
         if admitted_motion is not None and stage=="sample-motion":
             # The actual selected private file already contains the output
             # of the pinned E09 fit. Its standard native sampling contract
@@ -318,7 +332,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None):
+                        replacement_export=None, admitted_motion=None,d05_attachments=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -330,6 +344,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["replacement_export"]=replacement_export
     if admitted_motion is not None:
         binding["admitted_motion"]=deepcopy(admitted_motion)
+    if d05_attachments is not None:
+        binding["d05_attachments"]=deepcopy(d05_attachments)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -348,7 +364,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -1081,7 +1097,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         return observe_unfamiliar_character(native_state, records,(truth or {}).get("wp04UnfamiliarCharacter"),budget)
     if fixture == "D05":
         from .wp04_shared_motion_observation import observe_shared_motion
-        return observe_shared_motion(native_state,(truth or {}).get("wp04SharedMotion"),budget)
+        return observe_shared_motion(native_state,(truth or {}).get("wp04SharedMotion"),budget,
+                                     enrollment=(truth or {}).get("wp04D05Admission"))
     if fixture == "D08":
         steps = native_state["steps"]
         before = steps["prior-closure"]["result"]

@@ -215,12 +215,13 @@ class FullProductValidation:
                             save_evaluation_record(self.journal, state, budget)
                         measurement_task,measured_product=task,outputs["candidate"]
                         if request.get("wp04Qualification") is not None:
-                            from .wp04_d10_qualification import SCHEMA,d10_measurement_input
+                            from .wp04_d05_qualification import SCHEMA as D05,d05_measurement_input
+                            from .wp04_d10_qualification import SCHEMA as D10,d10_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {SCHEMA,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {D05,D10,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project=d10_measurement_input if qualification==SCHEMA else spatial_measurement_input
+                            project={D05:d05_measurement_input,D10:d10_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:

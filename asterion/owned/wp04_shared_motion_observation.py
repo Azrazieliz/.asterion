@@ -46,7 +46,7 @@ def _rgba(native,name,pointer,width,height,budget):
     return value
 
 
-def observe_shared_motion(native,truth,budget):
+def observe_shared_motion(native,truth,budget,*,enrollment=None):
     from .checkpoint19_wp04_scenarios import _d10_timeline
     keys={"breath","wind","restScene","timeline","geometry","motionVerification","indices","tolerances",
           "raster","surfaceWitnesses","wrist"}
@@ -145,10 +145,24 @@ def observe_shared_motion(native,truth,budget):
             or re.search(r"contradictory.*contact|hard.*constraint.*inconsistent|conflicting.*root|clipped hard assignments.*cannot share native coordinate",
                          failure["result"].get("message",""),re.IGNORECASE) is None):
         fail("D05 third Motion did not reach actual incompatible same-root physical constraints")
-    return {"period_seconds_and_cycles":[6,3,2],"root_relative_world_at_1_5_metres":interior,
-            "actualNonpenetration":gap,"actualMaterialAttachment":contact,
+    def endpoints(index):
+        values=[]
+        for row in (states[0],states[-1]):
+            value, rate=row["coordinates"][index],row["velocity"][index]
+            outgoing=row.get("outgoingVelocity",row["velocity"])
+            if not isinstance(outgoing,list) or len(outgoing)!=len(bindings) or outgoing[index]!=rate:
+                fail("D05 actual shared trajectory has an undeclared opening/closing tangent discontinuity")
+            values.extend((value,rate))
+        return values
+    result={"period_seconds_and_cycles":[int(times[-1]),int(times[-1]/2),int(times[-1]/3)],
+            "root_relative_world_at_1_5_metres":interior,"root_endpoint_state":endpoints(indices[0]),
+            "relative_endpoint_state":endpoints(indices[1]),"actualNonpenetration":gap,"actualMaterialAttachment":contact,
             "actualNonlinearWristContact":observe_wrist_contact(native,truth["wrist"],budget),"actualRenderedSeam":True,
             "actualChangedSemanticSamples":changed,"thirdSourceConflict":failure["result"]["actualError"]}
+    if enrollment is not None:
+        from .wp04_d05_qualification import observe_enrolled_d05
+        result["actualNativeSharedEnrollment"]=observe_enrolled_d05(native,anchor,sources,enrollment,budget)
+    return result
 
 
 def _finite_scalar(value):
@@ -326,4 +340,4 @@ def observe_wrist_contact(native,reference,budget):
         fail("D05 independently observed actual geometry was not coupled to its native finite wrist load")
     return {"actualSourceClock":[clock.numerator,clock.denominator],"actualFiniteFaces":faces,
             "actualAnchorDistanceErrorMetres":error,"actualDiscreteMultiplier":loads[0]["multiplier"],
-            "actualOriginalConstraint":identity}
+            "actualAbsoluteDiscreteMultiplier":abs(loads[0]["multiplier"]),"actualOriginalConstraint":identity}
