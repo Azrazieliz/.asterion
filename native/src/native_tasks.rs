@@ -133,12 +133,14 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
             "numeric_policy":contract.numeric_policy,"effects":contract.effects,"continuation_protocol":payload["continuationProtocol"],
             "acquisition_state":payload["acquisitionState"],"source":"actual authorized native export"});b.output(&result)?;return Ok(result);
     }
-    let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events"|"storage");
+    let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events"|"storage"|"cacheState");
     if !readonly{mutation(q)?;}
     crate::host::report_completed_operation(q,effect,&mut b,|b|{
         let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,!readonly,b)?;
         Ok(match operation{
         "storage"=>journal.storage(b)?,
+        "cacheState"=>journal.cache_state(operative::field(q,"cacheKey")?,b)?,
+        "evictCache"=>journal.evict_cache(operative::field(q,"cacheKey")?,operative::field(q,"expectedRecord")?,b)?,
         "state"=>journal.state(operative::field(q,"task")?,b)?,
         "list"=>journal.list(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,b)?,
         "specification"=>serde_json::to_value(journal.specification(operative::field(q,"task")?,b)?)?,

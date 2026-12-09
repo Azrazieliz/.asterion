@@ -47,7 +47,7 @@ HOST_METHODS = {
 }
 OPERATIONS = {
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage",
-        "submit", "pause", "cancel", "invalidate", "invalidateSource", "resume", "recover", "run"},
+        "submit", "pause", "cancel", "invalidate", "invalidateSource", "resume", "recover", "run", "cacheState", "evictCache"},
     "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None},
     "nativeTransaction": {"coherentState", "state", "inspect", "proposalDigest", "prepared", "coordinatorDecision", "recordCoordinator",
         "initialize", "prepare", "decide", "recover", "signProposal", "signDecision", "signCoordinator"},
@@ -68,7 +68,7 @@ OPERATIONS = {
     "nativeResearch": {"start", "advance", "inspect", "review", "continueResearch", "select", "placement", "cancel", "sourceRequirements"},
 }
 READ_ONLY = {
-    "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage"},
+    "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage", "cacheState"},
     "nativeTransaction": {"coherentState", "state", "inspect", "proposalDigest", "prepared", "coordinatorDecision"},
     "nativeEvolution": {"allocation", "inspect", "review"},
     "derivativeTask": {"prepare", "list", "state", "result", "lookupSubmission", "receipt", "events"},

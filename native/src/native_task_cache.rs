@@ -105,6 +105,7 @@ impl NativeSession{
             let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
             let journal=Journal::open(operative::field(host,"journal")?,policy,false,b)?;journal.validate_claim(call,b)?;
             let Some(mut stored)=journal.cached_call(&proof.scope,inputs,b)? else{return Ok(None)};
+            let key=operative::digest("pure-native-call",&json!({"scope":serde_json::to_value(&proof.scope)?,"input":inputs}))?;
             let fields=stored.as_object_mut().ok_or("E_INTEGRITY: retained pure result envelope")?;
             let result=fields.remove("result").ok_or("E_INTEGRITY: retained pure result")?;
             let original=fields.remove("receipt").ok_or("E_INTEGRITY: original pure execution evidence")?;
@@ -118,11 +119,11 @@ impl NativeSession{
             let work=b.work-start_work;let reads=b.read_bytes-start_read;
             let receipt=json!({"abi":operative::sandbox::ABI,"body":proof.body,"entry":proof.entry,"kind":"retained-pure-result","fuel":0,"hostWork":work,"readBytes":reads,
                 "calls":[],"seedCounters":{},"immutableInputHandles":[],"outputPromotionAuthorized":false,"originalExecutionReceipt":original["receipt"],
-                "cacheScope":proof.scope.context_digest,"verification":"current signed export, contract, closure, task claim and pre/postconditions"});
+                "cacheScope":proof.scope.context_digest,"cacheKey":key,"verification":"current signed export, contract, closure, task claim and pre/postconditions"});
             let mut out=serde_json::Map::new();out.insert("result".into(),result);out.insert("receipt".into(),receipt);
             out.insert("namespace".into(),json!(call.spec.entry.namespace));out.insert("revision".into(),json!(call.spec.entry.revision));out.insert("mechanism".into(),json!(call.spec.entry.mechanism));
             out.insert("dependencies".into(),json!([]));out.insert("productions".into(),original["productions"].clone());out.insert("validatedPure".into(),json!(true));
-            out.insert("cache".into(),json!({"status":"retained-pure-result","newNativeExecution":false,"runtime":proof.scope.receipt_version,"original":original}));
+            out.insert("cache".into(),json!({"status":"retained-pure-result","newNativeExecution":false,"key":key,"runtime":proof.scope.receipt_version,"original":original}));
             Ok(Some(Value::Object(out)))
         })();
         b.check()?;match result{Ok(value)=>Ok(value),Err(_)=>Ok(None)}

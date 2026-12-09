@@ -762,17 +762,62 @@ impl Journal{
     /// owning contract is pure and its actual import/receipt trace conforms.
     /// Lookup never grants authority: the caller revalidates source leases and
     /// semantic preconditions before it exercises the retained native result.
+    // Only the disposable index is removed. Immutable original executions and
+    // conflicts are independently retained and checked on reconstruction.
+    fn cache_state_db(db:&Connection,policy:&Policy,key:&str,b:&mut Budget<'_>)->Result<Value>{
+        hash(key)?;b.charge(4,0)?;
+        let current:Option<(String,String)>=db.query_row("SELECT scope,record FROM calls WHERE key=?1",[key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let previous:Option<String>=db.query_row("SELECT record FROM call_observations WHERE key=?1 ORDER BY record LIMIT 1",[key],|r|r.get(0)).optional()?;
+        let conflict:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM call_conflicts WHERE key=?1)",[key],|r|r.get(0))?;
+        let mut state=json!({"cacheKey":key,"record":null,"scope":null,"semanticResultDigest":null,
+            "historicalObservation":previous,"conflicted":conflict});
+        if let Some((scope,record))=current{
+            let value=read_record(db,&record,policy,b)?;
+            read_record(db,&scope,policy,b)?;
+            if value["scope"]!=scope{return Err("E_INTEGRITY: disposable cache scope record".into());}
+            state["record"]=json!(record);state["scope"]=json!(scope);
+            state["semanticResultDigest"]=json!(digest("pure-native-result",&json!({"result":value["result"],"semanticReceipt":value["semanticReceipt"]}))?);
+        }
+        Ok(state)
+    }
+    pub(crate) fn cache_state(&self,key:&str,b:&mut Budget<'_>)->Result<Value>{
+        let value=Self::cache_state_db(&self.db,&self.policy,key,b)?;
+        b.output(&value)?;Ok(value)
+    }
+    pub(crate) fn evict_cache(&mut self,key:&str,expected:&str,b:&mut Budget<'_>)->Result<Value>{
+        hash(key)?;hash(expected)?;
+        self.write(b,|db,policy,_,b|{
+            let before=Self::cache_state_db(db,policy,key,b)?;
+            if before["record"]!=expected{return Err("E_STALE: exact disposable cache record changed".into());}
+            if before["historicalObservation"].is_null(){return Err("E_INTEGRITY: cache entry lacks retained execution evidence".into());}
+            let deleted=db.execute("DELETE FROM calls WHERE key=?1 AND record=?2",params![key,expected])?;
+            let after=Self::cache_state_db(db,policy,key,b)?;
+            if deleted!=1||!after["record"].is_null()||before["historicalObservation"]!=after["historicalObservation"]
+                ||before["conflicted"]!=after["conflicted"]{return Err("E_INTEGRITY: disposable cache eviction witness".into());}
+            let receipt=json!({"operation":"evict-pure-call-index","cacheKey":key,"removedRows":deleted,"before":before,"after":after});
+            b.output(&receipt)?;Ok(receipt)
+        })
+    }
     pub(crate) fn cache_call(&mut self,scope:&PureCallScope,input:&Value,result:&Value,receipt:&Value,semantic_receipt:&Value,b:&mut Budget<'_>)->Result<String>{
         let scope_value=serde_json::to_value(scope)?;let key=digest("pure-native-call",&json!({"scope":scope_value,"input":input}))?;
         let accepted=self.write(b,|db,policy,_,b|{let scope_hash=put_record(db,&scope_value,policy,b)?;let value=json!({"scope":scope_hash,"input":digest("pure-native-input",input)?,"result":result,"receipt":receipt,"semanticReceipt":semantic_receipt});
             let record=put_record(db,&value,policy,b)?;
             let prior:Option<(String,String)>=db.query_row("SELECT scope,record FROM calls WHERE key=?1",[&key],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            let mut accepted=true;
+            // A cold reconstruction after eviction must still agree with
+            // an actual prior execution at the same exact scope.
+            let prior=if prior.is_some(){prior}else{
+                let historical:Option<String>=db.query_row("SELECT record FROM call_observations WHERE key=?1 ORDER BY record LIMIT 1",[&key],|r|r.get(0)).optional()?;
+                if let Some(old)=historical{let previous=read_record(db,&old,policy,b)?;
+                    Some((operative::field(&previous,"scope")?.to_owned(),old))
+                }else{None}
+            };
+            let conflicted:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM call_conflicts WHERE key=?1)",[&key],|r|r.get(0))?;
+            let mut accepted=!conflicted;
             if let Some((old_scope,old_record))=prior{let previous=read_record(db,&old_record,policy,b)?;
                 if old_scope!=scope_hash||previous["result"]!=*result||previous["semanticReceipt"]!=*semantic_receipt{
                     db.execute("INSERT OR IGNORE INTO call_conflicts(key,prior,record) VALUES(?1,?2,?3)",params![key,old_record,record])?;accepted=false;
                 }}
-            else{db.execute("INSERT INTO calls(key,scope,record) VALUES(?1,?2,?3)",params![key,scope_hash,record])?;}
+            if accepted{db.execute("INSERT OR IGNORE INTO calls(key,scope,record) VALUES(?1,?2,?3)",params![key,scope_hash,record])?;}
             // Timing/work observations remain real immutable records. Only the
             // trusted adapter's separately defined semantic projection decides
             // whether repeated executions represent the same pure computation.
