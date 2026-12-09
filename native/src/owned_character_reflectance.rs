@@ -247,70 +247,86 @@ impl<'a> Collector<'a>{
             }
             faces.push(Face{fit,fit_all,check});
         }
-        let mut proposed=[Vec::new(),Vec::new()];
-        let mut oriented_proposed=Vec::new();
+        let mut proposed=[Vec::<LobeScore>::new(),Vec::new()];
+        let mut oriented_proposed=Vec::<LobeScore>::new();
+        let spectra=if self.settings.spectral{2}else{1};
+        let groups=self.settings.exponents.len().checked_mul(spectra)
+            .ok_or("E_LIMIT: calibrated reflectance candidate groups")?;
+        let alternatives=groups.checked_mul(self.settings.oriented.len()+1)
+            .ok_or("E_LIMIT: calibrated reflectance candidate count")?;
+        b.reserve(u64::try_from(alternatives)?.checked_mul(u64::try_from(2*std::mem::size_of::<LobeScore>())?)
+            .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: retained reflectance score banks")?)?;
+        for bank in proposed.iter_mut().take(spectra){bank.try_reserve_exact(self.settings.exponents.len())?;}
+        oriented_proposed.try_reserve_exact(alternatives-groups)?;
+        let scratch=u64::try_from(faces.len())?.checked_mul(128).and_then(|n|n.checked_add(1024))
+            .ok_or("E_LIMIT: one actual regional lobe fit")?;
         for &exponent in &self.settings.exponents{
-            for spectral in [false,true]{
-                if spectral&&!self.settings.spectral{continue;}
-                b.reserve(u64::try_from(faces.len())?.checked_mul(128).and_then(|n|n.checked_add(1024))
-                    .ok_or("E_LIMIT: signed regional lobe fit candidates and sufficient statistics")?)?;
-                if let Some(material)=estimate(exponent,None,&faces,self.settings.rank_margin,spectral,b,c)?{
-                    if let Some((error,rms,uncertainty))=self.errors(&faces,&material,false,b,c)?{
-                        proposed[usize::from(spectral)].push((rms,error,uncertainty,material));
-                    }
-                }
-                for &profile in &self.settings.oriented{
-                    b.reserve(u64::try_from(faces.len())?.checked_mul(128).and_then(|n|n.checked_add(1024))
-                        .ok_or("E_LIMIT: retained oriented reflectance fit")?)?;
-                    let Some(material)=estimate(exponent,Some(profile),&faces,self.settings.rank_margin,spectral,b,c)?else{continue;};
-                    if let Some((error,rms,uncertainty))=self.errors(&faces,&material,false,b,c)?{
-                        oriented_proposed.push((rms,error,uncertainty,material,spectral));
+            for spectral in [false,true].into_iter().take(spectra){
+                for oriented in std::iter::once(None).chain(self.settings.oriented.iter().copied().map(Some)){
+                    let scored=b.with_live_scope(|b|->Result<Option<LobeScore>>{
+                        b.reserve(scratch)?;
+                        let Some(material)=estimate(exponent,oriented,&faces,self.settings.rank_margin,spectral,b,c)?else{return Ok(None);};
+                        Ok(self.errors(&faces,&material,false,b,c)?.map(|(error,rms,uncertainty)|LobeScore{
+                            rms,error,uncertainty,exponent,oriented,spectral,
+                            strength:material.specular.into_iter().fold(0.,f64::max),
+                        }))
+                    })?;
+                    if let Some(score)=scored{
+                        if oriented.is_some(){oriented_proposed.push(score);}
+                        else{proposed[usize::from(spectral)].push(score);}
                     }
                 }
             }
         }
-        oriented_proposed.sort_by(|a,z|a.0.total_cmp(&z.0));
-        for bank in &mut proposed{bank.sort_by(|a,z|a.0.total_cmp(&z.0));}
+        b.charge(u64::try_from(alternatives)?.checked_mul(u64::from(usize::BITS-alternatives.leading_zeros())+1)
+            .ok_or("E_LIMIT: sorting calibrated reflectance alternatives")?,c)?;
+        // At equal RMS retain the old signed candidate enumeration order.
+        // Compact score vectors still carry the complete competing bank.
+        oriented_proposed.sort_by(|a,z|a.rms.total_cmp(&z.rms));
+        for bank in &mut proposed{bank.sort_by(|a,z|a.rms.total_cmp(&z.rms));}
         let neutral=proposed[0].first();
         let spectral=proposed[1].first();
-        // Do not credit three unconstrained channels just because they
-        // give a nominally better fit. Require a calibrated improvement
-        // over the best actual neutral alternative before held-out use.
         let spectral_wins=neutral.zip(spectral).is_some_and(|(neutral,spectral)|
-            neutral.0-spectral.0>=self.settings.gap+neutral.2+spectral.2);
-        let best_isotropic=neutral.into_iter().chain(spectral).min_by(|a,z|a.0.total_cmp(&z.0));
-        let best_oriented=oriented_proposed.first();
-        // Compare the geometry (rather than extra RGB degrees of freedom)
-        // first. If chromatic contrast cannot distinguish a bank member
-        // from its neutral version, retain the simpler neutral variant.
-        let oriented_choice=best_oriented.and_then(|best|{
-            if !best.4{return Some(best);}
-            match oriented_proposed.iter().find(|r|!r.4&&r.3.oriented==best.3.oriented&&r.3.exponent==best.3.exponent){
-                Some(simple) if simple.0-best.0<self.settings.gap+simple.2+best.2=>Some(simple),
+            neutral.rms-spectral.rms>=self.settings.gap+neutral.uncertainty+spectral.uncertainty);
+        let best_isotropic=neutral.into_iter().chain(spectral).min_by(|a,z|a.rms.total_cmp(&z.rms));
+        let oriented_choice=oriented_proposed.first().and_then(|best|{
+            if !best.spectral{return Some(best);}
+            match oriented_proposed.iter().find(|r|!r.spectral&&r.oriented==best.oriented&&r.exponent==best.exponent){
+                Some(simple) if simple.rms-best.rms<self.settings.gap+simple.uncertainty+best.uncertainty=>Some(simple),
                 Some(_)=>Some(best),
-                None=>oriented_proposed.iter().find(|r|!r.4)
+                None=>oriented_proposed.iter().find(|r|!r.spectral)
             }
         });
         let oriented_wins=best_isotropic.zip(oriented_choice).is_some_and(|(iso,ori)|
-            iso.0-ori.0>=self.settings.gap+iso.2+ori.2);
-        let (rms,fit_error,uncertainty,material,use_spectral,rival)=if oriented_wins{
+            iso.rms-ori.rms>=self.settings.gap+iso.uncertainty+ori.uncertainty);
+        let (selected,rival)=if oriented_wins{
             let selected=oriented_choice.ok_or("E_INVARIANT: selected oriented reflectance")?;
-            let competing=oriented_proposed.iter().find(|r|r.3.oriented!=selected.3.oriented||r.3.exponent!=selected.3.exponent);
-            let rival=best_isotropic.map(|r|(r.0,r.2)).into_iter().chain(competing.map(|r|(r.0,r.2)))
-                .min_by(|a,z|a.0.total_cmp(&z.0));
-            (selected.0,selected.1,selected.2,&selected.3,selected.4,rival)
+            let competing=oriented_proposed.iter().find(|r|r.oriented!=selected.oriented||r.exponent!=selected.exponent);
+            (selected,best_isotropic.into_iter().chain(competing).min_by(|a,z|a.rms.total_cmp(&z.rms)))
         }else{
-            let selected=if spectral_wins{spectral}else{neutral};
-            let Some((rms,error,uncertainty,material))=selected else{return Ok(unresolved("unresolved-rank-or-physical-domain"));};
+            let Some(selected)=(if spectral_wins{spectral}else{neutral})else{return Ok(unresolved("unresolved-rank-or-physical-domain"));};
             let rival=if spectral_wins{
-                neutral.into_iter().chain(proposed[1].get(1)).min_by(|a,z|a.0.total_cmp(&z.0))
+                neutral.into_iter().chain(proposed[1].get(1)).min_by(|a,z|a.rms.total_cmp(&z.rms))
             }else{proposed[0].get(1)};
-            (*rms,*error,*uncertainty,material,spectral_wins,rival.map(|r|(r.0,r.2)))
+            (selected,rival)
         };
         let Some(rival)=rival else{return Ok(unresolved("unresolved-no-observed-alternative-comparison"));};
-        if material.specular.iter().copied().fold(0.,f64::max)<self.settings.peak_min||rival.0-rms<self.settings.gap+uncertainty+rival.1
+        let LobeScore{rms,error:fit_error,uncertainty,exponent,oriented,spectral:use_spectral,strength}=*selected;
+        if strength<self.settings.peak_min||rival.rms-rms<self.settings.gap+uncertainty+rival.uncertainty
             ||fit_error>self.settings.max_fit{return Ok(unresolved("unresolved-no-distinguishable-fitted-material-lobe"));}
-        let Some((heldout,_,_))=self.errors(&faces,material,true,b,c)?else{return Ok(unresolved("unresolved-invalid-heldout-prediction"));};
+        let material=b.with_live_scope(|b|->Result<Material>{
+            b.reserve(scratch)?;
+            // Reconstruct only the winning coefficient field from exactly the
+            // same retained fit rays. No original decoding or held-out fit.
+            estimate(exponent,oriented,&faces,self.settings.rank_margin,use_spectral,b,c)?
+                .ok_or_else(||"E_INVARIANT: calibrated reflectance winner no longer materializes".into())
+        })?;
+        b.reserve(u64::try_from(material.diffuse.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<Point>())?)
+            .and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: selected material coefficient field")?)?;
+        if material.specular.into_iter().fold(0.,f64::max).to_bits()!=strength.to_bits(){
+            return Err("E_INVARIANT: materialized reflectance winner changed its exact fit strength".into());
+        }
+        let Some((heldout,_,_))=self.errors(&faces,&material,true,b,c)?else{return Ok(unresolved("unresolved-invalid-heldout-prediction"));};
         if heldout>self.settings.max_check{return Ok(unresolved("unresolved-independent-photometry-conflict"));}
         let mut source=Vec::new();
         for (i,face) in faces.iter().enumerate(){
@@ -349,17 +365,19 @@ impl<'a> Collector<'a>{
                 "specularModel":if use_spectral{"spectrally-varying-controlled-lobe"}else{"neutral-controlled-lobe"},
                 "neutralSpecularStrength":(!use_spectral).then_some(material.specular[0]),
                 "spectralSpecularStrength":use_spectral.then_some(material.specular),"diffuseFaces":source},
-            "rankAndAlternativeEvidence":{"fitRms":rms,"nextFitRms":rival.0,"bestNeutralFitRms":neutral.map(|row|row.0),
+            "rankAndAlternativeEvidence":{"fitRms":rms,"nextFitRms":rival.rms,"bestNeutralFitRms":neutral.map(|row|row.rms),
                 "fitWorstObservedUncertainty":uncertainty,"identifiedOnlyAmongAdmittedLobes":true}});
         if let Some(lobe)=material.oriented{
             result["material"]["orientationModel"]=json!({"schema":"asterion.character-oriented-controlled-lobe/1",
                 "worldAxis":lobe.axis,"attenuation":lobe.attenuation});
-            result["rankAndAlternativeEvidence"]["bestIsotropicFitRms"]=json!(best_isotropic.map(|r|r.0));
+            result["rankAndAlternativeEvidence"]["bestIsotropicFitRms"]=json!(best_isotropic.map(|r|r.rms));
         }
         Ok(result)
     }
 }
 struct Face<'a>{fit:Vec<&'a Row>,fit_all:Vec<&'a Row>,check:Vec<&'a Row>}
+#[derive(Clone,Copy)]
+struct LobeScore{rms:f64,error:f64,uncertainty:f64,exponent:u32,oriented:Option<TangentLobe>,spectral:bool,strength:f64}
 struct Material{exponent:u32,oriented:Option<TangentLobe>,specular:Point,diffuse:Vec<Point>}
 fn estimate(exponent:u32,oriented:Option<TangentLobe>,faces:&[Face<'_>],rank:f64,spectral:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Material>>{
     // Eliminate each face's three diffuse unknowns. The Schur complement

@@ -3679,3 +3679,15 @@ reconstruction checks. The remaining equation must be nonzero at the
 removed root before the normal contact search may proceed. This
 distinguishes a prior non-dyadic graze from a later actual entry without
 authorizing a crossing at a higher-multiplicity or unresolved zero.
+
+### Bound live regional reflectance alternatives independently of mesh size
+
+The native controlled Character reflectance selector keeps measured
+scores for all signed isotropic, spectral and orientation alternatives
+without retaining every candidate's full per-face material field.
+Each field's working memory is scoped to its actual fit. Only the
+selected field is rematerialized from the already retained fit rays
+and checked on the disconnected held-out originals. Rank, physical
+admission, score ordering, rival identities and uncertainty rejection
+remain unchanged. This adds one fit of the selected hypothesis, not
+another read or decode of the media.
