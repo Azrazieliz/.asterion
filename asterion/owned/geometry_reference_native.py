@@ -38,6 +38,16 @@ def reference_policy(value):
     if not bounded(surface,("iterations","backtracking"),("edgeWeight","priorWeight","huberSigma","minimumDepth","minimumDoubleArea",
             "maximumStep","maximumDisplacement","gradientTolerance","maximumFitRmsSigma","maximumHeldoutRmsSigma")) or any(not isinstance(surface.get(name),list) for name in ("protected","seams")):
         raise OwnedFault("invalid_resource_profile","Automatic editable fitting needs complete actual preservation and solver bounds")
+    bundle=value.get("bundle_adjustment")
+    if bundle is not None:
+        counts=("maximumSweeps","maximumAnchorsPerCamera")
+        magnitudes=("minimumFixedCameraBaselineMetres","minimumRobustImprovement","maximumUpdatePixels")
+        if (not isinstance(bundle,dict) or set(bundle)!={"schema",*counts,*magnitudes}
+                or bundle.get("schema")!="asterion.native-locked-gauge-bundle-fit/1"
+                or not bounded(bundle,counts,magnitudes)
+                or bundle["maximumSweeps"]>surface["iterations"]
+                or not camera["minimumFitAnchors"]<=bundle["maximumAnchorsPerCamera"]<=value["maximum_anchors"]):
+            raise OwnedFault("invalid_camera_bundle","Joint reconstruction requires a bounded robust fitted-camera domain and fixed metric gauge")
     if not isinstance(value.get("decode_policy"),str) or not value["decode_policy"]:
         raise OwnedFault("invalid_resource_profile","Reference observation uses its actual acquired decode policy")
     if value["maximum_anchors"]<value["camera"]["minimumFitAnchors"]+value["camera"]["minimumHeldoutAnchors"]:
@@ -152,7 +162,9 @@ def functions(policy):
                     merge(var("override"),record(state=const("fitted"),origin=const("explicit-source-calibration"),epistemic=const("owner-supplied-camera"),calibrationEstablished=const(False))),
                     "actual-finite-source-camera-matrix-required"),"calibrated-camera-must-name-the-actual-original"))),
     ],record(view=get(var("proposal"),"/view"),camera=merge(var("camera"),record(source=get(var("view"),"/reference/handle"))),
-        measurements=var("measurements"),observations=var("rows"),source=get(var("view"),"/reference"),cameraFitCount=length(var("fit")),cameraHeldoutCount=length(var("heldout")))))
+        measurements=var("measurements"),observations=var("rows"),
+        cameraIndependentAnchorRows=branch(compare("eq",var("override"),const(None)),var("heldout"),var("rows")),
+        source=get(var("view"),"/reference"),cameraFitCount=length(var("fit")),cameraHeldoutCount=length(var("heldout")))))
     f["reference.acquire"]=function(["asset","views","proposal","overrides"],bind([
         ("rows",get(var("proposal"),"/views")),("ids",map_(var("rows"),"row",get(var("row"),"/view"))),
         ("scope",require(and_(compare("eq",length(var("rows")),length(var("views"))),compare("eq",length(var("ids")),length({"op":"unique","value":var("ids")})),
@@ -163,9 +175,17 @@ def functions(policy):
             branch(compare("eq",length(var("overrides")),const(0)),const(None),at(var("overrides"),get(var("row"),"/view")))))),
         ("cameras",map_(var("acquired"),"row",get(var("row"),"/camera"))),
         ("cameras_resolved",all_(var("cameras"),"camera",compare("eq",get(var("camera"),"/state"),const("fitted")))),
-        ("observations",flat(map_(var("acquired"),"view",map_(get(var("view"),"/observations"),"row",merge(var("row"),record(view=get(var("view"),"/view"),
-            partition=branch(compare("eq",integer("rem",get(var("view"),"/view"),const(policy["surface_holdout_stride"])),const(policy["surface_holdout_stride"]-1)),const("heldout"),const("fit")))))))),
-    ],record(state=branch(var("cameras_resolved"),branch(compare("ge",length(var("views")),const(policy["surface_holdout_stride"])),const("ready-for-independent-surface-fit"),const("camera-inferred-insufficient-independent-surface-views")),const("unresolved-correspondence-or-camera")),
+        ("observations",flat(map_(var("acquired"),"view",bind([
+            ("heldout_view",compare("eq",integer("rem",get(var("view"),"/view"),const(policy["surface_holdout_stride"])),
+                const(policy["surface_holdout_stride"]-1))),
+        ],map_(branch(var("heldout_view"),get(var("view"),"/cameraIndependentAnchorRows"),get(var("view"),"/observations")),"row",
+            merge(var("row"),record(view=get(var("view"),"/view"),partition=branch(var("heldout_view"),const("heldout"),const("fit")),
+                cameraCalibrationScope=branch(compare("eq",get(var("view"),"/camera/origin",None),const("explicit-source-calibration")),
+                    const("pinned-source-calibration"),branch(var("heldout_view"),const("unseen-camera-anchor-pixels"),const("fitting-view")))))))))),
+        ("heldout_eligible",compare("gt",length(filter_(var("observations"),"row",compare("eq",get(var("row"),"/partition"),const("heldout")))),const(0))),
+    ],record(state=branch(var("cameras_resolved"),branch(var("heldout_eligible"),const("ready-for-independent-surface-fit"),
+            const("camera-inferred-insufficient-independent-surface-views")),const("unresolved-correspondence-or-camera")),
         cameras=var("cameras"),observations=var("observations"),views=var("acquired"),calibration=const(policy["calibration"]),
+        heldoutCameraFitPixelsUsedAsSurfaceTruth=const(False),
         canonicalWrite=const(False),unobservedGeometry=const("owned-inferred"),releaseAcceptance=const("pending-independent-geometry-verification"))))
     return f

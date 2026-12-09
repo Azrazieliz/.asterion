@@ -30,6 +30,9 @@ def surface_program(namespace,plan,operations):
     functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None,stereo=stereo,
         character=inherited))
     acquisition=reference_policy(plan["reference_acquisition"])
+    bundle_policy=acquisition.get("bundle_adjustment")
+    if bundle_policy is not None:
+        bundle_policy={**bundle_policy,"cameraPolicy":acquisition["camera"]}
     preparation=surface_policy(plan["surface_preparation"])
     solid_policy=poisson_policy(plan["solid_reconstruction"])
     rig_policy=skin_policy(plan["rig_acquisition"])
@@ -181,8 +184,9 @@ def surface_program(namespace,plan,operations):
             {"op":"or","items":[edited,compare("ne",var("solid_reconstruction"),const(None))]}]},
             compare("eq",get(inputs,"/surfaceFit/assetDigest",None),{"op":"digest","value":var("proposed_asset")}),const(True)),const(True),"explicit-vertex-fit-must-bind-the-actual-reconstructed-surface-digest")),
         ("automatic_fit",compare("eq",get(var("reference_acquisition"),"/state",None),const("ready-for-independent-surface-fit"))),
-        ("native_fit_request",branch(var("fit_requested"),get(inputs,"/surfaceFit"),merge(const(acquisition["surface"]),
-            record(observations=get(var("reference_acquisition"),"/observations",[]))))),
+        ("native_fit_request",merge(branch(var("fit_requested"),get(inputs,"/surfaceFit"),merge(const(acquisition["surface"]),
+            record(observations=get(var("reference_acquisition"),"/observations",[])))),
+            record(bundleAdjustment=branch(var("fit_requested"),const(None),const(bundle_policy))))),
         ("surface_edit_scope",branch(var("geometric_edit"),scope_operation(const(None)),const(None))),
         ("fit_request",branch(var("geometric_edit"),merge(var("native_fit_request"),record(protected=concat(get(var("native_fit_request"),"/protected",[]),
             get(var("surface_edit_scope"),"/protected")),seams=require({"op":"or","items":[
@@ -194,6 +198,8 @@ def surface_program(namespace,plan,operations):
              "sources":map_(range_(var("view_count")),"i",get(at(var("references"),var("i")),"/reference")),"request":var("fit_request")},
             record(state=branch(var("non_position_edit"),const("exact-pinned-native-correction"),
                 branch(compare("eq",var("view_count"),const(0)),branch(compare("eq",var("solid_reconstruction"),const(None)),const("original-construction"),const("depth-reconstructed")),get(var("reference_acquisition"),"/state")))))),
+        ("cameras",branch(compare("eq",get(var("surface_fit"),"/effectiveCameras",None),const(None)),var("cameras"),
+            get(var("surface_fit"),"/effectiveCameras"))),
         ("explicit_fit",require(branch({"op":"or","items":[var("fit_requested"),var("geometric_edit")]},compare("eq",get(var("surface_fit"),"/state"),const("fitted")),
             const(True)),const(True),"requested-independent-reprojection-fit-required-before-export")),
         ("native_edit",branch(edited,scope_operation(branch(var("non_position_edit"),const(None),get(var("surface_fit"),"/asset")),
@@ -324,7 +330,8 @@ def surface_program(namespace,plan,operations):
         epistemic=branch(edited,const("scoped-revision-of-an-exact-pinned-surface"),
             branch(and_(compare("eq",var("view_count"),const(0)),compare("eq",var("solid_reconstruction"),const(None))),
                 const("original-construction"),const("derived-reconstruction-with-unobserved-inference"))),
-        surfaceFit=record(state=get(var("surface_fit"),"/state"),fitRmsSigma=get(var("surface_fit"),"/fitRmsSigma",None),
+        surfaceFit=record(state=get(var("surface_fit"),"/state"),bundleAdjustment=get(var("surface_fit"),"/bundleAdjustment",None),
+            fitRmsSigma=get(var("surface_fit"),"/fitRmsSigma",None),
             heldoutRmsSigma=get(var("surface_fit"),"/heldoutRmsSigma",None),fitViews=get(var("surface_fit"),"/fitViews",[]),
             heldoutViews=get(var("surface_fit"),"/heldoutViews",[]),termination=get(var("surface_fit"),"/termination",None),
             acceptedIterations=get(var("surface_fit"),"/acceptedIterations",0),pointSupport=get(var("surface_fit"),"/pointSupport",[]),
