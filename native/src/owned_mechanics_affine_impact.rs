@@ -29,7 +29,7 @@ fn exact_root(value:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
     Ok(root)
 }
 type Quadratic=[BigInt;3];
-type Polynomial=[BigInt;5];
+type Polynomial=[BigInt;7];
 fn degree<const N:usize>(p:&[BigInt;N])->usize{p.iter().rposition(|v|v.sign()!=Sign::NoSign).unwrap_or(0)}
 fn constant_polynomial(p:&Polynomial)->bool{degree(p)==0}
 fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
@@ -42,12 +42,12 @@ fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[
     let one=BigInt::from(1)<<1074usize;
     let value=|input:&Value|->Result<BigInt>{Ok(dyadic_scaled(real(input)?))};
     if expr.is_number()||expr["op"]=="constant"{
-        return Ok([value(if expr.is_number(){expr}else{&expr["value"]})?,zero(),zero(),zero(),zero()]);
+        return Ok([value(if expr.is_number(){expr}else{&expr["value"]})?,zero(),zero(),zero(),zero(),zero(),zero()]);
     }
     if expr["op"]=="coordinate"{
         let i=size(&expr["index"])?;
         if i>=half_acceleration.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
-        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i]),dyadic_scaled(cubic_displacement.get(i).copied().unwrap_or(0.)),zero()]);
+        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i]),dyadic_scaled(cubic_displacement.get(i).copied().unwrap_or(0.)),zero(),zero(),zero()]);
     }
     let op=expr["op"].as_str().ok_or("E_TYPE: actual affine contact equation")?;
     let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact contact operands")?;
@@ -56,7 +56,7 @@ fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[
     match op{
         "neg" if args.len()==1=>a=a.map(|v|-v),
         "sqrt" if args.len()==1&&constant_polynomial(&a)=>{
-            let [constant,_,_,_,_]=a;a=[exact_root(constant,b,c)?,zero(),zero(),zero(),zero()];
+            let constant=std::mem::take(&mut a[0]);a[0]=exact_root(constant,b,c)?;
         },
         "sub" if args.len()==2=>{
             for (lead,v) in a.iter_mut().zip(recurse(&args[1],b)?){*lead-=v;}
@@ -160,7 +160,7 @@ fn quadratic_clock(start:&Value,end:&Value,coeff:Quadratic,b:&mut Budget,c:&Atom
 // thresholding an approximate derivative near a suspected tangent.
 fn genuine_cubic_grazing_factor(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<[BigInt;2]>>{
     b.charge(8192,c)?;
-    let [d,linear,quadratic,cubic,_]=p;
+    let [d,linear,quadratic,cubic,..]=p;
     let mut denominator=(quadratic*quadratic-(cubic*linear)*3u8)<<1usize;
     if denominator.sign()==Sign::NoSign{return Ok(None);}
     let mut numerator=(cubic*d)*9u8-quadratic*linear;
@@ -202,7 +202,7 @@ fn primitive_contact_polynomial(p:&mut Polynomial,b:&mut Budget,c:&AtomicBool)->
     Ok(true)
 }
 fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<QuarticGrazing>>{
-    let [_,linear,quadratic,cubic,quartic]=p;
+    let [_,linear,quadratic,cubic,quartic,..]=p;
     // Recover a possible complete square first. Both distinct even
     // roots can be irrational: they still cannot authorize an impulse.
     b.charge(8192,c)?;
@@ -218,7 +218,7 @@ fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Qua
     // factor. We trust no pseudo-division result until reconstructing
     // the original quartic coefficients below.
     let mut a=p.clone();
-    let mut z=[linear.clone(),quadratic*2u8,cubic*3u8,quartic*4u8,BigInt::from(0)];
+    let mut z=[linear.clone(),quadratic*2u8,cubic*3u8,quartic*4u8,BigInt::from(0),BigInt::from(0),BigInt::from(0)];
     if !primitive_contact_polynomial(&mut a,b,c)?||!primitive_contact_polynomial(&mut z,b,c)?{return Ok(None);}
     while degree(&z)>0{
         let dz=degree(&z);
@@ -247,6 +247,26 @@ fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Qua
         return Ok(Some(QuarticGrazing::Remaining([cc,bb,aa])));
     }
     Ok(None)
+}
+
+// Fit the top coefficients of a possible scaled cubic square, then
+// prove the identity against all seven original signed coefficients.
+fn sextic_square(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let [x,y,z,l]=[&p[3],&p[4],&p[5],&p[6]];
+    let ll=l*l;let zz=z*z;
+    let q=[(&ll*x)*8u8-((l*z)*y)*4u8+(&zz*z),
+        (&ll*y)*8u8-((l*&zz)*2u8),(&ll*z)*8u8,(&ll*l)*16u8];
+    let square_scale=&q[3]*&q[3];
+    for degree in 0usize..=6{
+        let mut found=BigInt::from(0);
+        for i in degree.saturating_sub(3)..=degree.min(3){
+            b.charge(4096,c)?;
+            found+=&q[i]*&q[degree-i];
+        }
+        if found*l!=&p[degree]*&square_scale{return Ok(false);}
+    }
+    if l.sign()==Sign::Minus{return Err("E_EVIDENCE: signed sextic gap is negative outside its grazing roots".into());}
+    Ok(true)
 }
 
 fn binomial(n:usize,k:usize)->u32{
@@ -296,7 +316,7 @@ fn rational_cell_root(p:&Polynomial,degree:usize,slot:u64,depth:usize,width_num:
 fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let n=degree(&p);
     if n<=2{
-        let [p0,p1,p2,_,_]=p;
+        let [p0,p1,p2,..]=p;
         return quadratic_clock(start,end,[p0,p1,p2],b,c);
     }
     // Partition addresses are unsigned 64-bit, not binary64. At depth
@@ -306,16 +326,20 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
         return Err("E_CLOCK: actual positive polynomial contact window".into());
     }
     let observed=b.with_live_scope(|b|{
-        b.reserve(if n==3{32768}else{49152})?;
+        b.reserve(if n==3{32768}else if n<=4{49152}else{65536})?;
         if n==3{
             if let Some([constant,slope])=genuine_cubic_grazing_factor(&p,b,c)?{
                 return Ok(Some(exact_interior_clock(start,end,constant,slope,b,c)?));
             }
-        }else if let Some(kind)=quartic_grazing(&p,b,c)?{
-            return match kind{
-                QuarticGrazing::OnlyEven=>Ok(Some(None)),
-                QuarticGrazing::Remaining(equation)=>Ok(Some(quadratic_clock(start,end,equation,b,c)?)),
-            };
+        }else if n==4{
+            if let Some(kind)=quartic_grazing(&p,b,c)?{
+                return match kind{
+                    QuarticGrazing::OnlyEven=>Ok(Some(None)),
+                    QuarticGrazing::Remaining(equation)=>Ok(Some(quadratic_clock(start,end,equation,b,c)?)),
+                };
+            }
+        }else if n==6&&sextic_square(&p,b,c)?{
+            return Ok(Some(None));
         }
         Ok(None)
     })?;
@@ -551,9 +575,16 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
         half_acceleration.push(half);
     }
     let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
-    let polynomial_policy=if program["continuous"]["allowPolynomialContactDiscovery"]==true{
-        Some((size(&program["continuous"]["maximumIntervals"])?,size(&program["continuous"]["maximumDepth"])?))
-    }else{None};
+    let continuous=&program["continuous"];
+    let degree_grant=optional(continuous,"maximumContactPolynomialDegree").map(size).transpose()?;
+    let polynomial_policy=if continuous["allowPolynomialContactDiscovery"]==true{
+        let degree=degree_grant.unwrap_or(4);
+        if !(3..=6).contains(&degree){return Err("E_SCOPE: signed exact contact polynomial degree must be between three and six".into());}
+        Some((size(&continuous["maximumIntervals"])?,size(&continuous["maximumDepth"])?,degree))
+    }else{
+        if degree_grant.is_some(){return Err("E_SCOPE: a polynomial degree is not an automatic contact grant".into());}
+        None
+    };
     let admitted_events=size(&program["continuous"]["maximumIntervals"])?;
     if admitted_events==0{return Err("E_LIMIT: admitted exact impact discovery event extent".into());}
     let mut state=copy(state,b,c)?;
@@ -627,10 +658,14 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 let boundary=b.with_live_scope(|b|->Result<_>{
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
-                    let polynomial=along(equation,&preview,square,cube,limits,if polynomial_policy.is_some(){4}else{2},0,&mut visited,b,c)?;
-                    if let Some((cells,depth))=polynomial_policy{polynomial_clock(&cursor,&clock["end"],polynomial,cells,depth,b,c)}
+                    let permitted=polynomial_policy.map_or(2,|(_,_,degree)|degree);
+                    let polynomial=along(equation,&preview,square,cube,limits,permitted,0,&mut visited,b,c)?;
+                    if degree(&polynomial)>permitted{
+                        return Err("E_SCOPE: actual free-flight gap exceeds the signed polynomial degree".into());
+                    }
+                    if let Some((cells,depth,_))=polynomial_policy{polynomial_clock(&cursor,&clock["end"],polynomial,cells,depth,b,c)}
                     else{
-                        let [p0,p1,p2,_,_]=polynomial;
+                        let [p0,p1,p2,..]=polynomial;
                         quadratic_clock(&cursor,&clock["end"],[p0,p1,p2],b,c)
                     }
                 })?;
@@ -765,16 +800,16 @@ mod source_fixtures{
         let state=json!({"coordinates":[0.],"velocity":[1.]});
         let mut visited=0;let p=along(&term,&state,&[0.],&[],[16,128],4,0,&mut visited,&mut b,&c).unwrap();
         assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(hit));
-        let one_third=[1.,-3.,1.,-3.,0.].map(dyadic_scaled); // (1-3u)*(1+u^2)
+        let one_third=[1.,-3.,1.,-3.,0.,0.,0.].map(dyadic_scaled); // (1-3u)*(1+u^2)
         assert_eq!(polynomial_clock(&start,&end,one_third,128,28,&mut b,&c).unwrap(),
             Some(json!({"numerator":2,"denominator":3})));
-        let only_terminal=[1.,-1.,0.,1.,-1.].map(dyadic_scaled); // (1-u)*(1+u^3)
+        let only_terminal=[1.,-1.,0.,1.,-1.,0.,0.].map(dyadic_scaled); // (1-u)*(1+u^3)
         assert_eq!(polynomial_clock(&start,&end,only_terminal,128,28,&mut b,&c).unwrap(),Some(end.clone()));
-        let positive=[1.,0.,0.,1.,0.].map(dyadic_scaled);
+        let positive=[1.,0.,0.,1.,0.,0.,0.].map(dyadic_scaled);
         assert_eq!(polynomial_clock(&start,&end,positive,128,28,&mut b,&c).unwrap(),None);
-        let irrational=[0.125,0.125,-1.,-1.,0.].map(dyadic_scaled);
+        let irrational=[0.125,0.125,-1.,-1.,0.,0.,0.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,irrational,128,20,&mut b,&c).is_err());
-        let limited=[0.1875,-0.8125,0.,1.,0.].map(dyadic_scaled);
+        let limited=[0.1875,-0.8125,0.,1.,0.,0.,0.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,limited,1,28,&mut b,&c).is_err());
     }
 
@@ -783,13 +818,13 @@ mod source_fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
         let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
         // (3t-1)^2 (3-4t): zero at 1/3 does not incur an impulse.
-        let grazes_first=[3.,-22.,51.,-36.,0.].map(dyadic_scaled);
+        let grazes_first=[3.,-22.,51.,-36.,0.,0.,0.].map(dyadic_scaled);
         assert_eq!(polynomial_clock(&start,&end,grazes_first,128,18,&mut b,&c).unwrap(),
             Some(json!({"numerator":3,"denominator":4})));
         // (1 - 2^60 t) (1 + t^2): the exact inward root is very
         // early, and the unrelated quadratic has no real zeros.
         let scale=(1u64<<60)as f64;
-        let deeply_early=[1.,-scale,1.,-scale,0.].map(dyadic_scaled);
+        let deeply_early=[1.,-scale,1.,-scale,0.,0.,0.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,deeply_early.clone(),128,52,&mut b,&c).is_err());
         assert_eq!(polynomial_clock(&start,&end,deeply_early,128,63,&mut b,&c).unwrap(),
             Some(json!({"numerator":1,"denominator":1u64<<60})));
@@ -800,14 +835,36 @@ mod source_fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
         let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
         // (3t-1)^2 (3-4t)(1+t): the earlier double root is genuine.
-        let first=[3.,-19.,29.,15.,-36.].map(dyadic_scaled);
+        let first=[3.,-19.,29.,15.,-36.,0.,0.].map(dyadic_scaled);
         assert_eq!(polynomial_clock(&start,&end,first,128,18,&mut b,&c).unwrap(),
             Some(json!({"numerator":3,"denominator":4})));
         // (2t^2-1)^2 has an irrational grazing root, but no entry.
-        let square=[1.,0.,-4.,0.,4.].map(dyadic_scaled);
+        let square=[1.,0.,-4.,0.,4.,0.,0.].map(dyadic_scaled);
         assert_eq!(polynomial_clock(&start,&end,square,128,18,&mut b,&c).unwrap(),None);
-        let negative=[-1.,0.,4.,0.,-4.].map(dyadic_scaled);
+        let negative=[-1.,0.,4.,0.,-4.,0.,0.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,negative,128,18,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn exact_sextic_rebinds_squared_cubic_flight_and_never_rounds_the_material_root(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<28);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        let q=json!({"op":"coordinate","index":0});
+        let equation=json!({"op":"sub","args":[0.015625,{"op":"mul","args":[q,q]}]});
+        let state=json!({"coordinates":[0.],"velocity":[0.]});
+        let mut visited=0;
+        let signed=along(&equation,&state,&[0.],&[1.],[16,128],6,0,&mut visited,&mut b,&c).unwrap();
+        assert_eq!(degree(&signed),6);
+        assert_eq!(polynomial_clock(&start,&end,signed,128,28,&mut b,&c).unwrap(),
+            Some(json!({"numerator":1,"denominator":2})));
+        visited=0;
+        assert!(along(&equation,&state,&[0.],&[1.],[16,128],4,0,&mut visited,&mut b,&c).is_err());
+        let irrational=[0.5,0.,0.,0.,0.,0.,-1.].map(dyadic_scaled);
+        assert!(polynomial_clock(&start,&end,irrational,128,24,&mut b,&c).is_err());
+        let square=[1.,2.,1.,-4.,-4.,0.,4.].map(dyadic_scaled); // (1+t-2t^3)^2
+        assert_eq!(polynomial_clock(&start,&end,square,128,24,&mut b,&c).unwrap(),None);
+        let negative=[-1.,-2.,-1.,4.,4.,0.,-4.].map(dyadic_scaled);
+        assert!(polynomial_clock(&start,&end,negative,128,24,&mut b,&c).is_err());
     }
 
     #[test]

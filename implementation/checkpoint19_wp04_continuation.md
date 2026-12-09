@@ -3659,3 +3659,16 @@ potential conflict veto. Native memory admission tracks rows acquired
 during each original comparison as they cross its scratch scope and
 releases them after classifying the applicable facet. No extra source
 pass, reduced resolution, or relaxed held-out criteria is required.
+
+### Higher degree gaps on actual cubic free flight
+
+The native exact contact discovery branch now accepts a signed maximum
+degree through six, allowing e.g. squared actual cubic displacement in
+a source-bound gap without sampling away the earliest entry. It uses
+exact Bernstein subdivision and proposes only an exactly recovered
+clock. The ordinary finite contact and momentum verifiers still own
+acceptance. A whole sextic square is admitted as grazing-only only
+after exact reconstruction of all original coefficients and a
+positive sign check. Changed-shape laws outside this profile,
+unresolved mixed repeated factors and nonrepresentable event clocks
+remain separate.
