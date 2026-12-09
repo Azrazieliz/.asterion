@@ -344,13 +344,13 @@ pub(crate) fn reopen_relative(asset:&Value,glb:&Value,part:&Value,quad:[usize;4]
         relative::certify(decoded_rig(asset,glb)?,part,quad,&palette,morph,authority,b,c)
     })
 }
-pub(crate) fn native_rotating(asset:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(crate) fn native_rotating(asset:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,bool)>{
     b.with_live_scope(|b|{
         let palette=native_palette(part,quad,b,c)?;
         rotating::certify(Rig::Native(asset),part,quad,&palette,morph,authority,b,c)
     })
 }
-pub(crate) fn reopen_rotating(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(crate) fn reopen_rotating(asset:&Value,glb:&Value,part:&Value,quad:[usize;4],morph:Option<&Track<'_>>,authority:&Value,b:&mut Budget,c:&AtomicBool)->Result<(usize,bool)>{
     b.with_live_scope(|b|{
         let palette=actual_palette(part,quad,b,c)?;
         rotating::certify(decoded_rig(asset,glb)?,part,quad,&palette,morph,authority,b,c)

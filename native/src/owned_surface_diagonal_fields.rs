@@ -142,6 +142,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut verified_direction_morph_domains=0usize;
     let mut rotating_domains=0usize;
     let mut rotating_groups=0usize;
+    let mut cone_domains=0usize;
+    let mut cone_groups=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -194,12 +196,21 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         step_holds=step_holds.checked_add(holds).ok_or("E_LIMIT: actual decoded diagonal morph holds")?;
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
         let rotating=&record["dominantRelativeRotationSkin"];
-        if rotating==true&&record["relativeAffineLinearSkin"].is_null()&&record["commonAffineLinearSkin"].is_null(){
+        let cone=&record["principalAxisRelativeRotationSkin"];
+        let valid_rotation=(rotating==true&&cone.is_null())||(cone==true&&rotating.is_null());
+        let no_rotation=rotating.is_null()&&cone.is_null();
+        if valid_rotation&&record["relativeAffineLinearSkin"].is_null()&&record["commonAffineLinearSkin"].is_null(){
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for rotating diagonal skin proof")?;
-            let groups=diagonal_skin::reopen_rotating(native,glb,decoded,quad,track,authority,b,c)?;
-            rotating_domains=rotating_domains.checked_add(1).ok_or("E_LIMIT: decoded rotating diagonal domains")?;
-            rotating_groups=rotating_groups.checked_add(groups).ok_or("E_LIMIT: decoded rotating diagonal groups")?;
-        }else if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null()&&rotating.is_null(){
+            let (groups,dominant)=diagonal_skin::reopen_rotating(native,glb,decoded,quad,track,authority,b,c)?;
+            if dominant!=(rotating==true){return Err("E_EXPORT: actual relative rotation certificate class changed after reopening".into());}
+            if dominant{
+                rotating_domains=rotating_domains.checked_add(1).ok_or("E_LIMIT: decoded rotating diagonal domains")?;
+                rotating_groups=rotating_groups.checked_add(groups).ok_or("E_LIMIT: decoded rotating diagonal groups")?;
+            }else{
+                cone_domains=cone_domains.checked_add(1).ok_or("E_LIMIT: decoded rotation cone diagonal domains")?;
+                cone_groups=cone_groups.checked_add(groups).ok_or("E_LIMIT: decoded rotation cone diagonal groups")?;
+            }
+        }else if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null()&&no_rotation{
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for relative diagonal skin proof")?;
             let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,track,authority,b,c)?;
             relative_skins=relative_skins.checked_add(1).ok_or("E_LIMIT: decoded relative diagonal skin domains")?;
@@ -212,11 +223,11 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
                 verified_direction_morph_domains=verified_direction_morph_domains.checked_add(1)
                     .ok_or("E_LIMIT: decoded relative diagonal shading domains")?;
             }
-        }else if record["commonAffineLinearSkin"]==true&&record["relativeAffineLinearSkin"].is_null()&&rotating.is_null(){
+        }else if record["commonAffineLinearSkin"]==true&&record["relativeAffineLinearSkin"].is_null()&&no_rotation{
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for common-affine diagonal skin proof")?;
             diagonal_skin::reopen(native,glb,decoded,quad,b,c)?;
             common_skins=common_skins.checked_add(1).ok_or("E_LIMIT: decoded common-affine diagonal skin domains")?;
-        }else if !record["commonAffineLinearSkin"].is_null()||!record["relativeAffineLinearSkin"].is_null()||!rotating.is_null(){
+        }else if !record["commonAffineLinearSkin"].is_null()||!record["relativeAffineLinearSkin"].is_null()||!no_rotation{
             return Err("E_BINDING: invalid retained diagonal skin authority record".into());
         }else if !skin_ids.is_empty()||!skin_weights.is_empty(){
             if skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()||
@@ -238,7 +249,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedRelativeSkinAndPositionMorphCompositions":composed_tracks,
         "actualDecodedRelativeSkinAndDirectionMorphDomains":verified_direction_morph_domains,
         "actualDecodedDominantRelativeRotationDomains":rotating_domains,"actualDecodedDominantRelativeRotationGroups":rotating_groups,
-        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance"}),domains))
+        "actualDecodedPrincipalAxisRelativeRotationDomains":cone_domains,"actualDecodedPrincipalAxisRelativeRotationGroups":cone_groups,
+        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance or a shared positive-cosine cone"}),domains))
 }
 
 #[cfg(test)]
@@ -285,6 +297,27 @@ mod fixtures{
         assert!(read(&decoded,&native,&glb,&mut b).is_err());
         native["timeline"]["channels"][0]["samples"][1]=json!([0.,1.,0.,0.]);
         assert!(read(&decoded,&native,&glb,&mut b).is_ok());
+
+        let mut cone=envelope.clone();
+        let domain=&mut cone["domains"][0];
+        domain.as_object_mut().unwrap().remove("dominantRelativeRotationSkin");
+        domain["principalAxisRelativeRotationSkin"]=json!(true);
+        decoded["weightSets"]=json!({"0":vec![[0.5,0.5,0.,0.];4]});
+        let q=json!([0.,0.,0.25,0.9682458639144897]);
+        native["timeline"]["channels"][0]["samples"][1]=q.clone();
+        glb["animations"][0]["channels"][0]["samples"][1]=q;
+        assert!(read(&decoded,&native,&glb,&mut b).is_err()); // wrong proof class cannot be claimed
+        let cone_read=|n:&Value,g:&Value,b:&mut Budget|observe(&cone,&part,&decoded,&requirements,None,Some((n,g)),&[],&[],b,&c);
+        assert_eq!(cone_read(&native,&glb,&mut b).unwrap().0["actualDecodedPrincipalAxisRelativeRotationGroups"],2);
+        // Both actual retained keys lie in the cone. The cubic z tangent
+        // controls leave it between the keys, without ever losing quaternion norm.
+        native["timeline"]["channels"][0]["interpolation"]=json!("CUBICSPLINE");
+        native["timeline"]["channels"][0]["samples"]=json!([[[0.,0.,0.,0.],[0.,0.,0.,1.],[0.,0.,6.,0.]],
+            [[0.,0.,-6.,0.],[0.,0.,0.,1.],[0.,0.,0.,0.]]]);
+        glb["animations"][0]["channels"][0]["interpolation"]=json!("CUBICSPLINE");
+        glb["animations"][0]["channels"][0]["samples"]=json!([[0.,0.,0.,0.],[0.,0.,0.,1.],[0.,0.,6.,0.],
+            [0.,0.,-6.,0.],[0.,0.,0.,1.],[0.,0.,0.,0.]]);
+        assert!(cone_read(&native,&glb,&mut b).is_err());
     }
     #[test]
     fn actual_affine_morph_diagonal_observation_rejects_replaced_and_nonaffine_deltas(){
