@@ -240,6 +240,7 @@ class ExecutableNativeConstructor:
                 defaults["nativeProtection"]=None
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
+                defaults["styleSource"]=None
                 defaults["surfaceFit"]=None
                 defaults["nativeSurfaceCorrection"]=None
                 defaults["protectedSurfaceRaster"]=None
@@ -2110,6 +2111,9 @@ class ExecutableNativeConstructor:
                     from .motion_verification_native import related_verifier
                     cooperation_slots=[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                         "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]
+                elif item.derivative=="E03":
+                    from .geometry_style_native import style_slot
+                    cooperation_slots=[style_slot()]
                 elif item.derivative=="E06":
                     from ..knowledge_providers import character_voice_contract
                     cooperation_slots=[{"id":"voiceIdentity","label":"Character vocal identity","semanticRole":"asterion:voice/performance",

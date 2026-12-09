@@ -35,6 +35,8 @@ def surface_program(namespace,plan,operations):
     if bundle_policy is not None:
         bundle_policy={**bundle_policy,"cameraPolicy":acquisition["camera"]}
     preparation=surface_policy(plan["surface_preparation"])
+    from .geometry_style_native import style_functions
+    functions.update(style_functions(namespace,preparation))
     solid_policy=poisson_policy(plan["solid_reconstruction"])
     rig_policy=skin_policy(plan["rig_acquisition"])
     inputs={"op":"input","path":""}
@@ -46,12 +48,15 @@ def surface_program(namespace,plan,operations):
         positions.append([(math.sin if channel%2==0 else math.cos)(view*math.exp(-math.log(10000.)*(channel//2*2)/width)) for channel in range(width)])
     conditioned=bind([
         ("handle",at(var("handles"),var("view"))),
-        ("raw",call("read_resource",var("handle"))),
+        ("raw",call("read_bounded_animation_original",var("handle"),
+            const(plan.get("maximum_original_geometry_bytes",plan["max_input_bytes"])))),
         ("decoded",get(native_invocation(namespace,entries["reference_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
+        ("original",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("raw"),"/resourcePin/sha256")),
+            const(True),"documented native reference must match signed original and actual decoded material")),
         ("fields",get(native_invocation(namespace,entries["reference_fields"],record(media=get(var("decoded"),"/pixels"))),"/result/outputs/context")),
     ],record(values=map_(range_(const(count*width)),"element",arithmetic("add",at(get(var("fields"),"/values"),var("element")),
         at(at(const(positions),var("view")),integer("rem",var("element"),const(width))))),
-        mask=const([1.0]*count),pixels=get(var("decoded"),"/pixels"),reference=record(handle=var("handle"),sha256=get(var("decoded"),"/sourceSha256"),native=get(var("decoded"),"/native"))))
+        mask=const([1.0]*count),pixels=get(var("decoded"),"/pixels"),reference=record(handle=var("handle"),resourcePin=get(var("raw"),"/resourcePin"),sha256=get(var("decoded"),"/sourceSha256"),native=get(var("decoded"),"/native"))))
     absent=record(values=const([0.0]*(count*width)),mask=const([0.0]*count),reference=const(None))
     native_count=plan["context_shape"][1]+plan["construction_profile"]["nodes"]
     prior=var("prior_surface")
@@ -223,6 +228,14 @@ def surface_program(namespace,plan,operations):
                 get(var("native_edit"),"/surfaceRequirements"),get(prior,"/surfaceRequirements")),
                 record(radialInterfaces=get(prior,"/surfaceRequirements/radialInterfaces",[]))),
             call("skin.protect",call("surface.requirements",var("rigged_asset"),get(inputs,"/surfaceConstruction",None),var("fit_request")),var("rig_requirements")))),
+        ("style_source",get(inputs,"/styleSource",None)),
+        ("style_construction",branch(compare("eq",var("style_source"),const(None)),const(None),
+            require(and_(compare("eq",edited,const(False)),compare("eq",var("solid_reconstruction"),const(None)),
+                compare("eq",var("automatic_fit"),const(False)),compare("eq",var("fit_requested"),const(False))),
+                call("geometry.style.construct",var("style_source"),var("rigged_asset"),var("surface_requirements"),get(inputs,"/seed")),
+                "a style variant must not overwrite a verified metric reconstruction or canonical revision"))),
+        ("rigged_asset",branch(compare("eq",var("style_construction"),const(None)),var("rigged_asset"),
+            get(var("style_construction"),"/asset"))),
         ("surface_preparation",branch(edited,record(state=const("scoped-surface-with-retained-topology"),asset=var("rigged_asset")),
             {"op":"geometry.prepare-surface","asset":var("rigged_asset"),"requirements":var("surface_requirements"),"policy":const(preparation)})),
         ("asset",require(compare("in",get(var("surface_preparation"),"/state"),const(["prepared","scoped-surface-with-retained-topology"])),
@@ -353,6 +366,9 @@ def surface_program(namespace,plan,operations):
             heldoutViews=get(var("surface_fit"),"/heldoutViews",[]),termination=get(var("surface_fit"),"/termination",None),
             acceptedIterations=get(var("surface_fit"),"/acceptedIterations",0),pointSupport=get(var("surface_fit"),"/pointSupport",[]),
             request=get(inputs,"/surfaceFit",None)),
+        styleConstruction=branch(compare("eq",var("style_construction"),const(None)),const(None),record(
+            source=get(var("style_construction"),"/source"),changes=get(var("style_construction"),"/changes"),
+            derivedVertexNormals=get(var("style_construction"),"/derivedVertexNormals"),canonicalWrite=const(False))),
         surfaceSourceAsset=var("rigged_asset"),surfacePreparation=var("surface_preparation"),surfaceRequirements=var("surface_requirements"),exportVerification=var("export_verification"),
         radialInterfaceVerification=var("radial_interface_verification"),
         measuredHingeBinding=get(var("measured_hinges"),"/hinges",None),
