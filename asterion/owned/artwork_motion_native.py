@@ -768,12 +768,19 @@ def _raster_functions(functions, define, call, plan, policy):
     define("cells", ["artwork", "positions", "fields", "sampleIndex"], cells)
     hits = Filter(Map(V("cells"), L([("weights", call("barycentric", G(V("cell"), "/points"), V("point")))],
         R(cell=V("cell"), weights=V("weights"), contains=call("contains", V("weights")))), "cell"), G(V("item"), "/contains"))
-    top = Fold(V("hits"), C(None), T(Q("eq", V("acc"), C(None)), V("item"),
-        T(Q("gt", G(V("item"), "/cell/layer"), G(V("acc"), "/cell/layer")), V("item"),
-            Require(Either(Q("ne", G(V("item"), "/cell/layer"), G(V("acc"), "/cell/layer")),
-                Q("eq", G(V("item"), "/cell/region"), G(V("acc"), "/cell/region"))), V("acc"), "explicit-order-for-overlapping-planar-regions"))))
+    # Resolve every intersected depth, including those hidden by a nearer
+    # surface. A top-only fold made ambiguity depend on cell enumeration.
     define("hit-list", ["cells", "point"], hits)
-    define("hit", ["cells", "point"], L([("hits", call("hit-list",V("cells"),V("point")))], top))
+    depth_hits = Filter(V("hits"), Q("eq", G(V("item"), "/cell/layer"), V("depth")))
+    define("ordered-hits", ["cells", "point"], L([
+        ("hits", call("hit-list", V("cells"), V("point"))),
+        ("depths", {"op":"unique","order":"numeric","value":Map(V("hits"),G(V("item"),"/cell/layer"))})],
+        Map(V("depths"), L([("atDepth", depth_hits), ("first", At(V("atDepth"), C(0)))],
+            Require(_all(V("atDepth"), Q("eq", G(V("item"), "/cell/region"), G(V("first"), "/cell/region"))),
+                V("first"), "explicit-order-for-overlapping-planar-regions")), "depth")))
+    def nearest(ray):
+        return T(Q("gt", Len(ray), C(0)), At(ray, A("sub", Len(ray), C(1))), C(None))
+    define("hit", ["cells", "point"], L([("ray", call("ordered-hits", V("cells"), V("point")))], nearest(V("ray"))))
     define("pixel", ["pixels", "channel", "x", "y"], At(G(V("pixels"), "/values"),
         Z("add", Z("mul", V("channel"), C(count)), Z("add", Z("mul", V("y"), C(width)), V("x")))))
     # Derive the actual lattice support once per inverse sample. A visible
@@ -814,6 +821,26 @@ def _raster_functions(functions, define, call, plan, policy):
         Call("style.add", Map(C([0, 1]), _sum(Map(C([0, 1, 2]), A("mul", At(G(V("hit"), "/weights"), V("corner")),
         At(At(G(V("hit"), "/cell/original"), V("corner")), V("axis"))), "corner")), "axis"), G(V("hit"), "/cell/flow"))
         )
+    define("inverse-position", ["hit", "point"], source_position)
+    source_position = call("inverse-position", V("hit"), V("point"))
+    # Compare the complete ray, not just its frontmost region. An unchanged
+    # flattened observation is already composited, even with partial alpha.
+    # Preserve it verbatim instead of compositing it a second time.
+    same_ray_layer = L([
+        ("currentLayer", At(V("currentRay"), V("item"))),
+        ("originalLayer", At(V("originalRay"), V("item"))),
+        ("currentPosition", call("inverse-position", V("currentLayer"), V("point"))),
+        ("originalPosition", call("inverse-position", V("originalLayer"), V("point")))],
+        Both(Q("eq", G(V("currentLayer"), "/cell/region"), G(V("originalLayer"), "/cell/region")),
+            Q("eq", G(V("currentLayer"), "/cell/layer"), G(V("originalLayer"), "/cell/layer")),
+            Q("eq", G(V("currentLayer"), "/cell/opacity"), G(V("originalLayer"), "/cell/opacity")),
+            Q("eq", Len(G(V("currentLayer"), "/cell/pigment")), C(0)),
+            Q("eq", Len(G(V("originalLayer"), "/cell/pigment")), C(0)),
+            Q("eq", A("sub", At(V("currentPosition"), C(0)), At(V("originalPosition"), C(0))), C(0.0)),
+            Q("eq", A("sub", At(V("currentPosition"), C(1)), At(V("originalPosition"), C(1))), C(0.0))))
+    define("ray-unchanged", ["currentRay", "originalRay", "point"],
+        T(Q("eq", Len(V("currentRay")), Len(V("originalRay"))),
+            _all(Range(C(0), Len(V("currentRay"))), same_ray_layer), C(False)))
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
@@ -1005,12 +1032,18 @@ def _raster_functions(functions, define, call, plan, policy):
             revealedMaterial=T(V("revealedMaterial"),material_payload,C(None)),
             sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
-        ("point", xy), ("hit", call("hit", V("cells"), V("point"))), ("originalHit", call("hit", V("originalCells"), V("point"))),
+        ("point", xy),
+        ("currentRay", call("ordered-hits", V("cells"), V("point"))),
+        ("originalRay", call("ordered-hits", V("originalCells"), V("point"))),
+        ("hit", nearest(V("currentRay"))), ("originalHit", nearest(V("originalRay"))),
         ("original", original), ("generated", generated),
-        ("sample", T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
-            R(values=V("generated"), inferred=C(True), inferredReason=C("newly-uncovered-original-foreground"),
-                sourceCoordinate=C(None), region=C(None)),
-            R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"), region=C(None))))),
+        ("sample", T(call("ray-unchanged", V("currentRay"), V("originalRay"), V("point")),
+            R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"),
+                region=G(V("hit"), "/cell/region", C(None)), revealedMaterial=C(None)),
+            T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
+                R(values=V("generated"), inferred=C(True), inferredReason=C("newly-uncovered-original-foreground"),
+                    sourceCoordinate=C(None), region=C(None)),
+                R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"), region=C(None)))))),
         ("editable", At(G(V("source"), "/locality/editable"), V("pixel"))),
         ("conflict", Both({"op": "not", "value": V("editable")}, Q("ne", G(V("sample"), "/values"), V("original"))))],
         Merge(V("sample"), R(values=T(V("editable"), G(V("sample"), "/values"), V("original")),
