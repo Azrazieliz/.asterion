@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_stereo_calibrated_pair.rs"]mod calibrated_pair;
 #[path="owned_stereo_regions.rs"]mod regions;
 #[path="owned_stereo_rectification.rs"]mod rectification;
+#[path="owned_stereo_motion_hinge.rs"]pub(crate) mod motion_hinge;
 
 type V3=[f64;3];
 fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}

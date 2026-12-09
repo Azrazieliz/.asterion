@@ -81,6 +81,54 @@ def motion_source_functions(namespace,plan,operations):
                     "implemented-actual-Motion-original-kind"))))))
 
 
+    stereo=policy.get("stereoHingeSource")
+    stereo_pin=G(V("row"),"/originalMotion")
+    companion_root=G(stereo_pin,"/companionRoot",None)
+    view_ref=V("viewRef")
+    observed_view=L([
+        ("candidates",Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),G(view_ref,"/root")))),
+        ("source",Require(Both(Q("eq",Len(V("candidates")),C(1)),Q("in",G(view_ref,"/root"),G(V("row"),"/sourceRoots"))),
+            At(V("candidates"),C(0)),"one exact authorized stereo-hinge camera original")),
+        ("work",Require(Q("in",G(V("row"),"/sourceWork"),G(V("source"),"/groups",G(V("source"),"/provenance/groups",[]))),
+            C(True),"both actual cameras belong to the same admitted original stereo work")),
+        ("bytes",call("original-bytes",V("source"))),
+        ("decoded",invoke("json_decode",R(bytes=V("bytes")))),
+        ("values",Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("source"),"/sha256")),
+            G(V("decoded"),"/value"),"actual pinned original stereo hinge JSON byte digest")),
+        ("recordedWork",{"op":"get","value":V("values"),"path":G(view_ref,"/workPointer")}),
+        ("match",Require(Both(Q("eq",V("recordedWork"),G(view_ref,"/recordedWork")),
+            Q("gt",Len(V("recordedWork")),C(0))),
+            C(True),"actual named camera work must agree with the signed stereo frame selector")),
+    ],R(sourceRoot=G(V("source"),"/root"),sourceSha256=G(V("source"),"/sha256"),
+        projection={"op":"get","value":V("values"),"path":G(view_ref,"/projectionPointer")},
+        frames={"op":"get","value":V("values"),"path":G(view_ref,"/framesPointer")}))
+    if stereo is not None:
+        define("stereo-view",["row","viewRef"],observed_view)
+        define("stereo-row",["row"],L([
+            ("views",G(stereo_pin,"/stereoViews")),("chart",G(stereo_pin,"/stereoChart")),
+            ("enrolled",Require(Both(Q("eq",Len(V("views")),C(2)),
+                Q("eq",G(At(V("views"),C(0)),"/root"),G(stereo_pin,"/sourceRoot")),
+                Q("eq",G(At(V("views"),C(1)),"/root"),companion_root),
+                Q("ne",G(stereo_pin,"/sourceRoot"),companion_root),
+                Q("eq",G(V("chart"),"/frame"),G(V("row"),"/frame")),
+                Q("in",G(V("row"),"/units"),C(["rad",["rad"]]))),
+                C(True),"actual metric stereo pair and hinge clock on the selected source work")),
+            ("originals",Map(V("views"),call("stereo-view",V("row"),V("item")))),
+            ("observed",{"op":"geometry.observe-stereo-motion-hinge","request":R(chart=V("chart"),views=V("originals")),
+                "policy":C({**stereo,"maximumObservations":policy["maximumObservations"],
+                    "minimumTrackSamples":policy["minimumTrackSamples"]})}),
+        ],Require(Both(Q("eq",G(V("observed"),"/state"),C("actual-observed-stereo-hinge")),
+            Q("eq",G(V("observed"),"/sourceRoots"),List(G(stereo_pin,"/sourceRoot"),companion_root)),
+            Q("eq",G(V("observed"),"/forceEvidence"),C(False)),Q("eq",G(V("observed"),"/canonicalMutation"),C(False))),
+            Merge(V("row"),R(samples=G(V("observed"),"/samples"),phaseOrigin=G(V("observed"),"/phaseOrigin"),
+                representation=C("native-3d"),originalInterpolation=C("LINEAR"),
+                extraction=R(kind=C("actual-calibrated-original-stereo-hinge"),
+                    sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root,
+                    sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),forceEvidence=C(False)))),
+            "measured original stereo yields a kinematic hinge track, not invented force or canonical authority")))
+    else:
+        define("stereo-row",["row"],Require(C(False),C(None),"actual stereo hinge is outside this signed reconstruction policy"))
+
     # Retain exact authored controls for actual source-curve sampling.
     authored_clip=At(Require(Q("eq",Len(V("authoredClips")),C(1)),V("authoredClips"),
         "actual unique original conventional clip identity"),C(0))
@@ -221,7 +269,9 @@ def motion_source_functions(namespace,plan,operations):
     primary_root=G(V("row"),"/originalMotion/sourceRoot",G(V("row"),"/sourceMeasurementRoot",None))
     capture_roots=T(Q("eq",G(V("row"),"/originalMotion/kind",None),C("video-region")),
         L([("clock",G(call("root",V("row")),"/native/clockEvidence",None))],T(Q("eq",V("clock"),C(None)),List(primary_root),
-            List(primary_root,G(V("clock"),"/root")))),List(primary_root))
+            List(primary_root,G(V("clock"),"/root")))),
+        T(Q("eq",G(V("row"),"/originalMotion/kind",None),C("stereo-hinge")),
+            List(primary_root,companion_root),List(primary_root)))
     links=Flat(Map(V("rows"),Map(Flat(Map(capture_roots,call("capture-keys",V("item")))),
         R(key=V("item"),partition=G(V("row"),"/partition"))),"row"))
     keys=Map(V("links"),G(V("item"),"/key"))
@@ -229,6 +279,7 @@ def motion_source_functions(namespace,plan,operations):
         Require(Q("eq",Len(Unique(V("links"))),Len(Unique(keys))),V("rows"),
             "one-original-capture-cannot-cross-Motion-acquisition-partitions")))
     is_video=Q("eq",G(G(V("row"),"/originalMotion",{}),"/kind",None),C("video-region"))
+    is_stereo=Q("eq",G(G(V("row"),"/originalMotion",{}),"/kind",None),C("stereo-hinge"))
     define("prepare",["rows"],L([
         ("rows",call("disjoint-captures",V("rows"))),
         ("videos",Filter(V("rows"),is_video,"row")),
@@ -236,12 +287,13 @@ def motion_source_functions(namespace,plan,operations):
         ("videoRows",Flat(Map(V("videoKeys"),call("video-batch",Filter(V("videos"),
             Q("eq",call("video-key",V("item")),V("key")))),"key"))),
         ("videoById",Obj(Map(V("videoRows"),List(G(V("item"),"/id"),V("item"))))),
-        ("rawRows",Filter(V("rows"),Both(Q("ne",G(V("row"),"/originalMotion",None),C(None)),Q("eq",is_video,C(False))),"row")),
+        ("rawRows",Filter(V("rows"),Both(Q("ne",G(V("row"),"/originalMotion",None),C(None)),
+            Q("eq",is_video,C(False)),Q("eq",is_stereo,C(False))),"row")),
         ("rawKeys",Unique(Map(V("rawRows"),call("raw-key",V("item"))))),
         ("rawObserved",Flat(Map(V("rawKeys"),call("raw-batch",Filter(V("rawRows"),
             Q("eq",call("raw-key",V("item")),V("key")))),"key"))),
         ("originalById",Obj(Map(V("rawObserved"),List(G(V("item"),"/id"),V("item")))))],
         Call("motion.source.observe-rows",Map(V("rows"),
-            T(is_video,At(V("videoById"),G(V("row"),"/id")),
-                T(Q("eq",G(V("row"),"/originalMotion",None),C(None)),direct,At(V("originalById"),G(V("row"),"/id")))),"row"))))
+            T(is_video,At(V("videoById"),G(V("row"),"/id")),T(is_stereo,call("stereo-row",V("row")),
+                T(Q("eq",G(V("row"),"/originalMotion",None),C(None)),direct,At(V("originalById"),G(V("row"),"/id"))))),"row"))))
     return f

@@ -1503,6 +1503,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 
 #[path="owned_stereo_surface.rs"]
 mod stereo_surface;
+pub(crate) use stereo_surface::motion_hinge::observe as observe_stereo_hinge;
 
 pub(crate) fn checked_source_bytes(inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let encoded=&inputs["bytes"];

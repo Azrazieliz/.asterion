@@ -66,6 +66,14 @@ def reconstruction_policy(value, derivative):
                     or angular["maximumQuaternionNormError"]>=1. or angular["maximumPerpendicularQuaternion"]>=1.
                     or angular["maximumUnaliasedAnglePerKnot"]>=3.141592653589793):
                 fail("invalid_motion_acquisition","Original angular Motion sources require bounded observable hinge charts")
+        stereo=policy.get("stereoHingeSource")
+        if stereo is not None:
+            numeric={"maximumRayGapMetres","maximumReprojectionPixels","maximumArmErrorMetres","minimumTriangulationSine",
+                     "maximumUnaliasedAnglePerKnot","maximumAngularSigmaRad","minimumBaselineMetres"}
+            if (not isinstance(stereo,dict) or set(stereo)!=numeric or any(finite(stereo[k])<=0 for k in numeric)
+                    or stereo["minimumTriangulationSine"]>=1. or stereo["maximumUnaliasedAnglePerKnot"]>=3.141592653589793
+                    or stereo["maximumAngularSigmaRad"]>=stereo["maximumUnaliasedAnglePerKnot"]*.5):
+                fail("invalid_motion_acquisition","Original stereo hinge requires finite metric, reprojection, temporal and uncertainty grants")
         continuous=numerics["continuous"]
         if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"]<=0
                 or type(continuous.get("maximumDepth")) is not int or not 1<=continuous["maximumDepth"]<=53

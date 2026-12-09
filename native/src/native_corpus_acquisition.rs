@@ -153,21 +153,30 @@ fn actual_motion_source_roots(evidence:&Value,b:&mut Budget<'_>)->Result<BTreeMa
             for observation in package["observations"].as_array().ok_or("E_EVIDENCE: actual Motion package observations")?{
                 b.charge(1,0)?;
                 let selection=&observation["originalMotion"];
-                if !matches!(selection["kind"].as_str(),Some("video-region"|"animation-channel"|"native-json")){continue;}
-                let root=operative::field(selection,"sourceRoot")?;
+                let stereo=selection["kind"]=="stereo-hinge";
+                if !matches!(selection["kind"].as_str(),Some("video-region"|"animation-channel"|"native-json"|"stereo-hinge")){continue;}
+                let first=operative::field(selection,"sourceRoot")?;
+                let companion=if stereo{
+                    let root=operative::field(selection,"companionRoot")?;
+                    if root==first{return Err("E_EVIDENCE: actual calibrated stereo Motion needs different original occurrences".into());}
+                    Some(root)
+                }else{None};
                 let work=operative::field(observation,"sourceWork")?;
-                let root_matches=observation["sourceRoots"].as_array().is_some_and(|roots|roots.iter().any(|id|id==root));
-                if !root_matches{return Err("E_EVIDENCE: learned Motion selectors cannot add a new evidence root".into());}
-                Digest::from_str(root)?;
                 let Some(groups)=row["groups"].as_array()else{return Err("E_EVIDENCE: actual prepared Motion source groups".into());};
                 b.charge(u64::try_from(groups.len())?,0)?;
                 if !groups.iter().any(|entry|entry==work){
                     return Err("E_PERMISSION: claimed Motion observation work has no matching actual acquisition cohort".into());
                 }
-                let tuple=roots.entry(root.to_owned()).or_default();
-                if tuple.insert(work.to_owned()){
-                    retained=retained.checked_add(u64::try_from(work.len())?.saturating_mul(2).saturating_add(384))
-                        .filter(|n|*n<=b.limits.memory_bytes/16).ok_or("E_RESOURCE_EXHAUSTED: exact Motion original roster")?;
+                for root in std::iter::once(first).chain(companion){
+                    b.charge(1,0)?;
+                    let root_matches=observation["sourceRoots"].as_array().is_some_and(|roots|roots.iter().any(|id|id==root));
+                    if !root_matches{return Err("E_EVIDENCE: learned Motion selectors cannot add a new evidence root".into());}
+                    Digest::from_str(root)?;
+                    let tuple=roots.entry(root.to_owned()).or_default();
+                    if tuple.insert(work.to_owned()){
+                        retained=retained.checked_add(u64::try_from(work.len())?.saturating_mul(2).saturating_add(384))
+                            .filter(|n|*n<=b.limits.memory_bytes/16).ok_or("E_RESOURCE_EXHAUSTED: exact Motion original roster")?;
+                    }
                 }
             }
         }
