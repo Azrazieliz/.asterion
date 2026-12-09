@@ -15,7 +15,7 @@ def animation_window_policy(value, extent, factor):
     transitions=("maximumOverlapTransitionRms","maximumOverlapTransitionAbsolute")
     join=("maximumCommittedJoinRateChangeRmsPerSecond","maximumCommittedJoinRateChangeAbsolutePerSecond")
     required=set(sizes+errors)
-    optional=set(transitions+join)
+    optional=set(transitions+join+("committedFeatureTracking",))
     if (not isinstance(value,dict) or not required<=set(value) or not set(value)<=(required|optional)
             or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join))
             or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
@@ -31,7 +31,11 @@ def animation_window_policy(value, extent, factor):
     if join[0] in value and (value["overlapFrames"]<2 or
             any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in join)):
         raise OwnedFault("invalid_resource_profile","A committed animation join needs two shared frames and both calibrated per-second rate-change bounds")
-    return dict(value)
+    out=dict(value)
+    if "committedFeatureTracking" in out:
+        from .animation_feature_tracking_native import checked_feature_tracks
+        out["committedFeatureTracking"]=checked_feature_tracks(out["committedFeatureTracking"], extent)
+    return out
 
 
 def window_program(namespace, plan, entries, functions):
@@ -588,7 +592,9 @@ def window_program(namespace, plan, entries, functions):
         ("windowRecord",Merge(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
             firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
             sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),sampleClock=G(V("native"),"/sampleClock")),
-            T(Q("eq",V("retainedArtworkProvenance"),C(None)),R(),R(artworkFrameProvenance=V("retainedArtworkProvenance"))))),
+            T(Q("eq",V("retainedArtworkProvenance"),C(None)),R(),R(artworkFrameProvenance=V("retainedArtworkProvenance"))),
+            T(Q("eq",G(V("native"),"/committedLocalFeatureObservation",C(None)),C(None)),R(),
+                R(committedLocalFeatureObservation=G(V("native"),"/committedLocalFeatureObservation"))))),
         ("projection",T(progressive,Require(Both(Q("eq",Len(V("outputs")),C(0)),
             Q("eq",G(V("windowRecord"),"/firstFrame"),G(state,"/offset")),
             Q("gt",G(V("windowRecord"),"/frameCount"),C(0)),

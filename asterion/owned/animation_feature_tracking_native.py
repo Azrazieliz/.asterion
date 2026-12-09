@@ -1,0 +1,75 @@
+"""Enrollment of independently sourced, optional E04 local raster tracking."""
+from __future__ import annotations
+
+from copy import deepcopy
+from math import isfinite
+
+from .contracts import OwnedFault
+
+_FIELDS = {
+    "role", "feature", "firstFramePixel", "patchRadius", "maximumStepPixels",
+    "maximumSecondDifferencePixels", "minimumMeanSquaredContrast", "maximumMeanSquaredPatchError",
+    "minimumDistinctMatchSeparation", "minimumAlpha", "independentCalibration", "observedOriginalPatch",
+}
+_NUMERIC = ("minimumMeanSquaredContrast", "maximumMeanSquaredPatchError",
+            "minimumDistinctMatchSeparation", "minimumAlpha")
+
+
+def checked_feature_tracks(rows, extent):
+    """The bounds describe locally observed visible support, not canonical identity."""
+    _, height, width = extent
+    valid = (isinstance(rows, list) and bool(rows)
+             and all(isinstance(row, dict) and set(row) == _FIELDS for row in rows))
+    if not valid:
+        raise OwnedFault("invalid_planar_feature_tracking", "Actual typed local feature calibration roster is required")
+    seen=set()
+    for row in rows:
+        role, feature = row["role"], row["feature"]
+        if not isinstance(role,str) or not role or role in seen or not isinstance(feature,str) or not feature:
+            raise OwnedFault("invalid_planar_feature_tracking", "Each independently enrolled local feature needs a distinct role")
+        seen.add(role)
+        xy=row["firstFramePixel"]
+        r,step,second=(row[name] for name in ("patchRadius","maximumStepPixels","maximumSecondDifferencePixels"))
+        if (not isinstance(xy,list) or len(xy)!=2 or any(type(v) is not int for v in [*xy,r,step,second])
+                or not (r>0 and 0<step<=max(width,height) and 0<=second<=2*max(width,height))
+                or not (r<=xy[0]<width-r and r<=xy[1]<height-r)):
+            raise OwnedFault("invalid_planar_feature_tracking", "Feature must have complete tracked patch and physically bounded local raster coordinates")
+        vals=[row[key] for key in _NUMERIC]
+        if (any(type(v) not in (int,float) or not isfinite(v) for v in vals)
+                or min(vals[:3])<=0 or not 0<=vals[3]<=1):
+            raise OwnedFault("invalid_planar_feature_tracking", "Local match requires independent finite contrast, appearance, uniqueness and visibility thresholds")
+        measured=row["observedOriginalPatch"]
+        side=2*r+1
+        if not isinstance(measured,dict) or set(measured)!={"shape","samples"} or measured["shape"] not in ([1,side,side],[3,side,side]):
+            raise OwnedFault("unacquired_planar_feature_tracking", "Actual original measured feature patch shape is required")
+        pixels=measured["samples"]
+        if (not isinstance(pixels,list) or len(pixels)!=measured["shape"][0]*side**2
+                or any(type(v) not in (int,float) or not isfinite(v) or not -1<=v<=1 for v in pixels)):
+            raise OwnedFault("unacquired_planar_feature_tracking", "Feature calibration needs complete original normalised sample values")
+        pin=row["independentCalibration"]
+        if (not isinstance(pin,dict) or set(pin)!={"evidenceRoot","revision","mediaSha256","partition"}
+                or pin["partition"]!="protected-independent"
+                or any(not isinstance(pin[k],str) or not pin[k] or pin[k]=="self" for k in ("revision","evidenceRoot"))
+                or not isinstance(pin["mediaSha256"],str) or len(pin["mediaSha256"])!=64
+                or any(c not in "0123456789abcdef" for c in pin["mediaSha256"])):
+            raise OwnedFault("unacquired_planar_feature_tracking", "Local feature limits must pin exact independent original calibration")
+    return deepcopy(rows)
+
+
+def pin_feature_tracks(rows, actual, authorized, channels):
+    for row in rows:
+        pin=row["independentCalibration"]
+        root=pin["evidenceRoot"]
+        record=actual.get(root)
+        source=None if record is None else record.get("source")
+        native=None if record is None else record.get("native")
+        calibration=native.get("rasterFeatureCalibration") if isinstance(native,dict) else None
+        measurement={k:v for k,v in row.items() if k!="independentCalibration"}
+        if (root not in authorized or not isinstance(source,dict) or not isinstance(calibration,dict)
+                or record["sha256"]!=pin["mediaSha256"] or source.get("revision")!=pin["revision"]
+                or calibration.get("schema")!="asterion.native-raster-feature-calibration/1"
+                or calibration.get("partition")!="protected-independent"
+                or calibration.get("derivative")!="E04" or row["observedOriginalPatch"]["shape"][0]!=min(3,channels)
+                or not isinstance(calibration.get("features"),list) or measurement not in calibration["features"]):
+            raise OwnedFault("unacquired_planar_feature_tracking", "No authorized independent original calibrates the exact stated feature limits",
+                             feature=row["feature"])

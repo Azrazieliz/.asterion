@@ -1,0 +1,277 @@
+//! Independently observe a calibrated local feature through the actual
+//! committed native raster. No producer keypoints or replacement pixels.
+use super::*;
+use crate::owned_mechanics::interval::Range;
+use std::collections::BTreeSet;
+
+type Pixel=[usize;2];
+fn pixel(v:&Value)->Result<Pixel>{
+    let a=v.as_array().filter(|x|x.len()==2).ok_or("E_TYPE: exact planar feature pixel")?;
+    Ok([count(&a[0])?,count(&a[1])?])
+}
+fn digest(v:&Value)->bool{
+    v.as_str().is_some_and(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)))
+}
+
+struct Track<'a>{
+    label:&'a str,feature:&'a Value,pin:&'a Value,seed:Pixel,radius:usize,step:usize,turn:usize,
+    contrast:f64,limit:f64,margin:f64,alpha:f64,
+}
+impl<'a> Track<'a>{
+    fn read(v:&'a Value,width:usize,height:usize)->Result<Self>{
+        let pin=&v["independentCalibration"];
+        let label=v["role"].as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: actual calibrated feature role")?;
+        let seed=pixel(&v["firstFramePixel"])?;
+        let radius=count(&v["patchRadius"])?;
+        let step=count(&v["maximumStepPixels"])?;
+        let turn=count(&v["maximumSecondDifferencePixels"])?;
+        let contrast=finite(&v["minimumMeanSquaredContrast"])?;
+        let limit=finite(&v["maximumMeanSquaredPatchError"])?;
+        let margin=finite(&v["minimumDistinctMatchSeparation"])?;
+        let alpha=finite(&v["minimumAlpha"])?;
+        if v["feature"].as_str().is_none_or(|s|s.is_empty())||
+            !digest(&pin["mediaSha256"])||pin["revision"].as_str().is_none_or(|s|s.is_empty()||s=="self")||
+            pin["partition"]!="protected-independent"||radius==0||step==0||contrast<=0.||limit<=0.||
+            margin<=0.||!(0. ..=1.).contains(&alpha)||seed[0]<radius||seed[1]<radius||
+            seed[0].checked_add(radius).is_none_or(|z|z>=width)||seed[1].checked_add(radius).is_none_or(|z|z>=height)||
+            step>width.max(height)||turn>width.max(height).checked_mul(2).ok_or("E_LIMIT: feature motion envelope")?{
+            return Err("E_EVIDENCE: signed source-pinned local planar feature domain".into());
+        }
+        Ok(Self{label,feature:&v["feature"],pin,seed,radius,step,turn,contrast,limit,margin,alpha})
+    }
+}
+struct Raster<'a>{values:&'a[Value],channels:usize,frames:usize,width:usize,height:usize}
+impl Raster<'_>{
+    fn sample(&self,ch:usize,frame:usize,xy:Pixel)->Result<f64>{
+        finite(&self.values[(ch*self.frames+frame)*self.width*self.height+xy[1]*self.width+xy[0]])
+    }
+    fn contains(&self,point:Pixel,r:usize)->bool{
+        point[0]>=r&&point[1]>=r&&point[0].checked_add(r).is_some_and(|z|z<self.width)
+            &&point[1].checked_add(r).is_some_and(|z|z<self.height)
+    }
+}
+fn visit(
+    r:usize,channels:usize,mut f:impl FnMut(usize,Pixel)->Result<()>,b:&mut Budget<'_>,
+)->Result<()>{
+    let side=r.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: complete original feature patch span")?;
+    b.charge(u64::try_from(product(&[channels,side,side])?)?.checked_mul(96).ok_or("E_LIMIT: actual dense local feature comparison")?,0)?;
+    for ch in 0..channels{for y in 0..side{for x in 0..side{f(ch,[x,y])?;}}}
+    Ok(())
+}
+fn shifted(center:Pixel,local:Pixel,r:usize)->Pixel{[center[0]-r+local[0],center[1]-r+local[1]]}
+
+fn template(row:&Value,channels:usize,t:&Track<'_>,b:&mut Budget<'_>)->Result<Vec<f64>>{
+    let side=t.radius*2+1;
+    let cells=product(&[side,side])?;
+    let count=product(&[channels,cells])?;
+    let original=&row["observedOriginalPatch"];
+    if original["shape"]!=json!([channels,side,side]){return Err("E_TYPE: actual exact pinned original CHW feature patch".into());}
+    let reference=original["samples"].as_array().filter(|v|v.len()==count)
+        .ok_or("E_EVIDENCE: actual pinned observed native feature pixels")?;
+    let mut anchor=Vec::new();
+    anchor.try_reserve_exact(count)?;
+    for v in reference{
+        b.charge(96,0)?;
+        let value=finite(v)?;
+        if !(-1. ..=1.).contains(&value){return Err("E_EVIDENCE: original feature sample outside its signed raster units".into());}
+        anchor.push(value);
+    }
+    let mut sum=Range::exact(0.);
+    for channel in anchor.chunks_exact(cells){
+        for i in 0..channel.len(){
+            let val=Range::exact(channel[i]);
+            if i%side+1<side{sum=sum.add(val.sub(Range::exact(channel[i+1])).square());}
+            if i+side<channel.len(){sum=sum.add(val.sub(Range::exact(channel[i+side])).square());}
+        }
+    }
+    let edges=product(&[channels,side,side-1,2])?;
+    if !sum.defined||sum.div(Range::exact(edges as f64)).low<t.contrast{
+        return Err("E_UNACCEPTED: calibrated original feature has no independently distinguishing local contrast".into());
+    }
+    Ok(anchor)
+}
+
+fn discrepancy(r:&Raster<'_>,frame:usize,center:Pixel,t:&Track<'_>,anchor:&[f64],b:&mut Budget<'_>)->Result<Option<Range>>{
+    let mut sum=Range::exact(0.);
+    let mut current=0usize;
+    let mut alpha_good=true;
+    visit(t.radius,r.channels.min(3),|ch,pos|{
+        let p=shifted(center,pos,t.radius);
+        if r.channels==4&&ch==0{alpha_good&=r.sample(3,frame,p)? >= 2.*t.alpha-1.;}
+        let a=Range::exact(r.sample(ch,frame,p)?);
+        sum=sum.add(a.sub(Range::exact(anchor[current])).square());
+        current+=1;
+        Ok(())
+    },b)?;
+    if !alpha_good{return Ok(None);}
+    let error=sum.div(Range::exact(u64::try_from(current)? as f64));
+    if !error.defined||!error.high.is_finite(){return Err("E_NUMERIC: unresolved native feature appearance comparison".into());}
+    Ok(Some(error))
+}
+
+fn select(
+    r:&Raster<'_>,frame:usize,t:&Track<'_>,anchor:&[f64],older:Option<Pixel>,last:Pixel,b:&mut Budget<'_>,
+)->Result<(Pixel,Range,Option<f64>)>{
+    let floor=[last[0].saturating_sub(t.step).max(t.radius),last[1].saturating_sub(t.step).max(t.radius)];
+    let ceiling=[last[0].saturating_add(t.step).min(r.width-1-t.radius),last[1].saturating_add(t.step).min(r.height-1-t.radius)];
+    let mut best:Option<(Pixel,Range)>=None;
+    let mut other_lower=f64::INFINITY;
+    for y in floor[1]..=ceiling[1]{for x in floor[0]..=ceiling[0]{
+        b.charge(32,0)?;
+        let hit=[x,y];
+        if let Some(previous)=older{
+            let turn=|i:usize|(hit[i] as i128-2*last[i] as i128+previous[i] as i128).unsigned_abs();
+            if (0..2).any(|axis|turn(axis)>t.turn as u128){continue;}
+        }
+        let Some(error)=discrepancy(r,frame,hit,t,anchor,b)?else{continue;};
+        if best.is_none_or(|(_,prior)|error.high<prior.high){
+            if let Some((_,prior))=best{other_lower=other_lower.min(prior.low);}
+            best=Some((hit,error));
+        }else{other_lower=other_lower.min(error.low);}
+    }}
+    let (found,error)=best.ok_or("E_UNACCEPTED: no visible admissible match for actual native monitored feature")?;
+    if error.high>t.limit{return Err("E_UNACCEPTED: actual native feature appearance exceeds signed source tolerance".into());}
+    let gap=if other_lower.is_infinite(){None}else{Some(Range::exact(other_lower).sub(Range::exact(error.high)).low)};
+    if gap.is_some_and(|gap|gap<t.margin){
+        return Err("E_UNACCEPTED: actual calibrated planar feature is ambiguous across candidate pixels".into());
+    }
+    Ok((found,error,gap))
+}
+
+pub(super) fn workspace(policy:&Value,channels:usize,append:usize,b:&mut Budget<'_>)->Result<u64>{
+    let rows=policy.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: signed local feature observation set")?;
+    rows.iter().try_fold(0u64,|sum,row|->Result<u64>{
+        b.charge(16,0)?;
+        let r=count(&row["patchRadius"])?;
+        let side=r.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: tracked feature patch size")?;
+        let bytes=u64::try_from(product(&[side,side,channels.min(3),384])?)?
+            .checked_add(u64::try_from(append)?.checked_mul(192).ok_or("E_LIMIT: local feature simultaneous frame cross-checks")?)
+            .ok_or("E_LIMIT: local feature buffers")?;
+        Ok(sum.checked_add(bytes).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: simultaneous signed feature tracking state")?)
+    })
+}
+/// Advance after native overlap comparison and before persistent sample writes.
+pub(super) fn observe(
+    policy:&Value,samples:&[Value],prior:&Value,shape:[usize;4],clock:[usize;3],b:&mut Budget<'_>,
+)->Result<(Value,Value)>{
+    let [channels,frames,width,height]=shape;
+    let [offset,skip,append]=clock;
+    let rows=policy.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: signed nonempty committed feature observation set")?;
+    let raster=Raster{values:samples,channels,frames,width,height};
+    if samples.len()!=product(&[channels,frames,width,height])?||append==0||skip.checked_add(append).is_none_or(|n|n>frames){
+        return Err("E_BINDING: actual raster extent for committed local feature monitoring".into());
+    }
+    let prior_rows=if offset==0{
+        if !prior.is_null(){return Err("E_BINDING: initial tracker cannot invent a committed feature frontier".into());}
+        None
+    }else{
+        if prior["schema"]!="asterion.native-committed-feature-frontier/1"||count(&prior["nextFrame"])?!=offset{
+            return Err("E_BINDING: interrupted feature track must resume at its agreed committed clock".into());
+        }
+        Some(prior["features"].as_array().filter(|v|v.len()==rows.len()).ok_or("E_BINDING: original complete feature roster")?)
+    };
+    let mut ids=BTreeSet::new();
+    let mut occupied=BTreeSet::new();
+    let checked_occupancy=|set:&mut BTreeSet<(usize,Pixel)>,frame:usize,point:Pixel|->Result<()>{
+        if !set.insert((frame,point)){
+            return Err("E_UNACCEPTED: distinct calibrated features cannot consume one actual raster correspondence".into());
+        }
+        Ok(())
+    };
+    let mut frontier=Vec::new();
+    let mut receipts=Vec::new();
+    for (index,row) in rows.iter().enumerate(){
+        let t=Track::read(row,width,height)?;
+        if !ids.insert(t.label){return Err("E_EVIDENCE: duplicate calibrated local feature role".into());}
+        let anchor=template(row,channels.min(3),&t,b)?;
+        let (mut older,mut last,from)=if let Some(previous)=prior_rows{
+            let previous=&previous[index];
+            if previous["role"]!=t.label||previous["feature"]!=*t.feature||previous["independentCalibration"]!=*t.pin{
+                return Err("E_BINDING: original committed feature authority changed during continuation".into());
+            }
+            let older=if previous["olderPixel"].is_null(){None}else{Some(pixel(&previous["olderPixel"])?)};
+            let last=pixel(&previous["lastPixel"])?;
+            if !raster.contains(last,t.radius)||older.is_some_and(|v|!raster.contains(v,t.radius)){
+                return Err("E_BINDING: restored native feature centres outside signed patch support".into());
+            }
+            (older,last,skip)
+        }else{
+            // Admission requires that this appearance is initially unique
+            // in the actual permitted neighborhood, not only high contrast.
+            let (best,_,_)=select(&raster,skip,&t,&anchor,None,t.seed,b)?;
+            if best!=t.seed{return Err("E_UNACCEPTED: feature seed not unique in actual initial raster".into());}
+            checked_occupancy(&mut occupied,skip,t.seed)?;
+            (None,t.seed,skip+1)
+        };
+        let entering=last;
+        let mut worst=0f64;
+        let mut smallest=f64::INFINITY;
+        for frame in from..skip+append{
+            let (point,error,gap)=select(&raster,frame,&t,&anchor,older,last,b)?;
+            checked_occupancy(&mut occupied,frame,point)?;
+            older=Some(last);last=point;
+            worst=worst.max(error.high);
+            if let Some(gap)=gap{smallest=smallest.min(gap);}
+        }
+        frontier.push(json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,
+            "olderPixel":older,"lastPixel":last}));
+        receipts.push(json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,
+            "enteringPixel":entering,"lastPixel":last,"maximumMeanSquaredErrorUpper":worst,
+            "minimumDistinctCandidateSeparationLower":smallest.is_finite().then_some(smallest)}));
+    }
+    Ok((json!({"schema":"asterion.native-committed-feature-frontier/1","nextFrame":offset.checked_add(append).ok_or("E_LIMIT: feature clock")?,
+        "features":frontier}),json!({"schema":"asterion.native-committed-local-feature-observation/1",
+        "firstFrame":offset,"frameCount":append,"features":receipts,
+        "reading":"actual published integer-pixel raster continuity against pinned observed original pattern and preceding committed centres",
+        "canonicalIdentityProved":false,"crossOcclusionRecoveryProved":false})))
+}
+
+#[cfg(test)]
+mod future_local_feature_fixtures{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    // Authored deterministic local crop with no repeated raster motif.
+    fn generated(centres:&[usize],duplicate:Option<(usize,usize)>)->Vec<Value>{
+        let mut samples=vec![json!(-1.);centres.len()*15*9];
+        let stamp=|samples:&mut [Value],f:usize,x:usize|{
+            let pattern=[0.6,0.2,0.9,0.1,0.8,0.3,0.4,0.7,0.5];
+            for dy in 0..3{for dx in 0..3{
+                samples[(f*9+3+dy)*15+x-1+dx]=json!(pattern[dy*3+dx]);
+            }}
+        };
+        for(f,&x)in centres.iter().enumerate(){stamp(&mut samples,f,x);}
+        if let Some((frame,other))=duplicate{stamp(&mut samples,frame,other);}
+        samples
+    }
+    fn policy()->Value{json!([{"role":"retained-field-mark","feature":"calibration-marker",
+        "firstFramePixel":[3,4],"patchRadius":1,"maximumStepPixels":4,"maximumSecondDifferencePixels":2,
+        "minimumMeanSquaredContrast":0.005,"maximumMeanSquaredPatchError":1e-10,"minimumDistinctMatchSeparation":1e-4,
+        "minimumAlpha":1.,"observedOriginalPatch":{"shape":[1,3,3],"samples":[0.6,0.2,0.9,0.1,0.8,0.3,0.4,0.7,0.5]},
+        "independentCalibration":{"partition":"protected-independent","revision":"source-calibration-r1",
+            "mediaSha256":"a".repeat(64),"evidenceRoot":"actual-calibration-source"}}])}
+
+    #[test]
+    fn uninterrupted_committed_centres_are_recovered_and_ties_or_changed_features_are_rejected()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{
+            work:10_000_000,memory_bytes:1<<24,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000,
+        },&cancel);
+        let policy=policy();
+        let initial=generated(&[3,4,5],None);
+        let(frontier,first)=observe(&policy,&initial,&Value::Null,[1,3,15,9],[0,0,3],&mut b)?;
+        assert_eq!(frontier["nextFrame"],3);
+        assert_eq!(first["features"][0]["lastPixel"],json!([5,4]));
+        let resumed=generated(&[4,5,6,7],None);
+        let(later,receipt)=observe(&policy,&resumed,&frontier,[1,4,15,9],[3,2,2],&mut b)?;
+        assert_eq!(later["features"][0]["lastPixel"],json!([7,4]));
+        assert_eq!(receipt["canonicalIdentityProved"],false);
+        let duplicate=generated(&[4,5,8,7],Some((2,4)));
+        // At the first new frame both candidate centers fit the retained
+        // motion envelope equally; selecting either would invent identity.
+        assert!(observe(&policy,&duplicate,&frontier,[1,4,15,9],[3,2,2],&mut b).is_err());
+        let lost=generated(&[4,5,12,7],None);
+        assert!(observe(&policy,&lost,&frontier,[1,4,15,9],[3,2,2],&mut b).is_err());
+        assert!(observe(&policy,&resumed,&frontier,[1,4,15,9],[4,2,2],&mut b).is_err());
+        Ok(())
+    }
+}

@@ -20411,6 +20411,45 @@
       "state": "connected-source-partial-obligation",
       "runtime_verified": false,
       "tests_executed": false
+    },
+    {
+      "id": "WP04-hidden-solid-alternatives-and-closed-original-correction",
+      "commits": [
+        "b8b56adebe90cb0ead465971010e7071b32a1cf6",
+        "1e7d888cdf01663e49adc415bcd3fb71a444446f"
+      ],
+      "requirements": [
+        "E03.1"
+      ],
+      "paths": [
+        "native/src/owned_poisson_completion.rs",
+        "asterion/owned/geometry_native.py",
+        "asterion/owned/geometry_correction_native.py",
+        "tests/test_native_surface_production.py"
+      ],
+      "trace": "Actual explicit same-topology hidden-wall candidates remain provisional unless independently distinguished or explicitly chosen as compatible design; subsequent conventional edits check retained original witnesses.",
+      "remaining": "General completion across arbitrary topology, actual protected D09 inputs and operation-bound empirical qualification.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "WP04-native-committed-local-feature-tracking",
+      "requirements": [
+        "E04.1"
+      ],
+      "paths": [
+        "asterion/owned/animation_feature_tracking_native.py",
+        "asterion/owned/animation_continuation_native.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/owned_animation_windows.rs",
+        "native/src/owned_animation_feature_track.rs"
+      ],
+      "trace": "An authorized original-pixel calibration profile is consumed by the ordinary long E04 raster commit. Each actual output frame must retain a unique admissible visible feature within its appearance and motion bounds, including across exact restored window frontiers.",
+      "remaining": "General occlusion/reacquisition, subpixel deformation and phase-specific enrollment; authored scoped future fixtures have not been run.",
+      "state": "connected-partial-source",
+      "runtime_verified": false,
+      "tests_executed": false
     }
   ],
   "owner_clarifications": [

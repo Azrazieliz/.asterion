@@ -399,6 +399,9 @@ class ExecutableNativeConstructor:
                             evidence=assets.get("animation_continuation_acquisition",{})
                             if not evidence.get("revision") or not evidence.get("evidence") or not set(evidence["evidence"])<=actual.keys():
                                 raise OwnedFault("unacquired_temporal_continuation","Long E04 windows need actual authorized model and overlap calibration evidence")
+                            if "committedFeatureTracking" in window_policy:
+                                from .animation_feature_tracking_native import pin_feature_tracks
+                                pin_feature_tracks(window_policy["committedFeatureTracking"],actual,evidence["evidence"],spec.input_channels)
                             window_operation=prefix+"retain-animation-window"
                             native_entries["retain_animation_window"]=window_operation
                             window_codec={"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
@@ -541,7 +544,8 @@ class ExecutableNativeConstructor:
                                     if minimum<=maximum and terminal_lead+factor<=extent[0] and extent[0]-overlap>=factor:
                                         phase_retainer=prefix+"retain-phase-animation-window"
                                         codecs.append({**window_codec,"operation":phase_retainer,
-                                            "program":{**window_codec["program"],"cyclicFirstWindow":True},
+                                            "program":{**{k:v for k,v in window_codec["program"].items() if k!="committedFeatureTracking"},
+                                                "cyclicFirstWindow":True},
                                             "contract":contract(phase_retainer,["media"],["nextIndex","nativeTail","anchor","retained",
                                                 "overlapObservation","nativeWindow","correctionObservation"],
                                                 nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])})

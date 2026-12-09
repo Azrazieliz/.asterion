@@ -2,6 +2,7 @@
 use crate::{operative::{tasks::TaskReadBinding,Budget},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
+#[path="owned_animation_feature_track.rs"]mod feature_track;
 
 fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact animation window count")?)?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: actual finite animation window sample".into())}
@@ -580,11 +581,13 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     }
     let replay_scratch=if prior_blocks.is_null(){0}else{value_count.checked_mul(64).ok_or("E_LIMIT: actual signed sample replay tensor")?};
     let index_scratch=product(&[channels,append,plane.div_ceil(SAMPLE_BLOCK),1024])?;
+    let feature_policy=program.get("committedFeatureTracking");
+    let feature_workspace=feature_policy.map(|policy|feature_track::workspace(policy,channels,append,b)).transpose()?.unwrap_or(0);
     let staging=retain_count.checked_add(anchor_count).and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(append.checked_mul(8192)?))
         .and_then(|n|n.checked_add(per_frame)).and_then(|n|n.checked_add(appearance_scratch))
         .and_then(|n|n.checked_add(replay_scratch)).and_then(|n|n.checked_add(index_scratch))
         .ok_or("E_LIMIT: live codec, native tail, exact replay and appearance composite space")?;
-    let reserved=u64::try_from(staging)?;
+    let reserved=u64::try_from(staging)?.checked_add(feature_workspace).ok_or("E_LIMIT: simultaneous feature observation and native window staging")?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
     let result=(||->Result<Value>{
@@ -610,10 +613,14 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
             "committedJoinObservation":join,"policy":"compare-against-original-committed-overlap; never-replace-or-blend-earlier-samples"})
     }else{Value::Null};
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
+    let (feature_frontier,feature_observation)=if let Some(policy)=feature_policy{
+        feature_track::observe(policy,proposal,&previous["committedFeatureFrontier"],[channels,frames,width,height],[offset,skip,append],b)?
+    }else{(Value::Null,Value::Null)};
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
     // writes only small serialized ranges from the already live proposal.
-    let native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),deferred,binding,namespace,revision,b)?;
+    let mut native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),deferred,binding,namespace,revision,b)?;
+    if !feature_observation.is_null(){native_window["committedLocalFeatureObservation"]=feature_observation;}
     let mut retained=Vec::new();if !deferred{retained.try_reserve_exact(append)?;}
     for (out,frame) in (skip..if deferred{skip}else{skip+append}).enumerate(){
         let mut rgba=vec![0u8;product(&[plane,4])?];
@@ -641,7 +648,9 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         if !phase&&preroll!=0{return Err("E_BINDING: only signed cyclic context may precede the actual first frame".into());}
         let mut record=json!({"schema":RETAINED_RASTER_TAIL,"shape":[1,channels,overlap,height,width],"values":null,
             "globalFrameStart":start,"committedAt":next,"phasePreRollFrames":preroll,"frameDelay":input["frameDelay"]});
-        record["values"]=Value::Array(values);record
+        record["values"]=Value::Array(values);
+        if !feature_frontier.is_null(){record["committedFeatureFrontier"]=feature_frontier;}
+        record
     };
     let anchor=if anchor_count==0{Value::Null}else{
         let tail=tail["values"].as_array().ok_or("E_BINDING: actual retained animation anchor raster source")?;

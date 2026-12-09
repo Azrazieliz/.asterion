@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote parent before the hidden-wall reconstruction batch:
-`68f0fb55388d132897eeb250e9dd24bbbb331399`.
+WP04 remains source-open. Latest verified remote parent before the committed feature-tracking batch:
+`1e7d888cdf01663e49adc415bcd3fb71a444446f`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5560,3 +5560,22 @@ and selected inputs, a pinned corrective edit, the actual GLB first-hit readback
 from independent frozen original rays, unchanged sibling geometry, and a
 contradictory/stale rejection. The required protected input case is not
 populated or run; no source or empirical closure is claimed.
+
+### Signed local native raster correspondence across window boundaries
+
+The E04 long-animation commit now optionally adopts exact observed original
+feature patches and signed source-calibrated tolerance and motion envelopes.
+The packaged role roster is checked against the actual admitted independent
+original record. Before writing any new samples, the native path searches its
+complete allowed raster patch centers, compares actual pixels using directed
+error intervals, rejects indistinguishable competitors, and prevents two
+distinct features from consuming one actual correspondence. State is bound
+to the exact committed global frame frontier, and each window records its
+scope, observed positions and bounds. Work is charged per candidate and
+sample, and joint persistent state/staging memory is admitted before use.
+The authored fixture covers correct moving continuation, equivalent
+competitors, disappearing local evidence, and a mismatched restored clock.
+It has not run. General appearance changes/deformation, genuine occlusion and
+reacquisition, and distinct phase-profile feature calibration remain open.
+This is not canonical Character identification or independent artistic
+qualification.
