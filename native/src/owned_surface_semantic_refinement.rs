@@ -1,10 +1,48 @@
 //! Preserve native renderer triangle selectors through exact face subdivision.
-//! This does not invent barycentric, attachment or point-locator correspondence.
+//! Exact signed barycentric locations are carried in the parent simplex;
+//! other attachment or point-locator dialects are never guessed.
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
-pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[(usize,usize)],b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+#[derive(Clone,Copy)]
+pub(super) struct Children{pub first:usize,pub count:usize,pub edge_offset:Option<usize>}
+
+fn carry_location(location:&Value,old:usize,range:Children,b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
+    if location["kind"]!="triangle-barycentric"||location["triangle"].as_u64()!=Some(u64::try_from(old)?)||
+        location.as_object().is_none_or(|keys|keys.keys().any(|k|!matches!(k.as_str(),
+            "kind"|"triangle"|"barycentric"|"sumTolerance"|"frame"|"component"|"node"|"mesh"|"primitive"|"topology"))){
+        return Err("E_SCOPE: this edit cannot infer an unknown or conflicting semantic attachment locator".into());
+    }
+    let weights=location["barycentric"].as_array().filter(|v|v.len()==3)
+        .ok_or("E_BINDING: exact original semantic barycentric coordinates")?;
+    let mut coeff=[0.;3];
+    for i in 0..3{coeff[i]=weights[i].as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v))
+        .ok_or("E_BINDING: finite nonnegative original barycentric coordinate")?;}
+    let weights=coeff;
+    let axis=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+    let (child,resolved,simplex)=match (range.count,range.edge_offset){
+        (1,None)=>(range.first,weights,axis),
+        (2,Some(start)) if start<3=>{
+            let middle=(start+1)%3;let third=(start+2)%3;
+            let [a,z,q]=[weights[start],weights[middle],weights[third]];
+            let half=std::array::from_fn(|i|(axis[start][i]+axis[middle][i])*0.5);
+            if a>=z{(range.first,[a-z,2.*z,q],[axis[start],half,axis[third]])}
+            else{(range.first.checked_add(1).ok_or("E_LIMIT: semantic child face")?,[2.*a,z-a,q],[half,axis[middle],axis[third]])}
+        },
+        _=>return Err("E_BINDING: actual child incidence for retained point locator".into()),
+    };
+    // Reopen the independent exact affine predicate in an abstract
+    // parent simplex.  This proves identical material location even
+    // when its Cartesian point is not exactly representable as f64.
+    if !crate::native_geometry::exact_barycentric_point(weights,simplex,resolved,b,c)?{
+        return Err("E_UNIDENTIFIED: semantic point cannot retain its exact original barycentric location after splitting".into());
+    }
+    let mut result=location.clone();result["triangle"]=json!(child);result["barycentric"]=json!(resolved);
+    Ok((child,result))
+}
+
+pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[Children],b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let Some(bindings)=source.get("semanticBindings")else{return Ok((Value::Null,Value::Null))};
     if bindings.is_null(){return Ok((Value::Null,Value::Null));}
     let parts=source["components"].as_array().ok_or("E_BINDING: actual native semantic components")?;
@@ -27,7 +65,7 @@ pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[(usize,
     }
     if duplicates!=1{return Err("E_BINDING: ambiguous actual semantic node and primitive".into());}
     let bindings=bindings.as_array().filter(|v|v.len()<=65_536).ok_or("E_LIMIT: native semantic binding catalog")?;
-    let mut output=Vec::new();let mut changed=0usize;let mut copies=0usize;
+    let mut output=Vec::new();let mut changed=0usize;let mut copies=0usize;let mut point_remaps=0usize;
     let retain=|value:&Value,b:&mut Budget|->Result<()>{
         let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.charge(bytes.div_ceil(8)+16,c)?;
@@ -46,26 +84,46 @@ pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[(usize,
             return Err("E_SCOPE: one native face selector currently spans several distinct node primitives".into());
         }
         let old=usize::try_from(binding["triangle"].as_u64().ok_or("E_BINDING: actual native triangle ordinal")?)?;
-        let &(first,count)=children.get(old).ok_or("E_BINDING: semantic selector refers to a missing original face")?;
-        if count==1&&first==old{
+        let &range=children.get(old).ok_or("E_BINDING: semantic selector refers to a missing original face")?;
+        if range.count==1&&range.first==old{
             retain(binding,b)?;output.push(binding.clone());continue;
         }
         if binding["target"].as_str().is_none_or(str::is_empty)||binding.as_object().is_none_or(|keys|
             keys.iter().any(|(k,value)|!value.is_null()&&!matches!(k.as_str(),"component"|"node"|"primitive"|"triangle"|
-                "target"|"label"|"authority"|"namespace"|"revision"|"type"|"scope"|"evidence"))){
+                "target"|"label"|"authority"|"namespace"|"revision"|"type"|"scope"|"evidence"|"locator"))){
             return Err("E_SCOPE: a point, attachment or unknown locator cannot be remapped as a whole original face".into());
         }
-        let end=first.checked_add(count).ok_or("E_LIMIT: actual remapped semantic triangle interval")?;
-        if output.len().checked_add(count).is_none_or(|n|n>65_536){return Err("E_LIMIT: expanded native semantic binding catalog".into());}
-        for index in first..end{
-            retain(binding,b)?;let mut bound=binding.clone();bound["triangle"]=json!(index);output.push(bound);
+        if !binding["locator"].is_null(){
+            let locator=&binding["locator"];
+            for (key,actual) in [("node",u64::try_from(selected_node)?),("primitive",selected_primitive),
+                ("mesh",u64::try_from(component)?)]{
+                if !locator[key].is_null()&&locator[key].as_u64()!=Some(actual){
+                    return Err("E_BINDING: nested point locator names a different native primitive".into());
+                }
+            }
+            if (!locator["component"].is_null()&&locator["component"]!=component_id)||
+                (!locator["topology"].is_null()&&locator["topology"]!="native-triangles"){
+                return Err("E_BINDING: nested point locator does not refer to the same native triangle domain".into());
+            }
+            retain(binding,b)?;b.reserve(768)?;
+            let (child,locator)=carry_location(locator,old,range,b,c)?;
+            let mut bound=binding.clone();bound["triangle"]=json!(child);bound["locator"]=locator;output.push(bound);
+            point_remaps+=1;copies+=1;
+        }else{
+            let end=range.first.checked_add(range.count).ok_or("E_LIMIT: actual remapped semantic triangle interval")?;
+            if output.len().checked_add(range.count).is_none_or(|n|n>65_536){return Err("E_LIMIT: expanded native semantic binding catalog".into());}
+            for index in range.first..end{
+                retain(binding,b)?;let mut bound=binding.clone();bound["triangle"]=json!(index);output.push(bound);
+            }
+            copies+=range.count;
         }
-        changed+=1;copies+=count;
+        changed+=1;
     }
     if output.len()>65_536{return Err("E_LIMIT: expanded native semantic binding catalog".into());}
     b.reserve(640)?;
     Ok((Value::Array(output),json!({"actualOriginalTriangleSelectorsRemapped":changed,"actualChildSelectorsEmitted":copies,
-        "preservedUnselectedSelectors":bindings.len()-changed,"scope":"whole native face incidence, not point or attachment locators"})))
+        "preservedUnselectedSelectors":bindings.len()-changed,"exactOriginalBarycentricLocationsRebound":point_remaps,
+        "scope":"whole native face incidence and exactly supported barycentric locations, no guessed attachment"})))
 }
 
 #[cfg(test)]
@@ -79,13 +137,21 @@ mod future_bound_semantics{
                 {"node":7,"primitive":0,"triangle":1,"target":"fold"},
                 {"component":"reference","triangle":0,"target":"unaltered"},
                 {"component":"coat","target":"whole"}]});
-        let (new,receipt)=triangle_bindings(&source,1,&[(0,2),(2,1)],&mut b,&c).unwrap();
+        let children=[Children{first:0,count:2,edge_offset:Some(0)},Children{first:2,count:1,edge_offset:None}];
+        let (new,receipt)=triangle_bindings(&source,1,&children,&mut b,&c).unwrap();
         assert_eq!(new[0],source["semanticBindings"][0]);
         assert_eq!(new[1],json!({"component":"coat","triangle":1,"target":"seam","revision":"r0","authority":"owner"}));
         assert_eq!(new[2],json!({"node":7,"primitive":0,"triangle":2,"target":"fold"}));
         assert_eq!(new[3],source["semanticBindings"][2]);assert_eq!(new[4],source["semanticBindings"][3]);
         assert_eq!(receipt["actualChildSelectorsEmitted"],3);
         source["semanticBindings"][0]["locator"]=json!({"triangle":0,"barycentric":[0.1,0.8,0.1]});
-        assert!(triangle_bindings(&source,1,&[(0,2),(2,1)],&mut b,&c).is_err());
+        assert!(triangle_bindings(&source,1,&children,&mut b,&c).is_err());
+        source["semanticBindings"][0]["locator"]=json!({"kind":"triangle-barycentric","triangle":0,"barycentric":[0.125,0.75,0.125]});
+        let (modified,witness)=triangle_bindings(&source,1,&children,&mut b,&c).unwrap();
+        assert_eq!(modified[0]["triangle"],1);
+        assert_eq!(modified[0]["locator"],json!({"kind":"triangle-barycentric","triangle":1,"barycentric":[0.25,0.625,0.125]}));
+        assert_eq!(witness["exactOriginalBarycentricLocationsRebound"],1);
+        source["semanticBindings"][0]["locator"]["barycentric"]=json!([0.125,0.75,0.126]);
+        assert!(triangle_bindings(&source,1,&children,&mut b,&c).is_err());
     }
 }

@@ -392,7 +392,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     let mut final_faces=Vec::<[usize;3]>::new();let mut final_sources=Vec::new();let mut final_labels=Vec::new();
     let mut final_materials=Vec::new();let mut final_owners=Vec::new();let mut final_charts=Vec::new();
     let mut retained_faces=Vec::new();let mut edited_faces=Vec::new();
-    b.reserve(u64::try_from(faces.len())?.checked_mul(24).ok_or("E_LIMIT: retained native face selector map")?)?;
+    b.reserve(u64::try_from(faces.len())?.checked_mul(48).ok_or("E_LIMIT: retained native face selector map")?)?;
     let mut child_ranges=Vec::new();child_ranges.try_reserve_exact(faces.len())?;
     let mut expected_first=0usize;
     for chart in rows(part,"uvCharts")?{
@@ -421,7 +421,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
                 edited_faces.push(json!({"sourceFace":index,"childFaces":[child_first,child_first+1],"insertedRenderVertex":mid}));
                 2
             }else{final_faces.push(triangle(&faces[index],n)?);retained_faces.push([index,child_first]);1};
-            child_ranges.push((child_first,copies));
+            child_ranges.push(super::semantic_refinement::Children{first:child_first,count:copies,
+                edge_offset:incidents.get(&index).map(|(_,start,_)|*start)});
             for _ in 0..copies{
                 final_sources.push(source_faces[index].clone());final_labels.push(face_labels[index].clone());new_chart.push(old_chart[index-first].clone());
                 if let Some(material)=material{final_materials.push(material[index].clone());}
@@ -561,6 +562,12 @@ mod tests{
             {"component":"coat","triangle":2,"target":"lining","authority":"owner"},
             {"component":"coat","triangle":3,"target":"lining","authority":"owner"}
         ]));
+        semantic["source"]["semanticBindings"][0]["locator"]=json!({"kind":"triangle-barycentric","triangle":1,
+            "component":"coat","barycentric":[0.125,0.75,0.125]});
+        let bound=super::super::apply(&semantic,&mut b,&c).unwrap();
+        assert_eq!(bound["asset"]["semanticBindings"][0]["triangle"],3);
+        assert_eq!(bound["asset"]["semanticBindings"][0]["locator"]["barycentric"],json!([0.25,0.625,0.125]));
+
 
     }
     #[test]

@@ -3374,3 +3374,14 @@ direct mass can also participate in the existing exact ballistic event
 discovery without bypassing its polynomial and contact grants. Future
 source covers both coupled two-axis flight and an exact event restart;
 state-dependent masses retain the coupled numerical path.
+
+The native selector remap also supports an exact `triangle-barycentric`
+point on the original face. It transforms the weights into the actual
+oriented child simplex and calls the separate exact affine predicate
+to prove that the new location synthesizes the original material
+coordinate. It needs no Cartesian rounding or arbitrary snapping.
+Whole-face scopes still span both children; point selectors do not
+duplicate authority at the median. Native source and subject bindings
+remain immutable, and unsupported or contradictory locators still
+fail closed. Future fixtures cover the second child and false
+near-unit weights.
