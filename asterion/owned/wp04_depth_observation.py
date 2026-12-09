@@ -282,7 +282,7 @@ def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge,rol
 def observe_depth_reconstruction(native,decoded,reference,budget):
     """Reuse independently hashed originals and nearest-hit actual GLB geometry."""
     keys={"frame","captures","maximumBytes","maximumPixels","maximumTriangles","maximumRayTests","sigmaLimit"}
-    if (not isinstance(reference,dict) or not keys<=reference.keys()<=keys|{"freeSpaceSigmaMargin"}
+    if (not isinstance(reference,dict) or not keys<=reference.keys()<=keys|{"freeSpaceSigmaMargin","laminarComponents"}
             or not isinstance(reference["frame"],str) or not reference["frame"]):
         fail("D09 needs separately frozen original depth and calibrated held-out first-hit authority")
     bounds={key:reference[key] for key in keys if key.startswith("maximum")}
@@ -295,6 +295,11 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     free_margin=number(reference["freeSpaceSigmaMargin"]) if "freeSpaceSigmaMargin" in reference else None
     if free_margin is not None and free_margin<=0:
         fail("D09 independently frozen original free-space uncertainty margin must be positive")
+    laminar=reference.get("laminarComponents",[])
+    if (not isinstance(laminar,list) or len(laminar)>bounds["maximumTriangles"]
+            or any(not isinstance(n,str) or not n or len(n)>4096 for n in laminar)
+            or len(set(laminar))!=len(laminar)):
+        fail("D09 independent laminar components need an exact finite distinct roster")
     if not isinstance(captures,list) or len(captures)<2 or len(captures)>bounds["maximumRayTests"]:
         fail("D09 requires at least one original fit and one independent held-out depth view")
     fit_axes=[]
@@ -334,6 +339,18 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                 budget.charge(work=64)
                 corners=tuple(vec(points[j],3) for j in indices[i:i+3])
                 geometry.append((name,corners))
+        def actual_laminar(target):
+            if target not in cavity_shell_cache:
+                budget.charge(work=len(geometry)*4)
+                part=[(i,face) for i,(name,face) in enumerate(geometry) if name==target]
+                if not part:
+                    fail("D09 requested original nested topology has no actual reopened part")
+                components,shells=_oriented_shells(part,budget)
+                parents,digest=_laminar_shell_forest(shells,charge_cavity_ray,budget)
+                cavity_shell_cache[target]=components,shells,parents,digest
+            return cavity_shell_cache[target]
+        for target in laminar:
+            actual_laminar(target)
         for item in captures:
             budget.charge(work=64)
             if (not isinstance(item,dict) or not {"step","pointer","sha256","role","rays"}<=item.keys()<={"step","pointer","sha256","role","rays","freeSpacePixels","cavityInteriorRays"}
@@ -396,14 +413,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                             if tuple(pixel) in visited:
                                 fail("D09 repeated original cavity pixels cannot add an independent view")
                             visited.add(tuple(pixel))
-                            if target not in cavity_shell_cache:
-                                part=[(i,face) for i,(name,face) in enumerate(geometry) if name==target]
-                                if not part:
-                                    fail("D09 requested original cavity has no actual reopened part")
-                                component,shells=_oriented_shells(part,budget)
-                                parents,digest=_laminar_shell_forest(shells,charge_cavity_ray,budget)
-                                cavity_shell_cache[target]=component,shells,parents,digest
-                            component,shells,parents,_=cavity_shell_cache[target]
+                            component,shells,parents,_=actual_laminar(target)
                             shell,observed=_cavity_first_hit(origin,inverse((*pixel,1)),target,geometry,component,
                                 shells,charge_cavity_ray,role=role,parents=parents)
                             if abs(observed-depth)>multiplier*sigma:
