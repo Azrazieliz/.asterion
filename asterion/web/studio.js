@@ -963,6 +963,17 @@ function nativeCooperation(card, slot) {
       field.onchange = () => { toggle(); for (const [at, drawing] of drawings.entries()) if (drawing) drawing.pane.hidden = !selected.has(at); };
       drawings[index] = { available, painting, layer, pane };
       if (!available.length) { field.disabled = true; box.append(el("p", "No compatible saved editable drawing found.", "caption")); }
+    } else if (slot.nativeRetainedSceneChoice) {
+      const available = offer.retainedSceneOptions || [], pane = el("div", null, "view-controls"), scene = el("select");
+      scene.setAttribute("aria-label", "Saved editable 3D scene");
+      for (const [at, record] of available.entries()) {
+        const option = el("option", record.title); option.value = String(at); scene.append(option);
+      }
+      pane.hidden = true; pane.append(scene); box.append(pane);
+      const toggle = field.onchange;
+      field.onchange = () => { toggle(); for (const [at, pick] of drawings.entries()) if (pick) pick.pane.hidden = !selected.has(at); };
+      drawings[index] = { available, scene, pane };
+      if (!available.length) { field.disabled = true; box.append(el("p", "No saved editable 3D scene found in this clip.", "caption")); }
     }
   }
   if (!offers.length) box.append(el("p", "Attach a compatible Knowledge file to make a selection.", "caption"));
@@ -984,6 +995,10 @@ function cooperationInputs(card) {
         const pick = drawings[index], record = pick.available[Number(pick.painting.value)], layer = Number(pick.layer.value);
         if (!record?.object || !record.layers?.some(option => option.value === layer)) throw new Error("Choose a saved drawing and a layer.");
         result.drawingObject = record.object; result.vectorLayer = layer;
+      } else if (slot.nativeRetainedSceneChoice) {
+        const pick = drawings[index], record = pick?.available[Number(pick.scene.value)];
+        if (!record?.object) throw new Error("Choose a saved editable 3D scene.");
+        result.retainedSceneObject = record.object;
       }
       return handle;
     });

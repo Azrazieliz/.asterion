@@ -1200,6 +1200,8 @@ def spatial_motion_program(namespace,plan,operations):
         record(motion=var("motion"),solved=const(None),converged=const(False),eventAssessment=const(None),admission=var("admission")))))
     from .spatial_style_visibility_native import style_sampling_functions
     functions.update(style_sampling_functions(namespace))
+    from .spatial_retained_scene_native import source_functions
+    functions.update(source_functions())
     inputs={"op":"input","path":""}
     decoded_scene=get(native_invocation(namespace,entries["spatial_scene"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result")
     scene=get(call("choose",decoded_scene,get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")
@@ -1217,7 +1219,9 @@ def spatial_motion_program(namespace,plan,operations):
         view=render_view(var("time")))),"/result"))
     view_override=branch(compare("ne",get(inputs,"/view",None),const(None)),get(inputs,"/view"),
         get(var("prior_spatial"),"/view",None))
-    has_source=or_(compare("ne",get(inputs,"/nativeScene",None),const(None)),
+    retained_handle=get(inputs,"/retainedSceneSource",None)
+    retains_scene=compare("ne",retained_handle,const(None))
+    has_source=or_(retains_scene,compare("ne",get(inputs,"/nativeScene",None),const(None)),
         compare("ne",get(inputs,"/nativeCharacterScene",None),const(None)),
         compare("ne",get(inputs,"/nativeEditableCharacterScene",None),const(None)),
         compare("ne",get(inputs,"/nativeSpatialCorrection",None),const(None)),
@@ -1242,7 +1246,14 @@ def spatial_motion_program(namespace,plan,operations):
         ("editableCharacterSelection",get(inputs,"/nativeEditableCharacterScene",None)),
         ("editableCharacterRole",require(or_(compare("eq",var("characterSceneSelection"),const(None)),
             compare("eq",var("editableCharacterSelection"),const(None))),const(True),"choose-the-actual-Character-geometry-authority-once")),
-        ("scene",branch(compare("ne",var("prior_spatial"),const(None)),
+        ("retained_scene",branch(retains_scene,require(and_(
+            compare("eq",var("prior_spatial"),const(None)),compare("eq",var("characterSceneSelection"),const(None)),
+            compare("eq",var("editableCharacterSelection"),const(None)),compare("eq",var("imported_geometry"),const(None)),
+            compare("eq",get(inputs,"/nativeScene",None),const(None)),
+            compare("ne",get(retained_handle,"/namespace"),const(namespace))),
+            get(call("retained-scene.read",retained_handle,get(inputs,"/retainedSceneObject",None)),"/scene"),
+            "one pinned external E03 native scene, not conflicting replacement geometry"),const(None))),
+        ("scene",branch(retains_scene,var("retained_scene"),branch(compare("ne",var("prior_spatial"),const(None)),
             require(and_(compare("eq",get(inputs,"/nativeScene",None),const(None)),compare("eq",var("characterSceneSelection"),const(None)),
                 compare("eq",var("editableCharacterSelection"),const(None))),
                 get(var("prior_spatial"),"/spatialRevision/restScene"),"spatial-correction-consumes-its-actual-pinned-rest-scene"),
@@ -1254,7 +1265,7 @@ def spatial_motion_program(namespace,plan,operations):
                     "one-authoritative-native-Character-source-plus-explicit-native-environment"),
                 branch(compare("eq",var("imported_geometry"),const(None)),
                     branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
-                    require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation"))))),
+                    require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation")))))),
         ("material_channels",call("spatial.materials.select",get(inputs,"/nativeSpatialMaterials",None),var("prior_spatial"),var("scene"))),
         ("observations",call("motion.observe-sources",get(inputs,"/motionSources",[]))),
         ("scene_context",branch(authored_native,const(None),call("construction.context",merge(record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
@@ -1344,7 +1355,8 @@ def spatial_motion_program(namespace,plan,operations):
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),
-        importedGeometry=var("imported_geometry"),sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
+        importedGeometry=var("imported_geometry"),retainedE03Scene=get(var("scene"),"/nativeRetainedScene",None),
+        sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
         conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),spatialEvents=var("spatial_events"),
         nativeStyleObservations=var("style_samples"),

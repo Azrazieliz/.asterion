@@ -989,13 +989,15 @@ class ExecutableNativeConstructor:
                             spatial={**spatial,"action_presets":action_presets}
                         spatial_defaults={**defaults,**action_defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
+                        from .spatial_retained_scene_native import INPUT as RETAINED_3D,OBJECT as RETAINED_OBJECT,slot as retained_3d_slot
+                        spatial_defaults.update({RETAINED_3D:None,RETAINED_OBJECT:""})
                         spatial_operation="produce/spatial/"+label
                         spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[],"nativeSpatialStyle":None}
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_direct_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["seed","revision",*spatial_direct_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_direct_defaults)})
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                             "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
-                        spatial_cooperation=[{"id":"nativeCharacterScene","label":"Measured native Character body",
+                        spatial_cooperation=[retained_3d_slot(),{"id":"nativeCharacterScene","label":"Measured native Character body",
                             "semanticRole":"asterion:character/spatialSceneSource","requiresQuery":True,"multiple":False,"required":False,
                             "requiredContract":ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
                                 ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
@@ -1610,6 +1612,10 @@ class ExecutableNativeConstructor:
                 from .geometry_poisson_native import direct_depth_presets,poisson_policy,solid_schema
                 from .geometry_skin_native import skin_policy
                 plan["kind"]="native-editable-surface"
+                from .spatial_retained_scene_native import SOURCE_OPERATION as retained_source,source_contract as retained_source_contract
+                if not any(candidate["operation"]==retained_source for candidate in plans):
+                    plans.append({**plan,"operation":retained_source,"kind":"native-retained-spatial-scene","entries":{},
+                        "mode":"deterministic","input_defaults":{"object":None},"contract":retained_source_contract()})
                 references=profile["references"]
                 reference_extent=references["extent"]
                 reference_count=math.prod([math.ceil(value/(2**len(spec.codec_widths))) for value in reference_extent])

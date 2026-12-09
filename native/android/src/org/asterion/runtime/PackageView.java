@@ -238,7 +238,7 @@ public final class PackageView extends View implements AutoCloseable {
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
                 java.util.ArrayList<android.widget.Spinner[]> drawingChoices=new java.util.ArrayList<>();
-                if(slot.optBoolean("nativeVectorResultChoice"))drawingControls.put(id,drawingChoices);
+                if(slot.optBoolean("nativeVectorResultChoice")||slot.optBoolean("nativeRetainedSceneChoice"))drawingControls.put(id,drawingChoices);
                 for(int j=0;j<compatible.length();j++){
                     JSONObject offer=compatible.getJSONObject(j);android.widget.CheckBox choice=new android.widget.CheckBox(getContext());
                     String title=offer.isNull("title")?"":offer.optString("title");
@@ -273,6 +273,20 @@ public final class PackageView extends View implements AutoCloseable {
                             drawing.setVisibility(checked?View.VISIBLE:View.GONE);layer.setVisibility(checked?View.VISIBLE:View.GONE);
                             if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);
                         });
+                    }else if(slot.optBoolean("nativeRetainedSceneChoice")){
+                        JSONArray scenes=offer.optJSONArray("retainedSceneOptions");if(scenes==null)scenes=new JSONArray();
+                        android.widget.Spinner scene=new android.widget.Spinner(getContext());
+                        scene.setContentDescription("Saved editable 3D scene");scene.setVisibility(View.GONE);
+                        java.util.ArrayList<String> names=new java.util.ArrayList<>();
+                        for(int k=0;k<scenes.length();k++)names.add(scenes.getJSONObject(k).getString("title"));
+                        if(names.isEmpty())names.add("No saved editable 3D scene");
+                        scene.setAdapter(new android.widget.ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_dropdown_item,names));
+                        drawingChoices.add(new android.widget.Spinner[]{scene});form.addView(scene);
+                        choice.setEnabled(scenes.length()>0);
+                        if(!choice.isEnabled()){android.widget.TextView note=new android.widget.TextView(getContext());
+                            note.setText("No saved editable 3D scene found in this clip.");form.addView(note);}
+                        choice.setOnCheckedChangeListener((button,checked)->{scene.setVisibility(checked?View.VISIBLE:View.GONE);
+                            if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);});
                     }else if(!slot.optBoolean("multiple"))choice.setOnCheckedChangeListener((button,checked)->{if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);});
                 }
                 if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
@@ -314,6 +328,10 @@ public final class PackageView extends View implements AutoCloseable {
                             JSONObject drawing=offer.getJSONArray("vectorDrawingOptions").getJSONObject(pickers[0].getSelectedItemPosition());
                             JSONObject paintLayer=drawing.getJSONArray("layers").getJSONObject(pickers[1].getSelectedItemPosition());
                             inputs.put("drawingObject",drawing.getString("object"));inputs.put("vectorLayer",paintLayer.getInt("value"));
+                        }else if(slot.optBoolean("nativeRetainedSceneChoice")){
+                            android.widget.Spinner picker=drawingControls.get(id).get(j)[0];
+                            JSONObject scene=offer.getJSONArray("retainedSceneOptions").getJSONObject(picker.getSelectedItemPosition());
+                            inputs.put("retainedSceneObject",scene.getString("object"));
                         }
                         selected.put(handle);
                     }

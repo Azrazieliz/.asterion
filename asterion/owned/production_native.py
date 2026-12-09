@@ -154,10 +154,19 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
             sha256=get(alternate, "/sha256"), filename=filename, construction=var("construction_id"))))
     if encoded is not None or alternate_exports:
         payload = merge(payload, record(exports=exports))
-    return bind(values, record(artifacts=artifacts, objects=array(
-        record(id=var("output_id"), kind=const("Object"), type=const(medium or "owned:" + profile + "-result"), payload=payload),
-        record(id=var("construction_id"), kind=const("Object"), type=const("owned:" + profile + "-construction"), payload=construction)),
-        outputs=array(var("output_id")), construction=var("construction_id"), state=const("unaccepted-candidate")))
+    objects=array(
+        record(id=var("output_id"),kind=const("Object"),type=const(medium or "owned:" + profile + "-result"),payload=payload),
+        record(id=var("construction_id"),kind=const("Object"),type=const("owned:" + profile + "-construction"),payload=construction))
+    if profile=="E03" and encoded is not None and plan.get("kind") in {
+            "native-editable-surface","native-editable-stereo-surface","native-editable-character-surface",
+            "native-editable-depth-task","native-editable-axis-assembly"}:
+        values.append(("scene_reference_id",call("identity",const(namespace),get(inputs,"/seed"),
+            record(scope=var("identity_scope"),role=const("editable-native-scene-reference")))))
+        objects=concat(objects,array(record(id=var("scene_reference_id"),kind=const("Object"),
+            type=const("owned:E03-editable-scene-reference"),payload=record(title=get(inputs,"/instruction",""),
+                construction=var("construction_id"),producer=const(plan["operation"]),representation=const("editable-metric-scene")))))
+    return bind(values,record(artifacts=artifacts,objects=objects,
+        outputs=array(var("output_id")),construction=var("construction_id"),state=const("unaccepted-candidate")))
 
 
 def audio_program(profile, namespace, plan, operations):
@@ -749,6 +758,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-editable-stereo-surface":
         from .geometry_stereo_native import stereo_program
         return stereo_program(namespace,plan,operations)
+    if plan.get("kind") == "native-retained-spatial-scene":
+        from .spatial_retained_scene_native import source_program
+        return source_program(namespace)
     if plan.get("kind") == "native-editable-surface":
         from .geometry_native import surface_program
         return surface_program(namespace, plan, operations)

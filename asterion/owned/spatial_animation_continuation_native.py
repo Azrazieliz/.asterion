@@ -381,7 +381,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         R(index=G(frame,"/index"),duration=G(frame,"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
             V("matches"),"actual-exact-task-retained-spatial-frame"),C(0))))
     payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
-    construction=R(scene=G(state,"/animated"),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
+    construction=R(scene=G(state,"/animated"),retainedE03Scene=G(state,"/scene/nativeRetainedScene",C(None)),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
         spatialEvents=G(state,"/spatialEvents",C(None)),
         correctionSearch=G(state,"/correctionSearch",C([])),
@@ -469,6 +469,9 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                                         Q("eq",Len(G(prior,"/spatial/eventProofs")),Len(G(prior,"/spatial/eventRequirements")))),
                                     T(Q("gt",Len(G(prior,"/spatial/frames")),C(0)),G(prior,"/spatial/eventsReady"),C(True))))))))),G(prior,"/spatial"),
             "authenticated-exact-spatial-trajectory-and-frame-coverage"))),
+        ("retainedE03Pin",G(state,"/scene/nativeRetainedScene",G(state,"/setup/scene/nativeRetainedScene",C(None)))),
+        ("retainedE03Use",T(Both(Q("ne",prior,C(None)),Q("ne",G(V("captured"),"/retainedSceneSource",C(None)),C(None))),
+            Call("retained-scene.renew",G(V("captured"),"/retainedSceneSource"),V("retainedE03Pin")),C(True))),
         ("rasterReady",Both(Q("ne",prior,C(None)),T(Q("eq",G(state,"/schema"),render_schema),
             Both(G(state,"/eventsReady"),Q("eq",Len(G(state,"/frames")),G(state,"/frameCount"))),C(False)))),
         ("archivePending",Both(V("rasterReady"),Q("eq",G(state,"/conventionalScene",C(None)),C(None)))),

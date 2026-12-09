@@ -1,0 +1,84 @@
+"""Direct E03-to-E04 native scene clipping, not a conventional re-import."""
+from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,Map,Merge,Q,R,Require,T,V,Z,ordinary_contract
+from .production_native import scoped_request
+
+ROLE="asterion:spatial/retained-scene"
+SOURCE_OPERATION="inspect/native-retained-scene"
+INPUT="retainedSceneSource"
+OBJECT="retainedSceneObject"
+
+
+def source_contract():
+    contract=ordinary_contract("e03",SOURCE_OPERATION,("object",),("selection",),nullable=("object",))
+    contract["inputs"]["object"]["semantic_id"]=ROLE
+    return contract
+
+
+def source_program(namespace):
+    # A capability receiver must use its *own* query grant; a foreign invoke
+    # on this offer must not read the provider's private store as its owner.
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},
+        "body":R(selection=R(namespace=C(namespace),object=G(I(),"/object",C(None)),requiredQueryAuthority=C(True),
+            objectType=C("owned:E03-construction"),nativePath=C("/payload/asset"),representation=C("editable-metric-scene")))}
+
+
+def slot():
+    return {"id":INPUT,"label":"Saved editable 3D scene","semanticRole":ROLE,"requiresQuery":True,
+        "multiple":False,"required":False,"requiredContract":source_contract(),"nativeRetainedSceneChoice":True}
+
+
+def source_functions():
+    q,handle,r,pin=map(V,("reply","handle","record","pin"))
+    # Legacy files without a catalogue can still be addressed by exact
+    # object. Bounded fallback emits only the identity of each matched row.
+    construction_filter={"op":"and","terms":[
+        {"op":"eq","left":{"path":"/type"},"right":{"literal":"owned:E03-construction"}},
+        {"op":"eq","left":{"path":"/payload/exportVerification/state"},"right":{"literal":"verified-structure"}},
+        {"op":"eq","left":{"path":"/payload/asset/lengthUnit"},"right":{"literal":"m"}}]}
+    def request(**details):
+        return {"op":"native.query","request":scoped_request(handle,kind=C("objects"),limit=C(4),**details)}
+    pinned=Both(Q("eq",G(q,"/namespace"),G(handle,"/namespace")),Q("eq",G(q,"/revision"),G(handle,"/revision")))
+    find=L([
+        ("reply",request(operation=C("scan"),cursor=V("cursor"),filter=C(construction_filter))),
+        ("rows",Require(pinned,Concat(V("seen"),Map(G(q,"/records"),R(id=G(V("item"),"/id")))),"exact live 3D scene discovery scope")),
+    ],T(Q("gt",Len(V("rows")),C(1)),V("rows"),T(G(q,"/complete"),V("rows"),
+        Require(Q("gt",V("remaining"),C(1)),Call("retained-scene.find",handle,G(q,"/next"),V("rows"),Z("sub",V("remaining"),C(1))),
+            "bounded retained-scene search requires an exact saved choice"))))
+    found=V("found")
+    check=Both(pinned,G(q,"/complete"),Q("eq",Len(G(q,"/records")),C(1)))
+    asset=G(r,"/payload/asset")
+    valid=Both(Q("eq",G(r,"/type"),C("owned:E03-construction")),Q("eq",G(r,"/id"),V("object")),
+        Q("eq",G(r,"/payload/exportVerification/state"),C("verified-structure")),
+        Q("eq",G(asset,"/lengthUnit"),C("m")),Q("gt",Len(G(asset,"/components")),C(0)),
+        Q("ne",G(r,"/payload/surfaceProducer",C(None)),C(None)))
+    chosen=L([
+        ("exact",Require(Both(Q("ne",G(handle,"/revision"),C("self")),Q("ne",G(handle,"/revision"),C(None))),
+            C(True),"explicit immutable 3D scene revision")),
+        ("object",T(Q("in",V("object"),C([None,""])),L([
+            ("found",Call("retained-scene.find",handle,C(None),C([]),C(16))),
+        ],G(At(Require(Q("eq",Len(found),C(1)),found,"choose exactly one saved editable 3D scene"),C(0)),"/id")),V("object"))),
+        ("provider",{"op":"native.invoke","request":scoped_request(handle,operation=C(SOURCE_OPERATION),
+            expectedProfile=C("E03"),expectedRequiredContract=C(source_contract()),inputs=R(object=V("object")))}),
+        ("providerPin",Require(Both(Q("eq",G(V("provider"),"/namespace"),G(handle,"/namespace")),
+            Q("eq",G(V("provider"),"/revision"),G(handle,"/revision")),
+            Q("eq",G(V("provider"),"/result/selection/namespace"),G(handle,"/namespace")),
+            Q("eq",G(V("provider"),"/result/selection/object"),V("object")),
+            G(V("provider"),"/result/selection/requiredQueryAuthority")),C(True),"actual signed E03 retained-scene offer")),
+        ("reply",request(operation=C("get"),id=V("object"))),
+        ("record",At(Require(check,G(q,"/records"),"actual scoped saved 3D construction"),C(0))),
+        ("asset",Require(valid,asset,"only the owned exact E03 editable 3D scene with independently reopened structure")),
+    ],R(scene=Merge(V("asset"),R(nativeRetainedScene=R(namespace=G(q,"/namespace"),
+        revision=G(q,"/revision"),object=V("object"),producer=G(r,"/payload/surfaceProducer"),
+        nativeDigest={"op":"digest","domain":"E03-to-E04-native-scene/v1","value":V("asset")},
+        receiverTrainingRequired=C(False),originalRetained=C(True))))))
+    # A matching immutable revision/record keeps the prior verified source
+    # bytes pinned. Recheck only a small authenticated capability on resume.
+    renew=L([
+        ("reply",request(operation=C("get"),id=G(pin,"/object"),pointer=C("/payload/exportVerification/state"))),
+        ("record",At(Require(Both(check,Q("eq",G(q,"/namespace"),G(pin,"/namespace")),
+            Q("eq",G(q,"/revision"),G(pin,"/revision"))),G(q,"/records"),"same live authority for the exact retained scene"),C(0))),
+    ],Require(Both(G(r,"/present"),Q("eq",G(r,"/id"),G(pin,"/object")),Q("eq",G(r,"/value"),C("verified-structure"))),
+        C(True),"saved E03 scene authority changed while animation was suspended"))
+    return {"retained-scene.find":{"parameters":["handle","cursor","seen","remaining"],"body":find},
+        "retained-scene.read":{"parameters":["handle","object"],"body":chosen},
+        "retained-scene.renew":{"parameters":["handle","pin"],"body":renew}}

@@ -193,7 +193,10 @@ impl NativeSession{
         if operation=="prepare"{
             let(source,object,action,mechanism,_)=self.action_task_binding(q,b)?;
             let payload=&object["payload"];let defaults=mechanism["payload"].get("requestDefaults").or_else(||action.get("requestDefaults")).unwrap_or(&payload["inputDefaults"]);
-            let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            let(offers,mut cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            for slot in &mut cooperation{
+                if slot["nativeRetainedSceneChoice"]==true{self.retained_scene_options(slot,b,cancel.clone())?;}
+            }
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
                 "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,"selection":self.view_state["selected"]}});

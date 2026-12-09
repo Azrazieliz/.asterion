@@ -63,6 +63,40 @@ fn vector_card_title(value:&Value,fallback:&str)->String{
 }
 
 impl NativeSession{
+    pub(super) fn retained_scene_options(&self,slot:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
+        if slot["semanticRole"]!="asterion:spatial/retained-scene"||slot["multiple"]!=false||
+            slot["requiresQuery"]!=true{return Err("E_BINDING: actual editable 3D scene selector".into());}
+        let memory=b.limits.memory_bytes;let mut retained=0u64;
+        for offer in slot["offers"].as_array_mut().ok_or("E_TYPE: saved editable 3D scene offers")?{
+            let mut options=Vec::new();let mut unique=BTreeSet::new();
+            let mut q=cooperation_handle(offer);
+            q["operation"]=json!("scan");q["kind"]=json!("objects");q["limit"]=json!(8);
+            q["filter"]=json!({"op":"eq","left":{"path":"/type"},"right":{"literal":"owned:E03-editable-scene-reference"}});
+            for _ in 0..8{
+                let available=memory.checked_sub(retained).ok_or("E_LIMIT: retained 3D result choices")?;
+                let response=b.with_memory_cap(available,|b|self.query_metered_retained(&q,b,cancel.clone(),"local"))?;
+                let extent=crate::native_program::value_bytes(&response,available,0)?;
+                for row in response["records"].as_array().ok_or("E_TYPE: saved editable 3D results")?{
+                    b.charge(1,0)?;
+                    let item=&row["payload"];
+                    if item["representation"]!="editable-metric-scene"{continue;}
+                    let Some(id)=item["construction"].as_str().filter(|id|id.starts_with(&format!("{}:",offer["namespace"].as_str().unwrap_or(""))))
+                        else{continue;};
+                    if !unique.contains(id){
+                        retained=retained.checked_add(2048+id.len()as u64).filter(|v|v.checked_add(extent).is_some_and(|n|n<=memory))
+                            .ok_or("E_LIMIT: actual retained scene result options")?;
+                        unique.insert(id.to_owned());
+                        options.push(json!({"object":id,"title":vector_card_title(&item["title"],&format!("Saved editable scene {}",options.len()+1))}));
+                    }
+                }
+                if response["complete"]==true{break;}
+                q["cursor"]=response["next"].clone();
+            }
+            offer["retainedSceneOptions"]=json!(options);
+        }
+        Ok(())
+    }
+
     fn vector_result_options(&self,slot:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
         if slot["semanticRole"]!="asterion:artwork/planar-drawing-source"||slot["multiple"]!=false
             ||slot["requiresQuery"]!=true{return Err("E_BINDING: native editable-vector result selection".into());}
@@ -312,6 +346,7 @@ impl NativeSession{
             let(offers,mut cooperation)=self.action_cooperation(payload,b,&cancel)?;
             for slot in &mut cooperation{
                 if slot["nativeVectorResultChoice"]==true{self.vector_result_options(slot,b,cancel.clone())?;}
+                if slot["nativeRetainedSceneChoice"]==true{self.retained_scene_options(slot,b,cancel.clone())?;}
             }
             let mut controls=payload["parameterControls"].clone();
             if payload["nativeVectorPrevious"]==true{
