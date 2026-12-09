@@ -277,13 +277,15 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     let mut xflux=vec![[[0.;4];2];horizontal];let mut zflux=vec![[[0.;4];2];vertical];
     let mut updated=vec![[0.;4];n];
     let energy_policy=energy::Policy::read(config,bed,gravity,area)?;
+    let momentum_domain=momentum::Domain{bed,barriers:Some(baffles),rows,columns,spacing:[dx,dz],wrapped,gravity,drag};
     loop{
-        let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy)=b.with_live_scope(|b|->Result<_>{
+        let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy,momentum)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
             let mut residual=[0f64;2];
             let mut energy=energy_policy.map(energy::Policy::ledger);
+            let mut momentum=momentum::Ledger::read(config,2)?;
             let mut reaction=[interval::Range::exact(0.);2];
             let mut crest_reaction=[interval::Range::exact(0.);2];
             let mut crest_transport=[[interval::Range::exact(0.);2];2];
@@ -350,6 +352,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         updated[at]=q;
                     }}
                     if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
+                    if let Some(ledger)=&mut momentum{ledger.observe(&water,&updated,&momentum_domain,dt,[ax,az],b,c)?;}
                     for solid in baffles.values(){
                         b.charge(16,c)?;
                         if solid.allows_overflow{continue;}
@@ -385,13 +388,14 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 if !error.defined{return Err("E_NUMERIC: closed rectangular grid liquid seam".into());}
                 seam[k]=seam[k].max(error.low.abs().max(error.high.abs()));
             }}
-            Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt)))
+            Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt),
+                momentum.map_or(Value::Null,momentum::Ledger::receipt)))
         })?;
         if !periodic||(0..4).all(|k|seam[k]<=tolerance[k]){
             for frame in &frames{let size=super::super::held(frame,b,c)?;b.reserve(size)?;}
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
-                "mechanicalEnergy":energy,"stationaryOriginalBaffleFaces":baffles.len(),"independentlyRecountedLiquidCompartments":groups,
+                "mechanicalEnergy":energy,"independentMomentum":momentum,"stationaryOriginalBaffleFaces":baffles.len(),"independentlyRecountedLiquidCompartments":groups,
                 "observedCompartmentVolumeAndTracerResidualCubicMetres":partition_residual,
                 "stationaryBaffleReactionImpulsePerDensity":[[reaction[0].low,reaction[0].high],[reaction[1].low,reaction[1].high]],
                 "baffleReactionScope":"published cycle only; fixed no-through-flow faces only",
@@ -415,7 +419,9 @@ mod future_grid_channel_fixtures{
         let config=json!({"grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1",
                 "rows":2,"columns":2,"maximumPlanarCellBindingErrorMetres":0.001,"accelerationAcrossMetresPerSecondSquared":[0.]},
             "boundary":"reflecting","minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,
-            "linearDragPerSecond":0.,"courantLimit":0.4,"maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+            "linearDragPerSecond":0.,"courantLimit":0.4,
+            "momentumVerification":{"schema":"asterion.native-shallow-liquid-momentum-policy/1",
+                "maximumMomentumResidualPerDensityPerSubstep":1e-9},"maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
             "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,"maximumPeriodicDyeDifference":1e-6,
             "accelerationMetresPerSecondSquared":[0.],"initialState":[[0.25,0.,0.125,0.03],[0.25,0.,0.125,0.03],
                 [0.125,0.,0.,0.],[0.125,0.,0.,0.]]});
@@ -425,6 +431,8 @@ mod future_grid_channel_fixtures{
         assert!(frames[0]["state"][2][2].as_f64().unwrap()>0.);
         assert!(frames[0]["state"][2][3].as_f64().unwrap()>0.);
         assert!(evidence["observedVolumeAndTracerResidualCubicMetres"][0].as_f64().unwrap()<1e-8);
+        assert_eq!(evidence["independentMomentum"]["axes"],2);
+        assert_eq!(evidence["independentMomentum"]["observedSubsteps"],evidence["verifiedSubsteps"]);
     }
     #[test]
     fn verified_static_panel_blocks_mass_and_dye_in_the_actual_flux(){

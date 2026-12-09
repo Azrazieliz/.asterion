@@ -21368,7 +21368,9 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "e1988f73cdf42b1a3ab680184ed024d736d924f2",
+      "current_verified_checkpoint_before_source_update": "172a72449cc542106f9b9abab1b0bb3e5cffe99d",
+      "verified_native_rational_body_projection_in_both_conventional_alternatives": "172a72449cc542106f9b9abab1b0bb3e5cffe99d",
+      "independent_native_shallow_liquid_momentum": "Source observer reconstructs bed and wall reaction, drag and body drive from actual independently read native liquid states. The result gates the E04 solver and survives authenticated numeric windows; no moving solid coupling is claimed.",
       "exact_rational_character_appearance_authority": "e72cbe5d9c8002fae20f1c906c83b9d1133548ce",
       "per_pose_exact_native_optical_seam_incidence": "f630facfac579bdfa217b0ec64a06c32872571b5",
       "jointly_verified_exact_rational_character_seams": "e1988f73cdf42b1a3ab680184ed024d736d924f2",
@@ -21476,6 +21478,7 @@
       "native/src/owned_mechanics_impact_friction.rs",
       "native/src/owned_mechanics_fluid.rs",
       "native/src/owned_mechanics_fluid_grid.rs",
+      "native/src/owned_mechanics_fluid_momentum.rs",
       "native/src/owned_character_semantic_regions.rs",
       "native/src/owned_character_equipment_membership.rs",
       "native/src/owned_skin_cap_direct.rs",

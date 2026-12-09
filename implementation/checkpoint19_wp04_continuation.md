@@ -4126,3 +4126,16 @@ non-dyadic joined corner, tolerance rejection, and a forged display.
 The same proof now runs at the common independent-body conventional
 encoder entry point. An unstitched rational component cannot bypass
 the gate by exporting through its ordinary alternative.
+
+### Independent shallow-liquid momentum balance
+
+The signed E04 fluid profile can now independently check momentum
+after every actual solver substep, for a channel or both grid axes.
+The observer does not take fluxes or drag coefficients from the
+solver output. It reconstructs net pressure at bed steps, reflecting
+walls and original fixed crests from the input state, then encloses
+drag and body drive over the observed step. A residual exceeding
+the signed grant rejects the actual state. Directional impulse and
+residual evidence survive staged recovery. Future fixtures exercise
+real solver streams, the restart path and a mutated output. This
+does not claim moving-solid feedback or arbitrary free-surface flow.

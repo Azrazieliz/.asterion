@@ -1,0 +1,215 @@
+//! Independent spatially integrated shallow-liquid momentum balance. The
+//! observer never reads the producer's face fluxes or its damping factors.
+//! Shared internal convective flux cancels algebraically; the unbalanced
+//! terms are reconstructed from original geometry, depths and velocities.
+use super::{grid::BarrierMap,interval::{self,Range},real,Budget,Result,Value};
+use serde_json::json;
+use std::sync::atomic::AtomicBool;
+
+const POLICY:&str="asterion.native-shallow-liquid-momentum-policy/1";
+const RECEIPT:&str="asterion.native-shallow-liquid-momentum-observation/1";
+pub(super) struct Domain<'a>{
+    pub bed:&'a[f64],pub barriers:Option<&'a BarrierMap>,pub rows:usize,pub columns:usize,
+    pub spacing:[f64;2],pub wrapped:bool,pub gravity:f64,pub drag:f64,
+}
+pub(super) struct Ledger{
+    allowance:f64,axes:usize,steps:u64,residual:[f64;2],boundary:[Range;2],drag:[Range;2],drive:[Range;2],change:[Range;2],
+}
+fn interval_json(v:Range)->[f64;2]{[v.low,v.high]}
+fn scalar(v:f64)->Range{Range::exact(v)}
+impl Ledger{
+    pub(super) fn read(config:&Value,axes:usize)->Result<Option<Self>>{
+        let Some(v)=config.get("momentumVerification")else{return Ok(None)};
+        if v["schema"]!=POLICY||v.as_object().is_none_or(|m|m.len()!=2)||!(1..=2).contains(&axes){
+            return Err("E_SCOPE: exact signed independent shallow-liquid momentum policy".into());
+        }
+        let allowance=real(&v["maximumMomentumResidualPerDensityPerSubstep"])?;
+        if allowance<=0.{return Err("E_SCOPE: positive actual shallow-liquid momentum residual".into());}
+        Ok(Some(Self{allowance,axes,steps:0,residual:[0.;2],boundary:[scalar(0.);2],drag:[scalar(0.);2],
+            drive:[scalar(0.);2],change:[scalar(0.);2]}))
+    }
+    pub(super) fn observe<const N:usize>(&mut self,before:&[[f64;N]],after:&[[f64;N]],domain:&Domain<'_>,dt:f64,
+        acceleration:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if before.len()!=after.len()||domain.bed.len()!=before.len()||domain.rows.checked_mul(domain.columns)!=Some(before.len())
+            ||domain.columns==0||domain.rows==0||N!=(if self.axes==1{3}else{4}){
+            return Err("E_BINDING: exact independent liquid momentum domain incidence".into());
+        }
+        let area=scalar(domain.spacing[0]).mul(scalar(domain.spacing[1]));
+        let mut initial=[scalar(0.);2];let mut final_momentum=[scalar(0.);2];let mut mass=scalar(0.);
+        for (prior,next) in before.iter().zip(after){
+            b.charge(144,c)?;
+            mass=mass.add(scalar(prior[0]));
+            for k in 0..self.axes{
+                let i=if k==0{1}else{3};
+                initial[k]=initial[k].add(scalar(prior[i]));
+                final_momentum[k]=final_momentum[k].add(scalar(next[i]));
+            }
+        }
+        let (decay,impulse)=decay_and_drive(domain.drag,dt,b,c)?;
+        for k in 0..self.axes{
+            let net=spatial_boundary(before,domain,k,b,c)?.mul(scalar(dt)).mul(scalar(domain.spacing[1-k]));
+            let old=initial[k].mul(area);
+            let advected=old.add(net);
+            let damped=advected.mul(decay);
+            let drive=impulse.mul(scalar(acceleration[k])).mul(mass.mul(area));
+            let expected=damped.add(drive);
+            let observed=final_momentum[k].mul(area);
+            let residual=observed.sub(expected);
+            if !residual.defined||residual.low< -self.allowance||residual.high>self.allowance{
+                return Err("E_EVIDENCE: actual shallow-liquid momentum does not balance independently reconstructed boundary, drag and drive forces".into());
+            }
+            self.residual[k]=self.residual[k].max(residual.low.abs().max(residual.high.abs()));
+            let applied_drag=advected.mul(decay.sub(scalar(1.)));
+            self.boundary[k]=self.boundary[k].add(net);
+            self.drag[k]=self.drag[k].add(applied_drag);
+            self.drive[k]=self.drive[k].add(drive);
+            self.change[k]=self.change[k].add(observed.sub(old));
+            if [self.boundary[k],self.drag[k],self.drive[k],self.change[k]].iter().any(|v|!v.defined){
+                return Err("E_NUMERIC: independently accumulated real liquid momentum terms".into());
+            }
+        }
+        self.steps=self.steps.checked_add(1).ok_or("E_LIMIT: independent liquid momentum substeps")?;
+        Ok(())
+    }
+    pub(super) fn receipt(self)->Value{
+        json!({"schema":RECEIPT,"units":"m4/s per liquid density","axes":self.axes,"observedSubsteps":self.steps,
+            "allowedResidualPerDensityPerSubstep":self.allowance,"maximumObservedResidualPerDensity":self.residual[..self.axes],
+            "boundaryAndBedImpulsePerDensity":self.boundary[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>(),
+            "dragImpulsePerDensity":self.drag[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>(),
+            "bodyDriveImpulsePerDensity":self.drive[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>(),
+            "observedMomentumChangePerDensity":self.change[..self.axes].iter().copied().map(interval_json).collect::<Vec<_>>()})
+    }
+}
+fn decay_and_drive(drag:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
+    if dt<=0.||drag<0.{return Err("E_SCOPE: actual signed liquid damping duration".into());}
+    if drag==0.{return Ok((scalar(1.),scalar(dt)));}
+    let x=scalar(drag).mul(scalar(dt));
+    let decay=interval::exp_range(x.neg(),b,c)?;
+    // The integrated constant drive uses an enclosing series at small x
+    // rather than subtracting nearly equal rounded exponential values.
+    let integral=if x.defined&&x.high<=0.5{
+        let mut term=scalar(1.);let mut sum=term;
+        for n in 1..=24{
+            b.charge(16,c)?;term=term.mul(x.neg()).div(scalar(f64::from(n+1)));sum=sum.add(term);
+        }
+        let tail=term.mul(x).div(scalar(26.));
+        let error=tail.low.abs().max(tail.high.abs());
+        sum.add(Range::interval(-error,error)).mul(scalar(dt))
+    }else{scalar(1.).sub(decay).div(scalar(drag))};
+    if !integral.defined||!decay.defined{return Err("E_NUMERIC: independent liquid drag and drive integration".into());}
+    Ok((decay,integral))
+}
+fn reflected_pressure(h:f64,q:f64,g:f64,upper:bool,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if h==0.&&q==0.{return Ok(scalar(0.));}
+    if h<=0.{return Err("E_EVIDENCE: independent reflecting boundary cannot hold dry momentum".into());}
+    let depth=scalar(h);let discharge=scalar(q);
+    let velocity=discharge.div(depth);
+    let speed=Range::interval(if velocity.low<=0.&&velocity.high>=0.{0.}else{velocity.low.abs().min(velocity.high.abs())},
+        velocity.low.abs().max(velocity.high.abs())).add(interval::sqrt_range(scalar(g).mul(depth),b,c)?);
+    let dynamic=discharge.mul(speed);
+    Ok(discharge.square().div(depth).add(scalar(g).mul(depth.square()).mul(scalar(0.5)))
+        .add(if upper{dynamic}else{dynamic.neg()}))
+}
+fn hydrostatic_net(a:f64,z:f64,beds:[f64;2],crest:f64,g:f64)->Range{
+    if beds==[crest;2]{return scalar(0.);}
+    let deficit=|h:f64,bed:f64|{
+        let depth=scalar(h);
+        let projected=depth.add(scalar(bed).sub(scalar(crest)));
+        let still_wet=Range::interval(projected.low.max(0.),projected.high.max(0.));
+        depth.square().sub(still_wet.square())
+    };
+    scalar(g).mul(scalar(0.5)).mul(deficit(z,beds[1]).sub(deficit(a,beds[0])))
+}
+fn spatial_boundary<const N:usize>(states:&[[f64;N]],d:&Domain<'_>,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let q=if axis==0{1}else{3};
+    let (lines,length,stride,line_stride)=if axis==0{(d.rows,d.columns,1,d.columns)}else{(d.columns,d.rows,d.columns,1)};
+    let mut summed=scalar(0.);
+    for line in 0..lines{
+        b.charge(32,c)?;
+        let first=line*line_stride;let last=first+(length-1)*stride;
+        let net=if d.wrapped{
+            hydrostatic_net(states[last][0],states[first][0],[d.bed[last],d.bed[first]],d.bed[last].max(d.bed[first]),d.gravity)
+        }else{
+            reflected_pressure(states[first][0],states[first][q],d.gravity,false,b,c)?
+                .sub(reflected_pressure(states[last][0],states[last][q],d.gravity,true,b,c)?)
+        };
+        summed=summed.add(net);
+        for i in 0..length-1{
+            b.charge(112,c)?;
+            let a=first+i*stride;let z=a+stride;
+            let beds=[d.bed[a],d.bed[z]];let depths=[states[a][0],states[z][0]];
+            let net=if let Some(solid)=d.barriers.and_then(|m|m.get(&(axis,a))){
+                let wall=|b:&mut Budget|->Result<Range>{
+                    Ok(reflected_pressure(depths[1],states[z][q],d.gravity,false,b,c)?
+                        .sub(reflected_pressure(depths[0],states[a][q],d.gravity,true,b,c)?))
+                };
+                if !solid.allows_overflow{wall(b)?}else{
+                    let heads=[scalar(beds[0]).add(scalar(depths[0])),scalar(beds[1]).add(scalar(depths[1]))];
+                    let crest=||hydrostatic_net(depths[0],depths[1],beds,beds[0].max(beds[1]).max(solid.top),d.gravity);
+                    if heads.iter().all(|x|x.defined&&x.high<=solid.top){wall(b)?}
+                    else if heads.iter().any(|x|x.defined&&x.low>solid.top){crest()}
+                    else{
+                        let a=wall(b)?;let z=crest();
+                        if !a.defined||!z.defined{return Err("E_NUMERIC: independent liquid crest momentum transition".into());}
+                        Range::interval(a.low.min(z.low),a.high.max(z.high))
+                    }
+                }
+            }else{hydrostatic_net(depths[0],depths[1],beds,beds[0].max(beds[1]),d.gravity)};
+            summed=summed.add(net);
+        }
+    }
+    if !summed.defined{return Err("E_NUMERIC: independently reconstructed actual liquid momentum boundary".into());}
+    Ok(summed)
+}
+pub(super) fn merge(first:&mut Value,last:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if first.is_null()&&last.is_null(){return Ok(());}
+    if first["schema"]!=RECEIPT||last["schema"]!=RECEIPT||first["axes"]!=last["axes"]
+        ||first["allowedResidualPerDensityPerSubstep"]!=last["allowedResidualPerDensityPerSubstep"]{
+        return Err("E_BINDING: unchanged independent liquid momentum scope on resumption".into());
+    }
+    let axes=super::size(&first["axes"])?;
+    if !(1..=2).contains(&axes){return Err("E_BINDING: retained independent liquid momentum axes".into());}
+    let first_count=first["observedSubsteps"].as_u64().ok_or("E_BINDING: prior liquid momentum work receipt")?;
+    let last_count=last["observedSubsteps"].as_u64().ok_or("E_BINDING: next liquid momentum work receipt")?;
+    first["observedSubsteps"]=json!(first_count.checked_add(last_count).ok_or("E_LIMIT: aggregate independent liquid momentum work")?);
+    for i in 0..axes{
+        b.charge(256,c)?;
+        let residual="maximumObservedResidualPerDensity";
+        let upper=real(&first[residual][i])?.max(real(&last[residual][i])?);
+        if upper>real(&first["allowedResidualPerDensityPerSubstep"])?{
+            return Err("E_EVIDENCE: retained independent liquid momentum residual exceeds signed grant".into());
+        }
+        first[residual][i]=json!(upper);
+        for name in ["boundaryAndBedImpulsePerDensity","dragImpulsePerDensity","bodyDriveImpulsePerDensity","observedMomentumChangePerDensity"]{
+            let interval=|v:&Value|->Result<Range>{
+                let v=v.as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual directed liquid momentum receipt")?;
+                Ok(Range::interval(real(&v[0])?,real(&v[1])?))
+            };
+            let sum=interval(&first[name][i])?.add(interval(&last[name][i])?);
+            if !sum.defined{return Err("E_BINDING: bounded cumulative independent liquid momentum receipt".into());}
+            first[name][i]=json!(interval_json(sum));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn independently_computes_known_periodic_two_axis_drive_and_rejects_altered_actual_state(){
+        let policy=json!({"momentumVerification":{"schema":POLICY,"maximumMomentumResidualPerDensityPerSubstep":1e-10}});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let domain=Domain{bed:&[0.;4],barriers:None,rows:2,columns:2,spacing:[1.,1.],wrapped:true,gravity:8.,drag:0.};
+        let before=[[0.5,0.,0.,0.];4];let after=[[0.5,0.25,0.,-0.125];4];
+        let mut observation=Ledger::read(&policy,2).unwrap().unwrap();
+        observation.observe(&before,&after,&domain,0.25,[2.,-1.],&mut b,&c).unwrap();
+        let receipt=observation.receipt();
+        assert_eq!(receipt["boundaryAndBedImpulsePerDensity"],json!([[0.,0.],[0.,0.]]));
+        assert!(real(&receipt["bodyDriveImpulsePerDensity"][0][0]).unwrap()>0.99);
+        assert!(real(&receipt["bodyDriveImpulsePerDensity"][1][1]).unwrap()< -0.499);
+        let mut altered=after;altered[1][3]+=0.01;
+        let mut observation=Ledger::read(&policy,2).unwrap().unwrap();
+        assert!(observation.observe(&before,&altered,&domain,0.25,[2.,-1.],&mut b,&c).is_err());
+    }
+}

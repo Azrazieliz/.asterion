@@ -9,6 +9,9 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         if before[key]!=win[key]{return Err("E_BINDING: resumed liquid topology or source profile changed".into());}
     }
     energy::merge(&mut before["mechanicalEnergy"],&win["mechanicalEnergy"])?;
+    if !(before["independentMomentum"].is_null()&&win["independentMomentum"].is_null()){
+        momentum::merge(&mut before["independentMomentum"],&win["independentMomentum"],b,c)?;
+    }
     for key in ["observedVolumeAndTracerResidualCubicMetres","observedCompartmentVolumeAndTracerResidualCubicMetres"]{
         if before[key].is_null()&&win[key].is_null(){continue;}
         for i in 0..2{
@@ -184,6 +187,8 @@ mod future_source_window_fixtures{
                 "minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":1.,"gravityMetresPerSecondSquared":8.,
                 "linearDragPerSecond":0.125,"courantLimit":0.3,"accelerationMetresPerSecondSquared":[0.,0.2],
                 "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+                "momentumVerification":{"schema":"asterion.native-shallow-liquid-momentum-policy/1",
+                    "maximumMomentumResidualPerDensityPerSubstep":1e-9},
                 "energyVerification":{"schema":"asterion.native-shallow-liquid-energy-policy/1",
                     "maximumAdvectionEnergyIncreasePerDensityPerSubstep":1e-7,"maximumCumulativeAdvectionEnergyIncreasePerDensity":1e-6},
                 "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,
@@ -213,6 +218,10 @@ mod future_source_window_fixtures{
         assert_eq!(final_stage["conservation"]["mechanicalEnergy"]["observedSubsteps"],
             whole["conservation"]["mechanicalEnergy"]["observedSubsteps"]);
         assert!(final_stage["conservation"]["mechanicalEnergy"]["driveEnergyChangePerDensity"].is_array());
+        let momentum=&final_stage["conservation"]["independentMomentum"];
+        assert_eq!(momentum["observedSubsteps"],whole["conservation"]["independentMomentum"]["observedSubsteps"]);
+        assert_eq!(momentum["observedSubsteps"],final_stage["conservation"]["verifiedSubsteps"]);
+        assert!(real(&momentum["bodyDriveImpulsePerDensity"][0][0]).unwrap()>0.);
         let mut changed=restart;changed["source"]["channel"]["accelerationMetresPerSecondSquared"][1]=json!(0.4);
         assert!(run(&changed,&c).is_err());
     }
