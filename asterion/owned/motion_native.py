@@ -72,7 +72,12 @@ def mechanical_schema(limits):
         object_schema({"schema":{"const":"asterion.native-co-rotating-face-material-coulomb/1"},
             "transport":{"const":"reopen-actual-support-material-point"},"id":label,
             "localNormalAxis":{"enum":[0,1,2]},"localNormalSign":{"enum":[-1,1]},
-            "worldRotationAxis":{"enum":[0,1,2]},"parameterEvidence":arr(label,limits["evidence"],1)})]}
+            "worldRotationAxis":{"enum":[0,1,2]},"parameterEvidence":arr(label,limits["evidence"],1)}),
+        object_schema({"schema":{"const":"asterion.native-independent-rotating-pivot-face-coulomb/1"},
+            "transport":{"const":"reopen-actual-support-material-point"},"id":label,
+            "localNormalAxis":{"enum":[0,1,2]},"localNormalSign":{"enum":[-1,1]},
+            "worldRotationAxis":{"enum":[0,1,2]},"bodyWorldRotationAxis":{"enum":[0,1,2]},
+            "parameterEvidence":arr(label,limits["evidence"],1)})]}
     friction=object_schema({"basis":{"const":"orthonormal-material-displacement"},"unit":label,"frame":friction_frame,
         "basisRoots":arr(arr(node,3,3),2,2),"normalRoots":arr(node,3,3),"displacementRoots":arr(node,3,3),"normalOffsetRoot":node,
         "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive,

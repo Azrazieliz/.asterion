@@ -7,7 +7,11 @@ pub(super) struct Carrier<'a>{
     pub locals:[[&'a Value;3];6],
     pub matrix:[[&'a Value;3];3],
     pub angle:&'a Value,
+    body:Option<IndependentBody<'a>>,
 }
+#[derive(Clone,Copy)]
+struct IndependentBody<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],offsets:[[&'a Value;3];3],focal:usize}
+type MotionBounds=([Range;3],Range,Option<([Range;2],Range)>);
 type Parts<'a>=([[&'a Value;3];3],[&'a Value;3],[&'a Value;3]);
 
 fn parts<'a>(point:[&'a Value;3],b:&mut Budget,c:&AtomicBool)->Result<Parts<'a>>{
@@ -40,27 +44,83 @@ fn prescribed(e:&Value,depth:usize,limits:[usize;2],count:&mut usize,b:&mut Budg
     }
     Ok(true)
 }
+fn equal_frame(matrix:[[&Value;3];3],shift:[&Value;3],other:[[&Value;3];3],delta:[&Value;3],
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for (a,z) in matrix.iter().flatten().chain(shift.iter()).zip(other.iter().flatten().chain(delta.iter())){
+        let work=super::held(a,b,c)?.checked_add(super::held(z,b,c)?).ok_or("E_LIMIT: actual rotating pose binding")?;
+        b.charge(work,c)?;
+        if a!=z{return Ok(false);}
+    }
+    Ok(true)
+}
+fn valid_angle(angle:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let mut count=0;
+    if !prescribed(angle,0,[super::size(&program["maximumExpressionDepth"])?,super::size(&program["maximumExpressionNodes"])?],&mut count,b,c)?{
+        return Err("E_SCOPE: independently prescribed source rotation, not a fictitious configuration-dependent gauge".into());
+    }
+    Ok(())
+}
+fn literal_zero(term:&Value)->bool{
+    if term["op"]=="constant"{term["value"].as_f64()==Some(0.)}else{term.as_f64()==Some(0.)}
+}
 impl<'a> Carrier<'a>{
-    pub fn read(points:[[&'a Value;3];6],chart:Chart,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        let rotation=chart.rotation_axis.ok_or("E_BINDING: actual co-rotating chart axis")?;
-        let (matrix,shift,first)=parts(points[0],b,c)?;
+    pub fn read(points:[[&'a Value;3];6],chart:Chart,point_side:usize,focal:usize,program:&Value,
+        b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let rotation=chart.rotation_axis.ok_or("E_BINDING: actual rotating support chart axis")?;
+        let face=3*(1-point_side);
+        let (matrix,shift,first)=parts(points[face],b,c)?;
         let angle=super::collision::exact_contact_rotation_angle(matrix,rotation,b,c)?
-            .ok_or("E_BINDING: one original proper co-rotation must drive the complete finite source pair")?;
-        let mut count=0;
-        if !prescribed(angle,0,[super::size(&program["maximumExpressionDepth"])?,super::size(&program["maximumExpressionNodes"])?],&mut count,b,c)?{
-            return Err("E_SCOPE: independently prescribed carrier rotation, not a fictitious configuration-dependent gauge".into());
-        }
+            .ok_or("E_BINDING: actual original support needs its proper source rotation")?;
+        valid_angle(angle,program,b,c)?;
         let mut locals=[first;6];
-        for (i,point) in points.into_iter().enumerate().skip(1){
-            let (other,delta,local)=parts(point,b,c)?;
-            for (a,z) in matrix.iter().flatten().chain(shift.iter()).zip(other.iter().flatten().chain(delta.iter())){
-                let work=super::held(a,b,c)?.checked_add(super::held(z,b,c)?).ok_or("E_LIMIT: actual shared carrier binding")?;
-                b.charge(work,c)?;
-                if a!=z{return Err("E_BINDING: all six original world vertices must share the same signed proper carrier".into());}
+        for k in 1..3{
+            let (other,delta,local)=parts(points[face+k],b,c)?;
+            if !equal_frame(matrix,shift,other,delta,b,c)?{
+                return Err("E_BINDING: all actual support vertices must share the verified proper rotating pose".into());
             }
-            locals[i]=local;
+            locals[face+k]=local;
         }
-        Ok(Self{locals,matrix,angle})
+        let point=3*point_side;
+        let body=if let Some(body_axis)=chart.body_rotation_axis{
+            // T_body is the actual moving focal point P expressed in the
+            // actual support pose. Its original transform is not inferred
+            // from a sampled point, and its actual material coordinate is
+            // free to move over the whole original support triangle.
+            let (body_matrix,pivot,offset)=parts(points[point+focal],b,c)?;
+            if !offset.into_iter().all(literal_zero){
+                return Err("E_BINDING: independently rotating body's actual contact vertex must be its signed material pivot".into());
+            }
+            let (pivot_matrix,pivot_shift,local_pivot)=parts(pivot,b,c)?;
+            if !equal_frame(matrix,shift,pivot_matrix,pivot_shift,b,c)?{
+                return Err("E_BINDING: actual body pivot must be bound to the support's original proper coordinate transform".into());
+            }
+            let body_angle=super::collision::exact_contact_rotation_angle(body_matrix,body_axis,b,c)?
+                .ok_or("E_BINDING: actual body needs its own proper world rotation")?;
+            valid_angle(body_angle,program,b,c)?;
+            let mut offsets=[offset;3];
+            for k in 0..3{
+                let (other,delta,actual)=parts(points[point+k],b,c)?;
+                if !equal_frame(body_matrix,pivot,other,delta,b,c)?{
+                    return Err("E_BINDING: all actual body corners must share its own proper pose about the same moving pivot".into());
+                }
+                offsets[k]=actual;
+                // Only the focal row is consumed as local geometry in
+                // contact. Non-focal opening bounds come from the real
+                // independently rotating original world offsets below.
+                locals[point+k]=local_pivot;
+            }
+            Some(IndependentBody{angle:body_angle,matrix:body_matrix,offsets,focal})
+        }else{
+            for k in 0..3{
+                let (other,delta,local)=parts(points[point+k],b,c)?;
+                if !equal_frame(matrix,shift,other,delta,b,c)?{
+                    return Err("E_BINDING: all actual co-rotating body vertices must share the support's signed proper carrier".into());
+                }
+                locals[point+k]=local;
+            }
+            None
+        };
+        Ok(Self{locals,matrix,angle,body})
     }
     pub fn tangent_binding(&self,basis:[&[Value];2],chart:Chart,b:&mut Budget,c:&AtomicBool)->Result<()>{
         for r in 0..2{
@@ -78,14 +138,41 @@ impl<'a> Carrier<'a>{
         }
         Ok(())
     }
-    pub fn observe(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)->Result<Option<([Range;3],Range)>>{
+    pub fn observe(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)->Result<Option<MotionBounds>>{
+        let changes=|rate:Range|rate.defined&&(rate.low>0.||rate.high<0.);
         let (_,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-        if !rate.defined||rate.low<=0.&&rate.high>=0.{return Ok(None);}
+        if !changes(rate){return Ok(None);}
         let mut normal=[Range::exact(0.);3];
         for (i,row) in self.matrix.iter().enumerate(){
             normal[i]=interval::evaluate(row[chart.axis],state,program,b,c)?.mul(Range::exact(chart.sign));
             if !normal[i].defined{return Ok(None);}
         }
-        Ok(Some((normal,rate)))
+        let independent=if let Some(body)=self.body{
+            let (_,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+            if !changes(body_rate)||chart.body_rotation_axis==chart.rotation_axis&&!changes(body_rate.sub(rate)){
+                return Ok(None);
+            }
+            let mut angles=[[Range::exact(0.);3];3];
+            for (i,row) in body.matrix.iter().enumerate(){for (j,term) in row.iter().enumerate(){
+                angles[i][j]=interval::evaluate(term,state,program,b,c)?;
+            }}
+            // n_support_world · R_body_world · (original_corner − pivot).
+            // This is a true separating half-space test for the complete
+            // independent body triangle. Shared support-frame arithmetic
+            // must not supply these two non-focal margins.
+            let direction=std::array::from_fn::<_,3,_>(|j|(0..3).fold(Range::exact(0.),|sum,i|sum.add(normal[i].mul(angles[i][j]))));
+            let mut margins=[Range::exact(0.);2];
+            for k in 0..2{
+                let offset=body.offsets[(body.focal+1+k)%3];
+                for (i,term) in offset.into_iter().enumerate(){
+                    b.charge(8,c)?;
+                    let x=interval::evaluate(term,state,program,b,c)?;
+                    margins[k]=margins[k].add(direction[i].mul(x));
+                }
+                if !margins[k].defined||margins[k].low<=0.{return Ok(None);}
+            }
+            Some((margins,body_rate))
+        }else{None};
+        Ok(Some((normal,rate,independent)))
     }
 }

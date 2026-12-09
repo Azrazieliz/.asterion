@@ -1388,6 +1388,7 @@ pub(super) use anchored_edge_contact::{fixed_friction_frame,fixed_oriented_norma
 pub(super) const FINITE_EDGE_CROSS_KIND:&str="exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector";
 pub(super) const FINITE_EDGE_COULOMB_KIND:&str="exact-coulomb-crossed-sliding-edges-with-uniform-material-translation";
 pub(super) const FINITE_CLOCK_FOCAL_KIND:&str="exact-vertex-on-open-face-reduced-over-retained-source-clock";
+pub(super) const FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND:&str="exact-sliding-pivot-on-independently-rotating-finite-body-and-face";
 pub(super) const FINITE_ROTATING_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-co-rotating-material-face";
 pub(super) const FINITE_OBLIQUE_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-moving-fixed-normal-material-face";
 pub(super) const FINITE_CARTESIAN_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-moving-cartesian-material-face";
@@ -1655,7 +1656,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             let point=sources[id]["position"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual rotating source surface vertex")?;
             positions[i]=[&point[0],&point[1],&point[2]];
         }
-        let carrier=super::rotating_face::Carrier::read(positions,chart,program,b,c)?;
+        let Some((point_side,focal,_))=law.and_then(vertex_face_anchors)else{
+            return Err("E_BINDING: original rotating face must expose its actual focal source vertex".into());
+        };
+        let carrier=super::rotating_face::Carrier::read(positions,chart,point_side,focal,program,b,c)?;
         let model=correlated_narrow::Source::read_bound_positions(carrier.locals,size(&program["maximumExpressionDepth"])?,b,c)?;
         model.map(|model|(carrier,model))
     }else{None};
@@ -2022,20 +2026,24 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                     let state=interval::State{coordinate:&coordinate,velocity:&velocity,
                                         time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
                                     let found=b.with_live_scope(|b|{
-                                        let witness=|cell:&correlated_narrow::Cell,model:&correlated_narrow::Source<'_>,b:&mut Budget|
+                                        let witness=|cell:&correlated_narrow::Cell,model:&correlated_narrow::Source<'_>,actual_body_opening:Option<[Range;2]>,b:&mut Budget|
                                             ->Result<Option<([Range;2],[Range;3],Vec<Range>)>>{
-                                            let (Some(margins),Some(row))=(cell.vertex_on_open_face_support(side,vertex,b,c)?,
+                                            let margins=match actual_body_opening{Some(margins)=>Some(margins),
+                                                None=>cell.vertex_on_open_face_support(side,vertex,b,c)?};
+                                            let (Some(margins),Some(row))=(margins,
                                                 cell.sliding_fixed_normal_barycentric(side,vertex,chart.axis,chart.sign,b,c)?)else{return Ok(None);};
                                             let Some(gradient)=model.fixed_normal_focal(side,vertex,chart,coordinates,&state,program,b,c)?else{return Ok(None);};
                                             Ok(Some((margins,row,gradient)))
                                         };
                                         if let Some(rotation)=chart.rotation_axis{
                                             let Some((carrier,model))=rotating_original.as_ref()else{return Ok(None);};
-                                            let Some((normal,rate))=carrier.observe(chart,&state,b,c,program)?else{return Ok(None);};
+                                            let Some((normal,rate,independent))=carrier.observe(chart,&state,b,c,program)?else{return Ok(None);};
+                                            if independent.is_some()!=chart.body_rotation_axis.is_some(){return Ok(None);}
                                             let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok(None);};
-                                            Ok(witness(&cell,model,b)?.map(|result|(result,Some(([rotation,chart.axis],normal,rate)))))
+                                            Ok(witness(&cell,model,independent.map(|value|value.0),b)?
+                                                .map(|result|(result,Some(([rotation,chart.axis],normal,rate,chart.body_rotation_axis.zip(independent))))))
                                         }else if let (Some(cell),Some(Some(model)))=(relative_cell.as_ref(),paired_source.as_ref()){
-                                            Ok(witness(cell,model,b)?.map(|result|(result,None)))
+                                            Ok(witness(cell,model,None,b)?.map(|result|(result,None)))
                                         }else{Ok(None)}
                                     })?;
                                     if let Some(((margins,row,gradient),carrier))=found{
@@ -2487,8 +2495,11 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "areaSquareMetres":bounds.area,"projectionAxis":bounds.projection_axis,
             "method":bounds.method,"metricFrame":bounds.frame,
             "scope":"certified-geometric-overlap-not-identified-loaded-area"}));
-        let rotating_material=rotating_face_frame.map(|(axes,normal,rate)|json!({"rotationAndLocalNormalAxes":axes,
+        let rotating_material=rotating_face_frame.map(|(axes,normal,rate,body)|json!({"rotationAndLocalNormalAxes":axes,
             "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":[rate.low,rate.high],
+            "independentWorldBodyRotationAxis":body.map(|value|value.0),
+            "independentBodyAngleRateRadiansPerSecond":body.map(|(_,(_,value))|[value.low,value.high]),
+            "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_))|margins.map(|v|[v.low,v.high])),
             "relativeGaugeRateCanceledByExactCoincidence":true}));
         let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
             &&!separated&&!thick_overlap&&crossing.is_none(){
@@ -2500,7 +2511,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     if clipped.is_some(){FINITE_CLOCK_CLIPPED_PATCH_KIND}else{FINITE_CLOCK_PATCH_KIND}
                 }
                     else if cartesian_face_weights.is_some(){
-                        if rotating_face_frame.is_some(){FINITE_ROTATING_FACE_SLIDE_KIND}
+                        if rotating_face_frame.is_some_and(|frame|frame.3.is_some()){FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND}
+                        else if rotating_face_frame.is_some(){FINITE_ROTATING_FACE_SLIDE_KIND}
                         else if law.moving_cartesian_face.is_some_and(|v|v.direction.is_some()){FINITE_OBLIQUE_FACE_SLIDE_KIND}
                         else{FINITE_CARTESIAN_FACE_SLIDE_KIND}
                     }
@@ -3075,11 +3087,11 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         let Some(row)=direction.as_array().filter(|v|v.len()==3)else{return Ok(false);};
         if [real(&row[0])?,real(&row[1])?,real(&row[2])?]==[0.;3]{return Ok(false);}
     }
-    if !matches!(kind,Some(FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND))||
+    if !matches!(kind,Some(FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND))||
         (kind==Some(FINITE_CARTESIAN_FACE_SLIDE_KIND)&&!direction.is_null())||
         direction!=&focal["actualFixedWorldNormalDirection"]||
         seat["actualCoRotatingMaterialFrame"]!=focal["actualCoRotatingMaterialFrame"]||
-        (kind==Some(FINITE_ROTATING_FACE_SLIDE_KIND))!=(!seat["actualCoRotatingMaterialFrame"].is_null())||
+        matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND))!=(!seat["actualCoRotatingMaterialFrame"].is_null())||
         seat["actualSourceClockFocalCoincidence"]!=true||
         focal["actualSourceClockFocalCoincidence"]!=true||focal["admittedConstraint"]!=seat["constraint"]||
         !focal["exactFaceBarycentric"].is_null()||size(&focal["vertexCorner"])? >=3||point==face||
@@ -3088,7 +3100,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         seat["actualSlidingFaceMaterialWeights"]!=focal["actualSlidingFaceMaterialWeights"]{
         return Ok(false);
     }
-    if kind==Some(FINITE_ROTATING_FACE_SLIDE_KIND){
+    if matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND)){
         let frame=&seat["actualCoRotatingMaterialFrame"];
         let axes=frame["rotationAndLocalNormalAxes"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual co-rotating scope axes")?;
         let [rotation,normal]=[size(&axes[0])?,size(&axes[1])?];
@@ -3100,6 +3112,22 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         for value in world{
             if value.as_array().is_none_or(|v|v.len()!=2)||real(&value[0])?>real(&value[1])?{return Ok(false);}
         }
+        let body=&frame["independentWorldBodyRotationAxis"];
+        let body_rate=&frame["independentBodyAngleRateRadiansPerSecond"];
+        let body_margins=&frame["actualIndependentBodyCornerNormalGapMetres"];
+        if kind==Some(FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND){
+            if size(body)?>=3{return Ok(false);}
+            let interval=body_rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: independently rotating body's angular velocity witness")?;
+            let (lo,hi)=(real(&interval[0])?,real(&interval[1])?);
+            if lo>hi||lo<=0.&&hi>=0.{return Ok(false);}
+            let gaps=body_margins.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual independently rotating body non-focal clearance")?;
+            for bound in gaps{
+                if bound.as_array().is_none_or(|row|row.len()!=2)||real(&bound[0])?<=0.||real(&bound[1])?<real(&bound[0])?{
+                    return Ok(false);
+                }
+            }
+        }else if !body.is_null()||!body_rate.is_null()||!body_margins.is_null(){return Ok(false);}
+
     }
     let Some(weights)=seat["actualSlidingFaceMaterialWeights"].as_array().filter(|v|v.len()==3)else{return Ok(false);};
     for weight in weights{
@@ -3115,7 +3143,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
     matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
-        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND)
+        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
     ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
@@ -3133,7 +3161,7 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
             let valid_covector=match kind{
                 FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
                 FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
-                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
+                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
                 FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,
                 "exact-oblique-open-patch-with-uniform-normal-covector"=>size(&finite["obliquePressureProjectionAxis"])?<=2,
                 _=>size(&finite["prescribedRotationReferenceProjectionAxis"])?<=2,
