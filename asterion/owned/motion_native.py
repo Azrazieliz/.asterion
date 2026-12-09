@@ -159,6 +159,13 @@ def mechanical_schema(limits):
         "minimumPredictorSamples":{**integer_,"minimum":3,"maximum":17},
         "sweptBroadPhasePaddingMetres":nonnegative,
     })
+    schema["properties"]["deformableSurfaces"]["items"]["properties"]["contactInduction"]["properties"]["friction"]=object_schema({
+        "schema":{"const":"asterion.native-deformable-terminal-coulomb/1"},
+        "coefficient":positive,"maximumSeatErrorMetres":positive,
+        "maximumSlipResidualMetresPerSecond":positive,"maximumImpulseResidualNewtonSeconds":positive,
+        "maximumProtectedVelocityResidual":positive,"parameterEvidence":arr(label,limits["evidence"],1),
+        "bodyOffsetKinematics":{"enum":["centre-sheets-only","normal-offset-body-material-sheet"]},
+    })
     schema["properties"]["viscousMetric"]={"oneOf":[{"type":"null"},object_schema({
         "schema":{"const":"asterion.native-mixed-inertial-viscous-metric/1"},
         "diagonalMassKg":arr(nonnegative,limits["coordinates"],1),
@@ -570,6 +577,11 @@ def realization_functions(namespace,plan,entries):
         "unboundRestGeometry":call("surface.geometry",var("scene"),merge(motion,record(bindings=const([])))),
         "profiles":var("material_profiles"),"policy":merge(const(material_policy),record(
             allowNativeBodyContactRediscovery=and_(compare("eq",get(motion,"/periodic"),const(False)),
+                compare("eq",get(motion,"/viscousMetric",None),const(None))),
+            allowMeasuredTerminalMaterialFriction=and_(
+                const((mechanics.get("frictionSolve") or {}).get("allowMeasuredTerminalMaterialFriction") is True
+                    and not collision_config.get("contactLawWindows") and not continuous_config.get("forceBalance")),
+                compare("eq",get(motion,"/periodic"),const(False)),
                 compare("eq",get(motion,"/viscousMetric",None),const(None)))))}
     functions["motion.prepare-receiver"] = function(["scene","motion","sources"],bind([
         ("geometry",call("surface.geometry",var("scene"),motion)),
@@ -676,11 +688,17 @@ def realization_functions(namespace,plan,entries):
     outgoing=bind([("next",integer("add",var("i"),const(1))),
         ("original",get(at(frames,var("i")),"/state")),
         ("terminal",get(at(frames,var("i")),"/integration/terminalContactImpact",None)),
+        ("friction",get(at(frames,var("i")),"/integration/terminalMaterialFriction",None)),
         ("impulse",branch(compare("ne",var("terminal"),const(None)),var("terminal"),
             branch(compare("lt",var("next"),length(frames)),
                 get(at(frames,var("next")),"/integration/initialContactImpact",None),const(None))))],
-        branch(compare("eq",var("impulse"),const(None)),var("original"),
-            merge(var("original"),record(outgoingVelocity=get(var("impulse"),"/actualPostImpactVelocity")))))
+        branch(compare("ne",var("friction"),const(None)),
+            require(compare("eq",var("impulse"),const(None)),merge(var("original"),record(
+                velocity=get(var("friction"),"/originalVelocity"),
+                outgoingVelocity=get(var("friction"),"/actualPostFrictionVelocity"))),
+                "one-authorized-native-velocity-boundary-per-exact-clock"),
+            branch(compare("eq",var("impulse"),const(None)),var("original"),
+                merge(var("original"),record(outgoingVelocity=get(var("impulse"),"/actualPostImpactVelocity"))))))
     states=concat(array(actual_initial),map_(range_(length(frames)),"i",outgoing))
     functions["motion.timeline"] = function(["scene","motion","solved","sources","materials"],bind([
         ("states",states),
@@ -698,6 +716,7 @@ def realization_functions(namespace,plan,entries):
             segments=map_(get(var("solved"),"/frames"),"frame",record(startTime=get(var("frame"),"/integration/startTime"),dt=get(var("frame"),"/integration/dt"),
                 sourceClock=get(var("frame"),"/integration/sourceClock"),immersedRotorWindow=get(var("frame"),"/integration/immersedRotorWindow",None),contactImpulse=get(var("frame"),"/integration/initialContactImpact",None),
                 terminalContactImpulse=get(var("frame"),"/integration/terminalContactImpact",None),
+                terminalMaterialFriction=get(var("frame"),"/integration/terminalMaterialFriction",None),
                 discoveredContactClock=get(var("frame"),"/integration/discoveredImpactClock",None),
                 discoveredContactExecutionClock=get(var("frame"),"/integration/discoveredImpactExecutionClock",None),
                 incomingBoundedInwardEvent=get(var("frame"),"/integration/incomingBoundedInwardEvent",None),

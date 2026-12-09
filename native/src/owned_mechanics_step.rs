@@ -6,6 +6,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_force_acceleration.rs"]mod acceleration;
 #[path="owned_mechanics_timed_projection.rs"]mod timed_projection;
 
+use super::deformable_surface::terminal_friction;
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool}
 #[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool,friction:Option<super::friction::Residual>}
 struct Projection{coordinates:Vec<f64>,velocity:Vec<f64>,velocity_change:Vec<f64>,multipliers:Vec<f64>,friction:Vec<[f64;2]>,impulses:Vec<f64>,residuals:Vec<Residual>,trace:Vec<f64>,converged:bool}
@@ -161,8 +162,8 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         for(index,constraint)in constraints.iter().enumerate(){
             if !constraint.projection_active{b.charge(1,c)?;continue;}
             let Some(law)=super::optional(constraint.source,"friction")else{continue;};
-            if super::edge_impact_binding::normal_only(constraint.source,program){
-                if friction[index]!=[0.;2]{return Err("E_BINDING: frictionless moving edge retained tangent impulse".into());}
+            if super::edge_impact_binding::normal_only(constraint.source,program)||terminal_friction::uses(constraint.source){
+                if friction[index]!=[0.;2]{return Err("E_BINDING: position sweeps cannot retain an unowned or terminal-only tangent impulse".into());}
                 continue;
             }
             let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
@@ -180,7 +181,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             let compliant=value+constraint.alpha*multipliers[index];let residual=if constraint.unilateral&&multipliers[index]==0.{compliant.min(0.).abs()}else{compliant.abs()};let scaled=residual/constraint.scale;
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
             let tangent=super::optional(constraint.source,"friction")
-                .filter(|_|!super::edge_impact_binding::normal_only(constraint.source,program)).map(|law|->Result<_>{
+                .filter(|_|!super::edge_impact_binding::normal_only(constraint.source,program)&&!terminal_friction::uses(constraint.source)).map(|law|->Result<_>{
                 let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
                 let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
                 super::friction::residual(law,constraint.source,normal,friction[index],state,start,dt,program,b,c)
@@ -347,6 +348,10 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         if compliance<0.||scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual compliance and residual units".into());}
         if let Some(law)=super::optional(constraint,"friction"){
             super::friction::admit_incremental_transport(constraint,law,&inputs["collisionGeometry"],program,b,c)?;
+            terminal_friction::admits(constraint,inputs,program,b,c)?;
+            if terminal_friction::uses(constraint)&&!verify_continuous{
+                return Err("E_SCOPE: measured terminal Coulomb cannot execute as an unverified periodic trial".into());
+            }
         }
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral,
             projection_active:finite.unwrap_or(true),finite_window:finite.is_some()});
@@ -542,6 +547,11 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let mixed_continuous_converged=viscous_continuous.is_null()||viscous_continuous["wholeIntervalCovered"]==true;
     let source_clock=inputs.get("clock").map(|value|super::copy(value,b,c)).transpose()?;
     let observations=if verify_continuous{super::observation::step(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}else{Value::Null};
+    let uses_material_terminal=source.iter().any(terminal_friction::uses);
+    let measured_terminal=if uses_material_terminal&&verify_continuous&&selected.converged&&force_converged&&continuous_converged{
+        terminal_friction::apply(program,inputs,&continuous["geometry"],&selected.coordinates,&selected.velocity,&selected.multipliers,
+            dt,time.ok_or("E_CLOCK: exact measured terminal friction clock")?,b,c)?
+    }else{None};
     let residuals=constraints.iter().zip(&selected.residuals).enumerate().map(|(index,(constraint,residual))|json!({"id":constraint.id,"value":residual.value,"compliantResidual":residual.compliant,"scaledResidual":residual.scaled,"multiplier":selected.multipliers[index],"geometricallySatisfied":residual.satisfied,
         "projectionActive":constraint.projection_active,
         "retainedGapInterpreted":constraint.projection_active,
@@ -557,6 +567,12 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
          "integration":{"method":if viscous.is_some(){"mixed-inertial-and-overdamped-implicit-step-with-directed-balance"}else if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
              "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
+    if let Some((post,receipt))=measured_terminal{
+        b.reserve(bytes(post.len(),64)?)?;
+        result["state"]["velocity"]=json!(post);
+        result["integration"]["terminalMaterialFriction"]=receipt;
+        result["forceVerification"]["scopeBeforeSeparateTerminalMaterialImpulse"]=Value::Bool(true);
+    }
     if timed.is_some(){
         result["forceVerification"]["finiteContactProjection"]=json!({"state":if !verify_continuous{"trial-not-certified"}
                 else if timed_projection_bound{"proved"}else{"unresolved"},

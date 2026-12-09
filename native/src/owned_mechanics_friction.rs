@@ -554,6 +554,13 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
         let mut predicates=Vec::new();predicates.try_reserve_exact(count.checked_mul(7).ok_or("E_LIMIT: material frame predicates")?)?;
         let mut originals=Vec::new();originals.try_reserve_exact(count)?;
         for(index,normal)in source.iter().enumerate(){let Some(law)=super::optional(normal,"friction")else{continue;};b.charge(1,c)?;
+            if super::deformable_surface::terminal_friction::uses(normal){
+                super::deformable_surface::terminal_friction::admits(normal,inputs,program,b,c)?;
+                b.reserve(1024)?;
+                originals.push(json!({"index":index,"id":normal["id"],"independentlyBoundToTriangleGeometry":true,
+                    "tangentFrameRequired":false,"scope":"measured tangent evaluated at exact terminal geometry, not applied over incoming path"}));
+                continue;
+            }
             if super::edge_impact_binding::normal_only(normal,program){
                 if !independently_admits_boundary(normal,&inputs["collisionGeometry"],b,c)?{
                     return Err("E_BINDING: original moving edge normal is not independently rebound".into());
@@ -597,7 +604,7 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
         let state=if tangents_present{proof["state"].as_str().ok_or("E_INVARIANT: actual frame proof state")?}else{"proved"};b.reserve(4096)?;
         let mut result=json!({"schema":"asterion.mechanical-friction-frame-verification/1","state":state,
             "scope":if tangents_present{"actual-material-frame-orthonormality-over-the-retained-coordinate-path"}
-                    else{"independently-bound-frictionless-moving-edge-normals-without-a-tangent-traction-law"},
+                    else{"independently-bound-normals-with-no-tangent-traction-over-incoming-path"},
             "continuousFrictionForceBalance":"not-established-by-frame-proof"});
         let output=result.as_object_mut().ok_or("E_INVARIANT: actual material-frame certificate")?;output.insert("sourceContacts".into(),Value::Array(originals));output.insert("proof".into(),proof);Ok(result)
     })();

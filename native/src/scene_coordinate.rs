@@ -93,11 +93,16 @@ impl Track{
                     return Err("E_BINDING: bounded contact event has no actual outgoing numerical segment".into());
                 }
             }
+            let previous_material=i.checked_sub(1).map(|p|&segments[p]["terminalMaterialFriction"]);
+            let has_material=previous_material.is_some_and(|v|!v.is_null());
             let changed=states[i].get("outgoingVelocity");
             if let Some(raw)=changed{
-                if i==0||impact["state"]!="independently-observed-native-initial-normal-impulse"
-                    ||impact["originalClock"]!=segment["sourceClock"]["start"]||impact["originalVelocity"]!=states[i]["velocity"]
-                    ||raw!=&impact["actualPostImpactVelocity"]{
+                let material=previous_material.is_some_and(|v|impact.is_null()&&
+                    crate::owned_mechanics::matches_material_friction_phase(v,&segment["sourceClock"]["start"],&states[i]["velocity"],raw));
+                let kinetic=i>0&&!has_material&&impact["state"]=="independently-observed-native-initial-normal-impulse"&&
+                    impact["originalClock"]==segment["sourceClock"]["start"]&&impact["originalVelocity"]==states[i]["velocity"]&&
+                    raw==&impact["actualPostImpactVelocity"];
+                if !material&&!kinetic{
                     return Err("E_BINDING: one-sided native tangent requires its actual retained impact and original phase state".into());
                 }
                 let row=raw.as_array().filter(|v|v.len()==dimension).ok_or("E_SHAPE: actual native one-sided phase tangent")?;
@@ -106,14 +111,21 @@ impl Track{
                 for v in row{admit(16)?;acquired.push(v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: finite retained outgoing tangent")?);}
                 outgoing.push(Some(acquired));
             }else{
-                if i>0&&!impact.is_null()||i==0&&!impact.is_null()&&impact["actualPostImpactVelocity"]!=states[i]["velocity"]{
+                if has_material||i>0&&!impact.is_null()||i==0&&!impact.is_null()&&impact["actualPostImpactVelocity"]!=states[i]["velocity"]{
                     return Err("E_BINDING: native track cannot hide an authored impulse from the outgoing tangent".into());
                 }
                 outgoing.push(None);
             }
         }
-        if states.last().is_some_and(|state|state.get("outgoingVelocity").is_some()){
-            return Err("E_BINDING: terminal state cannot have an unused outgoing tangent".into());
+        if let (Some(last),Some(segment))=(states.last(),segments.last()){
+            let terminal=&segment["terminalMaterialFriction"];
+            let changed=last.get("outgoingVelocity");
+            if changed.is_some()||!terminal.is_null(){
+                if changed.is_none()||!crate::owned_mechanics::matches_material_friction_phase(terminal,&segment["sourceClock"]["end"],
+                    &last["velocity"],&last["outgoingVelocity"]){
+                    return Err("E_BINDING: terminal derivative requires its actual measured material boundary".into());
+                }
+            }
         }
 
         reserve(bytes,segments.len().checked_mul(8).and_then(|v|v.checked_add(times.len().checked_mul(8)?)).ok_or("E_LIMIT: coordinate clock admission")?,limit)?;

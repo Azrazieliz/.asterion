@@ -214,6 +214,7 @@ pub(in super::super) fn prepare(inputs:&Value,program:&Value,b:&mut Budget,c:&At
             let tolerance=real(&source["maximumProjectionMismatchMetres"])?;
             let padding=real(&source["sweptBroadPhasePaddingMetres"])?;
             let residual=nonnegative(source,"continuousGapToleranceMetres")?;
+            let material_friction=super::terminal_friction::read_policy(source,&program["frictionSolve"],b,c)?;
             let max_pairs=size(&source["maximumExaminedPairs"])?;
             let max_rows=size(&source["maximumContacts"])?;
             if reach<=0.||tolerance<=0.||tolerance>=reach||padding<0.||max_pairs==0||max_rows==0||max_rows>limit{
@@ -247,7 +248,7 @@ pub(in super::super) fn prepare(inputs:&Value,program:&Value,b:&mut Budget,c:&At
                         let identity=format!("native-deformable:{role}:swept-contact:{slot}:{cloth_face}:{body_face}");
                         let law=compile_contact(active,cloth,cloth_face,anchor,body,body_face,body_terms,pick.corner,pick.weight,offset,residual,
                             &identity,json!({"predictorParameter":pick.fraction,"predictorSignedDistanceMetres":pick.distance,
-                                "independentSweptVerificationRequired":true,"dynamicFirstImpactOrLoadedPressureAsserted":false}),b,c)?;
+                                "independentSweptVerificationRequired":true,"dynamicFirstImpactOrLoadedPressureAsserted":false}),material_friction,b,c)?;
                         let extent=held(&law,b,c)?;b.reserve(extent.checked_add(896).ok_or("E_LIMIT: actual rediscovered contact law")?)?;
                         receipts.try_reserve(1)?;
                         receipts.push(json!({"constraint":identity,"cloth":{"component":cloth,"triangle":cloth_face,"corner":pick.corner},

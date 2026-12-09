@@ -355,6 +355,17 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             }
         }
         let terminal_impulse=&integration["terminalContactImpact"];
+        let terminal_material=&integration["terminalMaterialFriction"];
+        if &segment["terminalMaterialFriction"]!=terminal_material{
+            return Err("E_BINDING: actual measured terminal Coulomb receipt was lost".into());
+        }
+        if !terminal_material.is_null()&&
+            (!terminal_impulse.is_null()||timeline["periodic"]==true||
+             !super::matches_material_friction_phase(terminal_material,&times[index+1],&states[index+1]["velocity"],
+                 &states[index+1]["outgoingVelocity"])||
+             !match_vectors(&certified[index]["state"]["velocity"],&states[index+1]["outgoingVelocity"],b)?){
+            return Err("E_BINDING: measured material friction must retain independent incoming and outgoing phase tangents".into());
+        }
         if &segment["terminalContactImpulse"]!=terminal_impulse{
             return Err("E_BINDING: actual terminal solver impulse was lost or replaced".into());
         }
@@ -385,17 +396,24 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
                 event["representativeImpulse"]!=after["integration"]["initialContactImpact"]{
                 return Err("E_BINDING: discovered physical event lost its executed numerical boundary".into());
             }
-        }else if index+1==segments.len()&&states[index+1].get("outgoingVelocity").is_some(){
+        }else if terminal_material.is_null()&&index+1==segments.len()&&states[index+1].get("outgoingVelocity").is_some(){
             return Err("E_BINDING: trailing derivative has no independently certified terminal event".into());
         }
         let outgoing=states[index].get("outgoingVelocity");
         if index>0{
             let previous_terminal=&certified[index-1]["integration"]["terminalContactImpact"];
-            if !previous_terminal.is_null()&&!source_impulse.is_null(){
+            let previous_material=&certified[index-1]["integration"]["terminalMaterialFriction"];
+            if (!previous_terminal.is_null()||!previous_material.is_null())&&!source_impulse.is_null(){
                 return Err("E_BINDING: the same key cannot publish both terminal and initial impulses".into());
             }
             let boundary_impulse=if previous_terminal.is_null(){source_impulse}else{previous_terminal};
-            if let Some(outgoing)=outgoing{
+            if !previous_material.is_null(){
+                if outgoing.is_none()||!boundary_impulse.is_null()||
+                    !super::matches_material_friction_phase(previous_material,&times[index],&states[index]["velocity"],
+                        &states[index]["outgoingVelocity"]){
+                    return Err("E_BINDING: next verified segment must start from the actual corrected material velocity exactly once".into());
+                }
+            }else if let Some(outgoing)=outgoing{
                 if (timeline["periodic"]==true&&!hybrid)||boundary_impulse["state"]!="independently-observed-native-initial-normal-impulse"
                     ||!same_rational(&boundary_impulse["originalClock"],&times[index])?
                     ||!match_vectors(&boundary_impulse["actualPostImpactVelocity"],outgoing,b)?

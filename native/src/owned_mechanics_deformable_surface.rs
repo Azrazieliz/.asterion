@@ -6,6 +6,7 @@ use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[path="owned_mechanics_deformable_body_rediscovery.rs"]pub(super) mod rediscovery;
+#[path="owned_mechanics_deformable_terminal_friction.rs"]pub(super) mod terminal_friction;
 
 type Vector=[f64;3];
 type Terms=[Value;3];
@@ -213,7 +214,8 @@ fn rest_contact_seat(point:Vector,body:[Vector;3],max_distance:f64,minimum_dista
 }
 #[allow(clippy::too_many_arguments)]
 fn compile_contact(active:&Value,id:&str,cloth_face:usize,cloth:[&[Value];3],body:&str,body_face:usize,terms:[&[Value];3],
-    corner:usize,weights:Vector,offset:f64,residual:f64,key:&str,nomination:Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    corner:usize,weights:Vector,offset:f64,residual:f64,key:&str,nomination:Value,friction_policy:Option<&Value>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         b.reserve(8192)?;
         let mut build=Compile{b,c};
@@ -234,6 +236,11 @@ fn compile_contact(active:&Value,id:&str,cloth_face:usize,cloth:[&[Value];3],bod
         let mut friction=json!({"coefficient":0.,"unit":"m","basis":"orthonormal-material-displacement",
             "compliance":0.,"residualScale":1.,"multiplierScale":1.,"frame":"native-original-body-face-material",
             "geometryBinding":geometry_binding});
+        if let Some(policy)=friction_policy{
+            let frame=build.copy(policy)?;
+            friction["coefficient"]=json!(real(&policy["coefficient"])?);
+            friction["frame"]=frame;
+        }
         let f=friction.as_object_mut().ok_or("E_INVARIANT: actual induced material frame record")?;
         f.insert("normalOffset".into(),normal_offset);
         f.insert("normalVector".into(),Value::Array(Vec::from(normal)));
@@ -266,6 +273,7 @@ fn induced_contacts<'a>(active:&Value,live:&Geometry<'a>,rest:&Geometry<'a>,meas
     let reach=real(&source["searchDistanceMetres"])?;
     let tolerance=real(&source["maximumProjectionMismatchMetres"])?;
     let residual=nonnegative(source,"continuousGapToleranceMetres")?;
+    let material_friction=terminal_friction::read_policy(source,policy,b,c)?;
     if bodies.is_empty()||max_pairs==0||max_rows==0||max_rows>maximum||reach<=0.||tolerance<=0.||tolerance>=reach{
         return Err("E_SCOPE: bounded physical candidate distances, surface pairs and normal laws".into());
     }
@@ -316,7 +324,7 @@ fn induced_contacts<'a>(active:&Value,live:&Geometry<'a>,rest:&Geometry<'a>,meas
                 let key=format!("native-deformable:{profile}:body-contact:{result}");
                 let row=compile_contact(active,id,cloth_face,cloth,body,body_face,terms,corner,weights,offset,residual,
                     &key,json!({"restFrontDistanceMetres":distance,"independentSweptVerificationRequired":true,
-                        "dynamicFirstImpactOrLoadedPressureAsserted":false}),b,c)?;
+                        "dynamicFirstImpactOrLoadedPressureAsserted":false}),material_friction,b,c)?;
                 let retained=held(&row,b,c)?;b.reserve(retained.checked_add(64).ok_or("E_LIMIT: actual induced garment contact retention")?)?;
                 all.try_reserve(1)?;all.push(row);result+=1;
             }
@@ -492,6 +500,7 @@ pub(crate) fn assemble<'a>(scene:&'a Value,active:&'a Value,rest:&'a Value,profi
                     },b,c)?;
                 }
             }
+            terminal_friction::read_policy(&material["contactInduction"],policy,b,c)?;
             let rediscover=material["contactInduction"]["rediscoverEachStep"]==true;
             let induced=if rediscover{
                 if policy["allowNativeBodyContactInduction"]!=true||policy["allowNativeBodyContactRediscovery"]!=true{
