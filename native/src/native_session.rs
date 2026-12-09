@@ -790,7 +790,8 @@ impl NativeSession {
                 let foreign=self.foreign_request(&q);
                 if !foreign&&q["operation"]=="resourceInfo"{
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
-                    Ok(json!({"info":self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?,"namespace":self.source.namespace(),"revision":self.source.revision()}))
+                    let info=self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?;
+                    Ok(json!({"info":info,"namespace":self.source.namespace(),"revision":self.source.revision(),"budget":b.receipt()}))
                 }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"acquisitionCorpus")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{

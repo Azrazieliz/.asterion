@@ -216,7 +216,8 @@ class FullProductValidation:
                                 observer_key = "wp04-worked-observation"
                                 if observer_key in decoded.records:
                                     fail("invalid_observation", "An actual artifact cannot impersonate the independent worked observer")
-                                measured = observe_worked_scenario(wp04_scenario["fixture"], result.native_state, decoded.records, budget, truth=task["truth"])
+                                measured = observe_worked_scenario(wp04_scenario["fixture"], result.native_state, decoded.records, budget,
+                                    truth=task["truth"],sources=result.sources)
                                 observer_owner = lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(measured)
                                 decoded.records[observer_key] = measured

@@ -83,21 +83,21 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
                 or not isinstance(witness,dict) or not isinstance(source["object"],str)
                 or not source["object"].startswith(authority["originalNamespace"]+":") or source["object"] in ids
                 or not _sha(source["sha256"]) or source["sha256"] in hashes
-                or type(source["bytes"]) is not int or not 0<source["bytes"]<=min(reference["maximumBytes"],1<<20)
+                or type(source["bytes"]) is not int or not 0<source["bytes"]<=min(reference["maximumBytes"],2**31)
                 or source["role"] not in ("fit","heldout") or source["role"]!=witness.get("role")
                 or source["sha256"]!=witness.get("sha256")):
             _fail("the disjoint original-resource census must match its separately authorized metric evidence")
         roles.add(source["role"]);ids.add(source["object"]);hashes.add(source["sha256"])
         name="depth" if index==len(captures)-1 else "depth:"+str(index)
-        witness.update(step=name,pointer="/bytes")
-        stage.append({"request":{"method":"nativeResourceRead","revision":authority["originalRevision"],
-            "id":source["object"],"start":0,"end":source["bytes"]}})
-        pinned.append({"namespace":_seen(attached,"/namespace"),"revision":_seen(attached,"/revision"),
+        witness.update(step=name,pointer="/info",originalResource=source["object"],originalBytes=source["bytes"])
+        stage.append({"request":{"method":"nativeQuery","operation":"resourceInfo",
+            "revision":authority["originalRevision"],"id":source["object"]}})
+        pinned.append({"namespace":_seen(name,"/namespace"),"revision":_seen(name,"/revision"),
             "lease":_seen(attached,"/lease"),"lease_epoch":_seen(attached,"/lease_epoch"),
             "generation":_seen(attached,"/generation"),"object":source["object"]})
-        # The independently hashed source read is an explicit dependency of
-        # this invocation, without passing raw truth or reference ray data.
-        pinned[-1]["object"]=_seen(name,"/resource")
+        # The producer sees only the exact locator and its separately admitted
+        # lease. The independent observer opens and hashes the actual bytes
+        # later from that file, without retaining byte arrays in the journal.
         if source["object"] in withheld:
             if source["role"]!="heldout":
                 _fail("an original used for constructive fitting cannot become the withheld interior evidence")

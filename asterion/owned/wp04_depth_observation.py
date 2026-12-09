@@ -1,10 +1,10 @@
 """Independent original calibrated depth-to-conventional-geometry readback."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from fractions import Fraction
 from hashlib import sha256
 import math
 from .contracts import OwnedFault, canonical
-from .conformance import strict_json, reserved
+from .conformance import Artifact, strict_json, reserved
 from .native_experiments import exact_pointer
 
 
@@ -324,7 +324,52 @@ def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge,rol
     return shell,nearest
 
 
-def observe_depth_reconstruction(native,decoded,reference,budget):
+@contextmanager
+def _original_capture(native, item, maximum, budget, sources):
+    step=native["steps"].get(item["step"])
+    if not isinstance(step,dict) or not isinstance(step.get("result"),dict):
+        fail("D09 independent fixture needs its actual pinned original resource dispatch")
+    result=step["result"]
+    observed=step.get("observation",{}).get("operation")
+    if "originalResource" in item or "originalBytes" in item:
+        file=native.get("files",{}).get("original")
+        asset=item.get("originalResource")
+        size=item.get("originalBytes")
+        if (sources is None or observed not in {"nativeQuery","query"} or not isinstance(file,dict)
+                or item["pointer"]!="/info" or not isinstance(asset,str) or not isinstance(file.get("namespace"),str)
+                or not asset.startswith(file["namespace"]+":") or type(size) is not int or not 0<size<=maximum
+                or result.get("namespace")!=file["namespace"] or result.get("revision")!=file.get("revision")):
+            fail("D09 streaming must reopen the actual frozen signed original owner and exact resource")
+        info=exact_pointer(result,item["pointer"])
+        if (not isinstance(info,dict) or info.get("sha256")!=item["sha256"]
+                or info.get("size")!=size or info.get("mime")!="application/json"):
+            fail("D09 actual original metadata changed its digest, extent or media scope")
+        artifact=Artifact(item["step"],info["mime"],item["sha256"],size,file["namespace"],file["revision"],resource=asset)
+        # One verified source is parsed at a time; the experiment retains
+        # only metadata for each capture, never a concatenated octet array.
+        # Reserve the retained parsed projection after strict_json releases
+        # its parsing workspace, before taking any derived evidence.
+        with sources.read(artifact,budget) as raw:
+            row=strict_json(raw,budget)
+            with reserved(budget,32*size+8192):
+                yield row
+        return
+    if observed!="nativeResourceRead":
+        fail("D09 independent fixture needs actual original native resource bytes")
+    octets=exact_pointer(result,item["pointer"])
+    if not isinstance(octets,list) or not 0<len(octets)<=maximum:
+        fail("D09 actual original depth bytes exceed the independent grant")
+    with reserved(budget,64*len(octets)+4096):
+        budget.charge(work=len(octets)*2)
+        if any(type(n) is not int or not 0<=n<=255 for n in octets):
+            fail("D09 original resource read did not return typed byte values")
+        raw=bytes(octets)
+        if sha256(raw).hexdigest()!=item["sha256"]:
+            fail("D09 original calibrated depth bytes changed")
+        yield strict_json(raw,budget)
+
+
+def observe_depth_reconstruction(native,decoded,reference,budget,*,sources=None):
     """Reuse independently hashed originals and nearest-hit actual GLB geometry."""
     keys={"frame","captures","maximumBytes","maximumPixels","maximumTriangles","maximumRayTests","sigmaLimit"}
     if (not isinstance(reference,dict) or not keys<=reference.keys()<=keys|{"freeSpaceSigmaMargin","laminarComponents"}
@@ -412,7 +457,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                     actual_laminar(target)
         for item in captures:
             budget.charge(work=64)
-            if (not isinstance(item,dict) or not {"step","pointer","sha256","role","rays"}<=item.keys()<={"step","pointer","sha256","role","rays","freeSpacePixels","cavityInteriorRays"}
+            if (not isinstance(item,dict) or not {"step","pointer","sha256","role","rays"}<=item.keys()<={"step","pointer","sha256","role","rays","freeSpacePixels","cavityInteriorRays","originalResource","originalBytes"}
                     or not isinstance(item["step"],str) or not (item["step"]=="depth" or item["step"].startswith("depth:"))
                     or not isinstance(item["sha256"],str) or len(item["sha256"])!=64 or item["sha256"] in seen
                     or item["role"] not in ("fit","heldout") or not isinstance(item["rays"],list)
@@ -420,20 +465,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                     or not (item["rays"] or item.get("freeSpacePixels") or item.get("cavityInteriorRays"))):
                 fail("D09 independently admitted original depth capture identity or role is invalid")
             seen.add(item["sha256"])
-            request=native["steps"].get(item["step"])
-            if not isinstance(request,dict) or request.get("observation",{}).get("operation")!="nativeResourceRead":
-                fail("D09 independent fixture needs actual original native resource bytes")
-            octets=exact_pointer(request["result"],item["pointer"])
-            if not isinstance(octets,list) or not 0<len(octets)<=bounds["maximumBytes"]:
-                fail("D09 actual original depth bytes exceed the independent grant")
-            with reserved(budget,64*len(octets)+4096):
-                budget.charge(work=len(octets)*2)
-                if any(type(b) is not int or not 0<=b<=255 for b in octets):
-                    fail("D09 original resource read did not return typed byte values")
-                raw=bytes(octets)
-                if sha256(raw).hexdigest()!=item["sha256"]:
-                    fail("D09 original calibrated depth bytes changed")
-                row=strict_json(raw,budget)
+            with _original_capture(native,item,bounds["maximumBytes"],budget,sources) as row:
                 if (not isinstance(row,dict) or row.get("schema")!="asterion.depth-observations/1"
                         or row.get("imageOrigin")!="top-left-pixel-centers" or row.get("depthConvention")!="projective-denominator"
                         or row.get("lengthUnit")!="m" or row.get("frame")!=reference["frame"]

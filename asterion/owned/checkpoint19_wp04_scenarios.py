@@ -1207,7 +1207,7 @@ def _d08_observe_media(before, after, reference, budget):
             "actualClothedMediaUnchanged":True,"actualOccludedPoint":point,"actualOcclusionFeature":occlusion["feature"]}
 
 
-def observe_worked_scenario(fixture, native_state, records, budget, *, truth=None):
+def observe_worked_scenario(fixture, native_state, records, budget, *, truth=None, sources=None):
     """Supplement separately owned evaluation with actual-byte observations.
 
     This observer cannot return product acceptance. Independent semantic,
@@ -1306,7 +1306,7 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         from .wp04_glb_surface_topology import observe_d09_surfaces
         worked=truth or {}
         depth=worked.get("wp04DepthReconstruction")
-        depth_report=observe_depth_reconstruction(native_state,reconstructed,depth,budget)
+        depth_report=observe_depth_reconstruction(native_state,reconstructed,depth,budget,sources=sources)
         depth_report["actualHiddenAlternatives"]=observe_hidden_alternatives(
             native_state,worked.get("wp04HiddenDepthAlternatives"),depth["captures"],budget,depth_report=depth_report)
         result={"geometry":observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
