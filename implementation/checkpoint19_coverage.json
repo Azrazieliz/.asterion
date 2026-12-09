@@ -22416,7 +22416,7 @@
     ]
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "07362470f617a7f58a5dd5b02b3b6cbb73c39091",
+    "preservedSourceCheckpoint": "dc8124d4ce9a7e6b72bbdfc6dc2e47c1861db8b4",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -22515,6 +22515,96 @@
         "sha": "07362470f617a7f58a5dd5b02b3b6cbb73c39091",
         "scope": "K01 alternate-pose verification now rejects shared original capture ancestors, including a reused ancestor under different evidence, work, and derived-media IDs.",
         "entry": "native/src/owned_character_attached_pose.rs"
+      },
+      {
+        "sha": "670ccef4c81c30d892d9d99810545e87ca703efe",
+        "scope": "E04 independently resolves sampled material visibility when an original posed triangle crosses the eye or clipping planes. Directed pixel-ray depth now comes from its original triangle.",
+        "entry": "native/src/scene_surface_probe.rs"
+      },
+      {
+        "sha": "8ddb234e8ecc5f4864e3368da846029cb6a9a289",
+        "scope": "K06/E04 automatically subdivides signed finite-contact steps, verifies each real child, and retains exact ordered segment frames.",
+        "entry": "native/src/owned_mechanics_timed_projection.rs"
+      },
+      {
+        "sha": "515e82163bb3715142bf1464c613403f307e7ce6",
+        "scope": "E04 physical replay checks one elastic event across any admitted consecutive author-clock windows and requires exact emitted seam.",
+        "entry": "native/src/owned_mechanics_bounded_event.rs"
+      },
+      {
+        "sha": "738409ce3395e1735dabdc96db6e3e804cdb8ab4",
+        "scope": "E04 compares different source coordinates under the same signed and independently calibrated material chart using directed color bounds.",
+        "entry": "native/src/owned_animation_material_continuity.rs"
+      },
+      {
+        "sha": "c6af9bf17a1edfc6828e97311350cd1469a46b1e",
+        "scope": "D10 verifies the whole original-triangle depth interval rather than trusting its scalar midpoint.",
+        "entry": "tests/test_wp04_d10_spatial_readback.py"
+      },
+      {
+        "sha": "71a2623549aac92c2088abc8672dcac55a94f309",
+        "scope": "K01 can retain and attach an independently surveyed registration collar between noncoincident input boundaries, with exact seam incidence and withheld measurements on each original collar face.",
+        "entry": "native/src/owned_character_registration_collar.rs"
+      },
+      {
+        "sha": "11c058355812a58e0b4f749b6beedc6092414d27",
+        "scope": "E03 verifies an affine protected diagonal's noncollapse throughout actual linear/cubic morph tracks, including GLB key/tangent readback.",
+        "entry": "native/src/owned_surface_diagonal_morph_path.rs"
+      },
+      {
+        "sha": "420248ea09a9816d38b0eff536737edc3ab4b842",
+        "scope": "E04 permits original moving floor triangles to span multiple full hydraulic cells, with exact ownership and coverage verification.",
+        "entry": "native/src/owned_mechanics_fluid_bottom_footprint.rs"
+      },
+      {
+        "sha": "d697f9d4ad5313d9210601a719c8216d5f7d79c2",
+        "scope": "K01 collar and holdout sharing a source capture ancestor cannot certify independent agreement.",
+        "entry": "native/src/owned_character_registration_collar.rs"
+      },
+      {
+        "sha": "1792787b94939d733125671d74c3806d8862eea2",
+        "scope": "Authenticated E04 stages resume exact finite contact subdivision and recompute previously retained segments' geometry/load observations before publication.",
+        "entry": "native/src/owned_mechanics_timed_projection.rs"
+      },
+      {
+        "sha": "ee5a16a153fa6a2961943a03a0c54f99d9e1601a",
+        "scope": "D09 clearance now measures raw active placed and skinned GLB faces rather than local geometry objects.",
+        "entry": "tests/wp04_d09_hinge_readback.py"
+      },
+      {
+        "sha": "9e78b5df6ba178f9b87267079fdaa9e3c0c6d2d6",
+        "scope": "E04 global replay proves multicoordinate periodic closure on an exact metric-normal reference lane and checks total directed error across its coordinates.",
+        "entry": "native/src/owned_mechanics_bounded_event.rs"
+      },
+      {
+        "sha": "4dc0c0e35edc7971ddc65c6abcb12a6e6f5a56f8",
+        "scope": "D09 adverse fixture now distinguishes transformed clearance loss and multiple active instances from safe local arrays.",
+        "entry": "tests/test_native_surface_production.py"
+      },
+      {
+        "sha": "8aa0083d05fbdd1243f281bef93540dceb2a374a",
+        "scope": "E04 actual compositing can use a protected, independently observed isolated lower raster layer and verify its contribution to committed RGB/RGBA, without treating flattened paint as source.",
+        "entry": "native/src/owned_animation_material_continuity.rs"
+      },
+      {
+        "sha": "4aeb1d78bd69b5695f4b535ef6af7f22997b86a2",
+        "scope": "E04 advances a geometrically verified partial moving floor area within a cell, independently checking weighted displaced volume and pressure work; two submerged subareas share one admitted free surface.",
+        "entry": "native/src/owned_mechanics_fluid_bottom_partial.rs"
+      },
+      {
+        "sha": "7bb6a6b01e7394586ab44e1eff56da2ee67b4e63",
+        "scope": "Native layer projection does not lose valid exact integer locations to symbolic integer-versus-float equality.",
+        "entry": "asterion/owned/artwork_motion_native.py"
+      },
+      {
+        "sha": "918ba1d399e43ad15fc9a3abe7f4b05e0e010686",
+        "scope": "E03 admits different skin weights with a verified common nonsingular affine joint map, independently rebuilding it from actual GLB skin hierarchy, accessors and curves.",
+        "entry": "native/src/owned_surface_diagonal_skin.rs"
+      },
+      {
+        "sha": "dc8124d4ce9a7e6b72bbdfc6dc2e47c1861db8b4",
+        "scope": "K01 exposes an attached whole body's posed geometry only after separately enrolled retained weights reproduce independently measured fitted/withheld positions on every vertex and each source side of welded seams.",
+        "entry": "native/src/owned_character_attached_rig.rs"
       }
     ],
     "openDefects": [
