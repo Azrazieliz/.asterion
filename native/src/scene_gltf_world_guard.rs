@@ -22,7 +22,7 @@ pub(crate) fn scoped_world_sweep(raw:&[u8],scene:usize,clip:usize,start:Rational
         caps.decoded_bytes=caps.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
         caps.fragment_work=caps.fragment_work.min(b.max_work.saturating_sub(b.work));
         let observed=Cell::new(0);
-        let source=NativeAsset::load_observed(raw,&json!({"scene":scene}),json!({}),&caps,c,&observed);
+        let source=NativeAsset::load_geometry_witness(raw,scene,&caps,c,&observed);
         b.charge(observed.get(),c)?;let source=source?;
         if source.describe()["renderSupported"]!=true||!source.asset.instances.iter().any(|entry|entry.node==target){
             return Err("E_BINDING: swept proof requires all active original surface primitives and its particular edited node".into());
@@ -90,7 +90,7 @@ pub(crate) fn scoped_world_witness(raw:&[u8],scene:usize,clip:Option<usize>,seco
         caps.decoded_bytes=caps.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
         caps.fragment_work=caps.fragment_work.min(b.max_work.saturating_sub(b.work));
         let observed=Cell::new(0);
-        let source=NativeAsset::load_observed(raw,&json!({"scene":scene}),json!({}),&caps,c,&observed);
+        let source=NativeAsset::load_geometry_witness(raw,scene,&caps,c,&observed);
         b.charge(observed.get(),c)?;let source=source?;
         if source.describe()["renderSupported"]!=true{
             return Err("E_CAPABILITY: independent original scene guard requires all active actual surface primitives".into());

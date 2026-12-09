@@ -1166,4 +1166,23 @@ mod tests{
         assert_eq!(output["proof"]["independentContinuousOriginalWorldGuard"][0]["reopenedEdited"]
             ["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"],true);
     }
+    #[test]
+    fn edited_geometry_proof_does_not_decode_or_misrepresent_original_texture_payloads(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let first=original(&mut b,&c);let core=original_core(&first).unwrap();
+        let mut doc:Value=serde_json::from_slice(&core.json).unwrap();let mut data=core.bin.as_deref().unwrap().to_vec();
+        let offset=data.len();data.extend_from_slice(&[1,2,3,4]);
+        doc["buffers"][0]["byteLength"]=json!(data.len());
+        doc["bufferViews"].as_array_mut().unwrap().push(json!({"buffer":0,"byteOffset":offset,"byteLength":4}));
+        doc["images"]=json!([{"bufferView":3,"mimeType":"image/png"}]);
+        let raw=material_glb::serialize(&doc,&data,&[],&mut b,&c).unwrap();
+        let digest=json!(format!("{:x}",Sha256::digest(&raw)));let bytes=json!({"nativeBytes":raw});
+        assert!(crate::scene_asset::NativeAsset::load(&raw,&Value::Null,json!({}),&crate::scene_asset::RenderBudget::default(),&c).is_err());
+        let request=json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[{
+            "action":"set-world-guarded-vertex-position","node":1,"primitive":0,"vertex":0,"expected":[-1,-1,0],"value":[-1,-1,-0.25],
+            "pose":{"clip":0,"time":{"numerator":1,"denominator":2}}}]});
+        let result=revise(&bytes,&digest,&request,&policy(),&mut b,&c).unwrap();
+        assert_eq!(result["proof"]["originalEmbeddedTextureAndBufferBytesPreserved"],true);
+        assert_eq!(result["proof"]["independentWorldMotionPoseGuard"][0]["newCrossComponentBoundaryIntersections"],0);
+    }
 }

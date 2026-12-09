@@ -401,17 +401,18 @@ impl Asset{
         }
         descriptor["semanticBindings"]=json!(resolved);
         Self::from_glb(&raw,&descriptor,json!({"address":address,"revision":revision,
-            "objectHash":hash(crate::canonical(&object)?.as_bytes()),"binary":source.describe()}),budget,c,false,&Cell::new(0))
+            "objectHash":hash(crate::canonical(&object)?.as_bytes()),"binary":source.describe()}),budget,c,false,false,&Cell::new(0))
     }
-    fn from_glb(raw:&[u8],value:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool,native_dynamic:bool,observed:&Cell<u64>)->Result<Self>{
+    fn from_glb(raw:&[u8],value:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool,native_dynamic:bool,
+        geometry_witness:bool,observed:&Cell<u64>)->Result<Self>{
         check(c)?;
         if raw.len()>budget.resource_bytes{return Err("E_LIMIT: GLB source bytes".into());}
         if raw.len()<20||&raw[..4]!=b"glTF"||u32::from_le_bytes(raw[4..8].try_into()?)!=2||u32::from_le_bytes(raw[8..12].try_into()?)as usize!=raw.len(){
             return Err("E_ENCODING: exact GLB 2 envelope required".into());
         }
-        // gltf::Gltf owns a BIN copy and its typed document while decoded
-        // geometry, metadata and images are built. Admit those simultaneous
-        // owners before the library parser allocates any of them.
+        // Keep exact embedded data borrowed from the already admitted raw
+        // container, so typed metadata, decoded geometry and images do not
+        // coexist with a second unnecessary owned copy of its BIN chunk.
         let json_length=u32::from_le_bytes(raw[12..16].try_into()?)as usize;
         let json_end=20usize.checked_add(json_length).filter(|n|*n<=raw.len()).ok_or("E_ENCODING: GLB JSON chunk extent")?;
         if &raw[16..20]!=b"JSON"||json_length%4!=0{return Err("E_ENCODING: GLB first JSON chunk".into());}
@@ -438,7 +439,7 @@ impl Asset{
             json_owned.checked_mul(5).and_then(|v|v.checked_add((json_length as u64).checked_mul(4)?))
                 .ok_or("E_LIMIT: actual GLB pointer and core parser coexistence")?
         }else{0};
-        let retained=json_owned.checked_mul(3).and_then(|n|n.checked_add((raw.len()-json_end)as u64))
+        let retained=json_owned.checked_mul(3)
             .and_then(|n|n.checked_add((json_length as u64).checked_mul(2)?)).and_then(|n|n.checked_add(binding_bytes.checked_mul(2)?))
             .and_then(|n|n.checked_add(65536)).and_then(|n|n.checked_add(pointer_scratch))
             .and_then(|n|n.checked_add(view_scratch)).ok_or("E_LIMIT: GLB document retention")?;
@@ -452,10 +453,10 @@ impl Asset{
         let budget=&admitted;
         check(c)?;observed.set(observed.get().checked_add(inspection_work-inspection.work).ok_or("E_LIMIT: GLB admitted typed parser work")?);
         let pointer=if pointer_candidate{portable_material::prepare(&raw[20..json_end],c)?}else{None};
-        let gltf=if let Some(pointer)=&pointer{gltf::Gltf::from_slice(&pointer.core_json)?}else{gltf::Gltf::from_slice(raw)?};
+        let split=gltf::binary::Glb::from_slice(raw)?;
+        let gltf=gltf::Gltf::from_slice(pointer.as_ref().map_or(split.json.as_ref(),|pointer|pointer.core_json.as_slice()))?;
         let doc=&gltf.document;
-        let split=if pointer.is_some(){Some(gltf::binary::Glb::from_slice(raw)?)}else{None};
-        let blob=split.as_ref().and_then(|asset|asset.bin.as_deref()).or(gltf.blob.as_deref()).unwrap_or(&[]);
+        let blob=split.bin.as_deref().unwrap_or(&[]);
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
         let mut unsupported=vec![];
         if doc.buffers().any(|b|matches!(b.source(),gltf::buffer::Source::Uri(_))){
@@ -476,7 +477,9 @@ impl Asset{
                 unsupported.push(json!({"kind":"alpha-blend","material":p.material().index()}));
             }
         }}
-        for image in doc.images(){if matches!(image.source(),gltf::image::Source::Uri{..}){unsupported.push(json!({"kind":"external-image","image":image.index()}));}}
+        if !geometry_witness{
+            for image in doc.images(){if matches!(image.source(),gltf::image::Source::Uri{..}){unsupported.push(json!({"kind":"external-image","image":image.index()}));}}
+        }
         let scene=if let Some(index)=value.get("scene"){
             doc.scenes().nth(index.as_u64().ok_or("E_TYPE: scene index")? as usize).ok_or("E_INDEX: scene")?
         }else if let Some(scene)=doc.default_scene(){scene}
@@ -551,7 +554,10 @@ impl Asset{
         description["binary"]["wholeSpanDigestVerified"]=json!(true);
         description["preparationWork"]=json!(inspection_work);
         if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings),rig:None});}
-        let (images,image_bytes,image_work)=load_images(doc,blob,budget,c,observed)?;
+        let (images,image_bytes,image_work)=if geometry_witness{
+            description["geometryWitnessOnly"]=json!(true);
+            (Vec::new(),0,0)
+        }else{load_images(doc,blob,budget,c,observed)?};
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
@@ -1746,7 +1752,7 @@ impl NativeAsset{
         let mut bounded=budget.clone();bounded.fragment_work=bounded.fragment_work.checked_sub(hash_work).ok_or("E_RESOURCE_EXHAUSTED: GLB source hash work")?;
         work.set(hash_work);let source=hash(raw);
         origin["binary"]=json!({"byteLength":raw.len(),"sha256":source,"source":"pinned native resource bytes","wholeSpanDigestVerified":true});
-        let mut asset=Asset::from_glb(raw,descriptor,origin,&bounded,c,true,work)?;
+        let mut asset=Asset::from_glb(raw,descriptor,origin,&bounded,c,true,false,work)?;
         asset.description["preparationWork"]=json!(work.get());
         asset.description["components"]=json!(asset.instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},
             "node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>());
@@ -1758,12 +1764,25 @@ impl NativeAsset{
             "topology":"actual triangle boundaries","material":"unlit inspection of actual base textures, vertex color or native reflectance; not computed illumination","uv":"native UV coordinates","crossSection":"fragment clip at a selected native plane; no source geometry mutation"});
         Ok(Self{asset:Arc::new(asset),source})
     }
+    fn load_geometry_witness(raw:&[u8],scene:usize,budget:&RenderBudget,c:&AtomicBool,work:&Cell<u64>)->Result<Self>{
+        check(c)?;
+        let hash_cost=u64::try_from(raw.len())?.div_ceil(16)+1;
+        let mut bounded=budget.clone();bounded.fragment_work=bounded.fragment_work.checked_sub(hash_cost)
+            .ok_or("E_RESOURCE_EXHAUSTED: original geometry witness hash work")?;
+        work.set(hash_cost);let source=hash(raw);
+        let origin=json!({"binary":{"byteLength":raw.len(),"sha256":source,"source":"independent original geometry witness"}});
+        let asset=Asset::from_glb(raw,&json!({"scene":scene}),origin,&bounded,c,true,true,work)?;
+        Ok(Self{asset:Arc::new(asset),source})
+    }
     pub fn describe(&self)->&Value{&self.asset.description}
     pub fn render(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<NativeRendered>{
         let mut work=0;
         self.render_observed(width,height,view,budget,c,1,&mut work)
     }
     pub(crate) fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
+        if self.asset.description["geometryWitnessOnly"]==true{
+            return Err("E_SCOPE: an independent geometry witness is not an appearance renderer".into());
+        }
         let fragment_cost=fragment_cost.checked_add(u64::try_from(view.lighting.positional.len())?.checked_mul(256)
             .ok_or("E_LIMIT: explicit positional light fragment work")?).ok_or("E_LIMIT: combined view fragment cost")?;
         let light_source=&self.asset.description["portableDirectionalLighting"];
