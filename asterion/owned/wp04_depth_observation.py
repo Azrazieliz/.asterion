@@ -109,6 +109,120 @@ def _free_depth(row,pixel,maximum_pixels,sigma_margin):
     return stop
 
 
+def _oriented_shells(part,budget):
+    """Independently recover exact position-welded oriented GLB shell incidence."""
+    edges={}
+    for index,face in part:
+        budget.charge(work=192)
+        if len(set(face))!=3:
+            fail("D09 independent cavity shell contains a collapsed triangle")
+        for a,b in zip(face,(*face[1:],face[0]),strict=True):
+            left,right=sorted((a,b))
+            entries=edges.setdefault((left,right),[])
+            entries.append((index,1 if a==left else -1))
+            if len(entries)>2:
+                fail("D09 actual cavity shell contains a non-manifold welded edge")
+    links={i:[] for i,_ in part}
+    for entries in edges.values():
+        budget.charge(work=64)
+        if len(entries)!=2 or entries[0][1]==entries[1][1]:
+            fail("D09 actual cavity shell is open or unoriented after GLB reopening")
+        left,right=entries[0][0],entries[1][0]
+        links[left].append(right)
+        links[right].append(left)
+    lookup=dict(part)
+    component={}
+    shells={}
+    for index in sorted(links):
+        budget.charge(work=32)
+        if index in component:
+            continue
+        queue=[index]
+        component[index]=index
+        volume=Fraction(0)
+        members=[]
+        for i in queue:
+            budget.charge(work=192)
+            triangle=lookup[i]
+            volume+=dot(triangle[0],cross(triangle[1],triangle[2]))
+            members.append(triangle)
+            for other in links[i]:
+                if other not in component:
+                    component[other]=index
+                    queue.append(other)
+        if volume==0:
+            fail("D09 actual reopened cavity shell has zero oriented volume")
+        shells[index]=(1 if volume>0 else -1,members)
+    return component,shells
+
+
+_CAVITY_DIRECTIONS=((1,3,7),(5,13,2),(11,4,19),(23,7,3),(3,17,29))
+
+
+def _exact_finite_crossing(origin,heading,triangle):
+    a,b,c=triangle
+    e1,e2=sub(b,a),sub(c,a)
+    p=cross(heading,e2)
+    den=dot(e1,p)
+    t=sub(origin,a)
+    if not den:
+        return (None,False) if dot(t,cross(e1,e2)) else (None,True)
+    u=dot(t,p)/den
+    if u<0 or u>1:
+        return None,False
+    q=cross(t,e1)
+    v=dot(heading,q)/den
+    if v<0 or u+v>1:
+        return None,False
+    z=dot(e2,q)/den
+    return (None,False) if z<0 else (z,z==0 or u==0 or v==0 or u+v==1)
+
+
+def _inside_shell(origin,triangles,charge):
+    # Edge/coplanar rays are not counted as either contained or free. Try a
+    # finite roster of independent fixed directions and fail closed.
+    for heading in _CAVITY_DIRECTIONS:
+        hits=set()
+        unresolved=False
+        for triangle in triangles:
+            charge()
+            hit,uncertain=_exact_finite_crossing(origin,heading,triangle)
+            if uncertain or hit in hits:
+                unresolved=True
+                break
+            if hit is not None:
+                hits.add(hit)
+        if not unresolved:
+            return len(hits)%2==1
+    fail("D09 original cavity camera has no exact nondegenerate independent shell witness")
+
+
+def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge):
+    contained={shell for shell,(_,faces) in shells.items() if _inside_shell(origin,faces,charge)}
+    if not any(shells[shell][0]>0 for shell in contained) or sum(shells[shell][0] for shell in contained)!=0:
+        fail("D09 claimed original cavity camera is not in a bounded material-free region")
+    nearest=None
+    hits=set()
+    for index,(name,triangle) in enumerate(geometry):
+        charge()
+        hit,uncertain=_exact_finite_crossing(origin,heading,triangle)
+        if uncertain:
+            fail("D09 held-out cavity ray is coplanar with or strikes an unresolved reopened feature boundary")
+        if hit is None:
+            continue
+        if nearest is None or hit<nearest:
+            nearest=hit
+            hits={(name,component.get(index))}
+        elif hit==nearest:
+            hits.add((name,component.get(index)))
+    if nearest is None or len(hits)!=1:
+        fail("D09 original cavity ray does not first hit an exact reopened shell")
+    name,shell=next(iter(hits))
+    if name!=target or shell not in contained or shells[shell][0]>=0:
+        fail("D09 actual original cavity first hit is not its independently containing negative boundary")
+    return shell,nearest
+
+
 def observe_depth_reconstruction(native,decoded,reference,budget):
     """Reuse independently hashed originals and nearest-hit actual GLB geometry."""
     keys={"frame","captures","maximumBytes","maximumPixels","maximumTriangles","maximumRayTests","sigmaLimit"}
@@ -135,6 +249,13 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     heldout_rays=fit_rays=tested=0
     free_rays=free_heldout=0
     minimum_certified_free_depth=None
+    observed_cavities={}
+    def charge_cavity_ray():
+        nonlocal tested
+        tested+=1
+        if tested>bounds["maximumRayTests"]:
+            fail("D09 actual independent cavity ray work exceeds the frozen grant")
+        budget.charge(work=512)
     worst=Fraction(0)
     worst_fit=Fraction(0)
     pose=decoded["poses"][0]
@@ -143,8 +264,9 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     face_count=sum(len(row["actualIndices"])//3 for row in primitives)
     if not 0<face_count<=bounds["maximumTriangles"]:
         fail("D09 actual reopened triangle roster exceeds the independent observation grant")
-    with reserved(budget,face_count*2048+len(captures)*1024):
+    with reserved(budget,face_count*4096+len(captures)*1536):
         geometry=[]
+        cavity_shell_cache={}
         for row in primitives:
             indices,points=row["actualIndices"],row["actualPositions"]
             if row.get("mode")!=4 or len(indices)%3:
@@ -158,7 +280,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                 geometry.append((name,corners))
         for item in captures:
             budget.charge(work=64)
-            if (not isinstance(item,dict) or not {"step","pointer","sha256","role","rays"}<=item.keys()<={"step","pointer","sha256","role","rays","freeSpacePixels"}
+            if (not isinstance(item,dict) or not {"step","pointer","sha256","role","rays"}<=item.keys()<={"step","pointer","sha256","role","rays","freeSpacePixels","cavityInteriorRays"}
                     or not isinstance(item["step"],str) or not (item["step"]=="depth" or item["step"].startswith("depth:"))
                     or not isinstance(item["sha256"],str) or len(item["sha256"])!=64 or item["sha256"] in seen
                     or item["role"] not in ("fit","heldout") or not isinstance(item["rays"],list) or not item["rays"]):
@@ -197,6 +319,35 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                         fail("D09 independently selected fit and held-out depth views share original source-work lineage")
                     identities[identity]=item["role"]
                 origin,inverse,forward=projection(row.get("projection"))
+                if "cavityInteriorRays" in item:
+                    rays=item["cavityInteriorRays"]
+                    if (item["role"]!="heldout" or not isinstance(rays,list) or not rays
+                            or len(rays)>bounds["maximumRayTests"]):
+                        fail("D09 cavity first-hit rays must be independently held out and finitely nominated")
+                    visited=set()
+                    scope=set((row["sourceGroup"],partition["sourceWork"],*lineage))
+                    with reserved(budget,len(rays)*128):
+                        for sample in rays:
+                            budget.charge(work=128)
+                            if (not isinstance(sample,dict) or set(sample)!={"pixel","component"}
+                                    or not isinstance(sample["component"],str) or not sample["component"]):
+                                fail("D09 cavity ray must select an actual original pixel and exact reconstructed part")
+                            target,pixel=sample["component"],sample["pixel"]
+                            depth,sigma=_pixel(row,pixel,bounds["maximumPixels"])
+                            if tuple(pixel) in visited:
+                                fail("D09 repeated original cavity pixels cannot add an independent view")
+                            visited.add(tuple(pixel))
+                            if target not in cavity_shell_cache:
+                                part=[(i,face) for i,(name,face) in enumerate(geometry) if name==target]
+                                if not part:
+                                    fail("D09 requested original cavity has no actual reopened part")
+                                cavity_shell_cache[target]=_oriented_shells(part,budget)
+                            component,shells=cavity_shell_cache[target]
+                            shell,observed=_cavity_first_hit(origin,inverse((*pixel,1)),target,geometry,component,shells,charge_cavity_ray)
+                            if abs(observed-depth)>multiplier*sigma:
+                                fail("D09 actual original cavity first hit differs from its calibrated return")
+                            previous=observed_cavities.setdefault((target,shell),{})
+                            previous.setdefault(item["sha256"],(origin,scope))
                 if "freeSpacePixels" in item:
                     pixels=item["freeSpacePixels"]
                     if (free_margin is None or not isinstance(pixels,list) or not pixels
@@ -274,12 +425,28 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                         worst=max(worst,residual)
     if fit_case is None or not heldout_rays or not any(dot(a,b)<0 for a in fit_axes for b in heldout_axes):
         fail("D09 reconstruction lacks both the worked original pixel and opposite-direction held-out ray evidence")
+    independently_observed_cavities=[]
+    for (name,shell),views in sorted(observed_cavities.items()):
+        chosen=None
+        items=list(views.items())
+        for i,(a,(camera,scope)) in enumerate(items):
+            for z,(other,other_scope) in items[i+1:]:
+                budget.charge(work=32)
+                if camera!=other and scope.isdisjoint(other_scope):
+                    chosen=[a,z]
+                    break
+            if chosen:
+                break
+        if not chosen:
+            fail("D09 actual reopened cavity needs two suitably independent original interior origins",component=name)
+        independently_observed_cavities.append({"component":name,"decodedShellId":shell,"originals":chosen})
     if free_margin is not None and not free_heldout:
         fail("D09 requested original free-space replay lacks independently held-out certified rays")
     return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
             "maximumHeldoutResidualSigma":float(worst),"maximumFitResidualSigma":float(worst_fit),
             "originalDepthCaptureCount":len(seen),"originalFreeSpaceRays":free_rays,"originalHeldoutFreeSpaceRays":free_heldout,
-            "minimumOriginalCertifiedFreeDepth":None if minimum_certified_free_depth is None else float(minimum_certified_free_depth)}
+             "minimumOriginalCertifiedFreeDepth":None if minimum_certified_free_depth is None else float(minimum_certified_free_depth),
+            "independentlyObservedCavityShells":independently_observed_cavities}
 
 
 def observe_hidden_alternatives(native,reference,captures,budget):

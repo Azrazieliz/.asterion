@@ -152,3 +152,33 @@ def test_d09_reconstructs_real_signed_topology_candidate_family_without_scalar_a
     else:
         with pytest.raises(OwnedFault):
             observe_hidden_alternatives(native,truth,sources,Budget(1<<20,10_000,0))
+
+
+@pytest.mark.parametrize("defect",(None,"material","outside","wrong-boundary","open-void"))
+def test_d09_cavity_replay_uses_actual_oriented_decoded_triangles_and_material_free_origin(defect):
+    from fractions import Fraction
+    from asterion.owned.wp04_depth_observation import _cavity_first_hit, _oriented_shells
+    def tetra(low,length,flip):
+        points=[(low,low,low),(low+length,low,low),(low,low+length,low),(low,low,low+length)]
+        # Outward face order for the exterior.
+        indices=[(0,2,1),(0,1,3),(0,3,2),(1,2,3)]
+        return [tuple(tuple(map(Fraction,points[n])) for n in ((a,c,b) if flip else (a,b,c))) for a,b,c in indices]
+    part=tetra(0,12,False)+tetra(1,3,True)
+    if defect=="open-void":
+        part.pop()
+    elif defect=="wrong-boundary":
+        part=tetra(0,12,False)+tetra(1,3,False)
+    origin=tuple(map(Fraction,(1.5,1.5,1.5) if defect not in {"material","outside"} else
+                            ((.5,.5,.5) if defect=="material" else (-1,-1,-1))))
+    heading=(1,Fraction(1,4),Fraction(1,8))
+    budget=Budget(1<<24,500_000,0)
+    def verify():
+        component,shells=_oriented_shells(list(enumerate(part)),budget)
+        return _cavity_first_hit(origin,heading,"eyelet",[("eyelet",f) for f in part],component,shells,
+                                 lambda: budget.charge(work=512))
+    if defect is None:
+        shell,depth=verify()
+        assert shell==4 and depth==Fraction(12,11)
+    else:
+        with pytest.raises(OwnedFault):
+            verify()
