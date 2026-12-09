@@ -138,23 +138,30 @@ pub(super) fn fit(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Setting
     let mut out=Acquired{ids:[0;4],weights,count:palette.len(),weight_enclosure:intervals[1],
         per_joint_enclosure:intervals,max_fit:0.,max_check:0.};
     out.ids[..palette.len()].copy_from_slice(palette);
+    if !verify(p,id,&mut out,poses,s,b,c)?{return Ok(None);}
+    Ok(Some(out))
+}
+
+// This independent observer consumes frozen weights. The caller may give
+// only withheld poses after selecting an identifiable fit-only palette.
+pub(super) fn verify(p:Point,id:usize,out:&mut Acquired,poses:&[Pose<'_>],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     for pose in poses{
         b.charge(1280,c)?;
-        let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(None);};
+        let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(false);};
         let mut predicted=[Range::exact(0.);3];
-        for (k,&joint) in palette.iter().enumerate(){
+        for (k,&joint) in out.ids[..out.count].iter().enumerate(){
             let q=world(&pose.bank[joint],p);
-            for axis in 0..3{predicted[axis]=predicted[axis].add(q[axis].mul(Range::exact(weights[k])));}
+            for axis in 0..3{predicted[axis]=predicted[axis].add(q[axis].mul(Range::exact(out.weights[k])));}
         }
         let square=(0..3).fold(Range::exact(0.),|v,axis|
             v.add(predicted[axis].sub(Range::exact(sample.point[axis])).square()));
-        if !square.defined{return Ok(None);}
-        let Some(distance)=verified_sqrt_upper(square.high,b,c)?else{return Ok(None);};
+        if !square.defined{return Ok(false);}
+        let Some(distance)=verified_sqrt_upper(square.high,b,c)?else{return Ok(false);};
         let error=outward(distance+sample.error,true);
-        if !error.is_finite()||error>(if pose.heldout{s.heldout}else{s.fit}){return Ok(None);}
+        if !error.is_finite()||error>(if pose.heldout{s.heldout}else{s.fit}){return Ok(false);}
         if pose.heldout{out.max_check=out.max_check.max(error);}else{out.max_fit=out.max_fit.max(error);}
     }
-    Ok(Some(out))
+    Ok(true)
 }
 
 #[cfg(test)]

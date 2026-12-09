@@ -79,6 +79,7 @@ fn dot(a:Point,z:Point)->f64{(0..3).map(|k|a[k]*z[k]).sum()}
 fn norm(a:Point)->f64{a[0].hypot(a[1]).hypot(a[2])}
 struct Observation{point:Point,error:f64}
 type Samples=Vec<Option<Observation>>;
+#[derive(Clone,Copy)]
 struct Pose<'a>{scope:&'a Value,bank:&'a[Matrix],samples:&'a[Option<Observation>],heldout:bool}
 struct Acquired{
     ids:[usize;4],weights:[f64;4],count:usize,weight_enclosure:[f64;2],per_joint_enclosure:[[f64;2];4],
@@ -119,7 +120,11 @@ fn fit_vertex(p:Point,id:usize,support:&Value,poses:&[Pose<'_>],s:&Settings,maxi
         }
         palette[i]=joint;
     }
-    if count_joints>2{return multi::fit(p,id,&palette[..count_joints],poses,s,b,c);}
+    fit_palette(p,id,&palette[..count_joints],poses,s,b,c)
+}
+fn fit_palette(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
+    let count_joints=palette.len();
+    if count_joints>2{return multi::fit(p,id,palette,poses,s,b,c);}
     let one=palette[0];let two=if count_joints>1{palette[1]}else{one};
     let mut lo=0f64;let mut hi=1f64;let mut numerator=0f64;let mut denominator=0f64;let mut excited=0usize;
     for pose in poses.iter().filter(|v|!v.heldout){
@@ -161,6 +166,75 @@ fn fit_vertex(p:Point,id:usize,support:&Value,poses:&[Pose<'_>],s:&Settings,maxi
     }
     Ok(Some(out))
 }
+#[derive(Clone,Copy)]
+struct PaletteSearch{choices:usize,subsets:usize,minimum_weight:f64}
+impl PaletteSearch{
+    fn read(policy:&Value)->Result<Option<Self>>{
+        let Some(v)=policy.get("jointSupportSearch")else{return Ok(None)};
+        if v["schema"]!="asterion.character-observed-joint-palette-search/1"||v.as_object().is_none_or(|m|m.len()!=4){
+            return Err("E_SCOPE: separately signed measured rig palette search".into());
+        }
+        let choices=size(&v["maximumCandidateJointsPerVertex"])?;
+        let subsets=size(&v["maximumPalettesPerVertex"])?;
+        let minimum_weight=positive(&v["minimumIndependentlySupportedInfluenceWeight"])?;
+        if !(2..=256).contains(&choices)||subsets>262144||minimum_weight>1.{
+            return Err("E_LIMIT: actual candidate joint identities, subsets and support threshold".into());
+        }
+        Ok(Some(Self{choices,subsets,minimum_weight}))
+    }
+
+    fn infer(self,p:Point,vertex:usize,authority:&Value,fit:&[Pose<'_>],check:&[Pose<'_>],
+        maximum_influences:usize,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Acquired>>{
+        if authority.as_object().is_none_or(|v|v.len()!=1)||fit.len()<2||check.is_empty(){
+            return Err("E_SCOPE: fit-only articulated palette selection and separately withheld source poses".into());
+        }
+        let original=authority["candidateJoints"].as_array().filter(|v|v.len()>=2&&v.len()<=self.choices)
+            .ok_or("E_SCOPE: bounded authorized measured joint candidates for this exact vertex")?;
+        b.with_live_scope(|b|{
+            b.reserve(u64::try_from(original.len())?.checked_mul(48).and_then(|v|v.checked_add(256))
+                .ok_or("E_LIMIT: acquired joint candidate search workspace")?)?;
+            let mut choices=Vec::new();choices.try_reserve_exact(original.len())?;
+            for entry in original{
+                b.charge(64+u64::try_from(choices.len()+fit.len()+check.len())?*8,c)?;
+                let joint=count(entry)?;
+                if choices.contains(&joint)||fit.iter().chain(check).any(|pose|joint>=pose.bank.len()){
+                    return Err("E_BINDING: actual unique joint identity universe for palette induction".into());
+                }
+                choices.push(joint);
+            }
+            b.charge(u64::try_from(choices.len())?*u64::from(usize::BITS-choices.len().leading_zeros())*12,c)?;
+            choices.sort_unstable();
+            let mut tested=0usize;let mut selected=None;
+            for n in 1..=maximum_influences.min(4).min(choices.len()){
+                let mut indices=[0,1,2,3];
+                loop{
+                    b.charge(64,c)?;
+                    tested=tested.checked_add(1).filter(|value|*value<=self.subsets)
+                        .ok_or("E_LIMIT: complete authorized joint-subset comparison exceeds its source grant")?;
+                    let mut joint=[0;4];
+                    for k in 0..n{joint[k]=choices[indices[k]];}
+                    if let Some(candidate)=fit_palette(p,vertex,&joint[..n],fit,s,b,c)?{
+                        // A superset with an unestablished zero/tiny
+                        // influence is not a different supported palette.
+                        if candidate.per_joint_enclosure[..n].iter().all(|range|range[0]>=self.minimum_weight){
+                            if selected.is_some(){return Ok(None);}
+                            selected=Some(candidate);
+                        }
+                    }
+                    let Some(pivot)=(0..n).rev().find(|&i|indices[i]<choices.len()-n+i)else{break;};
+                    indices[pivot]+=1;
+                    for k in pivot+1..n{indices[k]=indices[k-1]+1;}
+                }
+            }
+            let Some(mut selected)=selected else{return Ok(None);};
+            // A contradiction vetoes this candidate, rather than letting the
+            // withheld captures choose a different joint subset.
+            if !multi::verify(p,vertex,&mut selected,check,s,b,c)?{return Ok(None);}
+            Ok(Some(selected))
+        })
+    }
+}
+
 struct Part{label:String,vertices:Vec<Point>,faces:Vec<[usize;3]>,binding:Vec<Acquired>}
 fn read_samples(v:&Value,count_vertices:usize,s:&Settings,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Samples>{
     let Some(rows)=v.as_array().filter(|r|r.len()==count_vertices)else{return Err("E_EVIDENCE: explicit full body measurement domains with missing positions as null".into());};
@@ -325,6 +399,7 @@ pub(super) fn bind_composed<'a>(composition:&Value,request:&'a Value,policy:&Val
 pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,occupied:&BTreeSet<&str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         let s=Settings::read(policy)?;
+        let search=PaletteSearch::read(policy)?;
         if policy["restPoseSha256"]!=membership["registeredPoseSha256"]||policy["characterForm"]!=membership["characterForm"]
             ||policy["bareConfigurationSha256"]!=membership["bareConfigurationSha256"]{
             return Err("E_SCOPE: captured static body must be the exact same configured Character in its signed rig rest pose".into());
@@ -402,9 +477,18 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
                 let samples=records.iter().map(|v|read_samples(&v["measurements"][name],vertices.len(),&s,&mut measurements,b,c)).collect::<Result<Vec<_>>>()?;
                 let poses=samples.iter().enumerate().map(|(i,v)|Pose{scope:&records[i],bank:&bank[i],samples:v,
                     heldout:records[i]["partition"]=="heldout"}).collect::<Vec<_>>();
-                let mut binding=Vec::new();let mut lost=Vec::new();
+                let mut binding=Vec::new();let mut lost=Vec::new();let mut learned_palettes=0usize;
+                let (fits,checks):(Vec<_>,Vec<_>)=if search.is_some(){
+                    b.reserve(u64::try_from(poses.len())?.checked_mul(160).ok_or("E_LIMIT: separate measured body fit and holdout pose views")?)?;
+                    poses.iter().copied().partition(|pose|!pose.heldout)
+                }else{(Vec::new(),Vec::new())};
                 for (i,&point) in positions.iter().enumerate(){
-                    if let Some(weight)=fit_vertex(point,i,&supports[i],&poses,&s,maximum_influences,b,c)?{binding.push(weight);}
+                    let automatic=supports[i].is_object();
+                    let weight=if automatic{
+                        search.ok_or("E_SCOPE: authored candidate joints need separately signed palette induction")?
+                            .infer(point,i,&supports[i],&fits,&checks,maximum_influences,&s,b,c)?
+                    }else{fit_vertex(point,i,&supports[i],&poses,&s,maximum_influences,b,c)?};
+                    if let Some(weight)=weight{binding.push(weight);if automatic{learned_palettes+=1;}}
                     else{lost.push(i);}
                 }
                 if !lost.is_empty(){
@@ -420,6 +504,7 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
                     Ok(row)
                 }).collect::<Result<Vec<_>>>()?;
                 let report=json!({"component":name,"state":"actual-complete-measured-weight-candidate",
+                    "fitInducedUniquePalettes":learned_palettes,
                     "maxFitPositionErrorWithUncertaintyMetres":binding.iter().fold(0f64,|m,row|m.max(row.max_fit)),
                     "maxHeldoutPositionErrorWithUncertaintyMetres":binding.iter().fold(0f64,|m,row|m.max(row.max_check))});
                 Ok((Some(Part{label:name.into(),vertices:positions,faces,binding}),report))
@@ -571,6 +656,53 @@ mod tests{
     fn run(body:&Value,request:&Value,policy:&Value,membership:&Value)->Result<Value>{
         bind(body,request,policy,membership,&BTreeSet::new(),&mut Budget::new(1<<29,1<<28),&AtomicBool::new(false))
     }
+    #[test]
+    fn actual_pose_evidence_induces_a_unique_joint_subset_without_using_heldout_for_selection(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let shift=|v:Point|[[1.,0.,0.,v[0]],[0.,1.,0.,v[1]],[0.,0.,1.,v[2]],[0.,0.,0.,1.]];
+        let bank=[shift([0.;3]),shift([1.,0.,0.]),shift([0.,1.,0.])];
+        let rotated=[shift([0.;3]),shift([0.,0.,1.]),shift([0.,1.,0.])];
+        let zero=shift([0.;3]);
+        let scope=json!("original registered body pose");
+        let error=1e-6;
+        let fit_samples=[[Some(Observation{point:[0.25,0.,0.],error})],[Some(Observation{point:[0.,0.,0.25],error})]];
+        let probes=[Pose{scope:&scope,bank:&bank,samples:&fit_samples[0],heldout:false},
+            Pose{scope:&scope,bank:&rotated,samples:&fit_samples[1],heldout:false}];
+        let selection=json!({"candidateJoints":[2,0,1]});
+        let advisory=PaletteSearch{choices:8,subsets:16,minimum_weight:0.05};
+        let s=Settings{excitation:0.1,measurement:1e-5,fit:1e-4,heldout:1e-4,width:0.01,vertices:8,samples:20,pairs:64};
+        let held=[[Some(Observation{point:[0.25,0.,0.],error})],[Some(Observation{point:[0.5,0.,0.],error})]];
+        let run=|sample:usize,b:&mut Budget|{
+            advisory.infer([0.;3],0,&selection,&probes,
+                &[Pose{scope:&scope,bank:&bank,samples:&held[sample],heldout:true}],2,&s,b,&c)
+        };
+        let inferred=run(0,&mut b).unwrap().unwrap();
+        assert_eq!(&inferred.ids[..inferred.count],&[0,1]);
+        assert!((inferred.weights[1]-0.25).abs()<1e-8);
+        assert!(run(1,&mut b).unwrap().is_none());
+        let ambiguous=[zero,bank[1],bank[1]];let ambiguous_rotation=[zero,rotated[1],rotated[1]];
+        let ambiguous_probes=[Pose{bank:&ambiguous,..probes[0]},Pose{bank:&ambiguous_rotation,..probes[1]}];
+        assert!(advisory.infer([0.;3],0,&selection,&ambiguous_probes,
+            &[Pose{scope:&scope,bank:&bank,samples:&held[0],heldout:true}],2,&s,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn measured_character_native_consumer_uses_induced_palettes_in_actual_rigged_body(){
+        let (body,mut request,mut policy,membership)=fixtures(false,false);
+        request["bodyRigBinding"]["rig"]["jointSupport"]["measured-part"]=json!([
+            {"candidateJoints":[1,0]},{"candidateJoints":[0,1]},{"candidateJoints":[1,0]}]);
+        assert!(run(&body,&request,&policy,&membership).unwrap_err().to_string().contains("signed palette induction"));
+        policy["jointSupportSearch"]=json!({"schema":"asterion.character-observed-joint-palette-search/1",
+            "maximumCandidateJointsPerVertex":2,"maximumPalettesPerVertex":3,"minimumIndependentlySupportedInfluenceWeight":0.05});
+        let actual=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(actual["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses");
+        assert_eq!(actual["bodyComponentReceipts"][0]["fitInducedUniquePalettes"],3);
+        assert_eq!(actual["nativeRiggedBody"]["components"][0]["joint_indices"],json!([[0,1],[0,1],[0,1]]));
+        assert_eq!(actual["heldoutUsedForFitting"],false);
+        policy["jointSupportSearch"]["maximumPalettesPerVertex"]=json!(2);
+        assert!(run(&body,&request,&policy,&membership).unwrap_err().to_string().contains("joint-subset comparison"));
+    }
+
     #[test]
     fn exact_seam_rig_port_rechecks_signed_shape_and_never_uses_unstitched_fallback_implicitly(){
         let (body,mut request,policy,membership)=fixtures(false,false);

@@ -4162,3 +4162,15 @@ before rendering either comparison arm, and overlapping production
 cases cannot pass the final aggregate. The raster-calibration
 consumer independently rebuilds the transition uniqueness condition
 from the signed lift and held-out observations.
+
+### Learn actual body joint palettes from independently measured poses
+
+The native Character rig binding can now induce a unique, supported
+one-to-four joint subset within a separately signed per-vertex candidate
+universe. Every applicable subset is checked under the bounded fit-only
+grant; ambiguous or unexcited support stays unresolved. Frozen weights
+then enter a separate directed held-out verifier, and rejected evidence
+never picks an alternative. The ordinary rigged body and its independent
+posed-surface checks consume the induced palette. Future source covers
+two plausible fits, a contradictory held-out pose, and the actual end
+path with a deliberately insufficient search grant.

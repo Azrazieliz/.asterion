@@ -82,6 +82,25 @@ def prepare_body_rig(raw, membership, authorized, already_used):
         policy[key]=val
     if policy["maximumMeasurementErrorMetres"]>=min(policy["maximumFitErrorMetres"],policy["maximumHeldoutErrorMetres"]):
         fail("invalid_character_body_rig","Withheld metric verification must admit actual calibrated uncertainty")
+    search=raw.get("jointSupportSearch")
+    if search is not None:
+        schema="asterion.character-observed-joint-palette-search/1"
+        limits={"maximumCandidateJointsPerVertex":policy["skinPolicy"]["maximumJoints"],"maximumPalettesPerVertex":262_144}
+        if (not isinstance(search,dict) or set(search)!={"schema","minimumIndependentlySupportedInfluenceWeight",*limits}
+                or search["schema"]!=schema):
+            fail("invalid_character_body_rig","Require an exact measured joint palette induction policy")
+        search_grant={"schema":schema}
+        for key,hi in limits.items():
+            value=search[key]
+            low=2 if key=="maximumCandidateJointsPerVertex" else 1
+            if type(value) is not int or not low<=value<=hi:
+                fail("invalid_character_body_rig","Explicitly bound original joint candidates and comparison work",field=key)
+            search_grant[key]=value
+        weight=finite(search["minimumIndependentlySupportedInfluenceWeight"])
+        if not 0<weight<=1:
+            fail("invalid_character_body_rig","Require a positive calibrated lower influence bound")
+        search_grant["minimumIndependentlySupportedInfluenceWeight"]=weight
+        policy["jointSupportSearch"]=search_grant
     translation=raw.get("continuousHeldoutTranslation")
     articulated=raw.get("continuousHeldoutTRS")
     if translation is not None and articulated is not None:
