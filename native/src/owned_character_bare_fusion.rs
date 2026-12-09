@@ -11,6 +11,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 const MAX_VIEWS:usize=8;
 pub(super) struct Limits{step:f64,overlap:f64,nodes:usize,pub(super) views:usize}
 impl Limits {
+    pub(super) fn worst_local_motion(&self)->f64{self.overlap}
     pub(super) fn read(scope:&Value)->Result<Option<Self>>{
         if scope.is_null(){return Ok(None);}
         if scope["schema"]!="asterion.character-depth-surface-fusion/1"{
@@ -33,16 +34,27 @@ fn metric_triangles(proof:&ExactPatch<'_>,b:&mut Budget,c:&AtomicBool)->Result<V
         b.charge(96,c)?;Ok(tri.map(|p|p.map(f64::from_bits)))
     }).collect()
 }
-fn direction(triangles:&[[Point;3]],b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,bool)>>{
-    let mut total=[0f64;3];
-    for points in triangles{
-        b.charge(64,c)?;
-        let a:[f64;3]=std::array::from_fn(|i|points[1][i]-points[0][i]);
-        let z:[f64;3]=std::array::from_fn(|i|points[2][i]-points[0][i]);
-        for i in 0..3{total[i]+=a[(i+1)%3]*z[(i+2)%3]-a[(i+2)%3]*z[(i+1)%3];}
-    }
-    let i=(1..3).fold(0,|i,j|if total[i].abs()<total[j].abs(){j}else{i});
-    Ok((total[i].is_finite()&&total[i]!=0.).then_some((i,total[i]>0.)))
+fn direction(banks:&[Vec<[Point;3]>],b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,bool)>>{
+    let mut scores=[0f64;3];let mut signs=[0i8;3];let mut rejected=[false;3];
+    for bank in banks{for points in bank{
+        for axis in 0..3{
+            if rejected[axis]{continue;}
+            b.charge(52,c)?;
+            let (u,v)=((axis+1)%3,(axis+2)%3);
+            // A globally small projected area is not a disambiguator. Every
+            // individual measured face must preserve one directed chart.
+            let ord=orientation_2d(points.map(|p|[p[u],p[v]]),b,c)?;
+            let sign=match ord{Ordering::Less=>-1,Ordering::Greater=>1,Ordering::Equal=>0};
+            if sign==0||signs[axis]!=0&&signs[axis]!=sign{rejected[axis]=true;continue;}
+            signs[axis]=sign;
+            let x=points[1][u]-points[0][u];let y=points[1][v]-points[0][v];
+            let a=points[2][u]-points[0][u];let z=points[2][v]-points[0][v];
+            scores[axis]+=(x*z-y*a).abs();
+        }
+    }}
+    Ok((0..3).filter(|&i|!rejected[i]&&signs[i]!=0&&scores[i].is_finite())
+        .max_by(|&a,&z|scores[a].total_cmp(&scores[z]).then_with(||z.cmp(&a)))
+        .map(|axis|(axis,signs[axis]>0)))
 }
 type ChartEdge=[[f64;2];2];
 /// Establish an injective projected simplicial support and retain every
@@ -148,7 +160,7 @@ pub(super) fn fuse_bank(proofs:&[ExactPatch<'_>],originals:&[&Value],fit:&[usize
         // These fit cameras have already passed Pair::admit, which binds the
         // same signed form, registered pose/configuration and frame, and
         // independently checks each calibrated projection and source record.
-        let Some((axis,forward))=direction(&banks[0],b,c)?else{return Ok(None);};
+        let Some((axis,forward))=direction(&banks,b,c)?else{return Ok(None);};
         let mut boundaries=Vec::new();let mut trees=Vec::new();
         let mut tested_pairs=0usize;
         for bank in &banks{
@@ -423,6 +435,15 @@ mod tests{
         assert!(run(&[rows[0].clone(),rows[1].clone(),sheet(2.2,1.0006,false,"fit-c","c")]).is_none());
     }
 
+    #[test]
+    fn world_projection_uses_a_common_lateral_axis_when_primary_dominant_axis_inverts(){
+        let banks=vec![vec![[[0.,0.,1.],[1.,0.,-1.],[0.,1.,1.]]],
+            vec![[[0.,0.,1.],[1.,0.,3.],[0.,1.,1.]]]];
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        assert_eq!(direction(&banks,&mut b,&c).unwrap(),Some((2,true)));
+        let inverted=vec![banks[0].clone(),vec![[[0.,0.,1.],[0.,1.,1.],[1.,0.,-1.]]]];
+        assert_eq!(direction(&inverted,&mut b,&c).unwrap(),None);
+    }
     #[test]
     fn projected_hole_between_sample_rays_blocks_the_full_footprint(){
         let cell=[[0.,0.],[2.,0.],[1.,2.]];

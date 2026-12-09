@@ -446,45 +446,26 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                 cross.as_ref(),s.exact_partial_support,s.exact_planar_overlay_steps,s.exact_planar_projection_tolerance,b,c)?;
             let mut supplemental=supplemental;
             if let Some(limits)=surface_fusion::Limits::read(fusion_policy)?{
-                // Exact/proven registration remains the first choice. For
-                // an unresolved cohort enroll every projected contender,
-                // never hide a mixed or incompatible chart to force a join.
-                let candidates=(||->Option<Vec<&Value>>{
-                    if charts.len()+1>limits.views
-                        ||!supplemental["overlappingAlternatives"].as_array().is_some_and(|v|v.len()==charts.len())
-                        ||!supplemental["patches"].as_array().is_some_and(Vec::is_empty)
-                        ||!supplemental["partialExactSupportMerges"].as_array().is_some_and(Vec::is_empty){
-                        return None;
+                let groups=fuse_competing_charts(&output["patches"],&charts,&supplemental,pairs,clouds,
+                    &mapping,s,&limits,near,band,frame,b,c)?;
+                if !groups.is_empty(){
+                    let original=std::mem::replace(&mut output["patches"],Value::Null);
+                    let retained=crate::native_program::value_bytes(&original,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(retained)?;
+                    let mut next=original.as_array().ok_or("E_BINDING: actual unmodified primary original charts")?.clone();
+                    let mut locators=Vec::new();
+                    for (primary,patch) in groups{
+                        b.reserve(1024)?;
+                        locators.push(json!({"primaryPatch":primary,"originalFitLocators":patch["checkedSurfaceFusion"]["originalFitLocators"]}));
+                        next[primary]=patch;
                     }
-                    let mut selected=Vec::new();
-                    let a=output["patches"].as_array().filter(|v|v.len()==1)?;
-                    selected.push(&a[0]);
-                    for chart in &charts{
-                        let r=chart["patches"].as_array().filter(|v|v.len()==1)?;
-                        selected.push(&r[0]);
-                    }
-                    Some(selected)
-                })();
-                if let Some(originals)=candidates{
-                    let result=b.with_live_scope(|b|->Result<Option<Value>>{
-                        b.reserve(u64::try_from(originals.len())?.checked_mul(384).ok_or("E_LIMIT: original registered fusion bank references")?)?;
-                        let mut selected=Vec::new();let mut fit_ids=Vec::new();
-                        for original in &originals{
-                            let Some(proof)=exact_patch(original,b,c)?else{return Ok(None);};
-                            let ordinal=pairs.iter().position(|v|!v.heldout&&v.root==proof.root)
-                                .ok_or("E_EVIDENCE: exact fit source for reconstructed bare body")?;
-                            selected.push(proof);fit_ids.push(ordinal);
-                        }
-                        surface_fusion::fuse_bank(&selected,&originals,&fit_ids,pairs,clouds,&mapping,s,&limits,near,band,frame,b,c)
-                    })?;
-                    if let Some(patch)=result{
-                        b.reserve(crate::native_program::value_bytes(&patch,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
-                        let raw=std::mem::replace(&mut output["patches"],json!([patch]));
-                        output["unmodifiedPrimaryPatches"]=raw;
-                        supplemental["state"]=json!("independently-checked-nonmatching-surface-fusion");
-                        supplemental["overlapFusionIsDerivedNotOriginal"]=json!(true);
-                        supplemental["overlappingAlternativesRetainedInFull"]=json!(true);
-                    }
+                    output["patches"]=Value::Array(next);
+                    output["unmodifiedPrimaryPatches"]=original;
+                    supplemental["state"]=json!("independently-checked-nonmatching-surface-fusion");
+                    supplemental["overlapFusionIsDerivedNotOriginal"]=json!(true);
+                    supplemental["overlappingAlternativesRetainedInFull"]=json!(true);
+                    supplemental["independentlyFusedLocalCharts"]=Value::Array(locators);
+                    supplemental["noncoincidentFoldBridgesConstructed"]=json!(false);
                 }
             }
             output["alternateFitCharts"]=Value::Array(charts);
@@ -502,6 +483,104 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(retained)?;Ok(result)
+}
+
+/// Split the actual spatial competition graph. No region hints can remove
+/// a competing original: an unclassified/folded/different-region component
+/// stays an unresolved original, while another disjoint cohort may proceed.
+fn fuse_competing_charts(primary:&Value,charts:&[Value],supplemental:&Value,pairs:&[Pair<'_>],clouds:&[BareRays],
+    mapping:&RegionMap,s:&Settings,limits:&surface_fusion::Limits,near:f64,band:usize,frame:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<(usize,Value)>>{
+    let candidates=b.with_live_scope(|b|->Result<Vec<(usize,Value)>>{
+        let primary=primary.as_array().ok_or("E_BINDING: actual primary measured charts")?;
+        let mut catalog=Vec::new();
+        for (index,patch) in primary.iter().enumerate(){
+            b.reserve(256)?;catalog.push((patch,None,index,measured_bounds(patch,b,c)?));
+        }
+        for (capture,chart) in charts.iter().enumerate(){
+            for (patch,record) in chart["patches"].as_array().ok_or("E_BINDING: actual alternate measured charts")?.iter().enumerate(){
+                b.reserve(256)?;catalog.push((record,Some(capture),patch,measured_bounds(record,b,c)?));
+            }
+        }
+        let mut eligible=BTreeSet::new();
+        for row in supplemental["overlappingAlternatives"].as_array().into_iter().flatten(){
+            b.charge(32,c)?;b.reserve(96)?;
+            eligible.insert((count(&row["candidate"]["chart"])?,count(&row["candidate"]["patch"])?));
+        }
+        if primary.is_empty()||eligible.is_empty(){return Ok(Vec::new());}
+        let mut reserved_primary=BTreeSet::new();
+        for (key,anchor) in [("partialExactSupportMerges","primary"),("exactSupportReconciliations","representative"),
+            ("crossVerifiedNearSupportReconciliations","representative")]{
+            for row in supplemental[key].as_array().into_iter().flatten(){
+                b.charge(32,c)?;
+                if let Some(p)=row[anchor].get("primaryPatch"){
+                    b.reserve(96)?;reserved_primary.insert(count(p)?);
+                }
+            }
+        }
+        let mut done=BTreeSet::new();let mut output=Vec::new();let mut examined=0usize;let mut triangle_work=0usize;
+        // Any source within the permitted chart displacement must be
+        // governed by the same local proof, even where a legacy supplemental
+        // grant used a smaller pure-separation margin.
+        let exclusion_gap=Interval::exact(s.supplemental_gap).add(Interval::exact(limits.worst_local_motion())).hi;
+        'cohorts:for start in 0..primary.len(){
+            b.charge(16,c)?;
+            if done.contains(&start)||reserved_primary.contains(&start){continue;}
+            let mut members=vec![start];let mut seen=BTreeSet::from([start]);let mut at=0;
+            while at<members.len(){
+                let i=members[at];at+=1;
+                for (j,&(patch_j,_,_,bounds_j)) in catalog.iter().enumerate(){
+                    if seen.contains(&j){continue;}
+                    if examined>=s.supplemental_checks{break 'cohorts;}
+                    examined+=1;b.charge(64,c)?;
+                    if separated_axis(catalog[i].3,bounds_j,exclusion_gap){continue;}
+                    if s.supplemental_triangles>0{
+                        match triangle_separation(catalog[i].0,patch_j,exclusion_gap,&mut triangle_work,s.supplemental_triangles,b,c)?{
+                            Separation::Strict=>continue,
+                            Separation::Exhausted=>break 'cohorts,
+                            Separation::Competing=>{},
+                        }
+                    }
+                    if j<primary.len()||members.len()>=limits.views||done.contains(&j){
+                        continue 'cohorts;
+                    }
+                    let (_,capture,patch,_)=catalog[j];
+                    if capture.is_none_or(|view|!eligible.contains(&(view,patch))){continue 'cohorts;}
+                    b.reserve(96)?;seen.insert(j);members.push(j);
+                }
+            }
+            if members.len()<2{continue;}
+            let group=b.with_live_scope(|b|->Result<Option<Value>>{
+                let mut selected=Vec::new();let mut originals=Vec::new();let mut fit_ids=Vec::new();let mut locators=Vec::new();
+                let mut captures=BTreeSet::new();
+                for &group_index in &members{
+                    let (record,capture,index,_)=catalog[group_index];
+                    if !captures.insert(capture){return Ok(None);}
+                    let Some(proof)=exact_patch(record,b,c)?else{return Ok(None);};
+                    let ordinal=pairs.iter().position(|v|!v.heldout&&v.root==proof.root)
+                        .ok_or("E_EVIDENCE: exact authorized fit original of competing registered body chart")?;
+                    b.reserve(384)?;
+                    fit_ids.push(ordinal);selected.push(proof);originals.push(record);
+                    locators.push(if let Some(view)=capture{json!({"alternateChart":view,"alternatePatch":index})}
+                        else{json!({"primaryPatch":index})});
+                }
+                let patch=surface_fusion::fuse_bank(&selected,&originals,&fit_ids,pairs,clouds,mapping,s,limits,near,band,frame,b,c)?;
+                Ok(patch.map(|mut p|{
+                    p["checkedSurfaceFusion"]["originalFitLocators"]=Value::Array(locators);p
+                }))
+            })?;
+            if let Some(fused)=group{
+                b.reserve(crate::native_program::value_bytes(&fused,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                for member in members{b.reserve(96)?;done.insert(member);}
+                output.push((start,fused));
+            }
+        }
+        Ok(output)
+    })?;
+    for (_,patch) in &candidates{
+        b.reserve(crate::native_program::value_bytes(patch,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    }
+    Ok(candidates)
 }
 
 fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usize,mapping:&RegionMap,near:f64,band:usize,frame:&Value,

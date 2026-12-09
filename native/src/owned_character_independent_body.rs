@@ -612,7 +612,9 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                 }
             }
         }
-        if bare["multiViewSupplement"]["state"]=="independent-disjoint-supplemental-bare-body-available"{
+        if matches!(bare["multiViewSupplement"]["state"].as_str(),
+            Some("independent-disjoint-supplemental-bare-body-available"|"independently-checked-nonmatching-surface-fusion"))&&
+            bare["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty()){
             let alternates=bare["alternateFitCharts"].as_array().ok_or("E_INTEGRITY: exact measured alternate fit charts")?;
             let locators=bare["multiViewSupplement"]["patches"].as_array().ok_or("E_INTEGRITY: actual independently separated alternate native patches")?;
             b.reserve(u64::try_from(locators.len())?.checked_mul(96).ok_or("E_LIMIT: actual measured supplemental native geometry references")?)?;
@@ -672,18 +674,34 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
             if let Some(fusion)=patch.get("checkedSurfaceFusion"){
                 let fits=fusion["originalFits"].as_array().filter(|v|(2..=8).contains(&v.len()))
                     .ok_or("E_BINDING: bounded complete fused original fit bank")?;
-                let originals=bare["unmodifiedPrimaryPatches"].as_array().filter(|v|v.len()==1)
-                    .ok_or("E_BINDING: original primary measured chart retained beneath fusion")?;
-                let alternates=bare["alternateFitCharts"].as_array().filter(|v|v.len()+1==fits.len())
+                let originals=bare["unmodifiedPrimaryPatches"].as_array()
+                    .ok_or("E_BINDING: original primary measured charts retained beneath multi-sheet fusion")?;
+                let alternates=bare["alternateFitCharts"].as_array()
                     .ok_or("E_BINDING: every enrolled competing measured chart remains retained")?;
-                for (i,fit) in fits.iter().enumerate(){
-                    b.charge(64,c)?;
-                    let original=if i==0{&originals[0]}else{
-                        &alternates[i-1]["patches"].as_array().filter(|v|v.len()==1)
-                            .ok_or("E_BINDING: actual original patch in fused view")?[0]
+                let locators=fusion["originalFitLocators"].as_array().filter(|v|v.len()==fits.len())
+                    .ok_or("E_BINDING: exact local original chart locators for fused body piece")?;
+                let mut used=BTreeSet::new();
+                for (i,(fit,locator)) in fits.iter().zip(locators).enumerate(){
+                    b.charge(64,c)?;b.reserve(96)?;
+                    let original=if i==0{
+                        let part=count(&locator["primaryPatch"])?;
+                        if Some(part)!=primary||locator.as_object().is_none_or(|v|v.len()!=1){
+                            return Err("E_BINDING: exact published primary piece of a local nonmatching fusion".into());
+                        }
+                        originals.get(part).ok_or("E_BINDING: actual original primary patch in multi-sheet fusion")?
+                    }else{
+                        let chart=count(&locator["alternateChart"])?;
+                        let part=count(&locator["alternatePatch"])?;
+                        if !used.insert(chart)||locator.as_object().is_none_or(|v|v.len()!=2){
+                            return Err("E_BINDING: distinct controlled source per local nonmatching fusion chart".into());
+                        }
+                        alternates.get(chart).and_then(|v|v["patches"].as_array()).and_then(|v|v.get(part))
+                            .ok_or("E_BINDING: actual original patch in fused view")?
                     };
-                    if fit["pair"]!=original["sourceFitPair"]||fit["originalSha256"]!=original["sourceFitBareSha256"]{
-                        return Err("E_BINDING: reopened fusion proof does not identify the exact original charts in order".into());
+                    if fit["pair"]!=original["sourceFitPair"]||fit["originalSha256"]!=original["sourceFitBareSha256"]
+                        ||original.get("priorEquippedRegionKey").unwrap_or(&original["priorEquippedRegionSeedFace"])
+                            !=patch.get("priorEquippedRegionKey").unwrap_or(&patch["priorEquippedRegionSeedFace"]){
+                        return Err("E_BINDING: reopened fusion proof does not identify the exact original regional charts in order".into());
                     }
                 }
                 if fusion["coobservedFitBankConnected"]!=true||fusion["coobservedFitAdjacencyMasks"].as_array().is_none_or(|r|r.len()!=fits.len()){
