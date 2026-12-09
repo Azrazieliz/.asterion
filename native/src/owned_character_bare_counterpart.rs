@@ -160,70 +160,108 @@ impl RegionMap{
         Ok(map)
     }
 }
+// Two consistent image-space triangulations of a registered rectangular
+// footprint. All lattice samples on the diagonal belong to both faces.
+const RASTER_DIAGONALS:[[[usize;3];2];2]=[[[0,1,2],[0,2,3]],[[0,1,3],[1,2,3]]];
+fn raster_support(i:usize,j:usize,w:usize,h:usize)->[bool;4]{
+    // Tile extents are bounded by the signed stride (at most 32).
+    let dx=i*h;let dy=j*w;let reverse=dx+dy;
+    [dy<=dx,dy>=dx,reverse<=w*h,reverse>=w*h]
+}
+
 fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b:&mut Budget,c:&AtomicBool)->Result<Mesh>{
     let Some(inverse)=inverse_camera(&pair.matrix)else{return Ok(Mesh{vertices:Vec::new(),faces:Vec::new()});};
     let stride=spec.stride;let mut mesh=Mesh{vertices:Vec::new(),faces:Vec::new()};
     let mut index=BTreeMap::<(usize,usize),usize>::new();
-    let radii_good=|a:Backprojected,z:Backprojected|{
+    let edge_bound=|a:Backprojected,z:Backprojected|{
         let pull=(0..3).fold(Interval::exact(0.),|total,k|{
             let d=Interval::exact(a.xyz[k]).sub(Interval::exact(z.xyz[k]));
             total.add(Interval::exact(d.lo.abs().max(d.hi.abs())))
         });
-        let risk=pull.add(Interval::exact(a.uncertainty)).add(Interval::exact(z.uncertainty));
-        risk.finite()&&risk.hi<=spec.max_edge
+        pull.add(Interval::exact(a.uncertainty)).add(Interval::exact(z.uncertainty))
     };
-    for (&pixel,first) in cloud{
+    let outward=camera_sign(&pair.matrix)>0;
+    // Sparse original pixels nominate actual incident grid cells. A missing
+    // top-left corner must not suppress the opposite observed triangle;
+    // trailing partial tiles cover the otherwise dropped image margin.
+    let mut tiles=BTreeSet::new();
+    let last_x=pair.width.saturating_sub(1);let last_y=pair.height.saturating_sub(1);
+    if last_x==0||last_y==0{return Ok(mesh);}
+    for (&pixel,ray) in cloud{
         b.charge(regions.lookup_work(),c)?;
+        if regions.resolve(ray).is_none(){continue;}
         let x=pixel%pair.width;let y=pixel/pair.width;
-        let Some(region)=regions.resolve(first)else{continue;};
-        if x%stride!=0||y%stride!=0||x+stride>=pair.width||y+stride>=pair.height{continue;}
-        let mut complete=true;let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;
-        // A coarser triangle is only proposed if every original pixel in
-        // its cell is actually observed at the same independent region. No
-        // interpolation across no-return holes, different limbs or unknowns.
-        for j in y..=y+stride{for i in x..=x+stride{
-            b.charge(regions.lookup_work(),c)?;
-            if let Some(row)=cloud.get(&(j*pair.width+i)).filter(|r|regions.resolve(r)==Some(region)){
-                lo=lo.min(row.bare[0]);hi=hi.max(row.bare[1]);
-            }else{complete=false;break;}
-        }if !complete{break;}}
-        if !complete||Interval::exact(hi).sub(Interval::exact(lo)).hi>spec.max_span{continue;}
-        let corners=[pixel,pixel+stride,pixel+stride+stride*pair.width,pixel+stride*pair.width];
-        let [Some(a),Some(z),Some(u),Some(v)]=corners.map(|p|cloud.get(&p).and_then(|row|unproject(pair,&inverse,p,row.bare,spec.max_vertex_error)))else{continue;};
-        let candidate=[a,z,u,v];
-        if [[0,1],[1,2],[2,3],[3,0],[0,2]].iter().any(|e|!radii_good(candidate[e[0]],candidate[e[1]])){continue;}
-        // The entire independently measured fitting cell also bounds every
-        // emitted point's first-hit axial deviation, even if a particular
-        // raster ray exactly touches an internal diagonal (and therefore
-        // cannot be assigned a strictly interior face during tracing).
-        let [Some(a),Some(z),Some(u),Some(v)]=candidate.map(|p|project(&pair.matrix,p.xyz,0.))else{continue;};
-        let projected_corners=[a,z,u,v];
-        let axial_lo=projected_corners.iter().map(|p|p.axial.lo).fold(f64::INFINITY,f64::min);
-        let axial_hi=projected_corners.iter().map(|p|p.axial.hi).fold(f64::NEG_INFINITY,f64::max);
-        let error=Interval::enclosing(axial_lo,axial_hi).sub(Interval::enclosing(lo,hi));
-        let full_cell_fit=error.lo.abs().max(error.hi.abs());
-        if !error.finite()||full_cell_fit>spec.max_disagreement{continue;}
-        let mut valid_cell=true;
-        for tri in [[0,1,2],[0,2,3]]{
-            let points=tri.map(|k|candidate[k].xyz);let mut valid=false;
-            for k in 0..3{
-                if orientation_2d(points.map(|v|[v[(k+1)%3],v[(k+2)%3]]),b,c)?!=Ordering::Equal{valid=true;break;}
+        let a=x/stride*stride;let z=y/stride*stride;
+        for i in [Some(a),(x==a).then(||a.checked_sub(stride)).flatten()].into_iter().flatten(){
+            for j in [Some(z),(y==z).then(||z.checked_sub(stride)).flatten()].into_iter().flatten(){
+                b.charge(32,c)?;
+                if i<last_x&&j<last_y&&!tiles.contains(&(j,i)){b.reserve(96)?;tiles.insert((j,i));}
             }
-            valid_cell&=valid;
         }
-        if !valid_cell{continue;}
-        if mesh.faces.len().checked_add(2).is_none_or(|n|n>spec.max_faces){return Err("E_LIMIT: actual editable bare counterpart faces".into());}
-        let mut actual=[0;4];
-        for i in 0..4{
-            let point=candidate[i];
-            actual[i]=if let Some(&known)=index.get(&(region,point.pixel)){known}else{
-                if mesh.vertices.len()>=spec.max_vertices{return Err("E_LIMIT: actual editable bare counterpart vertices".into());}
-                b.reserve(384)?;let id=mesh.vertices.len();mesh.vertices.push(point);index.insert((region,point.pixel),id);id
-            };
+    }
+    for (y,x) in tiles{
+        b.charge(96,c)?;
+        let w=stride.min(last_x-x);let h=stride.min(last_y-y);
+        let corners=[y*pair.width+x,y*pair.width+x+w,(y+h)*pair.width+x+w,(y+h)*pair.width+x];
+        let corner= corners.map(|pixel|cloud.get(&pixel).and_then(|row|Some((
+            regions.resolve(row)?,unproject(pair,&inverse,pixel,row.bare,spec.max_vertex_error)?))));
+        let mut valid=[None;4];
+        let mut allowed=[None;4];
+        for (diagonal,faces) in RASTER_DIAGONALS.iter().enumerate(){for (side,&tri) in faces.iter().enumerate(){
+            let face=diagonal*2+side;
+            let [Some(a),Some(z),Some(u)]=tri.map(|k|corner[k])else{continue;};
+            if a.0!=z.0||a.0!=u.0{continue;}
+            let [p,q,r]=[a.1,z.1,u.1];
+            if [(p,q),(q,r),(r,p)].iter().any(|&(a,z)|{let d=edge_bound(a,z);!d.finite()||d.hi>spec.max_edge}){continue;}
+            let points=[p.xyz,q.xyz,r.xyz];
+            let mut nondegenerate=false;
+            for k in 0..3{
+                if orientation_2d(points.map(|v|[v[(k+1)%3],v[(k+2)%3]]),b,c)?!=Ordering::Equal{nondegenerate=true;break;}
+            }
+            if !nondegenerate{continue;}
+            let [Some(p),Some(q),Some(r)]=points.map(|v|project(&pair.matrix,v,0.))else{continue;};
+            let lo=p.axial.lo.min(q.axial.lo).min(r.axial.lo);
+            let hi=p.axial.hi.max(q.axial.hi).max(r.axial.hi);
+            allowed[face]=Some((a.0,Interval::enclosing(lo,hi),f64::INFINITY,f64::NEG_INFINITY));
+        }}
+        // Each candidate requires complete measured coverage of its own
+        // footprint, including edges. No interpolation across an unobserved
+        // pixel, a limb boundary, or the other half's measured depth band.
+        for j in 0..=h{for i in 0..=w{
+            b.charge(regions.lookup_work()+48,c)?;
+            if allowed.iter().all(Option::is_none){break;}
+            let sample=cloud.get(&((y+j)*pair.width+x+i)).and_then(|r|Some((regions.resolve(r)?,r.bare)));
+            for (face,included) in raster_support(i,j,w,h).into_iter().enumerate(){
+                if !included{continue;}
+                let Some((region,axial,lo,hi))=allowed[face]else{continue;};
+                allowed[face]=sample.filter(|(source,_)|*source==region)
+                    .map(|(_,depth)|(region,axial,lo.min(depth[0]),hi.max(depth[1])));
+            }
+        }}
+        for (i,row) in allowed.into_iter().enumerate(){
+            let Some((region,axial,lo,hi))=row else{continue;};
+            if Interval::exact(hi).sub(Interval::exact(lo)).hi>spec.max_span{continue;}
+            let error=axial.sub(Interval::enclosing(lo,hi));let bound=error.lo.abs().max(error.hi.abs());
+            if error.finite()&&bound<=spec.max_disagreement{valid[i]=Some((region,bound));}
         }
-        for tri in [[0,1,2],[0,2,3]]{
-            let mut ids=tri.map(|i|actual[i]);
-            if camera_sign(&pair.matrix)>0{ids.swap(1,2);}
+        let score=|diagonal:usize|{
+            let rows=&valid[diagonal*2..diagonal*2+2];
+            (rows.iter().flatten().count(),rows.iter().flatten().map(|(_,bound)|*bound).fold(0f64,f64::max))
+        };
+        let (a,z)=(score(0),score(1));
+        let chosen=usize::from(z.0>a.0||z.0==a.0&&z.1<a.1);
+        for (side,&tri) in RASTER_DIAGONALS[chosen].iter().enumerate(){
+            let Some((region,full_cell_fit))=valid[chosen*2+side]else{continue;};
+            if mesh.faces.len()>=spec.max_faces{return Err("E_LIMIT: actual editable bare counterpart faces".into());}
+            let mut ids=[0;3];
+            for (k,i) in tri.into_iter().enumerate(){
+                let (_,point)=corner[i].ok_or("E_INTEGRITY: independently observed native raster corner")?;
+                ids[k]=if let Some(&known)=index.get(&(region,point.pixel)){known}else{
+                    if mesh.vertices.len()>=spec.max_vertices{return Err("E_LIMIT: actual editable bare counterpart vertices".into());}
+                    b.reserve(384)?;let id=mesh.vertices.len();mesh.vertices.push(point);index.insert((region,point.pixel),id);id
+                };
+            }
+            if outward{ids.swap(1,2);}
             b.reserve(192)?;mesh.faces.push(Face{vertices:ids,region,complete_fit_cell_depth_bound:full_cell_fit});
         }
     }
@@ -469,7 +507,9 @@ fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usiz
             "state":if patches.as_array().is_some_and(|p|!p.is_empty()){"independently-supported-editable-open-bare-body-counterpart"}else{"unresolved-insufficient-independent-bare-first-hits-or-open-topology"},
             "actualCandidateFaces":mesh.faces.len(),"actualSelfIntersectionPairsChecked":tested,"sourceFitPair":fit.root,
             "sourceFitPixelExtent":[fit.width,fit.height],"sourceFitBareSha256":fit.record["bare"]["nativeDepth"]["sha256"],
-            "sourcePartition":"fit-only-chart-construction","maximumFirstHitDisagreementMetres":s.max_disagreement,
+            "sourcePartition":"fit-only-chart-construction","surfaceSampling":"complete-triangular-original-neighborhoods",
+            "adaptiveSourceDiagonals":true,"unsupportedRasterFootprintsRemainUnresolved":true,
+            "maximumFirstHitDisagreementMetres":s.max_disagreement,
             "minimumIndependentHeldoutPairsPerFace":s.min_check_pairs,
             "scope":"Real measured bare-body first hits behind named or anonymous equipped regions at this registered pose. Unknown geometry and anatomical identity are not synthesized.",
             "filledUnknownRegions":false,"canonicalMutation":false});
@@ -967,6 +1007,45 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_partial_original_chart_keeps_only_the_supported_diagonal_and_requires_heldout_pixels(){
+        // Omit the northwest return: only the triangle on the other side
+        // of the opposite diagonal is actually covered by this fit source.
+        let row=|sha:&str|json!({"bare":{"nativeDepth":{"sha256":sha.repeat(64),"sourceRoot":sha}}});
+        let originals=[row("a"),row("b")];
+        let camera=[[40.,0.,0.,0.],[0.,40.,0.,0.],[0.,0.,1.,0.]];
+        let pairs=[
+            Pair{record:&originals[0],root:"fit",width:9,height:9,matrix:camera,radius:1e-5,heldout:false},
+            Pair{record:&originals[1],root:"heldout",width:9,height:9,matrix:camera,radius:1e-5,heldout:true}];
+        let mapping=RegionMap{whole:vec![Some(1),Some(2)],partial:BTreeMap::new(),partial_groups:BTreeMap::new()};
+        let settings=Settings{primary:"fit".into(),alternates:vec![],near_support:None,exact_partial_support:false,
+            exact_planar_overlay_steps:0,exact_planar_projection_tolerance:0.,supplemental_checks:0,supplemental_triangles:0,
+            supplemental_gap:0.,stride:8,max_rays:128,max_vertices:128,max_faces:128,max_pairs:128,
+            min_fit_pixels:2,min_check_pixels:2,min_check_pairs:1,max_span:0.02,max_edge:1.,
+            max_vertex_error:0.01,max_disagreement:0.002};
+        let samples=|depth:[f64;2]| (1..81).map(|p|(p,BareRay{source_face:0,source_subcell:None,bare:depth})).collect::<BareRays>();
+        let fit=samples([0.99999,1.00001]);let check=samples([0.99999,1.00001]);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<26);
+        let mesh=candidates(&settings,&pairs[0],&fit,&mapping,&mut b,&c).unwrap();
+        assert_eq!(mesh.faces.len(),1);
+        assert_eq!(mesh.vertices.iter().map(|v|v.pixel).collect::<BTreeSet<_>>(),BTreeSet::from([8,72,80]));
+        let result=construct_chart(&settings,&pairs,&[fit,check],0,&mapping,0.001,8,&json!("body"),&mut b,&c).unwrap();
+        assert_eq!(result["patches"].as_array().unwrap().len(),1);
+        assert_eq!(result["patches"][0]["actualFaceEvidence"][0]["independentHeldoutPairs"],1);
+        assert_eq!(result["filledUnknownRegions"],false);
+
+        let bad=construct_chart(&settings,&pairs,&[samples([0.99999,1.00001]),samples([1.01999,1.02001])],
+            0,&mapping,0.001,8,&json!("body"),&mut b,&c).unwrap();
+        assert_eq!(bad["actualCandidateFaces"],1);
+        assert_eq!(bad["patches"],json!([]));
+
+        let mut mixed=samples([0.99999,1.00001]);
+        // A distinct identified region inside the proposed face does not
+        // become a generic continuity observation, even with equal depth.
+        mixed.get_mut(&60).unwrap().source_face=1;
+        let disputed=candidates(&settings,&pairs[0],&mixed,&mapping,&mut b,&c).unwrap();
+        assert!(disputed.faces.is_empty());
+    }
     fn patch(x:f64)->Value{
         json!({"geometry":{"vertices":[[x,0.,1.],[x+0.5,0.,1.],[x,1.,1.]]},
             "actualSourceVertexRays":[{"worldCoordinateL1UncertaintyMetres":0.001},
