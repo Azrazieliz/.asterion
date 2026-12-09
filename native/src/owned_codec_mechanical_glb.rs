@@ -1267,7 +1267,7 @@ fn native_f32<const N:usize>(source:&Value)->Result<[f32;N]>{
     Ok(result)
 }
 fn verify_bound_skin(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
-    let joints=row(&source["joints"])?;
+    let joints=if source["joints"].is_null(){&[][..]}else{row(&source["joints"])?};
     let first_joint=row(&source["components"])?.len();
     let mut skins=document.skins();
     if joints.is_empty(){
@@ -1480,6 +1480,10 @@ fn observe_material_payloads(source:&Value,document:&gltf::Document,bytes:&[u8],
 }
 
 fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeSet<usize>>{
+    active_geometry_domain(source,document,binary,false,b,c)
+}
+fn active_geometry_domain(source:&Value,document:&gltf::Document,binary:&[u8],ordinary_morphs:bool,b:&mut Budget,c:&AtomicBool)
+    ->Result<std::collections::BTreeSet<usize>>{
     use std::collections::{BTreeMap,BTreeSet};
     let components=row(&source["components"])?;
     let joints=if source["joints"].is_null(){&[][..]}else{row(&source["joints"])?};
@@ -1508,7 +1512,8 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
             driven.insert(binding["id"].as_str().ok_or("E_EXPORT: driven native component identity")?);
         }
     }
-    for field in row(&source["timeline"]["cloth"])?{
+    let cloth=if ordinary_morphs&&source["timeline"]["cloth"].is_null(){&[][..]}else{row(&source["timeline"]["cloth"])?};
+    for field in cloth{
         b.charge(1,c)?;
         driven.insert(field["component"].as_str().ok_or("E_EXPORT: independently driven native surface identity")?);
     }
@@ -1533,14 +1538,15 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
             if node.weights().is_some(){
                 return Err("E_EXPORT: node-level morph overrides would change the actual initial presentation".into());
             }
-            if !driven.contains(id)&&(mesh.weights().is_some()||mesh.primitives().any(|primitive|primitive.morph_targets().next().is_some())){
+            if !ordinary_morphs&&!driven.contains(id)&&(mesh.weights().is_some()||mesh.primitives().any(|primitive|primitive.morph_targets().next().is_some())){
                 return Err("E_EXPORT: unchanged context mesh gained an actual morph authority".into());
             }
             // Driven components already go through this observer with their
             // actual channel. Ordinary visible context geometry also gets its
             // complete independently decoded material/index incidence.
             if !driven.contains(id){
-                let (primitive,_)=world_partition(mesh,part,binary,b,c)?;
+                let (primitive,_)=world_partition(mesh.clone(),part,binary,b,c)?;
+                if ordinary_morphs{verify_ordinary_morph_basis(&mesh,&primitive,part,binary,b,c)?;}
                 verify_static_mesh_part(&primitive,part,binary,b,c)?;
                 verify_active_attributes(&primitive,part,binary,false,b,c)?;
                 verify_context_skin(&primitive,part,binary,b,c)?;
@@ -1804,6 +1810,173 @@ fn verify_world_surface(
         "decodedGeometryBoundedVertexSegments":reopened_bounded,"decodedGeometryUnresolvedVertexSegments":reopened_unresolved,
         "decodedGeometryMaximumTangentUpperBound":(reopened_bounded>0).then_some(reopened_maximum),
         "bothGeometryProofsCoveredAllVertexSegments":unresolved==0&&reopened_unresolved==0&&(stepped||bounded>0||keys.len()==1)}))
+}
+
+fn verify_ordinary_morph_basis(mesh:&gltf::Mesh<'_>,primitive:&gltf::mesh::Primitive<'_>,part:&Value,binary:&[u8],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let aliases=part.get("morphTargets").zip(part.get("morph_targets"));
+    if aliases.is_some_and(|(a,z)|a!=z){return Err("E_BINDING: ordinary native morph aliases disagree".into());}
+    let expected=part.get("morphTargets").or_else(||part.get("morph_targets")).map(row).transpose()?.unwrap_or(&[]);
+    let rest=part.get("morphWeights").or_else(||part.get("morph_weights")).map(row).transpose()?;
+    let actual_rest=mesh.weights().unwrap_or(&[]);
+    if actual_rest.len()!=expected.len()||rest.is_some_and(|v|v.len()!=expected.len()){
+        return Err("E_EXPORT: exact ordinary native morph rest width".into());
+    }
+    for (i,&sample) in actual_rest.iter().enumerate(){
+        b.charge(24,c)?;
+        let value=rest.map(|r|number(&r[i])).transpose()?.unwrap_or(0.)as f32;
+        if sample.to_bits()!=value.to_bits(){return Err("E_EXPORT: decoded ordinary morph default weight changed".into());}
+    }
+    let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+    let mut actual=reader.read_morph_targets();
+    let vertices=row(&part["vertices"])?.len();
+    for target in expected{
+        b.charge(96,c)?;
+        let (positions,normals,tangents)=actual.next().ok_or("E_EXPORT: independently authored morph target missing from actual bytes")?;
+        let verify=|name:&str,mut decoded:Option<&mut dyn Iterator<Item=[f32;3]>>,b:&mut Budget|->Result<()>{
+            let authored=target.get(name).map(row).transpose()?;
+            if authored.is_some()!=decoded.is_some(){return Err("E_EXPORT: actual authored morph delta semantic changed".into());}
+            if let (Some(authored),Some(got))=(authored,decoded.as_mut()){
+                if authored.len()!=vertices{return Err("E_EXPORT: complete original morph delta vertex domain".into());}
+                for entry in authored{
+                    b.charge(32,c)?;
+                    if got.next().map(|p|p.map(f32::to_bits))!=Some(native_f32::<3>(entry)?.map(f32::to_bits)){
+                        return Err("E_EXPORT: actual conventional morph delta binds different geometry or shading".into());
+                    }
+                }
+                if got.next().is_some(){return Err("E_EXPORT: extra conventional morph delta samples".into());}
+            }
+            Ok(())
+        };
+        let(mut p,mut n,mut t)=(positions,normals,tangents);
+        verify("positions",p.as_mut().map(|v|v as &mut dyn Iterator<Item=[f32;3]>),b)?;
+        verify("normals",n.as_mut().map(|v|v as &mut dyn Iterator<Item=[f32;3]>),b)?;
+        verify("tangents",t.as_mut().map(|v|v as &mut dyn Iterator<Item=[f32;3]>),b)?;
+    }
+    if actual.next().is_some(){return Err("E_EXPORT: conventional asset gained an unowned morph basis".into());}
+    Ok(())
+}
+
+fn verify_ordinary_morph_curve(source:&Value,timeline:&Value,channel:gltf::animation::Channel<'_>,binary:&[u8],width:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use gltf::animation::{Interpolation,util::ReadOutputs};
+    if width==0{return Err("E_EXPORT: ordinary weight curve without its actual morph basis".into());}
+    let mode=match source["interpolation"].as_str(){
+        Some("LINEAR")=>Interpolation::Linear,Some("STEP")=>Interpolation::Step,Some("CUBICSPLINE")=>Interpolation::CubicSpline,
+        _=>return Err("E_EXPORT: actual ordinary morph interpolation".into()),
+    };
+    if channel.sampler().interpolation()!=mode{return Err("E_EXPORT: actual ordinary morph interpolation changed".into());}
+    if source.get("times").is_some()&&(source["clock"]["timeUnit"]!="s"||source["clock"]["encoding"]!="rational"){
+        return Err("E_CLOCK: distinct ordinary morph clock requires exact rational seconds".into());
+    }
+    let keys=row(source.get("times").unwrap_or(&timeline["times"]))?;
+    let weights=row(&source["samples"])?;
+    if keys.is_empty()||keys.len()!=weights.len(){return Err("E_CLOCK: complete ordinary morph key/weight extent".into());}
+    let clock_pair=|value:&Value|crate::scene_camera_dolly::exact_time(value);
+    let [last_n,last_d]=clock_pair(keys.last().ok_or("E_CLOCK: actual ordinary morph terminal key")?)?;
+    let [end_n,end_d]=clock_pair(&timeline["duration"])?;
+    if u128::from(last_n)*u128::from(end_d)>u128::from(end_n)*u128::from(last_d){
+        return Err("E_CLOCK: ordinary morph channel exceeds the original scene clock".into());
+    }
+    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+    let mut input=reader.read_inputs().ok_or("E_EXPORT: actual conventional ordinary morph clock accessor")?;
+    let Some(ReadOutputs::MorphTargetWeights(output))=reader.read_outputs()else{return Err("E_EXPORT: ordinary morph scalar sampler output".into());};
+    let mut values=output.into_f32();let mut previous=None;
+    for (key,sample) in keys.iter().zip(weights){
+        b.charge(72,c)?;
+        let actual=input.next().ok_or("E_EXPORT: ordinary morph clock truncated")?;
+        if !exact_clock_key(key,actual,b,c)?||previous.is_some_and(|prior|prior>=actual){
+            return Err("E_CLOCK: ordinary morph interpolation authored on a changed or inexact clock".into());
+        }
+        let mut verify=|sample:&Value,b:&mut Budget|->Result<()>{
+            let weights=row(sample)?;
+            if weights.len()!=width{return Err("E_SHAPE: actual ordinary morph scalar output width".into());}
+            for w in weights{
+                b.charge(16,c)?;
+                let expected=number(w)?as f32;
+                if !expected.is_finite()||values.next().map(f32::to_bits)!=Some(expected.to_bits()){
+                    return Err("E_EXPORT: actual ordinary morph weight or tangent differs from its retained key".into());
+                }
+            }
+            Ok(())
+        };
+        if mode==Interpolation::CubicSpline{
+            let triplet=row(sample)?;
+            if triplet.len()!=3{return Err("E_SHAPE: ordinary cubic morph derivatives and original key".into());}
+            for row in triplet{verify(row,b)?;}
+        }else{verify(sample,b)?;}
+        previous=Some(actual);
+    }
+    if input.next().is_some()||values.next().is_some(){return Err("E_EXPORT: extra ordinary morph channel inputs or weights".into());}
+    Ok(())
+}
+
+/// Ordinary authored rigs, correctives and direct world tracks need no
+/// mechanical coordinate trajectory to be usable conventional assets.
+pub(super) fn observe_ordinary_scene_bytes(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use gltf::animation::Property;
+    let proof=b.with_live_scope(|b|->Result<Value>{
+        let extent=u64::try_from(bytes.len())?;
+        b.reserve(extent.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: decoded ordinary rig and morph proof workspace")?)?;
+        b.charge(extent.checked_mul(4).ok_or("E_LIMIT: ordinary GLB independent readback work")?,c)?;
+        let decoded=gltf::Gltf::from_slice(bytes)?;
+        let binary=decoded.blob.as_deref().ok_or("E_EXPORT: ordinary portable geometry has no conventional binary data")?;
+        let active=active_geometry_domain(source,&decoded.document,binary,true,b,c)?;
+        let timeline=&source["timeline"];
+        let mut surfaces=if timeline["cloth"].is_null(){BTreeMap::new()}else{authored_surface_tracks(timeline,&[],b,c)?};
+        let channels=if timeline["channels"].is_null(){&[][..]}else{row(&timeline["channels"])?};
+        b.reserve(u64::try_from(channels.len())?.checked_mul(192).ok_or("E_LIMIT: ordinary authored curve walk")?)?;
+        let mut expected=BTreeMap::new();
+        for channel in channels{
+            b.charge(72,c)?;
+            let id=channel["target"]["id"].as_str().ok_or("E_BINDING: actual ordinary animation identity")?;
+            let role=channel["target"]["kind"].as_str().ok_or("E_BINDING: actual ordinary animation target role")?;
+            let path=channel["path"].as_str().ok_or("E_BINDING: actual ordinary animation property")?;
+            if !matches!((role,path),("joint","rotation"|"translation"|"scale")|("component","weights"))||
+                expected.insert((id,path),channel).is_some(){
+                return Err("E_BINDING: exact independent ordinary animation target authorities".into());
+            }
+        }
+        let mut clips=decoded.animations();
+        let animation=clips.next();
+        if clips.next().is_some()||animation.is_some()!=( !expected.is_empty()||!surfaces.is_empty()){
+            return Err("E_EXPORT: actual ordinary primary animation does not match the retained geometry tracks".into());
+        }
+        let (mut joints,mut morphs)=(0usize,0usize);
+        let mut used=std::collections::BTreeSet::new();let mut reports=Vec::new();
+        if let Some(animation)=animation{
+            for channel in animation.channels(){
+                b.charge(72,c)?;
+                let target=channel.target();let node=target.node();
+                let id=node.name().filter(|_|active.contains(&node.index())).ok_or("E_EXPORT: unknown active ordinary animation node")?;
+                let path=match target.property(){Property::Translation=>"translation",Property::Scale=>"scale",
+                    Property::Rotation=>"rotation",Property::MorphTargetWeights=>"weights",_=>return Err("E_EXPORT: ordinary core animation property".into())};
+                if path=="weights"{
+                    if let Some(track)=surfaces.remove(id){
+                        reports.push(verify_world_surface(source,Some(track),channel,binary,&mut used,b,c)?);
+                    }else{
+                        let track=expected.remove(&(id,path)).filter(|track|track["target"]["kind"]=="component")
+                            .ok_or("E_EXPORT: undeclared ordinary morph animation")?;
+                        let width=node.mesh().and_then(|mesh|mesh.weights().map(<[f32]>::len)).ok_or("E_EXPORT: actual conventional morph basis width")?;
+                        verify_ordinary_morph_curve(track,timeline,channel,binary,width,b,c)?;morphs+=1;
+                    }
+                }else{
+                    let track=expected.remove(&(id,path)).filter(|track|track["target"]["kind"]=="joint"&&node.mesh().is_none())
+                        .ok_or("E_EXPORT: undeclared actual ordinary joint animation")?;
+                    verify_authored_joint(track,timeline,channel,binary,path,b,c)?;joints+=1;
+                }
+            }
+        }
+        if !expected.is_empty()||!surfaces.is_empty(){return Err("E_EXPORT: ordinary active animation omitted actual original geometry tracks".into());}
+        let materials=observe_material_payloads(source,&decoded.document,bytes,binary,b,c)?;
+        Ok(json!({"schema":"asterion.native-ordinary-glb-geometry-observation/1","activeNodes":active.len(),
+            "observedIndependentJointChannels":joints,"observedIndependentMorphChannels":morphs,
+            "observedDirectWorldSurfaces":reports,"materialRecordObservation":materials,
+            "actualCoreAnimationObserved":joints>0||morphs>0||!reports.is_empty(),
+            "scope":"independently reopened active topology, skin, intrinsic deltas, authored clocks, curves and authored materials; not pixel-equivalence"}))
+    })?;
+    let retained=crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained)?;Ok(proof)
 }
 
 pub(super) fn observe_authored_cubic_bytes(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{

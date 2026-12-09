@@ -1158,35 +1158,48 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
     let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());out.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(text.len())?.to_le_bytes());out.extend_from_slice(&0x4e4f534au32.to_le_bytes());out.extend(text);
     out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);
+    let timeline=&original["timeline"];
+    let lights=&original["explicitNativeViewLighting"];
+    let camera=&original["explicitNativeViewCamera"];
+    let material_track=!timeline["materialChannels"].is_null();
+    let timed_lights=timed_light_glb::requested(lights);
+    let moving_camera=!camera["dolly"].is_null();
+    let core_curves=timeline["channels"].as_array().is_some_and(|v|!v.is_empty())||
+        timeline["cloth"].as_array().is_some_and(|v|!v.is_empty());
+    let ordinary_clock=timeline["times"].as_array().is_some_and(|keys|keys.len()>=2&&keys.iter().all(|v|v.is_object()));
+    let ordinary=original["components"].is_array()&&!mechanical&&
+        if core_curves{ordinary_clock}else{material_track||!camera["camera"].is_null()||!lights.is_null()};
     let mut observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}
+        else if ordinary{mechanical_glb::observe_ordinary_scene_bytes(original,&out,b,c)?}
         else{mechanical_glb::observe_authored_cubic_bytes(original,&out,b,c)?};
-    if !original["timeline"]["materialChannels"].is_null(){
-        if !mechanical{return Err("E_UNSUPPORTED: native material pointer export requires a separately verified mechanical timeline".into());}
+    let actual_animated_core=mechanical||observation["actualCoreAnimationObserved"]==true;
+    if (material_track||timed_lights||moving_camera)&&!actual_animated_core{
+        return Err(mechanical_glb::Unavailable("timed view/material extensions need an independently reopened ordinary or mechanical primary clock").into());
+    }
+    if material_track{
         let base_bytes=u64::try_from(out.capacity())?;b.reserve(base_bytes)?;
         let next=material_glb::extend(original,&out,harmonic_policy,b,c);
         drop(out);b.release(base_bytes);
         let (bytes,material)=next?;out=bytes;
         observation["materialFactorCurveObservation"]=material;
     }
-    if !original["explicitNativeViewLighting"].is_null(){
-        if !mechanical{return Err("E_UNSUPPORTED: portable view-light preservation requires the separately verified mechanical timeline".into());}
+    if !lights.is_null(){
         let held=u64::try_from(out.capacity())?;b.reserve(held)?;
-        let result=direct_light_glb::extend(&original["explicitNativeViewLighting"],&out,b,c);
+        let result=direct_light_glb::extend(lights,&out,b,c);
         drop(out);b.release(held);
         let (bytes,lighting)=result?;out=bytes;
         observation["directLightFieldObservation"]=lighting;
-        if timed_light_glb::requested(&original["explicitNativeViewLighting"]){
+        if timed_lights{
             let held=u64::try_from(out.capacity())?;b.reserve(held)?;
-            let result=timed_light_glb::extend(&original["explicitNativeViewLighting"],&original["timeline"],&out,b,c);
+            let result=timed_light_glb::extend(lights,timeline,&out,b,c);
             drop(out);b.release(held);
             let (bytes,proof)=result?;out=bytes;
             observation["directLightCurveObservation"]=proof;
         }
     }
-    if !original["explicitNativeViewCamera"]["camera"].is_null(){
-        if !mechanical{return Err("E_UNSUPPORTED: portable view-camera preservation requires the separately verified mechanical timeline".into());}
+    if !camera["camera"].is_null(){
         let held=u64::try_from(out.capacity())?;b.reserve(held)?;
-        let result=view_camera_glb::extend(&original["explicitNativeViewCamera"],&original["timeline"],&out,b,c);
+        let result=view_camera_glb::extend(camera,timeline,&out,b,c);
         drop(out);b.release(held);
         let (bytes,camera)=result?;out=bytes;
         observation["productionCameraObservation"]=camera;
@@ -1339,7 +1352,21 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
         "wav"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{wav(program,input,b,c)?},"audio/wav"),
         "flac"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{flac(program,input,b,c)?},"audio/flac"),
-        "glb"=>(glb(input,b,c)?.0,"model/gltf-binary"),
+        "glb"=>{
+            let (artifact,mut proof)=b.with_live_scope(|b|glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c))?;
+            let held=u64::try_from(artifact.capacity())?.checked_add(crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+                .ok_or("E_LIMIT: retained ordinary GLB artifact and evidence")?;
+            b.reserve(held)?;
+            if let Some(policy)=program.get("conventionalSampleParity").filter(|v|!v.is_null()){
+                let parity=render_parity::observe(input,&artifact,policy,b,c)?;
+                if parity["requiredForAlternate"]==true&&parity["state"]!="sampled-native-and-reopened-conventional-raster-parity"{
+                    return Err("E_EVIDENCE: required ordinary native and independently reopened GLB raster parity not established".into());
+                }
+                proof["sampledRasterParity"]=parity;
+            }
+            if !proof.is_null(){observation=Some(proof);}
+            (artifact,"model/gltf-binary")
+        },
         "json"=>{
             let maximum=program["maximumBytes"].as_u64().ok_or("E_TYPE: exact owned JSON output byte grant")?;
             let(native,encoded)=crate::native_program::canonical_extent(input,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -1574,6 +1601,61 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 #[cfg(test)]
 mod wp04_glb_source_tests {
     use super::*;
+    #[test]
+    fn ordinary_rig_and_corrective_morph_reopen_with_timed_material_camera_and_environment(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let t=|n|json!({"numerator":n,"denominator":1});let a=t(0);let z=t(1);
+        let source=json!({"lengthUnit":"m","matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "componentCoordinates":"bind-world","components":[{
+                "id":"surface","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"joint_indices":[[0],[0],[0]],"weights":[[1.],[1.],[1.]],
+                "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,0.],[0.,0.125,0.]]}],"morphWeights":[0.],
+                "uv":[[0.,0.],[1.,0.],[0.5,1.]],"material":0}],
+            "joints":[{"id":"carrier","parent":null,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}],
+            "inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]],
+            "materials":[{"id":"paint","base_color":[0.2,0.6,0.4,1.],"roughness":0.8,
+                "baseTexture":{"shape":[1,2,4],"values":[200,100,35,255,140,110,220,255],"offset":[0.125,0.],
+                    "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}}}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[
+                    {"target":{"kind":"joint","id":"carrier"},"path":"translation","interpolation":"LINEAR","samples":[[0.,0.,0.],[0.125,0.,0.]]},
+                    {"target":{"kind":"component","id":"surface"},"path":"weights","interpolation":"CUBICSPLINE","samples":[[[0.],[0.],[0.]],[[0.],[1.],[0.]]]}],
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
+                    {"component":"surface","material":0,"property":"base-color-uv-offset","interpolation":"linear","values":[[0.125,0.],[0.25,0.]]}]}},
+            "explicitNativeViewCamera":{"width":32,"height":32,"background":[0,0,0,0],
+                "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                    "near":0.01,"far":10.,"verticalFovDegrees":55.},
+                "dolly":{"schema":"asterion.native-fixed-basis-camera-dolly/1","times":[a,z],"positions":[[0.,0.,3.],[0.,0.125,3.]],"interpolation":"linear"}},
+            "explicitNativeViewLighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.],
+                    "radianceTrack":{"schema":"asterion.native-directional-radiance-track/1","times":[a,z],
+                        "radiances":[[1.,1.,1.],[0.5,0.5,0.5]],"interpolation":"linear"}}]}});
+        assert!(source["timeline"]["coordinatePath"].is_null());
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let output=encode(&program,&json!({"scene":source}),&mut b,&c).unwrap();
+        let receipt=&output["metadata"];
+        assert_eq!(receipt["observedIndependentJointChannels"],1);
+        assert_eq!(receipt["observedIndependentMorphChannels"],1);
+        assert_eq!(receipt["materialFactorCurveObservation"]["actualChannels"],1);
+        assert_eq!(receipt["directLightCurveObservation"]["portableChannels"],1);
+        let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let asset=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
+        let view=crate::scene_asset::NativeView::from_value(&json!({"time":0.5,"animation":0,"loopAnimation":false,"background":[0,0,0,0]})).unwrap();
+        let frame=asset.render(32,32,&view,&render_budget,&c).unwrap();
+        assert_eq!(frame.view()["camera"]["position"][1],0.0625);
+        assert_eq!(frame.view()["lighting"]["directional"][0]["radiance"][0],0.75);
+        assert!(frame.face_ids().iter().any(|id|*id!=u32::MAX));
+
+        let mut core=source;
+        core.as_object_mut().unwrap().remove("explicitNativeViewCamera");
+        core.as_object_mut().unwrap().remove("explicitNativeViewLighting");
+        core["timeline"].as_object_mut().unwrap().remove("materialChannels");
+        let (actual,_)=glb(&core,&mut b,&c).unwrap();
+        core["timeline"]["channels"][1]["samples"][1][1][0]=json!(0.75);
+        assert!(mechanical_glb::observe_ordinary_scene_bytes(&core,&actual,&mut b,&c).is_err());
+    }
+
     #[test]
     fn optional_conventional_geometry_cannot_masquerade_as_native_reflected_lighting(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
