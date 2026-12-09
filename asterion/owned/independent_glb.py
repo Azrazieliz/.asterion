@@ -343,12 +343,13 @@ class IndependentGLB:
         self.budget.charge(output=len(canonical(result)))
         return result
 
-    def pose(self, *, animation=None, time=0.0, overrides=None, weight_tolerance=1e-4, scene=None):
+    def pose(self, *, animation=None, time=0.0, overrides=None, weight_tolerance=1e-4, scene=None, include_geometry=False):
         """Return observations of actual posed geometry under a novel edit.
 
         ``overrides`` is the independent task's explicit local TRS/weight edit,
         not a producer-suggested pose. The editable source graph is preserved.
         """
+        require(type(include_geometry) is bool, "Actual decoded geometry retention must be explicitly granted")
         require(math.isfinite(weight_tolerance) and weight_tolerance >= 0, "Explicit finite skin weight tolerance is required")
         channels = self._channels(animation, time)
         nodes = self.document.get("nodes", [])
@@ -422,6 +423,9 @@ class IndependentGLB:
                     require(all(suffix.isdecimal() for suffix in suffixes) and {int(suffix) for suffix in suffixes} == set(range(len(suffixes))), "Actual skin support sets must be consecutive")
                     influence_sets = [(self.accessor(attributes[f"JOINTS_{n}"]), self.accessor(attributes[f"WEIGHTS_{n}"])) for n in range(len(suffixes))]
                 lower, upper, observed = [math.inf]*3, [-math.inf]*3, sha256()
+                if include_geometry:
+                    self._retain(len(positions)*192 + len(indices)*48 + 1024)
+                actual_positions = [] if include_geometry else None
                 for vertex, position in enumerate(positions):
                     self.budget.charge(work=256 + len(weights)*12 + len(influence_sets)*256)
                     position = tuple(position[axis] + sum(weight*delta[vertex][axis] for weight, delta in zip(weights, deltas) if delta is not None) for axis in range(3))
@@ -440,6 +444,8 @@ class IndependentGLB:
                         position = tuple(sum(value*p[axis] for value, p in zip(values, transformed))/total for axis in range(3))
                     require(all(math.isfinite(value) for value in position), "Actual posed geometry overflowed")
                     observed.update(struct.pack("<ddd", *position))
+                    if include_geometry:
+                        actual_positions.append(list(position))
                     lower = [min(a, b) for a, b in zip(lower, position)]
                     upper = [max(a, b) for a, b in zip(upper, position)]
                 topology = sha256()
@@ -448,6 +454,10 @@ class IndependentGLB:
                 summaries.append({"node": index, "primitive": primitive_index, "vertices": len(positions), "triangles": triangles,
                     "posedPositionSha256": observed.hexdigest(), "topologySha256": topology.hexdigest(), "bounds": [lower, upper] if positions else None,
                     "attributes": sorted(attributes), "morphTargets": len(targets), "skinJoints": len(joint_matrices), "skinInfluenceSets": len(influence_sets), "material": primitive.get("material")})
+                if include_geometry:
+                    summaries[-1]["mode"] = mode
+                    summaries[-1]["actualPositions"] = actual_positions
+                    summaries[-1]["actualIndices"] = [row[0] for row in indices]
         result = {"source": "actual independent GLB accessor, animation, morph and skin re-import", "animation": animation, "time": time, "scene": scene,
                 "vertices": total_vertices, "triangles": total_triangles, "primitives": summaries, "materialCount": len(self.document.get("materials", [])),
                 "materialSha256": sha256(canonical(self.document.get("materials", []))).hexdigest(),
