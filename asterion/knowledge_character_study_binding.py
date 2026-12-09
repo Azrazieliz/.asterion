@@ -6,7 +6,7 @@ is rendered privately by the separate membership verifier; the complete mapped
 source-cell/error patch must lie inside it. The result is a scoped candidate
 correspondence, not a feature, artwork, or authority mutation.
 """
-from .knowledge_providers import (A, At, Both, C, Call, Concat, Entries, Filter, Fold, G, L, Len, Map, Q, R, Require, T, V, Z,
+from .knowledge_providers import (A, At, Both, C, Call, Concat, Entries, Filter, Fold, G, L, Len, List, Map, Merge, Q, R, Require, T, V, Z,
     fail, finite)
 from .owned.production_native import scoped_request
 from .owned.resolver_native import const, get
