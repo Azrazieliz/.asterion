@@ -6,7 +6,7 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None, prior_completions=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -205,6 +205,18 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 rig_record("sweep") if "sweep" in combined_rig else C(None),
                 "enrolled-original-time-resolved-combined-rig-observations"),C(None)),
             carriedEquipment=equipment_observations,carriedEquipmentRoster=roster_observations)
+    prior_completions_requested=Q("eq",G(request,"/includePriorHiddenCompletions",C(False)),C(True))
+    prior_completion_records=C(None)
+    if prior_completions is not None:
+        def prior_completion_record(pin,ordinal):
+            handle=C(pin)
+            name="foundPriorCompletion"+str(ordinal)
+            found=V(name)
+            return L([(name,{"op":"native.query","request":scoped_request(handle,
+                operation=const("get"),kind=const("objects"),id=get(handle,"/object"),pointer=const("/payload/diagnostics"))})],
+                G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
+                    G(found,"/records"),"exact-retained-independent-hidden-completion"),C(0)),"/value"))
+        prior_completion_records=List(*[prior_completion_record(pin,i) for i,pin in enumerate(prior_completions)])
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -225,6 +237,8 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             ("exactBody",Require(Q("eq",{"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":candidate},
                 C(scope["candidateDigest"])),candidate,"exact-original-measured-body-candidate-bytes")),
         ],R(component=C(scope["component"]),evidenceRoot=C(scope["evidenceRoot"]),candidate=V("exactBody"),
+            priorHiddenCompletions=T(prior_completions_requested,Require(C(prior_completions is not None),prior_completion_records,
+                "enrolled-exact-independent-completion-roster"),C(None)),
             poseObservation=T(pose_requested,Require(C(attached_pose is not None),pose_observation,
                 "enrolled-independent-alternate-pose-not-caller-coordinates"),C(None)),
             registrationCollar=T(collar_requested,Require(C(registration_collar is not None),collar_observation,
@@ -440,6 +454,7 @@ def install_surface_completion(assembly, character, authorized):
     pose_handle=None
     collar_handles=None
     combined_handles=None
+    prior_completion_handles=None
     attachment=source.get("bodyAttachment")
     if attachment is not None:
         schema="asterion.character-hidden-body-attachment-policy/1"
@@ -476,6 +491,38 @@ def install_surface_completion(assembly, character, authorized):
         body_handle={k:handle[k] for k in required+optional if handle.get(k) is not None}
         policy["bodyAttachment"]={k:attachment[k] for k in ("schema","evidenceRoot","characterForm","component","bodySurface",*pins)}
         policy["bodyAttachment"]["geometry"]=bounded
+        retained_completions=attachment.get("priorHiddenCompletions")
+        completion_roots=set()
+        completion_objects=set()
+        if retained_completions is not None:
+            if (not isinstance(retained_completions,list) or not retained_completions
+                    or len(retained_completions)>=bounded["maximumSourceParts"]):
+                fail("invalid_character_hidden_completion_roster","Bound the number of separately retained independently verified charts")
+            prior_completion_handles=[]
+            admitted=[]
+            digests=set()
+            earlier=[body_handle,*witnesses.values()]
+            earlier.extend(v for v in (prior_handle,) if v is not None)
+            used_objects={tuple(v[k] for k in required) for v in earlier}
+            for record in retained_completions:
+                witness=record.get("witness") if isinstance(record,dict) else None
+                original_root=record.get("evidenceRoot") if isinstance(record,dict) else None
+                digest=record.get("completionDigest") if isinstance(record,dict) else None
+                if (not isinstance(original_root,str) or original_root not in authorized
+                        or original_root in completion_roots or original_root==root or original_root in evidence
+                        or original_root in (occlusion["evidenceRoot"],occlusion["originalDepthRoot"])
+                        or not isinstance(digest,str) or len(digest)!=64
+                        or any(v not in "0123456789abcdef" for v in digest) or digest in digests
+                        or not isinstance(witness,dict) or any(not isinstance(witness.get(k),str) or not witness[k] for k in required)
+                        or witness["revision"]=="self" or not witness["object"].startswith(witness["namespace"]+":")
+                        or tuple(witness[k] for k in required) in used_objects):
+                    fail("unscoped_character_hidden_completion_roster","Require distinct authorized immutable prior native completion results")
+                completion_roots.add(original_root);digests.add(digest)
+                identity=tuple(witness[k] for k in required)
+                used_objects.add(identity);completion_objects.add(identity)
+                prior_completion_handles.append({k:witness[k] for k in required+optional if witness.get(k) is not None})
+                admitted.append({"evidenceRoot":original_root,"completionDigest":digest})
+            policy["bodyAttachment"]["priorHiddenCompletions"]=admitted
         pose=attachment.get("poseObservation")
         if pose is not None:
             pose_schema="asterion.character-attached-body-pose-policy/1"
@@ -483,7 +530,7 @@ def install_surface_completion(assembly, character, authorized):
             pose_witness=pose.get("witness") if isinstance(pose,dict) else None
             pose_root=pose.get("evidenceRoot") if isinstance(pose,dict) else None
             capture_pins=policy.get("hiddenTexture",{}).get("capturePins",{})
-            source_roots=set(evidence)|set(capture_pins)|{root,occlusion["evidenceRoot"],
+            source_roots=set(evidence)|set(capture_pins)|completion_roots|{root,occlusion["evidenceRoot"],
                 occlusion["originalDepthRoot"],policy.get("shapeReference",{}).get("evidenceRoot")}
             source_digests={occlusion["sha256"]}
             for capture_pin in capture_pins.values():
@@ -498,7 +545,8 @@ def install_surface_completion(assembly, character, authorized):
                     or pose["sourceMediaSha256"] in source_digests
                     or not isinstance(pose_witness,dict) or any(not isinstance(pose_witness.get(k),str) or not pose_witness[k] for k in required)
                     or pose_witness["revision"]=="self"
-                    or not pose_witness["object"].startswith(pose_witness["namespace"]+":")):
+                    or not pose_witness["object"].startswith(pose_witness["namespace"]+":")
+                    or tuple(pose_witness[k] for k in required) in completion_objects):
                 fail("unscoped_character_attached_body_pose","Enroll a distinct original measured alternate pose of this retained rest body")
             error=finite(pose.get("maximumPositionErrorMetres"))
             if not 0<error:
@@ -517,7 +565,7 @@ def install_surface_completion(assembly, character, authorized):
             maximum_error=finite(collar.get("maximumHeldoutCoordinateErrorMetres"))
             if not 0<maximum_error:
                 fail("invalid_character_registration_collar","Require a positive calibrated coordinate tolerance")
-            used_roots=set(evidence)|{root,occlusion["evidenceRoot"],occlusion["originalDepthRoot"],
+            used_roots=set(evidence)|completion_roots|{root,occlusion["evidenceRoot"],occlusion["originalDepthRoot"],
                 policy.get("shapeReference",{}).get("evidenceRoot")}
             used_digests={occlusion["sha256"]}
             for capture_root,capture_pin in policy.get("hiddenTexture",{}).get("capturePins",{}).items():
@@ -528,7 +576,7 @@ def install_surface_completion(assembly, character, authorized):
             if pose is not None:
                 used_roots.add(pose["evidenceRoot"])
                 used_digests.add(pose["sourceMediaSha256"])
-            witness_ids={tuple(body_handle[k] for k in required)}
+            witness_ids={tuple(body_handle[k] for k in required)}|completion_objects
             witness_ids.update(tuple(v[k] for k in required) for v in witnesses.values())
             witness_ids.update(tuple(v[k] for k in required) for v in (prior_handle,pose_handle) if v is not None)
             collar_handles={}
@@ -571,7 +619,7 @@ def install_surface_completion(assembly, character, authorized):
             geometry_limits={k:finite(skin.get(k)) for k in numeric_limits}
             if not 0<length_error or any(v<0 or v==0 and k!="maximumDualLinearDifference" for k,v in geometry_limits.items()):
                 fail("invalid_character_combined_rig_pose","Require calibrated pose and native rig tolerances")
-            prior_roots=set(evidence)|{root,occlusion["evidenceRoot"],occlusion["originalDepthRoot"],
+            prior_roots=set(evidence)|completion_roots|{root,occlusion["evidenceRoot"],occlusion["originalDepthRoot"],
                 policy.get("shapeReference",{}).get("evidenceRoot")}
             prior_media={occlusion["sha256"]}
             for capture_root,capture_pin in policy.get("hiddenTexture",{}).get("capturePins",{}).items():
@@ -586,7 +634,7 @@ def install_surface_completion(assembly, character, authorized):
                 prior_media.add(original["sourceMediaSha256"])
             if collar_handles is not None:
                 earlier_handles.extend(collar_handles.values())
-            witness_ids={tuple(v[k] for k in required) for v in earlier_handles}
+            witness_ids={tuple(v[k] for k in required) for v in earlier_handles}|completion_objects
             combined_handles={}
             fitted={"schema":schema,"maximumCoordinateErrorMetres":length_error,"maximumPosePairs":pairs,
                 "skinPolicy":{**{k:skin[k] for k in integer_limits},**geometry_limits}}
@@ -677,5 +725,5 @@ def install_surface_completion(assembly, character, authorized):
                     **{k:roster[k] for k in equipment_limits},"elements":admitted}
                 combined_handles["carriedEquipmentRoster"]=handles
             policy["bodyAttachment"]["rigPoseReadback"]=fitted
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles),
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles,prior_completion_handles),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))
