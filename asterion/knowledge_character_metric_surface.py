@@ -514,8 +514,8 @@ def prepare_metric_surface(source, identity, form, authorized):
                     or not isinstance(patch["fittingOriginalRoot"],str)
                     or ("boundaryLoops" in patch and (type(patch["boundaryLoops"]) is not int
                         or not 0<patch["boundaryLoops"]<=p["maximumFaces"]))
-                    or any(spec.get(field) is not None for field in ("hiddenCompletions","rig","measuredIndependentElements"))):
-                fail(fault,"An observed patch needs signed reconstruction bounds and cannot assert hidden anatomy, a whole-body rig or closed-solid equipment extraction")
+                    or any(spec.get(field) is not None for field in ("hiddenCompletions","measuredIndependentElements"))):
+                fail(fault,"An observed patch needs signed reconstruction bounds and cannot assert hidden anatomy or closed-solid equipment extraction")
             primary=[i for i,row in enumerate(entries) if row["evidenceRoot"]==patch["fittingOriginalRoot"] and row["role"]=="fit"]
             max_edge=finite(patch["maximumPatchEdgeMetres"]); max_error=finite(patch["maximumHeldoutRayErrorSigma"])
             if len(primary)!=1 or max_edge<=0 or max_error<=0:
@@ -693,6 +693,8 @@ def install_metric_surface(assembly, character, authorized):
                 ordinary_contract("character","surface-"+operation,["request"],
                     ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
                         "canonicalMutation","empiricalAcceptance",*(["originalFitFaceStudy"] if not is_open else [])]))
+    if any(spec.get("observedPatch") is not None and spec.get("rig") is not None for spec in scopes.values()):
+        fail("invalid_character_metric_surface","Acquire the observed patch rig through ordinary E09 signed construction; the legacy retained-rig loader needs a closed original solid")
     retained=source.get("retained")
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
@@ -777,6 +779,8 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                     scope=V("scope"),representation=G(V("metric"),"/representation"),
                     constructiveEvidence=metric_originals(V("metric"),"fit"),validationEvidence=metric_originals(V("metric"),"heldout"),
                     rigBindingGeometryDigest=G(V("metric"),"/rigBindingGeometryDigest"),
+                    originalOpenDepthEvidence=G(V("metric"),"/diagnostics/openDepthEvidence",C(None)),
+                    targetEdgeLengthMetres=G(V("metric"),"/diagnostics/frozenSurfacePreparationTargetEdgeMetres"),
                     source=R(candidateDigest=G(V("metric"),"/candidateDigest"))))]
             if enrolled.get("appearance") is not None or enrolled.get("rig") is not None:
                 config=scope.get("registeredConfigurationSha256")
@@ -806,7 +810,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             if raw_rig is not None:
                 from .knowledge_character_body_rig import prepare_body_rig, body_rig_functions
                 if not isinstance(raw_rig,dict) or "measuredAttachmentRegion" in raw_rig:
-                    fail("invalid_character_metric_surface","Creator rig fitting binds the exact measured whole component")
+                    fail("invalid_character_metric_surface","Creator rig fitting binds the exact retained observable component")
                 rig,rig_sources=prepare_body_rig(raw_rig,membership,authorized,occupied)
                 inputs=body_rig_functions(rig,rig_sources)
                 if set(inputs)&set(program["functions"]):
@@ -847,7 +851,9 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                         or any(type(view[k]) is not int or not 1<=view[k]<=upper for k,upper in view_counts.items())
                         or any(not 0<finite(view[k])<=upper for k,upper in view_errors.items())):
                     fail("invalid_character_metric_surface","A frozen diffuse projection needs independently acquired RGB-D and signed conventional error/resource bounds")
-            scene=T(Both(Q("ne",V("rig"),C(None)),Q("ne",V("material"),C(None))),
+            scene=T(Both(Q("ne",V("rig"),C(None)),Q("eq",G(V("rig"),"/state",C(None)),
+                C("exact-body-rig-bound-to-independently-measured-alternate-poses")),
+                T(Q("eq",G(V("metric"),"/state"),C(METRIC_OBSERVED_PATCH)),C(True),Q("ne",V("material"),C(None)))),
                 {"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("material")},C(None))
             bindings.append(("riggedScene",scene))
             frozen_paint=T(Both(Q("eq",G(V("riggedScene"),"/nativeRiggedAppearanceBody",C(None)),C(None)),

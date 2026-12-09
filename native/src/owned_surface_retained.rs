@@ -111,9 +111,9 @@ fn observe_chart_runs(faces:&[Value],geometry:&[[Value;3]],texture:&[[usize;3]],
 /// signed face barycentric fields. A legacy zero UV lane is a declaration of
 /// absent atlas parameterization, not usable conventional texture geometry.
 /// Compute only the missing lane with the ordinary bounded harmonic solver.
-fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if required["uvMode"]!="recover"||part["weights"]!=json!([])||part["joint_indices"]!=json!([]){
-        return Err("E_BINDING: independently frozen Character UV recovery must preserve the actual nonrigged source".into());
+fn prepare_frozen_uv(part:&Value,required:&Value,observed_rig_joints:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if required["uvMode"]!="recover"||observed_rig_joints==0&&(part["weights"]!=json!([])||part["joint_indices"]!=json!([])){
+        return Err("E_BINDING: Character UV recovery must preserve the exact independently scoped source".into());
     }
     let corners=array(&part["vertices"])?.len();
     let faces=array(&part["triangles"])?;
@@ -122,7 +122,11 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
     if old_ids.len()!=corners||old_normals.len()!=corners{
         return Err("E_BINDING: immutable Character original positions, topology and normals".into());
     }
-    let mesh=admit_internal(part,required,0,p,false,b,c)?;
+    let (old_skin,old_weights)=(array(&part["joint_indices"])?,array(&part["weights"])?);
+    if observed_rig_joints>0&&(old_skin.len()!=corners||old_weights.len()!=corners){
+        return Err("E_BINDING: UV-only preparation may not substitute absent measured articulated vertices".into());
+    }
+    let mesh=admit_internal(part,required,observed_rig_joints,p,false,b,c)?;
     let topo=topology(&mesh,p,b,c)?;
     let (mut projected,atlas)=uv::construct(part,&mesh,&topo,p,b,c)?;
     let extent=array(&projected["vertices"])?.len();
@@ -134,6 +138,8 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
     let mut original_positions=Vec::new();original_positions.try_reserve_exact(extent)?;
     let mut geometry=Vec::new();geometry.try_reserve_exact(extent)?;
     let mut seen=BTreeSet::new();
+    let mut exact_skin=Vec::new();let mut exact_weights=Vec::new();
+    if observed_rig_joints>0{exact_skin.try_reserve_exact(extent)?;exact_weights.try_reserve_exact(extent)?;}
     let uv_rows=array(&projected["uv"])?;
     for (row,position) in array(&projected["sourceVertexWeights"])?.iter().zip(array(&projected["vertices"])?){
         b.charge(32,c)?;
@@ -151,6 +157,13 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
         original_positions.push(part["vertices"][index].clone());
         normals_.push(old_normals[index].clone());
         geometry.push(old_ids[index].clone());
+        if observed_rig_joints>0{
+            let max=b.max_bytes.saturating_sub(b.live_bytes);
+            b.reserve(crate::native_program::value_bytes(&old_skin[index],max,0)?
+                .checked_add(crate::native_program::value_bytes(&old_weights[index],max,0)?)
+                .ok_or("E_LIMIT: exact observed skin rows duplicated along new UV seams")?)?;
+            exact_skin.push(old_skin[index].clone());exact_weights.push(old_weights[index].clone());
+        }
     }
     if map.len()!=extent||seen.len()!=corners||uv_rows.len()!=extent{
         return Err("E_INTEGRITY: UV preparation changed the admitted original frozen native vertex coverage".into());
@@ -185,6 +198,9 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
     projected["triangles"]=json!(triangles);projected["normals"]=json!(normals_);
     projected["vertices"]=json!(original_positions);
     projected["topologyVertices"]=json!(geometry);
+    if observed_rig_joints>0{
+        projected["joint_indices"]=json!(exact_skin);projected["weights"]=json!(exact_weights);
+    }
     projected["faceMaterials"]=part["faceMaterials"].clone();
     projected["faceLabels"]=part["faceLabels"].clone();
     // The downstream exact atlas observer recalculates per-chart runs after
@@ -195,6 +211,7 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
         "actualSourceVertexIndices":map,"originalProtectedTopologyVertices":required["protectedVertices"],
         "originalSemanticFeatureEdges":required["featureEdges"],"actualUvSolver":atlas,
         "sourcePositionsNormalsAndOrientedFacesPreserved":true,"originalDiffuseAndScopePreserved":true,
+        "exactOriginalSkinRowsAndWeightsPreserved":observed_rig_joints>0,
         "sourceUvsWereUnparameterized":true,"sourceOwnerUnchanged":true});
     Ok(projected)
 }
@@ -222,17 +239,25 @@ pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&Atomi
             native["receiverTrainingRequired"]==false&&native["measuredWholeBodyClaim"]==false&&
             native["affectsPose"]==false&&native["rigCatalogDigest"].is_null()&&
             native["candidateDigest"].as_str().is_some_and(|claim|claim.len()==64);
+        let observed_rig=asset["space"]=="rig-bind-world"&&asset["matrixConvention"]=="row-major"&&!joints.is_empty()&&
+            native["receiverTrainingRequired"]==false&&native["measuredWholeBodyClaim"]==false&&native["observedSurfaceRigOnly"]==true&&
+            native["candidateDigest"].as_str().is_some_and(|pin|pin.len()==64)&&
+            native["rigCatalogDigest"].as_str().is_some_and(|pin|pin.len()==64)&&
+            asset["retainedGeometryCoverage"]["observedOpenPatchOnly"]==true&&
+            asset["originalOpenDepthEvidence"]["schema"]=="asterion.open-depth-export-evidence/1";
         let authored=&asset["surfaceConstruction"]["components"];
         for part in output["components"].as_array_mut().ok_or("E_BINDING: exact retained body components")?{
             b.charge(1,c)?;
             let id=part["id"].as_str().filter(|n|!n.is_empty()&&n.len()<=p.label_bytes).ok_or("E_BINDING: original component identity")?.to_owned();
             if !ids.insert(id.clone()){return Err("E_IDENTITY: duplicate retained component".into());}
-            if eligible&&array(&part["uv"])?.iter().all(|row|vector::<2>(row).ok()==Some([0.;2])){
+            let observed_rig_component=observed_rig&&array(&asset["originalOpenDepthEvidence"]["components"])?
+                .iter().any(|row|row["component"]==id);
+            if (eligible||observed_rig_component)&&array(&part["uv"])?.iter().all(|row|vector::<2>(row).ok()==Some([0.;2])){
                 let declared=array(authored)?.iter().find(|row|row["component"]==id)
                     .ok_or("E_BINDING: exact owner-enrolled Character UV recovery component")?;
                 let mut local=p.clone();
                 local.output_vertices=p.output_vertices.checked_sub(emitted).ok_or("E_LIMIT: aggregate frozen atlas output")?;
-                *part=prepare_frozen_uv(part,declared,&local,b,c)?;
+                *part=prepare_frozen_uv(part,declared,if observed_rig_component{joints.len()}else{0},&local,b,c)?;
             }
             let extent=array(&part["vertices"])?.len();
             emitted=emitted.checked_add(extent).filter(|&n|n<=p.output_vertices)
@@ -323,7 +348,7 @@ pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&Atomi
         }
         if output["extras"].is_null(){output["extras"]=json!({});}
         if !output["extras"].is_object(){return Err("E_TYPE: retainable native asset extras".into());}
-        if eligible&&array(&output["materials"])?.iter().any(|value|!value["nativeDiffuseReflectance"].is_null()){
+        if (eligible||observed_rig)&&array(&output["materials"])?.iter().any(|value|!value["nativeDiffuseReflectance"].is_null()){
             output["extras"][crate::owned_codec::character_diffuse::REQUEST]=json!("exact-constant-or-affine-native-triangle-diffuse");
         }
         output["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1",
@@ -386,6 +411,38 @@ mod future_retained_check{
         }
         let mut unrelated=original.clone();unrelated.as_object_mut().unwrap().remove("nativeCharacterSource");
         assert!(prepare_retained(&unrelated,&local_policy(),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn conservative_observed_open_rig_uv_projection_copies_exact_skin_rows(){
+        let original=json!({"lengthUnit":"m","space":"rig-bind-world","matrixConvention":"row-major","joints":[{},{}],
+            "nativeCharacterSource":{"receiverTrainingRequired":false,"measuredWholeBodyClaim":false,"observedSurfaceRigOnly":true,
+                "rigCatalogDigest":"c".repeat(64),"candidateDigest":"a".repeat(64)},
+            "retainedGeometryCoverage":{"observedOpenPatchOnly":true,"wholeCharacterCoverageCertified":false},
+            "originalOpenDepthEvidence":{"schema":"asterion.open-depth-export-evidence/1","components":[{"component":"body"}]},
+            "materials":[{"id":"only-diagnostic"}],
+            "components":[{"id":"body","material":0,"faceMaterials":[0,0],
+                "weights":[[0.4,0.6],[1.],[0.1,0.9],[1.]],"joint_indices":[[1,0],[0],[0,1],[1]],
+                "topologyVertices":[0,1,2,3],"vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+                "normals":vec![[0.,0.,1.];4],"triangles":[[0,1,2],[0,2,3]],"faceLabels":["observed","observed"],
+                "uv":vec![[0.,0.];4]}],
+            "surfaceConstruction":{"components":[{"component":"body","uvMode":"recover","connectedComponents":1,
+                "boundaryLoops":1,"genusSum":0,"targetEdgeLength":0.75,"faceLabels":["observed","observed"],
+                "protectedVertices":[],"featureEdges":[{"vertices":[0,2],"kind":"seam"}]}]}});
+        let mut b=Budget::new(1<<26,1<<28);let c=AtomicBool::new(false);
+        let result=prepare_retained(&original,&local_policy(),&mut b,&c).unwrap();
+        let part=&result["asset"]["components"][0];
+        assert_eq!(part["retainedFrozenUvProjection"]["exactOriginalSkinRowsAndWeightsPreserved"],true);
+        assert_eq!(part["topologyFaces"],original["components"][0]["triangles"]);
+        let exact=array(&part["retainedFrozenUvProjection"]["actualSourceVertexIndices"]).unwrap();
+        for (i,v) in exact.iter().enumerate(){
+            let old=count(v).unwrap();
+            assert_eq!(part["weights"][i],original["components"][0]["weights"][old]);
+            assert_eq!(part["joint_indices"][i],original["components"][0]["joint_indices"][old]);
+        }
+        let mut detached=original.clone();
+        detached["nativeCharacterSource"]["observedSurfaceRigOnly"]=json!(false);
+        assert!(prepare_retained(&detached,&local_policy(),&mut b,&c).is_err());
     }
 
     #[test]

@@ -90,7 +90,13 @@ def invoke_character_cooperation(frozen=False):
     else:
         allowed=["asterion.character-matched-spatial-source/1","asterion.character-metric-matched-spatial-source/1",
             "asterion.character-composed-matched-spatial-source/1","asterion.character-reconstructed-rig-spatial-source/1"]
+        observed_surface_rig=compare("eq",get(source,"/observedOpenSurfaceRig",None),const(True))
         constraints=and_(compare("in",get(source,"/schema"),const(allowed)),
+            branch(observed_surface_rig,and_(
+                compare("eq",get(source,"/schema"),const("asterion.character-metric-matched-spatial-source/1")),
+                compare("eq",get(body,"/retainedGeometryCoverage/observedOpenPatchOnly"),const(True)),
+                compare("eq",get(body,"/retainedGeometryCoverage/wholeCharacterCoverageCertified"),const(False)),
+                compare("eq",get(body,"/originalOpenDepthEvidence/schema"),const("asterion.open-depth-export-evidence/1"))),const(True)),
             compare("eq",get(body,"/space"),const("rig-bind-world")),
             compare("eq",get(body,"/matrixConvention"),const("row-major")),
             compare("gt",length(get(body,"/joints")),const(0)),
@@ -99,7 +105,8 @@ def invoke_character_cooperation(frozen=False):
             compare("eq",get(source,"/rigCatalogDigest"),get(result,"/rigCatalogDigest")))
         scene=merge(body,record(lengthUnit=const("m"),componentCoordinates=const("bind-world"),
             skinConvention=const("world-joint-times-inverse-bind")))
-        more=record(rigCatalogDigest=get(result,"/rigCatalogDigest"),appearanceCoverage=record(
+        more=record(rigCatalogDigest=get(result,"/rigCatalogDigest"),observedSurfaceRigOnly=observed_surface_rig,
+            measuredWholeBodyClaim=const(False),appearanceCoverage=record(
             independentlySupportedFaces=get(result,"/supportedNativeFaces"),unresolvedFaces=get(result,"/unresolvedNativeFaces"),
             unresolvedFacesUseDiagnosticAppearanceOnly=compare("gt",get(result,"/unresolvedNativeFaces"),const(0)),
             wholeCharacterAppearanceCertified=const(False)))

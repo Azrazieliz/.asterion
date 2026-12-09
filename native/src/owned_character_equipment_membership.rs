@@ -38,12 +38,21 @@ pub(super) fn acquire_element_skin(element:&Value,body:&Value,records:&Value,pol
     body_rig::acquire_element_skin(element,body,records,policy,b,c)
 }
 
+fn array(value:&Value)->Result<&[Value]>{
+    value.as_array().map(Vec::as_slice).ok_or_else(||"E_BINDING: exact original measured metric array".into())
+}
 pub(super) fn bind_metric_body(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let scope=&candidate["scope"];
     let representation=&candidate["representation"];
-    if candidate["state"]!="retained-supported-metric-surface"||candidate["canonicalMutation"]!=false
-        ||representation["units"]!="m"||representation["frame"]!=scope["frame"]||representation["topology"]["boundaryLoops"]!=0
+    let open=candidate["state"]=="retained-independently-observed-open-metric-surface";
+    let topology=&representation["topology"];
+    let topology_admitted=if open{
+        topology["closedVertexLinkTopology"]==false&&topology["boundaryLoops"].as_u64().is_some_and(|n|n>0)&&
+            representation["reconstructionEvidence"]["schema"]=="asterion.open-depth-sheet-kept-observations/1"
+    }else{candidate["state"]=="retained-supported-metric-surface"&&topology["boundaryLoops"]==0};
+    if !topology_admitted||candidate["canonicalMutation"]!=false
+        ||representation["units"]!="m"||representation["frame"]!=scope["frame"]
         ||scope["canonicalForm"]!=policy["characterForm"]||scope["registeredPose"]!=policy["restPoseSha256"]
         ||scope["registeredConfigurationSha256"]!=policy["bareConfigurationSha256"]
         ||request["frame"]!=scope["frame"]||candidate["rigBindingGeometryDigest"]!=policy["bindingGeometryDigest"]{
@@ -72,12 +81,89 @@ pub(super) fn bind_metric_body(candidate:&Value,request:&Value,policy:&Value,b:&
             "vertices":representation["vertices"],"triangles":representation["triangles"]}]});
         let membership=json!({"registeredPoseSha256":scope["registeredPose"],"characterForm":scope["canonicalForm"],
             "bareConfigurationSha256":scope["registeredConfigurationSha256"]});
+        let open_witness=&candidate["originalOpenDepthEvidence"];
+        let sweep=if open{
+            b.with_live_scope(|b|{
+                let rows=array(&open_witness["components"])?;
+                if open_witness["schema"]!="asterion.open-depth-export-evidence/1"||rows.len()!=1||rows[0]["component"]!=component{
+                    return Err("E_EVIDENCE: an observed open rig cannot replace the exact independent original depth witness".into());
+                }
+                let captures=array(&rows[0]["pinnedCaptures"])?;
+                let mut unmatched=BTreeSet::new();
+                for (label,role) in [("constructiveEvidence","fit"),("validationEvidence","heldout")]{
+                    for admitted in array(&candidate[label])?{
+                        b.charge(36,c)?;b.reserve(128)?;
+                        if !unmatched.insert((role,digest_pin(&admitted["sha256"])?)){
+                            return Err("E_EVIDENCE: exact original geometry capture reused by measured rig replay".into());
+                        }
+                    }
+                }
+                for capture in captures{
+                    b.charge(36,c)?;
+                    if !unmatched.remove(&(key(&capture["partition"])?,digest_pin(&capture["resourcePin"]["sha256"])?)){
+                        return Err("E_EVIDENCE: original rig rest replay does not belong to the authorized observed geometry cohort".into());
+                    }
+                }
+                if !unmatched.is_empty(){return Err("E_EVIDENCE: original open rig rest replay omitted an admitted original".into());}
+                let positions=array(&representation["vertices"])?;let source_faces=array(&representation["triangles"])?;
+                let normals=array(&representation["normals"])?;
+                if normals.len()!=positions.len(){return Err("E_BINDING: open rig needs every exact observed rest normal".into());}
+                b.reserve(u64::try_from(positions.len())?.checked_add(u64::try_from(source_faces.len())?)
+                    .and_then(|n|n.checked_mul(64)).ok_or("E_LIMIT: observed Character rig rest topology replay")?)?;
+                let points=positions.iter().map(|v|{b.charge(24,c)?;tuple::<3>(v)}).collect::<Result<Vec<_>>>()?;
+                for v in normals{b.charge(24,c)?;let n=tuple::<3>(v)?;if n.iter().all(|x|*x==0.){
+                    return Err("E_BINDING: actual open rig rest normal".into());
+                }}
+                let faces=source_faces.iter().map(|v|->Result<[usize;3]>{
+                    b.charge(32,c)?;
+                    let row=array(v)?;
+                    if row.len()!=3{return Err("E_BINDING: actual observed rig rest face".into());}
+                    let f=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+                    if f.iter().any(|&i|i>=points.len()){return Err("E_BINDING: actual observed rig rest vertex".into());}
+                    Ok(f)
+                }).collect::<Result<Vec<_>>>()?;
+                let exact=crate::owned_surface::inspect_measured_open_topology(&points,&faces,b,c)?;
+                if ["connectedComponents","boundaryLoops","genusSum"].iter().zip(exact).any(|(key,extent)|topology[*key]!=json!(extent)){
+                    return Err("E_EVIDENCE: independently observed open rig rest topology diverged".into());
+                }
+                crate::owned_poisson::observe_reopened_open_depth(&rows[0],&points,&faces,b,c)
+            })?
+        }else{Value::Null};
+        b.reserve(crate::native_program::value_bytes(&sweep,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         let mut output=body_rig::bind(&body,request,policy,&membership,&occupied,b,c)?;
         b.reserve(2048)?;
         output["geometrySource"]=candidate["source"].clone();
         output["scope"]=scope.clone();
-        output["bodySurface"]=json!("retained-independently-verified-metric-surface");
+        output["bodySurface"]=json!(if open{"retained-independently-verified-open-metric-surface"}
+            else{"retained-independently-verified-metric-surface"});
         output["geometryMutated"]=json!(false);
+        if open&&output["state"]=="exact-body-rig-bound-to-independently-measured-alternate-poses"{
+            let target=positive(&candidate["targetEdgeLengthMetres"])?;
+            let positions=array(&representation["vertices"])?.len();
+            let faces=array(&representation["triangles"])?.len();
+            let cap=b.max_bytes.saturating_sub(b.live_bytes);
+            b.reserve(crate::native_program::value_bytes(open_witness,cap,0)?
+                .checked_add(crate::native_program::value_bytes(&sweep,cap,0)?)
+                .and_then(|n|n.checked_add(u64::try_from(positions).ok()?.checked_mul(360)?))
+                .and_then(|n|n.checked_add(u64::try_from(faces).ok()?.checked_mul(176)?))
+                .ok_or("E_LIMIT: observed rig source depth, normal and topology lanes")?)?;
+            let native=&mut output["nativeRiggedBody"];
+            native["components"][0]["normals"]=representation["normals"].clone();
+            native["components"][0]["uv"]=json!(vec![[0.;2];positions]);
+            native["components"][0]["topologyVertices"]=json!((0..positions).collect::<Vec<_>>());
+            native["components"][0]["faceLabels"]=json!(vec!["independently-observed-rigged-surface";faces]);
+            native["components"][0]["faceMaterials"]=json!(vec![0;faces]);
+            native["components"][0]["material"]=json!(0);
+            native["materials"]=json!([{"id":"k01-unobserved-appearance-diagnostic-only","baseColor":[0.5,0.5,0.5,1.],
+                "roughness":1.,"metallic":0.}]);
+            native["surfaceConstruction"]=json!({"components":[{"component":component,"connectedComponents":topology["connectedComponents"],
+                "boundaryLoops":topology["boundaryLoops"],"genusSum":topology["genusSum"],"targetEdgeLength":target,
+                "faceLabels":native["components"][0]["faceLabels"],"protectedVertices":[],"featureEdges":[],"uvMode":"recover"}]});
+            native["originalOpenDepthEvidence"]=open_witness.clone();
+            native["retainedGeometryCoverage"]=json!({"observedOpenPatchOnly":true,"wholeCharacterCoverageCertified":false,
+                "omittedGeometryState":"not-constructed"});
+            output["actualIndependentRestDepthReplay"]=sweep;
+        }
         Ok(output)
     })?;
     let retained=crate::native_program::value_bytes(&fitted,b.max_bytes.saturating_sub(b.live_bytes),0)?;

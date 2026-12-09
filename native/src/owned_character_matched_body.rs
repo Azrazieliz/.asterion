@@ -141,9 +141,10 @@ pub(super) fn bind(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Re
 // Both measured outputs must come from the exact same enrolled source.
 // Build only renderer material bindings; never touch the rest shape or skin.
 pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if rig["bodySurface"]!="retained-independently-verified-metric-surface"||
-        rig["canonicalMutation"]!=false||appearance["canonicalMutation"]!=false||
-        rig["geometrySource"]!=appearance["geometrySource"]||rig["scope"]!=appearance["scope"]{
+    let open=rig["bodySurface"]=="retained-independently-verified-open-metric-surface";
+    if (!open&&rig["bodySurface"]!="retained-independently-verified-metric-surface")||
+        rig["canonicalMutation"]!=false||!appearance.is_null()&&(appearance["canonicalMutation"]!=false||
+        rig["geometrySource"]!=appearance["geometrySource"]||rig["scope"]!=appearance["scope"]){
         return Err("E_BINDING: independent metric rig and appearance do not identify the same retained Character surface".into());
     }
     let source=&rig["geometrySource"];
@@ -152,22 +153,32 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
     let direct=appearance["schema"]=="asterion.creator-character-metric-material/1";
     let success=if direct{appearance["material"]["state"]=="directly-acquired-independent-bare-body-diffuse"}
         else{appearance["state"]=="measured-metric-surface-appearance-candidate"};
-    if rig["state"]!="exact-body-rig-bound-to-independently-measured-alternate-poses"||!success||body.is_null(){
+    if rig["state"]!="exact-body-rig-bound-to-independently-measured-alternate-poses"||(!open&&!success)||body.is_null(){
         return Ok(unresolved("unresolved-no-complete-metric-rig-and-supported-appearance"));
     }
     let result=b.with_live_scope(|b|{
         let geometry=super::body_rig::body_geometry_digest(body,b,c)?;
         if geometry!=digest_pin(&rig["bindingGeometryDigest"])?{return Err("E_BINDING: actual retained metric rig geometry digest".into());}
         let catalog=digest_pin(&rig["actualRigCatalogDigest"])?;
-        let Some(Painted{scene,supported,detailed,faces})=paint_metric_body(body,&rig["scope"],&geometry,appearance,direct,true,b,c)?
-            else{return Ok(unresolved("unresolved-no-supported-metric-body-material"));};
+        if open&&(rig["actualIndependentRestDepthReplay"]["state"]!="verified-reopened-open-depth-surface"||
+            body["retainedGeometryCoverage"]["observedOpenPatchOnly"]!=true||body["retainedGeometryCoverage"]["wholeCharacterCoverageCertified"]!=false){
+            return Err("E_EVIDENCE: observed rig scene lacks its independent measured rest coverage".into());
+        }
+        let painted=if success{paint_metric_body(body,&rig["scope"],&geometry,appearance,direct,true,b,c)?}else{None};
+        let (state,scene,supported,detailed,faces)=if let Some(Painted{scene,supported,detailed,faces})=painted{
+            ("native-measured-rig-and-diffuse-operate-on-the-same-metric-surface",scene,supported,detailed,faces)
+        }else if open{
+            let extent=crate::native_program::value_bytes(body,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent)?;b.charge(extent.div_ceil(16)+1,c)?;
+            ("native-measured-open-surface-rig-with-diagnostic-appearance",body.clone(),0,0,
+                array(&body["components"][0]["triangles"])?.len())
+        }else{return Ok(unresolved("unresolved-no-supported-metric-body-material"));};
         Ok(json!({"schema":"asterion.character-measured-metric-rig-and-diffuse/1",
-            "state":"native-measured-rig-and-diffuse-operate-on-the-same-metric-surface",
-            "nativeRiggedAppearanceBody":scene,"scope":rig["scope"],"geometrySource":source,
+            "state":state,"nativeRiggedAppearanceBody":scene,"scope":rig["scope"],"geometrySource":source,
             "bindingGeometryDigest":geometry,"actualRigCatalogDigest":catalog,
             "supportedNativeFaces":supported,"unresolvedNativeFaces":faces-supported,"chartFaces":detailed,
-            "unknownAppearanceUsesNeutralDiagnosticOnly":true,"nativeGeometryAndSkinWeightsAltered":false,
-            "wholeCharacterCoverageCertified":false,"canonicalMutation":false}))
+            "observedOpenSurfaceOnly":open,"unknownAppearanceUsesNeutralDiagnosticOnly":true,
+            "nativeGeometryAndSkinWeightsAltered":false,"wholeCharacterCoverageCertified":false,"canonicalMutation":false}))
     })?;
     let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;

@@ -250,7 +250,7 @@ def full_file_program(namespace, plan, operations):
     if derivative == "K01":
         from ..knowledge_character_metric_surface import METRIC_OBSERVED_PATCH
         from .character_reconstruction_native import (METRIC_FIT, METRIC_OPERATION, metric_reconstruction_contract,
-            METRIC_SCENE_OPERATION, METRIC_SCENE_SCHEMA, METRIC_SCENE_RECORD_SCHEMA, METRIC_SCENE_STATE, METRIC_SCENE_DOMAIN,
+            METRIC_SCENE_OPERATION, METRIC_SCENE_SCHEMA, METRIC_SCENE_RECORD_SCHEMA, METRIC_SCENE_STATE, METRIC_SCENE_OBSERVED_RIG_STATE, METRIC_SCENE_DOMAIN,
             metric_scene_contract, portable_metric_scene_program, METRIC_FROZEN_OPERATION, METRIC_FROZEN_SCHEMA,
             metric_frozen_contract, portable_metric_frozen_program, METRIC_FROZEN_DIFFUSE_SCHEMA,
             METRIC_FROZEN_DIFFUSE_RECORD, METRIC_FROZEN_DIFFUSE_STATE, METRIC_FROZEN_DIFFUSE_DOMAIN,
@@ -381,7 +381,7 @@ def full_file_program(namespace, plan, operations):
                 get(at(call("closure.fit-catalog"),const(METRIC_FIT)),"/value/riggedAppearanceScene",None),const(None))),
             ("metric_scene_bound",and_(
                 compare("eq",get(var("metric_scene"),"/schema",None),const(METRIC_SCENE_RECORD_SCHEMA)),
-                compare("eq",get(var("metric_scene"),"/state",None),const(METRIC_SCENE_STATE)),
+                compare("in",get(var("metric_scene"),"/state",None),const([METRIC_SCENE_STATE,METRIC_SCENE_OBSERVED_RIG_STATE])),
                 compare("eq",get(var("metric_scene"),"/canonicalMutation",None),const(False)))),
             ("metric_frozen_bound",and_(var("metric_fit_available"),{"op":"not","value":var("metric_scene_bound")})),
             ("metric_frozen_diffuse",get(var("metric_frozen_candidate"),"/frozenDiffuseScene",None)),

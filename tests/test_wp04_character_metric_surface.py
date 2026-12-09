@@ -227,6 +227,17 @@ def test_creator_measured_rig_selects_frozen_fit_and_heldout_pose_originals():
     reopened=list(walk(metric_fit_program()))
     assert "/heldoutUsedForFitting" in reopened
     assert "K01-measured-body-rig-catalog/v1" in reopened
+    scope["observedPatch"]={"schema":"asterion.character-observed-original-metric-patch/1",
+        "fittingOriginalRoot":"fit-root","maximumPatchEdgeMetres":.1,"maximumHeldoutRayErrorSigma":3.}
+    assembly=Enrollment()
+    port=install_creator_metric_surface(assembly,"creator/K01/source/",{"CH000123":source},authorized)["CH000123"]["body"]
+    partial=list(walk(assembly.programs[port["operation"]]))
+    assert "retained-independently-observed-open-metric-surface" in partial
+    assert "/diagnostics/openDepthEvidence" in partial and "geometry.combine-character-metric-body" in partial
+    from asterion.owned.character_reconstruction_native import portable_metric_scene_program
+    portable=list(walk(portable_metric_scene_program()))
+    assert "native-measured-open-surface-rig-with-diagnostic-appearance" in portable
+    assert "/retainedGeometryCoverage/wholeCharacterCoverageCertified" in portable
     scope["rig"]["poses"][2]["sourceMediaSha256"]="a"*64
     with pytest.raises(OwnedFault,match="reused original"):
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
@@ -867,7 +878,7 @@ def test_e09_open_observed_character_is_portable_without_promoting_hidden_geomet
         scope["observedPatch"][key] = old
     scope["rig"] = {"schema": "unproved-whole-body"}
     with pytest.raises(OwnedFault):
-        prepare_metric_surface(enrollment, "CH000123", "base", roots)
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":enrollment},roots)
 
 
 def test_e09_observed_character_enrolls_complementary_fit_charts_without_a_forced_seam():

@@ -475,6 +475,9 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             return Err("E_EVIDENCE: no omitted or substituted pose records in the admitted independent bank".into());
         }
         let mut seen=BTreeSet::new();source_identity(rig,&mut seen,b,c)?;
+        if seen.iter().any(|pin|occupied.contains(pin)){
+            return Err("E_EVIDENCE: measured rest rig must remain independent of the geometry reconstruction originals".into());
+        }
         let mut poses_seen=BTreeSet::new();
         let mut countfit=0usize;let mut countheld=0usize;
         for pose in records{
@@ -798,6 +801,46 @@ mod tests{
         assert_eq!(output["nativeRiggedBody"]["components"][0]["vertices"],candidate["representation"]["vertices"]);
         candidate["validationEvidence"][0]["capture"]["captureLineage"]=json!(["signed-independent-capture-2"]);
         assert!(super::super::bind_metric_body(&candidate,&request,&policy,&mut b,&c).unwrap_err().to_string().contains("independent"));
+        Ok(())
+    }
+
+    #[test]
+    fn observed_open_character_rig_reopens_an_original_patch_without_claiming_appearance_or_hidden_anatomy()->Result<()>{
+        let (body,request,policy,membership)=fixtures(false,false);
+        let mut candidate=json!({"state":"retained-independently-observed-open-metric-surface","canonicalMutation":false,
+            "scope":{"canonicalForm":membership["characterForm"],"registeredPose":membership["registeredPoseSha256"],
+                "registeredConfigurationSha256":membership["bareConfigurationSha256"],"component":"measured-part","frame":body["frame"]},
+            "representation":{"frame":body["frame"],"units":"m","topology":{"connectedComponents":1,
+                "boundaryLoops":1,"genusSum":0,"closedVertexLinkTopology":false},
+                "reconstructionEvidence":{"schema":"asterion.open-depth-sheet-kept-observations/1"},
+                "vertices":body["components"][0]["vertices"],"triangles":body["components"][0]["triangles"],
+                "normals":vec![[0.,0.,1.];3]},
+            "source":{"candidateDigest":"1".repeat(64)},"rigBindingGeometryDigest":policy["bindingGeometryDigest"],
+            "targetEdgeLengthMetres":0.5,"constructiveEvidence":[{"sourceGroup":"depth-fit","sha256":"2".repeat(64),
+                "capture":{"sourceWork":"depth-construct","captureLineage":["metric-construction"]}}],
+            "validationEvidence":[{"sourceGroup":"depth-holdout","sha256":"3".repeat(64),
+                "capture":{"sourceWork":"depth-check","captureLineage":["metric-validation"]}}],
+            "originalOpenDepthEvidence":{"schema":"asterion.open-depth-export-evidence/1","components":[{"component":"measured-part",
+                "maximumHeldoutRayErrorSigma":2.,"minimumFacingCosine":0.8,"free":[],
+                "heldout":[{"origin":[0.,0.,0.],"direction":[0.25,0.25,1.],"sigmaParameter":0.001,
+                    "normal":[0.,0.,1.],"originalPixel":1,"originalSource":5}],
+                "pinnedCaptures":[{"source":4,"partition":"fit","measurementState":"source-asserted-measured",
+                    "resourcePin":{"namespace":"depth","revision":"exact","object":"depth:fit","sha256":"2".repeat(64)}},
+                    {"source":5,"partition":"heldout","measurementState":"source-asserted-measured",
+                    "resourcePin":{"namespace":"depth","revision":"exact","object":"depth:heldout","sha256":"3".repeat(64)}}]}]}});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<28);
+        let rig=super::super::bind_metric_body(&candidate,&request,&policy,&mut b,&c)?;
+        assert_eq!(rig["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses");
+        let scene=super::super::combine_metric_body(&rig,&Value::Null,&mut b,&c)?;
+        let result=&scene["nativeRiggedAppearanceBody"];
+        assert_eq!(scene["state"],"native-measured-open-surface-rig-with-diagnostic-appearance");
+        assert_eq!(scene["supportedNativeFaces"],0);
+        assert_eq!(scene["wholeCharacterCoverageCertified"],false);
+        assert_eq!(result["components"][0]["triangles"],body["components"][0]["triangles"]);
+        assert_eq!(result["components"][0]["weights"],rig["nativeRiggedBody"]["components"][0]["weights"]);
+        assert_eq!(result["originalOpenDepthEvidence"],candidate["originalOpenDepthEvidence"]);
+        candidate["originalOpenDepthEvidence"]["components"][0]["heldout"][0]["direction"][2]=json!(1.2);
+        assert!(super::super::bind_metric_body(&candidate,&request,&policy,&mut b,&c).is_err());
         Ok(())
     }
 

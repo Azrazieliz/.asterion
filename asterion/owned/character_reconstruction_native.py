@@ -33,6 +33,7 @@ METRIC_SCENE_PATH="/payload/data/character/measuredMetricAcquisition/riggedScene
 METRIC_SCENE_SCHEMA="asterion.character-metric-matched-spatial-source/1"
 METRIC_SCENE_RECORD_SCHEMA="asterion.character-measured-metric-rig-and-diffuse/1"
 METRIC_SCENE_STATE="native-measured-rig-and-diffuse-operate-on-the-same-metric-surface"
+METRIC_SCENE_OBSERVED_RIG_STATE="native-measured-open-surface-rig-with-diagnostic-appearance"
 METRIC_SCENE_DOMAIN="K01-retained-metric-rig-diffuse/v1"
 
 
@@ -48,6 +49,8 @@ def portable_metric_scene_program():
     scene=V("scene")
     release=V("release")
     mesh=G(scene,"/nativeRiggedAppearanceBody")
+    open_rig=Q("eq",G(scene,"/observedOpenSurfaceOnly",C(False)),C(True))
+    diagnostic=Q("eq",G(scene,"/state"),C(METRIC_SCENE_OBSERVED_RIG_STATE))
     def read(object_,pointer):
         return {"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
             id=object_,pointer=C(pointer))}
@@ -64,13 +67,19 @@ def portable_metric_scene_program():
         ("readback",read(V("sceneObject"),"/payload")),
         ("scene",entry(V("readback"),"exact-local-character-native-rig-and-material-object")),
         ("mesh",Require(Both(Q("eq",G(scene,"/schema"),C(METRIC_SCENE_RECORD_SCHEMA)),
-            Q("eq",G(scene,"/state"),C(METRIC_SCENE_STATE)),Q("eq",G(scene,"/canonicalMutation"),C(False)),
+            Q("in",G(scene,"/state"),C([METRIC_SCENE_STATE,METRIC_SCENE_OBSERVED_RIG_STATE])),
+            Q("eq",G(scene,"/canonicalMutation"),C(False)),
             Q("eq",G(scene,"/bindingGeometryDigest"),G(release,"/bindingGeometryDigest")),
             Q("eq",G(scene,"/actualRigCatalogDigest"),G(release,"/rigCatalogDigest")),
             Q("eq",G(release,"/candidateDigest"),{"op":"digest","domain":METRIC_SCENE_DOMAIN,"value":scene}),
             Q("eq",G(mesh,"/units"),C("m")),Q("eq",G(mesh,"/space"),C("rig-bind-world")),
             Q("eq",G(mesh,"/matrixConvention"),C("row-major")),
-            Q("gt",G(scene,"/supportedNativeFaces"),C(0)),Q("ge",G(scene,"/unresolvedNativeFaces"),C(0)),
+            T(diagnostic,Both(open_rig,Q("eq",G(scene,"/supportedNativeFaces"),C(0)),
+                Q("gt",G(scene,"/unresolvedNativeFaces"),C(0))),Q("gt",G(scene,"/supportedNativeFaces"),C(0))),
+            T(open_rig,Both(Q("eq",G(mesh,"/retainedGeometryCoverage/observedOpenPatchOnly"),C(True)),
+                Q("eq",G(mesh,"/retainedGeometryCoverage/wholeCharacterCoverageCertified"),C(False)),
+                Q("eq",G(mesh,"/originalOpenDepthEvidence/schema"),C("asterion.open-depth-export-evidence/1"))),C(True)),
+            Q("ge",G(scene,"/unresolvedNativeFaces"),C(0)),
             T(Q("gt",G(scene,"/unresolvedNativeFaces"),C(0)),
                 Q("eq",G(scene,"/unknownAppearanceUsesNeutralDiagnosticOnly"),C(True)),C(True))),
             mesh,"published-K01-rig-native-geometry-material-digests-and-unresolved-face-boundary")),
@@ -79,6 +88,7 @@ def portable_metric_scene_program():
         rigCatalogDigest=G(release,"/rigCatalogDigest"),supportedNativeFaces=G(scene,"/supportedNativeFaces"),
         unresolvedNativeFaces=G(scene,"/unresolvedNativeFaces"),
         spatialSceneSource=R(schema=C(METRIC_SCENE_SCHEMA),handle=V("handle"),candidateDigest=G(release,"/candidateDigest"),
+            observedOpenSurfaceRig=open_rig,wholeCharacterCoverageCertified=C(False),
             rigCatalogDigest=G(release,"/rigCatalogDigest"),bindingGeometryDigest=G(release,"/bindingGeometryDigest")),
         source=Merge(V("handle"),R(candidateDigest=G(release,"/candidateDigest"))),
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
@@ -334,7 +344,7 @@ def metric_reconstruction_operation(namespace,plan,operations):
                 G(At(V("item"),C(0)),"/root")))),
             ("uncertainty",List(R(scope=C("Character reconstruction"),status=C("inferred-unaccepted"),
                 reason=T(Q("eq",G(V("candidate"),"/state"),C(METRIC_OBSERVED_PATCH)),
-                    C("Only independently observed open surfaces are retained. Unseen geometry was not constructed; there is no whole-body or rig claim."),
+                    C("Only independently observed open surfaces are retained. Unseen geometry was not constructed. Any published rig applies only to the exact measured retained surface."),
                     C("Closed original-depth geometry is fitted; only separately verified rig and material are reusable. Unseen identity remains unacquired."))))),
         ],R(fits=R(**{METRIC_FIT:R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("K01"),
             kind=C("measured-metric-reconstruction"),value=V("candidate"),program=C(metric_fit_program()),
