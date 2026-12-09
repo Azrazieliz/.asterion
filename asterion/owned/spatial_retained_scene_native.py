@@ -47,41 +47,57 @@ def source_functions():
             "bounded retained-scene search requires an exact saved choice"))))
     found=V("found")
     check=Both(pinned,G(q,"/complete"),Q("eq",Len(G(q,"/records")),C(1)))
-    asset=G(r,"/payload/asset")
-    valid=Both(Q("eq",G(r,"/type"),C("owned:E03-construction")),Q("eq",G(r,"/id"),V("object")),
-        Q("eq",G(r,"/payload/exportVerification/state"),C("verified-structure")),
-        Q("eq",G(asset,"/lengthUnit"),C("m")),Q("gt",Len(G(asset,"/components")),C(0)),
-        Q("ne",G(r,"/payload/surfaceProducer",C(None)),C(None)))
+    selected=V("object")
+    grant={"op":"digest","domain":"E04-retained-scene-original-grant/v1","value":R(
+        lease=G(handle,"/lease"),epoch=G(handle,"/lease_epoch"),generation=G(handle,"/generation"),
+        binding=G(handle,"/binding"))}
+    def field(pointer):
+        return Call("retained-scene.field",handle,selected,C(pointer))
+    invoke={"op":"native.invoke","request":scoped_request(handle,operation=C(SOURCE_OPERATION),
+        expectedProfile=C("E03"),expectedRequiredContract=C(source_contract()),inputs=R(object=selected))}
+    provider=L([("provider",invoke)],Require(Both(
+        Q("eq",G(V("provider"),"/namespace"),G(handle,"/namespace")),
+        Q("eq",G(V("provider"),"/revision"),G(handle,"/revision")),
+        Q("eq",G(V("provider"),"/result/selection/namespace"),G(handle,"/namespace")),
+        Q("eq",G(V("provider"),"/result/selection/object"),selected),
+        G(V("provider"),"/result/selection/requiredQueryAuthority")),C(True),"actual signed E03 retained-scene offer"))
+    query_field=L([
+        ("reply",request(operation=C("get"),id=selected,pointer=V("pointer"))),
+        ("record",At(Require(check,G(q,"/records"),"actual scoped saved 3D construction"),C(0))),
+    ],Require(Both(G(r,"/present"),Q("eq",G(r,"/id"),selected),Q("eq",G(r,"/pointer"),V("pointer"))),
+        G(r,"/value"),"actual exact saved 3D field under the clipped lease"))
     chosen=L([
         ("exact",Require(Both(Q("ne",G(handle,"/revision"),C("self")),Q("ne",G(handle,"/revision"),C(None)),
-            Q("eq",G(handle,"/operation"),C(SOURCE_OPERATION))),
-            C(True),"explicit immutable 3D scene revision")),
-        ("object",T(Q("in",V("object"),C([None,""])),L([
+            Q("eq",G(handle,"/operation"),C(SOURCE_OPERATION)),Q("gt",Len(G(handle,"/lease")),C(0)),
+            Q("ge",G(handle,"/lease_epoch"),C(0)),Q("ge",G(handle,"/generation"),C(0))),
+            C(True),"explicit immutable 3D scene revision and live identified grant")),
+        ("object",T(Q("in",selected,C([None,""])),L([
             ("found",Call("retained-scene.find",handle,C(None),C([]),C(16))),
-        ],G(At(Require(Q("eq",Len(found),C(1)),found,"choose exactly one saved editable 3D scene"),C(0)),"/id")),V("object"))),
-        ("provider",{"op":"native.invoke","request":scoped_request(handle,operation=C(SOURCE_OPERATION),
-            expectedProfile=C("E03"),expectedRequiredContract=C(source_contract()),inputs=R(object=V("object")))}),
-        ("providerPin",Require(Both(Q("eq",G(V("provider"),"/namespace"),G(handle,"/namespace")),
-            Q("eq",G(V("provider"),"/revision"),G(handle,"/revision")),
-            Q("eq",G(V("provider"),"/result/selection/namespace"),G(handle,"/namespace")),
-            Q("eq",G(V("provider"),"/result/selection/object"),V("object")),
-            G(V("provider"),"/result/selection/requiredQueryAuthority")),C(True),"actual signed E03 retained-scene offer")),
-        ("reply",request(operation=C("get"),id=V("object"))),
-        ("record",At(Require(check,G(q,"/records"),"actual scoped saved 3D construction"),C(0))),
-        ("asset",Require(valid,asset,"only the owned exact E03 editable 3D scene with independently reopened structure")),
-    ],R(scene=Merge(V("asset"),R(nativeRetainedScene=R(namespace=G(q,"/namespace"),
-        revision=G(q,"/revision"),object=V("object"),producer=G(r,"/payload/surfaceProducer"),
+        ],G(At(Require(Q("eq",Len(found),C(1)),found,"choose exactly one saved editable 3D scene"),C(0)),"/id")),selected)),
+        ("providerPin",Call("retained-scene.verify-offer",handle,selected)),
+        ("verified",Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),
+            C(True),"only a signed exact E03 scene with independently reopened conventional structure")),
+        ("producer",field("/payload/surfaceProducer")),
+        ("asset",field("/payload/asset")),
+        ("native",Require(Both(Q("eq",G(V("asset"),"/lengthUnit"),C("m")),
+            Q("gt",Len(G(V("asset"),"/components")),C(0)),Q("gt",Len(V("producer")),C(0))),C(True),
+            "actual retained editable metric scene and producing operation")),
+    ],R(scene=Merge(V("asset"),R(nativeRetainedScene=R(namespace=G(handle,"/namespace"),
+        revision=G(handle,"/revision"),object=selected,producer=V("producer"),grantEvidenceDigest=grant,
         nativeDigest={"op":"digest","domain":"E03-to-E04-native-scene/v1","value":V("asset")},
         receiverTrainingRequired=C(False),originalRetained=C(True))))))
-    # A matching immutable revision/record keeps the prior verified source
-    # bytes pinned. Recheck only a small authenticated capability on resume.
+    # Recheck the identical invoke and query scope, not a new query-only lease.
     renew=L([
-        ("reply",request(operation=C("get"),id=G(pin,"/object"),pointer=C("/payload/exportVerification/state"))),
-        ("record",At(Require(Both(check,Q("eq",G(q,"/namespace"),G(pin,"/namespace")),
-            Q("eq",G(q,"/revision"),G(pin,"/revision"))),G(q,"/records"),"same live authority for the exact retained scene"),C(0))),
-    ],Require(Both(G(r,"/present"),Q("eq",G(r,"/id"),G(pin,"/object")),Q("eq",G(r,"/value"),C("verified-structure"))),
-        C(True),"saved E03 scene authority changed while animation was suspended"))
+        ("object",G(pin,"/object")),
+        ("same",Require(Both(Q("eq",G(handle,"/operation"),C(SOURCE_OPERATION)),
+            Q("eq",grant,G(pin,"/grantEvidenceDigest")),Q("eq",G(pin,"/namespace"),G(handle,"/namespace")),
+            Q("eq",G(pin,"/revision"),G(handle,"/revision"))),C(True),"same live authority for the exact retained scene")),
+        ("offer",Call("retained-scene.verify-offer",handle,selected)),
+    ],Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),C(True),
+        "saved E03 scene authority changed while animation was suspended"))
     return {"retained-scene.find":{"parameters":["handle","cursor","seen","remaining"],"body":find},
+        "retained-scene.verify-offer":{"parameters":["handle","object"],"body":provider},
+        "retained-scene.field":{"parameters":["handle","object","pointer"],"body":query_field},
         "retained-scene.read":{"parameters":["handle","object"],"body":chosen},
         "retained-scene.renew":{"parameters":["handle","pin"],"body":renew}}
 
