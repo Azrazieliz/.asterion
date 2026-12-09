@@ -278,15 +278,20 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
             if let Some(settings)=&texture_settings{
                 let face_base=faces.partition_point(|face|face.owner<owner);
                 let (atlas,proof)=atlas::fit(mesh,owner,&captures,relightable,maximum_normalized,face_base,&faces,&tree,&p,settings,b,c)?;
-                let gloss=if has_gloss{
-                    let got=gloss::fit(&captures,asset,mesh,owner,&[],&[],Some((&atlas,face_base)),&faces,&tree,&p,&policy["directionalGloss"],b,c)?;
-                    b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;got
-                }else{Value::Null};
+                let signed=&policy["directionalGloss"];
+                let (gloss,roughness_map)=if has_gloss&&signed.get("maximumMeasuredRoughnessCharts").is_some(){
+                    spatial_gloss(&captures,asset,mesh,owner,&atlas,face_base,&faces,&tree,&p,signed,b,c)?
+                }else if has_gloss{
+                    let got=gloss::fit(&captures,asset,mesh,owner,&[],&[],Some((&atlas,face_base)),&faces,&tree,&p,signed,None,b,c)?;
+                    b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                    (got,Value::Null)
+                }else{(Value::Null,Value::Null)};
                 let roughness=gloss["roughness"].as_f64().unwrap_or(1.);
                 let ior=gloss["dielectricIor"].as_f64();
                 let mut material=json!({"id":format!("captured-appearance:{name}"),"base_color":[1.,1.,1.,1.],
                     "unlit":!relightable,"metallic":0.,"roughness":roughness,"baseTexture":atlas.texture(b,c)?});
                 if let Some(ior)=ior{material["ior"]=json!(ior);}
+                if !roughness_map.is_null(){material["metallicRoughnessTexture"]=roughness_map;}
                 if !gloss["standardSpecular"].is_null(){material["extensions"]["KHR_materials_specular"]=gloss["standardSpecular"].clone();}
                 if native_matte_environment{material["extensions"]["KHR_materials_specular"]=matte_environment_material();}
                 diagnostics.push(json!({"component":&name,
@@ -294,6 +299,9 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                     "uvTexture":proof,"directionalGloss":gloss,"environmentViews":environment_views,"nativeMatteEnvironment":native_matte_environment,"reflectanceScale":reference_scale,"maximumHeldoutReflectanceResidualSigma":if relightable{maximum_normalized}else{None},
                     "heldoutUsedForFit":false,"empiricalAcceptance":"pending"}));
                 attachments.push((mesh["id"].clone(),material));continue;
+            }
+            if has_gloss&&policy["directionalGloss"].get("maximumMeasuredRoughnessCharts").is_some(){
+                return Err("E_AUTHORITY: measured spatial roughness requires an admitted editable UV atlas".into());
             }
             let (colors,observed_vertices,checks,fit_iterations,fit_converged)=b.with_live_scope(|b|{
                 let n=array(&mesh["vertices"])?.len();
@@ -388,7 +396,7 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
                 .ok_or("E_LIMIT: simultaneously retained editable appearance and original checks")?;
             b.reserve(returned)?;
             let gloss=if has_gloss{
-                let got=gloss::fit(&captures,asset,mesh,owner,&colors,&observed,None,&faces,&tree,&p,&policy["directionalGloss"],b,c)?;
+                let got=gloss::fit(&captures,asset,mesh,owner,&colors,&observed,None,&faces,&tree,&p,&policy["directionalGloss"],None,b,c)?;
                 b.reserve(crate::native_program::value_bytes(&got,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;got
             }else{Value::Null};
             let roughness=gloss["roughness"].as_f64().unwrap_or(1.);
@@ -431,6 +439,40 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
 }
 
 
+#[allow(clippy::too_many_arguments)]
+fn spatial_gloss(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,atlas:&atlas::Atlas,base:usize,
+    faces:&[SceneFace],tree:&Bvh,p:&Policy,signed:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let maximum=count(&signed["maximumMeasuredRoughnessCharts"])?;
+    let mut ids=BTreeSet::new();
+    for i in 0..array(&mesh["triangles"])?.len(){
+        b.charge(16,c)?;let chart=atlas.domain.chart_for_face(i).ok_or("E_BINDING: measured roughness chart of actual face")?;
+        if !ids.contains(&chart){b.reserve(128)?;ids.insert(chart);}
+        if ids.len()>maximum{return Err("E_LIMIT: explicit measured roughness chart capacity".into());}
+    }
+    if ids.len()<2{return Err("E_EVIDENCE: spatial roughness requires two or more independently observed editable UV charts".into());}
+    let mut fits=Vec::new();let mut values=BTreeMap::new();let mut low=f64::NEG_INFINITY;let mut high=f64::INFINITY;
+    for chart in ids{
+        let fit=gloss::fit(captures,asset,mesh,owner,&[],&[],Some((atlas,base)),faces,tree,p,signed,Some(chart),b,c)?;
+        b.reserve(crate::native_program::value_bytes(&fit,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        let range=vector::<2>(&fit["fitCompatibleEnclosure"])?;
+        low=low.max(range[0]);high=high.min(range[1]);
+        let code=u8::try_from(count(&fit["greenLinearRoughnessByte"])?)?;
+        b.reserve(192)?;values.insert(chart,code);fits.push(fit);
+    }
+    if low<=high||values.values().all(|v|Some(v)==values.values().next()){
+        return Err("E_UNIDENTIFIED: original chart evidence does not separate spatially different roughness".into());
+    }
+    b.reserve((atlas.pixels.len() as u64).checked_mul(40).ok_or("E_LIMIT: actual retained calibrated roughness byte texture")?)?;
+    let mut map=Vec::new();map.try_reserve_exact(atlas.pixels.len())?;
+    for i in 0..atlas.domain.chart_ids.len(){b.charge(16,c)?;map.extend([0,atlas.domain.chart_scalar(i,&values)?,0,255]);}
+    Ok((json!({"schema":"asterion.e03-observed-spatial-chart-ggx/1","roughness":1,"dielectricIor":null,
+        "chartFits":fits,"chartGreenBytes":values,"heldoutUsedForFit":false,"observedChartEnclosuresDisjoint":true,
+        "scope":"separately calibrated piecewise-constant isotropic roughness on every retained actual chart, standard linear green atlas; no unknown subchart variation inferred"}),
+        json!({"shape":[atlas.domain.height,atlas.domain.width,4],"values":map,"texCoord":0,
+            "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}})))
+}
+
 fn matte_environment_material()->Value{json!({"specularFactor":0,"specularColorFactor":[1,1,1]})}
 pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let Some(report)=asset.pointer("/extras/asterionCapturedAppearance") else{return Ok(None)};
@@ -472,9 +514,11 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
             let matched_ior=if let Some(value)=expected_ior{
                 raw_ior.as_f64()==Some(value)&&asset["materials"][material]["ior"].as_f64()==Some(value)
             }else{raw_ior.is_null()||raw_ior.as_f64()==Some(1.5)};
-            if lobe["schema"]!="asterion.e03-observed-ordinary-dielectric-ggx/1"||wanted_unlit||!matched_ior||
+            let spatial=lobe["schema"]=="asterion.e03-observed-spatial-chart-ggx/1";
+            if !spatial&&lobe["schema"]!="asterion.e03-observed-ordinary-dielectric-ggx/1"||wanted_unlit||!matched_ior||
+                optical.get("metallicRoughnessTexture").is_some()!=spatial||
                 optical["metallicFactor"].as_f64()!=Some(0.)||optical["roughnessFactor"].as_f64()!=lobe["roughness"].as_f64()||
-                asset["materials"][material]["roughness"]!=lobe["roughness"]||
+                asset["materials"][material]["roughness"].as_f64()!=lobe["roughness"].as_f64()||
                 decoded["document"]["materials"][material]["extensions"]["KHR_materials_specular"]!=lobe["standardSpecular"]||
                 asset["materials"][material]["extensions"]["KHR_materials_specular"]!=lobe["standardSpecular"]{
                 return Err("E_EXPORT: independently reopened ordinary angular-scattering parameters differ from the qualified fit".into());
@@ -602,6 +646,91 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert!(verify_reopened_directional(result,&decoded,&witness,&mut b,&c).is_err());
         originals[2]["value"]["registeredLinearRgb"]["pixels"]=json!(vec![[1.;3];9]);
         assert!(apply(&asset,&source_report,&json!(originals),&policy,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn two_registered_charts_fit_distinct_standard_green_roughness_and_reopen_original_cohorts()->Result<()>{
+        let diffuse=[atlas::srgb_decode(86),atlas::srgb_decode(133),atlas::srgb_decode(174)];
+        let initial=|id:u8|{
+            let mut out=original(&id.to_string().repeat(64),[0.;3]);
+            out["value"]["width"]=json!(4);
+            for (name,value) in [("depth",json!(vec![1.;12])),("sigma",json!(vec![0.01;12])),
+                ("valid",json!(vec![true;12])),("confidence",json!(vec![1.;12]))]{
+                out["value"][name]=value;
+            }
+            out
+        };
+        let diffuse_view=|id:u8,gain:f64|{
+            let mut out=initial(id);
+            let colors=diffuse.map(|c|c*gain);
+            out["value"]["registeredLinearRgb"]["pixels"]=json!(vec![colors;12]);
+            out["value"]["registeredLinearRgb"]["registeredLampTransfer"]=json!({
+                "schema":"asterion.registered-lambertian-radiance-transfer/1","illuminantIdentity":format!("diffuse-{id}"),
+                "calibrationSha256":"b".repeat(64),"reflectanceScale":"registered-Lambertian-white-reference",
+                "transfer":vec![[gain;3];12],"transferSigma":vec![[1e-5;3];12],"radianceSigma":vec![[1e-5;3];12],"unclipped":vec![true;12]});
+            out
+        };
+        let lobe=|id:u8,light:Point|{
+            let mut out=initial(id);
+            let rgb=(0..12).map(|pixel|{
+                let x=(pixel%4)as f64;let y=(pixel/4)as f64;let eye=(x*x+y*y+1.).sqrt();
+                let v=[-x/eye,-y/eye,-1./eye];
+                let h:Point=std::array::from_fn(|k|v[k]+light[k]);
+                let norm=h[0].hypot(h[1]).hypot(h[2]);
+                let nh=-h[2]/norm;let vn=-v[2];let ln=-light[2];let vh=dot(v,h)/norm;
+                let rough=f64::from((if x<2.{97f32}else{177f32})/255.);
+                let r4=rough.powi(4);let k=(1.+rough).powi(2)/8.;
+                let f=0.04+0.96*(1.-vh).powi(5);
+                let ggx=r4/(std::f64::consts::PI*(1.+nh*nh*(r4-1.)).powi(2));
+                let p=f*ggx/(4.*(ln*(1.-k)+k)*(vn*(1.-k)+k));
+                diffuse.map(|d|0.6*ln*((1.-f)*d/std::f64::consts::PI+p))
+            }).collect::<Vec<_>>();
+            out["value"]["registeredLinearRgb"]["pixels"]=json!(rgb);
+            out["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]=json!({
+                "schema":"asterion.registered-directional-linear-gloss/1","calibrationSha256":"a".repeat(64),
+                "illuminationIdentity":format!("angular-{id}"),"irradianceConvention":"absolute-directional-radiance-before-cosine",
+                "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","directionToLight":light,"linearRadiance":[0.6;3],
+                "radianceSigma":vec![[0.00006;3];12],"unclipped":vec![true;12]});
+            out
+        };
+        let originals=[diffuse_view(1,0.4),diffuse_view(2,0.6),diffuse_view(3,0.8),lobe(4,[0.,0.,-1.]),lobe(5,[0.6,0.,-0.8]),lobe(6,[0.,0.6,-0.8])];
+        let report=json!({"components":[{"component":"two-finishes","sources":originals.iter().enumerate().map(|(i,o)|
+            receipt(i,o,if i==2||i==5{"heldout"}else{"fit"})).collect::<Vec<_>>()}]});
+        let asset=json!({"frame":"world","lengthUnit":"m","materials":[{"id":"unmeasured-diagnostic-surface"}],"components":[{
+            "id":"two-finishes","material":0,"vertices":[[-0.7,-0.8,1.],[-0.7,2.4,1.],[1.4,2.4,1.],[1.4,-0.8,1.],
+                [1.6,-0.8,1.],[1.6,2.4,1.],[3.7,2.4,1.],[3.7,-0.8,1.]],
+            "triangles":[[0,1,2],[0,2,3],[4,5,6],[4,6,7]],"normals":vec![[0.,0.,-1.];8],
+            "uv":[[0.05,0.1],[0.05,0.9],[0.35,0.9],[0.35,0.1],[0.65,0.1],[0.65,0.9],[0.95,0.9],[0.95,0.1]],
+            "uvCharts":[{"firstFace":0,"faceCount":2},{"firstFace":2,"faceCount":2}]}]});
+        let mut policy=crate::owned_poisson::tests::policy();
+        policy["maximumClosedHeldoutFirstHitSigma"]=json!(2.);policy["maximumHeldoutReflectanceResidualSigma"]=json!(3.);
+        policy["requireExplicitDepthPartition"]=json!(true);policy["minimumHeldoutSamples"]=json!(1);
+        policy["originalUvTexture"]=json!({"schema":"asterion.e03-original-rgbd-uv-atlas-fit/1","width":16,"height":16,
+            "maximumChartTexelPairs":4096,"minimumFitViewsPerTexel":2,"minimumSupportedTexels":4,
+            "minimumHeldoutMatchedPixelsPerView":4,"minimumQualifiedAtlasCoverage":0.02,"maximumHeldoutAbsoluteLinearRgbError":0.0001});
+        policy["directionalGloss"]=json!({"schema":"asterion.e03-ordinary-dielectric-gloss-acquisition/1",
+            "maximumRetainedAngularSamples":128,"maximumFitIntervals":32768,"minimumDepthMatchedPixelsPerView":2,
+            "minimumFitIlluminationViews":2,"maximumRadianceResidualSigma":3.,"maximumCompatibleRoughnessWidth":0.1,
+            "fitIntervalResolution":0.00002,"minimumFitHalfAngleCosineSpan":0.04,"minimumInteriorBarycentricWeight":0.005,
+            "minimumHeldoutLightDirectionCosineDeficit":0.01,"maximumMeasuredRoughnessCharts":2});
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<28,1<<30);
+        let result=apply(&asset,&report,&json!(originals),&policy,&mut budget,&c)?;
+        let result=&result["asset"];
+        let proof=&result["extras"]["asterionCapturedAppearance"][0]["directionalGloss"];
+        assert_eq!(proof["schema"],"asterion.e03-observed-spatial-chart-ggx/1");
+        assert_ne!(proof["chartGreenBytes"]["0"],proof["chartGreenBytes"]["1"]);
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let replay=json!({"sources":originals,"receipts":report["components"],"policy":policy});
+        let bytes=crate::owned_codec::encode(&codec,&json!({"scene":result}),&mut budget,&c)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":bytes["bytes"]}),&mut budget,&c)?;
+        let verified=verify_reopened_directional(result,&decoded,&replay,&mut budget,&c)?.ok_or("missing fresh optical observation")?;
+        assert_eq!(array(&verified["heldoutObservations"])?.len(),2);
+        let mut wrong=result.clone();let values=wrong["materials"][1]["metallicRoughnessTexture"]["values"].as_array_mut().unwrap();
+        for pixel in values.chunks_exact_mut(4){if pixel[1]!=255{pixel[1]=json!(10);}}
+        let bytes=crate::owned_codec::encode(&codec,&json!({"scene":wrong}),&mut budget,&c)?;
+        let changed=crate::owned_codec::decode(&codec,&json!({"bytes":bytes["bytes"]}),&mut budget,&c)?;
+        assert!(verify_reopened_directional(result,&changed,&replay,&mut budget,&c).is_err());
         Ok(())
     }
 

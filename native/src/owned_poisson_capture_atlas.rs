@@ -112,6 +112,18 @@ impl Domain{
         }
         Ok(Self{width:settings.width,height:settings.height,uv,face_chart,chart_ids})
     }
+    pub(super) fn chart_for_face(&self,face:usize)->Option<u32>{self.face_chart.get(face).copied()}
+    pub(super) fn chart_for_sample(&self,sample:&Sample,face:usize)->Option<u32>{
+        self.tap(sample,face).and_then(|tap|self.chart_ids.get(tap).copied())
+    }
+    pub(super) fn chart_scalar(&self,index:usize,values:&std::collections::BTreeMap<u32,u8>)->Result<u8>{
+        match self.chart_ids.get(index).copied(){
+            Some(UNALLOCATED)=>Ok(255),
+            Some(MIXED)=>Err("E_UV: representable spatial gloss needs no mixed-chart nearest texel".into()),
+            Some(id)=>values.get(&id).copied().ok_or_else(||"E_BINDING: no calibrated roughness for actual chart texel".into()),
+            None=>Err("E_UV: exact calibrated roughness atlas extent".into())
+        }
+    }
     pub(super) fn has_single_chart(&self,index:usize)->bool{
         self.chart_ids.get(index).is_some_and(|id|*id< MIXED)
     }

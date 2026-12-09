@@ -441,9 +441,12 @@ fn isolate_material(rows:&[Row],settings:&Settings,ior:&IorSettings,b:&mut Budge
 }
 
 pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,colors:&[[f64;4]],fitted_vertices:&[usize],
-    atlas:Option<(&super::atlas::Atlas,usize)>,faces:&[SceneFace],tree:&Bvh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    atlas:Option<(&super::atlas::Atlas,usize)>,faces:&[SceneFace],tree:&Bvh,p:&Policy,policy:&Value,chart:Option<u32>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let settings=Settings::read(policy)?;
+        if chart.is_some()&&(atlas.is_none()||settings.colored.is_some()||settings.ior.is_some()){
+            return Err("E_SCOPE: spatial GGX charts need a diffuse UV field and common known dielectric Fresnel".into());
+        }
         let normals=array(&mesh["normals"])?;
         if (if atlas.is_some(){normals.len()!=array(&mesh["vertices"])?.len()}else{normals.len()!=colors.len()})||
             !asset["timeline"].is_null()||!mesh["parentComponent"].is_null()||
@@ -460,7 +463,9 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
         let mut fitted=BTreeSet::new();let mut independent=BTreeSet::new();let mut captures_seen=BTreeSet::new();
         let mut fit_face_support=BTreeSet::new();let mut heldout_face_support=BTreeSet::new();
         let mut fit_lamps=Vec::new();let mut independent_lamps=Vec::new();
-        let anchor=faces.iter().find(|f|f.owner==owner).ok_or("E_BINDING: actual editable angular support")?;
+        let anchor=faces.iter().enumerate().find(|(index,f)|f.owner==owner&&chart.is_none_or(|id|
+            atlas.is_some_and(|(a,base)|index.checked_sub(base).and_then(|i|a.domain.chart_for_face(i))==Some(id))))
+            .map(|(_,f)|f).ok_or("E_BINDING: actual editable angular support")?;
         let anchor:Point=std::array::from_fn(|i|anchor.points.iter().map(|p|p[i]/3.).sum());
         for capture in captures{
             b.reserve(96)?;b.charge(96,c)?;
@@ -471,11 +476,12 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
         for capture in captures.iter().filter(|sample|sample.gloss.is_some()){
             let obs=capture.gloss.as_ref().ok_or("E_INVARIANT: actual registered gloss view")?;
             b.reserve(1024)?;b.charge(48,c)?;
-            let pool=if capture.heldout{&mut independent}else{&mut fitted};
-            if !pool.insert(obs.illuminant){return Err("E_EVIDENCE: repeated illumination exposure identity cannot add independent support".into());}
             let mut rows=Vec::new();
             let mut active_emitters=BTreeSet::new();
             capture.observe(faces,owner,tree,p,b,c,|s,b|{
+                if let Some(id)=chart{
+                    if !atlas.is_some_and(|(a,base)|s.hit.index.checked_sub(base).and_then(|i|a.domain.chart_for_sample(&s,i))==Some(id)){return Ok(());}
+                }
                 let Some(row)=field_sample(&s,obs,&normals,colors,&observed,atlas,faces,tree,&settings,b,c)? else{return Ok(());};
                 if total>=settings.samples{return Err("E_LIMIT: retained original directional samples".into());}
                 for term in &row.lights{
@@ -487,6 +493,9 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
                 if !support.contains(&s.hit.index){b.reserve(64)?;support.insert(s.hit.index);}
                 Ok(())
             })?;
+            if chart.is_some()&&rows.is_empty(){continue;}
+            let pool=if capture.heldout{&mut independent}else{&mut fitted};
+            if !pool.insert(obs.illuminant){return Err("E_EVIDENCE: repeated illumination exposure identity cannot add independent support".into());}
             if rows.len()<settings.min_per_view{
                 return Err("E_EVIDENCE: controlled original gloss view lacks enough unclipped depth, shading and source unoccluded support".into());
             }
@@ -542,6 +551,22 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             };
             (f64::from(candidate as f32),compatible,None,None,boxes)
         };
+        let (portable,green)=if chart.is_some(){
+            let mut selected=None;let mut distance=f64::INFINITY;
+            for code in 11u8..=255{
+                b.charge(32,c)?;
+                let factor=f64::from(f32::from(code)/255.);
+                if factor<compatible[0]||factor>compatible[1]||(factor-portable).abs()>=distance{continue;}
+                let mut checked=true;
+                for row in &fit_rows{
+                    row.charge(320,b,c)?;
+                    if !admits_material(row,factor,1.5){checked=false;break;}
+                }
+                if checked{selected=Some((factor,code));distance=(factor-portable).abs();}
+            }
+            let (factor,code)=selected.ok_or("E_UNIDENTIFIED: no actual standard green roughness texel is supported by the fit originals")?;
+            (factor,Some(code))
+        }else{(portable,None)};
         let observed_at=|row:&Row|if let Some((policy,fit))=colored_fit{colored::confirms(row,policy,fit)}
         else if let Some(ior)=portable_ior{admits_material(row,portable,ior)}else{
             admits_material(row,portable,1.5)
@@ -561,7 +586,7 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             receipt["validation"]=json!("separate-original-visible-lobe-within-registered-radiance-uncertainty");
             heldout_receipts.push(receipt);
         }
-        Ok(json!({"schema":"asterion.e03-observed-ordinary-dielectric-ggx/1","roughness":portable,"fitCompatibleEnclosure":compatible,
+        let mut result=json!({"schema":"asterion.e03-observed-ordinary-dielectric-ggx/1","roughness":portable,"fitCompatibleEnclosure":compatible,
             "fitIntervalsVisited":boxes,"fitViews":fit_captures,"heldoutViews":heldout_receipts,"lastFitHalfAngleCosineRange":[minimum,maximum],
             "dielectricIor":portable_ior,"fitCompatibleDielectricIorEnclosure":ior_compatible,
             "dielectricNormalIncidenceFresnel":portable_ior.map(|n|((n-1.)/(n+1.)).powi(2)).unwrap_or(0.04),
@@ -572,6 +597,8 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             "maximumRadianceResidualSigma":settings.sigma,"heldoutUsedForFit":false,
             "fitObservedSceneFaceOrdinals":fit_face_support,"heldoutObservedSceneFaceOrdinals":heldout_face_support,
             "explicitAssumption":"one shared isotropic lobe on this editable material component; recorded measured strata do not prove constant angular response on unobserved faces",
-            "scope":"common isotropic dielectric material with pre-fitted linear diffuse and measured directional, point or spot illumination; optional identified standard colored Fresnel with independently pinned roughness/IOR; no anisotropy or empirical competence claim"}))
+            "scope":"common isotropic dielectric material with pre-fitted linear diffuse and measured directional, point or spot illumination; optional identified standard colored Fresnel with independently pinned roughness/IOR; no anisotropy or empirical competence claim"});
+        if let Some(chart)=chart{result["chart"]=json!(chart);result["greenLinearRoughnessByte"]=json!(green);}
+        Ok(result)
     })
 }

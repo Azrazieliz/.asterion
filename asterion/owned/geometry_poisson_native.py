@@ -27,7 +27,7 @@ def directional_gloss_policy(spec, reconstruction):
             return type(number) in (int,float) and math.isfinite(number) and number > 0
         except OverflowError:
             return False
-    if (not isinstance(spec,dict) or set(spec)-{"fitDielectricIor"}!={"schema",*integer_keys,*real_keys}
+    if (not isinstance(spec,dict) or set(spec)-{"fitDielectricIor","maximumMeasuredRoughnessCharts"}!={"schema",*integer_keys,*real_keys}
             or spec["schema"]!="asterion.e03-ordinary-dielectric-gloss-acquisition/1"
             or reconstruction.get("maximumHeldoutReflectanceResidualSigma") is None
             or reconstruction.get("maximumClosedHeldoutFirstHitSigma") is None):
@@ -44,6 +44,11 @@ def directional_gloss_policy(spec, reconstruction):
             or spec["minimumFitHalfAngleCosineSpan"]>=1 or spec["minimumInteriorBarycentricWeight"]>=1/3
             or spec["minimumHeldoutLightDirectionCosineDeficit"]>=1):
         raise OwnedFault("invalid_resource_profile","Directional material proof needs independent lamp conditions, retained samples and coherent interval precision")
+    if "maximumMeasuredRoughnessCharts" in spec:
+        charts=spec["maximumMeasuredRoughnessCharts"]
+        if (type(charts) is not int or charts<2 or charts>reconstruction["maximumFaces"]
+                or "originalUvTexture" not in reconstruction or "fitDielectricIor" in spec):
+            raise OwnedFault("invalid_resource_profile","Spatial roughness needs bounded independent charts with measured UV/diffuse authority and a common known Fresnel index")
     if "fitDielectricIor" in spec:
         ior=spec["fitDielectricIor"]
         if (not isinstance(ior,dict) or set(ior)!={"minimum","maximum","maximumCompatibleWidth"}
