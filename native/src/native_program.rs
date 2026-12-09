@@ -215,7 +215,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.reconstruct-solid"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.reconstruct-solid"|"geometry.recover-depth-color"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -846,6 +846,15 @@ impl Machine<'_,'_,'_>{
                 let result=crate::owned_character_completion::complete(&request,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            "geometry.recover-depth-color"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;let report=self.eval(&e["reconstruction"],scope,depth+1)?;
+                let sources=self.eval(&e["sources"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated depth and color recovery")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_poisson::capture_color::apply(&asset,&report,&sources,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
             "geometry.infer-character-hull"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated character hull live memory")?;
@@ -992,6 +1001,9 @@ impl Machine<'_,'_,'_>{
                         let cancel=self.budget.cancellation();
                         crate::owned_surface::verify_export_with_evidence(&asset,&decoded,&requirements,&policy,&open_depth,&closed_depth,&trim,&decoded_cap,&mut numerical,cancel)
                             .and_then(|mut evidence|{
+                                if let Some(appearance)=crate::owned_poisson::capture_color::verify_reopened(&asset,&decoded,&mut numerical,cancel)?{
+                                    evidence["sampledCapturedAppearance"]=appearance;
+                                }
                                 if !rendered.is_null(){
                                     let observation=crate::owned_codec::observe_protected_surface_raster(
                                         &rendered["original"],&asset,&decoded,&evidence,&rendered["request"],&rendered["archive"],

@@ -236,6 +236,10 @@ def surface_program(namespace,plan,operations):
         ("asset",branch(compare("eq",var("measured_hinges"),const(None)),var("asset"),get(var("measured_hinges"),"/asset"))),
         ("rig_requirements",branch(compare("eq",var("measured_hinges"),const(None)),var("rig_requirements"),
             get(var("measured_hinges"),"/rigRequirements"))),
+        ("asset",branch(and_(direct_active,compare("gt",length(filter_(var("depth_sources"),"source",
+            compare("ne",get(var("source"),"/value/registeredLinearRgb",None),const(None)))),const(0))),
+            get({"op":"geometry.recover-depth-color","asset":var("asset"),"reconstruction":var("solid_reconstruction"),
+                "sources":var("depth_sources"),"policy":const(solid_policy)},"/asset"),var("asset"))),
         ("rig_verification",{"op":"geometry.verify-skin","asset":var("asset"),"requirements":var("rig_requirements"),"policy":const(rig_policy)}),
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(media=var("asset"))),"/result")),
         ("decoded_output",get(native_invocation(namespace,entries["export_decode"],record(bytes=get(var("encoded_output"),"/bytes"))),"/result")),
@@ -307,6 +311,7 @@ def surface_program(namespace,plan,operations):
         measuredHingeBinding=get(var("measured_hinges"),"/hinges",None),
         rigAcquisition=var("rig_acquisition"),rigRequirements=var("rig_requirements"),postRetopologyRigVerification=var("rig_verification"),
         solidReconstruction=var("solid_reconstruction"),depthSources=var("depth_sources"),
+        capturedAppearance=get(var("asset"),"/extras/asterionCapturedAppearance",None),
         directOriginalDepthConstruction=direct_active,learnedProposalUsed=compare("eq",or_(edited,direct_active),const(False)),
         openDepthEvidence=var("open_depth_evidence"),closedDepthEvidence=var("closed_depth_evidence"),
         importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
