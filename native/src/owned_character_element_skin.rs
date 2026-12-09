@@ -103,9 +103,17 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
         for (i,&point) in points.iter().enumerate(){
             let weight=if let Some(roster)=explicit{fit_vertex(point,i,&roster[i],&poses,&s,max_influences,b,c)?}
                 else{search.ok_or("E_SCOPE: local garment joint discovery requires an explicit conditioning policy")?.infer(point,i,support,&fit,&heldout,max_influences,&s,b,c)?};
-            let Some(weight)=weight else{return Err("E_EVIDENCE: observed garment cannot acquire one unqualified or underdetermined local skin vertex".into());};
-            b.reserve(weight.retained_bytes()?)?;weighted.push(weight);
+            if let Some(ref weight)=weight{b.reserve(weight.retained_bytes()?)?;}
+            weighted.push(weight);
         }
+        if weighted.iter().any(Option::is_none){
+            if policy["partialSurface"].is_null(){
+                return Err("E_EVIDENCE: observed garment cannot acquire one unqualified or underdetermined local skin vertex".into());
+            }
+            return partial_surface(source,rig,&weighted,captures,&selected,policy,&rest_digest,b,c);
+        }
+        let weighted=weighted.into_iter().map(|row|row.ok_or("E_INTEGRITY: checked complete garment skin support"))
+            .collect::<std::result::Result<Vec<_>,_>>()?;
         let limit=b.max_bytes.saturating_sub(b.live_bytes);
         let rig_extent=crate::native_program::value_bytes(&rig["joints"],limit,0)?
             .checked_add(crate::native_program::value_bytes(&rig["inverse_bind_matrices"],limit,0)?).ok_or("E_LIMIT: authentic retained rig catalogue")?;
@@ -147,4 +155,95 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
             "articulationExtrapolationQualified":false,"heldoutUsedForFitting":false,"canonicalMutation":false}))
     })?;
     b.reserve(crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(output)
+}
+
+fn partial_surface(source:&Value,rig:&Value,weights:&[Option<Acquired>],captures:&[Value],selected:&[Value],
+    policy:&Value,rest_digest:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let grant=&policy["partialSurface"];
+    let minimum=count(&grant["minimumQualifiedFaces"])?;
+    let fraction=count(&grant["minimumQualifiedFractionPpm"])?;
+    if grant["schema"]!="asterion.character-observed-partial-element-skin/1"||minimum==0||!(1..=1_000_000).contains(&fraction){
+        return Err("E_SCOPE: separately signed partial visible garment articulation grant".into());
+    }
+    let owner=&policy["elementIdentity"];
+    let source_faces=source["faces"].as_array().ok_or("E_INTEGRITY: actual independently isolated original faces")?;
+    b.reserve(u64::try_from(source_faces.len())?.checked_mul(288).ok_or("E_LIMIT: original qualified partial garment incidence")?)?;
+    let mut qualified=Vec::new();let mut unresolved=Vec::new();
+    let mut selected_vertices=BTreeSet::new();
+    for (ordinal,face) in source_faces.iter().enumerate(){
+        b.charge(64,c)?;
+        let row=face.as_array().filter(|v|v.len()==3).ok_or("E_INTEGRITY: exact independently retained element triangle")?;
+        let indices=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+        if indices.iter().any(|&i|i>=weights.len()){return Err("E_INTEGRITY: measured garment skin source face indices".into());}
+        if indices.iter().all(|&i|weights[i].is_some()){
+            qualified.push(ordinal);selected_vertices.extend(indices);
+        }else{unresolved.push(ordinal);}
+    }
+    let mut original_pose_evidence=Vec::new();
+    for (row,pose) in captures.iter().zip(selected){
+        b.charge(48,c)?;b.reserve(768)?;
+        original_pose_evidence.push(json!({"evidenceRoot":row["evidenceRoot"],"sourceWork":row["sourceWork"],
+            "sourceMediaSha256":row["sourceMediaSha256"],"captureLineage":row["captureLineage"],"partition":row["partition"],
+            "registeredPoseSha256":row["registeredPoseSha256"],"controlDigest":pose["controlDigest"]}));
+    }
+    let size=crate::native_program::value_bytes(source,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(size.checked_add(8192).ok_or("E_LIMIT: unchanged full original retained with regional skin proof")?)?;
+    let mut result=json!({"state":"unresolved-insufficient-independent-element-surface-skin","native":source,"partialNative":null,
+        "originalRestElementDigest":rest_digest,"bodyRigCatalogDigest":policy["bodyRigCatalogDigest"],
+        "bodyGeometryDigest":policy["bodyGeometryDigest"],"originalElementPoseEvidence":original_pose_evidence,
+        "observedSurfaceScope":{"actualOriginalFaceCount":source_faces.len(),"provisionallySupportedFaces":qualified,
+            "unresolvedOriginalFaces":unresolved,"fullOriginalAvailable":true},
+        "bodyGeometryIncluded":false,"receiverTrainingRequired":false,"wholeBodyCollisionQualified":false,
+        "articulationExtrapolationQualified":false,"heldoutUsedForFitting":false,"canonicalMutation":false});
+    if qualified.len()<minimum||qualified.len() as u128*1_000_000u128<(source_faces.len() as u128)*(fraction as u128){
+        return Ok(result);
+    }
+    b.reserve(size.checked_mul(2).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: standalone observed garment submesh and unchanged full original")?)?;
+    let mut projection=source.clone();
+    let eligible=qualified.iter().copied().collect::<BTreeSet<_>>();
+    projection["faceOwnership"]=json!((0..source_faces.len()).map(|i|if eligible.contains(&i){vec![owner]}else{Vec::new()}).collect::<Vec<_>>());
+    let isolated=crate::owned_element::isolate(&projection,owner,b,c)?;
+    let vertex_ordinals=isolated["isolation"]["sourceVertices"].as_array().ok_or("E_BINDING: actual isolated original vertex correspondence")?;
+    if isolated["isolation"]["sourceFaces"]!=json!(qualified)||
+        vertex_ordinals.iter().map(count).collect::<Result<BTreeSet<_>>>()?!=selected_vertices{
+        return Err("E_INTEGRITY: the independent garment region changed retained original vertex/face incidence".into());
+    }
+    let mut joint_indices=Vec::new();let mut skin_weights=Vec::new();
+    for ordinal in vertex_ordinals{
+        b.charge(48,c)?;b.reserve(512)?;
+        let original=weights[count(ordinal)?].as_ref().ok_or("E_INTEGRITY: unresolved original cannot enter supported region skin")?;
+        joint_indices.push(&original.ids[..original.count]);skin_weights.push(&original.weights[..original.count]);
+    }
+    let skin_policy=&policy["fitting"]["skinPolicy"];
+    let owner_id=owner.as_str().ok_or("E_BINDING: existing native element role")?;
+    let requests=captures.iter().zip(selected).filter(|(row,_)|row["partition"]=="heldout").map(|(row,control)|
+        json!({"id":control["id"],"partition":"heldout","independent":true,"evidence":[row["evidenceRoot"]],"joints":control["joints"]})).collect::<Vec<_>>();
+    let geometry=json!({"frame":rig["frame"],"units":"m","space":"rig-bind-world","matrixConvention":"row-major",
+        "joints":rig["joints"],"inverse_bind_matrices":rig["inverse_bind_matrices"],"components":[{"id":owner,
+            "vertices":isolated["vertices"],"triangles":isolated["faces"],"joint_indices":joint_indices,"weights":skin_weights}]});
+    let witness=owned_skin::execute(&geometry,&json!({"components":[{"component":owner_id,"mode":"articulated"}],
+        "jointAnchors":[],"poses":requests}),skin_policy,false,b,c)?;
+    if witness["state"]!="native-rig-predicates-satisfied"{return Err("E_EVIDENCE: separately observed region failed true independent skin readback".into());}
+    let mut native=isolated.clone();native["space"]=json!("rig-bind-world");native["deformation"]=json!("bind");
+    for key in ["joints","inverse_bind_matrices","matrixConvention"]{native[key]=geometry[key].clone();}
+    native["joint_indices"]=json!(joint_indices);native["weights"]=json!(skin_weights);
+    let actual=crate::owned_element::isolate(&native,owner,b,c)?;
+    for field in ["vertices","faces","faceOwnership","faceMaterials","colors","normals","uv","uvSets","tangents","morphTargets"]{
+        if actual[field]!=isolated[field]{return Err("E_EVIDENCE: observed regional skin changed its own original material or shape".into());}
+    }
+    result["state"]=json!("independently-observed-partial-element-skin");
+    result["partialNative"]=actual;
+    result["ordinaryNativeSkinVerification"]=witness["witness"].clone();
+    result["observedSurfaceScope"]["originalFaces"]=json!(qualified);
+    result["observedSurfaceScope"]["originalVertices"]=json!(selected_vertices);
+    result["observedSurfaceScope"]["qualifiedArticulationRegionOnly"]=json!(true);
+    let mut fit_error=0f64;let mut heldout_error=0f64;
+    for ordinal in selected_vertices{
+        b.charge(32,c)?;
+        let measured=weights[ordinal].as_ref().ok_or("E_INTEGRITY: retained articulation vertex lacks fitted evidence")?;
+        fit_error=fit_error.max(measured.max_fit);heldout_error=heldout_error.max(measured.max_check);
+    }
+    result["maximumFitPositionResidualWithUncertaintyMetres"]=json!(fit_error);
+    result["maximumHeldoutPositionResidualWithUncertaintyMetres"]=json!(heldout_error);
+    Ok(result)
 }

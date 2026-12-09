@@ -314,7 +314,7 @@ def prepare_element_skin(raw,bare,authorized,occupied,register,body_policy,known
     specs=[]
     for owner,row in raw.items():
         if (owner not in known or not isinstance(row,dict)
-                or set(row)!={"restElementDigest","equippedConfigurationSha256","jointSupport","captures"}):
+                or set(row)-{"partialSurface"}!={"restElementDigest","equippedConfigurationSha256","jointSupport","captures"}):
             fail("unscoped_creator_elements","An exact independent existing element must be selected for separately measured deformation")
         def sha(value):
             if not isinstance(value,str) or len(value)!=64 or any(c not in "0123456789abcdef" for c in value):
@@ -355,11 +355,18 @@ def prepare_element_skin(raw,bare,authorized,occupied,register,body_policy,known
             views.append({"handle":witness,"root":root})
         if sum(pin["partition"]=="fit" for pin in pins.values())<2 or not any(pin["partition"]=="heldout" for pin in pins.values()):
             fail("unscoped_creator_elements","Actual independent garment residual proof requires separate fit and held-out sources")
+        partial=row.get("partialSurface")
+        if "partialSurface" in row and (not isinstance(partial,dict) or set(partial)!={"schema","minimumQualifiedFaces","minimumQualifiedFractionPpm"}
+                or partial.get("schema")!="asterion.character-observed-partial-element-skin/1"
+                or type(partial.get("minimumQualifiedFaces")) is not int or not 1<=partial["minimumQualifiedFaces"]<=1048576
+                or type(partial.get("minimumQualifiedFractionPpm")) is not int or not 1<=partial["minimumQualifiedFractionPpm"]<=1000000):
+            fail("unscoped_creator_elements","Explicitly bound the eligible observed garment region before allowing partial articulation")
         specs.append({"element":owner,"sources":views,"policy":{
             "schema":"asterion.character-independently-measured-element-rig/1","elementIdentity":owner,"elementRole":known[owner],
             "characterForm":bare["canonicalForm"],"registeredRestPoseSha256":bare["registeredPose"],
             "equippedConfigurationSha256":config,"restElementDigest":rest,"bodyGeometryDigest":body_policy["bindingGeometryDigest"],
-            "bodyRigCatalogDigest":body_policy["rigCatalogDigest"],"jointSupport":palettes,"captures":pins,"fitting":body_policy}})
+            "bodyRigCatalogDigest":body_policy["rigCatalogDigest"],"jointSupport":palettes,"captures":pins,"fitting":body_policy,
+            **({"partialSurface":partial} if partial is not None else {})}})
     return specs
 
 
@@ -371,11 +378,14 @@ def measured_element_skin_function(specs):
     read_all=Map(G(chosen,"/sources"),L([("reply",read(source)),("value",_single_element_record(V("reply"),"actual-signed-original-garment-pose-record"))],
          Require(Q("eq",G(value,"/evidenceRoot"),G(source,"/root")),value,"exact-frozen-garment-pose-root")),"source")
     native=G(fitted,"/native")
+    partial=optional_get(fitted,"/partialNative",None)
     return {"parameters":["element","body"],"body":L([("selected",matches)],T(Q("eq",Len(V("selected")),C(0)),V("element"),
         L([("chosen",At(Require(Q("eq",Len(V("selected")),C(1)),V("selected"),"one-independent-skin-policy-per-retained-element"),C(0))),
            ("fitted",{"op":"geometry.bind-character-element-rig","element":V("element"),"body":body,
                "records":read_all,"policy":G(chosen,"/policy")})],
-        Merge(V("element"),R(native=native,rigAcquisition=Merge(fitted,R(native=C(None))),
+        Merge(V("element"),R(native=native,rigAcquisition=Merge(fitted,R(native=C(None),partialNative=C(None))),
+            observedArticulationNative=partial,
+            observedArticulationSelectable=T(Q("eq",partial,C(None)),C(False),native_element_selectable(partial,C(False))),
             e04Selectable=native_element_selectable(native,C(False)))))))}
 
 
@@ -426,11 +436,16 @@ def portable_element_program():
         ("catalog",G(At(Require(Both(Q("eq",G(V("profile"),"/complete"),C(True)),
             Q("eq",Len(G(V("profile"),"/records")),C(1))),G(V("profile"),"/records"),"actual-K01-measured-element-catalog"),C(0)),"/value")),
         ("choice",Filter(V("catalog"),Q("eq",G(V("item"),"/element"),I("/element")))),
-        ("selected",At(Require(Both(Q("in",I("/dimension"),C(["2d","3d"])),Q("eq",Len(V("choice")),C(1))),
+        ("selected",At(Require(Both(Q("in",I("/dimension"),C(["2d","3d","3d-articulated-observed"])),Q("eq",Len(V("choice")),C(1))),
             V("choice"),"exact-independent-measured-element-selection"),C(0))),
         ("planar",Q("eq",I("/dimension"),C("2d"))),
+        ("observedArticulation",Q("eq",I("/dimension"),C("3d-articulated-observed"))),
         ("representation",T(V("planar"),Require(Q("eq",G(V("selected"),"/independent2DAcquired"),C(True)),
-            G(V("selected"),"/illustration/object"),"independent-element-illustration-not-available"),G(V("selected"),"/object"))),
+            G(V("selected"),"/illustration/object"),"independent-element-illustration-not-available"),
+            T(V("observedArticulation"),Require(Both(Q("ne",optional_get(V("selected"),"/observedArticulation",None),C(None)),
+                Q("eq",G(V("selected"),"/rigAcquisition/state"),C("independently-observed-partial-element-skin"))),
+                G(V("selected"),"/observedArticulation/object"),"explicitly-selected-independently-observed-element-skin-subregion"),
+                G(V("selected"),"/object")))),
         ("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
             id=V("representation"),pointer=C("/payload"))}),
         ("original",G(At(Require(Both(Q("eq",G(V("page"),"/complete"),C(True)),
@@ -438,14 +453,18 @@ def portable_element_program():
         # Construction already ran the actual raster and sealed the verified
         # vector digest. Reopening its exact signed closure needs a byte
         # identity check, never whole-canvas allocation on every clip.
-        ("exactAcquisition",T(V("planar"),C(True),T(Q("ne",optional_get(V("selected"),"/rigGeometryDigest",None),C(None)),
+        ("observedAcquisition",T(V("observedArticulation"),Require(Q("eq",G(V("selected"),"/observedArticulation/nativeDigest"),
+            {"op":"digest","domain":"K01-independent-observed-element-articulation/v1","value":V("original")}),
+            C(True),"exact-signed-independently-observed-partial-element-skin"),C(True))),
+        ("exactAcquisition",T(V("planar"),C(True),T(V("observedArticulation"),V("observedAcquisition"),
+            T(Q("ne",optional_get(V("selected"),"/rigGeometryDigest",None),C(None)),
             Require(Q("eq",G(V("selected"),"/rigGeometryDigest"),
                 {"op":"digest","domain":"K01-creator-controlled-element-rigged-native/v1",
                  "value":Merge(V("original"),R(semanticBindings=C(None)))}),C(True),"exact-portable-garment-skin-and-original-materials"),
             T(Q("ne",optional_get(V("selected"),"/geometryDigest",None),C(None)),
                 Require(Q("eq",G(V("selected"),"/geometryDigest"),
-                    {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":V("original")}),
-                    C(True),"exact-portable-native-equipment-from-controlled-originals"),C(True))))),
+                    {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":Obj(Filter(Entries(V("original")),Q("ne",At(V("item"),C(0)),C("semanticBindings"))))}),
+                    C(True),"exact-portable-native-equipment-from-controlled-originals"),C(True)))))),
         ("native",T(V("planar"),Require(Q("eq",G(V("selected"),"/illustration/nativeDigest"),
             {"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":V("original")}),
             V("original"),"actual-verified-element-illustration-content-identity"),
@@ -458,6 +477,7 @@ def portable_element_program():
             source=R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),
             object=V("representation"),originalBitmapProvenance=T(V("planar"),
                 optional_get(V("selected"),"/illustration/originalBitmapProvenance",[]),C([]))),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
-            spatiallySelectable=T(V("planar"),C(False),G(V("selected"),"/e04Selectable")),
+            spatiallySelectable=T(V("planar"),C(False),T(V("observedArticulation"),
+                G(V("selected"),"/observedArticulation/spatiallySelectable"),G(V("selected"),"/e04Selectable"))),
             rigAcquisition=T(V("planar"),C(None),optional_get(V("selected"),"/rigAcquisition",None))),
             "actual-independent-measured-K01-element-reopened-without-body")))

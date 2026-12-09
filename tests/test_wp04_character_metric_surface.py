@@ -712,3 +712,21 @@ def test_ordinary_signed_depth_bearing_owns_original_radius_and_moved_pose_sourc
         direct_depth_presets(wrong,p,authorized)
     with pytest.raises(OwnedFault):
         direct_depth_presets(authored,p,authorized[:1])
+
+
+def test_observed_element_articulation_is_an_explicit_independent_native_region():
+    from asterion.owned.creator_character_elements import portable_element_program
+    from asterion.owned.motion_native import retained_character_element_functions
+    from asterion.knowledge_providers import _validate_program
+
+    native=portable_element_program()
+    _validate_program(native,set())
+    terms=list(walk(native))
+    assert "3d-articulated-observed" in terms
+    assert "/observedArticulation/object" in terms
+    assert "K01-independent-observed-element-articulation/v1" in terms
+    assert "exact-signed-independently-observed-partial-element-skin" in terms
+    assert "geometry.bind-character-element-rig" not in terms
+    active=list(walk(retained_character_element_functions()["motion.resolve-character-supplement"]))
+    assert "/rigAcquisition/observedSurfaceScope/qualifiedArticulationRegionOnly" in active
+    assert "/rigAcquisition/bodyGeometryDigest" in active and "/rigAcquisition/bodyRigCatalogDigest" in active

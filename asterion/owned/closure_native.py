@@ -232,6 +232,8 @@ def _measured_element_export(inputs,contract):
     roots=concat(
         array(record(table=const("mechanisms"),id=element_mechanism),record(table=const("objects"),id=var("profile_id"))),
         map_(var("metric_element_keys"),"item",record(table=const("objects"),id=at(var("ids"),get(var("item"),"/key")))),
+        map_(var("metric_element_observed_articulation"),"item",record(table=const("objects"),
+            id=at(var("ids"),concat(get(var("item"),"/key"),const(":observed-articulation"))))),
     )
     return record(object=element_mechanism,contract=const(contract),policy=get(inputs,"/objective/export_policy"),closureRoots=roots)
 
@@ -327,6 +329,8 @@ def full_file_program(namespace, plan, operations):
             ("metric_elements_available",compare("gt",length(var("metric_element_keys")),const(0))),
             ("metric_illustrations",filter_(var("metric_element_keys"),"item",
                 compare("eq",get(var("item"),"/independent2DAcquired"),const(True)))),
+            ("metric_element_observed_articulation",filter_(var("metric_element_keys"),"item",
+                compare("ne",get(var("item"),"/observedArticulationNative",None),const(None)))),
             ("metric_scene",branch(var("metric_fit_available"),
                 get(at(call("closure.fit-catalog"),const(METRIC_FIT)),"/value/riggedAppearanceScene",None),const(None))),
             ("metric_scene_bound",and_(
@@ -350,6 +354,9 @@ def full_file_program(namespace, plan, operations):
                     array(record(key=var("metric_scene_role"),type=const("native:representation"),payload=var("metric_scene"))),const([])),
                     map_(var("metric_element_keys"),"item",record(key=get(var("item"),"/key"),
                         type=const("native:representation"),payload=native_element(var("item")))),
+                    map_(var("metric_element_observed_articulation"),"item",record(
+                        key=concat(get(var("item"),"/key"),const(":observed-articulation")),type=const("native:representation"),
+                        payload=get(var("item"),"/observedArticulationNative"))),
                     flat(map_(metric_illustrations,"measured_element",map_(element_links(element_item),"measured_element_link",
                         record(key=element_link_key(element_item,element_link),type=const("character:feature"),
                             payload=record(role=const("independent-equipment-feature"),name=get(element_link,"/name"),
@@ -404,9 +411,16 @@ def full_file_program(namespace, plan, operations):
                                 acquisition=get(var("item"),"/acquisition",None),rigAcquisition=get(var("item"),"/rigAcquisition",None),
                                 geometryDigest=branch(compare("ne",get(var("item"),"/acquisition",None),const(None)),
                                     {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":get(var("item"),"/native")},const(None)),
-                                rigGeometryDigest=branch(compare("ne",get(var("item"),"/rigAcquisition",None),const(None)),
+                                rigGeometryDigest=branch(compare("eq",get(var("item"),"/rigAcquisition/state",None),
+                                    const("independently-observed-portable-element-skin")),
                                     {"op":"digest","domain":"K01-creator-controlled-element-rigged-native/v1",
                                      "value":merge(get(var("item"),"/native"),record(semanticBindings=const(None)))},const(None)),
+                                observedArticulation=branch(compare("ne",get(var("item"),"/observedArticulationNative",None),const(None)),
+                                    record(object=metric_element_ref(var("item"),":observed-articulation"),
+                                        nativeDigest={"op":"digest","domain":"K01-independent-observed-element-articulation/v1",
+                                            "value":get(var("item"),"/observedArticulationNative")},
+                                        spatiallySelectable=get(var("item"),"/observedArticulationSelectable"),
+                                        observedSurfaceOnly=const(True)),const(None)),
                                 object=record(nativeRef=get(var("item"),"/key")),requiresExactClippedRevision=const(True),
                                 independent2DAcquired=get(var("item"),"/independent2DAcquired"),
                                 illustration=branch(get(var("item"),"/independent2DAcquired"),record(

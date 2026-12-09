@@ -1074,6 +1074,35 @@ mod tests{
         assert_eq!(measured["native"]["isolation"]["bodyGeometryIncluded"],false);
         assert_eq!(measured["native"]["joint_indices"],json!([[0,1],[0,1],[0,1]]));
         assert_eq!(measured["heldoutUsedForFitting"],false);
+        // The same ordinary E09 rig fitter may preserve the complete
+        // original coat while binding only the independently seen panel.
+        let mut partial_raw=raw.clone();
+        partial_raw["vertices"]=json!([xyz[0],xyz[1],xyz[2],[1.,1.,1.4]]);
+        partial_raw["faces"]=json!([[0,1,2],[2,1,3]]);
+        partial_raw["faceOwnership"]=json!([["independent-coat"],["independent-coat"]]);
+        let partial_rest=crate::owned_element::isolate(&partial_raw,&json!("independent-coat"),&mut b,&c).unwrap();
+        let partial_id=digest_fixture("K01-independent-isolated-element-rig-rest/v1",&partial_rest);
+        let mut partial_source=source.clone();partial_source["native"]=partial_rest;
+        let mut partial_authority=authority.clone();partial_authority["restElementDigest"]=json!(partial_id);
+        partial_authority["jointSupport"]=json!([[0,1],[0,1],[0,1],[0,1]]);
+        partial_authority["partialSurface"]=json!({"schema":"asterion.character-observed-partial-element-skin/1",
+            "minimumQualifiedFaces":1,"minimumQualifiedFractionPpm":400000});
+        let mut partial_rows=rows.clone();
+        for row in &mut partial_rows{
+            row["restElementDigest"]=json!(partial_id);row["measurements"].as_array_mut().unwrap().push(Value::Null);
+        }
+        let partial=acquire_element_skin(&partial_source,&actual,&json!(partial_rows),&partial_authority,&mut b,&c).unwrap();
+        assert_eq!(partial["state"],"independently-observed-partial-element-skin");
+        assert_eq!(partial["native"],partial_source["native"]);
+        assert_eq!(partial["partialNative"]["vertices"],json!(xyz));
+        assert_eq!(partial["partialNative"]["joint_indices"],json!([[0,1],[0,1],[0,1]]));
+        assert_eq!(partial["observedSurfaceScope"]["originalFaces"],json!([0]));
+        assert_eq!(partial["observedSurfaceScope"]["unresolvedOriginalFaces"],json!([1]));
+        assert_eq!(partial["heldoutUsedForFitting"],false);
+        partial_authority["partialSurface"]["minimumQualifiedFractionPpm"]=json!(700000);
+        let below=acquire_element_skin(&partial_source,&actual,&json!(partial_rows),&partial_authority,&mut b,&c).unwrap();
+        assert_eq!(below["native"],partial_source["native"]);
+        assert!(below["partialNative"].is_null());
         rows[2]["measurements"][0]["position"][2]=json!(1.9);
         assert!(acquire_element_skin(&source,&actual,&json!(rows),&authority,&mut b,&c).is_err());
     }
