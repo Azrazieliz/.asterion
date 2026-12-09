@@ -4516,3 +4516,8 @@ Selected observed semantic regions can also materialize actual native
 directed edges. A study preserves known fitted diffuse assignments and
 explicitly distinguishes neutral diagnostics from unknown appearance.
 No unobserved cap, atlas registration or complete anatomy is claimed.
+
+The exact derived 3D semantic studies are directly reopenable from an
+authorized immutable candidate, with separate layer, form, component,
+frame and content-digest checks. Consumers can select actual retained
+native region seeds without reacquisition or receiver training.

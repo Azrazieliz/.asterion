@@ -60,3 +60,22 @@ def test_attached_body_reuse_has_distinct_scope_and_does_not_reconstruct():
     assert not any(x.get("op") == "geometry.infer-character-hull" for x in expressions)
     assert any(x.get("domain") == "K01-retained-measured-body-attachments/v1" for x in expressions)
     assert any(isinstance(x, str) and x.endswith("/actualLocallyAttachedMeasuredSurfaces") for x in nodes(operation))
+
+
+def test_retained_semantic_study_uses_original_mesh_payload_and_exact_layer_not_a_new_fit():
+    from asterion.knowledge_character_hull import install_retained_semantic_studies
+    operations = InstalledCharacterOperations()
+    grant = {"schema": "asterion.character-retained-semantic-surface-studies/1",
+             "candidate": {"namespace": "scope", "revision": "pinned", "object": "scope:study"},
+             "evidenceRoot": "study-root", "candidateDigest": "a"*64, "maximumReadRegions": 2,
+             "layer": "measured-surface", "frame": "registered", "originalComponent": "body"}
+    scope = {"characterForm": "canonical-form", "layers": {"measured-surface": {"features": {"hand": "primary"}}}}
+    install_retained_semantic_studies(operations, grant, scope, 10, {"study-root"})
+    operation, _ = operations.operations["character.surface.read-semantic-studies"]
+    expressions = [x for x in nodes(operation) if isinstance(x, dict)]
+    assert sum(x.get("op") == "native.query" for x in expressions) == 1
+    assert not any(x.get("op") == "geometry.infer-character-hull" for x in expressions)
+    assert any(x.get("domain") == "K01-retained-observed-semantic-surface-studies/v1" for x in expressions)
+    grant["layer"] = "other"
+    with pytest.raises(OwnedFault, match="observed layer"):
+        install_retained_semantic_studies(operations, grant, scope, 10, {"study-root"})

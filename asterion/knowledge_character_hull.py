@@ -22,6 +22,10 @@ def _attached_body_digest(value):
     return {"op":"digest","domain":"K01-retained-measured-body-attachments/v1","value":value}
 
 
+def _semantic_study_digest(value):
+    return {"op":"digest","domain":"K01-retained-observed-semantic-surface-studies/v1","value":value}
+
+
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None, membership_rig=None, membership_appearance=None, namespace=None, population=False):
     request = I("/request")
     item = V("source")
@@ -253,6 +257,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 Require(Q("le",Len(V("semanticFaces")),C(policy["maximumFaces"])),
                     Map(V("semanticFaces"),Call("hull.sample-semantic",V("semantic"),V("item"))),
                     "bounded-K01-hull-owned-semantic-query"))),
+            ("semanticStudies",G(V("hull"),"/representation/semanticSurfaceStudies",C(None))),
+            ("semanticStudyDigest",T(Q("eq",G(V("semanticStudies"),"/state",C(None)),C("actual-selected-native-character-surface-studies")),
+                _semantic_study_digest(V("semanticStudies")),C(None))),
             ("semanticBoundaryGraph",G(V("semantic"),"/regionBoundaryGraph",C(None))),
             ("requestedSemanticBoundaries",G(request,"/semanticBoundaryRegions",C([]))),
             ("semanticBoundaries",T(Q("eq",V("semanticBoundaryGraph"),C(None)),C([]),
@@ -277,7 +284,8 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
             diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),semanticBoundaries=V("semanticBoundaries"),
                 textureSamples=V("textureSamples"),studyBindings=V("studyBindings"),reflectanceCandidateDigest=V("reflectanceCandidateDigest"),
-                mixedSubregionCandidateDigest=V("mixedSubregionDigest"),measuredBodyAttachmentCandidateDigest=V("attachedBodyDigest"))),
+                mixedSubregionCandidateDigest=V("mixedSubregionDigest"),measuredBodyAttachmentCandidateDigest=V("attachedBodyDigest"),
+                semanticSurfaceStudyCandidateDigest=V("semanticStudyDigest"))),
             canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
@@ -400,6 +408,56 @@ def install_retained_mixed_subregions(assembly, grant, membership, authorized, *
         canonicalMutation=C(False))))
     assembly.program("character.surface."+operation.removeprefix("surface-"),compiled,ordinary_contract("character",
         operation,["request"],["state","regionCount","regions","source","receiverTrainingRequired","canonicalMutation"]))
+
+
+def install_retained_semantic_studies(assembly, grant, semantic, maximum_faces, authorized):
+    if grant is None:
+        return
+    if (not isinstance(grant,dict) or grant.get("schema")!="asterion.character-retained-semantic-surface-studies/1"
+            or not semantic):
+        fail("unscoped_character_semantic_studies","Retained semantic studies need the same independently observed Character feature layer")
+    source=grant.get("candidate")
+    root,witness=grant.get("evidenceRoot"),grant.get("candidateDigest")
+    layer,frame,component=(grant.get(k) for k in ("layer","frame","originalComponent"))
+    maximum=grant.get("maximumReadRegions")
+    required=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    if (not isinstance(source,dict) or not isinstance(root,str) or root not in authorized
+            or not isinstance(witness,str) or len(witness)!=64 or any(c not in "0123456789abcdef" for c in witness)
+            or any(not isinstance(v,str) or not 0<len(v)<=256 for v in (layer,frame,component))
+            or layer not in semantic["layers"] or type(maximum) is not int or not 0<maximum<=maximum_faces
+            or any(not isinstance(source.get(k),str) or not source[k] for k in required)
+            or source["revision"]=="self" or not source["object"].startswith(source["namespace"]+":")):
+        fail("unscoped_character_semantic_studies","Pin the exact study revision, observed layer, original component and native mesh digest")
+    pin={k:source[k] for k in required+optional if source.get(k) is not None}
+    query={"op":"native.query","request":scoped_request(C(pin),operation=const("get"),kind=const("objects"),
+        id=C(pin["object"]),pointer=C("/payload/representation/semanticSurfaceStudies"))}
+    scope={"characterForm":semantic["characterForm"],"layer":layer,"frame":frame,"originalComponent":component}
+    program=Program(L([
+        ("query",query),
+        ("candidate",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"exact-authorized-retained-native-semantic-studies"),C(0)),"/value")),
+        ("regions",Require(Both(
+            Q("eq",G(V("candidate"),"/schema"),C("asterion.character-observed-semantic-surface-studies/1")),
+            Q("eq",G(V("candidate"),"/state"),C("actual-selected-native-character-surface-studies")),
+            Q("eq",G(V("candidate"),"/canonicalMutation"),C(False)),
+            *[Q("eq",G(V("candidate"),"/"+key),C(value)) for key,value in scope.items()],
+            Q("eq",_semantic_study_digest(V("candidate")),C(witness))),
+            G(V("candidate"),"/regions"),"same-exact-original-Character-semantic-studies-and-native-geometry")),
+        ("seeds",G(I("/request"),"/regionSeedFaces",C([]))),
+        ("bounded",Require(Both(Q("le",Len(V("seeds")),C(maximum)),
+            Q("eq",Len({"op":"unique","value":V("seeds")}),Len(V("seeds")))),
+            V("seeds"),"distinct-bounded-original-semantic-study-query")),
+        ("selected",Map(V("bounded"),L([
+            ("seed",V("item")),
+            ("matches",Filter(V("regions"),Q("eq",G(V("item"),"/regionSeedFace"),V("seed")))),
+            ],At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"exact-native-semantic-study-seed"),C(0))))),
+    ],R(state=C("retained-native-semantic-surface-studies"),regions=V("selected"),scope=C(scope),
+        source=R(namespace=C(pin["namespace"]),revision=C(pin["revision"]),object=C(pin["object"]),
+            evidenceRoot=C(root),candidateDigest=C(witness)),receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+    assembly.program("character.surface.read-semantic-studies",program,
+        ordinary_contract("character","surface-read-semantic-studies",["request"],
+            ["state","regions","scope","source","receiverTrainingRequired","canonicalMutation"]))
 
 
 def install_silhouette_hull(assembly, character, authorized):
@@ -717,6 +775,8 @@ def install_silhouette_hull(assembly, character, authorized):
         policy["bodyEquipmentMembership"]=membership
     install_retained_mixed_subregions(assembly,source.get("retainedMixedSubregions"),membership,authorized)
     install_retained_mixed_subregions(assembly,source.get("retainedMeasuredBodyAttachments"),membership,authorized,body_attachment=True)
+    install_retained_semantic_studies(assembly,source.get("retainedSemanticSurfaceStudies"),
+        policy.get("appearance",{}).get("semanticRegions"),policy["maximumFaces"],authorized)
     enrolled_view=policy.get("appearance",{}).get("reflectance",{}).get("view")
     install_retained_reflectance_view(assembly,source.get("retainedReflectanceView"),
         {**enrolled_view,"maximumShellFaces":policy["maximumFaces"]} if enrolled_view is not None else None,authorized)

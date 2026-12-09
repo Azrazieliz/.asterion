@@ -169,7 +169,8 @@ pub(super) fn surface_studies(request:&Value,field:&Value,diffuse:&Value,vertice
             "noUnobservedGeometryAdded":true,"canonicalMutation":false}));
     }
     Ok(json!({"schema":"asterion.character-observed-semantic-surface-studies/1",
-        "state":"actual-selected-native-character-surface-studies","regions":out,"canonicalMutation":false}))
+        "state":"actual-selected-native-character-surface-studies","regions":out,"canonicalMutation":false,
+        "characterForm":field["characterForm"],"layer":field["layer"],"frame":frame,"originalComponent":component}))
 }
 
 const MAX_LABEL:usize=256;
