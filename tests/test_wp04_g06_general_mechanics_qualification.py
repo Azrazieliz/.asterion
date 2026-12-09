@@ -262,7 +262,7 @@ def test_future_ordinary_g06_spatial_journal_mechanics_and_actual_playback(varia
                 assert _swept(negative["check"],case["sweptPolicy"],budget)["actualCheckedFacetIntervals"]>=1
 
 
-@pytest.mark.parametrize("variant",["SWEEP","WET","PAIRED","EDGE_BEARING"])
+@pytest.mark.parametrize("variant",["SWEEP","WET","PAIRED","EDGE_BEARING","FACE_BEARING"])
 def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
     from asterion.owned.conventional_observation import observe_outputs
     from asterion.owned.contracts import NativeHandle, Offer
@@ -340,9 +340,11 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
                 for metric in row["instruments"].values():
                     outcome=instruments[metric["identity"]].measure(scoped,None,observed,budget)
                     assert outcome["verdict"]=="true" and outcome["receipt"]
-                if variant=="EDGE_BEARING":
-                    assert measured["actualIndependentEdgeIntervals"]>=2
-                    assert measured["actualCoupledLoadRows"]>=2*measured["actualIndependentEdgeIntervals"]
+                if variant in ("EDGE_BEARING","FACE_BEARING"):
+                    face=variant=="FACE_BEARING"
+                    intervals=measured["actualIndependentFaceIntervals" if face else "actualIndependentEdgeIntervals"]
+                    assert intervals>=2
+                    assert measured["actualCoupledLoadRows"]>=(3 if face else 2)*intervals
                     # Alter the two native reaction pins without changing
                     # the original force schedule or independently decoded
                     # actual retained APNG bytes.
@@ -352,7 +354,7 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
                     mechanical=construction["mechanicalResult"]
                     force=mechanical["frames"][0]["continuousVerification"]["continuousManifoldForceBalance"]
                     force["intervals"][0]["actualFiniteLoadSupport"][0]["normalLoadNewtons"]=[0.,0.]
-                    with pytest.raises(OwnedFault,match="independently recovered edge load"):
+                    with pytest.raises(OwnedFault,match="independently recovered contact load"):
                         observe_g06_mechanics(forged,conventional.records,protected,budget,outcome=native)
                     forged=deepcopy(native.native_state)
                     result=forged["steps"]["ordinary-mechanics"]["result"]["result"]
@@ -361,13 +363,13 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
                     scope=protected["mechanics"]
                     body=scope["body"]
                     triangle=next(row for row in geometry["triangles"] if row["source"]==body)
-                    corner=next(iter(set(range(3))-{lane["corner"] for lane in scope["lanes"]}))
+                    corner=0 if face else next(iter(set(range(3))-{lane["corner"] for lane in scope["lanes"]}))
                     position=geometry["vertices"][triangle["vertices"][corner]]["position"]
                     for axis,value in enumerate(scope["normal"]):
                         direction=float(rational(value)) if isinstance(value,(dict,list)) else value
                         if direction:
                             position[axis]={"op":"sub","args":[position[axis],1024*direction]}
-                    with pytest.raises(OwnedFault,match="positive whole-interval finite clearance"):
+                    with pytest.raises(OwnedFault,match="leaves or crosses" if face else "positive whole-interval finite clearance"):
                         observe_g06_mechanics(forged,conventional.records,protected,budget,outcome=native)
 
 

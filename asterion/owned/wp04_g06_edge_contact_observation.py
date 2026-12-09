@@ -1,6 +1,6 @@
-"""Independent exact continuous two-seat edge contact on original affine surfaces.
+"""Independent exact continuous two/three-seat surface contact on original affine surfaces.
 
-The enrolled case can translate a finite rigid support, with two distinct
+The enrolled case can translate a finite rigid support, with independent two-corner edge or three-corner face
 compressive loads and optional common directed Coulomb slip. Inspect the
 actual retained circuit, not a native solver's claim that its constraints
 passed. Pressure or center of pressure is not identified.
@@ -11,7 +11,7 @@ from itertools import product
 from .conformance import rational, reserved
 from .wp04_continuous_observation import _checked, _cubic, _number, fail
 from .wp04_g06_swept_observation import (
-    _dot, _gap_curves, _gap_proved, _pair_points, _partition, _policy, _subtract,
+    _cross, _dot, _gap_curves, _gap_proved, _pair_points, _partition, _policy, _subtract,
 )
 from .wp04_depth_observation import cross, dot, sub
 
@@ -38,11 +38,12 @@ def validate_edge_case(policy, motion):
     if body == support or [body,support] not in policy["sweep"]["componentPairs"]:
         fail("the original body/support pair must be inside the complete independent facet scope")
     lanes = policy["lanes"]
-    if (not isinstance(lanes, list) or len(lanes) != 2 or any(not isinstance(lane, dict) or set(lane) != {"constraint", "corner"}
+    if (not isinstance(lanes, list) or len(lanes) not in (2,3) or any(not isinstance(lane, dict) or set(lane) != {"constraint", "corner"}
             or not isinstance(lane["constraint"], str) or not lane["constraint"] or type(lane["corner"]) is not int
             or not 0 <= lane["corner"] < 3 for lane in lanes)
-            or len({lane["constraint"] for lane in lanes}) != 2 or lanes[0]["corner"] >= lanes[1]["corner"]):
-        fail("a real edge has two ordered distinct material corners and independent load identities")
+            or len({lane["constraint"] for lane in lanes}) != len(lanes)
+            or any(a["corner"]>=z["corner"] for a,z in zip(lanes,lanes[1:]))):
+        fail("each of the actual finite edge or face corners must own its distinct ordered load identity")
     n, t, mu = _vector(policy["normal"]), _vector(policy["slip"]), _number(policy["coefficient"])
     if dot(n,n) != 1 or mu < 0 or (mu and (dot(t,t)!=1 or dot(n,t)!=0)) or (not mu and t!=(0,0,0)):
         fail("actual geometric and material axes need an independently normalized compatible directional cohort")
@@ -53,8 +54,8 @@ def validate_edge_case(policy, motion):
                 or step.get("damping") != 0 for step in motion["steps"])):
         fail("independent force oracle requires an actual affine inertial contact law without other unknown force sources")
     constraints = motion.get("constraints")
-    if not isinstance(constraints,list) or len(constraints)!=2 or not all(isinstance(row,dict) for row in constraints):
-        fail("two separately identifiable original compressive seats are required, not interchangeable multipliers")
+    if not isinstance(constraints,list) or len(constraints)!=len(lanes) or not all(isinstance(row,dict) for row in constraints):
+        fail("separately identifiable original compressive seats are required, not interchangeable multipliers")
     by_id = {row["id"]: row for row in constraints}
     for lane in lanes:
         row = by_id.get(lane["constraint"],{})
@@ -100,12 +101,64 @@ def _derivative(poly,dt):
     return tuple(_checked((len(poly)-1)*(z-a)/dt) for a,z in zip(poly,poly[1:]))
 
 
-def _half(poly):
+def _split_at(poly,phase):
     left,right = [poly[0]],[poly[-1]]
     while len(poly)>1:
-        poly=tuple(_checked((a+z)/2) for a,z in zip(poly,poly[1:]))
+        poly=tuple(_checked(a+(z-a)*phase) for a,z in zip(poly,poly[1:]))
         left.append(poly[0]);right.append(poly[-1])
     return tuple(left),tuple(reversed(right))
+
+
+def _half(poly):
+    return _split_at(poly,Fraction(1,2))
+
+
+def _restrict(poly,left,right):
+    retained,_ = _split_at(poly,right)
+    _,window = _split_at(retained,left/right)
+    return window
+
+
+def _area_enclosed(bounds,window,depth,visit):
+    visit()
+    low,high=map(_number,bounds)
+    if low<=0 or high<low or any(not low<=v<=high for v in (window[0],window[-1])):
+        return False
+    if all(low<=v<=high for v in window):
+        return True
+    return depth>0 and all(_area_enclosed(bounds,segment,depth-1,visit) for segment in _half(window))
+
+
+def _rank_inverse(gradients,dimension,budget):
+    """Fixed small exact elimination over original generalized force columns."""
+    k=len(gradients)
+    pivots={}
+    for coordinate in range(dimension):
+        budget.charge(work=64*k*k)
+        equation=[gradient.get(coordinate,Fraction(0)) for gradient in gradients]
+        demand={coordinate:Fraction(1)}
+        for column,(previous,transform) in sorted(pivots.items()):
+            factor=equation[column]
+            equation=[_checked(x-factor*y) for x,y in zip(equation,previous,strict=True)]
+            for index,c in transform.items():
+                demand[index]=_checked(demand.get(index,0)-factor*c)
+        columns=[i for i in range(k) if equation[i]]
+        if not columns:
+            continue
+        column=columns[0]; p=equation[column]
+        equation=[_checked(x/p) for x in equation]
+        demand={index:_checked(x/p) for index,x in demand.items() if x}
+        for i,(previous,transform) in tuple(pivots.items()):
+            factor=previous[column]
+            reduced=[_checked(x-factor*y) for x,y in zip(previous,equation,strict=True)]
+            weights=transform.copy()
+            for index,c in demand.items():
+                weights[index]=_checked(weights.get(index,0)-factor*c)
+            pivots[i]=(reduced,{index:c for index,c in weights.items() if c})
+        pivots[column]=(equation,demand)
+        if len(pivots)==k:
+            return tuple(pivots[i][1] for i in range(k))
+    fail("claimed independent sustained contact loads are mechanically aliased")
 
 
 def _strict(poly,depth,visit):
@@ -181,24 +234,18 @@ def observe_edge_contact(construction, original_motion, policy, budget):
         if area2<=0 or any(cross(oriented,n)):
             fail("independent oriented original support face is degenerate or not the signed material normal")
         corners=[row["corner"] for row in policy["lanes"]]
-        remainders=set(range(3))-set(corners)
-        remainder,=remainders
+        face_bearing=len(corners)==3
+        remainder=None if face_bearing else next(iter(set(range(3))-set(corners)))
         relatives=[_diff(points[i],a) for i in body_vertices]
         wrench=tuple(x-mu*y for x,y in zip(n,t,strict=True))
         gradients=[_combine(wrench,relatives[i])[1] for i in corners]
-        minor=next(((i,j) for i,j in product(range(len(bindings)),repeat=2) if i<j and
-            gradients[0].get(i,0)*gradients[1].get(j,0)!=gradients[0].get(j,0)*gradients[1].get(i,0)), None)
-        budget.charge(work=64*len(bindings)**2)
-        if minor is None:
-            fail("two claimed independent edge loads are mechanically aliased")
-        i,j=minor
-        u,v,w,x=(gradients[k].get(axis,0) for k,axis in ((0,i),(1,i),(0,j),(1,j)))
-        det=u*x-v*w
+        inverse_load=_rank_inverse(gradients,len(bindings),budget)
         facets=geometry["triangles"]
         ids={(part,row["source"]["triangle"]):idx for idx,row in enumerate(facets)
              if (part:=row["source"]["component"]) in (body,support)}
         pair={ids[(body,body_face)],ids[(support,support_face)]}
-        kind="exact-two-lane-original-edge-"+("coulomb" if mu else "normal")+"-resultant"
+        locus="three-lane-original-face" if face_bearing else "two-lane-original-edge"
+        kind="exact-"+locus+"-"+("coulomb" if mu else "normal")+"-resultant"
         loads_count=0
         for k,(old,new,step,frame,definition) in enumerate(zip(states[:-1],states[1:],steps,frames,solved["definitions"],strict=True)):
             dt=clocks[k+1]-clocks[k]
@@ -228,18 +275,39 @@ def observe_edge_contact(construction, original_motion, policy, budget):
                     if any(_derivative(poly(_combine(across,rel)),dt)):
                         fail("two actual material slip directions are incompatible, not one whole-edge Coulomb law")
                     positive(_derivative(poly(_combine(t,rel)),dt))
-            positive(poly(_combine(n,relatives[remainder])))
-            edge=tuple(poly(expr) for expr in _diff(points[body_vertices[corners[1]]],points[body_vertices[corners[0]]]))
-            positive(_dot(edge,edge))
+            first_edge=tuple(poly(expr) for expr in _diff(points[body_vertices[corners[1]]],points[body_vertices[corners[0]]]))
+            if face_bearing:
+                second_edge=tuple(poly(expr) for expr in _diff(points[body_vertices[2]],points[body_vertices[0]]))
+                area=tuple(-v/2 for v in _dot(_cross(first_edge,second_edge),tuple((v,) for v in n)))
+                positive(area)
+                observed=[row for row in frame["continuousVerification"]["geometry"]["pairs"] if set(row["triangles"])==pair]
+                if len(observed)!=1 or observed[0]["state"]!="proved":
+                    fail("actual ordinary native face contact has no independently recoverable geometric area")
+                reviewed=Fraction(0)
+                for cell in observed[0]["intervals"]:
+                    lo,hi=map(_number,cell["parameter"])
+                    proof=cell.get("exactCoupledFiniteFaceSupport",{})
+                    bound=proof.get("certifiedGeometricContactAreaSquareMetres")
+                    if (lo!=reviewed or not lo<hi<=1 or not isinstance(bound,list) or len(bound)!=2
+                            or proof.get("pressureDistributionIdentified") is not False
+                            or not _area_enclosed(bound,_restrict(area,lo,hi),sweep["maximumDepth"],visit)):
+                        fail("native area interval must enclose the actual finite face, without claiming an identified pressure field")
+                    reviewed=hi
+                if reviewed!=1:
+                    fail("complete original face-area witness lacks between-key coverage")
+            else:
+                positive(poly(_combine(n,relatives[remainder])))
+                positive(_dot(first_edge,first_edge))
             demands=[]
             for a,(inv,force) in enumerate(zip(inverse_mass,step["forces"],strict=True)):
                 acceleration=_derivative(_derivative(poly((0,{a:1})),dt),dt)
                 demands.append(tuple(_checked(c/inv-_number(force)) for c in acceleration))
-            load0=tuple(_checked((a*x-b*v)/det) for a,b in zip(demands[i],demands[j],strict=True))
-            load1=tuple(_checked((u*b-w*a)/det) for a,b in zip(demands[i],demands[j],strict=True))
-            if min((*load0,*load1))<=0 or any(req!=tuple(gradients[0].get(d,0)*a+gradients[1].get(d,0)*b
-                    for a,b in zip(load0,load1,strict=True)) for d,req in enumerate(demands)):
-                fail("independently recovered positive edge loads do not balance every real inertial coordinate")
+            loads=[tuple(_checked(sum(weight*demands[d][j] for d,weight in equation.items())) for j in range(2))
+                   for equation in inverse_load]
+            if any(min(load)<=0 for load in loads) or any(req!=tuple(
+                    sum(g.get(d,0)*load[j] for g,load in zip(gradients,loads,strict=True)) for j in range(2))
+                    for d,req in enumerate(demands)):
+                fail("independently recovered positive finite contact loads do not balance every real inertial coordinate")
             force_proof=frame["continuousVerification"]["continuousManifoldForceBalance"]
             if force_proof["state"]!="proved" or force_proof["solverMultipliersUsed"] is not False or force_proof["coverageComplete"] is not True:
                 fail("native work proof must expose recovered original loads, not a solver-only success")
@@ -248,15 +316,15 @@ def observe_edge_contact(construction, original_motion, policy, budget):
                 visit()
                 left,right=map(_number,cell["parameter"])
                 rows={row["constraint"]:row for row in cell["actualFiniteLoadSupport"]}
-                if left!=cursor or not left<right<=1 or len(rows)!=2 or len(cell["actualFiniteLoadSupport"])!=2:
+                if left!=cursor or not left<right<=1 or len(rows)!=len(corners) or len(cell["actualFiniteLoadSupport"])!=len(corners):
                     fail("native load observation omits part of the continuous source clock or aliases reactions")
-                for lane,recovered in zip(policy["lanes"],(load0,load1),strict=True):
+                for lane,recovered in zip(policy["lanes"],loads,strict=True):
                     row=rows.get(lane["constraint"],{})
                     if (row.get("kind")!=kind or set(row.get("actualTriangles",()))!=pair or row.get("pressureDistributionIdentified") is not False
                             or row.get("combinedNormalReactionGroup") is not None or row.get("certifiedGeometricOverlapAreaSquareMetres") is not None
                             or not _encloses(row.get("normalLoadNewtons"),recovered,left,right)
-                            or (mu and row.get("wholeEdgeCompatibleCoulombProved") is not True)):
-                        fail("actual finite native reaction does not enclose the independently recovered edge load")
+                            or (mu and row.get("wholeContactLocusCompatibleCoulombProved" if face_bearing else "wholeEdgeCompatibleCoulombProved") is not True)):
+                        fail("actual finite native reaction does not enclose the independently recovered contact load")
                     loads_count+=1
                 cursor=right
             if cursor!=1:
@@ -277,5 +345,5 @@ def observe_edge_contact(construction, original_motion, policy, budget):
                         fail("G06 full original facet incidence exceeds the predeclared pair budget")
                     if (left,right,a,z)!=contact:
                         prove([paths[i] for i in x],[paths[i] for i in y],sweep["maximumDepth"])
-    return {"actualCheckedFacetIntervals":checked,"actualCoupledLoadRows":loads_count,"actualIndependentEdgeIntervals":len(steps),
-            "actualCoulombIntervals":len(steps) if mu else 0,"actualAdaptiveAxisCells":cells}
+    return {"actualCheckedFacetIntervals":checked,"actualCoupledLoadRows":loads_count,"actualIndependentEdgeIntervals":0 if face_bearing else len(steps),
+            "actualIndependentFaceIntervals":len(steps) if face_bearing else 0,"actualCoulombIntervals":len(steps) if mu else 0,"actualAdaptiveAxisCells":cells}

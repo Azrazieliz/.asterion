@@ -198,10 +198,12 @@ def _recipe(binding):
                 or not isinstance(view,dict) or not isinstance(view.get("cameraDolly"),dict)):
             fail("G06 paired GLB qualification needs exact ordinary moving view and no substituted wet/collision score")
         adverse=None
-    elif kind=="edge-bearing":
+    elif kind in {"edge-bearing","face-bearing"}:
         if binding["wetPixels"]!=[] or binding["adverseVelocity"] is not None:
             fail("the exact coupled bearing scope has its own independent retained intervention checks")
         validate_edge_case(binding["mechanics"],motion)
+        if len(binding["mechanics"]["lanes"])!=(3 if kind=="face-bearing" else 2):
+            fail("edge and finite-face qualification cannot interchange their required distinct contact incidence")
         adverse=None
     else:
         if binding["wetPixels"]!=[]:
@@ -365,7 +367,7 @@ def observe_g06_mechanics(native,records,binding,budget,*,outcome=None):
         calibrated=[{k:v for k,v in row.items() if k!="pixel"} for row in binding["wetPixels"]]
         return {**summary,**{k:v for k,v in physics.items() if k!="wetPhases"},
                 **observe_wet_pixels(construction,physics,captured_frames,calibrated,budget)}
-    if binding["kind"]=="edge-bearing":
+    if binding["kind"] in {"edge-bearing","face-bearing"}:
         return {**summary,**observe_edge_contact(construction,binding["spec"]["request"]["nativeDynamics"],policy,budget)}
     observed=_swept(construction,policy,budget)
     _,clocks,free=_adverse(binding["spec"],binding["adverseVelocity"])
@@ -399,11 +401,12 @@ def compile_g06_mechanics_qualification(*,binding,owner_policy,max_input_bytes):
         tests["playback"].extend([{"actual":"/actualPairedFrames","relation":"greater-or-equal","literal":2},
             {"actual":"/actualOffKeyPoses","relation":"greater-or-equal","literal":1},
             {"actual":"/actualHeldOutOriginalCount","relation":"greater-or-equal","literal":2}])
-    elif binding["kind"]=="edge-bearing":
+    elif binding["kind"] in {"edge-bearing","face-bearing"}:
         steps=len(binding["spec"]["request"]["nativeDynamics"]["steps"])
+        face=binding["kind"]=="face-bearing"
         tests["between_sample_contact"]=[{"actual":"/actualCheckedFacetIntervals","relation":"greater-or-equal","literal":steps},
-            {"actual":"/actualIndependentEdgeIntervals","relation":"equal","literal":steps},
-            {"actual":"/actualCoupledLoadRows","relation":"greater-or-equal","literal":2*steps},
+            {"actual":"/actualIndependentFaceIntervals" if face else "/actualIndependentEdgeIntervals","relation":"equal","literal":steps},
+            {"actual":"/actualCoupledLoadRows","relation":"greater-or-equal","literal":(3 if face else 2)*steps},
             {"actual":"/actualCoulombIntervals","relation":"equal","literal":steps if binding["mechanics"]["coefficient"] else 0}]
     else:
         tests["between_sample_contact"]=[{"actual":"/actualCheckedFacetIntervals","relation":"greater-or-equal","literal":1},
