@@ -7,26 +7,29 @@ use serde_json::json;
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
 
 fn exact(v:f64)->interval::Range{interval::Range::exact(v)}
-fn position_only(root:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn position_only(root:&Value,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let max_depth=size(&program["maximumExpressionDepth"])?;
     let max_nodes=size(&program["maximumExpressionNodes"])?;
-    fn walk(e:&Value,depth:usize,seen:&mut usize,bounds:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn walk(e:&Value,depth:usize,seen:&mut usize,bounds:[usize;2],exact_clock:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(4,c)?;*seen=seen.checked_add(1).ok_or("E_LIMIT: initial impact position expression")?;
         if depth>bounds[0]||*seen>bounds[1]{return Err("E_LIMIT: proven position-only impact expression".into());}
         if e["op"]=="velocity"{return Err("E_EVIDENCE: geometry cannot move at a velocity impulse".into());}
-        if let Some(args)=e["args"].as_array(){for arg in args{walk(arg,depth+1,seen,bounds,b,c)?;}}
+        if e["op"]=="time"&&!exact_clock{
+            return Err("E_UNIDENTIFIED: a projected floating clock cannot certify exact time-dependent finite contact".into());
+        }
+        if let Some(args)=e["args"].as_array(){for arg in args{walk(arg,depth+1,seen,bounds,exact_clock,b,c)?;}}
         Ok(())
     }
     let mut seen=0;
-    walk(root,0,&mut seen,[max_depth,max_nodes],b,c)
+    walk(root,0,&mut seen,[max_depth,max_nodes],exact_clock,b,c)
 }
-fn rest_position(expression:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
-    position_only(expression,program,b,c)?;
+fn rest_position(expression:&Value,state:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    position_only(expression,exact_clock,program,b,c)?;
     let (value,derivative)=expression::sparse(expression,state,program,b,c)?;
     if !derivative.velocity.is_empty(){return Err("E_EVIDENCE: geometry cannot move instantaneously as a function of impact velocity".into());}
     let bytes=derivative.bytes()?;drop(derivative);b.release(bytes);Ok(value)
 }
-fn impact_surface(binding:&Value,geometry:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)
+fn impact_surface(binding:&Value,geometry:&Value,state:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<([[f64;3];3],f64)>{
     let source=geometry["triangles"].as_array().ok_or("E_BINDING: initial impact triangle universe")?;
     let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: initial impact coordinate universe")?;
@@ -45,7 +48,7 @@ fn impact_surface(binding:&Value,geometry:&Value,state:expression::State<'_>,pro
     for i in 0..3{
         let vertex=vertices.get(size(&ids[i])?).ok_or("E_BINDING: initial impact vertex not found")?;
         let expr=vertex["position"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual initial impact world expression")?;
-        for j in 0..3{triangle[i][j]=rest_position(&expr[j],state,program,b,c)?;}
+        for j in 0..3{triangle[i][j]=rest_position(&expr[j],state,exact_clock,program,b,c)?;}
     }
     Ok((triangle,radius))
 }
@@ -56,7 +59,7 @@ fn anchor(row:&Value)->Result<[f64;3]>{
 }
 #[path="owned_mechanics_impact_lcp.rs"]mod complementarity;
 
-fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)
+fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::State<'_>,exact_clock:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<(&'a Value,&'a Value,expression::SparseGradient)>{
         let constraints=inputs["constraints"].as_array().ok_or("E_BINDING: actual impact constraint catalog")?;
         let mut candidate=None;
@@ -82,15 +85,15 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
         if binding["first"]["component"]==binding["second"]["component"]{
             return Err("E_SCOPE: initial impulse must bind distinct actual material components".into());
         }
-        let (first,radius_a)=impact_surface(&binding["first"],geometry,original,program,b,c)?;
-        let (second,radius_z)=impact_surface(&binding["second"],geometry,original,program,b,c)?;
+        let (first,radius_a)=impact_surface(&binding["first"],geometry,original,exact_clock,program,b,c)?;
+        let (second,radius_z)=impact_surface(&binding["second"],geometry,original,exact_clock,program,b,c)?;
         let anchors=[anchor(&binding["anchors"]["first"])?,anchor(&binding["anchors"]["second"])?];
         let exact_surface=exact_triangle_envelopes(first,second,[radius_a,radius_z],None,Some(anchors),b,c)?;
         if exact_surface.thickness!=Ordering::Equal||!exact_surface.author_anchors_at_minimum{
             return Err("E_EVIDENCE: actual enrolled impact anchors are not at an exact finite surface envelope contact".into());
         }
         let equation=&constraint["expression"];
-        position_only(equation,program,b,c)?;
+        position_only(equation,exact_clock,program,b,c)?;
         let (gap,gradient)=expression::sparse(equation,original,program,b,c)?;
         if gap!=0.||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
             return Err("E_EVIDENCE: initial contact equation has no active velocity-independent normal".into());
@@ -162,6 +165,8 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         let speed_tolerance=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
         let source_clock=super::cycle::rational(&inputs["clock"]["start"])?;
         let time=real(&inputs["time"])?;
+        let bound_clock=interval::rational_clock_key(source_clock);
+        let exact_clock=bound_clock.defined&&bound_clock.low==time&&bound_clock.high==time;
         let enrolled=optional(inputs,"contactImpactBoundary");
         if !(single||simultaneous)||law.as_object().is_none_or(|v|v.len()!=if single{5}else{4})
             ||momentum_tolerance<=0.||speed_tolerance<=0.||source_clock.numerator<0
@@ -190,7 +195,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             if !ids.insert(id)||!(0.0..=1.0).contains(&restitution)||simultaneous&&request.as_object().is_none_or(|v|v.len()!=2){
                 return Err("E_SCOPE: unique actual enrolled coefficient for every initial impact".into());
             }
-            let (constraint,binding,gradient)=bind_contact(inputs,id,coulomb,original,program,b,c)?;
+            let (constraint,binding,gradient)=bind_contact(inputs,id,coulomb,original,exact_clock,program,b,c)?;
             let equation=&constraint["expression"];
             fn pair(v:&Value)->Result<(&str,usize)>{
                 Ok((v["component"].as_str().ok_or("E_BINDING: actual impact material component")?,size(&v["triangle"])?))
@@ -250,8 +255,8 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         let position_at=|i|position.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual independent impact coordinates".into());
         let before_at=|i|velocity.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual pre-impact speed".into());
         let after_at=|i|after.get(i).copied().map(exact).ok_or_else(||"E_BINDING: actual post-impact speed".into());
-        let before_phase=interval::State{coordinate:&position_at,velocity:&before_at,time:Some(exact(time))};
-        let after_phase=interval::State{coordinate:&position_at,velocity:&after_at,time:Some(exact(time))};
+        let before_phase=interval::State{coordinate:&position_at,velocity:&before_at,time:Some(bound_clock)};
+        let after_phase=interval::State{coordinate:&position_at,velocity:&after_at,time:Some(bound_clock)};
         let mut observations=Vec::new();let mut dissipated=exact(0.);let mut closing_proved=false;
         for (row,&lambda) in verified.iter().zip(&impulses){
             let (_,approach)=interval::evaluate_with_rate(row.equation,&before_phase,&|_|Ok(exact(0.)),program,b,c)?;
@@ -409,6 +414,18 @@ mod fixtures{
         assert_eq!(cells[1]["integration"]["discoveredImpactClock"],json!({"numerator":5,"denominator":8}));
         assert_eq!(cells[1]["integration"]["initialContactImpact"]["originalVelocity"],json!([-1.]));
         assert_eq!(cells[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([2.]));
+    }
+
+    #[test]
+    fn exact_moving_contact_cannot_substitute_a_rounded_nondyadic_clock(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let (mut inputs,program)=restitution_fixture_with_barrier(false,json!({"op":"time"}));
+        let source=json!({"numerator":1,"denominator":3});
+        inputs["clock"]["start"]=source.clone();inputs["contactImpactBoundary"]=source;
+        inputs["time"]=json!(1./3.);
+        inputs["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        let failure=apply(&inputs,&program,&[1.+1./3.],&[-2.],&mut b,&c).unwrap_err();
+        assert!(failure.to_string().contains("projected floating clock"));
     }
 
     #[test]

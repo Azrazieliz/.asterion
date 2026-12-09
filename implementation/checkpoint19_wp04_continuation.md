@@ -3804,3 +3804,10 @@ The sparse reconstruction now independently encloses the final
 original metric equations using directed arithmetic and records the
 upper residual bound. It does not confuse a cancellation-rounded
 recursive solver residual with an independently re-observed equation.
+
+A dynamic finite-sheet impulse now refuses to certify a projected
+binary64 instant when the original rational boundary cannot be
+represented exactly for its explicit-time geometry. Static geometry
+does not acquire that restriction. Independent rate and momentum
+observers receive the directed original clock enclosure rather than
+an unqualified rounded scalar.
