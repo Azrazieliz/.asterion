@@ -301,9 +301,8 @@ pub(super) fn observe_with_flow(
         let mut original_flow=super::temporal_flow::Trace::start(flow,t.label,offset,append,b)?;
         expected_temporal=expected_temporal.checked_add(original_flow.expected()).ok_or("E_LIMIT: per-window original flow witness coverage")?;
         if let Some(limits)=gap::Limits::read(row)?{
-            if original_flow.has_expected(){return Err("E_EVIDENCE: this original flow witness needs continuously visible raster support".into());}
             let (next,receipt)=gap::observe(&raster,&t,&anchor,prior_rows.map(|rows|&rows[index]),
-                [offset,skip,append],&limits,&mut occupied,b)?;
+                [offset,skip,append],&limits,&mut occupied,&mut original_flow,b)?;
             frontier.push(next);receipts.push(receipt);continue;
         }
         let (mut older,mut last,from)=if let Some(previous)=prior_rows{
@@ -333,7 +332,8 @@ pub(super) fn observe_with_flow(
         for frame in from..skip+append{
             let (point,error,gap)=select(&raster,frame,&t,&anchor,older,last,b)?;
             checked_occupancy(&mut occupied,frame,point.center)?;
-            original_flow.advance(offset+frame-skip,last.center,point.center,b)?;
+            let absolute=offset.checked_add(frame-skip).ok_or("E_LIMIT: committed temporal witness clock")?;
+            original_flow.advance(absolute.checked_sub(1).ok_or("E_EVIDENCE: prior committed temporal sample")?,absolute,last.center,point.center,b)?;
             older=Some(last);last=point;
             if first_committed.is_none(){first_committed=Some(point);}
             else if second_committed.is_none(){second_committed=Some(point);}
@@ -363,9 +363,11 @@ pub(super) fn observe_with_flow(
     let temporal=if let Some(flow)=flow{
         let observed=receipts.iter().filter_map(|row|row["originalTemporalFlow"]["checkedTransitions"].as_u64()).sum::<u64>();
         if expected_temporal as u64!=observed{return Err("E_EVIDENCE: source temporal flow roles did not all reach the actual retained raster".into());}
+        let reacquired=receipts.iter().filter_map(|row|row["originalTemporalFlow"]["checkedReacquisitionIntervals"].as_u64()).sum::<u64>();
         json!({"id":flow["id"],"original":flow["original"],"conditioningSha256":flow["conditioningSha256"],
-            "expectedTransitions":expected_temporal,"observedTransitions":observed,
-            "scope":"signed sparse local displacement and directional agreement, not complete empirical acceptance"})
+            "expectedTransitions":expected_temporal,"observedTransitions":observed,"observedReacquisitionIntervals":reacquired,
+            "hiddenTrajectoryProved":false,
+            "scope":"signed sparse visible-endpoint displacement and directional agreement, not complete empirical acceptance"})
     }else{Value::Null};
     let reacquired=receipts.iter().any(|r|r["observedReacquisitions"].as_array().is_some_and(|v|!v.is_empty()));
     Ok((json!({"schema":"asterion.native-committed-feature-frontier/2","nextFrame":offset.checked_add(append).ok_or("E_LIMIT: feature clock")?,
@@ -508,6 +510,16 @@ mod future_local_feature_fixtures{
         assert_eq!(receipt["features"][0]["observedReacquisitions"][0]["unobservedFrames"],1);
         let mut forged=frontier.clone();forged["features"][0]["lastLattice"]=json!([5,4]);
         assert!(observe(&p,&next,&forged,[1,2,15,9],[3,0,2],&mut b).is_err());
+        let mut flow=json!({"id":"independent-gap-capture","original":{"mediaSha256":"e".repeat(64)},
+            "conditioningSha256":"c".repeat(64),"witnesses":[{"role":"retained-field-mark","fromFrame":1,"toFrame":3,
+                "priorLattice":[4,4],"nextLattice":[6,4],"maximumDisplacementErrorTicks":1}]});
+        let (retained,_)=observe_with_flow(&p,Some(&flow),&initial,&Value::Null,[1,3,15,9],[0,0,3],&mut b)?;
+        let (_,bounded)=observe_with_flow(&p,Some(&flow),&next,&retained,[1,2,15,9],[3,0,2],&mut b)?;
+        assert_eq!(bounded["heldOutTemporalFlow"]["observedReacquisitionIntervals"],1);
+        assert_eq!(bounded["heldOutTemporalFlow"]["hiddenTrajectoryProved"],false);
+        flow["witnesses"][0]["fromFrame"]=json!(2);
+        let rejected=observe_with_flow(&p,Some(&flow),&next,&retained,[1,2,15,9],[3,0,2],&mut b).unwrap_err();
+        assert!(rejected.to_string().contains("actual visible/reacquired original motion interval"));
         Ok(())
     }
 

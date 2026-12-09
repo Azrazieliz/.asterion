@@ -137,7 +137,8 @@ fn transition(r:&Raster<'_>,frame:usize,state:&State,t:&Track<'_>,anchor:&[f64],
     }else{Ok((reachable,None,"no-admissible-visible-match"))}
 }
 pub(super) fn observe(r:&Raster<'_>,t:&Track<'_>,anchor:&[f64],prior:Option<&Value>,clock:[usize;3],limits:&Limits,
-    occupied:&mut BTreeSet<(usize,Pixel)>,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    occupied:&mut BTreeSet<(usize,Pixel)>,original_flow:&mut super::super::temporal_flow::Trace<'_>,
+    b:&mut Budget<'_>)->Result<(Value,Value)>{
     let [offset,skip,append]=clock;
     let (mut state,from)=if let Some(old)=prior{(State::restore(old,t,offset,limits,b)?,skip)}else{
         let seed=Pose{center:t.seed,transform:t.affine[0]};
@@ -156,6 +157,10 @@ pub(super) fn observe(r:&Raster<'_>,t:&Track<'_>,anchor:&[f64],prior:Option<&Val
         state.previous=state.current;state.current=seen.map(|v|v.0);state.histories=histories;
         if let Some((p,error,margin))=seen{
             occupancy(occupied,frame,p)?;
+            // Only the last genuinely observed sample and the current uniquely
+            // visible sample are compared. Hidden histories never provide a
+            // witness; even a known endpoint cannot be selected from a tie.
+            original_flow.advance(state.last_observed_frame,absolute,state.last_observed.center,p.center,b)?;
             if state.gap>0{
                 reacquired.push(json!({"priorObservedFrame":state.last_observed_frame,"reacquiredFrame":absolute,
                     "unobservedFrames":state.gap,"priorObservedLattice":state.last_observed.center,"reacquiredLattice":p.center,
@@ -189,5 +194,6 @@ pub(super) fn observe(r:&Raster<'_>,t:&Track<'_>,anchor:&[f64],prior:Option<&Val
         receipt["penultimateAffine"]=json!(state.previous.map(|p|p.transform));receipt["firstCommittedAffine"]=json!(first.map(|p|p.transform));
         receipt["secondCommittedAffine"]=json!(second.map(|p|p.transform));
     }
+    if original_flow.has_expected(){receipt["originalTemporalFlow"]=original_flow.finish()?;}
     Ok((next,receipt))
 }

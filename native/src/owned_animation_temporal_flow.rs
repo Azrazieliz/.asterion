@@ -10,6 +10,9 @@ fn pair(v:&Value)->Result<[i64;2]>{
     Ok([exact(&a[0])?,exact(&a[1])?])
 }
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_EVIDENCE: exact original temporal witness frame")?)?)}
+fn from_frame(row:&Value,to:usize)->Result<usize>{
+    if let Some(first)=row.get("fromFrame"){index(first)}else{to.checked_sub(1).ok_or_else(||"E_EVIDENCE: adjacent original flow requires an actual prior frame".into())}
+}
 pub(super) fn selected<'a>(policy:Option<&'a Value>,tracks:Option<&Value>,input:&Value,previous:&Value,total:usize,offset:usize,
     b:&mut Budget<'_>)->Result<Option<&'a Value>>{
     let raw=&input["temporalFlowWitness"];
@@ -40,9 +43,12 @@ pub(super) fn selected<'a>(policy:Option<&'a Value>,tracks:Option<&Value>,input:
             b.charge(tracks.len()as u64+2,0)?;
             let role=witness["role"].as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: original flow semantic role")?;
             let frame=index(&witness["toFrame"])?;
-            if frame==0||frame>=total||previous.is_some_and(|key|key>=(role,frame))||
-                !tracks.iter().any(|track|track["role"]==role&&track["visibilityRecovery"].is_null()){
-                return Err("E_EVIDENCE: sorted distinct original motion ticks need an actually enrolled continuous visible role".into());
+            let first=from_frame(witness,frame)?;
+            let track=tracks.iter().find(|track|track["role"]==role).ok_or("E_EVIDENCE: original motion witness has no enrolled raster feature role")?;
+            let max_gap=track["visibilityRecovery"]["maximumUnobservedFrames"].as_u64().unwrap_or(0);
+            if frame>=total||first>=frame||previous.is_some_and(|key|key>=(role,frame))||
+                u64::try_from(frame-first-1)? > max_gap{
+                return Err("E_EVIDENCE: sorted original motion endpoints need an actual calibrated visibility interval".into());
             }
             previous=Some((role,frame));
         }
@@ -52,7 +58,7 @@ pub(super) fn selected<'a>(policy:Option<&'a Value>,tracks:Option<&Value>,input:
 
 #[derive(Default)]
 pub(super) struct Trace<'a>{
-    pending:&'a [Value],len:usize,checked:usize,maximum_error:i64,nonstationary:usize
+    pending:&'a [Value],len:usize,checked:usize,maximum_error:i64,nonstationary:usize,reacquired:usize
 }
 impl<'a> Trace<'a>{
     pub(super) fn start(scope:Option<&'a Value>,role:&str,offset:usize,append:usize,b:&mut Budget<'_>)->Result<Self>{
@@ -73,12 +79,14 @@ impl<'a> Trace<'a>{
     }
     pub(super) fn expected(&self)->usize{self.len}
     pub(super) fn has_expected(&self)->bool{self.len!=0}
-    pub(super) fn advance(&mut self,frame:usize,prior:[usize;2],current:[usize;2],b:&mut Budget<'_>)->Result<()>{
+    pub(super) fn advance(&mut self,prior_frame:usize,frame:usize,prior:[usize;2],current:[usize;2],b:&mut Budget<'_>)->Result<()>{
         let Some(row)=self.pending.first()else{return Ok(());};
         b.charge(1,0)?;
         let measured=index(&row["toFrame"])?;
         if frame<measured{return Ok(());}
         if frame>measured{return Err("E_EVIDENCE: enrolled original temporal witness lost its actual committed sample".into());}
+        let first=from_frame(row,measured)?;
+        if first!=prior_frame{return Err("E_UNACCEPTED: actual visible/reacquired original motion interval differs from signed endpoint times".into());}
         let start=pair(&row["priorLattice"])?;let end=pair(&row["nextLattice"])?;
         let tolerance=exact(&row["maximumDisplacementErrorTicks"])?;
         if tolerance<=0{return Err("E_EVIDENCE: actual signed positive displacement uncertainty".into());}
@@ -94,7 +102,7 @@ impl<'a> Trace<'a>{
             ||dx*dx+dy*dy>tolerance_square||moving&&dot<=0{
             return Err("E_UNACCEPTED: actual committed raster motion disagrees with independent original temporal direction or displacement".into());
         }
-        self.checked+=1;self.nonstationary+=usize::from(moving);
+        self.checked+=1;self.nonstationary+=usize::from(moving);self.reacquired+=usize::from(frame-first>1);
         self.maximum_error=self.maximum_error.max(i64::try_from(dx.abs().max(dy.abs()))?);
         self.pending=&self.pending[1..];
         Ok(())
@@ -102,6 +110,8 @@ impl<'a> Trace<'a>{
     pub(super) fn finish(&self)->Result<Value>{
         if self.checked!=self.len{return Err("E_EVIDENCE: native output did not observe all applicable original temporal witness ticks".into());}
         Ok(json!({"checkedTransitions":self.checked,"nonstationaryTransitions":self.nonstationary,
-            "maximumLatticeErrorComponent":self.maximum_error,"originalScope":"signed sparse local displacement; not whole-image similarity or production qualification"}))
+            "checkedReacquisitionIntervals":self.reacquired,"maximumLatticeErrorComponent":self.maximum_error,
+            "hiddenTrajectoryProved":false,
+            "originalScope":"signed sparse local visible-endpoint displacement; not whole-image similarity or production qualification"}))
     }
 }

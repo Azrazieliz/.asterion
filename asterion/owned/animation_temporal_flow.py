@@ -57,12 +57,17 @@ def enrolled_temporal_flow(value,tracks,actual,evidence,*,extent,maximum_frames,
         seen=set();nonzero=0;last=None
         for w in witnesses:
             budget.charge(1)
-            if not isinstance(w,dict) or set(w)!={"role","toFrame","priorLattice","nextLattice","maximumDisplacementErrorTicks"}:
+            required={"role","toFrame","priorLattice","nextLattice","maximumDisplacementErrorTicks"}
+            if not isinstance(w,dict) or set(w) not in (required,required|{"fromFrame"}):
                 raise OwnedFault("invalid_planar_temporal_flow","Flow witnesses need actual corresponding original feature positions, time and calibrated error")
             role=w["role"];frame=w["toFrame"];err=w["maximumDisplacementErrorTicks"]
             track=by_role.get(role) if isinstance(role,str) else None
-            if not track or track.get("visibilityRecovery") is not None or type(frame) is not int or not 1<=frame<count or type(err) is not int or not 1<=err<2**53:
-                raise OwnedFault("invalid_planar_temporal_flow","Continuously visible independently observable roles must use the real retained frame clock")
+            if not track or type(frame) is not int or not 1<=frame<count or type(err) is not int or not 1<=err<2**53:
+                raise OwnedFault("invalid_planar_temporal_flow","Independently observable roles must use the real retained frame clock")
+            first=w.get("fromFrame",frame-1)
+            recovery=track.get("visibilityRecovery")
+            if type(first) is not int or not 0<=first<frame or frame-first-1>(recovery["maximumUnobservedFrames"] if recovery else 0):
+                raise OwnedFault("invalid_planar_temporal_flow","An observed motion interval may span only the signed feature visibility recovery grant")
             q=track.get("pixelSubdivisions",1)
             def point(a):return isinstance(a,list) and len(a)==2 and all(type(x) is int for x in a) and 0<=a[0]<q*width and 0<=a[1]<q*height
             a,z=w["priorLattice"],w["nextLattice"]
