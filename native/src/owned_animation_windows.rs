@@ -411,6 +411,36 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
             "shape":state.shape,"nativeLatentRetained":true,"byteRange":latent_range}))}))
 }
 
+const RETAINED_RASTER_TAIL:&str="asterion.planar-exact-retained-raster-tail/1";
+
+fn copy_actual_tail(proposal:&[Value],prior:Option<&[Value]>,channels:usize,frames:usize,overlap:usize,plane:usize,
+    skip:usize,end:usize,b:&mut Budget<'_>)->Result<Vec<Value>>{
+    if end<overlap||end>frames||skip>end||prior.is_some()&&skip!=overlap{
+        return Err("E_BINDING: complete actually committed animation overlap tail incidence".into());
+    }
+    let count=product(&[channels,overlap,plane])?;
+    if proposal.len()!=product(&[channels,frames,plane])?||prior.is_some_and(|v|v.len()!=count){
+        return Err("E_BINDING: retained raster tail must cover the exact same sample domain".into());
+    }
+    let mut values=Vec::new();values.try_reserve_exact(count)?;
+    for k in 0..channels{
+        for frame in end-overlap..end{
+            // A tolerably different regenerated overlap is observed but is
+            // never committed. Keep the original published sample, including
+            // a signed phase pre-roll until new frames fully replace it.
+            let (source,start)=match prior{
+                Some(prior) if frame<skip=>(prior,(k*overlap+frame)*plane),
+                _=>(proposal,(k*frames+frame)*plane),
+            };
+            for batch in source[start..start+plane].chunks(4096){
+                b.charge(u64::try_from(batch.len())?*4,0)?;
+                for sample in batch{finite(sample)?;values.push(sample.clone());}
+            }
+        }
+    }
+    Ok(values)
+}
+
 pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     b.charge(0,0)?;
     let input=&inputs["media"];let shape=input["proposal"]["shape"].as_array().filter(|v|v.len()==5&&v[0]==1).ok_or("E_TYPE: animation NCTHW window")?;
@@ -449,6 +479,17 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let append=(frames-skip).min(total-offset);
     let next=offset+append;
     let origin=i64::try_from(offset)?.checked_sub(i64::try_from(skip)?).ok_or("E_LIMIT: actual signed temporal latent origin")?;
+    let previous_values=if offset==0{None}else{
+        let lead=usize::try_from(origin.saturating_neg().max(0))?;
+        if previous["schema"]!=RETAINED_RASTER_TAIL||previous["globalFrameStart"].as_i64()!=Some(origin)
+            ||previous["committedAt"].as_u64()!=Some(u64::try_from(offset)?)
+            ||previous["phasePreRollFrames"].as_u64()!=Some(u64::try_from(lead)?)
+            ||!phase&&lead!=0{
+            return Err("E_BINDING: restore exactly the originally committed native raster tail and its signed global frame interval".into());
+        }
+        Some(previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane)
+            .ok_or("E_TYPE: actual retained overlap samples")?.as_slice())
+    };
     let latent=owned_latent(program,input,origin,frames,b)?;
     let retain_count=if next==total{0}else{product(&[channels,overlap,plane])?};
     let per_frame=if deferred{append.checked_mul(1024).ok_or("E_LIMIT: compact retained projection locator")?}
@@ -481,8 +522,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         compose_appearance(input,proposal,replay.as_deref(),channels,frames,width,height,usize::try_from(origin)?,total,b)?
     };
     let proposal=composed.as_deref().unwrap_or(proposal);
-    let checked=if offset==0{Value::Null}else{
-        let prior=previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane).ok_or("E_TYPE: actual retained overlap samples")?;
+    let checked=if let Some(prior)=previous_values{
         let (rms,max)=validate_overlap(proposal,prior,channels,frames,overlap,plane,b)?;
         if rms>finite(&program["maximumOverlapRms"])?||max>finite(&program["maximumOverlapAbsolute"])?{
             return Err("E_UNACCEPTED: independently observed native frame-window overlap exceeds its acquired bounds".into());
@@ -491,8 +531,8 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
             observe_overlap_transitions(proposal,prior,channels,frames,overlap,plane,origin,limits,b)?
         }else{Value::Null};
         json!({"rms":rms,"maximum":max,"samples":prior.len(),"transitionObservation":transitions,
-            "policy":"compare-actual-overlap; never-blend-to-hide-disagreement"})
-    };
+            "policy":"compare-against-original-committed-overlap; never-replace-or-blend-earlier-samples"})
+    }else{Value::Null};
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
@@ -519,22 +559,20 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     }
     let end=skip+append;
     let tail=if retain_count==0{Value::Null}else{
-        let mut values=Vec::new();values.try_reserve_exact(retain_count)?;
-        for k in 0..channels{
-            let first=(k*frames+end-overlap)*plane;
-            for batch in proposal[first..first+overlap*plane].chunks(4096){
-                b.charge(u64::try_from(batch.len())?*4,0)?;
-                for sample in batch{finite(sample)?;values.push(sample.clone());}
-            }
-        }
-        let mut record=json!({"shape":[1,channels,overlap,height,width],"values":null});
+        let values=copy_actual_tail(proposal,previous_values,channels,frames,overlap,plane,skip,end,b)?;
+        let start=i64::try_from(next)?.checked_sub(i64::try_from(overlap)?).ok_or("E_LIMIT: true retained frame tail origin")?;
+        let preroll=usize::try_from(start.saturating_neg().max(0))?;
+        if !phase&&preroll!=0{return Err("E_BINDING: only signed cyclic context may precede the actual first frame".into());}
+        let mut record=json!({"schema":RETAINED_RASTER_TAIL,"shape":[1,channels,overlap,height,width],"values":null,
+            "globalFrameStart":start,"committedAt":next,"phasePreRollFrames":preroll});
         record["values"]=Value::Array(values);record
     };
     let anchor=if anchor_count==0{Value::Null}else{
+        let tail=tail["values"].as_array().ok_or("E_BINDING: actual retained animation anchor raster source")?;
         let mut values=Vec::new();values.try_reserve_exact(anchor_count)?;
         for k in 0..channels{
-            let first=(k*frames+end-overlap)*plane;
-            for batch in proposal[first..first+plane].chunks(4096){
+            let first=k*overlap*plane;
+            for batch in tail[first..first+plane].chunks(4096){
                 b.charge(u64::try_from(batch.len())?*4,0)?;
                 for sample in batch{values.push(sample.clone());}
             }
@@ -942,6 +980,25 @@ mod tests{
         // still invalidates the signed native antecedent.
         input["correction"]["priorProposal"]["values"][4]=json!(0.500000000001);
         assert!(verify_correction(&input,&values,None,1,3,2,1,3,1,2,&mut b).unwrap_err().to_string().contains("signed prior"));
+    }
+
+    #[test]
+    fn narrow_stride_never_rewrites_earlier_committed_samples_or_signed_preroll_with_regenerated_overlap(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let actual=vec![json!(0.1),json!(0.2),json!(0.3),json!(0.4)];
+        let first=copy_actual_tail(&actual,None,1,4,3,1,0,4,&mut b).unwrap();
+        assert_eq!(first,vec![json!(0.2),json!(0.3),json!(0.4)]);
+        let successive=vec![json!(0.21),json!(0.31),json!(0.41),json!(0.5)];
+        let next=copy_actual_tail(&successive,Some(&first),1,4,3,1,3,4,&mut b).unwrap();
+        assert_eq!(next,vec![json!(0.3),json!(0.4),json!(0.5)]);
+        let next_same=copy_actual_tail(&[json!(0.32),json!(0.42),json!(0.51),json!(0.6)],
+            Some(&next),1,4,3,1,3,4,&mut b).unwrap();
+        assert_eq!(next_same,vec![json!(0.4),json!(0.5),json!(0.6)]);
+        let phase=copy_actual_tail(&actual,None,1,4,3,1,3,4,&mut b).unwrap();
+        assert_eq!(phase,first);
+        assert_eq!(copy_actual_tail(&successive,Some(&phase),1,4,3,1,3,4,&mut b).unwrap(),next);
     }
 
     #[test]

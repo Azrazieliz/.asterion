@@ -4444,3 +4444,14 @@ Exact contact compilation now retains only the live coefficient
 bank along each active original expression path. Sibling operand
 integer worksets retire after use without resetting work charges.
 An authored large-operand fixture guards the native memory admission.
+
+### Original retained samples own narrow-stride learned animation overlap
+
+When stride is shorter than overlap, some overlap samples survive
+several advances. The task now retains the originally committed
+raster in that portion and never replaces it with a tolerably
+different later prediction. The next anchor is read from the actual
+retained raster too. Versioned tails bind the actual global start,
+committed endpoint and signed phase pre-roll; older frontiers that
+cannot prove those samples are not silently resumed. Future source
+covers rolling ordinary and phase windows.

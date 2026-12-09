@@ -53,7 +53,7 @@ def window_program(namespace, plan, entries, functions):
     if phased and (terminal_lead==overlap or terminal_lead<factor or terminal_lead+factor>frames
                    or terminal_lead%factor or frames-overlap<factor):
         raise OwnedFault("invalid_planar_phase_task","Two distinct exact-context boundary probe windows must both cover one real latent cell")
-    state_schema=C("asterion.planar-phase-window-state/1" if phased else "asterion.planar-window-state/7")
+    state_schema=C("asterion.planar-phase-window-state/2" if phased else "asterion.planar-window-state/8")
     if phased:
         from .animation_phase_replay_native import signed_replay_descriptor
         replay_operation=phase_plan["replayOperation"]
