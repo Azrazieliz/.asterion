@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from ..knowledge_providers import (At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z)
+from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Filter, Fold, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z)
 from .artwork_motion_native import artwork_plan
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result, scoped_request
@@ -779,13 +779,16 @@ def window_program(namespace, plan, entries, functions):
             Q("eq",Len(G(V("protection"),"/values")),C(area))),
             Map(G(V("protection"),"/values"),{"op":"not","value":V("item")}),
             "actual-native-appearance-protection-mask"))))
+    exact_planes_supported=bool(not phased and learned_layer_policy is None and
+        any(row["observedRenderPlanes"] for row in plan.get("observedArtworkLayers",())))
     define("prior-sequence",["edit","total","delay","artwork","currentEditable","hasMotion","ownerRevision"],L([
         ("history",Call("animation.source-state",V("edit"))),
         ("shape",Require(Both(Q("eq",G(V("history"),"/schema"),C("asterion.native-planar-animation-source/1")),
             Q("eq",G(V("history"),"/operation"),C(plan["operation"])),
             Q("eq",G(V("history"),"/motionBound"),V("hasMotion")),
             Q("eq",V("hasMotion"),Q("gt",Len(G(V("edit"),"/kinematicTargets",C([]))),C(0))),
-            T(V("hasMotion"),Q("eq",G(V("history"),"/replayableFromLatent",C(True)),C(True)),C(True)),
+            T(V("hasMotion"),Either(Q("eq",G(V("history"),"/replayableFromLatent",C(True)),C(True)),
+                Both(C(exact_planes_supported),Q("ne",G(V("history"),"/originalRecomposition",C(None)),C(None)))),C(True)),
             Q("eq",G(V("history"),"/frameCount"),V("total")),Q("eq",G(V("history"),"/delay"),V("delay")),
             Q("eq",G(V("history"),"/extent"),shape),
             Q("eq",G(V("history"),"/sourceSha256",C(None)),G(V("artwork"),"/sourceSha256",C(None))),
@@ -797,6 +800,11 @@ def window_program(namespace, plan, entries, functions):
             Q("eq",Z("rem",G(V("edit"),"/lastFrameExclusive"),C(1)),C(0))),
             C(True),"signed-long-planar-parent-with-exact-canvas-clock-source-and-compatible-latent-replay")),
         ("motion",T(V("hasMotion"),Call("animation.source-motion",V("edit")),C(None))),
+        ("originalRecomposition",G(V("history"),"/originalRecomposition",C(None))),
+        ("originalReplayAuthority",Require(T(Q("ne",V("originalRecomposition"),C(None)),Both(
+            V("hasMotion"),C(exact_planes_supported),Q("eq",G(V("history"),"/replayableFromLatent"),C(False)),
+            Q("eq",V("originalRecomposition"),Call("artwork.original-recomposition",V("artwork"),G(V("motion"),"/artwork")))),
+            C(True)),C(True),"signed-long-original-layer-recomposition-recovers-the-exact-basis-and-source-pins")),
         ("previousLayerCompletion",G(V("history"),"/learnedLayerCompletionSource",C(None))),
         ("layerAuthority",Require(T(Both(V("hasMotion"),C(learned_layer_policy is not None)),Both(
             Q("eq",G(V("previousLayerCompletion"),"/schema",C(None)),C("asterion.native-planar-layer-source/1")),
@@ -820,7 +828,10 @@ def window_program(namespace, plan, entries, functions):
         ("end",Fold(V("windows"),C(0),Require(Both(Q("eq",G(V("window"),"/firstFrame"),V("acc")),
             Q("gt",G(V("window"),"/frameCount"),C(0)),Q("le",G(V("window"),"/frameCount"),C(frames)),
             Q("ne",G(V("window"),"/id",C(None)),C(None)),Q("ne",G(V("window"),"/sampleDigest",C(None)),C(None)),
-            Q("ne",G(V("window"),"/latentClock/byteRange",C(None)),C(None)),
+            T(Q("ne",V("originalRecomposition"),C(None)),Both(
+                Q("eq",G(V("window"),"/originalRecomposition"),V("originalRecomposition")),
+                Q("eq",G(V("window"),"/latentClock",C(None)),C(None))),
+                Q("ne",G(V("window"),"/latentClock/byteRange",C(None)),C(None))),
             T(V("replayLatent"),C(True),Q("ne",G(V("window"),"/sampleClock/byteRange",C(None)),C(None)))),
             Z("add",V("acc"),G(V("window"),"/frameCount")),"complete-contiguous-native-parent-window-chain"),"window")),
         ("coverage",Require(Q("eq",V("end"),V("total")),C(True),"complete-signed-parent-window-coverage")),
@@ -831,7 +842,7 @@ def window_program(namespace, plan, entries, functions):
         physical=Q("ne",G(V("motion"),"/solved/nativeMechanicalCycle",C(None)),C(None)),
         physicalLoads=G(V("motion"),"/solved/physicalCorrection/loads",C(None)),artwork=G(V("motion"),"/artwork",C(None)),
         kinematicControls=G(V("history"),"/kinematicControls",C([])),basisEditable=V("basisEditable"),
-        learnedLayerCompletion=V("previousLayerCompletion"),
+        learnedLayerCompletion=V("previousLayerCompletion"),originalRecomposition=V("originalRecomposition"),
         editable=Map(Range(C(0),C(area)),Both(At(V("earlierEditable"),V("item")),
             At(V("currentEditable"),V("item")))),windows=V("windows"),replayableFromLatent=V("replayLatent"))))
 
@@ -1041,6 +1052,12 @@ def window_program(namespace, plan, entries, functions):
             ("original_encoded",V("encoded")),
             ("motionRequest",T(Q("eq",parent,C(None)),defer,Merge(defer,R(nativeArtwork=G(parent,"/artwork"))))),
         ],artwork_plan(namespace,plan,entries,V("motionRequest"),G(parent,"/kinematicControls",C([])))))),
+        ("availableOriginalRecomposition",T(Both(V("hasMotion"),C(exact_planes_supported)),
+            Call("artwork.original-recomposition",V("artwork"),G(V("pendingMotion"),"/artwork")),C(None))),
+        ("originalRecomposition",T(Q("eq",parent,C(None)),V("availableOriginalRecomposition"),
+            T(Q("eq",G(parent,"/originalRecomposition",C(None)),C(None)),C(None),
+                Require(Q("eq",V("availableOriginalRecomposition"),G(parent,"/originalRecomposition")),
+                    V("availableOriginalRecomposition"),"kinematic-continuation-cannot-switch-the-pinned-original-appearance-route")))),
         ("physical",G(V("pendingMotion"),"/physical",C(False))),
         ("targetScope",T(Q("eq",parent,C(None)),C(True),
             Require(Both(Q("eq",V("physical"),G(parent,"/physical")),
@@ -1061,6 +1078,7 @@ def window_program(namespace, plan, entries, functions):
                 G(V("pendingMotion"),"/receiver"),C(None)),C(None))),
     ],R(schema=state_schema,total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
+        originalRecomposition=V("originalRecomposition"),
         learnedLayerCompletion=T(Both(V("hasMotion"),C(learned_layer_policy is not None)),
             T(Q("ne",parent,C(None)),G(parent,"/learnedLayerCompletion"),
                 R(schema=C("asterion.native-planar-layer-source/1"),sourceSha256=G(V("artwork"),"/sourceSha256"),
@@ -1083,7 +1101,9 @@ def window_program(namespace, plan, entries, functions):
                     G(state,"/predecessor/oldBoundary"),G(state,"/edit")))),
             ("parent",G(state,"/predecessor")),
             ("retainedParent",T(Q("eq",V("parent"),C(None)),C(None),R(source=G(V("parent"),"/source"),
-                oldSolved=G(V("parent"),"/oldSolved"),editable=G(V("parent"),"/editable"),windows=G(V("parent"),"/windows")))),
+                oldSolved=G(V("parent"),"/oldSolved"),editable=G(V("parent"),"/editable"),windows=G(V("parent"),"/windows"),
+                replayableFromLatent=G(V("parent"),"/replayableFromLatent",C(True)),
+                originalRecomposition=G(V("parent"),"/originalRecomposition",C(None))))),
         ],Merge(state,R(pendingMotion=C(None),physicalPlan=C(None),inverse=C(None),shooting=C(None),solveFrames=C([]),targets=C([]),
             motion=V("nextMotion"),predecessor=V("retainedParent")))),
             Merge(state,R(mechanicalFailure=R(state=C("unclosed-planar-trajectory"),result=solved))))
@@ -1171,11 +1191,13 @@ def window_program(namespace, plan, entries, functions):
     def first_frame_of(tensor):
         return R(shape=C([1,channels,1,height,width]),values=Map(Range(C(0),C(channels*area)),
             At(G(tensor,"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area))))))
-    first_completion=Merge(first_frame_of(V("frameCompletion")),R(layerBank=T(
+    exact_planes=Q("ne",G(state,"/originalRecomposition",C(None)),C(None))
+    first_completion=T(exact_planes,Call("artwork.original-completion-input",C(1)),
+        Merge(first_frame_of(V("frameCompletion")),R(layerBank=T(
         Q("eq",G(V("frameCompletion"),"/layerBank",C(None)),C(None)),C(None),
         R(schema=C("asterion.native-planar-learned-layer-bank/1"),
           regions=Map(G(V("frameCompletion"),"/layerBank/regions"),
-              Merge(V("slot"),R(media=first_frame_of(G(V("slot"),"/media")))),"slot")))))
+              Merge(V("slot"),R(media=first_frame_of(G(V("slot"),"/media")))),"slot"))))))
     if learned_layer_policy is not None:
         scope=V("layerState")
         region=V("region")
@@ -1246,7 +1268,8 @@ def window_program(namespace, plan, entries, functions):
         ("renderSource",T(Q("eq",G(state,"/artwork"),C(None)),C(None),Merge(G(state,"/artwork"),
             R(locality=Merge(G(state,"/artwork/locality"),R(editable=G(state,"/basisEditable"))),
               materialClock=R(totalFrames=G(state,"/total"),frameDelay=G(state,"/delay")))))),
-        ("priorLatent",T(Both(V("correcting"),Q("eq",Both(V("replaySigned"),V("editIntersectsProposal")),C(False))),
+        ("priorLatent",T(Both(V("correcting"),Q("eq",exact_planes,C(False)),
+            Q("eq",Both(V("replaySigned"),V("editIntersectsProposal")),C(False))),
             call("retained-window-latent",parent,V("parentWindow"),V("origin")),C(None))),
         ("priorCoverage",T(Both(V("appearanceEdit"),Q("eq",V("replaySigned"),C(False))),L([
             ("previousDecoded",G(invoke("codec",R(latent=V("priorLatent"))),"/outputs/media"))],
@@ -1255,7 +1278,7 @@ def window_program(namespace, plan, entries, functions):
             values=Map(Range(C(0),C(channels*area)),
                 At(G(V("priorCoverage"),"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area)))))),C(None))),
         ("newInferenceRequired",T(V("correcting"),Both(V("appearanceEdit"),V("editIntersectsProposal")),C(True))),
-        ("latent",T(C(phased),G(V("phaseCandidate"),"/latent"),T(V("newInferenceRequired"),L([
+        ("latent",T(exact_planes,C(None),T(C(phased),G(V("phaseCandidate"),"/latent"),T(V("newInferenceRequired"),L([
             ("condition",Call("construction.context",Merge(R(nativeConstruction=G(defer,"/nativeConstruction",C(None)),
                 temporalWindow=R(origin=V("origin"),total=G(state,"/total"),window=C(frames),overlap=C(overlap),
                     delay=G(state,"/delay"),first=V("first"),source=G(state,"/artwork/sha256",C(None)),
@@ -1274,11 +1297,12 @@ def window_program(namespace, plan, entries, functions):
             ("flow",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
             ("generated",T(Q("eq",V("reference"),C(None)),invoke("flow",V("flow")),
                 invoke("flow_source",Merge(V("flow"),R(source=G(invoke("source_codec",R(media=V("reference"))),"/outputs/latent")))))),
-        ],G(V("generated"),"/outputs/state")),V("priorLatent")))),
-        ("covered",T(C(phased),G(V("phaseCandidate"),"/media"),
+        ],G(V("generated"),"/outputs/state")),V("priorLatent"))))),
+        ("covered",T(exact_planes,Call("artwork.original-completion-input",C(frames)),
+            T(C(phased),G(V("phaseCandidate"),"/media"),
             T(Both(Q("ne",V("priorCoverage"),C(None)),Q("eq",V("newInferenceRequired"),C(False))),V("priorCoverage"),L([
             ("decoded",G(invoke("codec",R(latent=V("latent"))),"/outputs/media"))],
-            T(Q("eq",V("renderSource"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),V("renderSource"))))))),
+            T(Q("eq",V("renderSource"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),V("renderSource")))))))),
         ("frameCompletion",T(has_motion,Merge(V("covered"),R(layerBank=call("complete-layer-window",state,V("origin")))),V("covered"))
             if learned_layer_policy is not None else V("covered")),
         ("olderRaster",T(V("correcting"),T(V("appearanceEdit"),R(media=V("priorCoverage")),
@@ -1297,6 +1321,8 @@ def window_program(namespace, plan, entries, functions):
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
             offset=G(state,"/offset"),totalFrames=G(state,"/total"),frameDelay=G(state,"/delay"),
             latent=V("latent"),correction=V("correction"),
+            originalRecomposition=G(state,"/originalRecomposition",C(None)),
+            originalRecompositionFrames=T(exact_planes,G(V("rendered"),"/frameProvenance"),C(None)),
             learnedLayerProbes=T(has_motion,call("sample-layer-probes",V("frameCompletion"),V("origin")),C(None))
                 if learned_layer_policy is not None else C(None),
             artworkMaterialSamples=T(Both(has_motion,C("revealedMaterialContinuity" in policy)),
@@ -1332,7 +1358,8 @@ def window_program(namespace, plan, entries, functions):
             C(None))),
         ("windowRecord",Merge(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
             firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
-            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),sampleClock=G(V("native"),"/sampleClock")),
+            sampleDigest=G(V("native"),"/sampleDigest"),latentClock=G(V("native"),"/latentClock"),sampleClock=G(V("native"),"/sampleClock"),
+            originalRecomposition=G(V("native"),"/originalRecomposition",C(None))),
             T(Q("eq",V("retainedArtworkProvenance"),C(None)),R(),R(artworkFrameProvenance=V("retainedArtworkProvenance"))),
             T(Q("eq",G(V("native"),"/committedLocalFeatureObservation",C(None)),C(None)),R(),
                 R(committedLocalFeatureObservation=G(V("native"),"/committedLocalFeatureObservation"))),
@@ -1406,15 +1433,17 @@ def window_program(namespace, plan, entries, functions):
                 originalResourcePin=G(state,"/artwork/resourcePin",C(None)),
                 learnedLayerCompletionSource=G(state,"/learnedLayerCompletion",C(None)),
                 basisEditable=G(state,"/basisEditable"),editable=T(corrected,G(state,"/predecessor/editable"),G(state,"/currentEditable")),
-                replayableFromLatent=Q("eq",composed,C(False)),
+                replayableFromLatent=Both(Q("eq",composed,C(False)),Q("eq",exact_planes,C(False))),
+                originalRecomposition=G(state,"/originalRecomposition",C(None)),
                 nativeWindows=G(state,"/nativeWindows"),kinematicControls=G(motion,"/kinematicControls",C([])),
                 correction=T(Q("eq",G(state,"/predecessor"),C(None)),C(None),R(source=G(state,"/predecessor/source"),
                     firstFrame=G(state,"/edit/firstFrame"),lastFrameExclusive=G(state,"/edit/lastFrameExclusive"),
                     regionDigest={"op":"digest","domain":"owned-planar-correction-region/v1","value":G(state,"/edit/region")},
-                    observations=G(state,"/corrections"),nativeLatentsReused=Q("eq",composed,C(False)),
+                    observations=G(state,"/corrections"),nativeLatentsReused=Both(Q("eq",composed,C(False)),Q("eq",exact_planes,C(False))),
                     priorLatentsReopened=G(state,"/predecessor/replayableFromLatent",C(True)),
-                    priorAppearanceAuthority=T(Q("eq",G(state,"/predecessor/replayableFromLatent",C(True)),C(False)),
-                        C("signed-native-sample-blocks-with-exact-overlap"),C("prior-latent-rerender")),
+                    priorAppearanceAuthority=T(exact_planes,C("signed-original-plane-and-prior-motion-recomposition"),
+                        T(Q("eq",G(state,"/predecessor/replayableFromLatent",C(True)),C(False)),
+                            C("signed-native-sample-blocks-with-exact-overlap"),C("prior-latent-rerender"))),
                     mode=T(composed,C("standalone-appearance-splice"),C("native-Motion-retarget"))))),
             bounds=C(policy),temporalAcceptance=C("pending"),playback=V("loop"),checkpointedFrameProjection=progressive),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation")
@@ -1431,6 +1460,9 @@ def window_program(namespace, plan, entries, functions):
             end=Call("artwork.render-terminal",G(motion,"/artwork"),G(motion,"/sampled"),G(motion,"/solved"),
                 Merge(G(state,"/artwork"),R(locality=Merge(G(state,"/artwork/locality"),R(editable=G(state,"/basisEditable"))))),
                 G(state,"/initialCompletion")),endpointIsPlaybackFrame=C(False)),C(None))),
+        ("terminalOriginalAuthority",Require(T(exact_planes,Both(G(V("inspection"),"/end/completeOriginalLayerDomain"),
+            Q("eq",G(V("inspection"),"/end/inferredPixels"),C(0))),C(True)),C(True),
+            "complete-original-planar-terminal-rerender-without-generated-occlusion")),
         ("verified",T(has_motion,Call("motion.verify.artwork",motion,
             R(inspection=V("inspection"),frameJournal=G(state,"/journal")),
             R(namespace=C(namespace),revision=G(defer,"/revision"),operation=C(plan["operation"]))),C(None))),

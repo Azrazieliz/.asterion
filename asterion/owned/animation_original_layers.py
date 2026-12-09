@@ -508,6 +508,13 @@ def observed_layer_functions(layouts):
                         originalArticulationEvidence=G(V("layout"),"/articulationPins"))),C(None))),C(None)))}}
 
 
+def recomposition_inventory(layouts):
+    return [{"schema":"asterion.e04-original-layer-recomposition/1","artworkSha256":row["artworkSha256"],
+        "authoritySha256":row["sourceAuthority"]["mediaSha256"],
+        "planes":[{key:plane[key] for key in ("region","layer","sourceSha256")} for plane in row["observedRenderPlanes"]]}
+        for row in layouts if row["observedRenderPlanes"]]
+
+
 def original_plane_terms(layouts, define, call):
     """Compile bounded exact plate reads for the calibrated material ray path."""
     from ..knowledge_providers import A, At, Both, C, Filter, G, L, Len, List, Map, Merge, Q, R, T, V, Z

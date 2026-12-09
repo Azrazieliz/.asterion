@@ -166,6 +166,46 @@ fn owned_latent<'a>(program:&Value,media:&'a Value,origin_frame:i64,frames:usize
     Ok(Some(Latent{shape,values,origin_frame,factor}))
 }
 
+/// Admit the no-latent route only for an exact independently retained
+/// original-layer suite in this file's own operation and a complete
+/// per-frame raster receipt. Learned-probe and phase programs never take
+/// this route; their empirical checks still execute under their own grant.
+fn original_recomposition<'a>(program:&Value,media:&'a Value,origin:i64,real:usize,b:&mut Budget<'_>)->Result<Option<&'a Value>>{
+    let replay=&media["originalRecomposition"];
+    let receipts=&media["originalRecompositionFrames"];
+    if replay.is_null(){
+        if !receipts.is_null(){return Err("E_BINDING: original-plane evidence without corresponding signed operation".into());}
+        return Ok(None);
+    }
+    if origin<0||real==0||program["cyclicFirstWindow"]==true||program.get("learnedLayerCompletion").is_some()
+        ||!media["latent"].is_null()||replay["schema"]!="asterion.e04-original-layer-recomposition/1"{
+        return Err("E_BINDING: actual original-only replay cannot claim a generated latent, phase, or learned probes".into());
+    }
+    let signed=program["authorizedOriginalRecompositions"].as_array().filter(|v|!v.is_empty()&&v.len()<=64)
+        .ok_or("E_BINDING: original layer replay not authorized by the enrolled operation")?;
+    let planes=replay["planes"].as_array().filter(|v|!v.is_empty())
+        .ok_or("E_BINDING: actual original source planes required for replay without latent")?;
+    b.charge(u64::try_from(signed.len())?.checked_mul(u64::try_from(planes.len())?).and_then(|v|v.checked_mul(96))
+        .ok_or("E_LIMIT: exact enrolled replay roster")?,0)?;
+    if signed.iter().filter(|basis|*basis==replay).count()!=1{
+        return Err("E_BINDING: exact source, compositing authority and constituent source plane pins".into());
+    }
+    let rows=receipts.as_array().filter(|rows|rows.len()==real).ok_or("E_EVIDENCE: exact complete original-only rendered frame roster")?;
+    let first=usize::try_from(origin)?;
+    for (local,row) in rows.iter().enumerate(){
+        let checked=usize::try_from(row["frame"].as_u64().ok_or("E_EVIDENCE: exact original-only frame index")?)?;
+        let listed=row["independentlyObservedOriginalRenderPlanes"].as_array().filter(|r|r.len()==planes.len())
+            .ok_or("E_EVIDENCE: actual renderer original-only plane custody")?;
+        b.charge(u64::try_from(product(&[planes.len(),planes.len(),96])?)?,0)?;
+        if first.checked_add(local)!=Some(checked)||row["schema"]!="asterion.native-artwork-frame-provenance/1"
+            ||row["completeOriginalLayerDomain"]!=true||row["inferredPixels"].as_u64()!=Some(0)
+            ||row["protectedConflicts"].as_u64()!=Some(0)||!planes.iter().all(|plane|listed.iter().filter(|value|*value==plane).count()==1){
+            return Err("E_EVIDENCE: original-only output needs its full authorized original layer domain and zero inferred samples".into());
+        }
+    }
+    Ok(Some(replay))
+}
+
 fn sample_hash(width:usize,height:usize,channels:usize,offset:usize,append:usize)->Result<Sha256>{
     let mut digest=Sha256::new();
     digest.update(b"asterion:planar-window-samples:b64:v1\0");
@@ -311,11 +351,13 @@ fn verify_correction(input:&Value,proposal:&[Value],exact:Option<&[Value]>,chann
     if protected_change{return Err("E_SCOPE: correction alters protected or out-of-scope native samples".into());}
     Ok(json!({"priorSampleDigest":digest,"changedSignedUnitSamples":changed,"firstFrame":offset,
         "frameCount":append,"offScopeNativeSamples":"exact-binary64-match",
-        "priorMode":if exact.is_some(){"signed-native-sample-blocks-with-exact-overlap"}else{"prior-latent-rerender"}}))
+        "priorMode":if exact.is_some(){"signed-native-sample-blocks-with-exact-overlap"}
+            else if !input["originalRecomposition"].is_null(){"signed-original-planes-and-prior-motion-recomposition"}
+            else{"prior-latent-rerender"}}))
 }
 
 fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
-    offset:usize,skip:usize,append:usize,latent:Option<&Latent<'_>>,defer_projection:bool,
+    offset:usize,skip:usize,append:usize,latent:Option<&Latent<'_>>,original:Option<&Value>,defer_projection:bool,
     binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     use std::io::Write;
     let plane=product(&[width,height])?;
@@ -381,6 +423,10 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
         let end=flushed.checked_add(u64::try_from(buffer.len())?).ok_or("E_LIMIT: native latent byte end")?;
         latent_range=Some([start,end]);
     }
+    if let Some(replay)=original{
+        buffer.extend_from_slice(b",\"originalRecomposition\":");
+        serde_json::to_writer(&mut buffer,replay)?;
+    }
     // Keep an index range in this same signed resource, rather than copying
     // a whole clip's locator table into each continuation checkpoint.
     buffer.extend_from_slice(b",\"sampleIndex\":");
@@ -417,6 +463,7 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
        "mime":"application/json","role":"native-animation-window","sampleDigest":format!("{:x}",evidence.finalize()),
        "sampleClock":{"byteRange":[index_start,index_end],"blockCount":block_count,"blockSize":SAMPLE_BLOCK,"samplesStart":samples_start,"samplesEnd":samples_end},
        "frameProjection":if defer_projection{json!(projection)}else{Value::Null},
+       "originalRecomposition":original,
        "latentClock":latent.map(|state|json!({"originFrame":state.origin_frame,"codecFactor":state.factor,
             "shape":state.shape,"nativeLatentRetained":true,"byteRange":latent_range}))}))
 }
@@ -644,7 +691,11 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         Some(previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane)
             .ok_or("E_TYPE: actual retained overlap samples")?.as_slice())
     };
-    let latent=owned_latent(program,input,origin,frames,b)?;
+    let exact=original_recomposition(program,input,origin,skip.checked_add(append).ok_or("E_LIMIT: real observed frame extent")?,b)?;
+    if offset>0&&previous["originalRecomposition"]!=input["originalRecomposition"]{
+        return Err("E_BINDING: native appearance authority changed across a retained animation frontier".into());
+    }
+    let latent=if exact.is_some(){None}else{owned_latent(program,input,origin,frames,b)?};
     let retain_count=if next==total{0}else{product(&[channels,overlap,plane])?};
     let per_frame=if deferred{append.checked_mul(1024).ok_or("E_LIMIT: compact retained projection locator")?}
         else{product(&[plane,16])?.checked_add(1<<20).ok_or("E_LIMIT: live temporal frame codec space")?};
@@ -683,8 +734,10 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         .and_then(|n|n.checked_add(per_frame)).and_then(|n|n.checked_add(appearance_scratch))
         .and_then(|n|n.checked_add(replay_scratch)).and_then(|n|n.checked_add(index_scratch))
         .ok_or("E_LIMIT: live codec, native tail, exact replay and appearance composite space")?;
+    let appearance_authority=exact.map(|record|crate::native_program::value_bytes(record,b.limits.memory_bytes,0))
+        .transpose()?.unwrap_or(0).checked_mul(4).ok_or("E_LIMIT: retained original-plane replay metadata")?;
     let reserved=u64::try_from(staging)?.checked_add(feature_workspace).and_then(|v|v.checked_add(material_workspace))
-        .and_then(|v|v.checked_add(layer_workspace))
+        .and_then(|v|v.checked_add(layer_workspace)).and_then(|v|v.checked_add(appearance_authority))
         .ok_or("E_LIMIT: simultaneous feature, material and learned-overlap observation and native window staging")?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
@@ -740,7 +793,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
     // writes only small serialized ranges from the already live proposal.
-    let mut native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),deferred,binding,namespace,revision,b)?;
+    let mut native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),exact,deferred,binding,namespace,revision,b)?;
     if !feature_observation.is_null(){native_window["committedLocalFeatureObservation"]=feature_observation;}
     if !sequence_observation.is_null(){native_window["committedSequenceObservation"]=sequence_observation;}
     if !material_observation.is_null(){native_window["committedMaterialContinuityObservation"]=material_observation;}
@@ -776,6 +829,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         if !feature_frontier.is_null(){record["committedFeatureFrontier"]=feature_frontier;}
         if !material_frontier.is_null(){record["committedMaterialFrontier"]=material_frontier;}
         if !layer_frontier.is_null(){record["committedLearnedLayerFrontier"]=layer_frontier;}
+        if let Some(replay)=exact{record["originalRecomposition"]=replay.clone();}
         record
     };
     let anchor=if anchor_count==0{Value::Null}else{
@@ -1041,6 +1095,31 @@ pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn no_latent_window_needs_original_plane_authority_and_actual_complete_frame_roster(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let plane=json!({"region":"own ink","layer":2,"sourceSha256":"a".repeat(64)});
+        let basis=json!({"schema":"asterion.e04-original-layer-recomposition/1",
+            "artworkSha256":"b".repeat(64),"authoritySha256":"c".repeat(64),"planes":[plane]});
+        let mut program=json!({"authorizedOriginalRecompositions":[basis]});
+        let actual=|f|json!({"schema":"asterion.native-artwork-frame-provenance/1","frame":f,
+            "completeOriginalLayerDomain":true,"inferredPixels":0,"protectedConflicts":0,
+            "independentlyObservedOriginalRenderPlanes":[plane]});
+        let mut input=json!({"originalRecomposition":basis,"originalRecompositionFrames":[actual(4),actual(5)]});
+        assert_eq!(original_recomposition(&program,&input,4,2,&mut b).unwrap(),Some(&basis));
+        input["originalRecompositionFrames"][0]["inferredPixels"]=json!(1);
+        assert!(original_recomposition(&program,&input,4,2,&mut b).is_err());
+        input["originalRecompositionFrames"][0]=actual(4);
+        assert!(original_recomposition(&program,&input,5,2,&mut b).is_err());
+        input["originalRecomposition"]["authoritySha256"]=json!("d".repeat(64));
+        assert!(original_recomposition(&program,&input,4,2,&mut b).is_err());
+        input["originalRecomposition"]=basis;
+        program["learnedLayerCompletion"]=json!({});
+        assert!(original_recomposition(&program,&input,4,2,&mut b).is_err());
+    }
+
     #[test]
     fn actual_committed_triples_do_not_use_regenerated_overlap_and_check_interior(){
         let c=AtomicBool::new(false);

@@ -203,9 +203,8 @@ def artwork_functions(namespace, plan, entries):
     # The complete verified source-plane inventory, not merely an
     # authority string, authorizes a decode-free appearance path. Exact
     # plan/pixel scope can be reopened after correction and restart.
-    original_bases=[{"artworkSha256":row["artworkSha256"],"authoritySha256":row["sourceAuthority"]["mediaSha256"],
-        "planes":[{key:plane[key] for key in ("region","layer","sourceSha256")} for plane in row["observedRenderPlanes"]]}
-        for row in plan.get("observedArtworkLayers",()) if row["observedRenderPlanes"]]
+    from .animation_original_layers import recomposition_inventory
+    original_bases=recomposition_inventory(plan.get("observedArtworkLayers",()))
     bases=Filter(C(original_bases),Both(Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256",C(None))),
         Q("eq",G(V("item"),"/authoritySha256"),G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None)))))
     match_region=Filter(V("planes"),Both(Q("eq",G(V("item"),"/region"),G(V("region"),"/id")),
@@ -215,7 +214,7 @@ def artwork_functions(namespace, plan, entries):
             ("regions",G(V("artwork"),"/regions"))],
             T(Both(Q("eq",Len(V("regions")),Len(V("planes"))),
                 _all(V("regions"),Q("eq",Len(match_region),C(1)),"region")),
-                Merge(V("basis"),R(schema=C("asterion.e04-original-layer-recomposition/1"))),C(None))),C(None))))
+                V("basis"),C(None))),C(None))))
     define("original-completion-input",["frames"],R(
         shape=Concat(C([1,policy["channels"]]),List(V("frames")),C(plan["extent"][-2:])),
         values=C(None),authority=C("complete-original-material-no-completion")))

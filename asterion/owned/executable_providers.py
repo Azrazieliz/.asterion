@@ -714,6 +714,9 @@ class ExecutableNativeConstructor:
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
                             artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
                         if "long_animation" in profile:
+                            if plane_sources and "learnedLayerCompletion" not in window_policy:
+                                from .animation_original_layers import recomposition_inventory
+                                window_codec["program"]["authorizedOriginalRecompositions"]=recomposition_inventory(observed_layers)
                             long_plan.update(artwork_profile={**plan["artwork_profile"],"maximumFrames":window_policy["maximumFrames"]},
                                 artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
                             if phase_long is not None:
