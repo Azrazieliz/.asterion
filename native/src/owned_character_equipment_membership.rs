@@ -192,6 +192,28 @@ fn all_subcells(n:usize)->impl Iterator<Item=usize>{
     }))
 }
 impl FaceDecision{
+    fn row_bytes(&self)->Result<u64>{
+        let partition=self.every_cell.as_ref().map_or(0,Vec::capacity);
+        let partial=self.partial.as_ref().map_or(0,Vec::capacity);
+        u64::try_from(partition.checked_mul(std::mem::size_of::<[u8;2]>())
+            .and_then(|v|v.checked_add(partial.checked_mul(std::mem::size_of::<subfacets::CellWitness>())?))
+            .ok_or("E_LIMIT: actual retained Character evidence rows")?).map_err(Into::into)
+    }
+    fn admit_observed_rows(&mut self,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+        let extent=s.cells*s.cells*2;
+        let before=self.row_bytes()?;
+        if s.complementary_pairs&&self.every_cell.is_none(){
+            b.charge(u64::try_from(extent)?,c)?;
+            b.reserve(u64::try_from(extent*std::mem::size_of::<[u8;2]>())?)?;
+            self.every_cell=Some(vec![[0;2];extent]);
+        }
+        if s.partial_subfacets.is_some()&&self.partial.is_none(){
+            b.charge(u64::try_from(extent)?,c)?;
+            b.reserve(u64::try_from(extent*std::mem::size_of::<subfacets::CellWitness>())?)?;
+            self.partial=Some(vec![subfacets::CellWitness::default();extent]);
+        }
+        self.row_bytes()?.checked_sub(before).ok_or_else(||"E_INVARIANT: Character evidence row admission shrank".into())
+    }
     fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
         self.contradicted|=vote.counts[CONFLICT]>0;
         for k in [BODY,EQUIPMENT]{
@@ -225,7 +247,7 @@ impl FaceDecision{
         Ok(())
     }
     fn restricted_counts(&self,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<[u8;2]>>{
-        let Some(ledger)=&self.every_cell else{return Ok(None);};
+        let Some(ledger)=&self.every_cell else{return Ok(s.complementary_pairs.then_some([0;2]));};
         let mut floor=[u8::MAX;2];
         for cell in all_subcells(s.cells){
             b.charge(8,c)?;
@@ -236,6 +258,7 @@ impl FaceDecision{
 }
 fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&Settings,decision:&mut [FaceDecision],
     bytes:&mut usize,retain_bare:Option<usize>,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<Comparison>{
+    let mut retained_rows=0u64;
     let result=b.with_live_scope(|b|->Result<Comparison>{
         b.reserve(u64::try_from(vertices.len())?.checked_mul(96).ok_or("E_LIMIT: actual equipped native-shell projection")?)?;
         let mut points=Vec::new();points.try_reserve_exact(vertices.len())?;
@@ -317,6 +340,13 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
         for (face,vote) in votes{
             b.charge(48,c)?;b.reserve(4096)?;
             let out=decision.get_mut(face).ok_or("E_INTEGRITY: actual paired-state face incidence")?;
+            if vote.counts[BODY]!=0||vote.counts[EQUIPMENT]!=0{
+                // Absent rays never authorize either hypothesis. Rows must be
+                // retained for even unlocalized positive rays: those may veto
+                // later conflicting observations in a different original.
+                retained_rows=retained_rows.checked_add(out.admit_observed_rows(s,b,c)?)
+                    .ok_or("E_LIMIT: actual persistent membership rows")?;
+            }
             out.accumulate(&vote,s,pair.heldout,source_index,b,c)?;
             let covered_cells=if s.complementary_pairs{
                 b.charge(u64::try_from(cells)?.checked_mul(16).ok_or("E_LIMIT: effective per-pair coverage work")?,c)?;
@@ -339,7 +369,8 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
     let retained=crate::native_program::value_bytes(&result.receipt,b.max_bytes.saturating_sub(b.live_bytes),0)?
         .checked_add(u64::try_from(result.bare_rays.len())?.checked_mul(144).ok_or("E_LIMIT: retained measured bare ray workspace")?)
         .ok_or("E_LIMIT: retained paired source receipt and measured bare rays")?;
-    b.reserve(retained)?;Ok(result)
+    b.reserve(retained.checked_add(retained_rows).ok_or("E_LIMIT: retained original comparison and membership votes")?)?;
+    Ok(result)
 }
 
 fn classification(vote:&FaceDecision,s:&Settings,complementary:Option<[u8;2]>)->(Option<usize>,&'static str){
@@ -483,19 +514,6 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         b.reserve(u64::try_from(triangles.len())?.checked_mul(1280)
             .ok_or("E_LIMIT: actual body/equipment assignments and editable incidence")?)?;
         let mut votes=(0..triangles.len()).map(|_|FaceDecision::default()).collect::<Vec<_>>();
-        if s.complementary_pairs{
-            let extent=s.cells*s.cells*2;
-            b.reserve(u64::try_from(triangles.len())?.checked_mul(u64::try_from(extent*2+96)?)
-                .ok_or("E_LIMIT: retained independently witnessed equipment subcell counts")?)?;
-            for vote in &mut votes{b.charge(u64::try_from(extent)?,c)?;vote.every_cell=Some(vec![[0;2];extent]);}
-        }
-        if s.partial_subfacets.is_some(){
-            let extent=s.cells*s.cells*2;
-            let row=u64::try_from(extent)?.checked_mul(u64::try_from(std::mem::size_of::<subfacets::CellWitness>())?)
-                .and_then(|v|v.checked_add(96)).ok_or("E_LIMIT: retained native controlled subfacet evidence row")?;
-            b.reserve(u64::try_from(triangles.len())?.checked_mul(row).ok_or("E_LIMIT: retained native controlled subfacet evidence")?)?;
-            for vote in &mut votes{b.charge(u64::try_from(extent)?,c)?;vote.partial=Some(vec![subfacets::CellWitness::default();extent]);}
-        }
         let counterpart=if request["reconstructBareBodyCounterpart"]==true{
             Some(bare_counterpart::Settings::read(&policy["bareCounterpart"],&pairs)?)
         }else{None};
@@ -517,6 +535,8 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             assignments.push(json!({"sourceFace":face,"class":label.map(|v|if v==BODY{"body"}else{"separable-equipment"}),
                 "state":state,"minimumIndependentFitAndHeldoutPairsAtAnyNativeSubcell":subcell_floor,"body":{"fitPairs":vote.fit[BODY],"heldoutPairs":vote.heldout[BODY],"witnessed":vote.observed[BODY]},
                 "equipment":{"fitPairs":vote.fit[EQUIPMENT],"heldoutPairs":vote.heldout[EQUIPMENT],"witnessed":vote.observed[EQUIPMENT]}}));
+            let retired=vote.row_bytes()?;
+            drop(vote);b.release(retired);
         }
         let regions=extract_regions(&labels,vertices,triangles,policy,&request["frame"],b,c)?;
         let bare=if let Some(spec)=counterpart{
@@ -569,9 +589,16 @@ mod tests{
             "coverageSubdivisions":2,"maximumRowsPerTraceBand":8,"maximumShellDepthMismatchMetres":0.01,
             "maximumFirstHitDepthIntervalMetres":0.005,"maximumSameSurfaceSeparationMetres":0.01,
             "minimumEquipmentDepthDifferenceMetres":0.02,"maximumPixelLocalizationError":0.002,
-            "allowComplementaryIndependentPairCoverage":true});
+            "allowComplementaryIndependentPairCoverage":true,"maximumMixedFacetSubcells":4});
         let s=Settings::read(&p).unwrap();
-        let mut actual=FaceDecision{every_cell:Some(vec![[0;2];8]),..FaceDecision::default()};
+        let mut actual=FaceDecision::default();
+        assert_eq!(actual.restricted_counts(&s,&mut b,&c).unwrap(),Some([0,0]));
+        assert_eq!(actual.row_bytes().unwrap(),0);
+        let retained=actual.admit_observed_rows(&s,&mut b,&c).unwrap();
+        assert_eq!(retained,actual.row_bytes().unwrap());
+        assert_eq!(retained,8*(2+std::mem::size_of::<subfacets::CellWitness>() as u64));
+        assert_eq!(actual.admit_observed_rows(&s,&mut b,&c).unwrap(),0);
+        assert_eq!(b.live_bytes,retained);
         let cells=all_subcells(s.cells).collect::<Vec<_>>();
         assert_eq!(cells.len(),4);
         for heldout in [false,true]{for batch in 0..2{

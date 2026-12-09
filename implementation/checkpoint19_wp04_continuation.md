@@ -3648,3 +3648,14 @@ fixture now rejects a changed internal clock and changed outgoing
 derivative even when the aggregate phase endpoints still agree.
 This is recovery consistency for existing exact event profiles, not
 general nonsmooth periodic shooting or new impact physics.
+
+### Source-driven live memory for controlled Character regions
+
+Controlled body/equipment observations now allocate durable-per-solve
+subcell rows only for facets that acquired positive measured rays.
+Unknown or absent original rays cannot allocate or authorize a facet,
+but previously localized or unlocalized positive rays retain their
+potential conflict veto. Native memory admission tracks rows acquired
+during each original comparison as they cross its scratch scope and
+releases them after classifying the applicable facet. No extra source
+pass, reduced resolution, or relaxed held-out criteria is required.
