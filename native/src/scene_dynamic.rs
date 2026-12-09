@@ -1,6 +1,7 @@
 //! glTF-owned articulation, morphs and animation evaluation. The bind state is
 //! immutable; time selection produces disposable geometry for the exact frame.
 use super::*;
+use crate::owned_mechanics::interval::Range as DirectedArc;
 #[path="scene_dynamic_world_sweep.rs"]pub(super) mod world_sweep;
 #[path="scene_coordinate.rs"]mod coordinate;
 
@@ -696,6 +697,63 @@ fn trs(t:V3,q:[f32;4],s:V3)->M4{
     result[1]=[2.*(x*y-z*w)*s[1],(1.-2.*(x*x+z*z))*s[1],2.*(y*z+x*w)*s[1],0.];
     result[2]=[2.*(x*z+y*w)*s[2],2.*(y*z-x*w)*s[2],(1.-2.*(x*x+y*y))*s[2],0.];result[3]=[t[0],t[1],t[2],1.];result
 }
+struct ArcBasis{start:[f64;4],direction:[f64;4],angle:Option<(f64,f64)>}
+fn linear_rotation_basis(a:&[f32],b:&[f32])->Result<ArcBasis>{
+    let unit=|value:&[f32]|->Result<[f64;4]>{
+        let q:[f32;4]=value.try_into().map_err(|_|"E_SHAPE: quaternion sample")?;
+        let q=q.map(f64::from);let length=q.iter().map(|v|v*v).sum::<f64>().sqrt();
+        if !length.is_finite()||length<1e-12{return Err("E_INTEGRITY: degenerate rotation quaternion".into());}
+        Ok(q.map(|v|v/length))
+    };
+    let a=unit(a)?;let mut z=unit(b)?;
+    let mut cosine=(0..4).map(|i|a[i]*z[i]).sum::<f64>();
+    if cosine<0.{z=z.map(|v|-v);cosine=-cosine;}
+    let tangent:[f64;4]=std::array::from_fn(|i|z[i]-cosine*a[i]);
+    let sine=tangent.iter().map(|v|v*v).sum::<f64>().sqrt();
+    if sine<1e-12{return Ok(ArcBasis{start:a,direction:std::array::from_fn(|i|z[i]-a[i]),angle:None});}
+    let angle=libm::atan2(sine,cosine);
+    if !angle.is_finite()||angle<0.||angle>std::f64::consts::FRAC_PI_2+2.*f64::EPSILON{
+        return Err("E_NUMERIC: finite shortest quaternion arc extent".into());
+    }
+    Ok(ArcBasis{start:a,direction:tangent,angle:Some((angle,sine))})
+}
+trait ArcNumber:Copy{
+    fn literal(n:f64)->Self;
+    fn plus(self,v:Self)->Self;
+    fn times(self,v:Self)->Self;
+    fn over(self,v:Self)->Self;
+    fn negate(self)->Self;
+}
+impl ArcNumber for f64{
+    fn literal(n:f64)->Self{n}
+    fn plus(self,v:Self)->Self{self+v}
+    fn times(self,v:Self)->Self{self*v}
+    fn over(self,v:Self)->Self{self/v}
+    fn negate(self)->Self{-self}
+}
+impl ArcNumber for DirectedArc{
+    fn literal(n:f64)->Self{Self::exact(n)}
+    fn plus(self,v:Self)->Self{self.add(v)}
+    fn times(self,v:Self)->Self{self.mul(v)}
+    fn over(self,v:Self)->Self{self.div(v)}
+    fn negate(self)->Self{self.neg()}
+}
+/// The native evaluator and the independent interval engine use this same
+/// ordered short-arc arithmetic on binary64 and directed intervals. The
+/// mathematical domain is at most pi/2; twelve alternating terms after
+/// each leading term put truncation well below final binary32 precision.
+/// No value returned by a varying-time libm call needs a guessed error.
+fn arc_sine_cosine<T:ArcNumber>(angle:T)->[T;2]{
+    let square=angle.times(angle);let mut sine=angle;let mut cosine=T::literal(1.);
+    let mut sin_term=sine;let mut cos_term=cosine;
+    for n in 1..=12{
+        let even=2*n;
+        sin_term=sin_term.negate().times(square).over(T::literal((even*(even+1))as f64));
+        cos_term=cos_term.negate().times(square).over(T::literal((even*(even-1))as f64));
+        sine=sine.plus(sin_term);cosine=cosine.plus(cos_term);
+    }
+    [sine,cosine]
+}
 fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     let n=channel.times.len();let lower=channel.times.partition_point(|t|*t<=time).saturating_sub(1).min(n-1);let upper=(lower+1).min(n-1);
     let span=channel.times[upper]-channel.times[lower];let u=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)as f32}else{0.};
@@ -711,27 +769,14 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
         if values.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: cubic animation overflow".into());}return Ok(values);
     }
     if channel.property==Property::Rotation{
-        let unit=|value:&[f32]|->Result<[f64;4]>{
-            let q:[f32;4]=value.try_into().map_err(|_|"E_SHAPE: quaternion sample")?;
-            let q=q.map(f64::from);let length=q.iter().map(|v|v*v).sum::<f64>().sqrt();
-            if !length.is_finite()||length<1e-12{return Err("E_INTEGRITY: degenerate rotation quaternion".into());}
-            Ok(q.map(|v|v/length))
-        };
-        let a=unit(a)?;let mut z=unit(b)?;
-        let mut cosine=(0..4).map(|k|a[k]*z[k]).sum::<f64>();
-        if cosine<0.{z=z.map(|v|-v);cosine=-cosine;}
+        let arc=linear_rotation_basis(a,b)?;
         let phase=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
-        // Appendix C.4 shortest-arc spherical interpolation. Use the
-        // actual orthogonal component and atan2 for near parallel keys
-        // instead of substituting normalized linear playback at a coarse cutoff.
-        let tangent: [f64;4]=std::array::from_fn(|k|z[k]-cosine*a[k]);
-        let sine=tangent.iter().map(|v|v*v).sum::<f64>().sqrt();
-        let value=if sine<1e-12{
-            std::array::from_fn(|k|(a[k]+phase*(z[k]-a[k]))as f32)
+        let value=if let Some((angle,norm))=arc.angle{
+            let [sine,first]=arc_sine_cosine(phase*angle);
+            let second=sine/norm;
+            std::array::from_fn(|k|(arc.start[k]*first+arc.direction[k]*second)as f32)
         }else{
-            let phase_angle=phase*libm::atan2(sine,cosine);
-            let first=libm::cos(phase_angle);let second=libm::sin(phase_angle)/sine;
-            std::array::from_fn(|k|(a[k]*first+tangent[k]*second)as f32)
+            std::array::from_fn(|k|(arc.start[k]+phase*arc.direction[k])as f32)
         };
         return Ok(quaternion(value)?.to_vec());
     }
@@ -754,7 +799,8 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
         .checked_add((node.weights.len()as u64).checked_mul(16)?)).ok_or("E_LIMIT: posed rig node work")?;
     let channel_work=animation.map(|clip|clip.channels.iter().try_fold(0u64,|sum,channel|
         sum.checked_add(128)?.checked_add((channel.components as u64).checked_mul(64)?)?
-            .checked_add(u64::from(usize::BITS-channel.times.len().leading_zeros())*8)).ok_or("E_LIMIT: posed sample work")).transpose()?.unwrap_or(0);
+            .checked_add(u64::from(usize::BITS-channel.times.len().leading_zeros())*8)?
+            .checked_add(if channel.property==Property::Rotation&&channel.interpolation==Interpolation::Linear{768}else{0})).ok_or("E_LIMIT: posed sample work")).transpose()?.unwrap_or(0);
     let sample_bytes=animation.and_then(|clip|clip.coordinate.as_ref()).map(|track|track.scratch_bytes()).transpose()?.unwrap_or(0) as u64;
     let sample_work=sample_bytes.checked_mul(32).ok_or("E_LIMIT: posed coordinate sample work")?;
     let mut coordinate_scratch=0usize;for animation in &rig.animations{if let Some(track)=&animation.coordinate{coordinate_scratch=coordinate_scratch.max(track.scratch_bytes()?);}}

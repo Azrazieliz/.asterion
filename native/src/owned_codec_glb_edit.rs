@@ -1136,6 +1136,7 @@ mod tests{
             0.,0.,0.,0., 0.,0.,0.70710677,0.70710677, 0.,0.,0.,0.
         ]),"VEC4",5126,6,None,None);
         let morph_timing=append(&f32s(&[0.,0.75]),"SCALAR",5126,2,None,None);
+        let linear_rotation=append(&f32s(&[0.,0.,0.,1.,0.,0.,0.70710677,0.70710677]),"VEC4",5126,2,None,None);
         drop(append);doc["buffers"][0]["byteLength"]=json!(bin.len());
         doc["skins"]=json!([{"joints":[3]}]);doc["nodes"][1]["skin"]=json!(0);
         doc["meshes"][0]["weights"]=json!([0]);
@@ -1158,5 +1159,11 @@ mod tests{
         let proof=&output["proof"]["independentContinuousOriginalWorldGuard"][0]["reopenedEdited"];
         assert_eq!(proof["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"],true);
         assert!(proof["closedTimeCellsCertified"].as_u64().unwrap()>1);
+        doc["animations"][0]["samplers"][1]=json!({"input":1,"output":linear_rotation,"interpolation":"LINEAR"});
+        let linear=material_glb::serialize(&doc,&bin,&[],&mut b,&c).unwrap();
+        let sha=json!(format!("{:x}",Sha256::digest(&linear)));let bytes=json!({"nativeBytes":linear});
+        let output=revise(&bytes,&sha,&request,&guard,&mut b,&c).unwrap();
+        assert_eq!(output["proof"]["independentContinuousOriginalWorldGuard"][0]["reopenedEdited"]
+            ["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"],true);
     }
 }

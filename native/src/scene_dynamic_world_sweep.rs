@@ -74,25 +74,40 @@ fn normalize(q:[Range;4],b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;4]>>
     let result=q.map(|component|round32(component.div(length)));
     Ok(result.iter().all(|v|v.defined).then_some(result))
 }
-fn rotation_curve(track:&Channel,time:Range,b:&mut Budget,c:&AtomicBool)->Result<[Range;4]>{
-    if track.interpolation!=Interpolation::Linear{return curve(track,time,b,c);}
-    // Varying standard LINEAR quaternions execute a shortest-arc libm
-    // sampler. No approximation guarantee for its transcendental error is
-    // presumed here. Genuine constant lanes can be admitted by exact replay.
-    if track.components!=4||track.values.len()<4{return Err("E_BINDING: original conventional quaternion lane".into());}
-    let key=&track.values[..4];
-    for row in track.values.chunks_exact(4){
-        b.charge(16,c)?;
-        if row.iter().zip(key).any(|(a,z)|a.to_bits()!=z.to_bits()){
-            return Err("E_CAPABILITY: independently bounded original sweep cannot assert varying shortest-arc LINEAR rotations".into());
-        }
+fn rotation_curve(track:&Channel,time:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;4]>>{
+    if track.interpolation!=Interpolation::Linear{return curve(track,time,b,c).map(Some);}
+    let count=track.times.len();
+    if track.components!=4||count==0||count.checked_mul(4)!=Some(track.values.len()){
+        return Err("E_BINDING: actual original conventional quaternion lane".into());
     }
-    let raw:[f32;4]=key.try_into()?;
-    if track.times.len()==1{return Ok(literal(raw));}
-    let native:[f32;4]=sample(track,track.times[0])?.try_into().map_err(|_|"E_BINDING: actual constant quaternion replay")?;
-    let mut out=literal(raw);
-    for (k,value) in out.iter_mut().enumerate(){*value=hull(*value,Range::exact(f64::from(native[k])))?;}
-    Ok(out)
+    let first=track.times.partition_point(|key|*key<=time.low).saturating_sub(1).min(count-1);
+    let last=track.times.partition_point(|key|*key<=time.high).saturating_sub(1).min(count-1);
+    let mut cover:Option<[Range;4]>=None;
+    for i in first..=last{
+        b.charge(2048,c)?;
+        let j=(i+1).min(count-1);let a=&track.values[i*4..i*4+4];
+        let state=if j==i{literal(<[f32;4]>::try_from(a)?)}else{
+            let span=track.times[j]-track.times[i];
+            let phase=time.sub(Range::exact(track.times[i])).div(Range::exact(span));
+            if !phase.defined{return Err("E_NUMERIC: finite independently bounded shortest-arc clock".into());}
+            let phase=Range::interval(phase.low.clamp(0.,1.),phase.high.clamp(0.,1.));
+            let base=linear_rotation_basis(a,&track.values[j*4..j*4+4])?;
+            let start=base.start.map(Range::exact);let direction=base.direction.map(Range::exact);
+            let q=if let Some((angle,norm))=base.angle{
+                let [sine,cosine]=arc_sine_cosine(phase.mul(Range::exact(angle)));
+                let factor=sine.div(Range::exact(norm));
+                std::array::from_fn(|k|round32(start[k].mul(cosine).add(direction[k].mul(factor))))
+            }else{
+                std::array::from_fn(|k|round32(start[k].add(phase.mul(direction[k]))))
+            };
+            let Some(q)=normalize(q,b,c)?else{return Ok(None);};
+            q
+        };
+        cover=Some(if let Some(prior)=cover{
+            [hull(prior[0],state[0])?,hull(prior[1],state[1])?,hull(prior[2],state[2])?,hull(prior[3],state[3])?]
+        }else{state});
+    }
+    Ok(cover)
 }
 fn rotate_translate(q:[Range;4],s:[Range;3],t:[Range;3])->Matrix{
     let [x,y,z,w]=q;let one=Range::exact(1.);let zero=Range::exact(0.);
@@ -122,7 +137,10 @@ pub(in super::super) fn bounds(rig:&Rig,clip:usize,time:Range,active:&[bool],b:&
         match channel.property{
             Property::Translation=>translations[channel.node]=Some(curve(channel,time,b,c)?),
             Property::Scale=>scales[channel.node]=Some(curve(channel,time,b,c)?),
-            Property::Rotation=>rotations[channel.node]=Some(rotation_curve(channel,time,b,c)?),
+            Property::Rotation=>{
+                let Some(rotation)=rotation_curve(channel,time,b,c)?else{return Ok(None);};
+                rotations[channel.node]=Some(rotation);
+            }
             Property::Weights=>{
                 b.reserve(u64::try_from(channel.components)?.checked_mul(32).ok_or("E_LIMIT: actual original morph curve sample extent")?)?;
                 let mut weights=Vec::new();weights.try_reserve_exact(channel.components)?;
