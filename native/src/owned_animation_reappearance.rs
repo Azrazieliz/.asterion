@@ -142,6 +142,7 @@ pub(super) fn observe(flow:Option<&Value>,request:&Value,proposal:&[Value],shape
             result["temporalRestMaterial"]=json!(true);
             result["independentVisibleRgba"]=json!(source);
             result["actualRestPixel"]=json!(center);
+            result["maximumAllowedRgbaError"]=json!(p.error);
         }
         verified.push(result);
     }

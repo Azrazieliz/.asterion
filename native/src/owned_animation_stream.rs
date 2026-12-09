@@ -4,6 +4,8 @@ use crate::{operative::{field,Budget,tasks::{TaskReadBinding,TaskOutputWriter}},
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 #[path="owned_animation_ugoira_stream.rs"]mod ugoira;
+#[path="owned_animation_playback_paint.rs"]mod playback_paint;
+use playback_paint::PlaybackPaint;
 
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: animation stream extent")?)?)}
 fn chunk(writer:&mut TaskOutputWriter,kind:&[u8;4],prefix:&[u8],data:&[u8],b:&mut Budget<'_>)->Result<()>{
@@ -67,6 +69,8 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
         .ok_or("E_RESOURCE_EXHAUSTED: actual MOV writer and observation workspace")?;
     let result=(||->Result<Value>{
         b.charge(u64::try_from(frames.len())?.checked_mul(128).ok_or("E_LIMIT: exact MOV sample table work")?,0)?;
+        let canvas=(u32::try_from(width)?,u32::try_from(height)?);
+        let mut paint=PlaybackPaint::read(&media["temporalPaintComparison"],canvas,frames.len(),b)?;
         let schedule=Value::Array(frames.iter().map(|frame|->Result<Value>{
             let(n,d)=crate::owned_codec::rational(&frame["duration"])?;
             Ok(json!({"numerator":n,"denominator":d}))
@@ -89,6 +93,15 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
             b.charge(u64::try_from(bytes.len())?.div_ceil(16)+1,0)?;
             let digest=Sha256::digest(&bytes);
             if format!("{:x}",digest)!=actual.sha256{return Err("E_INTEGRITY: actual recovered MOV source frame hash".into());}
+            if let Some(paint)=paint.as_mut().filter(|p|p.wants(index)){
+                let memory=b.limits.memory_bytes.checked_sub(u64::try_from(bytes.capacity())?)
+                    .ok_or("E_RESOURCE_EXHAUSTED: actual retained MOV paint and source bytes")?;
+                let mut decoder=crate::owned_inference::Budget::new(memory,b.limits.work.saturating_sub(b.work));
+                let raster=crate::owned_video::decode_image(&bytes,image::ImageFormat::Png,pixels,pixels,
+                    Some(canvas),&mut decoder,b.cancellation());
+                b.record_observed(decoder.work,0,true)?;
+                paint.visit(index,&raster?,b)?;
+            }
             offsets.push(writer.written_extent());sizes.push(u32::try_from(bytes.len())?);
             digests.push(<[u8;32]>::from(digest));
             writer.write(&bytes,b)?;
@@ -99,8 +112,12 @@ fn encode_movie(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:
         writer.write(&table,b)?;
         writer.write_at(start.checked_add(8).ok_or("E_LIMIT: actual MOV media size field")?,&media_size.to_be_bytes(),b)?;
         drop(table);drop(sizes);drop(offsets);drop(ticks);
-        let receipt=crate::owned_video::observe_private_movie(&mut writer,&digests,&schedule,
-            (u32::try_from(width)?,u32::try_from(height)?),cap,metadata_grant,b)?;
+        let mut receipt=crate::owned_video::observe_private_movie(&mut writer,&digests,&schedule,
+            canvas,cap,metadata_grant,b)?;
+        if let Some(paint)=paint{
+            receipt["temporalPaint"]=paint.finish(
+                "decoded retained PNG RGBA bound to independently parsed private MOV with exact canvas, sample clock and PNG bytes",b)?;
+        }
         let reference=writer.finish(b)?;
         Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"video/quicktime","format":"mov",
             "metadata":{"extent":[width,height],"frameCount":frames.len(),"plays":1,"exactRationalDelays":true,
@@ -138,6 +155,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let mut sequence=0;
     let reference_resident=u64::try_from(frames.len().checked_mul(64).ok_or("E_LIMIT: APNG frame proofs")?)?;
     let receipt=with_decode_reservation(b,reference_resident,16<<20,|b|{
+        let mut paint=PlaybackPaint::read(&media["temporalPaintComparison"],canvas,frames.len(),b)?;
         let mut reference_digests=Vec::new();reference_digests.try_reserve_exact(frames.len())?;
         for(index,row)in frames.iter().enumerate(){
             if count(&row["index"])?!=index{return Err("E_INTEGRITY: ordered nonduplicated animation frames".into());}
@@ -162,6 +180,7 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
             b.record_observed(decoder.work,0,true)?;
             let decoded=decoded?;
             if decoded.dimensions()!=canvas{return Err("E_INTEGRITY: retained presented frame extent".into());}
+            if let Some(paint)=paint.as_mut(){paint.visit(index,&decoded,b)?;}
             drop(decoded);
             let(n,d)=crate::owned_codec::rational(&row["duration"])?;
             let mut timing=[0u8;26];
@@ -190,7 +209,12 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
             reference_digests.push(<[u8;32]>::from(source_compressed.finalize()));
         }
         chunk(&mut writer,b"IEND",&[],&[],b)?;
-        observe_assembly(&mut writer,canvas,play_count,frames,&reference_digests,b)
+        let mut receipt=observe_assembly(&mut writer,canvas,play_count,frames,&reference_digests,b)?;
+        if let Some(paint)=paint{
+            receipt["temporalPaint"]=paint.finish(
+                "decoded retained PNG RGBA bound to independently parsed APNG with exact IDAT, RGBA8 canvas, color, frame clock and source blending",b)?;
+        }
+        Ok(receipt)
     })?;
     let reference=writer.finish(b)?;
     Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"image/apng","format":"apng",

@@ -1,6 +1,6 @@
 //! Classic stored ZIP of authenticated native PNG pictures and exact Ugoira
 //! timing, with bounded readback through a conventional archive reader.
-use super::{count,TaskOutputWriter};
+use super::{count,PlaybackPaint,TaskOutputWriter};
 use crate::{operative::{field,Budget,tasks::TaskReadBinding},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -99,7 +99,7 @@ fn read_member<T:Read>(source:&mut T,length:usize,budget:&RefCell<&mut Budget<'_
     Ok(bytes)
 }
 fn observe(writer:&mut dyn Spool,expected:&[([u8;32],u64)],canvas:(u32,u32),pixels:usize,cap:usize,
-    schedule_cap:usize,b:&mut Budget<'_>)->Result<Value>{
+    schedule_cap:usize,mut paint:Option<PlaybackPaint<'_>>,b:&mut Budget<'_>)->Result<Value>{
     let resources=RefCell::new(b);
     let mut archive=zip::ZipArchive::new(ArchiveRead{writer,budget:&resources,offset:0})?;
     if archive.len()!=expected.len()+1{return Err("E_EXPORT: readback Ugoira membership count".into());}
@@ -137,10 +137,17 @@ fn observe(writer:&mut dyn Spool,expected:&[([u8;32],u64)],canvas:(u32,u32),pixe
         let mut decoder=crate::owned_inference::Budget::new(memory,b.limits.work.saturating_sub(b.work));
         let raster=crate::owned_video::decode_image(&raw,image::ImageFormat::Png,pixels,pixels,Some(canvas),&mut decoder,b.cancellation());
         b.record_observed(decoder.work,0,true)?;
-        if raster?.dimensions()!=canvas{return Err("E_EXPORT: actual Ugoira presented canvas differs".into());}
+        let raster=raster?;
+        if raster.dimensions()!=canvas{return Err("E_EXPORT: actual Ugoira presented canvas differs".into());}
+        if let Some(paint)=paint.as_mut(){paint.visit(index,&raster,&mut b)?;}
     }
-    Ok(json!({"frames":expected.len(),"exactClock":true,"decodedPngAndSourceDigestCompared":true,
-        "reading":"independent ordinary ZIP reader and native PNG decoder over bounded private ranges"}))
+    let mut result=json!({"frames":expected.len(),"exactClock":true,"decodedPngAndSourceDigestCompared":true,
+        "reading":"independent ordinary ZIP reader and native PNG decoder over bounded private ranges"});
+    if let Some(paint)=paint{
+        result["temporalPaint"]=paint.finish("actual independently reopened Ugoira archive member RGBA and exact frame schedule",
+            &mut resources.borrow_mut())?;
+    }
+    Ok(result)
 }
 
 pub(super) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
@@ -197,7 +204,8 @@ pub(super) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         directory.push(member(&mut writer,"animation.json".into(),&timing,b)?);
         central(&mut writer,&directory,b)?;
         drop((directory,timing));
-        let mut receipt=observe(&mut writer,&expected,canvas,pixels,cap,schedule_cap,b)?;
+        let paint=PlaybackPaint::read(&media["temporalPaintComparison"],canvas,frames.len(),b)?;
+        let mut receipt=observe(&mut writer,&expected,canvas,pixels,cap,schedule_cap,paint,b)?;
         receipt["exactConventionalClock"]=json!(true);
         receipt["exactClock"]=json!(clock.exact_per_frame());
         let reference=writer.finish(b)?;
@@ -231,7 +239,7 @@ mod tests{
         let c=AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits::default(),&c);
         let mut data=Vec::new();let mut directory=Vec::new();let mut expected=Vec::new();
-        for (index,color) in [[255,0,0,255],[0,255,0,128]].into_iter().enumerate(){
+        for (index,color) in [[255,0,0,255],[0,255,0,255]].into_iter().enumerate(){
             let mut png=Vec::new();
             image::codecs::png::PngEncoder::new(&mut png).write_image(&color,1,1,image::ExtendedColorType::Rgba8).unwrap();
             directory.push(member(&mut data,format!("{index:08}.png"),&png,&mut b).unwrap());
@@ -240,11 +248,24 @@ mod tests{
         directory.push(member(&mut data,"animation.json".into(),
             br#"{"frames":[{"file":"00000000.png","delay":40},{"file":"00000001.png","delay":60}]}"#,&mut b).unwrap());
         central(&mut data,&directory,&mut b).unwrap();
-        assert_eq!(observe(&mut data,&expected,(1,1),1,4096,4096,&mut b).unwrap()["frames"],2);
+        assert_eq!(observe(&mut data,&expected,(1,1),1,4096,4096,None,&mut b).unwrap()["frames"],2);
+        let row=|id,frame,rgba|json!({"id":id,"frame":frame,"pixelIndex":0,"region":"mark",
+            "actualRestPixel":[0,0],"temporalRestMaterial":true,"maximumAllowedRgbaError":0,
+            "independentVisibleRgba":rgba,"actualRgba":rgba});
+        let mut temporal=json!({"schema":"asterion.native-playback-temporal-paint/1","witnessId":"capture",
+            "materialRegion":"mark","restPixel":[0,0],"minimumOriginalColorChange":64,
+            "independentSourceSha256":"a".repeat(64),"earlier":row("first",0,[255,0,0,255]),
+            "later":row("last",1,[0,255,0,255])});
+        let paint=PlaybackPaint::read(&temporal,(1,1),2,&mut b).unwrap();
+        let observation=observe(&mut data,&expected,(1,1),1,4096,4096,paint,&mut b).unwrap();
+        assert_eq!(observation["temporalPaint"]["actualPaintProbes"][1]["reopenedRgba"],json!([0,255,0,255]));
+        temporal["later"]=row("last",1,[0,0,255,255]);
+        let wrong_pigment=PlaybackPaint::read(&temporal,(1,1),2,&mut b).unwrap();
+        assert!(observe(&mut data,&expected,(1,1),1,4096,4096,wrong_pigment,&mut b).is_err());
         expected[1].1=61;
-        assert!(observe(&mut data,&expected,(1,1),1,4096,4096,&mut b).is_err());
+        assert!(observe(&mut data,&expected,(1,1),1,4096,4096,None,&mut b).is_err());
         expected[1].1=60;
         expected[0].0=[0;32];
-        assert!(observe(&mut data,&expected,(1,1),1,4096,4096,&mut b).is_err());
+        assert!(observe(&mut data,&expected,(1,1),1,4096,4096,None,&mut b).is_err());
     }
 }
