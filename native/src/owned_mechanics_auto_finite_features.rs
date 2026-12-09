@@ -556,6 +556,51 @@ mod future_owned_workflow {
         Ok(())
     }
 
+    #[test]
+    fn terminal_rotating_impact_departure_reopens_actual_source_support_without_new_impulse()->Result<()>{
+        let c=AtomicBool::new(false);
+        for independent in [false,true]{
+            let mut b=Budget::new(1<<29,1<<32);
+            let (mut program,mut input)=proper_carrier_impact_fixture(false,independent);
+            let key=|n,d|json!({"numerator":n,"denominator":d});
+            input["dt"]=json!(1.);input["clock"]["end"]=key(1,1);
+            let arrival=super::super::super::execute(&program,&input,&mut b,&c)?;
+            assert_eq!(arrival["converged"],true);
+            assert_eq!(arrival["state"]["coordinates"],json!([0.]));
+            let terminal=&arrival["segmentFrames"][0]["integration"]["terminalContactImpact"];
+            assert_eq!(terminal["terminalFlightBoundary"],true);
+            assert!((arrival["state"]["velocity"][0].as_f64().unwrap()-2.).abs()<1e-7);
+            assert_eq!(input["constraints"][0]["friction"]["geometryBinding"]["anchors"]["second"]["barycentric"],
+                json!([1.,0.,0.]));
+            input["discoverContactImpact"]=Value::Null;
+            input["state"]=arrival["state"].clone();
+            input["time"]=json!(1.);input["dt"]=json!(0.25);
+            input["clock"]["start"]=key(1,1);input["clock"]["end"]=key(5,4);
+            let departure=super::super::super::execute(&program,&input,&mut b,&c)?;
+            assert_eq!(departure["converged"],true);
+            assert_eq!(departure["residuals"][0]["projectionActive"],false);
+            assert_eq!(departure["constraintGeneralizedImpulse"],json!([0.]));
+            assert!(departure["integration"]["initialContactImpact"].is_null());
+            assert!((departure["state"]["coordinates"][0].as_f64().unwrap()-0.4375).abs()<1e-7);
+            assert_eq!(departure["continuousVerification"]["constraints"][0]["state"],
+                "geometry-only-signed-transient-contact-template");
+            let outgoing=departure["continuousVerification"]["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
+            assert!(outgoing.iter().any(|cell|
+                cell["classification"]=="proved-admitted-exact-separating-material-vertex-face"&&
+                cell["exactZeroSheetEndpoint"]["exactFaceBarycentric"]==json!([0.5,0.25,0.25])));
+            program["operation"]=json!("constrained-step-stage");
+            program["forceSolve"]=json!({"maximumProjectionSweepsPerStage":4});
+            let resumed=super::super::super::execute(&program,&input,&mut b,&c)?;
+            assert_eq!(resumed["state"],"completed");
+            assert_eq!(resumed["solution"]["continuousVerification"],departure["continuousVerification"]);
+            program["operation"]=json!("constrained-step");
+            input["state"]["velocity"]=json!([-2.]);
+            let bad=super::super::super::execute(&program,&input,&mut b,&c);
+            assert!(!bad.is_ok_and(|value|value["converged"]==true));
+        }
+        Ok(())
+    }
+
     fn source_fixture()->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|value:f64|json!({"op":"constant","value":value});

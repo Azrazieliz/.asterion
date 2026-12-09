@@ -140,6 +140,21 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"actual-independent-contact-face-incidence"):
             self.invoke(operation,inputs,contract)
 
+    def test_discovery_catalog_excludes_unselected_transient_rows_not_other_actual_constraints(self):
+        from asterion.owned.mechanical_contact_binding import binding_functions
+        body=Program(R(rows=Call("contact.scope-discovery-catalog",I("/catalog"),I("/discovery"))),binding_functions())
+        contract=ordinary_contract("regression","native-contact-discovery-catalog",["catalog","discovery"],["rows"])
+        def template(name, frame):
+            return {"id":name,"friction":{"frame":{"schema":frame}}}
+        rows=[template("ordinary","asterion.native-co-rotating-deforming-bearing/1"),
+              template("first","asterion.native-proper-carrier-finite-impact/1"),
+              template("second","asterion.native-independent-axial-finite-impact/1"),
+              template("unrelated","asterion.native-proper-carrier-finite-impact/1")]
+        cases=[({"contacts":[{"constraint":"first"},{"constraint":"second"}]},rows[:3]),
+               ({"constraint":"second"},[rows[0],rows[2]]),(None,rows)]
+        for discovery,expected in cases:
+            self.assertEqual(self.invoke(body,{"catalog":rows,"discovery":discovery},contract)["rows"],expected)
+
     def test_native_style_recovers_actual_controlled_affine_parameters(self):
         actual=self.reconstruct("K04",self.style_sources())
         self.assertEqual(actual["state"],"fitted-unaccepted-native-knowledge")

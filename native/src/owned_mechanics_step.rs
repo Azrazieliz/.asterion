@@ -368,6 +368,10 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: actual constraint relation".into())};
         let declared=real(&constraint["compliance"])?;
         let finite=timed.as_ref().and_then(|windows|windows.get(id)).copied();
+        let impact_template=super::cartesian_face_slide::impact_chart(&constraint["friction"])?;
+        if impact_template.is_some()&&finite.is_some(){
+            return Err("E_SCOPE: a signed rotating impact template cannot enroll as a sustained force clock".into());
+        }
         if super::friction::uses_edge_cross_binding(constraint)&&finite.is_none(){
             return Err("E_SCOPE: sustained edge-cross law needs its signed finite load clock".into());
         }
@@ -378,7 +382,7 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
                     constraint,&inputs["collisionGeometry"],&program["collision"],b,c)?{
                     return Err("E_SCOPE: timed XPBD row does not bind the actual signed rigid finite contact".into());
                 }
-            }else if geometry_bound{
+            }else if geometry_bound&&impact_template.is_none(){
                 return Err("E_SCOPE: geometry-bound XPBD row omitted from the signed contact clock roster".into());
             }
         }
@@ -413,25 +417,9 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
                     constraint,&inputs["collisionGeometry"],chart,program,b,c)?);
                 rotating_bearing=true;
             }
-            if let Some(chart)=super::cartesian_face_slide::impact_chart(law)?{
-                if !verify_continuous||finite.is_some()||declared!=0.||compliance!=0.||
-                    !super::friction::independently_admits_boundary(constraint,&inputs["collisionGeometry"],b,c)?{
-                    return Err("E_SCOPE: actual signed proper-carrier impact projection only on its independent verified flight".into());
-                }
-                let geometry=&inputs["collisionGeometry"];
-                let binding=&law["geometryBinding"];
-                let signed=binding["anchors"]["first"]["barycentric"].as_array().filter(|v|v.len()==3)
-                    .ok_or("E_BINDING: original proper-carrier focal weights")?;
-                let weights=[real(&signed[0])?,real(&signed[1])?,real(&signed[2])?];
-                let Some(corner)=weights.iter().position(|v|*v==1.)else{return Err("E_SCOPE: actual proper-carrier finite impact vertex".into());};
-                if weights.iter().enumerate().any(|(i,w)|i!=corner&&*w!=0.){
-                    return Err("E_SCOPE: actual proper-carrier finite impact focal incidence".into());
-                }
-                let original=super::affine_impact::original_signed_finite_corners(geometry,binding,b,c)?;
-                let world=std::array::from_fn(|i|std::array::from_fn(|axis|&original[i/3][i%3][axis]));
-                let carrier=super::collision::admit_native_impact_carrier(world,chart,program,b,c)?;
-                material_normal_gap=super::collision::prepare_fixed_normal_gap(carrier.locals[corner],
-                    [carrier.locals[3],carrier.locals[4],carrier.locals[5]],chart.direction(),program,b,c)?;
+            if impact_template.is_some()&&(!verify_continuous||declared!=0.||compliance!=0.||
+                !super::friction::independently_admits_boundary(constraint,&inputs["collisionGeometry"],b,c)?){
+                return Err("E_SCOPE: signed rotating impact is independently observed transient geometry, never a sustained constraint".into());
             }
             terminal_friction::admits(constraint,inputs,program,b,c)?;
             if terminal_friction::uses(constraint)&&!verify_continuous{
@@ -441,7 +429,7 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         let deforming_edge=super::deforming_edge_transport::EdgeMaterial::read(
             &constraint["friction"],&inputs["collisionGeometry"],b,c)?;
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral,
-            projection_active:finite.unwrap_or(true),material_normal_gap,deforming_edge,rotating_bearing,finite_window:finite.is_some(),finite_transition});
+            projection_active:finite.unwrap_or(true)&&impact_template.is_none(),material_normal_gap,deforming_edge,rotating_bearing,finite_window:finite.is_some(),finite_transition});
     }
     if timed.as_ref().is_some_and(|windows|windows.keys().any(|id|!identities.contains(id))){
         return Err("E_SCOPE: timed XPBD clock references no actual source constraint".into());

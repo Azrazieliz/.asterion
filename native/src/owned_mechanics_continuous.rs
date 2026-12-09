@@ -144,6 +144,17 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut all_proved=true;let mut any_violating=false;
     for(index,constraint)in source.iter().enumerate(){b.charge(1,c)?;if real(&constraint["compliance"])?!=0.{continue;}
         let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: continuous predicate identity")?;let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: continuous predicate relation".into())};
+        if super::cartesian_face_slide::impact_chart(&constraint["friction"])?.is_some(){
+            // Do not treat the event template's seed point or infinite
+            // signed plane as a continuous force/position constraint.
+            // Complete independent swept original geometry still has to
+            // clear every cell, and the impulse is separately authorized.
+            b.reserve(2048+u64::try_from(id.len())?)?;
+            constraints.push(json!({"id":id,"index":index,"kind":constraint["kind"],
+                "expression":copy(&constraint["expression"],b,c)?,"intervals":[],"coverageComplete":true,
+                "parameterScope":null,"state":"geometry-only-signed-transient-contact-template"}));
+            continue;
+        }
         if timed.as_ref().and_then(|windows|windows.get(id)).is_some_and(Option::is_none){
             b.charge(24,c)?;b.reserve(4096+u64::try_from(id.len())?)?;
             let expression=copy(&constraint["expression"],b,c)?;

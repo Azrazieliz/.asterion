@@ -33,7 +33,7 @@ def binding_functions():
         record(point=point,corners=corners,radius=get(var("face"),"/thickness"),selected=get(var("face"),"/source"))))
     fixed_normal=var("edge_normal")
     fixed=compare("ne",fixed_normal,const(None))
-    define("geometry",["geometry","anchors","edge_normal","axial"],bind([
+    define("geometry-with-edge-policy",["geometry","anchors","edge_normal","axial"],bind([
         ("first",call("contact.anchor",geometry,get(var("anchors"),"/first"))),
         ("second",call("contact.anchor",geometry,get(var("anchors"),"/second"))),
         ("independent",require(compare("ne",get(var("first"),"/selected"),get(var("second"),"/selected")),
@@ -51,4 +51,22 @@ def binding_functions():
                 anchors=var("anchors"),frame=const("world"),units=const("m"),
                 normal=branch(fixed,branch(var("axial"),const("oriented-first-cross-second-edge-in-prescribed-axial-frame"),
                     const("oriented-first-cross-second-edge")),const("oriented-second-face"))))))
+    define("geometry",["geometry","anchors"],call("contact.geometry-with-edge-policy",
+        geometry,var("anchors"),const(None),const(False)))
+
+    # Rotating impact rows are one-shot event templates, not sustained
+    # constraints. A discovery child receives exactly the transient rows
+    # named by its signed law. Ordinary rows are NEVER dropped to make
+    # discovery fit: the native solver rejects unsupported simultaneous
+    # constraints instead. With no new discovery, original geometry rows
+    # remain available for separately checked departure from a prior hit.
+    catalog=var("catalog");discovery=var("discovery");row=var("row")
+    schema=get(row,"/friction/frame/schema",None)
+    transient=compare("in",schema,const(["asterion.native-proper-carrier-finite-impact/1",
+        "asterion.native-independent-axial-finite-impact/1"]))
+    named=branch(compare("eq",get(discovery,"/constraint",None),const(None)),
+        map_(get(discovery,"/contacts",[]),"member",get(var("member"),"/constraint")),array(get(discovery,"/constraint")))
+    keep=branch(transient,compare("in",get(row,"/id"),named),const(True))
+    define("scope-discovery-catalog",["catalog","discovery"],branch(
+        compare("eq",discovery,const(None)),catalog,filter_(catalog,"row",keep)))
     return definitions

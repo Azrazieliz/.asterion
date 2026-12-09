@@ -628,6 +628,15 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
                     "tangentFrameRequired":false,"scope":"measured tangent evaluated at exact terminal geometry, not applied over incoming path"}));
                 continue;
             }
+            if super::cartesian_face_slide::impact_chart(law)?.is_some(){
+                if !independently_admits_boundary(normal,&inputs["collisionGeometry"],b,c)?{
+                    return Err("E_BINDING: independently observed original rotating impact template".into());
+                }
+                b.reserve(1024)?;
+                originals.push(json!({"index":index,"id":normal["id"],"independentlyBoundToTriangleGeometry":true,
+                    "tangentFrameRequired":false,"scope":"solver observes finite geometry continuously; material impulse checked only at its actual clock"}));
+                continue;
+            }
             if let Some(chart)=super::cartesian_face_slide::bearing_chart(law)?{
                 b.with_live_scope(|b|super::collision::prepare_rotating_deforming_bearing(
                     normal,&inputs["collisionGeometry"],chart,program,b,c))?;

@@ -982,6 +982,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
         laws.try_reserve_exact(constraints.len())?;active.try_reserve_exact(constraints.len())?;
         directions.try_reserve_exact(constraints.len().checked_mul(3).ok_or("E_LIMIT: actual manifold load channels")?)?;
         for source in constraints{
+            if super::super::cartesian_face_slide::impact_chart(&source["friction"])?.is_some(){continue;}
             let unilateral=match source["kind"].as_str(){Some("nonnegative")=>true,Some("equal")=>false,
                 _=>return Err("E_TYPE: actual unilateral or bilateral manifold relation".into())};
             let compliance=real(&source["compliance"])?;
