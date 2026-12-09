@@ -4122,3 +4122,7 @@ The actual GLB reader still verifies active nodes and exact target
 coordinates. Out-of-grant conversions preserve the native artifact
 instead of substituting altered geometry. Future source checks a
 non-dyadic joined corner, tolerance rejection, and a forged display.
+
+The same proof now runs at the common independent-body conventional
+encoder entry point. An unstitched rational component cannot bypass
+the gate by exporting through its ordinary alternative.

@@ -669,6 +669,13 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
     let max_encoded=size(&scope["maximumEncodedBytes"])?;
     if threshold>0.01||maximum_pairs>16_777_216||max_encoded>64<<20{return Err("E_LIMIT: actual independent body GLB conversion scope".into());}
     let result=b.with_live_scope(|b|->Result<(Value,Value)>{
+        let projection=rational_glb_projection(mesh,scope,b,c)?;
+        if !projection.is_null(){
+            b.reserve(1024)?;
+            if projection["state"]!="directed-exact-rational-to-binary32-body-surface-projection"{
+                return Ok((Value::Null,json!({"state":projection["state"],"exactRationalProjection":projection})));
+            }
+        }
         let mut predicted_shift=0f64;
         for part in parts{
             for id in &part.vertices{
@@ -773,10 +780,12 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
         if !found.is_empty(){
             return Ok((Value::Null,json!({"state":"unavailable-body-glb-reopened-surface-conflict","actualTrianglePair":found[0]})));
         }
-        Ok((artifact,json!({"state":"geometry-only-body-glb-independently-reopened","actualComponents":parts.len(),
+        let mut verification=json!({"state":"geometry-only-body-glb-independently-reopened","actualComponents":parts.len(),
             "actualReopenedTrianglePairsChecked":tested,"maximumWorldCoordinateShiftUpperMetres":worst,
             "preservesActualTriangleOrderAndMetricWorldPositions":true,"verifiedActiveWorldRoots":parts.len(),
-            "certifiesAppearanceOrPhysicalClearance":false})))
+            "certifiesAppearanceOrPhysicalClearance":false});
+        if !projection.is_null(){verification["exactRationalProjection"]=projection;}
+        Ok((artifact,verification))
     })?;
     let ext=crate::native_program::value_bytes(&result.0,b.max_bytes.saturating_sub(b.live_bytes),0)?
         .checked_add(crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)
@@ -788,7 +797,8 @@ fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,
 // endpoint of the conventional conversion. A valid endpoint-only triangle
 // check is not enough to preserve the exact source across rounding.
 fn rational_glb_projection(mesh:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let components=mesh["components"].as_array().ok_or("E_INTEGRITY: stitched exact body components")?;
+    let components=mesh["components"].as_array().ok_or("E_INTEGRITY: exact body components for conventional conversion")?;
+    b.charge(u64::try_from(components.len())?.checked_mul(24).ok_or("E_LIMIT: reopened body rational component discovery")?,c)?;
     if !components.iter().any(|part|part.pointer("/sourceAuthority/rationalRefinement").is_some_and(|v|!v.is_null())){
         return Ok(Value::Null);
     }
@@ -876,14 +886,6 @@ fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicB
     // the same encoder + independent reopened-byte geometry proof. Its
     // source-lineage maps stay with the native result, never with the GLB.
     let result=b.with_live_scope(|b|->Result<(Value,Value)>{
-        let projection=rational_glb_projection(mesh,scope,b,c)?;
-        if !projection.is_null(){
-            b.reserve(1024)?;
-            if projection["state"]!="directed-exact-rational-to-binary32-body-surface-projection"{
-                return Ok((Value::Null,json!({"state":projection["state"],"sourceSurface":"exact-measured-seam",
-                    "exactRationalProjection":projection})));
-            }
-        }
         let components=mesh["components"].as_array().filter(|v|!v.is_empty()&&v.len()<=s.outputs)
             .ok_or("E_INTEGRITY: exact native stitched components for conventional export")?;
         let mut sources=Vec::new();let mut parts=Vec::new();let mut remaining_vertices=s.vertices;let mut remaining_faces=s.faces;
@@ -904,9 +906,7 @@ fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicB
             sources.push(source);
         }
         let (artifact,mut verification)=export(mesh,&parts,&sources,scope,b,c)?;
-        verification["sourceSurface"]=json!("exact-measured-seam");
-        if !projection.is_null(){verification["exactRationalProjection"]=projection;}
-        Ok((artifact,verification))
+        verification["sourceSurface"]=json!("exact-measured-seam");Ok((artifact,verification))
     })?;
     let retained=crate::native_program::value_bytes(&result.0,b.max_bytes.saturating_sub(b.live_bytes),0)?
         .checked_add(crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)
@@ -1047,6 +1047,23 @@ mod tests{
         assert_eq!(receipt["state"],"unavailable-body-glb-exact-rational-coordinate-shift");
         mesh["components"][0]["vertices"][0][0]=json!(0.33333);
         assert!(rational_glb_projection(&mesh,&grant,&mut budget,&c).unwrap_err().to_string().contains("presentation changed"));
+    }
+
+    #[test]
+    fn unstitched_rational_body_cannot_bypass_the_same_conventional_precision_gate(){
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<24,1<<24);
+        let part=json!({"id":"one","frame":"world","units":"m","vertices":[[1./3.,0.,1.],[1.,0.,1.],[0.,1.,1.]],
+            "triangles":[[0,1,2]],"sourceAuthority":{"rationalRefinement":{"schema":"asterion.character-exact-rational-chart-refinement/1",
+                 "completeDirectedShellProof":true,"exactVertices":[{"numerators":["1","0","3"],"denominator":"3"},
+                    {"numerators":["1","0","1"],"denominator":"1"},{"numerators":["0","1","1"],"denominator":"1"}]}}});
+        let mut vertices=3;let mut faces=1;
+        let source=Piece::read("measured-bare-counterpart",0,0,&part,None,vec![0],&json!("world"),
+            &mut vertices,&mut faces,&mut budget,&c).unwrap();
+        let output=Part{piece:0,name:"one".into(),vertices:vec![0,1,2],faces:vec![[0,1,2]],source_local_faces:vec![0],boundary:vec![]};
+        let mut grant=policy()["glb"].clone();grant["maximumCoordinateShiftMetres"]=json!(1e-10);
+        let (artifact,observed)=export(&json!({"components":[part]}),&[output],&[source],&grant,&mut budget,&c).unwrap();
+        assert!(artifact.is_null());
+        assert_eq!(observed["state"],"unavailable-body-glb-exact-rational-coordinate-shift");
     }
 
     #[test]
