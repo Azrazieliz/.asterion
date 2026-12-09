@@ -91,6 +91,24 @@ fn metrics(faces:&[[usize;3]],uv:&[[f64;2]],position:impl Fn(usize)->Point,
     let average=target_area/source_area;let mut ratio=1f64;for value in scales{let relative=value/average;ratio=ratio.max(relative).max(1./relative);}
     if !stretch.is_finite()||!ratio.is_finite(){return Ok(None);}Ok(Some((stretch,ratio)))
 }
+/// Read just the chart's actual native coordinate-lane address. The
+/// address survives in the conventional archive's exact correspondence
+/// extras; presence alone never stands in for decoded accessors.
+pub(super) fn recovered_coordinate_set(component:&Value,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    if component["uvMode"]!="recovered"{return Ok(0);}
+    let charts=array(&component["uvCharts"])?;
+    if charts.is_empty(){return Err("E_EXPORT: recovered atlas chart catalog".into());}
+    let mut chosen=None;
+    for chart in charts{
+        b.charge(16,c)?;
+        let lane=chart.get("uvSet").map(count).transpose()?.unwrap_or(0);
+        if chosen.replace(lane).is_some_and(|prior|prior!=lane){
+            return Err("E_EXPORT: one recovered chart catalog must share its actual coordinate lane".into());
+        }
+    }
+    chosen.ok_or_else(||"E_EXPORT: exact recovered atlas coordinate lane".into())
+}
+
 /// Independent reconstruction of the distortion certificate from decoded
 /// POSITION/TEXCOORD_0/index accessors. Only the exact face address ranges
 /// come from the already matched native chart catalog, never its metrics.
@@ -301,9 +319,27 @@ fn preserve_fields(source:&Value,coordinates:&[[f64;2]],origins:&[Vec<(usize,f64
 }
 
 pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    construct_with_texture_scope(source,mesh,t,p,false,b,c)
+}
+pub(super) fn construct_with_texture_scope(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,retain_bound_primary:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let(charts,mut report)=if mesh.recover_uv{recover(mesh,t,p,b,c)?}else{preserved(mesh,p,b,c)?};
+    let coordinate_set=if retain_bound_primary{
+        // Neither the actual sampler nor the physical appearance changes.
+        // Generate a new nonconflicting atlas lane, beside the original
+        // primary and all original secondary material attribute sets.
+        let original=authored_fields(source)?;
+        let mut candidate=1u32;
+        while original.is_some_and(|sets|sets.contains_key(&candidate.to_string())){
+            b.charge(8,c)?;
+            candidate=candidate.checked_add(1).ok_or("E_LIMIT: available independent atlas coordinate set")?;
+        }
+        candidate
+    }else{0};
     let mut side=1usize;while side.checked_mul(side).ok_or("E_LIMIT: atlas grid extent")?<charts.len(){side+=1;}
     let mut positions=Vec::new();let mut faces=Vec::new();let mut coordinates=Vec::new();let mut normals_=Vec::new();let mut weights=Vec::new();let mut joints=Vec::new();
+    let mut original_primary=Vec::new();
+    if retain_bound_primary{b.reserve(bytes(p.output_vertices,16)?)?;}
     let mut topology_vertices=Vec::new();let mut uv_vertices=Vec::new();let mut uv_vertex_ids=BTreeMap::new();let mut origins=Vec::new();let mut ancestry=Vec::new();let mut labels=Vec::new();let mut face_materials=Vec::new();let mut chart_records=Vec::new();
     for(i,chart)in charts.iter().enumerate(){let mut mapped=BTreeMap::new();let mut face_ids=Vec::new();let first_face=faces.len();
         for(&source_face,local_face)in chart.faces.iter().zip(&chart.triangles){let mut face=[0usize;3];
@@ -315,6 +351,7 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
                     let packed=if mesh.recover_uv{[(uv[0]*(1.-2.*p.padding)+p.padding+(i%side)as f64)/side as f64,
                         (uv[1]*(1.-2.*p.padding)+p.padding+(i/side)as f64)/side as f64]}else{uv};
                     positions.push(source.position);coordinates.push(packed);normals_.push(normal);topology_vertices.push(vertex);origins.push(source.sources.clone());
+                    if retain_bound_primary{original_primary.push(source.uv);}
                     let next=uv_vertex_ids.len();uv_vertices.push(*uv_vertex_ids.entry((i,vertex)).or_insert(next));
                     if !source.weights.is_empty(){joints.push(source.weights.keys().copied().collect::<Vec<_>>());weights.push(source.weights.values().copied().collect::<Vec<_>>());}
                     mapped.insert(key,index);index
@@ -322,7 +359,7 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
             }
             faces.push(face);face_ids.push(source_face);ancestry.push(mesh.faces[source_face].sources.clone());labels.push(mesh.faces[source_face].label.clone());face_materials.push(mesh.faces[source_face].material);
         }
-        chart_records.push(json!({"index":i,"firstFace":first_face,"faceCount":face_ids.len(),"sourceFaces":face_ids,"sourceVertices":chart.vertices,
+        chart_records.push(json!({"index":i,"uvSet":coordinate_set,"firstFace":first_face,"faceCount":face_ids.len(),"sourceFaces":face_ids,"sourceVertices":chart.vertices,
             "sourceBoundary":chart.boundary.iter().map(|j|chart.vertices[*j]).collect::<Vec<_>>(),"solver":chart.solver,"solverIterations":chart.iterations,"actualSolverResidual":chart.residual,
             "maximumConformalStretch":if mesh.recover_uv{json!(chart.stretch)}else{Value::Null},"maximumAreaRatio":if mesh.recover_uv{json!(chart.area_ratio)}else{Value::Null}}));
     }
@@ -337,7 +374,19 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
         if !overlaps.is_empty(){return Err("E_UV: actual packed atlas overlaps".into());}report["packedPairChecks"]=json!(tested);}
     for face in &faces{let points=face.map(|v|coordinates[v]);let direction=crate::native_geometry::orientation_2d(points,b,c)?;
         if direction==std::cmp::Ordering::Equal||(mesh.recover_uv||p.positive_uv)&&direction!=std::cmp::Ordering::Greater{return Err("E_UV: actual packed triangle orientation".into());}}
-    let transferred=preserve_fields(source,&coordinates,&origins,b,c)?;
+    let primary=if retain_bound_primary{&original_primary}else{&coordinates};
+    let mut transferred=preserve_fields(source,primary,&origins,b,c)?;
+    if retain_bound_primary{
+        b.reserve(bytes(coordinates.len(),192)?.checked_add(256).ok_or("E_LIMIT: independent recovered atlas coordinate records")?)?;
+        let fields=transferred.get_or_insert_with(||Value::Object(serde_json::Map::new()));
+        let lanes=fields.as_object_mut().ok_or("E_INVARIANT: actual native UV lane catalog")?;
+        if lanes.insert(coordinate_set.to_string(),json!(coordinates)).is_some(){
+            return Err("E_CONFLICT: recovered atlas may not replace an actual source texture lane".into());
+        }
+        report["originalTextureCoordinatesRetained"]=json!(true);
+        report["recoveredUvSet"]=json!(coordinate_set);
+        report["materialsResampled"]=json!(false);
+    }
     let mut result=source.clone();
     if let Some(fields)=transferred{
         let map=result.as_object_mut().ok_or("E_TYPE: editable surface object")?;
@@ -346,7 +395,7 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
     }
     if !source["uvs"].is_null(){result.as_object_mut().ok_or("E_TYPE: editable surface object")?.remove("uvs");}
     if !source["faceMaterials"].is_null(){result["faceMaterials"]=json!(face_materials);}
-    result["vertices"]=json!(positions);result["triangles"]=json!(faces);result["uv"]=json!(coordinates);result["normals"]=json!(normals_);
+    result["vertices"]=json!(positions);result["triangles"]=json!(faces);result["uv"]=json!(primary);result["normals"]=json!(normals_);
     result["weights"]=json!(weights);result["joint_indices"]=json!(joints);result["topologyVertices"]=json!(topology_vertices);result["topologyFaces"]=json!(packed_ids);result["uvVertices"]=json!(uv_vertices);
     result["sourceVertexWeights"]=json!(origins);result["sourceFaces"]=json!(ancestry);result["faceLabels"]=json!(labels);result["uvCharts"]=json!(chart_records);
     result["uvMode"]=json!(if mesh.recover_uv{"recovered"}else{"preserved"});

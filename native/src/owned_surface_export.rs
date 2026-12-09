@@ -1015,7 +1015,14 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 vertex_base=vertex_base.checked_add(mesh.vertices.len()).ok_or("E_LIMIT: decoded scene topology extent")?;
                 scene_domains.push(decoded_domain(&mesh,&topology,first,scene_triangles.len(),b,c)?);
             }
-            let coordinate_uv=array(&part["uv"])?;let uv_ids=array(&component["uvVertices"])?;
+            let coordinate_set=uv::recovered_coordinate_set(component,b,c)?;
+            let coordinate_uv=if coordinate_set==0{array(&part["uv"])?}else{
+                let name=coordinate_set.to_string();
+                let actual=part["texcoords"].get(&name)
+                    .ok_or("E_EXPORT: actual decoded auxiliary recovered UV accessor is absent")?;
+                array(actual)?
+            };
+            let uv_ids=array(&component["uvVertices"])?;
             if uv_ids.len()!=coordinate_uv.len(){return Err("E_EXPORT: actual UV seam identity extent".into());}
             let mut unique=BTreeMap::new();for(i,id)in uv_ids.iter().enumerate(){let id=count(id)?;
                 if let Some(previous)=unique.insert(id,coordinate_uv[i].clone()){if previous!=coordinate_uv[i]{return Err("E_EXPORT: one retained UV vertex acquired inconsistent coordinates".into());}}}
@@ -1067,7 +1074,9 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             let uv_distortion=if component["uvMode"]=="recovered"{
-                uv::observe_decoded_distortion(component,positions,coordinate_uv,&indices,&p,b,c)?
+                let mut observed=uv::observe_decoded_distortion(component,positions,coordinate_uv,&indices,&p,b,c)?;
+                observed["actualDecodedTexcoordSet"]=json!(coordinate_set);
+                observed
             }else{Value::Null};
             b.reserve(crate::native_program::value_bytes(&uv_distortion,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let component_id=component["id"].as_str().ok_or("E_TYPE: exact final decoded component")?;

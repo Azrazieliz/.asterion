@@ -254,15 +254,22 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
             for face in &mesh.faces{
                 b.charge(1,c)?;if let Some(index)=face.material{used.insert(index);}
             }
+            let mut retain_bound_primary=false;
             for index in used{
                 b.charge(48,c)?;
                 let material=array(&asset["materials"])?.get(index).ok_or("E_SCOPE: actual native material index during geometry preparation")?;
                 let texture_fields=b.with_live_scope(|b|texture_field_scope(material,b,c))?;
                 let binding_storage=bytes(texture_fields.len(),64)?;b.reserve(binding_storage)?;
-                if mesh.recover_uv&&texture_fields.contains(&0){
-                    return Err("E_UNAVAILABLE: recovering a texture-bound primary UV field requires actual texture rebaking; preserve mode transports the source atlas".into());
-                }
                 let authored=uv::authored_fields(component)?;
+                if texture_fields.contains(&0){
+                    let has_original=component.get("uv").is_some_and(|v|!v.is_null())
+                        ||component.get("uvs").is_some_and(|v|!v.is_null())
+                        ||authored.is_some_and(|m|m.contains_key("0"));
+                    if !has_original{
+                        return Err("E_BINDING: an actual source material has no authored primary UV lane".into());
+                    }
+                    retain_bound_primary|=mesh.recover_uv;
+                }
                 for &set in &texture_fields{
                     if set!=0&&authored.is_none_or(|fields|!fields.contains_key(&set.to_string())){
                         return Err("E_BINDING: actual source material has no corresponding authored UV lane".into());
@@ -274,7 +281,7 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
             let actual=topology(&mesh,&local,b,c)?;declared_topology(&mesh,&actual)?;let collision=intersections(&mesh,&local,b,c)?;
             if collision["complete"]!=true{return Err(format!("E_GEOMETRY: retopology introduced actual self-intersection: {collision}").into());}
             let solid_observation=solid_nesting::observe(&mesh,&actual,matching[0],local.pairs,b,c)?;
-            let(mut part,atlas)=uv::construct(component,&mesh,&actual,&local,b,c)?;
+            let(mut part,atlas)=uv::construct_with_texture_scope(component,&mesh,&actual,&local,retain_bound_primary,b,c)?;
             part["surfaceFeatures"]=json!(mesh.features.iter().map(|(edge,kinds)|json!({"vertices":edge,"kinds":kinds})).collect::<Vec<_>>());
             reports.push(json!({"component":id,"before":before,"after":topology_value(&actual),"remeshing":remeshing,"atlas":atlas,"selfIntersection":collision,"nestedMaterialBoundary":solid_observation,
                 "surfaceDeviationBound":mesh.deviation,"sourceVertexCount":array(&component["vertices"])?.len(),"sourceFaceCount":array(&component["triangles"])?.len(),
@@ -309,8 +316,8 @@ pub(crate) fn verify_export_materials_with_uv(expected:&Value,decoded:&Value,uv:
 
 
 /// Native authored descriptors, retained conventional textureInfo and
-/// extensions all carry actual coordinate dependencies; the primary UV field
-/// may not be rewritten unless no authored sampler addresses it.
+/// extensions all carry actual coordinate dependencies. A recovered chart
+/// can occupy another lane when actual material samplers own the primary.
 fn texture_field_scope(material:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeSet<u32>>{
     fn walk(value:&Value,depth:usize,b:&mut Budget,c:&AtomicBool,out:&mut BTreeSet<u32>)->Result<()>{
         if depth>64{return Err("E_LIMIT: original material texture dependency depth".into());}
@@ -340,7 +347,7 @@ mod authored_texture_atlas_tests{
     #[test]
     fn material_partitions_and_bound_secondary_atlases_survive_actual_subdivision(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let source=json!({"joints":[],"materials":[
+        let source=json!({"joints":[],"lengthUnit":"m","frame":"metered","materials":[
             {"id":"canvas","base_color":[1.,1.,1.,1.],"baseTexture":{"shape":[1,1,4],"values":[200,100,35,255],"uvSet":1}},
             {"id":"paint","base_color":[1.,1.,1.,1.],"emissiveTexture":{"shape":[1,1,4],"values":[35,100,200,255],"texCoord":1}}],
             "components":[{"id":"panel","vertices":[[0.,0.,0.],[2.,0.,0.],[2.,1.,0.],[0.,1.,0.]],
@@ -358,7 +365,9 @@ mod authored_texture_atlas_tests{
             "minimumFaceNormalCosine":0.5,"creaseCosine":0.7,"maximumSkinWeightChange":0.25,"minimumFlipImprovement":0.0,
             "uvTolerance":1e-6,"uvSolverTolerance":1e-6,"maximumConformalStretch":10.,"maximumAreaRatio":10.,
             "maximumSeamLength":100.,"maximumSeamEdges":32,"atlasPadding":0.01,"requireTargetBand":false,
-            "requireUniqueUV":false,"requirePositiveUV":false});
+            "requireUniqueUV":false,"requirePositiveUV":false,
+            "maximumEditTrials":16,"exportEditRatio":0.0001,"maximumExportCoordinateError":1e-6,
+            "maximumExportNormalError":1e-6,"maximumExportUVError":1e-6,"maximumExportWeightError":1e-6});
         let prepared=prepare(&source,&requirement,&policy,&mut b,&c).unwrap();
         let asset=&prepared["asset"];let panel=&asset["components"][0];
         let midpoint=panel["sourceVertexWeights"].as_array().unwrap().iter().position(|v|*v==json!([[0,0.5],[1,0.5]])).unwrap();
@@ -382,7 +391,40 @@ mod authored_texture_atlas_tests{
         assert!(prepare(&unbound,&requirement,&policy,&mut b,&c).unwrap_err().to_string().contains("authored UV lane"));
         requirement["components"][0]["uvMode"]=json!("recover");
         let mut primary=source.clone();
-        primary["materials"][0]["baseTexture"]["uvSet"]=json!(0);
-        assert!(prepare(&primary,&requirement,&policy,&mut b,&c).unwrap_err().to_string().contains("texture rebaking"));
+        primary["materials"][0]["baseTexture"]=json!({"uvSet":0,"shape":[2,2,4],
+            "values":[200,100,35,255,255,20,71,255,32,55,89,255,200,101,28,255]});
+        // The existing source texture chart is intentionally mirrored. A
+        // new positively oriented geometry atlas must not rewrite this
+        // expressive choice, sampler, image, or the independent texcoord 1.
+        primary["components"][0]["uv"]=json!([[1.,0.],[0.,0.],[0.,1.],[1.,1.]]);
+        let prepared=prepare(&primary,&requirement,&policy,&mut b,&c).unwrap();
+        let recovered=&prepared["asset"];let panel=&recovered["components"][0];
+        let midpoint=panel["sourceVertexWeights"].as_array().unwrap().iter().position(|v|*v==json!([[0,0.5],[1,0.5]])).unwrap();
+        assert_eq!(panel["uv"][midpoint],json!([0.5,0.]));
+        assert_eq!(panel["texcoords"]["1"][midpoint],json!([0.5,0.25]));
+        assert!(panel["texcoords"]["2"].is_array());
+        assert_eq!(panel["uvCharts"][0]["uvSet"],2);
+        assert_eq!(recovered["materials"],primary["materials"]);
+        assert_eq!(prepared["components"][0]["atlas"]["materialsResampled"],false);
+        for (index,origins) in panel["sourceVertexWeights"].as_array().unwrap().iter().enumerate(){
+            let origins=origins.as_array().unwrap();
+            if origins.len()==1{
+                let original=origins[0][0].as_u64().unwrap()as usize;
+                assert_eq!(panel["uv"][index],primary["components"][0]["uv"][original]);
+            }
+        }
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":recovered}),&mut b,&c).unwrap();
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&c).unwrap();
+        let check=verify_export(recovered,&decoded,&requirement,&policy,&mut b,&c).unwrap();
+        assert_eq!(check["components"][0]["decodedUvDistortion"]["actualDecodedTexcoordSet"],2);
+        assert_eq!(check["materialObservation"]["nativeTexturesDecodedAndCompared"],2);
+        for primitive in decoded["parts"].as_array().unwrap(){
+            assert_eq!(primitive["texcoords"]["0"][midpoint],json!([0.5,0.]));
+            assert_eq!(primitive["texcoords"]["1"][midpoint],json!([0.5,0.25]));
+            assert!(primitive["texcoords"]["2"].is_array());
+        }
+        let mut missing=primary;
+        missing["components"][0].as_object_mut().unwrap().remove("uv");
+        assert!(prepare(&missing,&requirement,&policy,&mut b,&c).unwrap_err().to_string().contains("no authored primary UV lane"));
     }
 }
