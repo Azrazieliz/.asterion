@@ -66,6 +66,96 @@ pub(super) fn solve(matrix:&[f64],demand:&[f64],tolerance:f64,b:&mut Budget,c:&A
     result
 }
 
+fn symmetric_entry(matrix:&[f64],n:usize,i:usize,j:usize)->super::interval::Range{
+    use super::interval::Range;
+    let a=matrix[i*n+j];let z=matrix[j*n+i];
+    if a==z{Range::exact(a)}else{Range::exact(a).mul(Range::exact(0.5)).add(Range::exact(z).mul(Range::exact(0.5)))}
+}
+
+/// Verify positive definiteness of the actual matrix's symmetric part.
+/// This establishes uniqueness of an exact complementarity solution where
+/// it exists; it does not itself accept the numerically proposed impulses.
+fn strongly_monotone(matrix:&[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    use super::interval::Range;
+    let mut dominant=true;
+    for i in 0..n{
+        let mut radius=Range::exact(0.);
+        for j in 0..n{
+            b.charge(32,c)?;
+            if i==j{continue;}
+            let bound=symmetric_entry(matrix,n,i,j);
+            if !bound.defined{return Ok(false);}
+            radius=radius.add(Range::exact(bound.low.abs().max(bound.high.abs())));
+        }
+        dominant&=radius.defined&&matrix[i*n+i]>radius.high;
+    }
+    if dominant{return Ok(true);}
+    b.with_live_scope(|b|{
+        let cells=n.checked_mul(n).ok_or("E_LIMIT: actual coupled normal pivot order")?;
+        b.reserve(bytes(cells,std::mem::size_of::<Range>())?)?;
+        let mut schur=Vec::new();schur.try_reserve_exact(cells)?;
+        for i in 0..n{for j in 0..n{b.charge(32,c)?;schur.push(symmetric_entry(matrix,n,i,j));}}
+        for k in 0..n{
+            let d=schur[k*n+k];
+            if !d.defined||d.low<=0.{return Ok(false);}
+            for i in k+1..n{for j in k+1..=i{
+                b.charge(96,c)?;
+                let corrected=schur[i*n+j].sub(schur[i*n+k].mul(schur[j*n+k]).div(d));
+                if !corrected.defined{return Ok(false);}
+                schur[i*n+j]=corrected;schur[j*n+i]=corrected;
+            }}
+        }
+        Ok(true)
+    })
+}
+
+pub(super) fn solve_admitted(matrix:&[f64],demand:&[f64],tolerance:f64,iterations:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    use super::interval::Range;
+    let n=demand.len();
+    if n<=8{return solve(matrix,demand,tolerance,b,c);}
+    if iterations==0||matrix.len()!=n.checked_mul(n).ok_or("E_LIMIT: actual coupled impact matrix")?
+        ||tolerance<=0.||!tolerance.is_finite(){
+        return Err("E_TYPE: complete admitted large simultaneous impact system".into());
+    }
+    for values in matrix.chunks(1024){
+        b.charge(u64::try_from(values.len())?,c)?;
+        if values.iter().any(|v|!v.is_finite()){return Err("E_TYPE: actual finite coupled normal matrix".into());}
+    }
+    b.charge(u64::try_from(n)?,c)?;
+    if demand.iter().any(|v|!v.is_finite()){return Err("E_TYPE: actual finite coupled normal demand".into());}
+    let result=b.with_live_scope(|b|->Result<Vec<f64>>{
+        if !strongly_monotone(matrix,n,b,c)?{
+            return Err("E_UNIDENTIFIED: large simultaneous contact loads lack a directed uniqueness certificate".into());
+        }
+        b.reserve(bytes(n,64)?)?;
+        let mut loads=vec![0.;n];
+        for _ in 0..iterations{
+            for i in 0..n{
+                let mut other=0.;
+                b.charge(u64::try_from(n)?.checked_mul(12).ok_or("E_LIMIT: numerical coupled impact sweep")?,c)?;
+                for j in 0..n{if j!=i{other+=matrix[i*n+j]*loads[j];}}
+                let proposed=(demand[i]-other)/matrix[i*n+i];
+                if !proposed.is_finite(){return Err("E_NUMERIC: unresolved projected coupled normal load".into());}
+                loads[i]=proposed.max(0.);
+            }
+            // Do not accept a small iterate change. Independently enclose
+            // every residual on the actual matrix and authored tolerance.
+            let mut ok=true;
+            for i in 0..n{
+                b.charge(u64::try_from(n)?.checked_mul(64).ok_or("E_LIMIT: directed coupled impact residual work")?,c)?;
+                let mut residual=Range::exact(-demand[i]);
+                for j in 0..n{residual=residual.add(Range::exact(matrix[i*n+j]).mul(Range::exact(loads[j])));}
+                ok&=residual.defined&&residual.low>=-tolerance&&
+                    (loads[i]==0.||residual.high<=tolerance);
+            }
+            if ok{return Ok(loads);}
+        }
+        Err("E_UNIDENTIFIED: simultaneous normal impact did not certify within its signed sweep grant".into())
+    })?;
+    b.reserve(bytes(result.capacity(),8)?)?;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod fixtures{
     use super::*;
@@ -78,4 +168,28 @@ mod fixtures{
         assert_eq!(partial,vec![1.5,0.]);
         assert!(solve(&[1.,1.,1.,1.],&[1.,1.],1e-10,&mut b,&c).is_err());
     }
+    #[test]
+    fn more_than_eight_nonorthogonal_normal_loads_resolve_without_enumerating_partitions()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let n=12usize;
+        let mut tridiagonal=vec![0.;n*n];
+        for i in 0..n{
+            tridiagonal[i*n+i]=4.;
+            if i>=1{tridiagonal[i*n+i-1]=1.;}
+            if i+1<n{tridiagonal[i*n+i+1]=1.;}
+        }
+        let expected=(0..n).map(|i|if i%2==0{1.}else{0.}).collect::<Vec<_>>();
+        let rhs=(0..n).map(|i|if i%2==0{4.}else if i+1==n{0.}else{1.}).collect::<Vec<_>>();
+        assert_eq!(solve_admitted(&tridiagonal,&rhs,1e-10,32,&mut b,&c)?,expected);
+        // I + all-ones is strictly positive although every row fails
+        // diagonal dominance. Its only all-positive analytic load is 1.
+        let mut coupled=vec![1.;n*n];
+        for i in 0..n{coupled[i*n+i]=2.;}
+        let result=solve_admitted(&coupled,&vec![(n+1)as f64;n],1e-9,4096,&mut b,&c)?;
+        assert!(result.iter().all(|v|(v-1.).abs()<1e-8));
+        assert!(solve_admitted(&vec![1.;n*n],&vec![1.;n],1e-9,4096,&mut b,&c).is_err());
+        assert!(solve_admitted(&coupled,&vec![(n+1)as f64;n],1e-9,1,&mut b,&c).is_err());
+        Ok(())
+    }
+
 }

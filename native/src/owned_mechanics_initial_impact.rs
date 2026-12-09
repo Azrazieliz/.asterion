@@ -182,7 +182,7 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             return Err("E_SCOPE: independently admitted Cartesian momentum impact".into());
         }
         let requests=if single{std::slice::from_ref(law)}else{
-            law["contacts"].as_array().filter(|v|(2..=8).contains(&v.len())).map(Vec::as_slice)
+            law["contacts"].as_array().filter(|v|v.len()>=2&&(!coulomb_manifold||v.len()<=8)).map(Vec::as_slice)
                 .ok_or("E_LIMIT: actual bounded simultaneous impact contact set")?
         };
         let original=expression::State{coordinates:position,velocity,time:Some(time)};
@@ -216,8 +216,10 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             return Err("E_EVIDENCE: an initial impact requires actual approaching material motion".into());
         }
         let n=verified.len();
-        let mut matrix=Vec::new();matrix.try_reserve_exact(n*n)?;
-        let mut target=Vec::new();
+        let order=n.checked_mul(n).ok_or("E_LIMIT: actual coupled contact Gram order")?;
+        b.reserve(bytes(order,8)?.checked_add(bytes(n,64)?).ok_or("E_LIMIT: actual impact matrix and demand")?)?;
+        let mut matrix=Vec::new();matrix.try_reserve_exact(order)?;
+        let mut target=Vec::new();target.try_reserve_exact(n)?;
         for row in &verified{
             target.push(-row.rate-row.restitution*row.rate.min(0.));
             for column in &verified{
@@ -240,7 +242,9 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 [target[0],normal.inverse_mass],original,&mut after,&metric,program,b,c)?;
             (vec![load],vec![Some(tangent)])
         }else{
-            let impulses=complementarity::solve(&matrix,&target,speed_tolerance,b,c)?;
+            let iterations=if target.len()>8{size(&program["maximumIterations"])?}else{1};
+            let impulses=complementarity::solve_admitted(&matrix,&target,
+                if target.len()>8{speed_tolerance*0.25}else{speed_tolerance},iterations,b,c)?;
             if !impulses.iter().any(|v|*v>0.){
                 return Err("E_EVIDENCE: actual initial contact does not require a compressive impulse".into());
             }

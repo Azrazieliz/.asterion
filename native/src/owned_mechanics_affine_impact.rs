@@ -840,7 +840,7 @@ fn exact_interior_clock(start:&Value,end:&Value,gap:BigInt,rate:BigInt,b:&mut Bu
 }
 fn first_clock<'a,'b>(candidates:&'a [(Value,&'b Value)],b:&mut Budget,c:&AtomicBool)->Result<Option<(&'a Value,Vec<&'b Value>)>>{
     let mut selection:Option<(&Value,crate::operative::contracts::Rational)>=None;
-    let mut active=Vec::new();active.try_reserve_exact(candidates.len())?;
+    let mut active=Vec::new();b.reserve(bytes(candidates.len(),16)?)?;active.try_reserve_exact(candidates.len())?;
     for (clock,request) in candidates{
         b.charge(64,c)?;
         let rational=cycle::rational(clock)?;
@@ -1012,8 +1012,8 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let clock=&inputs["clock"];
     if cycle::rational(&clock["start"])?.numerator<0{return Err("E_CLOCK: nonnegative automatic impact clock".into());}
     let requests=if single{std::slice::from_ref(law)}else{
-        law["contacts"].as_array().filter(|v|(2..=8).contains(&v.len())).map(Vec::as_slice)
-            .ok_or("E_SCOPE: at most eight enrolled contacts for automatic affine impact")?
+        law["contacts"].as_array().filter(|v|v.len()>=2).map(Vec::as_slice)
+            .ok_or("E_SCOPE: actual finite signed contact discovery roster")?
     };
     let constraints=inputs["constraints"].as_array().filter(|v|v.len()==requests.len())
         .ok_or("E_SCOPE: exact enrolled rigid relation catalog for automatic affine impact")?;
@@ -1023,6 +1023,13 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     let mut staged=Vec::new();let mut ids=std::collections::BTreeSet::new();
     b.reserve(bytes(requests.len(),512)?)?;
+    let mut catalog=std::collections::BTreeMap::new();
+    for row in constraints{
+        b.charge(64,c)?;
+        let key=row["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact signed finite barrier identity")?;
+        if catalog.insert(key,row).is_some(){return Err("E_BINDING: repeated signed finite barrier identity".into());}
+    }
+
     for request in requests{
         b.charge(64,c)?;
         let id=request["constraint"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_BINDING: exact automatic impact relation identity")?;
@@ -1030,10 +1037,9 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             (multi&&request.as_object().is_none_or(|v|v.len()!=2)){
             return Err("E_BINDING: unique automatic impact relation and actual material restitution".into());
         }
-        let mut matched=constraints.iter().filter(|r|r["id"]==id);
-        let bound=matched.next().ok_or("E_BINDING: actual signed affine contact relation")?;
+        let bound=*catalog.get(id).ok_or("E_BINDING: actual signed affine contact relation")?;
         let coefficient=real(&bound["friction"]["coefficient"])?;
-        if matched.next().is_some()||bound["kind"]!="nonnegative"||real(&bound["compliance"])?!=0.||
+        if bound["kind"]!="nonnegative"||real(&bound["compliance"])?!=0.||
             (coulomb&&coefficient<=0.)||(!coulomb&&coefficient!=0.)||
             !super::friction::independently_admits_boundary(bound,&inputs["collisionGeometry"],b,c)?{
             return Err("E_SCOPE: affine event needs actual independently signed finite surface relations".into());

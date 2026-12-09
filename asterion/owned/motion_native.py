@@ -189,12 +189,18 @@ def mechanical_schema(limits):
         object_schema({"schema":{"const":"asterion.native-initial-frictionless-contact-impact/1"},**impact_contact,**impact_admission}),
         object_schema({"schema":{"const":"asterion.native-initial-coulomb-contact-impact/1"},**impact_contact,**impact_admission}),
         object_schema({"schema":{"const":"asterion.native-initial-frictionless-impact-manifold/1"},
-                       "contacts":arr(object_schema(impact_contact),8,2),**impact_admission}),
+                       "contacts":arr(object_schema(impact_contact),limits["constraints"],2),**impact_admission}),
         object_schema({"schema":{"const":"asterion.native-initial-coulomb-impact-manifold/1"},
                        "contacts":arr(object_schema(impact_contact),8,2),**impact_admission}),
     ]}
     step["properties"]["boundaryContactImpact"]=schema["properties"]["initialContactImpact"]
-    step["properties"]["discoverContactImpact"]=schema["properties"]["initialContactImpact"]
+    from copy import deepcopy
+    discovery=deepcopy(schema["properties"]["initialContactImpact"])
+    for arm in discovery["oneOf"]:
+        contacts=arm["properties"].get("contacts")
+        if contacts is not None:
+            contacts["maxItems"]=limits["constraints"]
+    step["properties"]["discoverContactImpact"]=discovery
     return schema
 
 

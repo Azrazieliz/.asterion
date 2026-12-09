@@ -5639,3 +5639,20 @@ mark must be visible and outside the permitted edit/transition mask;
 the exhaustive RGBA protection comparison applies to both decoded exports.
 This remains the E04 half, not photographic/creative qualification or a
 complete E01-to-E04 WP09 result. Future case schema: `asterion.e04-d24-native-artwork-readback/2`.
+
+### Larger signed contact event rosters and simultaneous normal loads
+
+E04 no longer conflates the full signed roster of potential collision
+events with the simultaneously active subset at the earliest exact
+boundary. Discovery evaluates each enrolled finite relation and indexes
+authority by actual identity under the same resource limits. A normal
+simultaneous subset beyond eight now uses a bounded projected solve:
+directed Gershgorin or Schur-pivot enclosures first establish strict
+monotonicity, then directed componentwise residuals verify the computed
+candidate before the existing independent actual momentum and geometric
+boundary checks. Rank-ambiguous larger systems remain unproved; the small
+exact active-set and separately scoped Coulomb paths remain intact. The
+future 12-contact authored fixture includes inactive contacts, fully
+coupled positive pivots, a nonunique counterexample and exhausted work.
+This is source-only; it does not resolve general mixed/frictional impacts
+or algebraic clocks that are not admitted by the exact source representation.
