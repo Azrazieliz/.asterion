@@ -8,10 +8,12 @@ use super::*;
 use crate::native_geometry::{orientation_2d,orientation_3d,shell_orientation,Point,Triangle};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap,BTreeSet};
+#[path="owned_mechanics_fluid_particle_occupancy.rs"]mod occupancy;
 
 pub(super) struct Proof{
     datum:f64,volume:Range,maximum_head_error:f64,
     vertices:usize,faces:usize,face_ids:Vec<usize>,head_bound:Option<Range>,
+    triangles:Vec<Triangle>,resident_column:Option<occupancy::Column>,original_clip:Option<Range>,
 }
 // The prescribed vertical-axis screw has an exact rational unit-circle
 // parameter u = gain*t² (t is the original rational native clock). Every
@@ -194,7 +196,7 @@ impl Proof{
         let alleged=array(&geometry["vertices"])?;
         let source_faces=array(&geometry["triangles"])?;
         let geometry_max=size(&policy["maximumDisplacedSolidFaces"])?;
-        let (volume,vertices,face_ids)=b.with_live_scope(|b|{
+        let (volume,vertices,face_ids,triangles)=b.with_live_scope(|b|{
             let mut locations=BTreeMap::new();
             for (at,q) in bindings.iter().enumerate(){
                 b.charge(18,c)?;
@@ -304,19 +306,45 @@ impl Proof{
             }}
             if shell_orientation(&triangles,b,c)?!=Ordering::Greater{return Err("E_EVIDENCE: actual immersed solid oriented enclosed volume".into());}
             let volume=volume(&triangles,b,c)?;
-            Ok::<_,Box<dyn std::error::Error>>((volume,points.len(),ids.into_iter().collect::<Vec<_>>()))
+            Ok::<_,Box<dyn std::error::Error>>((volume,points.len(),ids.into_iter().collect::<Vec<_>>(),triangles))
         })?;
-        b.reserve(bytes(face_ids.len(),24)?.checked_add(512).ok_or("E_LIMIT: resident immersed solid receipt")?)?;
+        b.reserve(bytes(face_ids.len(),24)?.checked_add(bytes(triangles.len(),128)?).and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: resident immersed solid receipt and replay mesh")?)?;
         if volume.high>max_volume{return Err("E_SCOPE: actual independently recovered immersed volume exceeds declaration".into());}
-        Ok(Self{datum,volume,maximum_head_error,vertices,faces:face_ids.len(),face_ids,head_bound:None})
+        Ok(Self{datum,volume,maximum_head_error,vertices,faces:face_ids.len(),face_ids,head_bound:None,triangles,resident_column:None,original_clip:None})
     }
-    pub(super) fn locate(&mut self,spacing:[f64;2])->Result<()>{
+    pub(super) fn locate(&mut self,origin:[f64;2],spacing:[f64;2],axes:[usize;2],cell:[usize;2],
+        b:&mut Budget,c:&AtomicBool)->Result<()>{
         let e=Range::exact;
         let area=e(spacing[0]).mul(e(spacing[1]));
         let gain=self.volume.div(area);
         if !gain.defined||gain.low<=0.{return Err("E_NUMERIC: actual finite-volume cross section of resident solid".into());}
         self.head_bound=Some(gain);
+        let extents=std::array::from_fn(|i|{
+            let centre=origin[i]+cell[i]as f64*spacing[i];
+            [centre-0.5*spacing[i],centre+0.5*spacing[i]]
+        });
+        let column=occupancy::Column{axes,extents};
+        let maximum_error=(area.mul(e(self.maximum_head_error))).low;
+        if !maximum_error.is_finite()||maximum_error<=0.{return Err("E_BINDING: actual original solid occupancy error grant".into());}
+        let clipped=b.with_live_scope(|b|->Result<Range>{
+            occupancy::partition(&self.triangles,&[column],self.volume,maximum_error,b,c)?
+                .first().copied().ok_or_else(||"E_BINDING: actual resident source solid must produce a clipped pressure column".into())
+        })?;
+        self.original_clip=Some(clipped);
+        self.resident_column=Some(column);
         self.represented_bed(self.datum)?;
+        Ok(())
+    }
+    pub(super) fn verify_swept_volume(&self,axis:usize,position:Range,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let col=self.resident_column.ok_or("E_BINDING: independently clipped native resident liquid column")?;
+        let gain=self.head_bound.ok_or("E_BINDING: independently observed native resident solid volume")?;
+        let area=self.volume.div(gain);
+        let cap=area.mul(Range::exact(self.maximum_head_error));
+        let occupied=occupancy::swept(&self.triangles,col,axis,position,b,c)?;
+        let error=occupied.sub(self.volume);
+        if !cap.defined||!error.defined||error.low< -cap.low||error.high>cap.low{
+            return Err("E_EVIDENCE: actual translated solid crosses its enrolled displacement column".into());
+        }
         Ok(())
     }
     pub(super) fn datum(&self)->f64{self.datum}
@@ -339,11 +367,13 @@ impl Proof{
     }
     pub(super) fn receipt(&self)->Result<Value>{
         let gain=self.head_bound.ok_or("E_BINDING: actual solid column projection")?;
+        let clipped=self.original_clip.ok_or("E_BINDING: original solid column clipping is absent")?;
         Ok(json!({"schema":"asterion.native-resident-convex-solid-displacement-observation/1",
             "sourceVertices":self.vertices,"sourceTriangles":self.faces,"sourceTriangleIds":self.face_ids,
             "originalPhysicalBedMetres":self.datum,"representedHydraulicBedMetres":self.represented_bed(self.datum)?,
             "actualSolidVolumeCubicMetres":[self.volume.low,self.volume.high],
-            "actualColumnRiseMetres":[gain.low,gain.high],"maximumEquivalentBedErrorMetres":self.maximum_head_error,
+            "actualColumnRiseMetres":[gain.low,gain.high],"exactOriginalColumnClippedVolumeCubicMetres":[clipped.low,clipped.high],
+            "actualSweptOccupancyMethod":"exact axis-plane clipping with independent directed source volume or rigid yaw cylinder","maximumEquivalentBedErrorMetres":self.maximum_head_error,
             "retainedStateVolume":"water-only","volumeTransportAcrossCellFaces":false,
             "physicalScope":"fully submerged convex rigid mesh and one fixed column; no resolved 3D pressure or rotational fluid inertia"}))
     }

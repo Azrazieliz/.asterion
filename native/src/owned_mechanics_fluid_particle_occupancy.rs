@@ -1,0 +1,276 @@
+//! Exact source-solid clipping for native finite-volume column occupancy.
+//! The caller supplies an already verified outward convex shell. All cuts,
+//! support-face ordering and cap incidence are exact rational. Volume is
+//! independently accumulated in directed binary64 intervals after clipping;
+//! no rounded presentation polygon decides which column owns liquid volume.
+use super::*;
+use crate::native_geometry::{RationalPlane,RationalVertex,Triangle};
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+
+type Polygon=Vec<RationalVertex>;
+type Shell=Vec<Polygon>;
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub(super) struct Column{pub axes:[usize;2],pub extents:[[f64;2];2]}
+impl Column {
+    fn check(&self)->Result<()> {
+        if self.axes[0]>=3||self.axes[1]>=3||self.axes[0]==self.axes[1]||self.extents.iter().any(|r|
+            !r[0].is_finite()||!r[1].is_finite()||r[0]>=r[1]){
+            return Err("E_BINDING: independent finite native liquid column domain".into());
+        }
+        Ok(())
+    }
+    fn overlaps(&self,z:&Self)->bool{
+        (0..2).all(|i|self.extents[i][0]<z.extents[i][1]&&z.extents[i][0]<self.extents[i][1])
+    }
+}
+fn append(poly:&mut Polygon,point:&RationalVertex,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(16,c)?;
+    if poly.last()!=Some(point){
+        b.reserve(point.resident_bytes()?.checked_add(32).ok_or("E_LIMIT: retained exact solid clip vertex")?)?;
+        poly.push(point.clone());
+    }
+    Ok(())
+}
+fn cap(mut corners:Vec<RationalVertex>,axis:usize,keep:Ordering,b:&mut Budget,c:&AtomicBool)->Result<Polygon>{
+    // Exact monotone hull. Sorting uses fallible, metered rational
+    // comparison on the plane rather than implicit rounding or BigInt Ord.
+    for i in 1..corners.len(){
+        let mut j=i;
+        while j>0{
+            let u=corners[j-1].axis_compare(&corners[j],(axis+1)%3,b,c)?;
+            let order=if u==Ordering::Equal{corners[j-1].axis_compare(&corners[j],(axis+2)%3,b,c)?}else{u};
+            if order!=Ordering::Greater{break;}
+            corners.swap(j-1,j);
+            j-=1;
+        }
+    }
+    let half=|indices:&mut dyn Iterator<Item=usize>,b:&mut Budget|->Result<Vec<usize>>{
+        let mut list=Vec::new();
+        for i in indices{
+            b.charge(12,c)?;
+            while list.len()>=2{
+                let [a,z]=[list[list.len()-2],list[list.len()-1]];
+                if RationalVertex::orientation(&corners[a],&corners[z],&corners[i],axis,b,c)?==Ordering::Greater{break;}
+                list.pop();
+            }
+            list.push(i);
+        }
+        Ok(list)
+    };
+    b.reserve(bytes(corners.len(),96)?)?;
+    let mut lower=half(&mut (0..corners.len()),b)?;
+    let mut upper=half(&mut (0..corners.len()).rev(),b)?;
+    lower.pop();upper.pop();
+    lower.extend(upper);
+    if lower.len()<3{return Err("E_GEOMETRY: positive immersed section needs an exact cap area".into());}
+    // Projected CCW gives +axis normal. If retaining the positive half
+    // space, the cut's outward normal instead points towards -axis.
+    if keep==Ordering::Greater{lower.reverse();}
+    let mut result=Vec::new();
+    for i in lower{append(&mut result,&corners[i],b,c)?;}
+    Ok(result)
+}
+fn clip(shell:Shell,axis:usize,level:f64,keep:Ordering,b:&mut Budget,c:&AtomicBool)->Result<Shell>{
+    let plane=RationalPlane::axis(axis,level,b,c)?;
+    b.reserve(plane.resident_bytes()?)?;
+    let mut clipped=Vec::new();let mut vertices=BTreeSet::new();
+    let mut any_inside=false;let mut any_outside=false;
+    for face in &shell{
+        b.charge(20,c)?;
+        let mut polygon=Vec::new();
+        let mut side=plane.side(face.last().ok_or("E_BINDING: actual candidate solid face has no vertices")?,b,c)?;
+        let mut previous=face.last().ok_or("E_BINDING: actual candidate solid polygon predecessor")?;
+        for next in face{
+            let end=plane.side(next,b,c)?;
+            any_inside|=end==keep;
+            any_outside|=end!=keep&&end!=Ordering::Equal;
+            if side!=end&&side!=Ordering::Equal&&end!=Ordering::Equal{
+                let at=RationalVertex::cut(previous,next,&plane,b,c)?;
+                append(&mut polygon,&at,b,c)?;
+            }
+            if end==keep||end==Ordering::Equal{append(&mut polygon,next,b,c)?;}
+            side=end;previous=next;
+        }
+        if polygon.len()>1&&polygon.first()==polygon.last(){polygon.pop();}
+        if polygon.len()<3{continue;}
+        for p in &polygon{
+            if plane.side(p,b,c)?==Ordering::Equal{
+                let words=p.resident_bytes()?;
+                b.charge(words.checked_mul(u64::from(vertices.len().max(1).ilog2()+2))
+                    .ok_or("E_LIMIT: exact cap source identity comparison")?,c)?;
+                if !vertices.contains(p){
+                    b.reserve(words.checked_add(64).ok_or("E_LIMIT: retained exact cap source point")?)?;
+                    vertices.insert(p.clone());
+                }
+            }
+        }
+        b.reserve(96)?;
+        clipped.push(polygon);
+    }
+    if !any_inside{return Ok(Vec::new());}
+    if !any_outside{return Ok(shell);}
+    b.reserve(96)?;
+    clipped.push(cap(vertices.into_iter().collect(),axis,keep,b,c)?);
+    Ok(clipped)
+}
+fn observed_volume(shell:&Shell,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if shell.is_empty(){return Ok(Range::exact(0.));}
+    let to_range=|p:&RationalVertex,b:&mut Budget|->Result<[Range;3]>{
+        let (_,bracket)=p.presentation(b,c)?;
+        Ok(bracket.map(|r|Range::interval(r[0],r[1])))
+    };
+    let origin=to_range(&shell[0][0],b)?;
+    let mut v=Range::exact(0.);
+    let project=|p:&RationalVertex,b:&mut Budget|->Result<[Range;3]>{
+        let p=to_range(p,b)?;
+        Ok(std::array::from_fn(|k|p[k].sub(origin[k])))
+    };
+    for face in shell{
+        let a=project(&face[0],b)?;
+        let mut z=project(&face[1],b)?;
+        for p in &face[2..]{
+            b.charge(174,c)?;
+            let q=project(p,b)?;
+            for k in 0..3{
+                let (x,y)=((k+1)%3,(k+2)%3);
+                v=v.add(a[k].mul(z[x].mul(q[y]).sub(z[y].mul(q[x]))));
+            }
+            z=q;
+        }
+    }
+    let v=v.div(Range::exact(6.));
+    if !v.defined||v.high<0.{return Err("E_EVIDENCE: clipped actual immersed column volume orientation or directed arithmetic".into());}
+    Ok(Range::interval(v.low.max(0.),v.high))
+}
+pub(super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    column.check()?;
+    if triangles.len()<4{return Err("E_BINDING: independently closed original immersion shell before column clipping".into());}
+    b.with_live_scope(|b|{
+        let mut inside=true;
+        let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
+        for point in triangles.iter().flatten(){
+            b.charge(20,c)?;
+            for (i,&axis) in column.axes.iter().enumerate(){
+                if !point[axis].is_finite(){return Err("E_TYPE: actual finite immersed source geometry".into());}
+                low[i]=low[i].min(point[axis]);high[i]=high[i].max(point[axis]);
+                inside&=column.extents[i][0]<=point[axis]&&point[axis]<=column.extents[i][1];
+            }
+        }
+        if (0..2).any(|i|high[i]<=column.extents[i][0]||low[i]>=column.extents[i][1]){
+            return Ok(Range::exact(0.));
+        }
+        if inside{return super::volume(triangles,b,c);}
+        b.reserve(bytes(triangles.len(),128)?)?;
+        let mut shell=Vec::new();
+        for face in triangles{
+            let mut poly=Vec::new();
+            for point in face{
+                append(&mut poly,&RationalVertex::from_binary64(*point,b,c)?,b,c)?;
+            }
+            shell.push(poly);
+        }
+        for i in 0..2{
+            shell=clip(shell,column.axes[i],column.extents[i][0],Ordering::Greater,b,c)?;
+            if shell.is_empty(){return Ok(Range::exact(0.));}
+            shell=clip(shell,column.axes[i],column.extents[i][1],Ordering::Less,b,c)?;
+            if shell.is_empty(){return Ok(Range::exact(0.));}
+        }
+        observed_volume(&shell,b,c)
+    })
+}
+/// Every candidate column must be disjoint; its directed occupied volume
+/// is accounted for against the independently measured entire source shell.
+pub(super) fn partition(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
+    if columns.is_empty()||!whole.defined||whole.low<=0.||!maximum_residual.is_finite()||maximum_residual<=0.{
+        return Err("E_BINDING: independently enrolled source volume and finite matched column occupancy".into());
+    }
+    b.reserve(bytes(columns.len(),std::mem::size_of::<Range>())?)?;
+    let mut rows=Vec::with_capacity(columns.len());
+    let mut total=Range::exact(0.);
+    for (i,&col) in columns.iter().enumerate(){
+        col.check()?;
+        for other in &columns[..i]{
+            b.charge(30,c)?;
+            if col.axes!=other.axes||col.overlaps(other){
+                return Err("E_EVIDENCE: native displaced liquid columns double-own actual world area".into());
+            }
+        }
+        let observed=sample(triangles,col,b,c)?;
+        total=total.add(observed);
+        rows.push(observed);
+    }
+    let error=total.sub(whole);
+    if !error.defined||error.low< -maximum_residual||error.high>maximum_residual{
+        return Err("E_EVIDENCE: clipped actual source volumes do not enclose the complete enrolled solid".into());
+    }
+    Ok(rows)
+}
+
+/// Directed all-time enclosed occupancy for any position inside a
+/// certified one-axis rigid translation range. Use exact clipping of a
+/// common inner column and enclosing outer column in original coordinates.
+/// This remains valid through reversals and arbitrarily many face grazes;
+/// endpoint occupancy alone is not used as a swept bound.
+pub(super) fn swept(triangles:&[Triangle],column:Column,axis:usize,position:Range,
+    b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    column.check()?;
+    let i=column.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: actual horizontal swept displacement axis")?;
+    if !position.defined{return Err("E_NUMERIC: valid continuous immersed solid displacement enclosure".into());}
+    let mut outer=column;let mut inner=column;
+    let lo=Range::exact(column.extents[i][0]).sub(position);
+    let hi=Range::exact(column.extents[i][1]).sub(position);
+    if !lo.defined||!hi.defined{return Err("E_NUMERIC: actual directed swept native column endpoints".into());}
+    inner.extents[i]=[lo.high,hi.low];
+    outer.extents[i]=[lo.low,hi.high];
+    let lower=if inner.extents[i][0]<inner.extents[i][1]{sample(triangles,inner,b,c)?.low}else{0.};
+    let upper=sample(triangles,outer,b,c)?.high;
+    let result=Range::interval(lower,upper);
+    if !result.defined{return Err("E_EVIDENCE: inconsistent independently clipped swept liquid column occupancies".into());}
+    Ok(result)
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    fn body()->[Triangle;4]{
+        let a=[0.,0.,0.];let b=[1.,0.,0.];let c=[0.,0.,1.];let d=[0.,1.,0.];
+        [[a,b,c],[a,d,b],[a,c,d],[b,d,c]]
+    }
+    #[test]
+    fn exact_cross_cell_tetrahedron_shard_volume_and_face_grazing(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let columns=[Column{axes:[0,2],extents:[[-1.,0.25],[-1.,1.]]},
+            Column{axes:[0,2],extents:[[0.25,1.],[-1.,1.]]},
+            Column{axes:[0,2],extents:[[1.,2.],[-1.,1.]]}];
+        let whole=super::super::volume(&body(),&mut b,&c).unwrap();
+        let split=partition(&body(),&columns,whole,1e-12,&mut b,&c).unwrap();
+        let analytic=0.75f64.powi(3)/6.;
+        assert!(split[1].low<=analytic&&analytic<=split[1].high);
+        assert!(split[0].low<=1./6.-analytic&&1./6.-analytic<=split[0].high);
+        assert_eq!(split[2].high,0.);
+        assert!(partition(&body(),&columns[1..],whole,1e-12,&mut b,&c).is_err());
+        assert!(partition(&body(),&[columns[0],columns[0]],whole,1e-12,&mut b,&c).is_err());
+    }
+    #[test]
+    fn swept_translation_binding_contains_real_cross_face_motion_not_just_nominal_pose(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let col=Column{axes:[0,2],extents:[[0.75,2.],[-1.,2.]]};
+        let swept_volume=swept(&body(),col,0,Range::interval(0.,0.5),&mut b,&c).unwrap();
+        let lower=0.25f64.powi(3)/6.;let upper=0.75f64.powi(3)/6.;
+        assert!(swept_volume.low<=lower&&swept_volume.high>=upper);
+        let middle=0.5f64.powi(3)/6.;
+        assert!(swept_volume.low<middle&&swept_volume.high>middle);
+    }
+    #[test]
+    fn orthogonal_clip_forms_two_actual_caps_and_resolves_nondyadic_crossings(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let col=Column{axes:[0,2],extents:[[0.15,0.65],[0.2,0.72]]};
+        let v=sample(&body(),col,&mut b,&c).unwrap();
+        let a=|p:f64,z:f64|(1.-p-z).max(0.).powi(3)/6.;
+        let expected=a(0.15,0.2)-a(0.65,0.2)-a(0.15,0.72)+a(0.65,0.72);
+        assert!(v.low-1e-14<=expected&&expected<=v.high+1e-14&&v.low>0.);
+    }
+}

@@ -292,7 +292,7 @@ impl<'a> Plan<'a>{
                 return Err("E_EVIDENCE: actual immersed tracer width leaves its resident cell".into());
             }
         }
-        if let Some(displacement)=self.displacement.as_mut(){displacement.locate(spacing)?;}
+        if let Some(displacement)=self.displacement.as_mut(){displacement.locate(origin,spacing,axes,count,b,c)?;}
         if self.entry.displacement<=self.residence[0]||self.entry.displacement>=self.residence[1]{
             return Err("E_EVIDENCE: actual immersed tracer starts outside its signed cell clearance".into());
         }
@@ -412,6 +412,9 @@ impl<'a> Plan<'a>{
         let expected_position=displacement_at(s(before.displacement),s(v),independent_mean,native_rate,dt,b,c)?;
         let bounds=swept_displacement(s(before.displacement),s(v),independent_mean,native_rate,dt,self.residence_depth,b,c)?;
         let swept=Range::interval(bounds.low.min(updated.displacement),bounds.high.max(updated.displacement));
+        if let Some(solid)=self.displacement.as_ref().filter(|_|self.yaw.is_none()){
+            solid.verify_swept_volume(self.world_axis,swept,b,c)?;
+        }
         let depth=old_depth.min(cell[0]);
         let (head,floor)=if let Some(observed)=proof(depth,swept,b,c)?{observed}
             else if let Some(solid)=&self.displacement{(solid.physical_head(depth)?,s(solid.datum()))}
