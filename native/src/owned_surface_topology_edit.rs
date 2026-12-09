@@ -5,6 +5,7 @@ use super::{id,rows,vertex,Budget,Result};
 use crate::native_geometry::{orientation_2d,orientation_3d};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_surface_diagonal_morph_pose.rs"]pub(crate) mod morph_pose;
 
 fn exact_ids(entries:&Value,n:usize)->Result<[usize;2]>{
     let edge=entries.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual diagonal endpoints")?;
@@ -278,12 +279,18 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         }
         let planar=planar.ok_or("E_GEOMETRY: actual quadrilateral is degenerate")?;
         triangle_fields(part,quad,planar,b,c)?;
+        let posed_authority=morph_pose::authority(requirements,&part["id"],b,c)?;
+        let certified_poses=morph_pose::certify(part,quad,posed_authority,b,c)?;
         let a=[one,start,two];let z=[two,end,one];
         let origins=quad.map(|v|part["sourceVertexWeights"][v].clone());
-        let record=json!({"component":name,"quadRenderVertices":quad,"originalPointsMetres":geometry,
+        let mut record=json!({"component":name,"quadRenderVertices":quad,"originalPointsMetres":geometry,
             "originalVertexAncestry":origins,"originalTopologyVertices":quad.map(|v|topology[v].clone())});
-        let record_bytes=crate::native_program::value_bytes(&record,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-        b.reserve(record_bytes.checked_add(256).ok_or("E_LIMIT: retained original diagonal field domain")?)?;
+        let available=b.max_bytes.saturating_sub(b.live_bytes);
+        let record_bytes=crate::native_program::value_bytes(&record,available,0)?;
+        let authority_bytes=if posed_authority.is_null(){0}else{crate::native_program::value_bytes(posed_authority,available,0)?};
+        b.reserve(record_bytes.checked_add(authority_bytes).and_then(|v|v.checked_add(256))
+            .ok_or("E_LIMIT: retained original diagonal field domain")?)?;
+        if !posed_authority.is_null(){record["finiteMorphAuthority"]=posed_authority.clone();}
         let material_triangle=|ids:[usize;3]|->Result<[[f64;3];3]>{
             let mut out=[[0.;3];3];for (i,id) in ids.into_iter().enumerate(){
                 out[i]=geometry[quad.iter().position(|&v|v==id).ok_or("E_INVARIANT: actual diagonal corner")?];
@@ -350,6 +357,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         b.reserve(1024)?;usage.insert((name,role));
         receipts.push(json!({"component":name,"operation":"replace-exact-interior-diagonal",
             "previous":[start,end],"replacement":[one,two],"orientedFaceSlots":[f,g],"sourceFaces":parents,
+            "finiteNondegenerateBindSpaceMorphPoses":certified_poses,
             "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral","semanticCorrespondence":semantic}));
     }
     for (component,labels) in selected{
@@ -438,6 +446,19 @@ mod tests{
         let edited=flip(&morphed,&scope,&requirements,&mut b,&c).unwrap();
         assert_eq!(edited["asset"]["components"][0]["morphTargets"],morphed["components"][0]["morphTargets"]);
         assert_eq!(edited["asset"]["extras"]["asterionDiagonalFields"]["domains"].as_array().unwrap().len(),1);
+        assert_eq!(edited["topologyChanges"][0]["finiteNondegenerateBindSpaceMorphPoses"],1);
+        let mut collapse=morphed.clone();
+        collapse["components"][0]["morphTargets"][0]["positions"]=json!([[0.,0.,0.],[-1.,0.,0.],[0.,0.,0.],[-1.,0.,0.],
+            [0.,0.,0.],[0.,0.,0.],[0.,0.,0.]]);
+        let mut authorized=requirements.clone();
+        authorized["components"][0]["diagonalMorphPoseChecks"]=json!({"schema":"asterion.diagonal-finite-morph-poses/1",
+            "poses":[{"id":"quarter","weights":[0.25]},{"id":"three-quarters","weights":[0.75]}]});
+        let finite=flip(&collapse,&scope,&authorized,&mut b,&c).unwrap();
+        assert_eq!(finite["topologyChanges"][0]["finiteNondegenerateBindSpaceMorphPoses"],3);
+        assert_eq!(finite["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["finiteMorphAuthority"],
+            authorized["components"][0]["diagonalMorphPoseChecks"]);
+        authorized["components"][0]["diagonalMorphPoseChecks"]["poses"][1]["weights"][0]=json!(1.);
+        assert!(flip(&collapse,&scope,&authorized,&mut b,&c).is_err());
         morphed["components"][0]["morphTargets"][0]["positions"][3][2]=json!(0.375);
         assert!(flip(&morphed,&scope,&requirements,&mut b,&c).is_err());
         let mut ownership=source.clone();

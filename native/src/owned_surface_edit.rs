@@ -3,7 +3,7 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
-#[path="owned_surface_topology_edit.rs"]mod topology_edit;
+#[path="owned_surface_topology_edit.rs"]pub(crate) mod topology_edit;
 #[path="owned_surface_target_retriangulation.rs"]mod target_retriangulation;
 #[path="owned_surface_local_collapse.rs"]mod local_collapse;
 #[path="owned_surface_edge_split.rs"]mod edge_split;

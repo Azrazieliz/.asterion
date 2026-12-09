@@ -4,6 +4,7 @@
 //! projection, so accessors and exact projected interpolation are both checked.
 use super::{array,count,number,vector,Point};
 use crate::{native_geometry::{orientation_2d,orientation_3d},owned_inference::Budget,Result};
+use crate::owned_surface_edit::topology_edit::morph_pose;
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 
@@ -115,13 +116,14 @@ fn complete_fields(component:&Value,decoded:&Value,extent:usize,b:&mut Budget,c:
     Ok(())
 }
 
-pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,skin_ids:&[Vec<usize>],skin_weights:&[Vec<f64>],
+pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requirements:&Value,skin_ids:&[Vec<usize>],skin_weights:&[Vec<f64>],
     b:&mut Budget,c:&AtomicBool)->Result<(Value,usize)>{
     if envelope.is_null(){return Ok((Value::Null,0));}
     if envelope["schema"]!="asterion.diagonal-fields/1"{return Err("E_BINDING: actual original diagonal field domains".into());}
     let records=array(&envelope["domains"])?;
     if records.len()>65_536{return Err("E_LIMIT: actual retained diagonal field history".into());}
     let mut domains=0usize;
+    let mut finite_poses=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -163,6 +165,12 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,skin_ids:&
                 if !target[field].is_null(){affine::<3>(&target[field],quad,plane,b,c)?;}
             }
         }
+        let authority=morph_pose::authority(requirements,&component["id"],b,c)?;
+        if record["finiteMorphAuthority"]!=*authority{
+            return Err("E_BINDING: retained diagonal pose bank differs from signed surface requirements".into());
+        }
+        let certified=morph_pose::certify(decoded,quad,authority,b,c)?;
+        finite_poses=finite_poses.checked_add(certified).ok_or("E_LIMIT: decoded diagonal finite morph certifications")?;
         if !skin_ids.is_empty()||!skin_weights.is_empty(){
             if skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()||
                 quad.iter().any(|&v|skin_ids[v]!=skin_ids[quad[0]]||skin_weights[v]!=skin_weights[quad[0]]){
@@ -175,7 +183,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,skin_ids:&
     b.reserve(512)?;
     Ok((json!({"actualDecodedDiagonalDomains":domains,"actualAffineFieldCoefficientsChecked":true,
         "decodedMorphTargetCount":array(&decoded["morphTargets"])?.len(),
-        "scope":"identical field interpolation for both diagonals; no general nondegeneracy or arbitrary posed-surface claim"}),domains))
+        "actualDecodedFiniteNondegenerateBindSpaceMorphPoses":finite_poses,
+        "scope":"identical field interpolation, with nondegeneracy at actual default and signed finite bind-space morphs only"}),domains))
 }
 
 #[cfg(test)]
@@ -192,17 +201,37 @@ mod fixtures{
             "quadRenderVertices":[0,1,2,3],"originalPointsMetres":part["vertices"],
             "originalVertexAncestry":part["sourceVertexWeights"],"originalTopologyVertices":part["topologyVertices"]}]});
         let mut decoded=part.clone();decoded["texcoords"]=json!({"0":part["uv"]});decoded["colors"]=json!({});
-        let result=observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).unwrap();
+        let requirements=json!({"components":[{"component":"panel"}]});
+        let result=observe(&envelope,&part,&decoded,&requirements,&[],&[],&mut b,&c).unwrap();
         assert_eq!(result.0["actualDecodedDiagonalDomains"],1);
         decoded["morphTargets"][0]["positions"][3][2]=json!(0.375);
-        assert!(observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).is_err());
+        assert!(observe(&envelope,&part,&decoded,&requirements,&[],&[],&mut b,&c).is_err());
         // Consistent forged native and decoded coefficient values are still
         // not an affine field on the actual original quadrilateral.
         part["morphTargets"][0]["positions"][3][2]=json!(0.375);
-        assert!(observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).is_err());
+        assert!(observe(&envelope,&part,&decoded,&requirements,&[],&[],&mut b,&c).is_err());
         part["morphTargets"][0]["positions"][3][2]=json!(0.25);
         decoded["morphTargets"][0]["positions"][3][2]=json!(0.25);
         decoded["vertices"][3][2]=json!(0.00001);
-        assert!(observe(&envelope,&part,&decoded,&[],&[],&mut b,&c).is_err());
+        assert!(observe(&envelope,&part,&decoded,&requirements,&[],&[],&mut b,&c).is_err());
+    }
+    #[test]
+    fn actual_binary32_projection_of_diagonal_coefficients_cannot_hide_default_morph_collapse(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let coefficient=-1.+2f64.powi(-26);
+        let part=json!({"id":"panel","vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+            "topologyVertices":[10,11,12,13],"sourceVertexWeights":[[[10,1]],[[11,1]],[[12,1]],[[13,1]]],
+            "uv":[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],"normals":vec![[0.,0.,1.];4],
+            "morphTargets":[{"positions":[[0.,0.,0.],[coefficient,0.,0.],[coefficient,0.,0.],[0.,0.,0.]]}],"morphWeights":[1.]});
+        assert_eq!(morph_pose::certify(&part,[0,1,2,3],&Value::Null,&mut b,&c).unwrap(),1);
+        let envelope=json!({"schema":"asterion.diagonal-fields/1","domains":[{"component":"panel",
+            "quadRenderVertices":[0,1,2,3],"originalPointsMetres":part["vertices"],
+            "originalVertexAncestry":part["sourceVertexWeights"],"originalTopologyVertices":part["topologyVertices"]}]});
+        let mut decoded=part.clone();decoded["texcoords"]=json!({"0":part["uv"]});decoded["colors"]=json!({});
+        decoded["morphTargets"][0]["positions"][1][0]=json!(f64::from(coefficient as f32));
+        decoded["morphTargets"][0]["positions"][2][0]=json!(f64::from(coefficient as f32));
+        let requirements=json!({"components":[{"component":"panel"}]});
+        let error=observe(&envelope,&part,&decoded,&requirements,&[],&[],&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("collapsed or rank"));
     }
 }
