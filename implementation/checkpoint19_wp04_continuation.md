@@ -3636,3 +3636,15 @@ editable GLB path may remain available without being presented as an
 optically equivalent substitute for the native image or video.
 A signed conventional parity gate still rejects the alternate when
 that equivalence is required.
+
+### Restored hybrid cycles rebind all original flight cells
+
+Native staged periodic replay now checks every retained exact source
+clock incidence and both one-sided derivatives at each internal
+impact. Each interior jump must match the preceding detected window
+and the actual following cell, and a terminal jump must not replace
+the incoming flight derivative. The existing future elastic orbit
+fixture now rejects a changed internal clock and changed outgoing
+derivative even when the aggregate phase endpoints still agree.
+This is recovery consistency for existing exact event profiles, not
+general nonsmooth periodic shooting or new impact physics.

@@ -139,6 +139,107 @@ impl Schedule<'_>{
 
 }
 
+// Rebind every retained flight, not just the two ends of an aggregate.
+fn same_phase(left:&Value,right:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let row=|value:&Value|value.as_array().is_some_and(|v|v.len()==n);
+    if !row(left)||!row(right){return Err("E_BINDING: complete exact hybrid phase vectors".into());}
+    for i in 0..n{
+        b.charge(16,c)?;
+        if real(&left[i])?.to_bits()!=real(&right[i])?.to_bits(){
+            return Err("E_BINDING: restored native hybrid flight changes its exact phase incidence".into());
+        }
+    }
+    Ok(())
+}
+
+fn bind_retained_hybrid(frame:&Value,original:&Value,previous:Option<&Value>,initial:&[f64],n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let start=rational(&original["start"])?;
+    let finish=rational(&original["end"])?;
+    let cells=match super::optional(frame,"segmentFrames"){
+        Some(value)=>value.as_array().filter(|frames|!frames.is_empty()).ok_or("E_BINDING: nonempty restored hybrid flight partition")?.as_slice(),
+        None=>std::slice::from_ref(frame),
+    };
+    let mut cursor=start;
+    let mut prior:Option<&Value>=None;
+    for (i,cell) in cells.iter().enumerate(){
+        b.charge(256,c)?;
+        let integration=&cell["integration"];
+        let clock=&integration["sourceClock"];
+        let path=&cell["continuousVerification"]["path"];
+        let end=rational(&clock["end"])?;
+        clock_duration(cursor,end)?;
+        let last=i+1==cells.len();
+        let impulse=&integration["initialContactImpact"];
+        let terminal=&integration["terminalContactImpact"];
+        if clock["units"]!="s"||rational(&clock["start"])?!=cursor||cell["converged"].as_bool().is_none()
+            ||(!last&&!terminal.is_null())||last&&end!=finish{
+            return Err("E_BINDING: restored flights must partition the exact hybrid step in order".into());
+        }
+        if let Some(old)=prior{
+            let old_path=&old["continuousVerification"]["path"];
+            if old["integration"]["discoveredImpactSourceClock"]!=old["integration"]["sourceClock"]
+                ||integration["discoveredImpactClock"]!=clock["start"]
+                ||impulse["originalClock"]!=clock["start"]||impulse["trajectoryStartsWithPostImpactState"]!=true
+                ||impulse["state"]!="independently-observed-native-initial-normal-impulse"{
+                return Err("E_BINDING: restored interior flight has no corresponding exact observed boundary jump".into());
+            }
+            same_phase(&path["startCoordinates"],&old_path["endCoordinates"],n,b,c)?;
+            same_phase(&impulse["originalVelocity"],&old_path["endVelocity"],n,b,c)?;
+            same_phase(&impulse["actualPostImpactVelocity"],&path["startVelocity"],n,b,c)?;
+        }else{
+            if !impulse.is_null(){return Err("E_BINDING: restored first flight reapplies an entry boundary impulse".into());}
+            if let Some(old)=previous{
+                same_phase(&path["startCoordinates"],&old["state"]["coordinates"],n,b,c)?;
+                same_phase(&path["startVelocity"],&old["state"]["velocity"],n,b,c)?;
+            }else{
+                if ["startCoordinates","startVelocity"].into_iter().any(|key|
+                    path[key].as_array().is_none_or(|v|v.len()!=n)){
+                    return Err("E_BINDING: restored hybrid flight changes the original phase extent".into());
+                }
+                for (axis,(&q,&v)) in initial[..n].iter().zip(&initial[n..]).enumerate(){
+                    b.charge(32,c)?;
+                    if real(&path["startCoordinates"][axis])?.to_bits()!=q.to_bits()
+                        ||real(&path["startVelocity"][axis])?.to_bits()!=v.to_bits(){
+                        return Err("E_BINDING: restored hybrid flight changes its fixed original phase".into());
+                    }
+                }
+            }
+        }
+        same_phase(&path["endCoordinates"],&cell["state"]["coordinates"],n,b,c)?;
+        same_phase(&path["endVelocity"],&cell["state"]["velocity"],n,b,c)?;
+        if last{
+            let out=if terminal.is_null(){&path["endVelocity"]}else{
+                if terminal["terminalFlightBoundary"]!=true||terminal["trajectoryStartsWithPostImpactState"]!=false
+                    ||terminal["state"]!="independently-observed-native-initial-normal-impulse"||terminal["originalClock"]!=clock["end"]
+                    ||integration["discoveredImpactSourceClock"]!=*clock{
+                    return Err("E_BINDING: restored terminal jump changes the exact flight boundary".into());
+                }
+                same_phase(&terminal["originalVelocity"],&path["endVelocity"],n,b,c)?;
+                &terminal["actualPostImpactVelocity"]
+            };
+            if frame["integration"]["sourceClock"]!=*clock
+                ||frame["integration"]["terminalContactImpact"].is_null()!=terminal.is_null()
+                ||frame["converged"]!=cell["converged"]{
+                return Err("E_BINDING: restored hybrid aggregate disagrees with its final flight".into());
+            }
+            if !terminal.is_null(){
+                let aggregate=&frame["integration"]["terminalContactImpact"];
+                for key in ["originalClock","terminalFlightBoundary","trajectoryStartsWithPostImpactState","state"]{
+                    if aggregate[key]!=terminal[key]{
+                        return Err("E_BINDING: restored aggregate changed its exact terminal jump".into());
+                    }
+                }
+                same_phase(&aggregate["originalVelocity"],&terminal["originalVelocity"],n,b,c)?;
+                same_phase(&aggregate["actualPostImpactVelocity"],out,n,b,c)?;
+            }
+            same_phase(&path["endCoordinates"],&frame["state"]["coordinates"],n,b,c)?;
+            same_phase(out,&frame["state"]["velocity"],n,b,c)?;
+        }
+        cursor=end;prior=Some(cell);
+    }
+    Ok(())
+}
+
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     shooting(program,inputs,false,b,c)
 }
@@ -333,34 +434,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             for (index,frame) in previous.iter().enumerate(){
                 if size(&frame["step"])?!=index{return Err("E_SCOPE: journaled periodic replay frame is out of order".into());}
                 if hybrid{
-                    b.charge(256,c)?;
-                    let clip=frame["segmentFrames"].as_array();
-                    let first=clip.and_then(|frames|frames.first()).unwrap_or(frame);
-                    let last=clip.and_then(|frames|frames.last()).unwrap_or(frame);
-                    let actual=&steps[index]["clock"];
-                    if frame["converged"].as_bool().is_none()||clip.is_some_and(Vec::is_empty)
-                        ||first["integration"]["sourceClock"]["start"]!=actual["start"]
-                        ||last["integration"]["sourceClock"]["end"]!=actual["end"]{
-                        return Err("E_BINDING: exact restored hybrid replay frame does not cover its actual signed clock".into());
-                    }
-                    let from=&first["continuousVerification"]["path"];
-                    let to=&last["continuousVerification"]["path"];
-                    for (axis,(initial_q,initial_v)) in initial[..n].iter().zip(&initial[n..]).enumerate(){
-                        b.charge(64,c)?;
-                        let (entry_q,entry_v)=if index==0{(*initial_q,*initial_v)}else{
-                            let old=&previous[index-1]["state"];
-                            (real(&old["coordinates"][axis])?,real(&old["velocity"][axis])?)
-                        };
-                        let outgoing=if let Some(impact)=super::optional(&last["integration"],"terminalContactImpact"){
-                            &impact["actualPostImpactVelocity"][axis]
-                        }else{&to["endVelocity"][axis]};
-                        if real(&from["startCoordinates"][axis])?.to_bits()!=entry_q.to_bits()||
-                            real(&from["startVelocity"][axis])?.to_bits()!=entry_v.to_bits()||
-                            real(&to["endCoordinates"][axis])?.to_bits()!=real(&frame["state"]["coordinates"][axis])?.to_bits()||
-                            real(outgoing)?.to_bits()!=real(&frame["state"]["velocity"][axis])?.to_bits(){
-                            return Err("E_BINDING: staged native hybrid replay loses its exact incoming or outgoing phase incidence".into());
-                        }
-                    }
+                    bind_retained_hybrid(frame,&steps[index]["clock"],
+                        index.checked_sub(1).and_then(|old|previous.get(old)),&initial,n,b,c)?;
                 }
                 frames.push(copy(frame,b,c)?);
             }
