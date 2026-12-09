@@ -127,11 +127,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
         Some("constrained-step-stage")=>if let Some(result)=integration::stage_timed_window(program,inputs,budget,cancel)?{
             Ok(result)
         }else if optional(inputs,"discoverContactImpact").is_some(){
-            // The two free-flight cells are one bounded atomic stage; never
-            // publish a partial discovered event or reuse another frontier.
-            let solution=affine_impact::solve(program,inputs,budget,cancel)?;
-            budget.reserve(1024)?;
-            Ok(json!({"state":"completed","frontier":null,"solution":solution}))
+            affine_impact::stage(program,inputs,budget,cancel)
         }else{integration::stage(program,inputs,budget,cancel)},
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
         Some("conserved-liquid-channel")=>fluid::animate(program,inputs,budget,cancel),
