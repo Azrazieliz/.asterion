@@ -1,36 +1,54 @@
-//! Prescribed cross-column motion of an independently proved fully
-//! submerged rigid solid. A pressure/transport/pressure split moves
-//! solid occupancy without adding water mass. External actuator work
-//! is independent of the inviscid finite-volume transport ledger.
+//! Cross-column motion of an independently proved fully submerged rigid
+//! hull. Pressure and water transport retain exact moving occupancy.
+//! A separate passive coupling exchanges actual liquid and solid axial
+//! momentum without attributing unresolved hydrostatic reactions to drag.
 use super::*;
 use super::displacement::occupancy::{self,Column,WaterColumn};
 use crate::native_geometry::Triangle;
 
-pub(super) struct Cross{
+pub(in super::super) struct Cross{
     cells:Vec<usize>,columns:Vec<Column>,world_axis:usize,speed:f64,volume_error:f64,
-    work_limit:f64,minimum_clearance:f64,area:f64,entry_bounds:[f64;2],upper_y:f64,lower_y:f64,
+    dynamic:bool,work_limit:f64,minimum_clearance:f64,area:f64,entry_bounds:[f64;2],upper_y:f64,lower_y:f64,
 }
 #[derive(Clone,Copy)]
-pub(super) struct Ledger{count:usize,work:Range,moved:Range,absolute:Range}
-impl Ledger{
-    pub(super) fn new()->Self{Self{count:0,work:Range::exact(0.),moved:Range::exact(0.),absolute:Range::exact(0.)}}
+pub(in super::super) struct Ledger{
+    count:usize,work:Range,moved:Range,absolute:Range,
+    kicks:usize,pairs:usize,water_impulse:Range,solid_impulse:Range,dissipation:Range,
 }
-pub(super) const LAW:&str="prescribed horizontal pressure-transport-pressure split, exact swept clipped occupancy, water mass unchanged by actuator";
+impl Ledger{
+    pub(in super::super) fn new()->Self{
+        let zero=Range::exact(0.);
+        Self{count:0,work:zero,moved:zero,absolute:zero,
+            kicks:0,pairs:0,water_impulse:zero,solid_impulse:zero,dissipation:zero}
+    }
+}
+pub(in super::super) const LAW:&str="prescribed horizontal pressure-transport-pressure split, exact swept clipped occupancy, water mass unchanged by actuator";
+pub(in super::super) const DRAG_LAW:&str="symmetric passive axial drag split weighted by exact original hull volume in each independent wet column";
+const MODES:[ [&str;6];2]=[
+    ["prescribedCrossColumn","prescribedCrossColumnExchange","asterion.native-prescribed-immersed-solid-cross-column/1",
+        "asterion.native-cross-column-immersed-solid-exchange/1","speedMetresPerSecond","maximumCumulativeActuatorWorkJoules"],
+    ["reciprocalCrossColumn","reciprocalCrossColumnExchange","asterion.native-reciprocal-immersed-solid-cross-column/1",
+        "asterion.native-reciprocal-cross-column-immersed-solid-exchange/1","maximumSpeedMetresPerSecond","maximumUnresolvedPressureWorkJoules"]
+];
 impl Cross{
-    pub(super) fn read(record:&Value,policy:&Value,input:&Value,world_axis:usize,vertical:usize,
-        min_clearance:f64,upper:[f64;3],lower:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if record["schema"]!="asterion.native-prescribed-immersed-solid-cross-column/1"||
-            record.as_object().is_none_or(|v|v.len()!=5)||policy["allowPrescribedCrossColumn"]!=true||
+    pub(in super::super) fn read(record:&Value,policy:&Value,input:&Value,world_axis:usize,vertical:usize,
+        min_clearance:f64,upper:[f64;3],lower:[f64;3],dynamic:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let fields=MODES[usize::from(dynamic)];
+        let permission=if dynamic{"allowReciprocalCrossColumn"}else{"allowPrescribedCrossColumn"};
+        let speed_limit=if dynamic{"maximumReciprocalCrossColumnSpeedMetresPerSecond"}else{"maximumPrescribedCrossColumnSpeedMetresPerSecond"};
+        let work_limit_key=if dynamic{"maximumReciprocalCrossColumnUnresolvedPressureWorkJoules"}else{"maximumCrossColumnCumulativeActuatorWorkJoules"};
+        if record["schema"]!=fields[2]||
+            record.as_object().is_none_or(|v|v.len()!=5)||policy[permission]!=true||
             !input["channel"]["grid"]["stationaryBaffles"].is_null(){
-            return Err("E_SCOPE: original prescribed solid cross-column actuator requires unobstructed native hydraulic lanes".into());
+            return Err("E_SCOPE: original cross-column immersed solid requires unobstructed native hydraulic lanes".into());
         }
-        let speed=real(&record["speedMetresPerSecond"])?;
+        let speed=real(&record[fields[4]])?;
         let volume_error=real(&record["maximumPartitionErrorCubicMetres"])?;
-        let work_limit=real(&record["maximumCumulativeActuatorWorkJoules"])?;
-        if speed==0.||speed.abs()>real(&policy["maximumPrescribedCrossColumnSpeedMetresPerSecond"])?
+        let work_limit=real(&record[fields[5]])?;
+        if speed==0.||dynamic&&speed<0.||speed.abs()>real(&policy[speed_limit])?
             ||volume_error<=0.||volume_error>real(&policy["maximumCrossColumnPartitionErrorCubicMetres"])?
-            ||work_limit<=0.||work_limit>real(&policy["maximumCrossColumnCumulativeActuatorWorkJoules"])?{
-            return Err("E_SCOPE: actual finite prescribed immersed-solid speed and independent volume/work tolerances".into());
+            ||work_limit<=0.||work_limit>real(&policy[work_limit_key])?{
+            return Err("E_SCOPE: finite original cross-column speed and independent volume/work tolerances".into());
         }
         let cells=array(&record["cells"])?;
         let maximum=size(&policy["maximumCrossColumnCells"])?;
@@ -49,11 +67,29 @@ impl Cross{
             let actual=&v["source"]["component"];
             if actual!=name&&actual!=water{return Err("E_SCOPE: prescribed cross-column clearance cannot stand in for other native obstructing geometry".into());}
         }
-        Ok(Self{cells:ids,columns:Vec::new(),world_axis,speed,volume_error,work_limit,minimum_clearance:min_clearance,
+        Ok(Self{cells:ids,columns:Vec::new(),world_axis,speed,volume_error,dynamic,work_limit,minimum_clearance:min_clearance,
             area:0.,entry_bounds:[0.;2],upper_y:upper[vertical],lower_y:lower[vertical]})
     }
-    pub(super) fn bounds(&self)->[f64;2]{self.entry_bounds}
-    pub(super) fn locate(&mut self,cell:usize,origin:[f64;2],spacing:[f64;2],axes:[usize;2],extent:[usize;2],
+    pub(in super::super) fn bounds(&self)->[f64;2]{self.entry_bounds}
+    pub(in super::super) fn dynamic(&self)->bool{self.dynamic}
+    pub(in super::super) fn cells(&self)->&[usize]{&self.cells}
+    pub(in super::super) fn speed_limit(&self)->f64{self.speed.abs()}
+    pub(in super::super) fn check_state(&self,state:State)->Result<()>{
+        if !state.displacement.is_finite()||!state.velocity.is_finite()||self.dynamic&&state.velocity.abs()>self.speed{
+            return Err("E_EVIDENCE: actual transported rigid hull exceeds signed speed envelope".into());
+        }
+        Ok(())
+    }
+    pub(in super::super) fn drift(&self,state:State,seconds:f64)->Result<State>{
+        if !self.dynamic||!seconds.is_finite()||seconds<=0.{
+            return Err("E_CLOCK: signed reciprocal submerged hull drift".into());
+        }
+        let next=State{displacement:state.displacement+seconds*state.velocity,velocity:state.velocity};
+        self.check_state(next)?;
+        Ok(next)
+    }
+
+    pub(in super::super) fn locate(&mut self,cell:usize,origin:[f64;2],spacing:[f64;2],axes:[usize;2],extent:[usize;2],
         lower:[f64;3],upper:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<()>{
         let [cols,rows]=extent;
         if cols==0||self.cells.binary_search(&cell).is_err(){return Err("E_BINDING: original displaced solid home cell in enrolled lane".into());}
@@ -89,18 +125,18 @@ impl Cross{
         }
         Ok(())
     }
-    pub(super) fn substep_bound(&self,duration:f64)->f64{
+    pub(in super::super) fn substep_bound(&self,duration:f64)->f64{
         let Some(head)=self.columns.first()else{return 0.;};
         let Some(lane)=head.axes.iter().position(|&x|x==self.world_axis)else{return 0.;};
         let cell=head.extents[lane];
         duration.min(0.25*(cell[1]-cell[0])/self.speed.abs())
     }
-    pub(super) fn state_at(&self,seconds:f64)->Result<State>{
+    pub(in super::super) fn state_at(&self,seconds:f64)->Result<State>{
         let displacement=seconds*self.speed;
-        if !seconds.is_finite()||seconds<0.||!displacement.is_finite(){return Err("E_CLOCK: original prescribed cross-column trajectory clock".into());}
+        if self.dynamic||!seconds.is_finite()||seconds<0.||!displacement.is_finite(){return Err("E_CLOCK: original prescribed cross-column trajectory clock".into());}
         Ok(State{displacement,velocity:self.speed})
     }
-    pub(super) fn key_state(&self,when:&Value)->Result<State>{
+    pub(in super::super) fn key_state(&self,when:&Value)->Result<State>{
         let t=crate::owned_mechanics::cycle::rational(when)?;
         self.state_at(t.numerator as f64/t.denominator as f64)
     }
@@ -118,14 +154,16 @@ impl Cross{
         b.reserve(bytes(rows.len(),std::mem::size_of::<Range>())?)?;
         Ok(rows)
     }
-    pub(super) fn pressure_split(&self,source:&[Triangle],solid:Range,previous:State,next:State,water:&[[f64;4]],bed:&[f64],
+    pub(in super::super) fn pressure_split(&self,source:&[Triangle],solid:Range,previous:State,next:State,water:&[[f64;4]],bed:&[f64],
         density:f64,gravity:f64,head_error:f64,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        self.check_state(previous)?;
+        self.check_state(next)?;
         let (occupancy,updated)=b.with_live_scope(|b|{
             let e=Range::exact;
             let path=Range::interval(previous.displacement.min(next.displacement),previous.displacement.max(next.displacement));
             if !path.defined||path.low<=self.entry_bounds[0]||path.high>=self.entry_bounds[1]
-                ||previous.velocity!=self.speed||next.velocity!=self.speed{
-                return Err("E_EVIDENCE: actual prescribed rigid trajectory can outrun its proved wet-column lane".into());
+                ||(!self.dynamic&&(previous.velocity!=self.speed||next.velocity!=self.speed)){
+                return Err("E_EVIDENCE: actual rigid trajectory can outrun its proved wet-column lane".into());
             }
             let before=self.occupies(source,solid,previous,b,c)?;
             let after=self.occupies(source,solid,next,b,c)?;
@@ -154,7 +192,7 @@ impl Cross{
             updated.absolute=updated.absolute.add(e(observe.prescribed_work.high.abs().max(observe.prescribed_work.low.abs())));
             updated.count=updated.count.checked_add(1).ok_or("E_LIMIT: actual counted solid actuator pressure half steps")?;
             if !updated.work.defined||!updated.moved.defined||!updated.absolute.defined||updated.absolute.high>self.work_limit{
-                return Err("E_EVIDENCE: actual submerged-solid cumulative actuator work grant exceeded".into());
+                return Err("E_EVIDENCE: cumulative submerged-solid pressure work grant exceeded".into());
             }
             b.reserve(bytes(bed.len(),8)?)?;
             let mut effective=bed.to_vec();
@@ -165,44 +203,176 @@ impl Cross{
         *ledger=updated;
         Ok(occupancy)
     }
-    pub(super) fn initial_beds(&self,source:&[Triangle],solid:Range,state:State,water:&[[f64;4]],bed:&[f64],density:f64,
+    pub(in super::super) fn initial_beds(&self,source:&[Triangle],solid:Range,state:State,water:&[[f64;4]],bed:&[f64],density:f64,
         gravity:f64,head_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         self.pressure_split(source,solid,state,state,water,bed,density,gravity,head_error,&mut Ledger::new(),b,c)
     }
-    pub(super) fn receipt(&self,l:Ledger)->Value{
+    pub(in super::super) fn kick(&self,source:&[Triangle],solid:Range,state:State,water:&mut [[f64;4]],axis:usize,
+        physical:[f64;5],dt:f64,reverse:bool,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<State>{
+        if !self.dynamic||!dt.is_finite()||dt<=0.||![1,3].contains(&axis){
+            return Err("E_SCOPE: actual passive submerged-hull half-kick".into());
+        }
+        self.check_state(state)?;
+        b.with_live_scope(|b|{
+            let occupied=self.occupies(source,solid,state,b,c)?;
+            let [mass,density,drag,maximum_momentum,maximum_energy]=physical;
+            let mut observed=*ledger;
+            let mut next=state;
+            let mut pairs=0usize;
+            for k in 0..occupied.len(){
+                b.charge(390,c)?;
+                let k=if reverse{occupied.len()-1-k}else{k};
+                let volume=occupied[k];
+                if volume.high==0.{continue;}
+                let w=volume.div(solid);
+                if !w.defined||w.low<=0.{
+                    return Err("E_EVIDENCE: unresolved positive original hull volume for reciprocal drag".into());
+                }
+                let row=water.get_mut(self.cells[k]).ok_or("E_BINDING: original occupied wet column")?;
+                let depth=row[0];
+                if depth<=0.{return Err("E_EVIDENCE: original occupied column has no liquid mass for passive drag".into());}
+                let scale=density*self.area;
+                let fluid_mass=scale*depth;
+                let fraction=w.low+0.5*(w.high-w.low);
+                let reduced=fluid_mass*(mass/(mass+fluid_mass));
+                let rate=drag*fraction*(1./mass+1./fluid_mass);
+                let before_speed=next.velocity;
+                let q=row[axis];
+                let u=q/depth;
+                let attenuation= -libm::expm1(-rate*dt);
+                let impulse=reduced*(u-before_speed)*attenuation;
+                let after_q=q-impulse/scale;
+                let after_speed=before_speed+impulse/mass;
+                if ![scale,reduced,fluid_mass,rate,u,after_q,after_speed].iter().all(|v|v.is_finite())||
+                    scale<=0.||fluid_mass<=0.||rate<=0.||after_speed.abs()>self.speed{
+                    return Err("E_EVIDENCE: finite actual passive exchange within original hull speed authority".into());
+                }
+                // Independent directed observer uses exact clipped-volume
+                // enclosure, stored discharge and original liquid/body mass.
+                // Neither the producer's attenuation nor impulse is trusted.
+                let e=Range::exact;
+                let scale=e(density).mul(e(self.area));let m=scale.mul(e(depth));
+                let native_rate=e(drag).mul(w).mul(e(1.).div(e(mass)).add(e(1.).div(m)));
+                let decay=interval::exp_range(native_rate.mul(e(dt)).neg(),b,c)?;
+                let u0=e(q).div(e(depth));let u1=e(after_q).div(e(depth));
+                let v0=e(before_speed);let v1=e(after_speed);
+                let momentum_water=scale.mul(e(after_q).sub(e(q)));
+                let momentum_body=e(mass).mul(v1.sub(v0));
+                let net=momentum_water.add(momentum_body);
+                let law=m.mul(u1.sub(v1).sub(u0.sub(v0).mul(decay)));
+                let kinetic=|u:Range,v:Range|e(0.5).mul(m.mul(u.square()).add(e(mass).mul(v.square())));
+                let energy=kinetic(u0,v0).sub(kinetic(u1,v1));
+                let min_mass=m.mul(e(mass).div(m.add(e(mass))));
+                let predicted=e(0.5).mul(min_mass).mul(u0.sub(v0).square()).mul(e(1.).sub(decay.square()));
+                let energy_defect=energy.sub(predicted);
+                let within=|r:Range,eps:f64|r.defined&&r.low>= -eps&&r.high<=eps;
+                if !within(net,maximum_momentum)||!within(law,maximum_momentum)||
+                    !within(energy_defect,maximum_energy)||!energy.defined||energy.low< -maximum_energy{
+                    return Err("E_EVIDENCE: independent submerged hull drag impulse, relaxation or energy bound exceeded".into());
+                }
+                observed.water_impulse=observed.water_impulse.add(momentum_water);
+                observed.solid_impulse=observed.solid_impulse.add(momentum_body);
+                observed.dissipation=observed.dissipation.add(energy);
+                pairs+=1;
+                next.velocity=after_speed;row[axis]=after_q;
+            }
+            if pairs==0||[observed.water_impulse,observed.solid_impulse,observed.dissipation].iter().any(|r|!r.defined){
+                return Err("E_EVIDENCE: independently observed finite original wet-hull support and cumulative exchange".into());
+            }
+            observed.kicks=observed.kicks.checked_add(1).ok_or("E_LIMIT: actual hull kick population")?;
+            observed.pairs=observed.pairs.checked_add(pairs).ok_or("E_LIMIT: actual solid-fluid pairs")?;
+            *ledger=observed;
+            Ok(next)
+        })
+    }
+    pub(in super::super) fn impulse_and_dissipation(l:Ledger)->(Range,Range){(l.solid_impulse,l.dissipation)}
+    pub(in super::super) fn receipt_key(&self)->&'static str{MODES[usize::from(self.dynamic)][1]}
+    pub(in super::super) fn receipt(&self,l:Ledger)->Value{
         let interval=|v:Range|[v.low,v.high];
-        json!({"schema":"asterion.native-cross-column-immersed-solid-exchange/1","law":LAW,
-            "originalCoveredCells":self.cells,"prescribedSpeedMetresPerSecond":self.speed,
-            "maximumPartitionErrorCubicMetres":self.volume_error,"maximumCumulativeActuatorWorkJoules":self.work_limit,
-            "physicalActuatorWorkJoules":interval(l.work),"absoluteActuatorWorkJoules":interval(l.absolute),
-            "movedSolidVolumeCubicMetres":interval(l.moved),"observedPressureHalfSteps":l.count,
-            "fluidDrivenTorqueOrReciprocalForceOnActuator":false})
+        if self.dynamic{
+            json!({"schema":MODES[1][3],"law":DRAG_LAW,"originalCoveredCells":self.cells,
+                "maximumSpeedMetresPerSecond":self.speed,"maximumPartitionErrorCubicMetres":self.volume_error,
+                "maximumUnresolvedPressureWorkJoules":self.work_limit,
+                "unresolvedHydraulicPressureWorkJoules":interval(l.work),"absoluteUnresolvedPressureWorkJoules":interval(l.absolute),
+                "movedSolidVolumeCubicMetres":interval(l.moved),"observedPressureHalfSteps":l.count,
+                "observedDragHalfSteps":l.kicks,"observedOccupiedDragPairs":l.pairs,
+                "liquidDragImpulseNewtonSeconds":interval(l.water_impulse),"hullDragImpulseNewtonSeconds":interval(l.solid_impulse),
+                "observedDragEnergyLossJoules":interval(l.dissipation),
+                "hydrostaticHorizontalRecoilResolved":false,"fluidDrivenTorqueResolved":false})
+        }else{
+            json!({"schema":MODES[0][3],"law":LAW,
+                "originalCoveredCells":self.cells,"prescribedSpeedMetresPerSecond":self.speed,
+                "maximumPartitionErrorCubicMetres":self.volume_error,"maximumCumulativeActuatorWorkJoules":self.work_limit,
+                "physicalActuatorWorkJoules":interval(l.work),"absoluteActuatorWorkJoules":interval(l.absolute),
+                "movedSolidVolumeCubicMetres":interval(l.moved),"observedPressureHalfSteps":l.count,
+                "fluidDrivenTorqueOrReciprocalForceOnActuator":false})
+        }
     }
 }
-pub(super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    let source=&config["immersedParticle"]["residentDisplacedSolid"]["prescribedCrossColumn"];
-    let receipt=&conservation["immersedParticleExchange"]["prescribedCrossColumnExchange"];
+fn read_interval(row:&Value)->Result<Range>{
+    let row=array(row)?;
+    if row.len()!=2{return Err("E_BINDING: exact independent hull exchange interval width".into());}
+    let v=Range::interval(real(&row[0])?,real(&row[1])?);
+    if !v.defined{return Err("E_BINDING: finite ordered independent hull exchange interval".into());}
+    Ok(v)
+}
+const PRESCRIBED_WORK:[&str;2]=["physicalActuatorWorkJoules","absoluteActuatorWorkJoules"];
+const RECIPROCAL_WORK:[&str;2]=["unresolvedHydraulicPressureWorkJoules","absoluteUnresolvedPressureWorkJoules"];
+const KICK_RESULTS:[&str;3]=["liquidDragImpulseNewtonSeconds","hullDragImpulseNewtonSeconds","observedDragEnergyLossJoules"];
+pub(in super::super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let particle=&config["immersedParticle"];
+    let proof=&conservation["immersedParticleExchange"];
+    let original=&particle["residentDisplacedSolid"];
+    let dynamic=!original[MODES[1][0]].is_null();
+    let mode=MODES[usize::from(dynamic)];
+    if !proof[MODES[usize::from(!dynamic)][1]].is_null(){
+        return Err("E_BINDING: actual native cross-column evidence has no original source authority".into());
+    }
+    let source=&original[mode[0]];
+    let receipt=&proof[mode[1]];
     if source.is_null() {
-        if !receipt.is_null(){return Err("E_BINDING: native cross-column evidence has no original source actuator".into());}
+        if !receipt.is_null(){return Err("E_BINDING: cross-column evidence has no authored authority".into());}
         return Ok(());
     }
     let count=steps.checked_mul(2).ok_or("E_LIMIT: actual independent pressure half-step population")?;
-    let limit=real(&source["maximumCumulativeActuatorWorkJoules"])?;
-    if receipt["schema"]!="asterion.native-cross-column-immersed-solid-exchange/1"||receipt["law"]!=LAW
-        ||receipt["originalCoveredCells"]!=source["cells"]
-        ||real(&receipt["prescribedSpeedMetresPerSecond"])?!=real(&source["speedMetresPerSecond"])?
+    let limit=real(&source[mode[5]])?;
+    let speed_key=if dynamic{"maximumSpeedMetresPerSecond"}else{"prescribedSpeedMetresPerSecond"};
+    let speed=real(&source[mode[4]])?;
+    if receipt["schema"]!=mode[3]||receipt["law"]!=(if dynamic{DRAG_LAW}else{LAW})
+        ||receipt["originalCoveredCells"]!=source["cells"]||real(&receipt[speed_key])?!=speed
         ||real(&receipt["maximumPartitionErrorCubicMetres"])?!=real(&source["maximumPartitionErrorCubicMetres"])?
-        ||real(&receipt["maximumCumulativeActuatorWorkJoules"])?!=limit
-        ||receipt["fluidDrivenTorqueOrReciprocalForceOnActuator"]!=false||size(&receipt["observedPressureHalfSteps"])?!=count{
-        return Err("E_BINDING: actual prescribed cross-column actuator authority and independent half-step population".into());
+        ||real(&receipt[mode[5]])?!=limit||size(&receipt["observedPressureHalfSteps"])?!=count{
+        return Err("E_BINDING: actual original cross-column authority and independent half-step population".into());
     }
-    for (field,positive) in [("physicalActuatorWorkJoules",false),("absoluteActuatorWorkJoules",true),("movedSolidVolumeCubicMetres",true)]{
-        let v=array(&receipt[field])?;
-        if v.len()!=2{return Err("E_BINDING: exact independent actuator bound width".into());}
-        let (lo,hi)=(real(&v[0])?,real(&v[1])?);
-        if lo>hi||positive&&lo<0.||field=="absoluteActuatorWorkJoules"&&hi>limit{
-            return Err("E_EVIDENCE: actual prescribed immersed-solid actuator interval or work exceeds original grant".into());
+    if dynamic{
+        let pairs=size(&receipt["observedOccupiedDragPairs"])?;
+        let maximum=count.checked_mul(array(&source["cells"])?.len()).ok_or("E_LIMIT: admitted hull pair observations")?;
+        if receipt["hydrostaticHorizontalRecoilResolved"]!=false||receipt["fluidDrivenTorqueResolved"]!=false
+            ||proof["relativeLawIndependentlyObserved"]!=true||size(&receipt["observedDragHalfSteps"])?!=count
+            ||pairs<count||pairs>maximum||receipt[KICK_RESULTS[1]]!=proof["bodyMomentumTransferNewtonSeconds"]
+            ||receipt[KICK_RESULTS[2]]!=proof["dissipatedExchangeEnergyJoules"]{
+            return Err("E_BINDING: reciprocal hull pressure boundary and actual paired drag observations".into());
         }
+        let entry=State::read(&conservation["initialImmersedParticle"])?;
+        let frames=array(&conservation["frames"])?;
+        let end=State::read(&frames.last().ok_or("E_BINDING: actual terminal hull key")?["immersedParticle"])?;
+        let e=Range::exact;
+        let endpoint=e(real(&particle["massKg"])?).mul(e(end.velocity).sub(e(entry.velocity)));
+        let body=read_interval(&receipt[KICK_RESULTS[1]])?;
+        let _water=read_interval(&receipt[KICK_RESULTS[0]])?;
+        let _energy=read_interval(&receipt[KICK_RESULTS[2]])?;
+        if !endpoint.defined||endpoint.high<body.low||endpoint.low>body.high||entry.velocity.abs()>speed{
+            return Err("E_EVIDENCE: independently observed retained drag must account for actual hull momentum change".into());
+        }
+    }else if receipt["fluidDrivenTorqueOrReciprocalForceOnActuator"]!=false{
+        return Err("E_BINDING: authored actuator does not acquire reciprocal dynamics".into());
+    }
+    let [work,absolute]=if dynamic{RECIPROCAL_WORK}else{PRESCRIBED_WORK};
+    let _=read_interval(&receipt[work])?;
+    let absolute=read_interval(&receipt[absolute])?;
+    let moved=read_interval(&receipt["movedSolidVolumeCubicMetres"])?;
+    if absolute.low<0.||absolute.high>limit||moved.low<0.{
+        return Err("E_EVIDENCE: actual immersed-solid unresolved/actuator work or displaced volume exceeds original grant".into());
     }
     let cells=array(&source["cells"])?;
     let base=array(&conservation["actualCellBedLevelsMetres"])?;
@@ -216,7 +386,6 @@ pub(super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mut Budget,c
     let allowed=Range::exact(real(&source["maximumPartitionErrorCubicMetres"])?).add(area.mul(Range::exact(
         real(&config["immersedParticle"]["residentDisplacedSolid"]["maximumEquivalentBedErrorMetres"])?))
         .mul(Range::exact(cells.len() as f64));
-    let speed=real(&source["speedMetresPerSecond"])?;
     b.with_live_scope(|b|{
         b.reserve(bytes(cells.len(),64)?)?;
         let mut covered=std::collections::BTreeSet::new();
@@ -247,8 +416,9 @@ pub(super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mut Budget,c
             let clock=crate::owned_mechanics::cycle::rational(&row["time"])?;
             let wanted=speed*(clock.numerator as f64/clock.denominator as f64);
             let actual=State::read(&row["immersedParticle"])?;
-            if actual.velocity!=speed||actual.displacement!=wanted{
-                return Err("E_BINDING: retained actuator placement differs from original exact clock law".into());
+            let invalid=if dynamic{actual.velocity.abs()>speed}else{actual.velocity!=speed||actual.displacement!=wanted};
+            if invalid{
+                return Err("E_BINDING: retained hull pose violates original motion authority".into());
             }
             check(&row["actualBedLevelsMetres"],b)?;
         }
@@ -256,23 +426,67 @@ pub(super) fn bind(config:&Value,conservation:&Value,steps:usize,b:&mut Budget,c
     })
 }
 
-pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
+pub(in super::super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
-    for field in ["schema","law","originalCoveredCells","prescribedSpeedMetresPerSecond","maximumPartitionErrorCubicMetres",
-        "maximumCumulativeActuatorWorkJoules","fluidDrivenTorqueOrReciprocalForceOnActuator"]{
+    let dynamic=before["schema"]==MODES[1][3];
+    let mode=MODES[usize::from(dynamic)];
+    let immutable=if dynamic{
+        ["maximumSpeedMetresPerSecond","hydrostaticHorizontalRecoilResolved","fluidDrivenTorqueResolved"]
+    }else{["prescribedSpeedMetresPerSecond","fluidDrivenTorqueOrReciprocalForceOnActuator","schema"]};
+    for field in ["schema","law","originalCoveredCells","maximumPartitionErrorCubicMetres",mode[5]].into_iter().chain(immutable){
         if before[field]!=after[field]{return Err("E_BINDING: immutable authored cross-column immersed solid authority changed".into());}
     }
-    let count=size(&before["observedPressureHalfSteps"])?.checked_add(size(&after["observedPressureHalfSteps"])?)
-        .ok_or("E_LIMIT: total actual authored solid actuator pressure substeps")?;
-    before["observedPressureHalfSteps"]=json!(count);
-    let read=|row:&Value|->Result<Range>{let row=array(row)?;if row.len()!=2{return Err("E_BINDING: actual actuator interval extent".into());}
-        let v=Range::interval(real(&row[0])?,real(&row[1])?);if !v.defined{return Err("E_BINDING: actual ordered actuator interval".into());}Ok(v)};
-    for key in ["physicalActuatorWorkJoules","absoluteActuatorWorkJoules","movedSolidVolumeCubicMetres"]{
-        let merged=read(&before[key])?.add(read(&after[key])?);
-        if !merged.defined||key=="absoluteActuatorWorkJoules"&&merged.high>real(&before["maximumCumulativeActuatorWorkJoules"])?{
-            return Err("E_EVIDENCE: independent cross-column immersed solid cumulative actuator work".into());
+    let fields=["observedPressureHalfSteps","observedDragHalfSteps","observedOccupiedDragPairs"];
+    for field in &fields[..if dynamic{3}else{1}]{
+        let key=*field;
+        let count=size(&before[key])?.checked_add(size(&after[key])?)
+            .ok_or("E_LIMIT: total actual authored solid pressure and drag observations")?;
+        before[key]=json!(count);
+    }
+    let [work,absolute]=if dynamic{RECIPROCAL_WORK}else{PRESCRIBED_WORK};
+    let exchange=[work,absolute,"movedSolidVolumeCubicMetres",KICK_RESULTS[0],KICK_RESULTS[1],KICK_RESULTS[2]];
+    for &key in &exchange[..if dynamic{6}else{3}]{
+        let merged=read_interval(&before[key])?.add(read_interval(&after[key])?);
+        if !merged.defined||key==absolute&&merged.high>real(&before[mode[5]])?{
+            return Err("E_EVIDENCE: actual cross-column absolute pressure work exceeds original authority".into());
         }
         before[key]=json!([merged.low,merged.high]);
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod reciprocal_fixture{
+    use super::*;
+    #[test]
+    fn exact_clipped_tetra_weights_drive_and_recoil_against_two_opposed_wet_columns(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let solid=Range::interval(1./6.-1e-14,1./6.+1e-14);
+        let route=Cross{dynamic:true,cells:vec![0,1],columns:vec![
+                Column{axes:[0,2],extents:[[-0.5,0.5],[-0.5,1.5]]},
+                Column{axes:[0,2],extents:[[0.5,1.5],[-0.5,1.5]]}],
+            world_axis:0,speed:5.,volume_error:1e-10,work_limit:1.,minimum_clearance:0.1,
+            area:2.,entry_bounds:[-0.5,0.5],upper_y:1.,lower_y:0.};
+        let initial=State{velocity:0.,displacement:0.};
+        let mut water=[[1.,1.,0.25,0.], [1.,-0.5,0.5,0.]];
+        let mut ledger=Ledger::new();
+        let recovered=route.kick(&original,solid,initial,&mut water,1,[1.,1.,1.,1e-9,1e-9],0.125,false,&mut ledger,&mut b,&c).unwrap();
+        // True tetra volumes are 7/8 and 1/8. Fluid masses are
+        // independently 2 kg each, the body 1 kg, so the two
+        // closed-form relaxations have analytic rate 3/2*weight.
+        let k0= -libm::expm1(-1.5*(7./8.)*0.125);
+        let k1= -libm::expm1(-1.5*(1./8.)*0.125);
+        let v0=(2./3.)*k0;
+        let v1=v0+(2./3.)*(-0.5-v0)*k1;
+        assert!(v1>0.&&(recovered.velocity-v1).abs()<1e-11);
+        assert!(water[0][1]<1.&&water[1][1]> -0.5);
+        assert_eq!([water[0][0],water[1][0],water[0][2],water[1][2]],[1.,1.,0.25,0.5]);
+        assert!(((water[0][1]+water[1][1]-0.5)*2.+recovered.velocity).abs()<1e-11);
+        assert!(ledger.dissipation.low>0.&&ledger.pairs==2&&ledger.kicks==1);
+        let mut dry=[[1.,1.,0.,0.],[0.;4]];
+        assert!(route.kick(&original,solid,initial,&mut dry,1,[1.,1.,1.,1e-9,1e-9],0.125,false,&mut Ledger::new(),&mut b,&c).is_err());
+    }
 }

@@ -545,6 +545,9 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
     if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());}
     if bottom.is_some()||cross_column.is_some(){result["initialActualBedLevelsMetres"]=json!(initial_beds);}
+    if let Some(p)=cross_column.filter(|p|p.cross.as_ref().is_some_and(|r|r.dynamic())){
+        result["initialImmersedParticle"]=p.entry.wire();
+    }
     bottom::bind_receipt(&result,config,size(&result["verifiedSubsteps"])?,b,c)?;
     particle::bind_partial_support(config,&result["immersedParticleExchange"],size(&result["verifiedSubsteps"])?,b,c)?;
     particle::cross::bind(config,&result,size(&result["verifiedSubsteps"])?,b,c)?;
@@ -1092,6 +1095,35 @@ mod future_liquid_source_fixtures{
         let mut forged=first["frontier"].clone();
         forged["conservation"]["immersedParticleExchange"]["prescribedCrossColumnExchange"]["observedPressureHalfSteps"]=json!(0);
         assert!(stage(&solid_program,&json!({"source":sliding,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut reciprocal=sliding.clone();
+        for at in (base-9..base+1).step_by(3){reciprocal["initial"]["velocity"][at]=json!(8.25);}
+        let immersed=&mut reciprocal["channel"]["immersedParticle"];
+        immersed["dragKgPerSecond"]=json!(2.);
+        let displaced=immersed["residentDisplacedSolid"].as_object_mut().unwrap();
+        displaced.remove("prescribedCrossColumn");
+        displaced.insert("reciprocalCrossColumn".to_string(),json!({
+            "schema":"asterion.native-reciprocal-immersed-solid-cross-column/1","cells":[0,1],"maximumSpeedMetresPerSecond":9.,
+            "maximumPartitionErrorCubicMetres":1e-8,"maximumUnresolvedPressureWorkJoules":1e-4}));
+        let grant=&mut solid_program["fluid"]["immersedParticlePolicy"];
+        grant["allowReciprocalCrossColumn"]=json!(true);
+        grant["maximumReciprocalCrossColumnSpeedMetresPerSecond"]=json!(10.);
+        grant["maximumReciprocalCrossColumnUnresolvedPressureWorkJoules"]=json!(1e-4);
+        let driven=animate(&solid_program,&reciprocal,&mut budget(),&c).unwrap();
+        let flow=&driven["conservation"];
+        let receipt=&flow["immersedParticleExchange"]["reciprocalCrossColumnExchange"];
+        assert!(real(&receipt["hullDragImpulseNewtonSeconds"][1]).unwrap()<0.);
+        assert!(real(&receipt["liquidDragImpulseNewtonSeconds"][0]).unwrap()>0.);
+        assert!(real(&receipt["observedDragEnergyLossJoules"][0]).unwrap()>0.);
+        assert_eq!(receipt["hydrostaticHorizontalRecoilResolved"],false);
+        assert!(real(&flow["frames"][1]["actualBedLevelsMetres"][1]).unwrap()>0.);
+        let first=stage(&solid_program,&json!({"source":reciprocal,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&solid_program,&json!({"source":reciprocal,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],driven["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],flow["frames"]);
+        let mut changed=first["frontier"].clone();
+        changed["conservation"]["immersedParticleExchange"]["reciprocalCrossColumnExchange"]["observedDragHalfSteps"]=json!(0);
+        assert!(stage(&solid_program,&json!({"source":reciprocal,"frontier":changed}),&mut budget(),&c).is_err());
+
         let mut shallow=sliding.clone();
         shallow["initial"]["coordinates"][10]=json!(0.25);
         shallow["initial"]["coordinates"][13]=json!(0.25);

@@ -44,9 +44,13 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         return Err("E_BINDING: resumed original immersed particle scope changed".into());
     }
     if !next_particle.is_null(){
-        if !next_particle["prescribedCrossColumnExchange"].is_null()&&
+        let reciprocal=!next_particle["reciprocalCrossColumnExchange"].is_null();
+        if (!next_particle["prescribedCrossColumnExchange"].is_null()||reciprocal)&&
             before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
             return Err("E_BINDING: actual moving solid hydraulic occupancy changed at the recovered shared clock".into());
+        }
+        if reciprocal&&before["frames"][step-1]["immersedParticle"]!=win["initialImmersedParticle"]{
+            return Err("E_BINDING: verified reciprocal hull phase changed at the recovered shared clock".into());
         }
         let first_particle=&mut before["immersedParticleExchange"];
         for key in ["schema","component","cell","worldAxis","adjacentWetSupport","relativeLawIndependentlyObserved","displacedVolumeModel","residentDisplacedSolid"]{
@@ -68,8 +72,10 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         for key in ["bodyMomentumTransferNewtonSeconds","dissipatedExchangeEnergyJoules"]{
             first_particle[key]=merge_interval(&first_particle[key],&next_particle[key],false)?;
         }
-        if !first_particle["prescribedCrossColumnExchange"].is_null()||!next_particle["prescribedCrossColumnExchange"].is_null(){
-            particle::cross::merge(&mut first_particle["prescribedCrossColumnExchange"],&next_particle["prescribedCrossColumnExchange"])?;
+        for key in ["prescribedCrossColumnExchange","reciprocalCrossColumnExchange"]{
+            if !first_particle[key].is_null()||!next_particle[key].is_null(){
+                particle::cross::merge(&mut first_particle[key],&next_particle[key])?;
+            }
         }
         first_particle["observedSubsteps"]=json!(count);
     }

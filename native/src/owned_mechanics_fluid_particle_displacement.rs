@@ -169,7 +169,7 @@ fn volume(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Range>{
 impl Proof{
     pub(super) fn read(record:&Value,policy:&Value,input:&Value,name:&str,cell:usize,bindings:&[Value],positions:&[f64],
         baseline:Option<&[Value]>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if record["schema"]!="asterion.native-resident-convex-solid-liquid-displacement/1"||record.as_object().is_none_or(|v|v.len()!=2+usize::from(v.contains_key("prescribedYaw"))+usize::from(v.contains_key("prescribedCrossColumn")))
+        if record["schema"]!="asterion.native-resident-convex-solid-liquid-displacement/1"||record.as_object().is_none_or(|v|v.len()!=2+usize::from(v.contains_key("prescribedYaw"))+usize::from(v.contains_key("prescribedCrossColumn"))+usize::from(v.contains_key("reciprocalCrossColumn")))
             ||policy["allowResidentDisplacedSolid"]!=true||!input["channel"]["movingBottomCoupling"].is_null()
             ||!input["channel"]["immersedParticle"]["adjacentWetSupport"].is_null(){
             return Err("E_SCOPE: fully immersed finite-volume solid needs one stationary original resident cell and explicit policy".into());

@@ -12,7 +12,7 @@ type Polygon=Vec<RationalVertex>;
 type Shell=Vec<Polygon>;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub(super) struct Column{pub axes:[usize;2],pub extents:[[f64;2];2]}
+pub(in super::super) struct Column{pub axes:[usize;2],pub extents:[[f64;2];2]}
 impl Column {
     fn check(&self)->Result<()> {
         if self.axes[0]>=3||self.axes[1]>=3||self.axes[0]==self.axes[1]||self.extents.iter().any(|r|
@@ -144,7 +144,7 @@ fn observed_volume(shell:&Shell,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !v.defined||v.high<0.{return Err("E_EVIDENCE: clipped actual immersed column volume orientation or directed arithmetic".into());}
     Ok(Range::interval(v.low.max(0.),v.high))
 }
-pub(super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+pub(in super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     column.check()?;
     if triangles.len()<4{return Err("E_BINDING: independently closed original immersion shell before column clipping".into());}
     b.with_live_scope(|b|{
@@ -182,7 +182,7 @@ pub(super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&Atomic
 }
 /// Every candidate column must be disjoint; its directed occupied volume
 /// is accounted for against the independently measured entire source shell.
-pub(super) fn partition(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
+pub(in super::super) fn partition(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
     if columns.is_empty()||!whole.defined||whole.low<=0.||!maximum_residual.is_finite()||maximum_residual<=0.{
         return Err("E_BINDING: independently enrolled source volume and finite matched column occupancy".into());
@@ -214,7 +214,7 @@ pub(super) fn partition(triangles:&[Triangle],columns:&[Column],whole:Range,maxi
 /// common inner column and enclosing outer column in original coordinates.
 /// This remains valid through reversals and arbitrarily many face grazes;
 /// endpoint occupancy alone is not used as a swept bound.
-pub(super) fn swept(triangles:&[Triangle],column:Column,axis:usize,position:Range,
+pub(in super::super) fn swept(triangles:&[Triangle],column:Column,axis:usize,position:Range,
     b:&mut Budget,c:&AtomicBool)->Result<Range>{
     column.check()?;
     let i=column.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: actual horizontal swept displacement axis")?;
@@ -236,12 +236,12 @@ pub(super) fn swept(triangles:&[Triangle],column:Column,axis:usize,position:Rang
 /// complete submerged solid horizontally. The positive displacement can
 /// move between columns; water masses must not be changed by this split.
 #[derive(Clone,Copy)]
-pub(super) struct WaterColumn {
+pub(in super::super) struct WaterColumn {
     pub area:f64,
     pub original_floor:f64,
     pub water_depth:f64,
 }
-pub(super) fn represented_column_floor(datum:f64,gain:Range,maximum_error:f64)->Result<f64>{
+pub(in super::super) fn represented_column_floor(datum:f64,gain:Range,maximum_error:f64)->Result<f64>{
     if !datum.is_finite()||!gain.defined||gain.low<0.||!maximum_error.is_finite()||maximum_error<=0.{
         return Err("E_BINDING: actual finite solid gain and explicitly bounded hydraulic projection".into());
     }
@@ -253,7 +253,7 @@ pub(super) fn represented_column_floor(datum:f64,gain:Range,maximum_error:f64)->
     }
     Ok(bed)
 }
-pub(super) struct Exchange {
+pub(in super::super) struct Exchange {
     pub represented_before:Vec<f64>,
     pub represented_after:Vec<f64>,
     pub total_body_volume_before:Range,
@@ -270,7 +270,7 @@ pub(super) struct Exchange {
 /// NOT generally the change of a fictitious raised-bed potential. This is
 /// actuator work, and must not be booked as numerical advection or as a
 /// reciprocal rigid-body force solve.
-pub(super) fn exchange(before:&[Range],after:&[Range],columns:&[WaterColumn],whole:Range,
+pub(in super::super) fn exchange(before:&[Range],after:&[Range],columns:&[WaterColumn],whole:Range,
     density:f64,gravity:f64,maximum_volume_residual:f64,maximum_head_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Exchange>{
     if columns.is_empty()||columns.len()!=before.len()||columns.len()!=after.len()||!whole.defined||whole.low<=0.
         ||[density,gravity,maximum_volume_residual,maximum_head_error].into_iter().any(|v|!v.is_finite()||v<=0.){

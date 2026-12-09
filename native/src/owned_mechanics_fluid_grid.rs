@@ -576,6 +576,14 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         b.charge(128,c)?;
                         for k in 0..2{speed[k]=speed[k].max(primitive(axis(q,k),gravity,floor)?.1);}
                     }
+                    // A reciprocal half-kick is a convex velocity relaxation.
+                    // A fluid row may accelerate up to the admitted hull speed
+                    // before flux evaluation; bound that increase in the CFL.
+                    if let Some(plan)=particle{
+                        if let Some(route)=plan.cross.as_ref().filter(|r|r.dynamic()){
+                            speed[plan.lane]+=route.speed_limit();
+                        }
+                    }
                     let remaining=duration-elapsed;
                     let rate=(speed[0]+force_cap[0]*remaining)/dx+(speed[1]+force_cap[1]*remaining)/dz;
                     let particle_step=match (particle,tracer_state){
@@ -608,8 +616,19 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     let cross_authority=particle.and_then(|p|p.cross.as_ref().map(|route|(p,route)));
                     let middle=if let Some((p,route))=cross_authority{
                         let previous=tracer_state.ok_or("E_BINDING: actual native cross-column entry state")?;
-                        let midpoint=route.state_at(start+(elapsed+0.5*dt))?;
-                        let end=if dt==remaining{route.key_state(&times[1])?}else{route.state_at(start+(elapsed+dt))?};
+                        let (midpoint,end)=if route.dynamic(){
+                            let half=0.5*dt;
+                            // Old and new transport states remain separately
+                            // observed; no drag appears in an inviscid flux
+                            // or in the hydraulic water/tracer mass ledger.
+                            let kicked=p.cross_kick(previous,&mut water,half,false,&mut cross_ledger,b,c)?;
+                            let mid=route.drift(kicked,half)?;
+                            let end=route.drift(mid,half)?;
+                            (mid,end)
+                        }else{
+                            (route.state_at(start+(elapsed+0.5*dt))?,
+                                if dt==remaining{route.key_state(&times[1])?}else{route.state_at(start+(elapsed+dt))?})
+                        };
                         let effective=p.cross_pressure(previous,midpoint,&water,original_bed,gravity,&mut cross_ledger,b,c)?;
                         Some((midpoint,end,effective))
                     }else{None};
@@ -740,9 +759,16 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }
                         Some(p.beds_for(s,|cell|Ok(updated[cell][0]))?)
                     }else{None};
-                    let cross_end=if let (Some((plan,_)),Some((midpoint,end,_)))=(cross_authority,middle.as_ref()){
+                    let cross_end=if let (Some((plan,route)),Some((midpoint,end,_)))=(cross_authority,middle.as_ref()){
                         let effective=plan.cross_pressure(*midpoint,*end,&updated,original_bed,gravity,&mut cross_ledger,b,c)?;
-                        tracer_state=Some(*end);
+                        tracer_state=Some(if route.dynamic(){
+                            let kicked=plan.cross_kick(*end,&mut updated,dt*0.5,true,&mut cross_ledger,b,c)?;
+                            for cell in route.cells(){
+                                b.charge(96,c)?;
+                                primitive(axis(updated[*cell],0),gravity,floor)?;primitive(axis(updated[*cell],1),gravity,floor)?;
+                            }
+                            kicked
+                        }else{*end});
                         Some(effective)
                     }else{None};
                     let bed=cross_end.as_deref().or(end_beds.as_deref()).unwrap_or(bed);
@@ -812,15 +838,18 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt),
                 momentum.map_or(Value::Null,momentum::Ledger::receipt),maximum_crest_sweep,
                 particle.map(|plan|->Result<Value>{
+                    let reciprocal=plan.cross.as_ref().is_some_and(|route|route.dynamic());
+                    let (tracer_impulse,tracer_energy)=if reciprocal{particle::cross::Cross::impulse_and_dissipation(cross_ledger)}
+                        else{(tracer_impulse,tracer_energy)};
                     let mut out=json!({"schema":"asterion.native-two-way-immersed-tracer-observation/1",
                     "component":plan.name,"cell":plan.cell,"worldAxis":plan.world_axis,
                     "adjacentWetSupport":plan.adjacent_receipt(),
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":plan.cross.is_none(),"displacedVolumeModel":plan.has_displaced_solid()});
+                    "relativeLawIndependentlyObserved":plan.cross.is_none()||reciprocal,"displacedVolumeModel":plan.has_displaced_solid()});
                     if let Some(cross)=&plan.cross{
-                        out["prescribedCrossColumnExchange"]=cross.receipt(cross_ledger);
+                        out[cross.receipt_key()]=cross.receipt(cross_ledger);
                     }
                     if plan.has_displaced_solid(){out["residentDisplacedSolid"]=plan.displacement_receipt()?;}
                     if observed_partial_support>0{

@@ -2,7 +2,8 @@
 //! resident shallow-liquid cell or locally admitted adjacent cell pair.
 //! A separate one-column route admits measured immersed solid occupancy;
 //! analytic authored vertical yaw may be admitted in the same fixed column.
-//! Fluid-driven torque, buoyancy dynamics and arbitrary walls are not inferred.
+//! Cross-column occupied hulls can exchange passive axial drag. Fluid-driven
+//! torque, buoyancy dynamics and arbitrary walls are not inferred.
 use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
@@ -199,9 +200,13 @@ impl<'a> Plan<'a>{
         let maximum_energy=real(&policy["maximumExchangeEnergyResidualJoules"])?;
         let maximum_position=real(&policy["maximumExchangePositionResidualMetres"])?;
         let minimum_submersion=real(&record["minimumSubmersionMetres"])?;
-        let cross_record=&record["residentDisplacedSolid"]["prescribedCrossColumn"];
+        let prescribed=&record["residentDisplacedSolid"]["prescribedCrossColumn"];
+        let reciprocal=&record["residentDisplacedSolid"]["reciprocalCrossColumn"];
+        if !prescribed.is_null()&&!reciprocal.is_null(){return Err("E_BINDING: a solid cannot combine prescribed and reciprocal lane motion".into());}
+        let dynamic=!reciprocal.is_null();
+        let cross_record=if dynamic{reciprocal}else{prescribed};
         let cross_requested=!cross_record.is_null();
-        if mass<=0.||density<=0.||(if cross_requested{drag!=0.}else{drag<=0.})||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
+        if mass<=0.||density<=0.||(if !prescribed.is_null(){drag!=0.}else{drag<=0.})||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
             drag>real(&policy["maximumDragKgPerSecond"])?{
             return Err("E_SCOPE: actual positive bounded mass, density, coupling and independent residual grants".into());
         }
@@ -271,11 +276,14 @@ impl<'a> Plan<'a>{
             Some(proof)
         }else{None};
         let cross=if cross_requested{
-            if yaw.is_some()||pair.is_some(){return Err("E_SCOPE: original prescribed cross-column route does not use a yaw or drag authority".into());}
-            let cross=cross::Cross::read(cross_record,policy,input,world_axis,axis,minimum_submersion,upper,lower,b,c)?;
-            let expected=cross.key_state(&input["times"][0])?;
-            if expected.displacement!=entry.displacement||expected.velocity!=entry.velocity{
-                return Err("E_BINDING: recovered immersed-solid pose/velocity differs from prescribed original native clock".into());
+            if yaw.is_some()||pair.is_some(){return Err("E_SCOPE: original cross-column solid cannot combine yaw and tracer drag authority".into());}
+            let cross=cross::Cross::read(cross_record,policy,input,world_axis,axis,minimum_submersion,upper,lower,dynamic,b,c)?;
+            if dynamic{cross.check_state(entry)?;}
+            else{
+                let expected=cross.key_state(&input["times"][0])?;
+                if expected.displacement!=entry.displacement||expected.velocity!=entry.velocity{
+                    return Err("E_BINDING: recovered immersed-solid pose/velocity differs from prescribed original native clock".into());
+                }
             }
             Some(cross)
         }else{None};
@@ -352,6 +360,13 @@ impl<'a> Plan<'a>{
         let cross=self.cross.as_ref().ok_or("E_BINDING: actual original prescribed solid actuator")?;
         let (source,volume,error)=self.displacement.as_ref().ok_or("E_BINDING: actual independently verified closed source solid")?.cross_column_authority();
         cross.pressure_split(source,volume,previous,next,water,bed,self.density,gravity,error,ledger,b,c)
+    }
+    pub(super) fn cross_kick(&self,state:State,water:&mut [[f64;4]],half_dt:f64,reverse:bool,
+        ledger:&mut cross::Ledger,b:&mut Budget,c:&AtomicBool)->Result<State>{
+        let route=self.cross.as_ref().ok_or("E_BINDING: actual original reciprocal hull")?;
+        let (source,volume,_)=self.displacement.as_ref().ok_or("E_BINDING: original reciprocal hull geometry")?.cross_column_authority();
+        route.kick(source,volume,state,water,if self.lane==0{1}else{3},
+            [self.mass,self.density,self.drag,self.maximum_residual,self.maximum_energy],half_dt,reverse,ledger,b,c)
     }
     pub(super) fn cross_initial(&self,water:&[[f64;4]],bed:&[f64],gravity:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         let cross=self.cross.as_ref().ok_or("E_BINDING: actual prescribed cross-column initial physical bed")?;
