@@ -15,6 +15,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_native.rs"]mod native;
 #[path="scene_directional_shadow.rs"]mod directional_shadow;
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
+#[path="scene_volume_acquisition.rs"]pub(crate) mod volume_acquisition;
 #[path="scene_lambertian.rs"]mod lambertian;
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
     native::Textures::portable_texture_parameters(value)

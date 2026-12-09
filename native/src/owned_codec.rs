@@ -701,6 +701,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }
 fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if !mesh["extras"]["asterionMeasuredAbsorption"].is_null(){
+        return Err(mechanical_glb::Unavailable("measured native optical paths have no exact ordinary GLB alternate; preserve the native absorbing material").into());
+    }
     b.charge(1,c)?;
     if !mesh["timeline"]["materialChannels"].is_null(){material_glb::check_profile(mesh,harmonic_policy,b,c)?;}
     if mesh.get("vertices").is_some()&&mesh.get("parts").is_none()&&mesh.get("components").is_none(){

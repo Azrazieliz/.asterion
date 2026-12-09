@@ -303,6 +303,26 @@ impl Volumes{
     }
 }
 impl Path{
+    pub(super) fn measured_extent(&self,detector_parameter:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        if !detector_parameter.is_finite()||detector_parameter<=0.||self.segments.is_empty(){
+            return Err("E_EVIDENCE: measured transmission needs a closed shell crossing before its calibrated detector".into());
+        }
+        let mut total=Range::exact(0.);
+        for segment in &self.segments{
+            b.charge(112,c)?;
+            if segment.start.low<=0.||segment.end.high>=detector_parameter{
+                return Err("E_EVIDENCE: measured original light and detector must both be outside the actual closed specimen".into());
+            }
+            let length=segment.end.sub(segment.start).mul(self.metric);
+            if !length.defined||length.low<=0.{return Err("E_UNIDENTIFIED: actual measured optical path is not securely resolved".into());}
+            total=total.add(length);
+        }
+        let uncertainty=Range::exact(total.high).sub(Range::exact(total.low));
+        if !total.defined||!uncertainty.defined||uncertainty.high>self.uncertainty{
+            return Err("E_UNIDENTIFIED: cumulative optical path uncertainty exceeds the measured shell grant".into());
+        }
+        Ok(total)
+    }
     pub(super) fn at(&self,parameter:Option<[f64;2]>,b:&mut Budget,c:&AtomicBool)->Result<V3>{
         let mut depth=[Range::exact(0.);3];
         for segment in &self.segments{

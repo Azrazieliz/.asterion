@@ -171,6 +171,7 @@ fn unary(op:&str,value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
 
 pub(crate) fn sqrt_range(value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{unary("sqrt",value,b,c)}
 pub(crate) fn exp_range(value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{unary("exp",value,b,c)}
+pub(crate) fn log_range(value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{unary("log",value,b,c)}
 pub(crate) fn rotation_increment_enclosure(value:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<[Range;4]>{
     let half=value.map(|x|x.mul(Range::exact(0.5)));
     let square=half.into_iter().fold(Range::exact(0.),|a,x|a.add(x.square()));
