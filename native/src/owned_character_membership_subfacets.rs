@@ -1,6 +1,6 @@
 //! Exact independently supported child domains of an otherwise unresolved
 //! mixed body/equipment facet. This never completes or caps the parent.
-use super::{all_subcells,FaceDecision,Pair,Point,Settings,BODY,EQUIPMENT};
+use super::{all_subcells,count,tuple,FaceDecision,Pair,Point,Settings,BODY,EQUIPMENT};
 use crate::{native_geometry::{exact_affine_enclosure,exact_barycentric_point},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
@@ -119,14 +119,14 @@ fn group_children(children:&[ChildDomain],frame:&Value,owner:&Value,b:&mut Budge
         b.charge(u64::try_from(domain.len())?.checked_mul(64).ok_or("E_LIMIT: native subfacet grouping work")?,c)?;
         domain.sort_unstable();
         let mut vertex_index=BTreeMap::new();let mut positions=Vec::new();let mut triangles=Vec::new();
-        let mut source_faces=Vec::new();let mut source_cells=Vec::new();let mut boundary=Vec::new();
+        let mut source_faces=Vec::new();let mut source_cells=Vec::new();let mut source_vertices=Vec::new();let mut boundary=Vec::new();
         for &id in &domain{
             let child=&children[id];let mut indices=[0;3];
             b.reserve(1536)?;
             for j in 0..3{
                 b.charge(96,c)?;
                 let index=*vertex_index.entry(child.keys[j]).or_insert_with(||{
-                    let next=positions.len();positions.push(child.points[j]);next
+                    let next=positions.len();positions.push(child.points[j]);source_vertices.push(child.keys[j]);next
                 });
                 if positions[index]!=child.points[j]{
                     return Err("E_BINDING: same exact original subfacet vertex changed metric position".into());
@@ -150,6 +150,8 @@ fn group_children(children:&[ChildDomain],frame:&Value,owner:&Value,b:&mut Budge
             native=isolated;
             native["sourceSubcells"]=json!(source_cells);
         }
+        native["weightedOriginalVertexKeys"]=json!(source_vertices.iter().map(|key|
+            key.iter().filter(|(_,weight)|*weight!=0).copied().collect::<Vec<_>>()).collect::<Vec<_>>());
         groups.push(json!({"role":if first.role==BODY{"body"}else{"separable-equipment"},
             "nativeIndependentSurface":native,"actualWitnessedChildOrdinals":domain,"boundary":boundary,
             "sourceTopologyRebound":true,"capsAndUnobservedFacetsAdded":false}));
@@ -216,6 +218,120 @@ pub(super) fn construct(votes:&[FaceDecision],s:&Settings,pairs:&[Pair<'_>],vert
         "doesNotDefineUnobservedBoundaries":true,"canonicalMutation":false}))
 }
 
+// Cross-chart adjacency is proved against the actual complementary whole
+// region boundary. Keep a fractional segment and its original directed edge;
+// the source vertex identities, not coincident displayed points, align them.
+pub(super) fn bind_whole_region_edges(mixed:&mut Value,whole:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if mixed.is_null(){return Ok(());}
+    let regions=whole.as_array().ok_or("E_BINDING: actual whole Character region collection")?;
+    let groups=mixed["nativeConnectedSubregions"].as_array_mut().ok_or("E_BINDING: actual connected Character subregions")?;
+    if groups.is_empty(){return Ok(());}
+    let attached=b.with_live_scope(|b|->Result<Vec<Vec<Value>>>{
+        let mut indexed=BTreeMap::new();
+        for (region_index,region) in regions.iter().enumerate(){
+            let originals=region["sourceVertexIndices"].as_array().ok_or("E_BINDING: whole Character original vertex table")?;
+            let rows=region["surfaceBoundary"].as_array().ok_or("E_BINDING: whole Character native boundary edges")?;
+            for (edge_index,row) in rows.iter().enumerate(){
+                b.charge(48,c)?;
+                if row["adjacentSourceFace"].is_null(){continue;}
+                let parent=count(&row["adjacentSourceFace"])?;
+                let edge=row["localEdge"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: oriented whole Character edge")?;
+                let original=|index:&Value|->Result<usize>{
+                    count(originals.get(count(index)?).ok_or("E_BINDING: whole Character boundary vertex table")?)
+                };
+                let directed=[original(&edge[0])?,original(&edge[1])?];
+                let mut ordered=directed;ordered.sort_unstable();
+                if ordered[0]==ordered[1]{return Err("E_BINDING: degenerate retained whole Character edge".into());}
+                b.reserve(160)?;
+                if indexed.insert((parent,ordered),(region_index,edge_index,directed)).is_some(){
+                    return Err("E_BINDING: multiple whole Character boundaries claim one directed parent edge".into());
+                }
+            }
+        }
+        b.reserve(u64::try_from(groups.len())?.checked_mul(64).ok_or("E_LIMIT: bound mixed Character region array")?)?;
+        let mut result=Vec::with_capacity(groups.len());
+        for group in groups.iter(){
+            let native=&group["nativeIndependentSurface"];
+            let vertices=native["vertices"].as_array().ok_or("E_BINDING: measured mixed Character vertices")?;
+            let keys=native["weightedOriginalVertexKeys"].as_array().filter(|rows|rows.len()==vertices.len())
+                .ok_or("E_BINDING: exact weighted source vertices of mixed native Character region")?;
+            let rows=group["boundary"].as_array().ok_or("E_BINDING: actual mixed Character region boundary")?;
+            let mut links=Vec::new();let mut intervals=BTreeMap::<(usize,usize),Vec<[usize;2]>>::new();
+            for (local,row) in rows.iter().enumerate(){
+                b.charge(160,c)?;
+                let edge=row["edge"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: mixed Character boundary edge")?;
+                let parent=count(&row["sourceFace"])?;
+                let read=|id:&Value|->Result<([(usize,usize);3],usize)>{
+                    let rows=keys.get(count(id)?).and_then(Value::as_array).filter(|v|(1..=3).contains(&v.len()))
+                        .ok_or("E_BINDING: exact source vertex key for measured mixed boundary")?;
+                    let mut points=[(usize::MAX,0);3];let mut sum=0;
+                    for (i,item) in rows.iter().enumerate(){
+                        let pair=item.as_array().filter(|p|p.len()==2).ok_or("E_BINDING: retained weighted source vertex entry")?;
+                        let index=count(&pair[0])?;let weight=count(&pair[1])?;
+                        if weight==0||weight>n||i>0&&points[i-1].0>=index{
+                            return Err("E_BINDING: ordered positive mixed Character boundary support".into());
+                        }
+                        points[i]=(index,weight);sum+=weight;
+                    }
+                    if sum!=n{return Err("E_BINDING: exact mixed Character source edge weights sum to one".into());}
+                    Ok((points,rows.len()))
+                };
+                let [(a,ca),(z,cz)]=[read(&edge[0])?,read(&edge[1])?];
+                let mut supports=[usize::MAX;6];let mut num=0;
+                for (id,_) in a[..ca].iter().chain(&z[..cz]){
+                    if !supports[..num].contains(id){supports[num]=*id;num+=1;}
+                }
+                if num!=2{continue;}
+                let mut ids=[supports[0],supports[1]];ids.sort_unstable();
+                let Some(&(region,edge_index,oriented))=indexed.get(&(parent,ids))else{continue;};
+                if regions[region]["hypothesis"]!=group["role"]{continue;}
+                let at=|weights:&[(usize,usize)]|weights.iter().find(|(id,_)|*id==oriented[1]).map_or(0,|(_,w)|*w);
+                let [start,end]=[at(&a[..ca]),at(&z[..cz])];
+                if start<=end{return Err("E_BINDING: one measured subfacet edge must oppose the same-role whole boundary orientation".into());}
+                let whole_row=&regions[region]["surfaceBoundary"][edge_index];
+                let whole_vertices=regions[region]["native"]["vertices"].as_array().ok_or("E_BINDING: actual neighboring Character region geometry")?;
+                let point=|values:&[Value],index:&Value|->Result<Point>{
+                    tuple(values.get(count(index)?).ok_or("E_BINDING: actual Character seam endpoint on the native surface")?)
+                };
+                let original=[point(whole_vertices,&whole_row["localEdge"][0])?,point(whole_vertices,&whole_row["localEdge"][1])?];
+                let endpoints=[point(vertices,&edge[0])?,point(vertices,&edge[1])?];
+                for (point,t) in endpoints.into_iter().zip([start,end]){
+                    for axis in 0..3{
+                        let [lo,hi]=exact_affine_enclosure(&[original[0][axis],original[1][axis]],
+                            &[(n-t) as f64/n as f64,t as f64/n as f64],0.,b,c)?;
+                        if lo!=hi||point[axis]!=lo{
+                            return Err("E_BINDING: actual neighboring Character surface disagrees with its exact measured attachment".into());
+                        }
+                    }
+                }
+                b.reserve(1248)?;
+                intervals.entry((region,edge_index)).or_default().push([end,start]);
+                links.push(json!({"mixedBoundaryIndex":local,"sourceFace":parent,"wholeRegionIndex":region,
+                    "wholeBoundaryIndex":edge_index,"wholeDirectedOriginalVertices":oriented,"wholeParameterNumerators":[start,end],
+                    "wholeParameterDenominator":n}));
+            }
+            for spans in intervals.values_mut(){
+                b.charge(u64::try_from(spans.len())?.checked_mul(64).ok_or("E_LIMIT: original shared edge intervals")?,c)?;
+                spans.sort_unstable();
+                if spans.windows(2).any(|v|v[0][1]>v[1][0]){
+                    return Err("E_BINDING: original shared edge fractions overlap within one measured region".into());
+                }
+            }
+            result.push(links);
+        }
+        Ok(result)
+    })?;
+    let mut previous=0usize;
+    for (group,links) in groups.iter_mut().zip(attached){
+        previous=previous.checked_add(links.len()).ok_or("E_LIMIT: actual mixed Character link count")?;
+        let value=Value::Array(links);
+        b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        group["exactSameRoleWholeBoundaryLinks"]=value;
+    }
+    mixed["exactSameRoleWholeBoundaryLinkCount"]=json!(previous);
+    Ok(())
+}
+
 #[cfg(test)]
 mod future_subfacet_fixtures{
     use super::*;
@@ -228,6 +344,30 @@ mod future_subfacet_fixtures{
         assert_eq!(measured_child(original,corners(1,2),&mut b,&c).unwrap(),
             Some([[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]]));
     }
+    #[test]
+    fn mixed_and_whole_body_boundary_uses_are_joinable_only_by_exact_matching_original_overlap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);
+        let original=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]];
+        let weights=corners(0,2);
+        let child=ChildDomain{face:1,cell:0,role:BODY,keys:topology_keys([0,1,2],weights,2).unwrap(),
+            points:measured_child(original,weights,&mut b,&c).unwrap().unwrap()};
+        let groups=group_children(&[child],&json!("part"),&Value::Null,&mut b,&c).unwrap();
+        let mut mixed=json!({"nativeConnectedSubregions":groups});
+        let whole=json!([{"hypothesis":"body","sourceVertexIndices":[0,2,3],
+            "surfaceBoundary":[{"localEdge":[0,1],"sourceFace":2,"adjacentSourceFace":1}],
+            "native":{"vertices":[[0.,0.,0.],[0.,2.,0.],[-1.,1.,0.]],"triangles":[[0,1,2]]}}]);
+        bind_whole_region_edges(&mut mixed,&whole,2,&mut b,&c).unwrap();
+        let link=&mixed["nativeConnectedSubregions"][0]["exactSameRoleWholeBoundaryLinks"][0];
+        assert_eq!(link["wholeDirectedOriginalVertices"],json!([0,2]));
+        assert_eq!(link["wholeParameterNumerators"],json!([2,1]));
+        let mut unrelated=whole.clone();unrelated[0]["sourceVertexIndices"][1]=json!(50);
+        bind_whole_region_edges(&mut mixed,&unrelated,2,&mut b,&c).unwrap();
+        assert_eq!(mixed["exactSameRoleWholeBoundaryLinkCount"],0);
+        let mut false_endpoint=whole;
+        false_endpoint[0]["native"]["vertices"][1][1]=json!(2.25);
+        assert!(bind_whole_region_edges(&mut mixed,&false_endpoint,2,&mut b,&c).is_err());
+    }
+
     #[test]
     fn shared_diagonal_uncertainty_vetoes_both_incident_claims_but_never_adds_support(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);

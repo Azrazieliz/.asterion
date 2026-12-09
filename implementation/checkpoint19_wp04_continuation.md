@@ -4350,3 +4350,14 @@ source-bit dyadic arithmetic when ambiguous. An exactly level head
 remains a wall; even a positive representable microscopic excess is
 recognized without an arbitrary deadband. Future source includes
 threshold and signed impulse cases.
+
+### Exact attachments from mixed measured patches to whole Character regions
+
+A retained subfacet vertex now carries its exact weighted original
+mesh IDs, not just a displayed coordinate. Measured body and equipment
+parts independently match their real same-role whole-region neighbor
+by original face/edge incidence, opposite winding, nonoverlapping
+fractional coverage and exact native endpoints. The retained K01
+operation returns these attachments under the existing pinned
+candidate digest. Unobserved spans stay open; this does not weld,
+fill or reclassify the complete Character shell.

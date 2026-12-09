@@ -524,7 +524,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             let result=compare(pair,vertices,triangles,near,&s,&mut votes,&mut bytes,retain,source_index,b,c)?;
             b.reserve(256)?;diagnostics.push(result.receipt);bare_clouds.push(result.bare_rays);
         }
-        let partial=subfacets::construct(&votes,&s,&pairs,vertices,triangles,policy,&request["frame"],b,c)?;
+        let mut partial=subfacets::construct(&votes,&s,&pairs,vertices,triangles,policy,&request["frame"],b,c)?;
         let mut labels=Vec::new();let mut assignments=Vec::new();let mut resolved=[0usize;2];
         for (face,vote) in votes.into_iter().enumerate(){
             b.charge(32,c)?;
@@ -539,6 +539,8 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             drop(vote);b.release(retired);
         }
         let regions=extract_regions(&labels,vertices,triangles,policy,&request["frame"],b,c)?;
+        subfacets::bind_whole_region_edges(&mut partial,&regions,s.cells,b,c)?;
+
         let bare=if let Some(spec)=counterpart{
             bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,triangles.len(),near,s.band,&request["frame"],b,c)?
         }else{Value::Null};

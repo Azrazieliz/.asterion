@@ -3296,6 +3296,7 @@
       "source_line": 731,
       "state": "source-reconciled-partial",
       "sources": [
+        "native/src/owned_character_membership_subfacets.rs",
         "asterion/knowledge_articulated_projection.py",
         "asterion/knowledge_character.py",
         "asterion/knowledge_character_studies.py",
@@ -3348,6 +3349,7 @@
       "source_line": 732,
       "state": "source-reconciled-partial",
       "sources": [
+        "native/src/owned_character_membership_subfacets.rs",
         "asterion/knowledge_character.py",
         "asterion/knowledge_geometry.py",
         "asterion/knowledge_projection.py",
