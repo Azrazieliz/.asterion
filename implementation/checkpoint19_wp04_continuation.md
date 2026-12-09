@@ -5188,3 +5188,11 @@ evaluates decoded skin palettes and inverse binds, checks pin
 movement against the frozen world-axis rotation and checks that the
 plate is exactly unchanged. It relies on the future authorized E03
 fixture and does not establish an empirical gate result now.
+
+Native spatial playback now evaluates independently authored cubic
+world-surface tracks directly, including separately signed incoming
+and outgoing tangents. Rate admission and retained frame memory are
+accounted separately; a rate payload on a non-cubic track is not
+silently ignored. This is native interpolation source; conventional
+GLB lowering/reopened checks for those additional authored tracks
+remain a separate step, not an export claim.

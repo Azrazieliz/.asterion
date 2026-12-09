@@ -116,7 +116,25 @@ enum Interpolation{Step,Linear,Cubic}
 #[derive(Clone)]
 struct Channel{node:usize,property:Property,interpolation:Interpolation,times:Vec<f64>,values:Vec<f32>,components:usize}
 #[derive(Clone)]
-struct SurfaceTrack{node:usize,primitive:usize,times:Vec<f64>,positions:Vec<Vec<V3>>,interpolation:Interpolation}
+struct SurfaceTrack{
+    node:usize,primitive:usize,times:Vec<f64>,positions:Vec<Vec<V3>>,interpolation:Interpolation,
+    velocities:Vec<Vec<V3>>,outgoing:Vec<Option<Vec<V3>>>,
+}
+impl SurfaceTrack{
+    fn sample(&self,lower:usize,upper:usize,u:f64,span:f64,index:usize)->V3{
+        let a=self.positions[lower][index];let z=self.positions[upper][index];
+        if self.interpolation==Interpolation::Step||lower==upper{return a;}
+        if self.interpolation==Interpolation::Linear{
+            return std::array::from_fn(|k|((1.-u)*f64::from(a[k])+u*f64::from(z[k]))as f32);
+        }
+        let outgoing=self.outgoing.get(lower).and_then(Option::as_ref).unwrap_or(&self.velocities[lower])[index];
+        let incoming=self.velocities[upper][index];
+        let square=u*u;let cube=square*u;
+        let h=[2.*cube-3.*square+1.,cube-2.*square+u,-2.*cube+3.*square,cube-square];
+        std::array::from_fn(|k|(h[0]*f64::from(a[k])+h[1]*span*f64::from(outgoing[k])+
+            h[2]*f64::from(z[k])+h[3]*span*f64::from(incoming[k]))as f32)
+    }
+}
 #[derive(Clone)]
 struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,coordinate:Option<coordinate::Track>,
     material:Option<material_timeline::Track>,portable_material:Option<portable_material::Tracks>,start:f64,end:f64,clock:Option<Value>}
@@ -198,7 +216,9 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         if !surface_ids.insert((instance.node,instance.primitive)){return Err("E_CONFLICT: repeated retained cloth component".into());}
         if row.get("times").is_some(){return Err("E_CLOCK: final cloth samples use the declared timeline clock".into());}
         let interpolation=interpolation(&row["interpolation"])?;
-        if interpolation==Interpolation::Cubic{return Err("E_CAPABILITY: cloth cubic sampling requires explicit surface tangents".into());}
+        if interpolation!=Interpolation::Cubic&&(row.get("velocities").is_some()||row.get("outgoingVelocities").is_some()){
+            return Err("E_SCOPE: surface derivative records require an explicit native cubic clock".into());
+        }
         let frames=row["positions"].as_array().filter(|v|v.len()==times.len()).ok_or("E_SHAPE: retained cloth frame extent")?;
         let count=instance.geometry.positions.len();
         let extent=frames.len().checked_mul(count.checked_mul(12).and_then(|n|n.checked_add(32)).ok_or("E_LIMIT: cloth frame bytes")?).and_then(|n|n.checked_add(times.len().checked_mul(8)?)).ok_or("E_LIMIT: retained cloth bytes")?;
@@ -208,8 +228,35 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
             admit((count as u64).checked_mul(96).ok_or("E_LIMIT: cloth frame work")?)?;
             positions.push(native::floats::<3>(frame,c)?);
         }
+        let mut velocities=Vec::new();let mut outgoing=Vec::new();
+        if interpolation==Interpolation::Cubic{
+            let rates=row["velocities"].as_array().filter(|v|v.len()==times.len())
+                .ok_or("E_SHAPE: every original cubic surface key needs the full world rate field")?;
+            let frame_bytes=count.checked_mul(12).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: actual surface tangent extent")?;
+            reserve(bytes,rates.len().checked_mul(frame_bytes).ok_or("E_LIMIT: all actual surface tangents")?,limit)?;
+            velocities.try_reserve_exact(rates.len())?;
+            for field in rates{
+                if field.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: native surface rate vertex incidence".into());}
+                admit(u64::try_from(frame_bytes)?.checked_mul(8).ok_or("E_LIMIT: actual tangent parsing work")?)?;
+                velocities.push(native::floats::<3>(field,c)?);
+            }
+            if let Some(after)=row.get("outgoingVelocities"){
+                let after=after.as_array().filter(|v|v.len()==times.len()).ok_or("E_SHAPE: full optional outgoing surface clock")?;
+                reserve(bytes,after.len().checked_mul(48).ok_or("E_LIMIT: retained outgoing surface rate incidence")?,limit)?;
+                outgoing.try_reserve_exact(after.len())?;
+                for field in after{
+                    admit(16)?;
+                    if field.is_null(){outgoing.push(None);continue;}
+                    if field.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: outgoing native surface rate vertex incidence".into());}
+                    reserve(bytes,frame_bytes,limit)?;
+                    admit(u64::try_from(frame_bytes)?.checked_mul(8).ok_or("E_LIMIT: actual outgoing rate parsing work")?)?;
+                    outgoing.push(Some(native::floats::<3>(field,c)?));
+                }
+            }
+        }
         admit(times.len()as u64)?;
-        surfaces.push(SurfaceTrack{node:instance.node,primitive:instance.primitive,times:times.clone(),positions,interpolation});
+        surfaces.push(SurfaceTrack{node:instance.node,primitive:instance.primitive,times:times.clone(),positions,interpolation,
+            velocities,outgoing});
     }
     let coordinate=value.get("coordinatePath").map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,native_joints,names,joint_start,nodes,bytes,limit,c,admit)).transpose()?;
     if let Some(track)=&coordinate{
@@ -236,7 +283,9 @@ impl Rig{
             if let Some(track)=&animation.portable_material{track.resident(&mut retained)?;}
             for channel in &animation.channels{retained.vec(&channel.times)?;retained.vec(&channel.values)?;}
             retained.vec(&animation.surfaces)?;for surface in &animation.surfaces{retained.vec(&surface.times)?;retained.vec(&surface.positions)?;
-                for frame in &surface.positions{retained.vec(frame)?;}}
+                for frame in &surface.positions{retained.vec(frame)?;}
+                retained.vec(&surface.velocities)?;for rate in &surface.velocities{retained.vec(rate)?;}
+                retained.vec(&surface.outgoing)?;for rate in surface.outgoing.iter().flatten(){retained.vec(rate)?;}}
             if let Some(track)=&animation.coordinate{track.resident(&mut retained)?;}
             if let Some(track)=&animation.material{track.resident(&mut retained)?;}
             if let Some(clock)=&animation.clock{retained.value(clock)?;}}
@@ -618,9 +667,9 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
                 for(index,target)in geometry.positions.iter_mut().enumerate(){if index%4096==0{check(c)?;}for axis in 0..3{let value=values[bindings[index][axis]];if value.abs()>f32::MAX as f64{return Err("E_RANGE: actual mechanical surface exceeds display precision range".into());}target[axis]=value as f32;}}
             }else{let(track,time)=surface.ok_or("E_INVARIANT: selected actual surface path")?;
                 let lower=track.times.partition_point(|t|*t<=time).saturating_sub(1).min(track.times.len()-1);let upper=(lower+1).min(track.times.len()-1);
-                let span=track.times[upper]-track.times[lower];let u=if span>0.&&track.interpolation==Interpolation::Linear{((time-track.times[lower])/span).clamp(0.,1.)}else{0.};
+                let span=track.times[upper]-track.times[lower];let u=if span>0.{((time-track.times[lower])/span).clamp(0.,1.)}else{0.};
                 for(index,target)in geometry.positions.iter_mut().enumerate(){if index%4096==0{check(c)?;}
-                    for axis in 0..3{target[axis]=((1.-u)*track.positions[lower][index][axis]as f64+u*track.positions[upper][index][axis]as f64)as f32;}
+                    *target=track.sample(lower,upper,u,span,index);
                     if target.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: retained surface interpolation overflow".into());}
                 }
             }
@@ -678,6 +727,16 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
 #[cfg(test)]
 mod glb_rig_accounting {
     use super::*;
+    #[test]
+    fn cubic_final_surface_samples_separate_original_incoming_and_outgoing_tangents(){
+        let track=SurfaceTrack{node:0,primitive:0,times:vec![0.,1.,2.],positions:vec![vec![[0.;3]];3],
+            interpolation:Interpolation::Cubic,velocities:vec![vec![[0.;3]],vec![[2.,0.,0.]],vec![[0.;3]]],
+            outgoing:vec![None,Some(vec![[-4.,0.,0.]]),None]};
+        assert_eq!(track.sample(0,1,0.5,1.,0),[-0.25,0.,0.]);
+        assert_eq!(track.sample(1,2,0.5,1.,0),[-0.5,0.,0.]);
+        assert_eq!(track.sample(2,2,0.,0.,0),[0.;3]);
+    }
+
     #[test]
     fn malformed_second_native_key_keeps_prior_clock_and_key_work()->Result<()>{
         let authored=json!({"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
