@@ -327,3 +327,43 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
                 for metric in row["instruments"].values():
                     outcome=instruments[metric["identity"]].measure(scoped,None,observed,budget)
                     assert outcome["verdict"]=="true" and outcome["receipt"]
+
+
+def test_future_actual_paired_spatial_rigid_glb_and_apng_preserve_calibrated_movement_and_lens():
+    from asterion.owned.wp04_paired_spatial_playback import observe_paired_spatial
+    path=os.environ.get("ASTERION_WP04_G06_SPATIAL_RIGID_PAIRED_PLAYBACK_CASE")
+    if not path:
+        raise OwnedFault("unacquired_acceptance_case","Enroll a signed E04 spatial-rigid journal and independent moving-camera/material originals")
+    case=json.loads(Path(path).read_text(encoding="utf-8"))
+    assert case["schema"]=="asterion.wp04.spatial-rigid-glb-apng-original-cohort/1"
+    assert {"product_execution","independent_evaluation"}<=set(case["phaseGrants"])
+    assert any(Path(entry["path"]).resolve()==Path(case["executable"]).resolve() for entry in case["sourceFiles"])
+    for entry in case["sourceFiles"]:
+        with Path(entry["path"]).open("rb") as source:
+            assert file_digest(source,"sha256").hexdigest()==entry["sha256"]
+    library=NativeLibrary(case["nativeLibrary"])
+    budget=Budget(**case["observationBudget"])
+    evaluator=case["independentEvaluator"]
+    entry=case["specification"]["entry"]
+    assert evaluator["namespace"]!=entry["namespace"]
+    with library.open(evaluator["path"],**{**evaluator["openOptions"],"revision":evaluator["revision"],"edit":False}) as owner:
+        evidence=owner.request({"method":"nativeQuery","operation":"get","kind":"objects","id":case["truthObject"],"pointer":"/payload"})
+        assert evidence["complete"] and evidence["revision"]==evaluator["revision"] and evidence["namespace"]==evaluator["namespace"]
+        record,=evidence["records"]
+        truth=record["value"]
+        assert truth["producerNamespace"]==entry["namespace"] and truth["producerRevision"]==entry["revision"]
+        assert truth["independentPartition"]=="protected-independent"
+        assert len(set(truth["originalMediaSha256"]))>=2 and not (set(truth["originalMediaSha256"])&set(truth["constructionMediaSha256"]))
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-g06-paired-glb-") as directory:
+        run,host=_run(library,case,case["specification"],Path(directory)/"resume",interrupt=True)
+        assert run["pauseBoundary"] is not None
+        retained=run["check"]
+        assert retained["empiricalAcceptance"]=="pending"
+        alternate=retained["alternateExportStatus"]["glb"]
+        assert alternate["state"]=="available"
+        probe_rows=[{"index":row["frame"],"probe":row["probe"]} for row in truth["samples"] if row.get("frame") is not None]
+        frames=_compare_playback(library,case,host,run,probe_rows,budget)
+        artifact=alternate["pin"]
+        actual=_read(library,host,run,artifact["name"],artifact["sha256"],case["limits"]["maximumGlbBytes"],budget,
+            lambda binary:observe_paired_spatial(binary,retained,frames,truth,budget))
+        assert actual["actualPairedFrames"]>=2 and actual["actualOffKeyPoses"]>0
