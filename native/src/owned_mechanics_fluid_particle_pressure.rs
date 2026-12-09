@@ -104,7 +104,7 @@ impl Cross{
                 }else{origin.add(Range::interval(0.,dt).mul(velocities))};
                 let kinetic=e(0.5).mul(impulse).mul(e(next.velocity).add(e(state.velocity)));
                 let effective=self.observe_pressure(source,solid,state,next,water,bed,density,gravity,head_error,
-                    path,Some((impulse,kinetic)),ledger,b,c)?;
+                    path,Some((impulse,kinetic,residual.low.abs().max(residual.high.abs()))),ledger,b,c)?;
                 return Ok((next,effective));
             }
             let representative=0.5*force.low+0.5*force.high;
@@ -143,5 +143,6 @@ mod fixtures{
         assert!((next.velocity/dt+0.9375).abs()<1e-4);
         assert!(ledger.pressure_steps==1&&ledger.pressure_impulse.high<0.&&ledger.pressure_work.high<0.);
         assert!(ledger.absolute_pressure_residual.high<1e-9&&ledger.kicks==0);
+        assert!(ledger.pressure_body_work.low>0.&&ledger.maximum_pressure_impulse_residual<=1e-12);
     }
 }
