@@ -4952,3 +4952,14 @@ retained untrimmed component. Nothing caps missing coverage, and closed
 measured regional geometry is not whole-body/canonical completeness.
 The staged end-to-end source fixture uses two original partial domains
 and rejects a manufactured-face receipt; it was not executed.
+
+The signed collision profile can now independently prove one persistent
+zero-thickness sliding intersection of two finite edges. The actual
+enrolled frictionless normal law must have zero offset and a constant
+normal, and every source-expression basis must put both named edges
+in the same normal plane. Directed nonparallel intersection bounds
+keep both moving material parameters strictly interior, while opposite
+open faces exclude further overlap. This authorizes no tangential
+impulse or load and does not replace any source material anchor.
+An authored future fixture contrasts a changing contact parameter,
+missing authorization, and a later excursion off the exact plane.
