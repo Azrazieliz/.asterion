@@ -7,6 +7,7 @@ use crate::{native_geometry::{orientation_2d,Bvh,Interval as RayInterval,Ray},ow
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
+#[path="owned_character_bare_overlap_certificate.rs"]mod compatibility;
 const MAX_VIEWS:usize=8;
 pub(super) struct Limits{step:f64,overlap:f64,nodes:usize,pub(super) views:usize}
 impl Limits {
@@ -112,8 +113,8 @@ fn sample(ray:Ray,support:&[Bvh],axis:usize,limit:f64,conflict:&mut bool,b:&mut 
     let mut singleton=0.;
     for (i,tree) in support.iter().enumerate(){
         let Some(hit)=tree.closest(ray,RayInterval::open(0.,f64::INFINITY),&[],b,c)? else{continue;};
-        // Reject a conflicting surface, rather than quietly masking an
-        // incompatible original and merging across the rest of its area.
+        // Reject this sample and keep its conflict in the local footprint
+        // ledger. A contradictory original cannot become a hidden bridge.
         if !hit.front_facing||tree.closest(ray,RayInterval::open(hit.parameter_bounds[1],f64::INFINITY),&[],b,c)?.is_some(){
             *conflict=true;return Ok(None);
         }
@@ -169,25 +170,32 @@ pub(super) fn fuse_bank(proofs:&[ExactPatch<'_>],originals:&[&Value],fit:&[usize
         if !start.is_finite()||shape.iter().any(|&n|!n.is_finite()||n<1.||n>=limits.nodes as f64){return Ok(None);}
         let (width,height)=(shape[0] as usize+1,shape[1] as usize+1);
         let n=width.checked_mul(height).filter(|n|*n<=limits.nodes).ok_or("E_LIMIT: sparse captured Character chart grid")?;
+        let compatibility=compatibility::Index::build(&banks,axis,lo,limits.step,[width-1,height-1],b,c)?;
         b.reserve(u64::try_from(n)?.checked_mul(u64::try_from(std::mem::size_of::<Option<Sample>>())?+48).ok_or("E_LIMIT: simultaneously live original lateral samples")?)?;
         let ray=|x:f64,y:f64|{
             let mut origin=[0.;3];let mut direction=[0.;3];
             origin[u]=lo[0]+x*limits.step;origin[v]=lo[1]+y*limits.step;origin[axis]=start;direction[axis]=if forward{-1.}else{1.};
             Ray{origin,direction}
         };
-        let mut samples=Vec::new();samples.try_reserve_exact(n)?;let mut conflict=false;
+        let mut samples=Vec::new();samples.try_reserve_exact(n)?;let mut conflicting_nodes=vec![false;n];
         for y in 0..height{for x in 0..width{
             b.charge(24,c)?;
-            samples.push(sample(ray(x as f64,y as f64),&trees,axis,limits.overlap,&mut conflict,b,c)?);
-            if conflict{return Ok(None);}
+            samples.push(sample(ray(x as f64,y as f64),&trees,axis,limits.overlap,&mut conflicting_nodes[y*width+x],b,c)?);
         }}
+        let mut excluded=BTreeMap::new();let mut compared_original_domains=0usize;
         let mut mesh=Mesh{vertices:Vec::new(),faces:Vec::new()};let mut fitted=Vec::new();
         let mut remapped=vec![None;n];
         for y in 0..height-1{for x in 0..width-1{
             let cells=[y*width+x,y*width+x+1,(y+1)*width+x+1,(y+1)*width+x];
-            for tri in [[0,1,2],[0,2,3]]{
+            for (side,tri) in [[0,1,2],[0,2,3]].into_iter().enumerate(){
                 b.charge(64,c)?;
                 let ids=tri.map(|k|cells[k]);
+                let exclude=|excluded:&mut BTreeMap<(usize,usize,usize),&'static str>,reason,b:&mut Budget|->Result<()>{
+                    b.reserve(128)?;excluded.insert((x,y,side),reason);Ok(())
+                };
+                if ids.iter().any(|&i|conflicting_nodes[i]){
+                    exclude(&mut excluded,"conflicting-original-depth-at-grid-boundary",b)?;continue;
+                }
                 let [Some(a),Some(z),Some(u)]=ids.map(|i|samples[i])else{continue;};
                 // At least one actual sheet remains continuous under every
                 // retained triangle; never bridge between disjoint returns.
@@ -199,11 +207,13 @@ pub(super) fn fuse_bank(proofs:&[ExactPatch<'_>],originals:&[&Value],fit:&[usize
                 });
                 if !edge_ok{continue;}
                 let positions=ids.map(|i|[(i%width) as f64,(i/width) as f64]);
-                let mut interior=true;
+                let mut interior=true;let mut conflict=false;
                 for weights in [[1./3.,1./3.,1./3.],[0.6,0.2,0.2],[0.2,0.6,0.2],[0.2,0.2,0.6]]{
                     let coord=std::array::from_fn::<_,2,_>(|k|(0..3).map(|i|weights[i]*positions[i][k]).sum());
                     let check=sample(ray(coord[0],coord[1]),&trees,axis,limits.overlap,&mut conflict,b,c)?;
-                    if conflict{return Ok(None);}
+                    if conflict{
+                        exclude(&mut excluded,"conflicting-original-depth-at-interior",b)?;interior=false;break;
+                    }
                     let Some(check)=check else{interior=false;break;};
                     mask&=check.mask;
                     let predicted=weights[0]*a.point[axis]+weights[1]*z.point[axis]+weights[2]*u.point[axis];
@@ -215,6 +225,10 @@ pub(super) fn fuse_bank(proofs:&[ExactPatch<'_>],originals:&[&Value],fit:&[usize
                     if mask&(1<<i)!=0&&!covered_footprint(footprint,boundary,b,c)?{mask&=!(1<<i);}
                 }
                 if mask==0{continue;}
+                let (compatible,compared)=compatibility.check(x,y,[a.point,z.point,u.point],&banks,limits.overlap,b,c)?;
+                compared_original_domains=compared_original_domains.checked_add(compared)
+                    .ok_or("E_LIMIT: complete intersecting original depth facets")?;
+                if !compatible{exclude(&mut excluded,"unresolved-complete-affine-original-depth-comparison",b)?;continue;}
                 if mesh.faces.len()==s.max_faces{return Err("E_LIMIT: actual connected Character surface faces".into());}
                 let mut corners=[0;3];
                 for (k,i) in ids.into_iter().enumerate(){
@@ -299,10 +313,16 @@ pub(super) fn fuse_bank(proofs:&[ExactPatch<'_>],originals:&[&Value],fit:&[usize
         patch["priorEquippedRegionSeedFace"]=json!(first.region_seed);patch["priorEquippedRegionKey"]=json!(first.region);
         if let Some(subregion)=originals[0].get("priorEquippedMeasuredSubregion"){patch["priorEquippedMeasuredSubregion"]=subregion.clone();}
         patch["sourceFitPair"]=json!(first.root);patch["sourceFitBareSha256"]=json!(first.media);
+        b.reserve(u64::try_from(excluded.len())?.checked_mul(320).ok_or("E_LIMIT: explicit unresolved original overlap receipt")?)?;
+        let unresolved=excluded.into_iter().map(|((x,y,side),reason)|json!({"gridCell":[x,y],"triangleInCell":side,
+            "reason":reason,"state":"unresolved-original-overlap"})).collect::<Vec<_>>();
         let sources=proofs.iter().map(|proof|json!({"pair":proof.root,"originalSha256":proof.media})).collect::<Vec<_>>();
         patch["checkedSurfaceFusion"]=json!({"schema":"asterion.character-checked-metric-surface-fusion/1","originalFits":sources,
             "coobservedFitAdjacencyMasks":edges,"coobservedFitBankConnected":true,"independentlyCheckedSourceProjectionPairs":tested_pairs,
             "metricChartAxis":axis,"gridSpacingMetres":limits.step,"maximumOverlapThicknessMetres":limits.overlap,
+            "completeOriginalProjectedDepthDomainsCompared":compared_original_domains,
+            "subsampleOriginalDisagreementCannotAuthorizeGeometry":true,
+            "excludedUnresolvedOverlap":unresolved,"excludedUnresolvedGeometryFilled":false,
             "originalFitFirstHitChecks":originals_observed,"independentHeldoutFirstHitChecks":withheld,
             "overlapFaces":shared,"extensionFacesByFit":extension,"independentlyReopenedSurfacePairs":tested,
             "actualOriginalTrianglePointAuthority":point_authority,
