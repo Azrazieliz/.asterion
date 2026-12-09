@@ -287,6 +287,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             if !matches!(name,"rgba"|"depth"|"faceIds"|"frontFragmentOpacity")||!selected.insert(name){return Err("E_TYPE: unique supported scene render buffers".into());}
         }
         if selected.is_empty(){return Err("E_TYPE: a render requires an actual output buffer".into());}
+        if selected.contains("frontFragmentOpacity")&&view.get("mode").is_some_and(|mode|mode!="surface"){
+            return Err("E_SCOPE: front material opacity requires a surface raster, not an inspection overlay".into());
+        }
         let pixels=u64::from(extent[0]).checked_mul(u64::from(extent[1])).ok_or("E_LIMIT: scene raster extent")?;
         let projection_work=pixels.checked_mul(16).filter(|work|*work<=remaining/4).ok_or("E_RESOURCE_EXHAUSTED: scene raster projection work")?;
         let output_channels=selected.iter().try_fold(0u64,|size,role|

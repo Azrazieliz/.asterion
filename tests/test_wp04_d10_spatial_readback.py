@@ -207,6 +207,25 @@ def _load(library, pin, artifact, case, observe_endpoint):
         (point,)=tuple(q for q in endpoint if q["id"]==case["truth"]["trackedSurfaceProbe"]["id"])
         for key in ("component","role","triangle","barycentric","state","pixel","winningFace"):
             assert point[key]==probes[0][key]
+        if operation := case.get("readOnlySpatialOpacityOperation"):
+            from struct import unpack_from
+            inspected = session.request({"method":"nativeInvoke","operation":operation,
+               "inputs":{"scene":scene,"extent":case["extent"],"collisionGeometry":solved["collisionGeometry"],
+                         "view":view},"seed":case["seed"],"budget":case["budget"]})["result"]
+            assert "rgba" not in inspected
+            assert inspected["metadata"]["sampledSurfacePointObservation"] == rendering["metadata"]["sampledSurfacePointObservation"]
+            w,h = case["extent"]
+            lane = inspected["frontFragmentOpacity"]
+            assert lane["shape"] == [h,w] and lane["dtype"] == "u8" and lane["uncovered"] == 0
+            front = bytes(lane["bytes"]["nativeBytes"])
+            ids = bytes(inspected["faceIds"]["bytes"]["nativeBytes"])
+            depth = bytes(inspected["depth"]["bytes"]["nativeBytes"])
+            assert len(front) == w*h and len(ids) == len(depth) == w*h*4
+            if point["pixel"] is not None and point["winningFace"] is not None:
+                x,y = point["pixel"];index=y*w+x
+                assert front[index] == point["winningFragmentOpacity8Bit"]
+                assert unpack_from("<f",depth,index*4)[0] == point["actualDepthMetres"]
+                assert unpack_from("<I",ids,index*4)[0] != 0xffffffff
         return scene["timeline"], encoding, highlight, rendering["rgba"], probes
 
 

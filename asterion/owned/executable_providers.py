@@ -818,6 +818,20 @@ class ExecutableNativeConstructor:
                                 "absoluteMetres":1e-5,"relative":4e-6},
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
                             "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
+                        # Keep full opacity/depth evidence a separately enrolled
+                        # read-only probe; ordinary frame generation does not
+                        # retain or serialize these additional raster lanes.
+                        inspect_opacity=spatial.get("inspect_front_opacity",False)
+                        if type(inspect_opacity) is not bool:
+                            raise OwnedFault("invalid_spatial_opacity_inspection","Use an explicit boolean for independent front-fragment inspection")
+                        if inspect_opacity:
+                            original=codecs[-1]
+                            operation=prefix+"inspect-spatial-fragment-opacity"
+                            native_entries["spatial_opacity_inspect"]=operation
+                            codecs.append({**original,"operation":operation,"program":{**original["program"],
+                                "outputs":["frontFragmentOpacity","faceIds","depth"]},
+                                "contract":contract(operation,["scene","view","extent","collisionGeometry"],
+                                    ["width","height","metadata","work","alpha","colorSpace","frontFragmentOpacity","faceIds","depth"])})
                         harmony=spatial.get("conventional_harmonic_material")
                         if harmony is not None:
                             from math import isfinite
