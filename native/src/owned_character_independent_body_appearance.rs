@@ -4,7 +4,7 @@
 use super::{body_rig::digest,count,key,size};
 use super::super::{coverage_cell,digest_pin,hidden_texture::{check_chart_edges,collect,visit_registered,View},positive,texture::{self,indices,Sample},tuple,Point};
 use super::super::super::texture_preview;
-use crate::{owned_inference::Budget,Result};
+use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
@@ -97,29 +97,101 @@ fn referenced_captures<'a>(chart:&'a Value,field:&'a Value,pins:&mut BTreeSet<&'
 #[derive(Default)]
 struct Check{views:usize,max_error:f64,contradiction:Value}
 struct Chart<'a>{
-    source:usize,controls:Vec<Point>,status:&'a str,target_from_source:[usize;3],
+    source:usize,controls:Vec<Point>,status:&'a str,target_from_source:Option<[usize;3]>,
+    source_weights:Option<[[[f64;2];3];3]>,restriction_error:f64,
 }
+fn subset_weights(local:[Point;3],original:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<[[[f64;2];3];3]>>{
+    let mut weights=[[[0.;2];3];3];let mut matched=false;
+    for axis in 0..3{
+        let project=|p:Point|[p[axis],p[(axis+1)%3]];
+        let original_sign=crate::native_geometry::orientation_2d(original.map(project),b,c)?;
+        if original_sign==std::cmp::Ordering::Equal{continue;}
+        if crate::native_geometry::orientation_2d(local.map(project),b,c)?!=original_sign{return Ok(None);}
+        matched=true;break;
+    }
+    if !matched{return Ok(None);}
+    for (i,p) in local.into_iter().enumerate(){
+        let Some(row)=crate::native_geometry::exact_triangle_weights(p,original,b,c)?else{return Ok(None);};
+        weights[i]=row;
+    }
+    Ok(Some(weights))
+}
+
+fn restrict_controls(parent:&[Point],degree:usize,weights:[[[f64;2];3];3],b:&mut Budget,c:&AtomicBool)
+    ->Result<(Vec<Point>,f64)>{
+    // A degree-d simplex Bernstein control is the polar form evaluated
+    // on d corners with the indicated multiplicities. De Casteljau
+    // reduction with distinct arguments therefore reparameterizes the
+    // whole original polynomial, rather than refitting pixel samples.
+    let num=parent.len();
+    let result=b.with_live_scope(|b|->Result<_>{
+        b.reserve(u64::try_from(num)?.checked_mul(384).ok_or("E_LIMIT: directed retained texture subdivision workset")?)?;
+        let seed=parent.iter().map(|p|p.map(Range::exact)).collect::<Vec<_>>();
+        let mut current=seed.clone();let mut next=current.clone();
+        let mut controls=Vec::new();controls.try_reserve_exact(num)?;
+        let mut error=0f64;
+        for i in 0..=degree{for j in 0..=degree-i{
+            b.charge(u64::try_from(num)?.checked_mul(96).ok_or("E_LIMIT: retained chart blossom reset")?,c)?;
+            current.copy_from_slice(&seed);
+            let mut level=degree;
+            for k in 0..3{
+                let [a,z,u]=weights[k].map(|[lo,hi]|Range::interval(lo,hi));
+                let times=[i,j,degree-i-j][k];
+                for _ in 0..times{
+                    for x in 0..level{for y in 0..level-x{
+                        b.charge(128,c)?;
+                        let p=current[indices(level,x+1,y)];let q=current[indices(level,x,y+1)];
+                        let r=current[indices(level,x,y)];
+                        next[indices(level-1,x,y)]=std::array::from_fn(|m|a.mul(p[m]).add(z.mul(q[m])).add(u.mul(r[m])));
+                    }}
+                    std::mem::swap(&mut next,&mut current);
+                    level-=1;
+                }
+            }
+            let mut color=[0.;3];
+            for (rgb,bound) in color.iter_mut().zip(current[0]){
+                let lo=bound.low.max(0.);let hi=bound.high.min(1.);
+                if !bound.defined||lo>hi{return Err("E_NUMERIC: directed retained diffuse subdivision gamut".into());}
+                *rgb=lo+(hi-lo)*0.5;
+                let defect=Range::interval(lo,hi).sub(Range::exact(*rgb));
+                if !defect.defined{return Err("E_NUMERIC: outward retained diffuse coefficient error".into());}
+                error=error.max(defect.low.abs()).max(defect.high.abs());
+            }
+            controls.push(color);
+        }}
+        Ok((controls,error))
+    })?;
+    b.reserve(u64::try_from(num)?.checked_mul(96).ok_or("E_LIMIT: retained bounded diffuse child chart")?)?;
+    Ok(result)
+}
+
 fn candidate<'a>(source:usize,chart:&'a Value,local:[Point;3],original:[Point;3],degree:usize,num:usize,
-    grant:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Option<Chart<'a>>>{
+    allow_subtriangle:bool,grant:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Option<Chart<'a>>>{
     let Some(status)=chart["state"].as_str().filter(|s|*s=="independently-supported-nonuniform-diffuse-chart")else{return Ok(None);};
-    // Bernstein axes belong to oriented corners. An orientation reversal is
-    // not the same observed surface, even if its unoriented points coincide.
     let permutation=local.map(|v|original.iter().position(|p|*p==v));
-    let [Some(a),Some(z),Some(u)]=permutation else{return Ok(None);};
-    if [a,z,u]!=[a,(a+1)%3,(a+2)%3]{return Ok(None);}
+    let permutation=match permutation{
+        [Some(a),Some(z),Some(u)] if [a,z,u]==[a,(a+1)%3,(a+2)%3]=>Some([a,z,u]),_=>None,
+    };
+    if permutation.is_none()&&!allow_subtriangle{return Ok(None);}
     if !referenced_captures(chart,grant,pins,b,c)?{return Ok(None);}
     let entries=chart["controls"].as_array().filter(|v|v.len()==num).ok_or("E_INTEGRITY: exact native retained diffuse controls")?;
     b.reserve(u64::try_from(num)?.checked_mul(96).ok_or("E_LIMIT: actual metric-body texture coefficient transfer")?)?;
     let mut controls=Vec::new();controls.try_reserve_exact(num)?;
-    let perm=[a,z,u];
+    let mapping=permutation.unwrap_or([0,1,2]);
     for i in 0..=degree{for j in 0..=degree-i{
         b.charge(24,c)?;
-        let mut old=[0;3];for (new,n) in [i,j,degree-i-j].into_iter().enumerate(){old[perm[new]]=n;}
+        let mut old=[0;3];for (new,n) in [i,j,degree-i-j].into_iter().enumerate(){old[mapping[new]]=n;}
         let rgb=tuple::<3>(&entries[indices(degree,old[0],old[1])])?;
         if rgb.iter().any(|k|!(0. ..=1.).contains(k)){return Err("E_INTEGRITY: actual retained normalized material chart gamut".into());}
         controls.push(rgb);
     }}
-    Ok(Some(Chart{source,controls,status,target_from_source:perm}))
+    let (source_weights,restriction_error)=if permutation.is_some(){(None,0.)}else{
+        let Some(weights)=subset_weights(local,original,b,c)?else{return Ok(None);};
+        let (restricted,error)=restrict_controls(&controls,degree,weights,b,c)?;
+        controls=restricted;
+        (Some(weights),error)
+    };
+    Ok(Some(Chart{source,controls,status,target_from_source:permutation,source_weights,restriction_error}))
 }
 struct PerView {cells:Vec<usize>,full:usize,definite:usize,max_error:f64,contradiction:Value}
 fn compare(view:&View<'_>,native:&Geometry,eligible:&[bool],charts:&[Option<Chart<'_>>],summary:&mut [Check],degree:usize,s:&Settings,
@@ -136,6 +208,7 @@ fn compare(view:&View<'_>,native:&Geometry,eligible:&[bool],charts:&[Option<Char
             let color=texture_preview::evaluate(&chart.controls,degree,observation.weights,&mut current,&mut next,b,c)?;
             let raw=(0..3).fold(0f64,|m,k|m.max((color[k]-observation.rgb[k]).abs()));
             let allowance=view.uncertainty+degree as f64*observation.localization_error+(num*(degree+1))as f64*128.*f64::EPSILON;
+            let allowance=super::super::Interval::exact(allowance).add(super::super::Interval::exact(chart.restriction_error)).hi;
             if !raw.is_finite()||!allowance.is_finite(){return Ok(());}
             let enclosed=super::super::Interval::exact(raw).add(super::super::Interval::exact(allowance));
             let lower=super::super::Interval::exact(raw).sub(super::super::Interval::exact(allowance)).lo;
@@ -332,7 +405,11 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
             let target=part.face_base+face;
             let source_tri=old.1[source].map(|i|old.0[i]);
             let target_tri=native.1[target].map(|i|native.0[i]);
-            charts[target]=candidate(source,source_chart,target_tri,source_tri,degree,num,retained_field,&mut source_pins,b,c)?;
+            let subdivided=match row.get("sourceDomain"){
+                None=>false,Some(domain) if domain=="exact-oriented-measured-subtriangle"=>true,
+                Some(_)=>return Err("E_BINDING: actual retained diffuse source chart domain".into()),
+            };
+            charts[target]=candidate(source,source_chart,target_tri,source_tri,degree,num,subdivided,retained_field,&mut source_pins,b,c)?;
             if charts[target].is_none(){
                 rejected.push(json!({"component":part.id,"triangle":face,"sourceTriangle":source,
                     "state":"unresolved-oriented-metric-incidence-or-independent-retained-chart-evidence"}));
@@ -383,7 +460,8 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
                 if let Some(chart)=chart.filter(|_|qualified){
                     b.reserve(u64::try_from(num)?.checked_mul(256).ok_or("E_LIMIT: qualified retained diffuse body coefficients")?)?;
                     part_charts.push(json!({"face":face,"state":chart.status,"controls":chart.controls,"retainedSourceTriangle":chart.source,
-                        "targetCornerToOriginalCorner":chart.target_from_source,
+                        "targetCornerToOriginalCorner":chart.target_from_source,"sourceBarycentricEnclosures":chart.source_weights,
+                        "maximumSubtriangleCoefficientError":chart.restriction_error,
                         "independentNewHeldoutViews":check.views,"maximumVerifiedResidual":check.max_error,"refitPerformed":false}));
                 }else{part_charts.push(json!({"face":face,"controls":null,"state":if !check.contradiction.is_null()
                         {"unresolved-heldout-body-appearance-disagreement"}else if chart.is_none(){"unresolved-no-exact-retained-chart"}
@@ -473,24 +551,21 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
                 .ok_or("E_INTEGRITY: exact source shell face for each retained body face")?;
             for (target,origin) in origins.iter().enumerate(){
                 b.charge(48,c)?;
-                let origin=match surface{
-                    Surface::Unstitched=>count(origin)?,
+                let (origin,subdivided)=match surface{
+                    Surface::Unstitched=>(count(origin)?,false),
                     Surface::LocalMeasuredAttachment=>return Err("E_SCOPE: original fitted local attachment appearance authority".into()),
                     Surface::ExactSeam=>{
                         if origin["sourceKind"]!="visible-shared-body"{continue;}
-                        // Exact-copy authority alone does not admit a
-                        // reparameterized child. Independently acquired
-                        // material on this new oriented face can use the
-                        // native direct field acquisition route instead.
-                        if origin["originalFaceExactlySubdivided"]==true{continue;}
-                        count(&origin["sourceFace"])?
+                        (count(&origin["sourceFace"])?,origin["originalFaceExactlySubdivided"]==true)
                     },
                 };
                 let source_tri=*source_faces.get(origin).ok_or("E_INTEGRITY: exact source shell binding")?;
                 let src=source_points.get(source_tri[0]).zip(source_points.get(source_tri[1])).zip(source_points.get(source_tri[2]))
                     .map(|((a,z),u)|[*a,*z,*u]).ok_or("E_INTEGRITY: source shell triangle incidence")?;
                 let observed=geometry.1[part.face_base+target].map(|i|geometry.0[i]);
-                if !(0..3).any(|k|observed==[src[k],src[(k+1)%3],src[(k+2)%3]]){
+                let matched=if subdivided{subset_weights(observed,src,b,c)?.is_some()}
+                    else{(0..3).any(|k|observed==[src[k],src[(k+1)%3],src[(k+2)%3]])};
+                if !matched{
                     return Err("E_INTEGRITY: preserved body triangles must retain exact measured shell incidence and winding".into());
                 }
                 let chart=&source_charts[origin];
@@ -507,7 +582,9 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
                 }
                 let mut chart=chart.clone();
                 chart["face"]=json!(charts.len());chart["originalShellFace"]=json!(origin);
-                bindings.push(json!({"targetComponent":part.id,"targetTriangle":target,"sourceTriangle":charts.len()}));
+                let mut binding=json!({"targetComponent":part.id,"targetTriangle":target,"sourceTriangle":charts.len()});
+                if subdivided{binding["sourceDomain"]=json!("exact-oriented-measured-subtriangle");}
+                bindings.push(binding);
                 charts.push(chart);faces.push(local);
             }
         }
@@ -938,6 +1015,57 @@ mod tests{
     fn run(body:&Value,request:&Value,policy:&Value,membership:&Value)->Result<Value>{
         transfer(body,request,policy,membership,&BTreeSet::new(),0.01,&mut Budget::new(1<<28,1<<27),&AtomicBool::new(false))
     }
+    #[test]
+    fn exact_child_chart_restriction_matches_independent_quadratic_evaluation(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let source=[[0.,0.,1.],[3.,0.,1.],[0.,3.,1.]];
+        let child=[[0.,0.,1.],[2.,0.,1.],[0.,1.,1.]];
+        let weights=subset_weights(child,source,&mut b,&c).unwrap().unwrap();
+        assert!(weights[1][0][0]<weights[1][0][1]); // actual 1/3, not assumed dyadic
+        let mut reversed=child;reversed.swap(0,1);
+        assert!(subset_weights(reversed,source,&mut b,&c).unwrap().is_none());
+        let mut outside=child;outside[1][0]=4.;
+        assert!(subset_weights(outside,source,&mut b,&c).unwrap().is_none());
+        let palette=[[0.06,0.12,0.21],[0.22,0.17,0.13],[0.5,0.39,0.29],
+            [0.8,0.42,0.46],[0.18,0.22,0.91],[0.02,0.68,0.62]];
+        let (restricted,error)=restrict_controls(&palette,2,weights,&mut b,&c).unwrap();
+        assert!(error<1e-12);
+        let polynomial=|controls:&[Point], [a,z,u]:Point|{
+            let coefficients=[u*u,2.*u*z,z*z,2.*a*u,2.*a*z,a*a];
+            std::array::from_fn::<_,3,_>(|k|coefficients.iter().zip(controls).map(|(choose,p)|choose*p[k]).sum::<f64>())
+        };
+        let observed=polynomial(&restricted,[0.25,0.375,0.375]);
+        let original=polynomial(&palette,[0.625,0.25,0.125]);
+        for (x,z) in observed.into_iter().zip(original){assert!((x-z).abs()<=error+1e-14);}
+    }
+
+    #[test]
+    fn signed_child_chart_needs_new_original_views_and_explicit_subtriangle_authority(){
+        let (mut body,mut request,mut policy,membership)=fixture(false,false,false);
+        body["components"][0]["vertices"][2]=json!([0.75,0.,1.]);
+        let shape=digest_fixture("K01-measured-body-bind-geometry/v1",&body);
+        policy["bodyGeometryDigest"]=json!(shape);
+        let c=AtomicBool::new(false);
+        let repin=|request:&mut Value,policy:&mut Value|{
+            let field=&mut request["bodyAppearanceBinding"]["retainedField"];
+            let pin=field_digest(field,&mut Budget::new(1<<25,1<<25),&c).unwrap();
+            field["retainedFieldDigest"]=json!(pin);
+            policy["retainedFieldDigest"]=json!(pin);
+        };
+        request["bodyAppearanceBinding"]["retainedField"]["bodyGeometryDigest"]=json!(shape);
+        repin(&mut request,&mut policy);
+        let denied=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(denied["state"],"unresolved-no-applicable-retained-measured-body-field");
+        request["bodyAppearanceBinding"]["retainedField"]["bindings"][0]["sourceDomain"]=json!("exact-oriented-measured-subtriangle");
+        repin(&mut request,&mut policy);
+        let qualified=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(qualified["supportedBodyFaces"],1);
+        let chart=&qualified["components"][0]["charts"][0];
+        assert!(!chart["sourceBarycentricEnclosures"].is_null());
+        assert_eq!(chart["independentNewHeldoutViews"],1);
+        assert_eq!(qualified["refitPerformed"],false);
+    }
+
     #[test]
     fn exact_cyclic_body_reuse_permutes_coefficients_without_refitting_and_reopens_a_native_preview(){
         let (body,request,policy,membership)=fixture(false,false,false);

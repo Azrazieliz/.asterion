@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current cross-region seam batch:
-`da1a7e46ffea8d186c36d8e529dff17766e16421`.
+WP04 remains source-open. Latest verified remote checkpoint before the current diffuse-transfer batch:
+`2b3b3a885cf4fb1d615bef1b8a6b0bfac9120d54`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5310,3 +5310,15 @@ chains are not accepted. The enrollment grant
 Refined faces require a direct independent appearance binding rather
 than borrowing an unsplit source chart solely on its source face ID.
 Arbitrary nonmatching or missing measured topology remains open.
+
+
+The paired fitted K01 diffuse route can now preserve a measured
+parent surface field through an exact oriented seam subdivision.
+Independent exact metric predicates recover barycentric enclosures;
+a directed multivariate blossom transports the original Bernstein
+controls to the real child triangle and bounds its coefficient
+roundoff. The signed binding explicitly identifies the source domain,
+and new independent RGB-D rays must still qualify the actual child.
+No new material is invented in unobserved areas and nothing is
+published canonically. Direct numerical and original-visible replay
+fixture source is authored, not executed.
