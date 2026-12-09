@@ -1045,7 +1045,8 @@ class ExecutableNativeConstructor:
                                 # not a physical clearance or swept-motion guarantee.
                                 "absoluteMetres":1e-5,"relative":4e-6},
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
-                            "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
+                            "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"],
+                                nullable=["collisionGeometry"])})
                         # Keep full opacity/depth evidence a separately enrolled
                         # read-only probe; ordinary frame generation does not
                         # retain or serialize these additional raster lanes.
@@ -1107,6 +1108,32 @@ class ExecutableNativeConstructor:
                             ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
                             nullable=["receiver","correspondence","receiverState","correspondenceState","drivers","periods"]),
                             "requiredRelatedContracts":related_verifier()}]
+                        if extent[0]>=2:
+                            from .spatial_finite_motion_native import KIND as FINITE_SPATIAL,clip_slot,defaults as finite_defaults
+                            from .animation_exports import format_control
+                            finite_formats=format_control()
+                            finite_formats["options"]=[choice for choice in finite_formats["options"] if choice["value"]!="ugoira"]
+                            finite_operation="produce/finite-spatial-motion/"+label
+                            finite_inputs=finite_defaults()
+                            finite_bounds=spatial.get("maximum_finite_spatial_knots",max(256,extent[0]+1))
+                            if type(finite_bounds) is not int or finite_bounds<2:
+                                raise OwnedFault("invalid_resource_profile","Finite spatial playback needs a positive owned observation-knot allowance")
+                            finite_entries={key:native_entries[key] for key in ("spatial_render","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov")}
+                            plans.append({**plan,"entries":finite_entries,"operation":finite_operation,
+                                "kind":FINITE_SPATIAL,"input_defaults":finite_inputs,"maximum_finite_spatial_knots":finite_bounds,
+                                "contract":contract(finite_operation,["seed","revision",*finite_inputs],
+                                    ["artifacts","objects","outputs","construction","state"],nullable=finite_inputs)})
+                            assembly.object("production/spatial-finite/"+label,"owned:production-interface",{
+                                "title":"Observed spatial motion","description":"Use an observed Motion range once without wrapping or filling gaps.",
+                                "actions":{"produce":{"operation":finite_operation,"mode":"creative"}},
+                                "actionLabels":{"produce":"Render observed Motion"},
+                                "inputSlots":[],"cooperationSlots":[retained_3d_slot(),clip_slot()],
+                                "parameterControls":[
+                                    {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
+                                        "maximum":86400000,"default":0},
+                                    {"id":"motionDurationMillis","label":"Duration (ms)","type":"integer","minimum":1,
+                                        "maximum":86400000,"default":1000},finite_formats],
+                                "inputDefaults":finite_inputs,"nativeStateRetained":True},role="executable.production")
                         if "long_render" in spatial:
                             from .spatial_animation_continuation_native import spatial_render_policy
                             long_render=spatial_render_policy(spatial["long_render"],extent)

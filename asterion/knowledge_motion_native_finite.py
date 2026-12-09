@@ -32,8 +32,9 @@ def finite_motion_functions(policy):
     # supported knots exist farther away.
     intervals=Map(Range(C(1),Len(g(fit,"/samples"))),L([
         ("left",At(g(fit,"/samples"),Z("sub",V("i"),C(1)))),("right",At(g(fit,"/samples"),V("i")))],
-        T(Both(call("visible",a),call("visible",b),close),
-            R(start=g(a,"/time"),end=g(b,"/time"),first=g(a,"/value"),last=g(b,"/value"),
+        T(Both(call("visible",a),call("visible",b),Q("gt",g(b,"/time"),g(a,"/time")),close),
+            R(start=g(a,"/time"),end=g(b,"/time"),startClock=g(a,"/exactTime"),endClock=g(b,"/exactTime"),
+                first=g(a,"/value"),last=g(b,"/value"),
                 sigma=A("max",g(a,"/sigma"),g(b,"/sigma"))),C(None))),"i")
     normalized=A("div",A("abs",A("sub",At(g(knot,"/value"),V("i")),At(V("prediction"),V("i")))),
                  A("max",g(knot,"/sigma"),g(segment,"/sigma")))
@@ -69,7 +70,7 @@ def finite_motion_functions(policy):
     # disagreement remains an unobserved fit knot and splits the interval.
     track=V("track")
     matching=Flat(Map(fits,Filter(g(track,"/samples"),
-        Both(Q("eq",g(V("item"),"/time"),time),call("visible",V("item")))),"track"))
+        Both(Q("eq",g(V("item"),"/exactTime"),V("exactTime")),call("visible",V("item")))),"track"))
     matched=V("matched")
     earlier=At(matched,C(0))
     lower=lambda row:A("sub",At(g(row,"/value"),coordinate),g(row,"/sigma"))
@@ -77,7 +78,7 @@ def finite_motion_functions(policy):
     overlap=R(lo=Fold(matched,lower(earlier),A("max",V("acc"),lower(V("item")))),
         hi=Fold(matched,upper(earlier),A("min",V("acc"),upper(V("item")))))
     dimensions=Len(g(At(g(first_fit,"/samples"),C(0)),"/value"))
-    empty=R(time=time,value=Map(Range(C(0),dimensions),C(0.)),
+    empty=R(time=time,exactTime=V("exactTime"),value=Map(Range(C(0),dimensions),C(0.)),
         visible=Map(Range(C(0),dimensions),C(False)),sigma=g(At(g(first_fit,"/samples"),C(0)),"/sigma"),
         originalFitState=C("unknown-or-conflicting-originals"))
     lo,hi=g(V("item"),"/lo"),g(V("item"),"/hi")
@@ -85,16 +86,19 @@ def finite_motion_functions(policy):
     radii=Map(V("enclosures"),A("mul",C(.5),A("sub",hi,lo)))
     combined=L([("enclosures",Map(Range(C(0),dimensions),overlap,"coordinate"))],
         T(All(V("enclosures"),Q("le",lo,hi)),
-            R(time=time,value=centers,visible=Map(V("enclosures"),C(True)),
+            R(time=time,exactTime=V("exactTime"),value=centers,visible=Map(V("enclosures"),C(True)),
                 sigma=A("max",C(1e-12),Max(radii)),originalFitState=C("intersected-independent-originals"),
                 fitObservations=Len(matched)),empty))
-    define("joint-knot",["fits","time"],L([("matched",matching)],T(Q("ge",Len(matched),C(policy["minimumFitWorks"])),combined,empty)))
-    clock={"op":"sort","order":"numeric","value":Unique(Flat(Map(fits,Map(g(V("track"),"/samples"),g(V("item"),"/time")),"track"))),
-        "key":V("item")}
+    define("joint-knot",["fits","exactTime"],L([("time",_rational(V("exactTime"),floating=True)),("matched",matching)],T(Q("ge",Len(matched),C(policy["minimumFitWorks"])),combined,empty)))
+    clock={"op":"sort","order":"numeric","value":Unique(Flat(Map(fits,Map(g(V("track"),"/samples"),g(V("item"),"/exactTime")),"track"))),
+        "key":_rational(V("item"),floating=True)}
     joint=L([("clock",Require(Q("le",Len(clock),C(policy["maximumObservations"])),clock,"bounded actual union of finite Motion clocks"))],
         Merge(first_fit,R(samples=Map(V("clock"),call("joint-knot",fits,V("item"))))))
+    exact_sample=Merge(V("item"),R(exactTime=_rational(g(V("item"),"/time"))))
+    exact_track=Merge(V("track"),R(samples=Map(g(V("track"),"/samples"),exact_sample)))
+    exact_observations=Map(rows,Call("motion.track",exact_track),"track")
     define("reconstruct",["rows"],L([
-        ("rows",Map(rows,Call("motion.track",V("item")))),("fits",select("fit")),("selection",select("selection")),
+        ("rows",exact_observations),("fits",select("fit")),("selection",select("selection")),
         ("admitted",Require(independent,C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
         ("fit",T(Q("eq",Len(V("fits")),C(1)),first_fit,joint)),
         ("pieces",Filter(intervals,Q("ne",V("item"),C(None)))),
@@ -109,7 +113,7 @@ def finite_motion_functions(policy):
 
 def contract():
     return ordinary_contract("motion","sample-observed-interval",["system","times"],
-        ["state","system","clockUnits","sourceInterval","frame","units","wrap","samples","receiverModified","empiricalAcceptance"])
+        ["state","system","clockUnits","sourceInterval","supportedSegments","frame","units","domain","wrap","samples","receiverModified","empiricalAcceptance"])
 
 
 def program(laws):
@@ -122,8 +126,8 @@ def program(laws):
     slope=Map(Range(C(0),Len(g(V("segment"),"/first"))),A("div",A("sub",
         At(g(V("segment"),"/last"),V("i")),At(g(V("segment"),"/first"),V("i"))),
         A("sub",g(V("segment"),"/end"),g(V("segment"),"/start"))),"i")
-    position=Map(Range(C(0),Len(g(V("use"),"/first"))),A("add",At(g(V("use"),"/first"),V("i")),A("mul",
-        At(Call("slope",V("use")),V("i")),A("sub",point,g(V("use"),"/start")))),"i")
+    position=L([("rate",Call("slope",V("use")))],Map(Range(C(0),Len(g(V("use"),"/first"))),A("add",At(g(V("use"),"/first"),V("i")),A("mul",
+        At(V("rate"),V("i")),A("sub",point,g(V("use"),"/start")))),"i"))
     segments=g(V("law"),"/segments")
     sample=L([("time",_rational(V("exactTime"),floating=True)),("hits",Filter(segments,contains("ge","le")))],T(Q("gt",Len(V("hits")),C(0)),
         L([("use",At(V("hits"),C(0))),("fromLeft",Filter(V("hits"),contains("gt","le"))),
@@ -134,10 +138,16 @@ def program(laws):
         R(time=V("exactTime"),state=C("out-of-observation-support"),value=C(None),derivativeFromLeft=C(None),derivativeFromRight=C(None))))
     monotone=All(Range(C(1),Len(V("times"))),
         Q("gt",At(V("times"),V("i")),At(V("times"),Z("sub",V("i"),C(1)))),"i")
-    result=R(state=C("native-finite-observation"),system=I("/system"),clockUnits=C("s"),
+    result=R(state=C("native-finite-observation"),system=V("selected"),clockUnits=C("s"),
         sourceInterval=List(g(V("law"),"/starts"),g(V("law"),"/ends")),frame=g(V("law"),"/frame"),units=g(V("law"),"/units"),
+        domain=g(V("law"),"/domain"),
+        supportedSegments=Map(segments,R(start=g(segment,"/startClock"),end=g(segment,"/endClock"))),
         wrap=C(False),samples=Map(V("times"),sample,"exactTime"),receiverModified=C(False),empiricalAcceptance=C("required"))
-    body=L([("laws",laws),("law",At(V("laws"),I("/system"))),("times",Map(I("/times"),_rational(V("item"))))],
+    keys={"op":"keys","value":V("laws")}
+    selected=T(Q("eq",I("/system"),C("")),At(Require(Q("eq",Len(keys),C(1)),keys,
+        "choose-one-actual-finite-Motion-system"),C(0)),I("/system"))
+    body=L([("laws",laws),("selected",selected),("law",At(V("laws"),V("selected"))),
+            ("times",Map(I("/times"),_rational(V("item"))))],
         Require(Both(Q("eq",g(V("law"),"/schema"),C(SCHEMA)),Q("gt",Len(V("times")),C(0)),monotone),
             result,"ordered-real-finite-Motion-sample-clock"))
     return Program(body,{"slope":{"parameters":["segment"],"body":slope}})
