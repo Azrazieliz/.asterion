@@ -1906,6 +1906,26 @@ class ExecutableNativeConstructor:
                         "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
                         "nativeRoles":["affineAbsorptionOriginals"]}],"parameterControls":[],"inputDefaults":affine_defaults,
                     "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                mirror_operation="produce/measured-ideal-mirror/"+label
+                mirror_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"mirrorOriginals":[]}}
+                mirror_contract=contract(mirror_operation,["revision","seed",*mirror_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                mirror_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":mirror_operation,"kind":"native-measured-ideal-mirror",
+                    "output_title":"Measured mirror","entries":{},"mode":"deterministic",
+                    "input_defaults":mirror_defaults,"contract":mirror_contract,
+                    "maximum_absorption_originals":min(64,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-ideal-mirror/"+label,"owned:production-interface",{
+                    "title":"Measured mirror",
+                    "description":"Recover native mirror reflectance from calibrated original views of an actual retained metric mirror surface.",
+                    "actions":{"produce":{"operation":mirror_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover measured mirror"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"mirrorOriginals",
+                        "label":"Original mirror calibration views","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["mirrorOriginals"]}],"parameterControls":[],"inputDefaults":mirror_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
                 from .geometry_axis_assembly_native import enrolled_axis_assemblies
                 axis_assembly="produce/axis-assembly/"+label
                 axis_defaults={**base,"kind":"native-editable-axis-assembly",

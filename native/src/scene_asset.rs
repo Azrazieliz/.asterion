@@ -17,6 +17,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
 #[path="scene_volume_acquisition.rs"]pub(crate) mod volume_acquisition;
 #[path="scene_anisotropic_acquisition.rs"]pub(crate) mod anisotropic_acquisition;
+#[path="scene_measured_mirror.rs"]pub(crate) mod measured_mirror;
 #[path="scene_thin_optical_acquisition.rs"]pub(crate) mod thin_optical_acquisition;
 #[path="scene_lambertian.rs"]mod lambertian;
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
@@ -2027,6 +2028,24 @@ impl NativeAsset{
             directional_shadow::Policy::read(&light["directionalShadow"])?;
             description["measuredNativeConductorPreview"]=light.clone();
         }
+        if let Some(measured)=value.pointer("/extras/asterionMeasuredIdealMirror"){
+            let target=measured["component"].as_str().ok_or("E_BINDING: calibrated ideal mirror component")?;
+            let mut mirrors=parts.iter().zip(&instances).filter(|(p,_)|p["id"].as_str()==Some(target));
+            let (_,mirror)=mirrors.next().ok_or("E_BINDING: actual measured ideal mirror absent")?;
+            let color=vector3(&measured["linearRgbMirrorReflectance"])?;
+            if measured["schema"]!="asterion.observed-native-ideal-mirror/1"||measured["heldoutUsedForFitting"]!=false||
+                measured["actualReflectedRayUsedByRenderer"]!=true||mirrors.next().is_some()||
+                description.get("measuredNativeConductorPreview").is_some()||description.get("measuredNativeVolumePreview").is_some()||
+                mirror.geometry.triangles.iter().enumerate().any(|(face,_)|materials[mirror.face_material(face)].mirror_reflectance!=Some(color)){
+                return Err("E_BINDING: calibrated mirror must use the exact observed native pane and reflectance authority".into());
+            }
+            let lighting=&measured["renderLighting"];NativeLighting::from_value(lighting)?;
+            let shadow=directional_shadow::Policy::read(&lighting["directionalShadow"])?;
+            if shadow.value()["allowIdealMirrorTransport"]!=true||!shadow.has_environment(){
+                return Err("E_BINDING: retain the measured reflected environment and actual native mirror law".into());
+            }
+            description["measuredNativeMirrorPreview"]=lighting.clone();
+        }
         let rig_bytes=usize::try_from(description["animation"]["decodedBytes"].as_u64().unwrap_or(0))?;
         let mut asset=Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig});
         let retained_expression=if let Some((original,_))=expression_surface::retained_parts(value)?{
@@ -2144,7 +2163,8 @@ impl NativeAsset{
         let light_source=&self.asset.description["portableDirectionalLighting"];
         let measured_volume=&self.asset.description["measuredNativeVolumePreview"];
         let use_measured_volume=!view.legacy&&view.directional_shadow.is_none()&&measured_volume.is_object();
-        let measured_conductor=&self.asset.description["measuredNativeConductorPreview"];
+        let measured_conductor=self.asset.description.get("measuredNativeConductorPreview")
+            .unwrap_or(&self.asset.description["measuredNativeMirrorPreview"]);
         let use_measured_conductor=!view.legacy&&view.directional_shadow.is_none()&&measured_conductor.is_object();
         let camera_source=&self.asset.description["portableProductionCamera"];
         let use_lighting=!view.lighting_explicit&&!light_source.is_null();

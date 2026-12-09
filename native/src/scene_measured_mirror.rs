@@ -1,0 +1,233 @@
+//! Independently registered controlled highlights fit actual passive ideal
+//! mirror RGB throughput. Actual world reflected rays select independently
+//! calibrated emitted hemispheres, not a baked image or GGX-zero fallback.
+use super::{directional_shadow,json,vector3,NativeAsset,NativeView,RenderBudget,Result,Value};
+use crate::{native_geometry::{Bvh,Interval,Point,Ray},owned_inference::Budget,owned_mechanics::interval::Range};
+use std::{cell::Cell,collections::BTreeSet,sync::atomic::AtomicBool};
+
+fn rows(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: actual mirror measurements".into())}
+fn point(v:&Value)->Result<Point>{Ok(vector3(v)?.map(f64::from))}
+fn sub(v:Point,w:Point)->Point{std::array::from_fn(|i|v[i]-w[i])}
+fn dot(v:Point,w:Point)->f64{v.into_iter().zip(w).map(|(v,w)|v*w).sum()}
+fn norm(v:Point)->f64{v[0].hypot(v[1]).hypot(v[2])}
+fn unit(v:Point)->Result<Point>{let length=norm(v);if length<=1e-9||!length.is_finite(){return Err("E_GEOMETRY: finite measured mirror ray".into());}Ok(v.map(|v|v/length))}
+fn cross(v:Point,w:Point)->Point{[v[1]*w[2]-v[2]*w[1],v[2]*w[0]-v[0]*w[2],v[0]*w[1]-v[1]*w[0]]}
+fn rgb(v:&Value)->Result<Point>{let v=point(v)?;if v.iter().any(|v|*v<0.||*v>1e6){return Err("E_RANGE: exact finite scene-linear optical meter channel".into());}Ok(v)}
+fn name(v:&Value)->Result<&str>{v.as_str().filter(|s|!s.is_empty()&&s.len()<=1024).ok_or_else(||"E_EVIDENCE: exact source mirror identity".into())}
+struct Capture{
+    evidence:Value,fit:bool,direction:Point,receiver:usize,point:Point,out:Point,normal:Point,
+    incident:Point,metered:[Range;3],expected:Value,
+}
+fn read(raw:&Value,frame:&str,component:&str,points:&[Point],indices:&[[usize;3]],tree:&Bvh,
+    b:&mut Budget,c:&AtomicBool)->Result<Capture>{
+    b.with_live_scope(|b|{
+        if raw.pointer("/bytes/nativeBytes").is_none(){return Err("E_EVIDENCE: actual original mirror radiometry bytes".into());}
+        let (v,sha)=super::volume_acquisition::parse_original(raw,b,c)?;
+        b.reserve(crate::native_program::value_bytes(&v,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        let pin=&raw["resourcePin"];
+        if v["schema"]!="asterion.e03-isolated-ideal-mirror-radiance-original/1"||v["frame"]!=frame||v["component"]!=component||
+            v["measurementLaw"]!="absolute-linear-single-delta-reflection-no-other-radiance"||v["unclipped"]!=true||
+            raw["sha256"]!=sha.as_str()||pin["sha256"]!=sha.as_str()||
+            ["namespace","revision","object"].iter().any(|key|pin.get(*key).and_then(Value::as_str).is_none_or(str::is_empty)){
+            return Err("E_EVIDENCE: exact registered mirror original scope and calibration pin".into());
+        }
+        let cal=name(&v["calibrationSha256"])?;
+        if cal.len()!=64||!cal.bytes().all(|v|v.is_ascii_digit()||(b'a'..=b'f').contains(&v)){
+            return Err("E_EVIDENCE: original independently metered reflection calibration SHA-256".into());
+        }
+        let fit=match v["partition"].as_str(){Some("fit")=>true,Some("heldout")=>false,_=>return Err("E_EVIDENCE: separate original mirror meter strata".into())};
+        let selected=point(&v["surfaceProbeWorldMetres"])?;let eye=point(&v["cameraOriginWorldMetres"])?;
+        let ray=Ray{origin:eye,direction:unit(sub(selected,eye))?};
+        let hit=tree.closest(ray,Interval::open(0.,f64::INFINITY),&[],b,c)?
+            .ok_or("E_BINDING: actual mirror original does not see the selected native pane")?;
+        let accuracy=v["maximumProbeRegistrationErrorMetres"].as_f64().filter(|v|*v>0.&&*v<=0.001)
+            .ok_or("E_EVIDENCE: calibrated original mirror probe position uncertainty")?;
+        if norm(sub(hit.position,selected))>accuracy||hit.barycentric_bounds.iter().any(|v|v[0]<=0.005){
+            return Err("E_BINDING: original mirror measurement must hit the exact interior face of the native surface".into());
+        }
+        let [a,z,q]=indices[hit.index].map(|i|points[i]);let n=unit(cross(sub(z,a),sub(q,a)))?;
+        let out=ray.direction.map(|v|-v);
+        let cosine=dot(n,out);
+        if cosine<=0.05{return Err("E_EVIDENCE: actual reflective front face, not a grazing ambiguity".into());}
+        let reflected=unit(std::array::from_fn(|k|2.*cosine*n[k]-out[k]))?;
+        let known=point(&v["registeredReflectedDirectionToMeteredEnvironment"])?;
+        let angular=v["maximumAngularRegistrationChordError"].as_f64().filter(|v|*v>0.&&*v<=0.02)
+            .ok_or("E_EVIDENCE: calibrated original mirror directional uncertainty")?;
+        if (norm(known)-1.).abs()>2e-6||norm(sub(reflected,known))>angular||
+            tree.closest(Ray{origin:hit.position,direction:reflected},Interval::open(0.,f64::INFINITY),&[hit.index],b,c)?.is_some(){
+            return Err("E_BINDING: actual reflected camera ray must see its separately measured illumination, not hidden surfaces".into());
+        }
+        let up=point(&v["environmentPartitionAxis"])?;
+        if (norm(up)-1.).abs()>2e-6||dot(up,reflected).abs()<2.*angular+1e-6{
+            return Err("E_UNIDENTIFIED: original optical direction does not resolve one independently metered environment side".into());
+        }
+        let sky=rgb(&v["positiveHemisphereLinearRgb"])?;let ground=rgb(&v["negativeHemisphereLinearRgb"])?;
+        let positive=dot(up,reflected)>0.;
+        let incident=if positive{sky}else{ground};
+        let expected=rgb(&v["reflectedLinearRgb"])?;let error=rgb(&v["maximumReflectedLinearRgbError"])?;
+        let mut metered=[Range::exact(0.);3];
+        for k in 0..3{
+            if incident[k]<=0.||error[k]<=0.||error[k]>incident[k]*0.02{
+                return Err("E_EVIDENCE: independent nonzero incident channels and bounded mirror observation error".into());
+            }
+            metered[k]=Range::exact(expected[k]).add(Range::interval(-error[k],error[k]));
+        }
+        let light=json!({"ambient":[0,0,0],"directional":[],"exposure":1,"toneMap":"linear",
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":2_000_000,
+                "maximumIntersectionsPerRay":1,"surfaceBiasMetres":0,"allowIdealMirrorTransport":true,"maximumMirrorBounces":1,
+                "diffuseEnvironment":{"schema":"asterion.native-cosine-sampled-diffuse-environment/1",
+                    "worldUp":up,"skyRadiance":sky,"groundRadiance":ground,"samples":4}}});
+        Ok(Capture{evidence:json!({"resource":pin,"calibrationSha256":cal,"reflectedDirection":reflected,
+            "meteredEnvironmentSide":if positive{"positive"}else{"negative"}}),fit,direction:reflected,receiver:hit.index,
+            point:hit.position,out,normal:n,incident,metered,expected:light})
+    })
+}
+fn passive(a:Range,z:Range)->Result<Range>{
+    let v=Range::interval(a.low.max(z.low),a.high.min(z.high));
+    if !a.defined||!z.defined||!v.defined{return Err("E_UNACCEPTED: separately metered view rays do not support one passive ideal mirror law".into());}Ok(v)
+}
+pub(crate) fn acquire(asset:&Value,originals:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let proposed=b.with_live_scope(|b|{
+        let parts=rows(&asset["components"])?;
+        let part=parts.first().ok_or("E_BINDING: actual measured mirror specimen")?;
+        let frame=name(&asset["frame"])?;let component=name(&part["id"])?;
+        if parts.len()!=1||asset["lengthUnit"]!="m"||!asset["parts"].is_null()||!asset["timeline"].is_null()||
+            part.get("faces").is_some_and(|f|f!=&part["triangles"])||
+            ["parentComponent","nodeTransform","transform","localTransform","flatNodeMatrix","translation","rotation","scale","colors","skin",
+                "faceMaterials","weights","joint_indices","morph_targets","morphTargets"].iter()
+                .any(|key|part.get(*key).is_some_and(|v|!v.is_null()&&!v.as_array().is_some_and(Vec::is_empty))){
+            return Err("E_SCOPE: independently retained static metric mirror without competing optical authorities".into());
+        }
+        let slot=usize::try_from(part["material"].as_u64().ok_or("E_BINDING: measured native mirror material slot")?)?;
+        if rows(&asset["materials"])?.get(slot).is_none_or(|m|m["id"]!="unmeasured-diagnostic-surface"){
+            return Err("E_AUTHORITY: cannot replace an actual authored mirror or other material authority".into());
+        }
+        let raw_vertices=rows(&part["vertices"])?;let raw_faces=rows(&part["triangles"])?;
+        b.reserve((raw_vertices.len() as u64).checked_add(raw_faces.len()as u64).and_then(|n|n.checked_mul(64))
+            .ok_or("E_LIMIT: exactly reopened mirror surface")?)?;
+        let points=raw_vertices.iter().map(|v|{b.charge(16,c)?;point(v)}).collect::<Result<Vec<_>>>()?;
+        let indices=raw_faces.iter().map(|f|->Result<_>{
+            b.charge(32,c)?;let idx=serde_json::from_value::<[usize;3]>(f.clone())?;
+            if idx.iter().any(|i|*i>=points.len()){return Err("E_RANGE: exact registered mirror face vertex".into());}
+            Ok(idx)
+        }).collect::<Result<Vec<_>>>()?;
+        let tree=Bvh::build(indices.len(),8,|i|Ok(indices[i].map(|i|points[i])),b,c)?;
+        let inputs=rows(originals)?;
+        if !(3..=64).contains(&inputs.len()){return Err("E_LIMIT: exact bounded ordinary original mirror capture inventory".into());}
+        b.reserve((inputs.len()as u64).checked_mul(4096).ok_or("E_LIMIT: actual calibrated reflection observations")?)?;
+        let mut captures=Vec::new();let mut ids=BTreeSet::new();let mut cal=BTreeSet::new();
+        for raw in inputs{
+            let row=read(raw,frame,component,&points,&indices,&tree,b,c)?;
+            if !ids.insert(name(&row.evidence["resource"]["sha256"])?.to_owned())||
+                !cal.insert(name(&row.evidence["calibrationSha256"])?.to_owned()){
+                return Err("E_EVIDENCE: separate raw optical measurements and independently acquired calibration identity".into());
+            }
+            captures.push(row);
+        }
+        let fitting=captures.iter().filter(|v|v.fit).collect::<Vec<_>>();
+        let withheld=captures.iter().filter(|v|!v.fit).collect::<Vec<_>>();
+        if fitting.len()<2||withheld.is_empty()||!fitting.iter().any(|v|fitting.iter().any(|z|dot(v.direction,z.direction)<0.98))||
+            withheld.iter().any(|v|fitting.iter().any(|z|dot(v.direction,z.direction)>=0.995)){
+            return Err("E_EVIDENCE: actual separate held-out mirror light paths and independent fit orientations".into());
+        }
+        let mut constrained=[Range::interval(0.,1.);3];
+        for fitted in fitting{
+            b.charge(128,c)?;
+            for (k,value) in constrained.iter_mut().enumerate(){*value=passive(*value,fitted.metered[k].div(Range::exact(fitted.incident[k])))?;}
+        }
+        if constrained.iter().any(|v|v.high-v.low>0.04){
+            return Err("E_UNIDENTIFIED: independently calibrated reflected rays do not constrain actual RGB mirror throughput".into());
+        }
+        let color=constrained.map(|v|(v.low+(v.high-v.low)*0.5)as f32);
+        let extent=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(extent.checked_add(8192).ok_or("E_LIMIT: retained measured native mirror material")?)?;
+        let mut result=asset.clone();
+        let materials=result["materials"].as_array_mut().ok_or("E_TYPE: actual editable mirror material palette")?;
+        let slot=materials.len();
+        materials.push(json!({"id":"qualified-measured-ideal-mirror","nativeMirrorReflectance":{
+            "schema":"asterion.native-ideal-mirror-reflectance/1","linearRGB":color}}));
+        result["components"][0]["material"]=json!(slot);
+        let mut render=RenderBudget::default();
+        render.decoded_bytes=render.decoded_bytes.min(usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?);
+        render.fragment_work=render.fragment_work.min(b.max_work.saturating_sub(b.work));
+        let spent=Cell::new(0);
+        b.charge(render.fragment_work,c)?;
+        let reopened=NativeAsset::from_mesh_resources_observed(&result,json!({}),&render,
+            &|_,_,_|Err("E_SCOPE: mirror calibration cannot rely on unscoped original textures".into()),c,&spent);
+        b.settle_admitted_work(render.fragment_work,spent.get())?;
+        let reopened=reopened?;b.reserve(reopened.resident_bytes()?)?;
+        let pane=reopened.asset.instances.first().ok_or("E_BINDING: actual reopened native mirror")?;
+        let mut comparisons=Vec::new();
+        for original in &captures{
+            let actual=b.with_live_scope(|b|{
+                let view=NativeView::from_value(&json!({"lighting":original.expected}))?;
+                let policy=view.directional_shadow.ok_or("E_BINDING: actual independent reflected-radiance source")?;
+                let grant=b.max_work.saturating_sub(b.work);let mem=usize::try_from(b.max_bytes.saturating_sub(b.live_bytes))?;
+                let mut work=0;
+                b.charge(grant,c)?;
+                let observed=(||->Result<_>{
+                    let mut shadow=directional_shadow::Shadow::new(&reopened.asset,&view,policy,mem,&mut work,grant,c)?;
+                    let incident=shadow.mirror(&reopened.asset,u32::try_from(original.receiver)?,original.point.map(|v|v as f32),
+                        original.out.map(|v|v as f32),original.normal.map(|v|v as f32),&mut work,grant,c)?;
+                    let rgb=reopened.asset.materials[pane.face_material(original.receiver)].mirror_reflectance
+                        .ok_or("E_BINDING: actual independently reopened native ideal mirror law")?;
+                    Ok(std::array::from_fn::<_,3,_>(|k|incident[k]*rgb[k]))
+                })();
+                b.settle_admitted_work(grant,work)?;observed
+            })?;
+            if actual.into_iter().zip(original.metered).any(|(v,band)|f64::from(v)<band.low||f64::from(v)>band.high){
+                return Err("E_UNACCEPTED: actual native reflected-radiance renderer disagrees with a calibrated original".into());
+            }
+            b.reserve(1536)?;
+            comparisons.push(json!({"original":original.evidence,"partition":if original.fit{"fit"}else{"heldout"},"actualReflectedLinearRgb":actual}));
+        }
+        let proof=json!({"schema":"asterion.observed-native-ideal-mirror/1","component":component,
+            "linearRgbMirrorReflectance":color,"compatibleReflectanceEnclosures":constrained.map(|v|[v.low,v.high]),
+            "actualReflectedRayUsedByRenderer":true,"heldoutUsedForFitting":false,"originalComparisons":comparisons,
+            "renderLighting":withheld[0].expected,"conventionalReadback":"not-claimed-for-native-delta-reflection"});
+        result["extras"]["asterionMeasuredIdealMirror"]=proof.clone();
+        Ok(json!({"asset":result,"independentObservation":proof}))
+    })?;
+    b.reserve(crate::native_program::value_bytes(&proposed,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(proposed)
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn separately_measured_reflected_hemispheres_fit_and_reopen_native_ideal_mirror()->Result<()>{
+        let surface=json!({"frame":"world","lengthUnit":"m","materials":[{"id":"unmeasured-diagnostic-surface"}],
+            "components":[{"id":"mirror-pane","material":0,"vertices":[[-2,-1,0],[2,-1,0],[0,3,0]],"triangles":[[0,1,2]]}]});
+        let coating=[0.65,0.54,0.82];
+        let source=|id:u8,eye:Point,bad:bool|->Result<Value>{
+            let reflected=unit([-eye[0],-eye[1],eye[2]])?;
+            let sky=[0.8,0.5,0.2];let ground=[0.3,0.7,0.5];
+            let incident=if reflected[0]>0.{sky}else{ground};
+            let signal=std::array::from_fn::<_,3,_>(|k|coating[k]*incident[k]+if bad{0.1}else{0.});
+            let raw=serde_json::to_vec(&json!({"schema":"asterion.e03-isolated-ideal-mirror-radiance-original/1",
+                "frame":"world","component":"mirror-pane","partition":if id<3{"fit"}else{"heldout"},
+                "calibrationSha256":format!("{id:064x}"),"measurementLaw":"absolute-linear-single-delta-reflection-no-other-radiance",
+                "unclipped":true,"surfaceProbeWorldMetres":[0,0,0],"cameraOriginWorldMetres":eye,"maximumProbeRegistrationErrorMetres":0.00001,
+                "registeredReflectedDirectionToMeteredEnvironment":reflected,"maximumAngularRegistrationChordError":0.0001,
+                "environmentPartitionAxis":[1,0,0],"positiveHemisphereLinearRgb":sky,"negativeHemisphereLinearRgb":ground,
+                "reflectedLinearRgb":signal,"maximumReflectedLinearRgbError":vec![0.0001;3]}))?;
+            let digest=super::super::hash(&raw);
+            Ok(json!({"bytes":{"nativeBytes":raw},"sha256":digest,"resourcePin":{
+                "namespace":"mirror-meter","revision":"pinned","object":format!("source-{id}"),"sha256":digest}}))
+        };
+        let a=source(1,[1.,0.,2.],false)?;let z=source(2,[-1.,0.,2.],false)?;
+        let c=AtomicBool::new(false);let mut b=Budget::new(64<<20,200_000_000);
+        let original=source(3,[-0.25,1.2,2.],false)?;
+        let fit=acquire(&surface,&json!([a,z,original]),&mut b,&c)?;
+        let proof=&fit["independentObservation"];
+        assert_eq!(proof["heldoutUsedForFitting"],false);
+        let reflectance=point(&proof["linearRgbMirrorReflectance"])?;
+        assert!(reflectance.into_iter().zip(coating).all(|(a,z)|(a-z).abs()<1e-5));
+        assert_eq!(proof["originalComparisons"][2]["partition"],"heldout");
+        let native=NativeAsset::from_mesh(&fit["asset"],Value::Null,&RenderBudget::default(),&c)?;
+        assert!(native.describe()["measuredNativeMirrorPreview"].is_object());
+        let mut b=Budget::new(64<<20,200_000_000);
+        assert!(acquire(&surface,&json!([a,z,source(3,[-0.25,1.2,2.],true)?]),&mut b,&c).is_err());
+        Ok(())
+    }
+}

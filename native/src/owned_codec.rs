@@ -714,6 +714,9 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         return Err(mechanical_glb::Unavailable("measured ambient field has no equivalent standard GLB light channel; retained native and video remain actual").into());
     }
 
+    if !mesh["extras"]["asterionMeasuredIdealMirror"].is_null(){
+        return Err(mechanical_glb::Unavailable("actual measured delta reflection and reflected environment have no verified standard GLB equivalent").into());
+    }
     if !mesh["extras"]["asterionMeasuredDirectionalConductor"].is_null(){
         return Err(mechanical_glb::Unavailable("the fitted native world-UV conductor and independent optical measure have no verified standard GLB equivalent").into());
     }
