@@ -19,7 +19,7 @@ def checked_feature_tracks(rows, extent):
     """The bounds describe locally observed visible support, not canonical identity."""
     _, height, width = extent
     valid = (isinstance(rows, list) and bool(rows)
-             and all(isinstance(row, dict) and _FIELDS <= set(row) <= _FIELDS | {"pixelSubdivisions"} for row in rows))
+             and all(isinstance(row, dict) and _FIELDS <= set(row) <= _FIELDS | {"pixelSubdivisions", "affineTransforms", "maximumAffineCoefficientStepTicks"} for row in rows))
     if not valid:
         raise OwnedFault("invalid_planar_feature_tracking", "Actual typed local feature calibration roster is required")
     seen=set()
@@ -39,6 +39,23 @@ def checked_feature_tracks(rows, extent):
                 or not (r>0 and 0<step<=max(width,height) and 0<=second<=2*max(width,height))
                 or not (r<=xy[0]<width-r and r<=xy[1]<height-r)):
             raise OwnedFault("invalid_planar_feature_tracking", "Feature must have complete tracked patch and physically bounded local raster coordinates")
+        affine=row.get("affineTransforms")
+        affine_step=row.get("maximumAffineCoefficientStepTicks")
+        if "affineTransforms" in row or "maximumAffineCoefficientStepTicks" in row:
+            if (not isinstance(affine,list) or not affine or affine[0]!=[q,0,0,q]
+                    or type(affine_step) is not int or not 0<affine_step<=2**64-1):
+                raise OwnedFault("invalid_planar_feature_tracking", "Actual original-frame affine hypotheses and a positive transition bound are required")
+            seen_matrices=set()
+            for matrix in affine:
+                if (not isinstance(matrix,list) or len(matrix)!=4
+                        or any(type(v) is not int or not -2**63<=v<2**63 for v in matrix)):
+                    raise OwnedFault("invalid_planar_feature_tracking", "Affine hypotheses are exact signed position-lattice matrices")
+                a,b,c,d=matrix
+                if (a*d-b*c==0 or tuple(matrix) in seen_matrices
+                        or 2*r*(abs(a)+abs(b))>(width-1)*q
+                        or 2*r*(abs(c)+abs(d))>(height-1)*q):
+                    raise OwnedFault("invalid_planar_feature_tracking", "Distinct nonsingular affine hypotheses require complete possible original patch support")
+                seen_matrices.add(tuple(matrix))
         vals=[row[key] for key in _NUMERIC]
         if (any(type(v) not in (int,float) or not isfinite(v) for v in vals)
                 or min(vals[:3])<=0 or not 0<=vals[3]<=1):

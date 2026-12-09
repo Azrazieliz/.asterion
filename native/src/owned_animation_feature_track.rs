@@ -5,6 +5,26 @@ use crate::owned_mechanics::interval::Range;
 use std::collections::BTreeSet;
 
 type Pixel=[usize;2];
+type Affine=[i64;4];
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+struct Pose{center:Pixel,transform:Affine}
+fn affine(v:&Value)->Result<Affine>{
+    let a=v.as_array().filter(|x|x.len()==4).ok_or("E_TYPE: exact signed affine feature matrix")?;
+    let mut m=[0i64;4];
+    for (out,value) in m.iter_mut().zip(a){*out=value.as_i64().ok_or("E_TYPE: exact signed affine matrix coefficient")?;}
+    let det=i128::from(m[0]).checked_mul(i128::from(m[3]))
+        .and_then(|v|v.checked_sub(i128::from(m[1]).checked_mul(i128::from(m[2]))?)).ok_or("E_LIMIT: exact affine feature determinant")?;
+    if det==0{return Err("E_EVIDENCE: singular affine feature hypothesis".into());}
+    Ok(m)
+}
+fn local_offset(m:Affine,x:i128,y:i128)->Option<[i128;2]>{
+    Some([i128::from(m[0]).checked_mul(x)?.checked_add(i128::from(m[1]).checked_mul(y)?)?,
+        i128::from(m[2]).checked_mul(x)?.checked_add(i128::from(m[3]).checked_mul(y)?)?])
+}
+fn transform_close(a:Affine,z:Affine,maximum:u64)->bool{
+    a.into_iter().zip(z).all(|(a,z)|(i128::from(a)-i128::from(z)).unsigned_abs()<=u128::from(maximum))
+}
+
 fn pixel(v:&Value)->Result<Pixel>{
     let a=v.as_array().filter(|x|x.len()==2).ok_or("E_TYPE: exact planar feature pixel")?;
     Ok([count(&a[0])?,count(&a[1])?])
@@ -15,11 +35,11 @@ fn digest(v:&Value)->bool{
 
 struct Track<'a>{
     label:&'a str,feature:&'a Value,pin:&'a Value,seed:Pixel,radius:usize,step:usize,turn:usize,
-    subdivisions:usize,minimum:usize,maximum:Pixel,
+    subdivisions:usize,minimum:usize,maximum:Pixel,affine:Vec<Affine>,affine_step:Option<u64>,
     contrast:f64,limit:f64,margin:f64,alpha:f64,
 }
 impl<'a> Track<'a>{
-    fn read(v:&'a Value,width:usize,height:usize)->Result<Self>{
+    fn read(v:&'a Value,width:usize,height:usize,b:&mut Budget<'_>)->Result<Self>{
         let pin=&v["independentCalibration"];
         let label=v["role"].as_str().filter(|s|!s.is_empty()).ok_or("E_EVIDENCE: actual calibrated feature role")?;
         let seed=pixel(&v["firstFramePixel"])?;
@@ -42,11 +62,34 @@ impl<'a> Track<'a>{
         if !subdivisions.is_power_of_two(){return Err("E_NUMERIC: exact dyadic raster feature lattice".into());}
         let ticks=|x:usize|x.checked_mul(subdivisions).filter(|v|(*v as u128)<=(1u128<<53))
             .ok_or("E_LIMIT: exact binary64 and addressable native feature lattice");
-        let minimum=ticks(radius)?;
-        let maximum=[ticks(width-1-radius)?,ticks(height-1-radius)?];
+        let q=i64::try_from(subdivisions)?;
+        let identity=[q,0,0,q];
+        let (affine,affine_step)=match (v.get("affineTransforms"),v.get("maximumAffineCoefficientStepTicks")){
+            (None,None)=>(vec![identity],None),
+            (Some(raw),Some(step))=>{
+                let rows=raw.as_array().filter(|r|!r.is_empty()).ok_or("E_EVIDENCE: signed affine feature hypotheses")?;
+                let step=step.as_u64().filter(|v|*v>0).ok_or("E_EVIDENCE: signed positive affine motion bound")?;
+                let mut out=Vec::new();out.try_reserve_exact(rows.len())?;
+                let mut seen=BTreeSet::new();
+                for row in rows{b.charge(96,0)?;let m=affine(row)?;
+                    if !seen.insert(m){return Err("E_EVIDENCE: distinct independently enrolled affine hypotheses".into());}
+                    for (axis,limit) in [ticks(width-1)?,ticks(height-1)?].into_iter().enumerate(){
+                        let span=(i128::from(m[2*axis]).abs()+i128::from(m[2*axis+1]).abs())
+                            .checked_mul(i128::try_from(radius)?).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: exact affine feature span")?;
+                        if span>i128::try_from(limit)?{return Err("E_EVIDENCE: enrolled affine patch has no complete raster support".into());}
+                    }
+                    out.push(m);
+                }
+                if out[0]!=identity{return Err("E_EVIDENCE: first affine hypothesis must be the actual observed original patch frame".into());}
+                (out,Some(step))
+            },
+            _=>return Err("E_EVIDENCE: paired affine calibration hypotheses and transition bound".into()),
+        };
+        let minimum=if affine_step.is_some(){0}else{ticks(radius)?};
+        let maximum=if affine_step.is_some(){[ticks(width-1)?,ticks(height-1)?]}else{[ticks(width-1-radius)?,ticks(height-1-radius)?]};
         let seed=[ticks(seed[0])?,ticks(seed[1])?];
         Ok(Self{label,feature:&v["feature"],pin,seed,radius,step:ticks(step)?,turn:ticks(turn)?,
-            subdivisions,minimum,maximum,contrast,limit,margin,alpha})
+            subdivisions,minimum,maximum,affine,affine_step,contrast,limit,margin,alpha})
     }
 }
 struct Raster<'a>{values:&'a[Value],channels:usize,frames:usize,width:usize,height:usize}
@@ -79,11 +122,28 @@ fn visit(
     for ch in 0..channels{for y in 0..side{for x in 0..side{f(ch,[x,y])?;}}}
     Ok(())
 }
-fn shifted(center:Pixel,local:Pixel,t:&Track<'_>)->Pixel{
-    [center[0]-t.minimum+local[0]*t.subdivisions,center[1]-t.minimum+local[1]*t.subdivisions]
+fn shifted(pose:Pose,local:Pixel,t:&Track<'_>)->Option<Pixel>{
+    let radius=i128::try_from(t.radius).ok()?;
+    let delta=local_offset(pose.transform,i128::try_from(local[0]).ok()?.checked_sub(radius)?,
+        i128::try_from(local[1]).ok()?.checked_sub(radius)?)?;
+    Some([usize::try_from(i128::try_from(pose.center[0]).ok()?.checked_add(delta[0])?).ok()?,
+        usize::try_from(i128::try_from(pose.center[1]).ok()?.checked_add(delta[1])?).ok()?])
 }
-fn contains(point:Pixel,t:&Track<'_>)->bool{
-    (0..2).all(|axis|point[axis]>=t.minimum&&point[axis]<=t.maximum[axis])
+fn contains(pose:Pose,t:&Track<'_>)->bool{
+    if !(0..2).all(|axis|pose.center[axis]>=t.minimum&&pose.center[axis]<=t.maximum[axis]){return false;}
+    let side=2*t.radius;
+    let limit=if t.affine_step.is_some(){t.maximum}else{t.maximum.map(|v|v+t.minimum)};
+    [[0,0],[0,side],[side,0],[side,side]].into_iter().all(|corner|
+        shifted(pose,corner,t).is_some_and(|p|(0..2).all(|axis|p[axis]<=limit[axis])))
+}
+fn prior_pose(row:&Value,center:&str,matrix:&str,t:&Track<'_>)->Result<Pose>{
+    let transform=if t.affine_step.is_some(){affine(&row[matrix])?}else{
+        if !row[matrix].is_null(){return Err("E_BINDING: uncalibrated affine continuation".into());}
+        t.affine[0]
+    };
+    let pose=Pose{center:pixel(&row[center])?,transform};
+    if !t.affine.contains(&transform)||!contains(pose,t){return Err("E_BINDING: restored native feature pose outside signed original support".into());}
+    Ok(pose)
 }
 
 fn template(row:&Value,channels:usize,t:&Track<'_>,b:&mut Budget<'_>)->Result<Vec<f64>>{
@@ -117,12 +177,12 @@ fn template(row:&Value,channels:usize,t:&Track<'_>,b:&mut Budget<'_>)->Result<Ve
     Ok(anchor)
 }
 
-fn discrepancy(r:&Raster<'_>,frame:usize,center:Pixel,t:&Track<'_>,anchor:&[f64],b:&mut Budget<'_>)->Result<Option<Range>>{
+fn discrepancy(r:&Raster<'_>,frame:usize,pose:Pose,t:&Track<'_>,anchor:&[f64],b:&mut Budget<'_>)->Result<Option<Range>>{
     let mut sum=Range::exact(0.);
     let mut current=0usize;
     let mut alpha_good=true;
     visit(t.radius,r.channels.min(3),if t.subdivisions==1{96}else{384},|ch,pos|{
-        let p=shifted(center,pos,t);
+        let p=shifted(pose,pos,t).ok_or("E_INTEGRITY: checked affine feature sample support")?;
         if r.channels==4&&ch==0{
             let alpha=r.sample_lattice(3,frame,p,t.subdivisions)?;
             // Exact multiplication by two, and Sterbenz subtraction for
@@ -143,30 +203,36 @@ fn discrepancy(r:&Raster<'_>,frame:usize,center:Pixel,t:&Track<'_>,anchor:&[f64]
 }
 
 fn select(
-    r:&Raster<'_>,frame:usize,t:&Track<'_>,anchor:&[f64],older:Option<Pixel>,last:Pixel,b:&mut Budget<'_>,
-)->Result<(Pixel,Range,Option<f64>)>{
-    let floor=last.map(|n|n.saturating_sub(t.step).max(t.minimum));
-    let ceiling:[usize;2]=std::array::from_fn(|i|last[i].saturating_add(t.step).min(t.maximum[i]));
-    let mut best:Option<(Pixel,Range)>=None;
+    r:&Raster<'_>,frame:usize,t:&Track<'_>,anchor:&[f64],older:Option<Pose>,last:Pose,b:&mut Budget<'_>,
+)->Result<(Pose,Range,Option<f64>)>{
+    let floor=last.center.map(|n|n.saturating_sub(t.step).max(t.minimum));
+    let ceiling:[usize;2]=std::array::from_fn(|i|last.center[i].saturating_add(t.step).min(t.maximum[i]));
+    let mut best:Option<(Pose,Range)>=None;
     let mut other_lower=f64::INFINITY;
     for y in floor[1]..=ceiling[1]{for x in floor[0]..=ceiling[0]{
         b.charge(32,0)?;
         let hit=[x,y];
         if let Some(previous)=older{
-            let turn=|i:usize|(hit[i] as i128-2*last[i] as i128+previous[i] as i128).unsigned_abs();
+            let turn=|i:usize|(hit[i] as i128-2*last.center[i] as i128+previous.center[i] as i128).unsigned_abs();
             if (0..2).any(|axis|turn(axis)>t.turn as u128){continue;}
         }
-        let Some(error)=discrepancy(r,frame,hit,t,anchor,b)?else{continue;};
-        if best.is_none_or(|(_,prior)|error.high<prior.high){
-            if let Some((_,prior))=best{other_lower=other_lower.min(prior.low);}
-            best=Some((hit,error));
-        }else{other_lower=other_lower.min(error.low);}
+        for &transform in &t.affine{
+            b.charge(48,0)?;
+            if t.affine_step.is_some_and(|maximum|!transform_close(last.transform,transform,maximum)){continue;}
+            let pose=Pose{center:hit,transform};
+            if !contains(pose,t){continue;}
+            let Some(error)=discrepancy(r,frame,pose,t,anchor,b)?else{continue;};
+            if best.is_none_or(|(_,prior)|error.high<prior.high){
+                if let Some((_,prior))=best{other_lower=other_lower.min(prior.low);}
+                best=Some((pose,error));
+            }else{other_lower=other_lower.min(error.low);}
+        }
     }}
     let (found,error)=best.ok_or("E_UNACCEPTED: no visible admissible match for actual native monitored feature")?;
     if error.high>t.limit{return Err("E_UNACCEPTED: actual native feature appearance exceeds signed source tolerance".into());}
     let gap=if other_lower.is_infinite(){None}else{Some(Range::exact(other_lower).sub(Range::exact(error.high)).low)};
     if gap.is_some_and(|gap|gap<t.margin){
-        return Err("E_UNACCEPTED: actual calibrated planar feature is ambiguous across candidate pixels".into());
+        return Err("E_UNACCEPTED: actual calibrated planar feature is ambiguous across candidate positions or affine poses".into());
     }
     Ok((found,error,gap))
 }
@@ -177,7 +243,9 @@ pub(super) fn workspace(policy:&Value,channels:usize,append:usize,b:&mut Budget<
         b.charge(16,0)?;
         let r=count(&row["patchRadius"])?;
         let side=r.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: tracked feature patch size")?;
+        let transforms=row.get("affineTransforms").map(|v|v.as_array().map(Vec::len).ok_or("E_TYPE: affine feature hypotheses")).transpose()?.unwrap_or(1);
         let bytes=u64::try_from(product(&[side,side,channels.min(3),384])?)?
+            .checked_add(u64::try_from(transforms)?.checked_mul(192).ok_or("E_LIMIT: retained affine hypotheses")?).ok_or("E_LIMIT: affine feature workspace")?
             .checked_add(u64::try_from(append)?.checked_mul(192).ok_or("E_LIMIT: local feature simultaneous frame cross-checks")?)
             .ok_or("E_LIMIT: local feature buffers")?;
         Ok(sum.checked_add(bytes).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: simultaneous signed feature tracking state")?)
@@ -215,7 +283,7 @@ pub(super) fn observe(
     let mut frontier=Vec::new();
     let mut receipts=Vec::new();
     for (index,row) in rows.iter().enumerate(){
-        let t=Track::read(row,width,height)?;
+        let t=Track::read(row,width,height,b)?;
         if common_subdivisions.replace(t.subdivisions).is_some_and(|prior|prior!=t.subdivisions){
             return Err("E_EVIDENCE: cooperating local features need one exact raster lattice in the same scene".into());
         }
@@ -227,19 +295,18 @@ pub(super) fn observe(
                 ||count(&previous["pixelSubdivisions"])?!=t.subdivisions{
                 return Err("E_BINDING: original committed feature authority changed during continuation".into());
             }
-            let older=if previous["olderLattice"].is_null(){None}else{Some(pixel(&previous["olderLattice"])?)};
-            let last=pixel(&previous["lastLattice"])?;
-            if !contains(last,&t)||older.is_some_and(|v|!contains(v,&t)){
-                return Err("E_BINDING: restored native feature centres outside signed patch support".into());
-            }
+            let older=if previous["olderLattice"].is_null(){None}else{Some(prior_pose(previous,"olderLattice","olderAffine",&t)?)};
+            let last=prior_pose(previous,"lastLattice","lastAffine",&t)?;
+            if older.is_some_and(|v|t.affine_step.is_some_and(|maximum|!transform_close(v.transform,last.transform,maximum))){return Err("E_BINDING: restored affine transition exceeds its signed calibration".into());}
             (older,last,skip)
         }else{
             // Admission requires that this appearance is initially unique
             // in the actual permitted neighborhood, not only high contrast.
-            let (best,_,_)=select(&raster,skip,&t,&anchor,None,t.seed,b)?;
-            if best!=t.seed{return Err("E_UNACCEPTED: feature seed not unique in actual initial raster".into());}
+            let seed=Pose{center:t.seed,transform:t.affine[0]};
+            let (best,_,_)=select(&raster,skip,&t,&anchor,None,seed,b)?;
+            if best!=seed{return Err("E_UNACCEPTED: feature seed and original frame not unique in actual initial raster".into());}
             checked_occupancy(&mut occupied,skip,t.seed)?;
-            (None,t.seed,skip+1)
+            (None,seed,skip+1)
         };
         let entering=last;
         let mut first_committed=(offset==0).then_some(last);
@@ -248,21 +315,31 @@ pub(super) fn observe(
         let mut smallest=f64::INFINITY;
         for frame in from..skip+append{
             let (point,error,gap)=select(&raster,frame,&t,&anchor,older,last,b)?;
-            checked_occupancy(&mut occupied,frame,point)?;
+            checked_occupancy(&mut occupied,frame,point.center)?;
             older=Some(last);last=point;
             if first_committed.is_none(){first_committed=Some(point);}
             else if second_committed.is_none(){second_committed=Some(point);}
             worst=worst.max(error.high);
             if let Some(gap)=gap{smallest=smallest.min(gap);}
         }
-        frontier.push(json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,
-            "pixelSubdivisions":t.subdivisions,"olderLattice":older,"lastLattice":last}));
-        receipts.push(json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,
-            "pixelSubdivisions":t.subdivisions,"enteringLattice":entering,"lastLattice":last,
-            "penultimateLattice":older,"firstCommittedLattice":first_committed,"secondCommittedLattice":second_committed,
-            "enteringPixel":entering.map(|n|n as f64/t.subdivisions as f64),
-            "lastPixel":last.map(|n|n as f64/t.subdivisions as f64),"maximumMeanSquaredErrorUpper":worst,
-            "minimumDistinctCandidateSeparationLower":smallest.is_finite().then_some(smallest)}));
+        let mut next=json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,
+            "pixelSubdivisions":t.subdivisions,"olderLattice":older.map(|p|p.center),"lastLattice":last.center});
+        let mut receipt=json!({"role":t.label,"feature":t.feature,"independentCalibration":t.pin,
+            "pixelSubdivisions":t.subdivisions,"enteringLattice":entering.center,"lastLattice":last.center,
+            "penultimateLattice":older.map(|p|p.center),"firstCommittedLattice":first_committed.map(|p|p.center),
+            "secondCommittedLattice":second_committed.map(|p|p.center),
+            "enteringPixel":entering.center.map(|n|n as f64/t.subdivisions as f64),
+            "lastPixel":last.center.map(|n|n as f64/t.subdivisions as f64),"maximumMeanSquaredErrorUpper":worst,
+            "minimumDistinctCandidateSeparationLower":smallest.is_finite().then_some(smallest)});
+        if t.affine_step.is_some(){
+            next["olderAffine"]=json!(older.map(|p|p.transform));next["lastAffine"]=json!(last.transform);
+            receipt["enteringAffine"]=json!(entering.transform);receipt["lastAffine"]=json!(last.transform);
+            receipt["penultimateAffine"]=json!(older.map(|p|p.transform));
+            receipt["firstCommittedAffine"]=json!(first_committed.map(|p|p.transform));
+            receipt["secondCommittedAffine"]=json!(second_committed.map(|p|p.transform));
+            receipt["affineObservation"]=json!("exact enrolled lattice map of original patch; directed actual raster read; no hidden appearance claim");
+        }
+        frontier.push(next);receipts.push(receipt);
     }
     Ok((json!({"schema":"asterion.native-committed-feature-frontier/2","nextFrame":offset.checked_add(append).ok_or("E_LIMIT: feature clock")?,
         "features":frontier}),json!({"schema":"asterion.native-committed-local-feature-observation/1",
@@ -288,8 +365,9 @@ pub(super) fn observe_phase_cut(policy:&Value,values:&[Value],request:&Value,sha
     let rows=last["features"].as_array().ok_or("E_BINDING: actual terminal raster feature roster")?;
     let beginning=first["features"].as_array().filter(|v|v.len()==rows.len()).ok_or("E_BINDING: actual first raster feature roster")?;
     let frontier=json!({"schema":"asterion.native-committed-feature-frontier/2","nextFrame":period,"features":rows.iter().map(|row|{
-        json!({"role":row["role"],"feature":row["feature"],"independentCalibration":row["independentCalibration"],
-            "pixelSubdivisions":row["pixelSubdivisions"],"olderLattice":row["penultimateLattice"],"lastLattice":row["lastLattice"]})
+        let mut state=json!({"role":row["role"],"feature":row["feature"],"independentCalibration":row["independentCalibration"],
+            "pixelSubdivisions":row["pixelSubdivisions"],"olderLattice":row["penultimateLattice"],"lastLattice":row["lastLattice"]});
+        if row.get("lastAffine").is_some(){state["lastAffine"]=row["lastAffine"].clone();state["olderAffine"]=row["penultimateAffine"].clone();}state
     }).collect::<Vec<_>>()});
     let (_,actual)=observe(policy,values,&frontier,shape,[period,start,2],b)?;
     let actual=actual["features"].as_array().filter(|v|v.len()==beginning.len()).ok_or("E_INTEGRITY: actual readback of cut features")?;
@@ -298,11 +376,12 @@ pub(super) fn observe_phase_cut(policy:&Value,values:&[Value],request:&Value,sha
     for (begin,decoded) in beginning.iter().zip(actual){
         b.charge(128,0)?;
         let same_identity=["role","feature","independentCalibration","pixelSubdivisions"].into_iter().all(|field|begin[field]==decoded[field]);
-        let close=begin["firstCommittedLattice"]==decoded["firstCommittedLattice"]&&begin["secondCommittedLattice"]==decoded["secondCommittedLattice"];
+        let close=["firstCommittedLattice","secondCommittedLattice","firstCommittedAffine","secondCommittedAffine"].into_iter().all(|field|begin[field]==decoded[field]);
         let exact=same_identity&&close&&!begin["secondCommittedLattice"].is_null();
         complete&=exact;
         matched.push(json!({"role":begin["role"],"actualCutPosition":decoded["firstCommittedLattice"],
-            "independentlyReadNextPosition":decoded["secondCommittedLattice"],"actualPublishedCorrespondenceMatches":exact}));
+            "independentlyReadNextPosition":decoded["secondCommittedLattice"],"actualCutAffine":decoded["firstCommittedAffine"],
+            "independentlyReadNextAffine":decoded["secondCommittedAffine"],"actualPublishedCorrespondenceMatches":exact}));
     }
     Ok(json!({"schema":"asterion.native-raster-feature-cut-observation/1","passed":complete,"periodFrames":period,
         "comparedEntrySamples":2,"usesActualTerminalTrajectory":true,"features":matched,
@@ -388,6 +467,37 @@ mod future_local_feature_fixtures{
         Ok(())
     }
 
+
+    #[test]
+    fn actual_affine_patch_observation_rebinds_scale_shear_and_rotation_across_journal_windows()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:1<<24,read_bytes:1<<22,
+            output_bytes:1<<22,depth:64,branches:10_000},&cancel);
+        let poses=[Pose{center:[5,4],transform:[1,0,0,1]},Pose{center:[6,4],transform:[1,1,0,1]},
+            Pose{center:[7,4],transform:[0,-1,1,0]},Pose{center:[8,4],transform:[2,0,0,1]}];
+        let pattern=[0.6,0.2,0.9,0.1,0.8,0.3,0.4,0.7,0.5];
+        let raster=|poses:&[Pose]|{
+            let mut out=vec![json!(-1.);poses.len()*15*9];
+            for (frame,pose) in poses.iter().enumerate(){for y in 0..3{for x in 0..3{
+                let d=local_offset(pose.transform,x as i128-1,y as i128-1).unwrap();
+                let a=(pose.center[0]as i128+d[0])as usize;let z=(pose.center[1]as i128+d[1])as usize;
+                out[(frame*9+z)*15+a]=json!(pattern[y*3+x]);
+            }}}out
+        };
+        let mut p=policy();p[0]["firstFramePixel"]=json!([5,4]);
+        p[0]["affineTransforms"]=json!(poses.map(|v|v.transform));p[0]["maximumAffineCoefficientStepTicks"]=json!(3);
+        let (frontier,first)=observe(&p,&raster(&poses[..2]),&Value::Null,[1,2,15,9],[0,0,2],&mut b)?;
+        assert_eq!(frontier["features"][0]["lastAffine"],json!([1,1,0,1]));
+        let (end,receipt)=observe(&p,&raster(&poses[1..]),&frontier,[1,3,15,9],[2,1,2],&mut b)?;
+        assert_eq!(end["features"][0]["lastAffine"],json!([2,0,0,1]));
+        assert_eq!(receipt["features"][0]["firstCommittedAffine"],json!([0,-1,1,0]));
+        assert_eq!(first["features"][0]["firstCommittedAffine"],json!([1,0,0,1]));
+        let mut forged=frontier.clone();forged["features"][0]["lastAffine"]=json!([1,0,0,0]);
+        assert!(observe(&p,&raster(&poses[1..]),&forged,[1,3,15,9],[2,1,2],&mut b).is_err());
+        p[0]["maximumAffineCoefficientStepTicks"]=json!(1);
+        assert!(observe(&p,&raster(&poses[1..]),&frontier,[1,3,15,9],[2,1,2],&mut b).is_err());
+        Ok(())
+    }
 
     #[test]
     fn actual_alternate_cut_must_recover_the_same_measured_feature_over_two_entry_samples()->Result<()>{
