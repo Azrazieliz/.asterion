@@ -264,10 +264,19 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         appearance,appearance_sources=prepare_body_appearance(body.get("retainedAppearance"),policy,authorized,seen)
         if appearance is not None:
             target=body["retainedAppearance"].get("bodySurface","unstitched-independently-observed")
-            if target not in ("unstitched-independently-observed","exact-measured-seam"):
+            if target not in ("unstitched-independently-observed","exact-measured-seam","local-measured-attachment"):
                 fail("invalid_character_membership","Choose the exact independently measured body representation for appearance")
             if target=="exact-measured-seam" and "exactSeamJoining" not in composed:
                 fail("unscoped_character_membership","Appearance on stitched body geometry requires authorized exact measured seam assembly")
+            if target=="local-measured-attachment":
+                selector=body["retainedAppearance"]
+                index=selector.get("measuredAttachmentRegion")
+                if ("maximumMixedFacetSubcells" not in policy or type(index) is not int
+                        or not 0<=index<policy["maximumMixedFacetSubcells"]
+                        or appearance.get("produceFieldEvidenceRoot") is not None):
+                    fail("unscoped_character_membership","Local body appearance requires one measured patch and either fresh originals or its retained field")
+                appearance["measuredAttachmentRegion"]=index
+                appearance["measuredAttachmentGeometrySha256"]=sha(selector.get("measuredAttachmentGeometrySha256"))
             appearance["bodySurface"]=target
             composed["retainedAppearance"]=appearance
         policy["independentBody"]=composed

@@ -4393,3 +4393,11 @@ positive conserved source area. This replaces interior-pivot fitting,
 requires no newly representable world point, and retains exact
 barycentric corners for attachment reuse. Every measured boundary
 edge and original world position remains unchanged.
+
+Locally attached body surfaces now carry their own independently
+reopened geometry digest and can directly fit from separately enrolled
+bare RGB-D originals, or reopen first acquired exact appearance.
+The source selector pins both the patch identity and the actual mesh
+bytes; generic donor charts, substituted surfaces, and silent
+fallbacks are rejected. Appearance capture still requires the
+separately authorized fit and disjoint held-out originals.

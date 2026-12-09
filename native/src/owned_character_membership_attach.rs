@@ -228,6 +228,36 @@ fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:
         "wholeCharacterCoverageCertified":false,"unobservedCapsAdded":false}))
 }
 
+fn as_body(surface:&Value,seed:usize,membership:&Value,b:&mut Budget)->Result<Value>{
+    let native=&surface["native"];
+    let bytes=crate::native_program::value_bytes(native,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes.checked_add(1536).ok_or("E_LIMIT: actual selected independent Character body patch")?)?;
+    Ok(json!({"schema":"asterion.character-independent-observed-body-mesh/1","frame":native["frame"],"units":"m",
+        "space":"world","deformation":"final","characterForm":membership["characterForm"],
+        "registeredPoseSha256":membership["registeredPoseSha256"],"bareConfigurationSha256":membership["bareConfigurationSha256"],
+        "materials":[],"components":[{"id":format!("body-measured-local-attachment-{seed}"),
+            "vertices":native["vertices"],"triangles":native["triangles"],
+            "sourceAuthority":{"kind":"actual-independently-verified-local-measured-attachment","mixedRegionIndex":seed}}]}))
+}
+
+pub(super) fn selected_body(composition:&Value,selector:&Value,membership:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let seed=count(&selector["measuredAttachmentRegion"])?;
+    let digest=super::digest_pin(&selector["measuredAttachmentGeometrySha256"])?;
+    let Some(available)=composition["actualLocallyAttachedMeasuredSurfaces"]["patches"].as_array()else{return Ok(Value::Null);};
+    for patch in available{
+        b.charge(32,c)?;
+        if count(&patch["mixedRegionIndex"])?!=seed{continue;}
+        let surface=&patch["attachment"];
+        if surface["state"]!="independently-verified-local-attached-surface"{return Ok(Value::Null);}
+        let body=as_body(surface,seed,membership,b)?;
+        if patch["geometryDigest"]!=digest||super::body_rig::body_geometry_digest(&body,b,c)?!=digest{
+            return Err("E_BINDING: selected local Character body attachment changes its enrolled geometry".into());
+        }
+        return Ok(body);
+    }
+    Ok(Value::Null)
+}
+
 pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if mixed.is_null(){return Ok(Value::Null);}
     if n<2||n>1<<20||!n.is_power_of_two(){return Err("E_BINDING: checked exact dyadic Character attachment share".into());}
@@ -273,7 +303,11 @@ pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&m
         }
         b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?.checked_add(384)
             .ok_or("E_LIMIT: actual retained assembled body attachment")?)?;
-        out.push(json!({"mixedRegionIndex":seed,"mixedRegionIndices":components,"attachment":value}));
+        let geometry_digest=if value["state"]=="independently-verified-local-attached-surface"{
+            Some(b.with_live_scope(|b|super::body_rig::body_geometry_digest(&as_body(&value,seed,&Value::Null,b)?,b,c))?)
+        }else{None};
+        b.reserve(128)?;
+        out.push(json!({"mixedRegionIndex":seed,"mixedRegionIndices":components,"geometryDigest":geometry_digest,"attachment":value}));
     }
     Ok(json!({"schema":"asterion.character-locally-attached-measured-body-surfaces/1","patches":out}))
 }
@@ -302,6 +336,15 @@ mod future_fixtures{
         assert_eq!(product["remainingOpenBoundary"].as_array().unwrap().len(),5);
         assert_eq!(product["wholeSourceFacesReplacedInLocalView"],json!([2]));
         assert_eq!(product["unobservedCapsAdded"],false);
+        let body_candidate=json!({"actualLocallyAttachedMeasuredSurfaces":result});
+        let selector=json!({"measuredAttachmentRegion":0,
+            "measuredAttachmentGeometrySha256":body_candidate["actualLocallyAttachedMeasuredSurfaces"]["patches"][0]["geometryDigest"]});
+        let body=selected_body(&body_candidate,&selector,&json!({"characterForm":"actual-form"}),&mut b,&c).unwrap();
+        assert_eq!(body["components"][0]["id"],"body-measured-local-attachment-0");
+        assert_eq!(body["characterForm"],"actual-form");
+        let mut substituted=body_candidate;
+        substituted["actualLocallyAttachedMeasuredSurfaces"]["patches"][0]["attachment"]["native"]["vertices"][0][0]=json!(0.1);
+        assert!(selected_body(&substituted,&selector,&Value::Null,&mut b,&c).is_err());
         let mut two=mixed.clone();
         two["nativeConnectedSubregions"].as_array_mut().unwrap().push(json!({"role":"body",
             "nativeIndependentSurface":{"frame":"part","units":"m","vertices":[[0.,1.,0.],[0.,0.,0.],[1.,0.,0.]],

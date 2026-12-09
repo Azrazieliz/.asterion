@@ -188,20 +188,22 @@ fn field_digest(field:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     })
 }
 #[derive(Clone,Copy)]
-enum Surface{Unstitched,ExactSeam}
+enum Surface{Unstitched,ExactSeam,LocalMeasuredAttachment}
 impl Surface {
     fn read(policy:&Value)->Result<Self>{
         match policy.get("bodySurface"){
             None=>Ok(Self::Unstitched),
             Some(v) if v=="unstitched-independently-observed"=>Ok(Self::Unstitched),
             Some(v) if v=="exact-measured-seam"=>Ok(Self::ExactSeam),
+            Some(v) if v=="local-measured-attachment"=>Ok(Self::LocalMeasuredAttachment),
             _=>Err("E_SCOPE: exact signed Character body appearance surface authority".into()),
         }
     }
-    fn key(self)->&'static str{match self{Self::Unstitched=>"unstitched-independently-observed",Self::ExactSeam=>"exact-measured-seam"}}
+    fn key(self)->&'static str{match self{Self::Unstitched=>"unstitched-independently-observed",Self::ExactSeam=>"exact-measured-seam",Self::LocalMeasuredAttachment=>"local-measured-attachment"}}
     fn mesh<'a>(self,composition:&'a Value)->Result<&'a Value>{
         match self{
             Self::Unstitched=>Ok(&composition["nativeBody"]),
+            Self::LocalMeasuredAttachment=>Err("E_SCOPE: select the original independently attached body explicitly".into()),
             Self::ExactSeam=>{
                 let seam=&composition["exactSeamJoinedBody"];
                 let body=&seam["nativeBody"];
@@ -215,6 +217,7 @@ impl Surface {
         match self{
             Self::Unstitched=>&composition["partSourceEvidence"],
             Self::ExactSeam=>&composition["exactSeamJoinedBody"]["sourceMaps"],
+            Self::LocalMeasuredAttachment=>&Value::Null,
         }
     }
 }
@@ -230,17 +233,30 @@ pub(super) fn apply_composed<'a>(composition:&Value,request:&'a Value,body_scope
     if matches!(surface,Surface::ExactSeam)&&body_scope["exactSeamJoining"].is_null(){
         return Err("E_SCOPE: independently enroll the exact measured Character seam for the appearance operation".into());
     }
-    let body=surface.mesh(composition)?;
-    let mut output=if matches!(surface,Surface::ExactSeam)&&body.is_null(){
-        b.reserve(1024)?;
-        json!({"state":"unresolved-no-independently-verified-exact-seam-for-appearance","components":[],"preview":null,
-            "retainedFieldCandidate":null,"canonicalMutation":false})
-    }else if fit{
-        fit_direct(body,request,body_scope,membership,occupied,near,b,c)?
-    }else if policy["produceFieldEvidenceRoot"].is_null(){
-        transfer(body,request,policy,membership,occupied,near,b,c)?
+    let mut output=if matches!(surface,Surface::LocalMeasuredAttachment){
+        if !fit&&!policy["produceFieldEvidenceRoot"].is_null(){
+            return Err("E_SCOPE: use independent direct fit or exact retained appearance on a local attached Character patch".into());
+        }
+        let local=b.with_live_scope(|b|->Result<Value>{
+            let body=super::attachment::selected_body(composition,policy,membership,b,c)?;
+            if body.is_null(){
+                return Ok(json!({"state":"unresolved-no-exact-selected-character-body-attachment-for-appearance",
+                    "components":[],"preview":null,"retainedFieldCandidate":null,"canonicalMutation":false}));
+            }
+            if fit{fit_direct(&body,request,body_scope,membership,occupied,near,b,c)}
+            else{transfer(&body,request,policy,membership,occupied,near,b,c)}
+        })?;
+        b.reserve(crate::native_program::value_bytes(&local,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        local
     }else{
-        produce(composition,request,policy,membership,occupied,source_points,source_faces,texture,near,b,c)?
+        let body=surface.mesh(composition)?;
+        if matches!(surface,Surface::ExactSeam)&&body.is_null(){
+            b.reserve(1024)?;
+            json!({"state":"unresolved-no-independently-verified-exact-seam-for-appearance","components":[],"preview":null,
+                "retainedFieldCandidate":null,"canonicalMutation":false})
+        }else if fit{fit_direct(body,request,body_scope,membership,occupied,near,b,c)?}
+        else if policy["produceFieldEvidenceRoot"].is_null(){transfer(body,request,policy,membership,occupied,near,b,c)?}
+        else{produce(composition,request,policy,membership,occupied,source_points,source_faces,texture,near,b,c)?}
     };
     b.reserve(384)?;
     output["bodySurface"]=json!(surface.key());
@@ -452,12 +468,14 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
                     &receipt["sourceFaceIndices"]
                 },
                 Surface::ExactSeam=>&receipt["faceSources"],
+                Surface::LocalMeasuredAttachment=>return Err("E_SCOPE: direct fit or exact retained field required for painted local Character attachments".into()),
             }.as_array().filter(|v|v.len()==part.face_count)
                 .ok_or("E_INTEGRITY: exact source shell face for each retained body face")?;
             for (target,origin) in origins.iter().enumerate(){
                 b.charge(48,c)?;
                 let origin=match surface{
                     Surface::Unstitched=>count(origin)?,
+                    Surface::LocalMeasuredAttachment=>return Err("E_SCOPE: original fitted local attachment appearance authority".into()),
                     Surface::ExactSeam=>{
                         if origin["sourceKind"]!="visible-shared-body"{continue;}
                         count(&origin["sourceFace"])?
