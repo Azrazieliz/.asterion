@@ -1237,13 +1237,20 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 Ok(value)=>value,
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                     let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
-                    if !single||coulomb||time_coefficients.is_some(){return Err(error);}
+                    if coulomb||time_coefficients.is_some(){return Err(error);}
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
-                    let actual=bounded_event::Event::prepare(program,&interval,law,staged[0].1,&preview,
+                    let (index,order)=if single{(0,None)}else{
+                        if law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"||staged.len()!=2{return Err(error);}
+                        let (index,order)=bounded_event::competing_linear_boundary(&staged,&interval,&preview,limits,b,c)?;
+                        (index,Some(order))
+                    };
+                    let selected=selected_law(law,&[staged[index].0],single,b,c)?;
+                    let mut actual=bounded_event::Event::prepare(program,&interval,&selected,staged[index].1,&preview,
                         accel,limits,grant,policy,b,c)?;
+                    if let Some(order)=order{actual.receipt["competingPhysicalRootOrder"]=order;}
                     let candidate=copy(&actual.clock,b,c)?;
                     bounded=Some(actual);
-                    (vec![(candidate,staged[0].0)],Vec::new())
+                    (vec![(candidate,staged[index].0)],Vec::new())
                 },
                 Err(error)=>return Err(error),
             };

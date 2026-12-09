@@ -212,6 +212,53 @@ fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[
     Ok(actual)
 }
 
+/// A zero-force scalar flight can independently order two otherwise blocked
+/// contact laws using their exact signed affine roots, before selecting any
+/// representable execution clock. Simultaneous/penetrated laws are refused.
+pub(super) fn competing_linear_boundary(staged:&[(&Value,&Value)],interval:&Value,preview:&Value,
+    limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
+    if staged.len()!=2||preview["coordinates"].as_array().is_none_or(|v|v.len()!=1)
+        ||interval["forces"].as_array().is_none_or(|v|v.len()!=1||v[0].as_f64()!=Some(0.))||real(&interval["damping"])?!=0.||
+        ["forceExpressions","massMatrix","viscousMetric"].into_iter().any(|key|optional(interval,key).is_some()){
+        return Err("E_SCOPE: competing bounded impact requires two scalar stationary force-free finite relations".into());
+    }
+    let start=cycle::rational(&interval["clock"]["start"])?;
+    let end=cycle::rational(&interval["clock"]["end"])?;
+    let width=subtract(&fraction(end),&fraction(start));
+    let zero=(BigInt::from(0),BigInt::from(1));
+    let mut first:Option<(usize,Fraction)>=None;
+    for (i,(_,equation)) in staged.iter().enumerate(){
+        let mut dependent=[false];
+        stationary_geometry(equation,&mut dependent,b,c)?;
+        let p=b.with_live_scope(|b|->Result<_>{
+            let mut visited=0;
+            along_jets(equation,preview,&[0.],&[],[1,1],None,limits,1,0,&mut visited,b,c)
+        })?;
+        b.reserve(8192)?;
+        if p[0].sign()==Sign::Minus{
+            return Err("E_EVIDENCE: competing finite impact starts penetrated".into());
+        }
+        if p[1].sign()!=Sign::Minus{continue;}
+        let root=(p[0].clone(),-&p[1]);
+        if order(&root,&zero).is_eq(){return Err("E_EVIDENCE: competing impact begins on an inward active boundary".into());}
+        if order(&root,&width).is_gt(){continue;}
+        if let Some((_,prior))=&first{
+            match order(&root,prior){
+                std::cmp::Ordering::Equal=>return Err("E_SCOPE: simultaneous finite contacts cannot use a single bounded impulse".into()),
+                std::cmp::Ordering::Greater=>continue,
+                _=>(),
+            }
+        }
+        first=Some((i,root));
+    }
+    let (index,root)=first.ok_or("E_EVIDENCE: no unique physical inward boundary in the complete competing flight")?;
+    let evidence=json!({"schema":"asterion.native-exact-competing-linear-root-order/1",
+        "selectedConstraint":staged[index].0["constraint"],"excludedConstraint":staged[1-index].0["constraint"],
+        "physicalRootOffset":wire(&root),"origin":interval["clock"]["start"],
+        "otherRelationExcludedAtAndBeforeSelectedRoot":true});
+    Ok((index,evidence))
+}
+
 pub(super) struct Event{
     pub(super) clock:Value,
     pub(super) terminal:Vec<f64>,
@@ -1038,6 +1085,26 @@ mod deferred{
         let mut altered=frame.clone();
         altered["segmentFrames"][1]["continuousVerification"]["path"]["endVelocity"][1]=json!(-2.999);
         assert!(verify_cycle(&program,std::slice::from_ref(&input),&phase,&[altered],&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn competing_bounded_scalar_roster_selects_exact_earliest_relation_and_refuses_ties()->Result<()>{
+        let req=[json!({"constraint":"upper"}),json!({"constraint":"lower"})];
+        let q=json!({"op":"coordinate","index":0});
+        let upper=json!({"op":"sub","args":[5.,q]});
+        let lower=q.clone();
+        let overlapping=json!({"op":"mul","args":[2.,q]});
+        let interval=json!({"clock":{"start":{"numerator":1,"denominator":7},"end":{"numerator":13,"denominator":7}},
+            "forces":[0],"damping":0.});
+        let state=json!({"coordinates":[2.],"velocity":[-3.]});
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<27);
+        let (index,proof)=competing_linear_boundary(&[(&req[0],&upper),(&req[1],&lower)],&interval,&state,[16,128],&mut b,&c)?;
+        assert_eq!(index,1);
+        assert_eq!(proof["excludedConstraint"],"upper");
+        assert_eq!(proof["otherRelationExcludedAtAndBeforeSelectedRoot"],true);
+        assert!(competing_linear_boundary(&[(&req[0],&overlapping),(&req[1],&lower)],&interval,&state,[16,128],&mut b,&c).is_err());
         Ok(())
     }
 
