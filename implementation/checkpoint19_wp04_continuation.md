@@ -5090,3 +5090,17 @@ retargeting retains an unsupported axis only when independently
 proved exactly zero; nonzero vertical or unsupported lateral loads
 remain outside this finite-volume model. The authored fixture now
 uses nested retarget-shaped algebra, including its zero axis.
+
+A separately signed K06 liquid route now also accepts exactly
+time-affine horizontal forcing. It checks the original authored
+expression and its zero time curvature, bounds force over the exact
+source interval, and integrates the ramp against drag inside every
+actual CFL step. The independent momentum observer encloses the
+weighted ramp integral from independently bounded start and rate;
+the liquid update never freezes it at the visible frame. Both
+one- and two-axis solvers share the law, and the original rational
+clock and signed route remain bound through direct production and
+journal recovery. Future source fixtures check the drag-free
+analytical integral, shallow and finite drag, changed dynamics, exact
+staged/direct continuation, and rejection of nonlinear force on this
+profile. Non-affine and reciprocal fluid/solid coupling stay open.

@@ -308,10 +308,10 @@ fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]]
 #[cfg(test)]
 pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
-    solve_with_trial(program,config,clock,bed,periodic,baffles,crests,reference,false,b,c)
+    solve_with_trial(program,config,clock,bed,periodic,baffles,crests,reference,false,None,b,c)
 }
 pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,
-    one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Vec<Value>,Value)>{
+    one_trial:bool,forcing:Option<&[drive::Schedule]>,b:&mut Budget,c:&AtomicBool)->Result<(Value,Vec<Value>,Value)>{
     let grid=&config["grid"];
     if grid["schema"]!="asterion.native-conserved-shallow-liquid-rectangular-grid/1"||
         grid.as_object().is_none_or(|v|v.len()!=(if v.contains_key("stationaryBaffles"){6}else{5}))||
@@ -394,6 +394,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 let (_,duration)=cycle::clock_projection(&times[0],&times[1])?;
                 let ax=real(config["accelerationMetresPerSecondSquared"].get(i).ok_or("E_CLOCK: actual longitudinal liquid acceleration")?)?;
                 let az=real(&cross[i])?;
+                let affine=forcing.and_then(|rows|rows.get(i)).filter(|row|row.time_varying());
+                let force_cap=affine.map_or([ax.abs(),az.abs()],|row|row.peak);
                 let driven_step=crests.map(|scope|scope.substep_bound(i,duration,b,c)).transpose()?.unwrap_or(duration);
                 let mut elapsed=0.;
                 while elapsed<duration{
@@ -405,7 +407,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         for k in 0..2{speed[k]=speed[k].max(primitive(axis(q,k),gravity,floor)?.1);}
                     }
                     let remaining=duration-elapsed;
-                    let rate=(speed[0]+ax.abs()*remaining)/dx+(speed[1]+az.abs()*remaining)/dz;
+                    let rate=(speed[0]+force_cap[0]*remaining)/dx+(speed[1]+force_cap[1]*remaining)/dz;
                     let dt=(cfl/rate).min(remaining).min(driven_step);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
@@ -462,6 +464,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }
                     }
                     let (attenuation,impulse)=source_integral(drag,dt)?;
+                    let drive=if let Some(row)=affine{row.numerical_impulse(elapsed,drag,dt,impulse,b,c)?}else{[impulse*ax,impulse*az]};
                     let mut energy_step=energy::Step::empty();
                     for row in 0..rows{for col in 0..columns{
                         b.charge(160,c)?;
@@ -469,7 +472,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         let advected=std::array::from_fn(|k|water[at][k]+dt/dx*(xflux[x][1][k]-xflux[x+1][0][k])+
                             dt/dz*(zflux[at][1][k]-zflux[at+columns][0][k]));
                         let mut damped=advected;damped[1]*=attenuation;damped[3]*=attenuation;
-                        let mut q=damped;q[1]+=(impulse*ax)*q[0];q[3]+=(impulse*az)*q[0];
+                        let mut q=damped;q[1]+=drive[0]*q[0];q[3]+=drive[1]*q[0];
                         if let Some(ledger)=&energy{energy_step.cell(ledger,[water[at],advected,damped,q],bed[at],b,c)?;}
                         primitive(axis(q,0),gravity,floor)?;primitive(axis(q,1),gravity,floor)?;
                         updated[at]=q;
@@ -477,7 +480,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
                     if let Some(ledger)=&mut momentum{
                         let actual=momentum::Domain{bed,barriers:Some(active_baffles),rows,columns,spacing:[dx,dz],wrapped,gravity,drag};
-                        ledger.observe(&water,&updated,&actual,dt,[ax,az],b,c)?;
+                        ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?;
                     }
                     for solid in active_baffles.values(){
                         b.charge(16,c)?;

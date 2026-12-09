@@ -3,7 +3,78 @@
 //! effective mass. No solid reaction or spatially distributed load is inferred.
 use super::*;
 
-pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(Value,Value)>>{
+pub(super) struct Resolved{
+    pub config:Value,pub receipts:Value,pub schedules:Vec<Schedule>,
+}
+#[derive(Clone,Copy)]
+pub(super) struct Schedule{
+    pub initial:[f64;2],pub rate:[f64;2],pub peak:[f64;2],
+    initial_range:[interval::Range;2],rate_range:[interval::Range;2],
+}
+const ZERO:interval::Range=interval::Range{low:0.,high:0.,defined:true};
+impl Schedule{
+    fn with_direct(initial:[f64;2])->Self{
+        Self{initial,rate:[0.;2],peak:initial.map(f64::abs),
+            initial_range:initial.map(interval::Range::exact),rate_range:[ZERO;2]}
+    }
+    fn add(&mut self,lane:usize,law:Law,mass:f64)->Result<()>{
+        use interval::Range;
+        self.initial[lane]+=law.begin/mass;
+        self.rate[lane]+=law.rate/mass;
+        self.initial_range[lane]=self.initial_range[lane].add(law.begin_range.div(Range::exact(mass)));
+        self.rate_range[lane]=self.rate_range[lane].add(law.rate_range.div(Range::exact(mass)));
+        if !self.initial[lane].is_finite()||!self.rate[lane].is_finite()||
+            !self.initial_range[lane].defined||!self.rate_range[lane].defined{
+            return Err("E_NUMERIC: aggregate K06 liquid acceleration".into());
+        }
+        Ok(())
+    }
+    fn certify(&mut self,width:interval::Range)->Result<()>{
+        for k in 0..2{
+            let end=self.initial_range[k].add(self.rate_range[k].mul(width));
+            if !end.defined{return Err("E_NUMERIC: complete affine liquid forcing range".into());}
+            let start=self.initial_range[k];
+            self.peak[k]=[start.low,start.high,end.low,end.high].into_iter().map(f64::abs).fold(0.,f64::max);
+        }
+        Ok(())
+    }
+    pub(super) fn time_varying(&self)->bool{
+        self.rate_range.iter().any(|bound|bound.low!=0.||bound.high!=0.)
+    }
+    pub(super) fn numerical_impulse(&self,elapsed:f64,drag:f64,dt:f64,alpha:f64,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+        let product=drag*dt;
+        let beta=if product<0.5{
+            let(mut term,mut sum)=(0.5,0.5);
+            for k in 1..=16{b.charge(4,c)?;term*= -product/f64::from(k+2);sum+=term;}
+            dt*dt*sum
+        }else{(dt-alpha)/drag};
+        let values=std::array::from_fn(|k|alpha*(self.initial[k]+elapsed*self.rate[k])+beta*self.rate[k]);
+        if values.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual affine liquid body impulse".into());}
+        Ok(values)
+    }
+    pub(super) fn independent_impulse(&self,elapsed:f64,drag:f64,dt:f64,alpha:interval::Range,
+        b:&mut Budget,c:&AtomicBool)->Result<[interval::Range;2]>{
+        use interval::Range;
+        let x=Range::exact(drag).mul(Range::exact(dt));
+        let beta=if x.defined&&x.high<=0.5{
+            let mut term=Range::exact(0.5);let mut sum=term;
+            for k in 1..=24{b.charge(16,c)?;term=term.mul(x.neg()).div(Range::exact(f64::from(k+2)));sum=sum.add(term);}
+            let next=term.mul(x).div(Range::exact(27.));
+            let tail=next.low.abs().max(next.high.abs());
+            sum.add(Range::interval(-tail,tail)).mul(Range::exact(dt).square())
+        }else{Range::exact(dt).sub(alpha).div(Range::exact(drag))};
+        let out=std::array::from_fn(|k|self.initial_range[k].add(self.rate_range[k].mul(Range::exact(elapsed)))
+            .mul(alpha).add(self.rate_range[k].mul(beta)));
+        if out.iter().any(|v|!v.defined){return Err("E_EVIDENCE: independently enclosed affine liquid body impulse".into());}
+        Ok(out)
+    }
+}
+#[derive(Clone,Copy)]
+struct Law{
+    begin:f64,rate:f64,begin_range:interval::Range,rate_range:interval::Range,whole:interval::Range,
+}
+
+pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Resolved>>{
     let raw=&input["clippedForceWindows"];
     if raw.is_null(){return Ok(None);}
     let windows=array(raw)?;
@@ -18,7 +89,8 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let times=array(&input["times"])?;
     if windows.len()+1!=times.len(){return Err("E_CLOCK: complete clipped-force liquid schedule".into());}
     let policy=&program["fluid"]["clippedForcePolicy"];
-    if policy["schema"]!="asterion.native-liquid-clipped-constant-force/1"{
+    let allow_affine=policy["schema"]=="asterion.native-liquid-clipped-affine-force/1";
+    if !allow_affine&&policy["schema"]!="asterion.native-liquid-clipped-constant-force/1"{
         return Err("E_SCOPE: liquid has no signed clipped-force conversion authority".into());
     }
     let routes=array(&policy["routes"])?;
@@ -59,16 +131,20 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let mut resolved=super::super::copy(config,b,c)?;
     b.reserve(bytes(windows.len(),768)?)?;
     let mut receipts=Vec::with_capacity(windows.len());
+    b.reserve(bytes(windows.len(),std::mem::size_of::<Schedule>())?)?;
+    let mut schedules=Vec::with_capacity(windows.len());
     for (i,window) in windows.iter().enumerate(){
         b.charge(96,c)?;
         let clock=&window["clock"];
-        cycle::clock_projection(&times[i],&times[i+1])?;
+        let (start,_)=cycle::clock_projection(&times[i],&times[i+1])?;
+        let source_begin=interval::rational_clock_key(cycle::rational(&times[i])?);
+        let source_end=interval::rational_clock_key(cycle::rational(&times[i+1])?);
         if clock["units"]!="s"||clock["start"]!=times[i]||clock["end"]!=times[i+1]{
             return Err("E_CLOCK: clipped liquid force does not cover its exact original interval".into());
         }
         let forces=array(&window["forces"])?;
         if forces.len()!=routes.len(){return Err("E_SCOPE: every actual liquid force and every signed route must be accounted for".into());}
-        let (effective,observed)=b.with_live_scope(|b|->Result<_>{
+        let (schedule,observed)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(forces.len(),1280)?)?;
             let mut observed=std::collections::BTreeMap::new();
             for force in forces{
@@ -78,13 +154,15 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
                     label(&source["object"],b,c)?,label(&force["driver"],b,c)?,size(&force["coordinate"])?);
                 let &(axis,lane,mass,cap)=indexed.get(&key).ok_or("E_BINDING: unadmitted pinned K06 force or coordinate in liquid")?;
                 if force["forceUnit"]!="N"{return Err("E_BINDING: liquid force conversion requires native newtons".into());}
-                let (newtons,bound)=constant_force(&force["expression"],program,b,c)?;
-                let acceleration=newtons/mass;
-                if lane.is_none()&&(bound.low!=0.||bound.high!=0.||newtons!=0.){
+                let expression=&force["expression"];
+                let law=if allow_affine{
+                    affine_force(expression,program,start,source_begin,source_end,b,c)?
+                }else{constant_law(expression,program,b,c)?};
+                if lane.is_none()&&(law.whole.low!=0.||law.whole.high!=0.||law.begin!=0.||law.rate!=0.){
                     return Err("E_SCOPE: nonzero clipped force on an unsupported liquid axis".into());
                 }
-                if bound.low< -cap||bound.high>cap||!acceleration.is_finite()||
-                    observed.insert(key,(axis,lane,newtons,mass,acceleration,bound)).is_some(){
+                if law.whole.low< -cap||law.whole.high>cap||
+                    observed.insert(key,(axis,lane,law,mass)).is_some(){
                     return Err("E_RANGE: bounded and unique actual K06 liquid force contribution".into());
                 }
             }
@@ -108,30 +186,30 @@ pub(super) fn resolve(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
             }
             // Sum in signed-key order so changing equivalent selection order
             // cannot change the numerical trajectory or reproducibility.
-            let mut effective=[real(&along[i])?,transverse.map(|v|real(&v[i])).transpose()?.unwrap_or(0.)];
+            let mut schedule=Schedule::with_direct([real(&along[i])?,transverse.map(|v|real(&v[i])).transpose()?.unwrap_or(0.)]);
             let mut receipt=Vec::with_capacity(observed.len());
-            for ((namespace,revision,object,driver,coordinate),(axis,lane,n,m,a,bound)) in observed{
+            for ((namespace,revision,object,driver,coordinate),(axis,lane,law,mass)) in observed{
                 b.charge(48,c)?;
-                if let Some(lane)=lane{
-                    effective[lane]+=a;
-                    if !effective[lane].is_finite(){return Err("E_NUMERIC: aggregate K06 liquid acceleration".into());}
-                }
+                if let Some(lane)=lane{schedule.add(lane,law,mass)?;}
                 for label in [namespace,revision,object,driver]{b.reserve(label.len() as u64)?;}
                 receipt.push(json!({"source":{"namespace":namespace,"revision":revision,"object":object},
-                    "driver":driver,"coordinate":coordinate,"forceNewtons":n,"effectiveMassKg":m,
-                    "worldAxis":axis,"effectiveLane":lane,"sourceForceEnclosureNewtons":[bound.low,bound.high],
-                    "accelerationMetresPerSecondSquared":a}));
+                    "driver":driver,"coordinate":coordinate,"forceNewtons":law.begin,"forceRateNewtonsPerSecond":law.rate,
+                    "effectiveMassKg":mass,"worldAxis":axis,"effectiveLane":lane,
+                    "sourceForceEnclosureNewtons":[law.whole.low,law.whole.high],
+                    "accelerationMetresPerSecondSquared":law.begin/mass}));
             }
-            Ok((effective,receipt))
+            schedule.certify(source_end.sub(source_begin))?;
+            Ok((schedule,receipt))
         })?;
         let observed=Value::Array(observed);
         let retained=super::super::held(&observed,b,c)?;b.reserve(retained)?;
-        resolved["accelerationMetresPerSecondSquared"][i]=json!(effective[0]);
-        if across{resolved["grid"]["accelerationAcrossMetresPerSecondSquared"][i]=json!(effective[1]);}
+        resolved["accelerationMetresPerSecondSquared"][i]=json!(schedule.initial[0]);
+        if across{resolved["grid"]["accelerationAcrossMetresPerSecondSquared"][i]=json!(schedule.initial[1]);}
         receipts.push(json!({"start":times[i],"end":times[i+1],"sources":observed,
-            "effectiveAlongAcrossAcceleration":effective}));
+            "effectiveAlongAcrossAcceleration":schedule.initial,"effectiveAlongAcrossAccelerationRate":schedule.rate}));
+        schedules.push(schedule);
     }
-    Ok(Some((resolved,Value::Array(receipts))))
+    Ok(Some(Resolved{config:resolved,receipts:Value::Array(receipts),schedules}))
 }
 
 /// Retargeting can wrap even a constant source in a full rotation/scale
@@ -166,8 +244,74 @@ fn constant_force(expression:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)-
     })
 }
 
+fn constant_law(expression:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Law>{
+    let (begin,bound)=constant_force(expression,program,b,c)?;
+    Ok(Law{begin,rate:0.,begin_range:bound,rate_range:ZERO,whole:bound})
+}
+
+fn affine_force(expression:&Value,program:&Value,start:f64,first:interval::Range,end:interval::Range,
+    b:&mut Budget,c:&AtomicBool)->Result<Law>{
+    use interval::Range;
+    b.with_live_scope(|b|{
+        let mut left=size(&program["maximumExpressionNodes"])?;
+        let depth=size(&program["maximumExpressionDepth"])?;
+        let Some((_,has_time))=super::super::affine_time::parse(expression,0,&mut left,depth,b,c)?else{
+            // State-free constant operators may have no affine grammar
+            // representation. They still use the existing independent gate.
+            return constant_law(expression,program,b,c);
+        };
+        if !has_time{return constant_law(expression,program,b,c);}
+        let forbidden=|_|Err("E_SCOPE: liquid force is not a function of receiver state".into());
+        let eval=|time,b:&mut Budget|interval::evaluate_with_second(expression,
+            &interval::State{coordinate:&forbidden,velocity:&forbidden,time:Some(time)},&forbidden,None,program,b,c);
+        let (begin_range,_,_)=eval(first,b)?;
+        let (whole,rate_range,curvature)=eval(Range::interval(first.low,end.high),b)?;
+        let scalars=super::super::expression::State{coordinates:&[],velocity:&[],time:Some(start)};
+        let (begin,gradient)=super::super::expression::sparse(expression,scalars,program,b,c)?;
+        let rate=gradient.time;
+        if !curvature.defined||curvature.low!=0.||curvature.high!=0.||
+            !whole.defined||!begin_range.defined||!rate_range.defined||
+            begin<begin_range.low||begin>begin_range.high||rate<rate_range.low||rate>rate_range.high{
+            return Err("E_EVIDENCE: actual time-affine force and its zero curvature must be independently enclosed".into());
+        }
+        Ok(Law{begin,rate,begin_range,rate_range,whole})
+    })
+}
+
 fn label<'a>(value:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<&'a str>{
     let s=value.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual pinned liquid force identity")?;
     b.charge(1+s.len() as u64,c)?;
     Ok(s)
+}
+
+#[cfg(test)]
+mod future_affine_source_fixtures{
+    use super::*;
+    #[test]
+    fn exact_ramp_impulse_includes_the_within_step_force_and_weighted_drag(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut schedule=Schedule::with_direct([0.,0.]);
+        let law=Law{begin:1.,rate:2.,begin_range:interval::Range::exact(1.),rate_range:interval::Range::exact(2.),
+            whole:interval::Range::interval(1.,3.)};
+        schedule.add(0,law,1.).unwrap();
+        schedule.certify(interval::Range::exact(1.)).unwrap();
+        let elapsed=0.25;
+        let dt=0.25;
+        let expected=1.5*dt+dt*dt;
+        let numerical=schedule.numerical_impulse(elapsed,0.,dt,dt,&mut b,&c).unwrap();
+        assert_eq!(numerical,[expected,0.]);
+        let a=schedule.independent_impulse(elapsed,0.,dt,interval::Range::exact(dt),&mut b,&c).unwrap();
+        assert!(a[0].low<=expected&&expected<=a[0].high);
+        for drag in [1e-14,0.125,2.,4.]{
+            let (_,alpha)=source_integral(drag,dt).unwrap();
+            let numerical=schedule.numerical_impulse(elapsed,drag,dt,alpha,&mut b,&c).unwrap();
+            assert!(numerical[0]>1.5*alpha&&numerical[0]<expected);
+            // The independently recovered constant kernel is bracketed here;
+            // the production momentum observer obtains its directed value
+            // from decay_and_drive, never from source_integral above.
+            let alpha_bound=interval::Range::interval(alpha-1e-15,alpha+1e-15);
+            let proof=schedule.independent_impulse(elapsed,drag,dt,alpha_bound,&mut b,&c).unwrap();
+            assert!(proof[0].low<=numerical[0]&&numerical[0]<=proof[0].high);
+        }
+    }
 }

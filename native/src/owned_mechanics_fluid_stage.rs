@@ -399,6 +399,24 @@ mod future_source_window_fixtures{
         changing["clippedForceWindows"][0]["forces"][0]["expression"]=json!({"op":"time"});
         assert!(animate(&signed,&changing,&mut make_budget(),&c).unwrap_err().to_string().contains("entire interval"));
 
+        let mut affine_program=signed.clone();
+        affine_program["fluid"]["clippedForcePolicy"]["schema"]=json!("asterion.native-liquid-clipped-affine-force/1");
+        let mut ramp=driven.clone();
+        for n in 0..2{
+            ramp["clippedForceWindows"][n]["forces"][0]["expression"]=json!({"op":"add","args":[
+                {"op":"constant","value":0.5},{"op":"time"}]});
+        }
+        let whole_ramp=animate(&affine_program,&ramp,&mut make_budget(),&c).unwrap();
+        assert_ne!(whole_ramp["conservation"]["frames"],driven_whole["conservation"]["frames"]);
+        assert_eq!(whole_ramp["conservation"]["clippedForceEvidence"][1]["effectiveAlongAcrossAccelerationRate"],json!([0.5,0.]));
+        let first_ramp=stage(&affine_program,&json!({"source":ramp,"frontier":null}),&mut make_budget(),&c).unwrap();
+        let resume_ramp=stage(&affine_program,&json!({"source":ramp,"frontier":first_ramp["frontier"]}),
+            &mut make_budget(),&c).unwrap();
+        assert_eq!(resume_ramp["frame"],whole_ramp["frames"][1]);
+        assert_eq!(resume_ramp["conservation"]["clippedForceEvidence"],whole_ramp["conservation"]["clippedForceEvidence"]);
+        ramp["clippedForceWindows"][0]["forces"][0]["expression"]=json!({"op":"mul","args":[{"op":"time"},{"op":"time"}]});
+        assert!(animate(&affine_program,&ramp,&mut make_budget(),&c).is_err());
+
         let mut periodic=source.clone();
         periodic["periodic"]=json!(true);
         periodic["channel"]["maximumWarmCycles"]=json!(2);

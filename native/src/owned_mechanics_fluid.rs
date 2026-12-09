@@ -95,7 +95,7 @@ fn check_conserved(initial:[interval::Range;2],current:[interval::Range;2],bound
     }
     Ok(maximum)
 }
-fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize,Value,Value)>{
+fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_steps:usize,config:&Value,forcing:Option<&[drive::Schedule]>,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Value>,Vec<State>,[f64;2],usize,Value,Value)>{
     let mut water=initial.to_vec();
     let cells=water.len();
     if reference.len()!=cells||bed.len()!=cells||bed.iter().any(|v|!v.is_finite()){return Err("E_BINDING: exact actual liquid cell bed heights".into());}
@@ -126,6 +126,8 @@ fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_s
     for (key,clock_cell) in clock.windows(2).enumerate(){
         let (_,width)=cycle::clock_projection(&clock_cell[0],&clock_cell[1])?;
         let driver=real(config["accelerationMetresPerSecondSquared"].get(key).ok_or("E_SHAPE: actual channel forcing clock")?)?;
+        let affine=forcing.and_then(|rows|rows.get(key)).filter(|row|row.time_varying());
+        let force_cap=affine.map_or_else(||driver.abs(),|row|row.peak[0]);
         let mut elapsed=0.;
         while elapsed<width{
             if stepped==max_steps{return Err("E_LIMIT: actual bounded finite-volume liquid substeps".into());}
@@ -136,7 +138,7 @@ fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_s
                 maximum=maximum.max(primitive(cell,gravity,depth_floor)?.1);
             }
             let remaining=width-elapsed;
-            let dt=(cfl*dx/(maximum+driver.abs()*remaining)).min(remaining);
+            let dt=(cfl*dx/(maximum+force_cap*remaining)).min(remaining);
             if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: admitted actual liquid CFL time".into());}
             flux[0]=if periodic{bed_interface(water[cells-1],water[0],[bed[cells-1],bed[0]],gravity,depth_floor)?}
                 else{let mut f=interface(reflect(water[0]),water[0],gravity,depth_floor)?;f[0]=0.;f[2]=0.;[f;2]};
@@ -148,18 +150,22 @@ fn integrate(initial:&[State],reference:&[State],bed:&[f64],clock:&[Value],max_s
                 let mut f=interface(water[cells-1],reflect(water[cells-1]),gravity,depth_floor)?;f[0]=0.;f[2]=0.;[f;2]
             };
             let ratio=dt/dx;let (attenuation,impulse)=source_integral(drag,dt)?;
+            let velocity_drive=if let Some(row)=affine{row.numerical_impulse(elapsed,drag,dt,impulse,b,c)?[0]}else{impulse*driver};
             let mut energy_step=energy::Step::empty();
             for i in 0..cells{
                 b.charge(96,c)?;
                 let advected=std::array::from_fn(|k|water[i][k]+ratio*(flux[i][1][k]-flux[i+1][0][k]));
                 let mut damped=advected;damped[1]*=attenuation;
-                let mut next=damped;next[1]+=(impulse*driver)*next[0];
+                let mut next=damped;next[1]+=velocity_drive*next[0];
                 if let Some(ledger)=&energy{energy_step.cell(ledger,[water[i],advected,damped,next],bed[i],b,c)?;}
                 primitive(next,gravity,depth_floor)?;
                 updated[i]=next;
             }
             if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
-            if let Some(ledger)=&mut momentum{ledger.observe(&water,&updated,&momentum_domain,dt,[driver,0.],b,c)?;}
+            if let Some(ledger)=&mut momentum{
+                let signed=affine.map(|row|(row,elapsed));
+                ledger.observe_with_force(&water,&updated,&momentum_domain,dt,[driver,0.],signed,b,c)?;
+            }
             let residual=check_conserved(first,ledger(&updated,area,b,c)?,[volume,tracer])?;
             for k in 0..2{worst[k]=worst[k].max(residual[k]);}
             std::mem::swap(&mut water,&mut updated);
@@ -332,7 +338,7 @@ impl RunEvidence{
     }
 }
 
-fn channel(program:&Value,input:&Value,config:&Value,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Schedule]>,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
         return Err("E_SCOPE: actual file-owned finite-volume liquid domain".into());
     }
@@ -363,7 +369,7 @@ fn channel(program:&Value,input:&Value,config:&Value,baffles:&grid::BarrierMap,c
     let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
-        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,b,c)?
+        grid::solve_with_trial(program,config,clock,&bed,periodic,baffles,crests,reference,one_trial,forcing,b,c)?
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -383,7 +389,7 @@ fn channel(program:&Value,input:&Value,config:&Value,baffles:&grid::BarrierMap,c
         let (mut frames,error,residual,energy,momentum,scope)=loop{
             let remaining=max_substeps.checked_sub(total_steps).ok_or("E_LIMIT: actual aggregate liquid warm work")?;
             let (frames,after,residual,steps,error,energy,momentum)=b.with_live_scope(|b|->Result<_>{
-                let (frames,after,residual,steps,energy,momentum)=integrate(&initial,&reference_state,&bed,clock,remaining,config,b,c)?;
+                let (frames,after,residual,steps,energy,momentum)=integrate(&initial,&reference_state,&bed,clock,remaining,config,forcing,b,c)?;
                 let mut error=[0f64;3];
                 for (a,z) in initial.iter().zip(&after){for i in 0..3{
                     b.charge(12,c)?;
@@ -634,9 +640,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     crests.validate_geometry(&baffles,b,c)?;
     let material_incidence=verify_material_incidence(input,b,c)?;
     let resolved=drive::resolve(program,input,b,c)?;
-    let config=resolved.as_ref().map_or(&input["channel"],|(config,_)|config);
-    let mut water=channel(program,input,config,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
-    if let Some((_,receipts))=resolved{water["clippedForceEvidence"]=receipts;}
+    let config=resolved.as_ref().map_or(&input["channel"],|route|&route.config);
+    let forces=resolved.as_ref().map(|route|route.schedules.as_slice());
+    let mut water=channel(program,input,config,forces,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
+    if let Some(route)=resolved{water["clippedForceEvidence"]=route.receipts;}
     if water["state"]=="actual-unclosed-periodic-liquid-trial"{return Ok(water);}
     if let Some(prior_trials)=warm_trial{water["warmCycles"]=json!(prior_trials);}
     if !material_incidence.is_null(){water["materialIncidence"]=material_incidence;}
@@ -919,7 +926,7 @@ mod future_liquid_source_fixtures{
                 "maximumMomentumResidualPerDensityPerSubstep":1e-9}});
         let before=[[0.2,0.,0.1],[0.16,0.,0.05],[0.1,0.,0.]];
         let clock=[a,z];
-        let (frames,after,residual,steps,_,momentum)=integrate(&before,&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
+        let (frames,after,residual,steps,_,momentum)=integrate(&before,&before,&[0.;3],&clock,32,&config,None,&mut b,&c).unwrap();
         assert!(steps>0&&after[0][0]<before[0][0]&&after[2][2]>0.);
         assert!(residual.into_iter().all(|v|v<1e-8));
         assert_eq!(momentum["observedSubsteps"],json!(steps));
@@ -939,7 +946,7 @@ mod future_liquid_source_fixtures{
             "gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,"maximumVolumeResidualCubicMetres":1e-8,
             "maximumTracerResidualCubicMetres":1e-8,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.]});
         let before=[[1.,0.,0.5],[0.75,0.,0.375],[0.875,0.,0.4375]];
-        let (_,after,_,_,_,_)=integrate(&before,&before,&[0.,0.25,0.125],&[a,z],32,&config,&mut b,&c).unwrap();
+        let (_,after,_,_,_,_)=integrate(&before,&before,&[0.,0.25,0.125],&[a,z],32,&config,None,&mut b,&c).unwrap();
         assert_eq!(after,before);
     }
 
@@ -953,7 +960,7 @@ mod future_liquid_source_fixtures{
             "accelerationMetresPerSecondSquared":[0.],"component":"water",
             "wetnessMaterialTargets":[{"cell":0,"material":0},{"cell":1,"material":1},{"cell":2,"material":2}]});
         let before=[[0.25,0.,0.125],[0.,0.,0.],[0.,0.,0.]];
-        let (frames,after,_,_,_,_)=integrate(&before,&before,&[0.;3],&clock,32,&config,&mut b,&c).unwrap();
+        let (frames,after,_,_,_,_)=integrate(&before,&before,&[0.;3],&clock,32,&config,None,&mut b,&c).unwrap();
         assert!(after[1][0]>0.&&after[1][2]>0.);
         let sampled=wetness_material_channels(&config,&json!(before),&frames,&clock,&mut b,&c).unwrap();
         assert_eq!(sampled["channels"][1]["values"],json!([[0.],[1.]]));
@@ -972,7 +979,7 @@ mod future_liquid_source_fixtures{
         assert_eq!(flux[0][2],flux[1][2]);
         let before=[[0.25,0.,0.],[0.0625,0.,0.],[0.125,0.,0.]];
         let clock=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":32})];
-        let (_,after,_,_,_,_)=integrate(&before,&before,&[0.,0.1875,0.125],&clock,32,&config,&mut b,&c).unwrap();
+        let (_,after,_,_,_,_)=integrate(&before,&before,&[0.,0.1875,0.125],&clock,32,&config,None,&mut b,&c).unwrap();
         assert_eq!(after,before);
     }
 

@@ -12,7 +12,7 @@ fn actual_constant(v:&Value)->Option<&Value>{
     else{None}
 }
 pub(super) struct ForceLaw<'a>{rows:&'a [Value],pub slope:Vec<f64>,metric:FixedMetric<'a>,base:Vec<f64>,tolerance:f64,source_time:[Range;2]}
-fn parse(expr:&Value,depth:usize,remaining:&mut usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],bool)>>{
+pub(super) fn parse(expr:&Value,depth:usize,remaining:&mut usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],bool)>>{
     b.charge(16,c)?;
     *remaining=remaining.checked_sub(1).ok_or("E_LIMIT: bounded signed affine time-force source")?;
     if depth>maximum_depth{return Err("E_LIMIT: signed affine time-force expression depth".into());}

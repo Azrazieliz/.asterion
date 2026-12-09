@@ -35,8 +35,13 @@ impl Ledger{
             boundary:[scalar(0.);2],drag:[scalar(0.);2],
             drive:[scalar(0.);2],change:[scalar(0.);2]}))
     }
+    #[cfg(test)]
     pub(super) fn observe<const N:usize>(&mut self,before:&[[f64;N]],after:&[[f64;N]],domain:&Domain<'_>,dt:f64,
         acceleration:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        self.observe_with_force(before,after,domain,dt,acceleration,None,b,c)
+    }
+    pub(super) fn observe_with_force<const N:usize>(&mut self,before:&[[f64;N]],after:&[[f64;N]],domain:&Domain<'_>,dt:f64,
+        acceleration:[f64;2],affine:Option<(&super::drive::Schedule,f64)>,b:&mut Budget,c:&AtomicBool)->Result<()>{
         if before.len()!=after.len()||domain.bed.len()!=before.len()||domain.rows.checked_mul(domain.columns)!=Some(before.len())
             ||domain.columns==0||domain.rows==0||N!=(if self.axes==1{3}else{4}){
             return Err("E_BINDING: exact independent liquid momentum domain incidence".into());
@@ -53,12 +58,15 @@ impl Ledger{
             }
         }
         let (decay,impulse)=decay_and_drive(domain.drag,dt,b,c)?;
+        let actual=if let Some((law,elapsed))=affine{
+            law.independent_impulse(elapsed,domain.drag,dt,impulse,b,c)?
+        }else{acceleration.map(|driver|impulse.mul(scalar(driver)))};
         for k in 0..self.axes{
             let net=spatial_boundary(before,domain,k,b,c)?.mul(scalar(dt)).mul(scalar(domain.spacing[1-k]));
             let old=initial[k].mul(area);
             let advected=old.add(net);
             let damped=advected.mul(decay);
-            let drive=impulse.mul(scalar(acceleration[k])).mul(mass.mul(area));
+            let drive=actual[k].mul(mass.mul(area));
             let expected=damped.add(drive);
             let observed=final_momentum[k].mul(area);
             let residual=observed.sub(expected);

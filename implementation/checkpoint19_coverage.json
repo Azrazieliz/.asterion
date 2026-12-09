@@ -16991,7 +16991,7 @@
       "related_scope": "Derivative-level source continuation only; this does not discharge the individual Annex clause.",
       "source_audit": {
         "method": "static connected source inspection",
-        "entrypoint_trace": "production_native.visual_program -> actual owned frame generation; artwork_motion_native.prepare_artwork invokes multiple K06 fields -> coupled direct 2D mechanics/contact/deformation and raster; motion_native spatial dynamics -> actual APNG/Ugoira/GIF/video/spatial encoding; pinned K06 horizontal force -> signed fixed-grid liquid source -> direct or journaled E04 mechanics and independent momentum/energy checks.",
+        "entrypoint_trace": "production_native.visual_program -> actual owned frame generation; artwork_motion_native.prepare_artwork invokes multiple K06 fields -> coupled direct 2D mechanics/contact/deformation and raster; motion_native spatial dynamics -> actual APNG/Ugoira/GIF/video/spatial encoding; pinned K06 constant or time-affine horizontal force -> signed fixed-grid liquid source -> direct or journaled E04 mechanics with independently bounded drag-weighted momentum and energy checks.",
         "conclusion": "Scene-complete contact/manifold and integration error coverage, complete independently decoded temporal-output verification, long-sequence continuation and all native synchronized comparison/study interfaces remain.",
         "source_complete": false,
         "runtime_verified": false
