@@ -1236,10 +1236,10 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 Ok(value)=>value,
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                     let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
-                    if !single||coulomb||n!=1||time_coefficients.is_some(){return Err(error);}
+                    if !single||coulomb||time_coefficients.is_some(){return Err(error);}
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
                     let actual=bounded_event::Event::prepare(program,&interval,law,staged[0].1,&preview,
-                        accel[0],limits,grant,policy,b,c)?;
+                        accel,limits,grant,policy,b,c)?;
                     let candidate=copy(&actual.clock,b,c)?;
                     bounded=Some(actual);
                     (vec![(candidate,staged[0].0)],Vec::new())
@@ -1262,7 +1262,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 integration::event_flight(program,&interval,&event.terminal,b,c)?
             }else{integration::step(program,&interval,b,c)?};
             if let Some(event)=&mut bounded{
-                event.verify_flight(&interval,&preview,&result,accel[0],b,c)?;
+                event.verify_flight(&interval,&preview,&result,accel,b,c)?;
                 result["integration"]["boundedInwardEvent"]=copy(&event.receipt,b,c)?;
             }
             let observed=&result["integration"]["initialContactImpact"];

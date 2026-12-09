@@ -1,8 +1,8 @@
 //! Execute an isolated physical inward zero at a separately identified
-//! representable numerical key. For the admitted one-coordinate stationary
-//! affine barrier, its exact spatial root identifies the *same* finite
-//! geometry at the algebraic time. The ordinary contact solver verifies
-//! that geometry and computes the actual impulse; no bracket-only success.
+//! representable numerical key. Geometry-referenced coordinates must have
+//! exact finite values at the algebraic root, proved by polynomial reduction.
+//! Other Cartesian coordinates retain their actual free-flight state and
+//! independent position, velocity, momentum and acceleration bounds.
 use super::*;
 use super::super::{continuous::Path,interval::{Range,rational_clock_key},expression,initial_impact};
 use crate::operative::contracts::Rational;
@@ -57,10 +57,17 @@ fn bound(v:Range,limit:f64,label:&str)->Result<f64>{
     if !v.defined||v.low< -limit||v.high>limit{return Err(format!("E_EVIDENCE: bounded inward event exceeds {label}").into());}
     Ok(v.low.abs().max(v.high.abs()))
 }
+fn add_error(sum:&mut Range,error:Range,limit:f64,label:&str)->Result<()>{
+    // A directed L1 bound is also a conservative bound on Euclidean error;
+    // a signed vector tolerance must not silently become n scalar grants.
+    *sum=sum.add(Range::exact(bound(error,limit,label)?));
+    bound(*sum,limit,label)?;
+    Ok(())
+}
 fn root_bracket(start:Rational,end:Rational,p:&Polynomial,grant:(usize,usize,usize),b:&mut Budget,c:&AtomicBool)
     ->Result<(Fraction,Fraction,usize,usize)>{
     let n=degree(p);
-    if !(1..=2).contains(&n){return Err("E_SCOPE: bounded stationary affine barrier has at most quadratic flight gap".into());}
+    if !(1..=2).contains(&n){return Err("E_SCOPE: bounded finite-contact execution has at most quadratic flight gap".into());}
     let (cells,depth,_)=grant;
     let a=fraction(start);let z=fraction(end);let width=subtract(&z,&a);
     if width.0.sign()!=Sign::Plus{return Err("E_CLOCK: positive physical event interval".into());}
@@ -114,18 +121,97 @@ fn key(lower:&Fraction,upper:&Fraction,start:Rational,end:Rational,policy:&Polic
     }
     Err("E_UNIDENTIFIED: no representable interior execution key within signed physical clock error".into())
 }
-fn stationary_geometry(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn stationary_geometry(value:&Value,dependent:&mut[bool],b:&mut Budget,c:&AtomicBool)->Result<()>{
     b.charge(8,c)?;
     if value["op"]=="time"||value["op"]=="velocity"{
-        return Err("E_SCOPE: bounded stationary barrier cannot hide explicit time or velocity-dependent geometry".into());
+        return Err("E_SCOPE: bounded finite geometry cannot depend explicitly on event time or velocity".into());
+    }
+    if value["op"]=="coordinate"{
+        *dependent.get_mut(size(&value["index"])?).ok_or("E_BINDING: bounded geometry references an absent coordinate")?=true;
     }
     match value{
-        Value::Array(rows)=>{for row in rows{stationary_geometry(row,b,c)?;}},
-        Value::Object(rows)=>{for row in rows.values(){stationary_geometry(row,b,c)?;}},
+        Value::Array(rows)=>{for row in rows{stationary_geometry(row,dependent,b,c)?;}},
+        Value::Object(rows)=>{for row in rows.values(){stationary_geometry(row,dependent,b,c)?;}},
         _=>{},
     }
     Ok(())
 }
+
+fn exact_contact_coordinate(position:f64,velocity:f64,acceleration:f64,p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    b.with_live_scope(|b|{
+        b.reserve(32768)?;b.charge(1024,c)?;
+        let d=BigInt::from(1u8)<<1075usize;
+        let x=dyadic_scaled(position)*2u8;
+        let v=dyadic_scaled(velocity)*2u8;
+        let a=dyadic_scaled(acceleration);
+        let (mut value,mut divisor)=match degree(p){
+            1=>{
+                // Substitute the exact rational root, which itself need not
+                // have a representable execution clock.
+                let first=&p[1]*&p[1];
+                (x*&first-v*&p[0]*&p[1]+a*&p[0]*&p[0],d*first)
+            },
+            2=>{
+                // The linear polynomial remainder must vanish. This proves
+                // the same constant at the isolated root without rounding
+                // a moving tangential coordinate onto a contact feature.
+                if &v*&p[2]!=&a*&p[1]{
+                    return Err("E_UNIDENTIFIED: actual finite contact geometry retains nonconstant coordinate at the physical root".into());
+                }
+                (x*&p[2]-a*&p[0],d*&p[2])
+            },
+            _=>return Err("E_SCOPE: expected an isolated linear or quadratic actual contact polynomial".into()),
+        };
+        if divisor.sign()==Sign::Minus{value=-value;divisor=-divisor;}
+        let enclosure=ratio(&(value.clone(),divisor.clone()))?;
+        let dyadic=BigInt::from(1u8)<<1074usize;
+        let centre=enclosure.low+0.5*(enclosure.high-enclosure.low);
+        [centre,enclosure.low,enclosure.high].into_iter().find(|candidate|
+            candidate.is_finite()&&dyadic_scaled(*candidate)*&divisor==&value*&dyadic)
+            .ok_or_else(||"E_UNIDENTIFIED: actual finite contact coordinate is not represented exactly".into())
+    })
+}
+
+fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[bool],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    let n=coordinates.len();
+    let mut probe=vec![0.;n];let zero=vec![0.;n];
+    let state=expression::State{coordinates,velocity:&zero,time:None};
+    let (gap,gradient)=expression::sparse(equation,state,program,b,c)?;
+    if gap!=0.||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
+        return Err("E_EVIDENCE: exact-root contact has no actual stationary active normal".into());
+    }
+    let mut actual=vec![0.;n];
+    for &(i,value) in &gradient.coordinates{
+        *actual.get_mut(i).ok_or("E_BINDING: actual finite contact normal coordinate extent")?=value;
+    }
+    let gradient_bytes=gradient.bytes()?;drop(gradient);b.release(gradient_bytes);
+    b.with_live_scope(|b|->Result<()>{
+        let mut visited=0;
+        let stationary=rational_gap(equation,&json!({"coordinates":coordinates,"velocity":zero}),&zero,&[],[1,1],None,limits,0,0,&mut visited,b,c)?;
+        if stationary.numerators[0].sign()!=Sign::NoSign{return Err("E_EVIDENCE: physical root geometry is not exactly active".into());}
+        Ok(())
+    })?;
+    let dyadic=BigInt::from(1u8)<<1074usize;
+    for i in 0..n{
+        b.charge(16,c)?;
+        if !dependent[i]{
+            if actual[i]!=0.{return Err("E_EVIDENCE: geometry-independent coordinate has an unexpected impulse direction".into());}
+            continue;
+        }
+        probe[i]=1.;
+        b.with_live_scope(|b|->Result<()>{
+            let mut visited=0;
+            let source=rational_gap(equation,&json!({"coordinates":coordinates,"velocity":probe}),&zero,&[],[1,1],None,limits,6,0,&mut visited,b,c)?;
+            if dyadic_scaled(actual[i])*&source.denominator!=&source.numerators[1]*&dyadic{
+                return Err("E_UNIDENTIFIED: actual physical-root normal derivative is not exactly represented".into());
+            }
+            Ok(())
+        })?;
+        probe[i]=0.;
+    }
+    Ok(actual)
+}
+
 pub(super) struct Event{
     pub(super) clock:Value,
     pub(super) terminal:Vec<f64>,
@@ -134,43 +220,36 @@ pub(super) struct Event{
 }
 impl Event{
     pub(super) fn prepare(program:&Value,interval:&Value,law:&Value,equation:&Value,preview:&Value,
-        accel:f64,limits:[usize;2],grant:(usize,usize,usize),policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||
-            preview["coordinates"].as_array().is_none_or(|v|v.len()!=1)||
-            interval["coordinateUnits"]!=json!(["m"])||interval["forceUnits"]!=json!(["N"])||
+        accel:&[f64],limits:[usize;2],grant:(usize,usize,usize),policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let n=accel.len();
+        if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||n==0||
+            ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
+                interval[*key].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|value|value!=unit)))||
             optional(interval,"forceExpressions").is_some()||optional(interval,"massMatrix").is_some(){
-            return Err("E_SCOPE: bounded inward execution currently requires one Cartesian degree and one stationary frictionless affine barrier".into());
+            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and one stationary frictionless finite barrier".into());
         }
-        let inverse=real(&interval["inverseMass"]["diagonal"][0])?;
-        if inverse<=0.||interval["inverseMass"]["diagonal"].as_array().is_none_or(|v|v.len()!=1){
-            return Err("E_SCOPE: positive constant scalar impact inertia".into());
-        }
-        stationary_geometry(&interval["collisionGeometry"],b,c)?;
-        stationary_geometry(&interval["constraints"],b,c)?;
-        // Prove the spatial zero exactly, independently of event time. Every
-        // geometry expression depends only on this same scalar coordinate.
-        let mut visited=0;
-        let spatial=rational_gap(equation,&json!({"coordinates":[0.],"velocity":[1.]}),&[0.],&[],[1,1],None,limits,2,0,&mut visited,b,c)?;
-        if degree(&spatial.numerators)!=1{return Err("E_SCOPE: bounded event needs an exact affine spatial contact coordinate".into());}
-        let zero=expression::State{coordinates:&[0.],velocity:&[0.],time:None};
-        let (offset,gradient)=expression::sparse(equation,zero,program,b,c)?;
-        let g=gradient.coordinates.first().filter(|_|gradient.coordinates.len()==1)
-            .filter(|row|row.0==0&&row.1!=0.).ok_or("E_BINDING: exact active stationary barrier gradient")?.1;
-        let q=-offset/g;
+        let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
+        let q0=vector(&preview["coordinates"],b)?;
+        let v0=vector(&preview["velocity"],b)?;
+        let masses=vector(&interval["inverseMass"]["diagonal"],b)?;
+        let forces=vector(&interval["forces"],b)?;
+        b.reserve(bytes(n,1536)?.checked_add(32768).ok_or("E_LIMIT: actual full-coordinate event witnesses")?)?;
+        let mut dependent=vec![false;n];
+        stationary_geometry(&interval["collisionGeometry"],&mut dependent,b,c)?;
+        stationary_geometry(&interval["constraints"],&mut dependent,b,c)?;
+        stationary_geometry(equation,&mut dependent,b,c)?;
         let dyadic=BigInt::from(1u8)<<1074usize;
-        let force=real(&interval["forces"][0])?;
-        if dyadic_scaled(accel)*&dyadic!=dyadic_scaled(inverse)*dyadic_scaled(force){
-            return Err("E_UNIDENTIFIED: source constant acceleration requires an independent exact scalar product".into());
+        for i in 0..n{
+            b.charge(512,c)?;
+            if masses[i]<=0.||!accel[i].is_finite()||
+                dyadic_scaled(accel[i])*&dyadic!=dyadic_scaled(masses[i])*dyadic_scaled(forces[i]){
+                return Err("E_UNIDENTIFIED: actual constant diagonal acceleration lacks exact source product".into());
+            }
         }
-        if !q.is_finite()||&spatial.numerators[0]*&dyadic+&spatial.numerators[1]*dyadic_scaled(q)!=BigInt::from(0)||
-            dyadic_scaled(g)*&spatial.denominator!=&spatial.numerators[1]*&dyadic{
-            return Err("E_UNIDENTIFIED: actual finite contact coordinate is not represented exactly".into());
-        }
-        let old=real(&preview["coordinates"][0])?;let v=real(&preview["velocity"][0])?;
         let start=cycle::rational(&interval["clock"]["start"])?;
         let end=cycle::rational(&interval["clock"]["end"])?;
         let mut visited=0;
-        let p=along_jets(equation,preview,&[accel],&[],[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
+        let p=along_jets(equation,preview,accel,&[],[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
         let (lower,upper,depth,cells)=root_bracket(start,end,&p,grant,b,c)?;
         let (clock,time_error)=key(&lower,&upper,start,end,&policy,b,c)?;
         let absolute_start=fraction(start);
@@ -178,77 +257,229 @@ impl Event{
         let hi=ratio(&subtract(&upper,&absolute_start))?;
         let actual_t=Range::interval(lo.low,hi.high);
         let ex=Range::exact;
-        let true_v=ex(v).add(ex(accel).mul(actual_t));
-        let true_rate=true_v.mul(ex(g));
-        if !true_rate.defined||true_rate.high>=0.{return Err("E_EVIDENCE: physical enclosed root is not strictly inward".into());}
         let (_,dt)=cycle::clock_projection(&interval["clock"]["start"],&clock)?;
-        let rclock=cycle::rational(&clock)?;
-        let exact_time=rational_clock_key(rclock);
-        let nominal=old+dt*v+(0.5*dt*dt)*accel;
-        let incoming=v+dt*accel;
-        let position_error=bound(ex(q).sub(ex(old).add(ex(v).mul(ex(dt))).add(ex(0.5).mul(ex(accel)).mul(ex(dt)).mul(ex(dt)))),
-            policy.position,"stationary contact position error")?;
-        let velocity_error=bound(ex(incoming).sub(true_v),policy.velocity,"preimpact velocity error")?;
+        let numerical_time=ex(dt);
+        let mut nominal=Vec::with_capacity(n);
+        let mut terminal=Vec::with_capacity(n);
+        let mut incoming=Vec::with_capacity(n);
+        let mut true_v=Vec::with_capacity(n);
+        let mut positions=Vec::with_capacity(n);
+        let mut true_geometry=Vec::with_capacity(n);
+        let mut position_error=ex(0.);let mut velocity_error=ex(0.);let mut physical_position_error=ex(0.);
+        for i in 0..n{
+            b.charge(160,c)?;
+            let q=q0[i]+dt*v0[i]+(0.5*dt*dt)*accel[i];
+            let u=v0[i]+dt*accel[i];
+            if !q.is_finite()||!u.is_finite(){return Err("E_NUMERIC: actual finite full-state execution coordinate".into());}
+            let q_law=|t:Range|ex(q0[i]).add(ex(v0[i]).mul(t)).add(ex(0.5).mul(ex(accel[i])).mul(t).mul(t));
+            let exact_q=if dependent[i]{Some(exact_contact_coordinate(q0[i],v0[i],accel[i],&p,b,c)?)}else{None};
+            let admitted_q=exact_q.unwrap_or(q);
+            let physical_q=exact_q.map(ex).unwrap_or_else(||q_law(actual_t));
+            let physical_v=ex(v0[i]).add(ex(accel[i]).mul(actual_t));
+            add_error(&mut position_error,ex(admitted_q).sub(q_law(numerical_time)),policy.position,"full-state execution-key position correction")?;
+            add_error(&mut physical_position_error,ex(admitted_q).sub(physical_q),policy.position,"full-state physical-root position error")?;
+            add_error(&mut velocity_error,ex(u).sub(physical_v),policy.velocity,"full-state preimpact velocity error")?;
+            terminal.push(admitted_q);nominal.push(q);incoming.push(u);true_v.push(physical_v);
+            positions.push(json!([physical_q.low,physical_q.high]));true_geometry.push(exact_q);
+        }
+        // Every coordinate-dependent geometry expression now sees exactly
+        // the same finite phase at the true root as the actual impulse. Any
+        // non-geometric coordinates need not be rounded to the root.
+        let mut equation_scope=vec![false;n];
+        stationary_geometry(equation,&mut equation_scope,b,c)?;
+        let g=exact_gradient(program,equation,&terminal,&equation_scope,limits,b,c)?;
+        let mut true_rate=ex(0.);let mut effective_inverse=ex(0.);
+        for i in 0..n{
+            b.charge(48,c)?;
+            true_rate=true_rate.add(true_v[i].mul(ex(g[i])));
+            effective_inverse=effective_inverse.add(ex(masses[i]).mul(ex(g[i]).square()));
+        }
+        if !true_rate.defined||true_rate.high>=0.||!effective_inverse.defined||effective_inverse.low<=0.{
+            return Err("E_EVIDENCE: physical enclosed root lacks strictly inward speed or positive actual effective inertia".into());
+        }
+        let actual_time=rational_clock_key(cycle::rational(&clock)?);
         let mut contact=copy(interval,b,c)?;
         contact["clock"]["start"]=copy(&clock,b,c)?;
-        contact["time"]=json!(exact_time.low);
+        contact["time"]=json!(actual_time.low);
         contact["initialContactImpact"]=copy(law,b,c)?;
         contact["contactImpactBoundary"]=copy(&clock,b,c)?;
-        let (after,impulse)=initial_impact::apply(&contact,program,&[q],&[incoming],b,c)?
+        let (after,impulse)=initial_impact::apply(&contact,program,&terminal,&incoming,b,c)?
             .ok_or("E_INVARIANT: bounded event lost actual finite-geometry impulse")?;
         let e=real(&law["restitution"])?;
         let speed_tol=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
         let momentum_tol=real(&law["maximumMomentumResidualNewtonSeconds"])?;
         let lambda=real(&impulse["impulseNewtonSeconds"])?;
-        let true_after=true_v.mul(ex(-e));
-        let post_error=bound(ex(after[0]).sub(true_after),policy.velocity,"postimpact velocity error")?;
-        let normal_error=bound(ex(after[0]).mul(ex(g)).add(true_rate.mul(ex(e))),speed_tol,"physical-root restitution")?;
-        let momentum_error=bound(ex(after[0]).sub(true_v).div(ex(inverse)).sub(ex(lambda).mul(ex(g))),
-            momentum_tol,"physical-root momentum")?;
+        let ideal_lambda=ex(-1.).sub(ex(e)).mul(true_rate).div(effective_inverse);
+        if !ideal_lambda.defined||ideal_lambda.low<=0.{return Err("E_EVIDENCE: actual physical-root impulse is not positively enclosed".into());}
+        let mut after_rate=ex(0.);let mut energy=ex(0.);
+        let mut post_error=ex(0.);let mut momentum_error=ex(0.);
+        for i in 0..n{
+            b.charge(128,c)?;
+            let true_after=true_v[i].add(ex(masses[i]).mul(ex(g[i])).mul(ideal_lambda));
+            add_error(&mut post_error,ex(after[i]).sub(true_after),policy.velocity,"full-state postimpact velocity error")?;
+            let momentum=ex(after[i]).sub(true_v[i]).div(ex(masses[i])).sub(ex(lambda).mul(ex(g[i])));
+            add_error(&mut momentum_error,momentum,momentum_tol,"full-state physical-root momentum")?;
+            energy=energy.add(ex(after[i]).square().sub(true_v[i].square()).div(ex(2.).mul(ex(masses[i]))));
+            after_rate=after_rate.add(ex(after[i]).mul(ex(g[i])));
+        }
+        let normal_error=bound(after_rate.add(true_rate.mul(ex(e))),speed_tol,"physical-root restitution")?;
         let root_work=if let Some(value)=optional(&program["continuous"],"maximumImpactWorkResidualJoules"){
             let tolerance=real(value)?;
             if tolerance<=0.{return Err("E_SCOPE: positive physical root work tolerance".into());}
-            let energy=ex(after[0]).square().sub(true_v.square()).div(ex(2.).mul(ex(inverse)));
-            let work=true_rate.add(ex(after[0]).mul(ex(g))).mul(ex(0.5)).mul(ex(lambda));
+            let work=true_rate.add(after_rate).mul(ex(0.5)).mul(ex(lambda));
             let residual=bound(energy.sub(work),tolerance,"physical-root work balance")?;
-            json!({"energyChangeJoules":[energy.low,energy.high],"relativeWorkJoules":[work.low,work.high],
-                "residualUpperJoules":residual})
+            json!({"energyChangeJoules":[energy.low,energy.high],"relativeWorkJoules":[work.low,work.high],"residualUpperJoules":residual})
         }else{Value::Null};
-        b.reserve(bytes(1,16384)?)?;
-        Ok(Self{clock:clock.clone(),terminal:vec![q],policy,receipt:json!({
+        let root_velocities=true_v.iter().map(|value|json!([value.low,value.high])).collect::<Vec<_>>();
+        let scalar_velocity=if n==1{root_velocities[0].clone()}else{Value::Null};
+        let scalar_position=if n==1{json!(true_geometry[0])}else{Value::Null};
+        let scalar_nominal=if n==1{json!(nominal[0])}else{Value::Null};
+        Ok(Self{clock:clock.clone(),terminal,policy,receipt:json!({
             "schema":"asterion.native-executed-bounded-inward-event/1",
             "physicalRoot":{"lower":wire(&lower),"upper":wire(&upper),"relativeGapPolynomial":p.iter().map(|x|x.to_string()).collect::<Vec<_>>(),
                 "origin":interval["clock"]["start"],"partitionDepth":depth,"isolationCellsVisited":cells,
-                "earlierInwardRootsExcluded":true,"strictlyInward":true,"exactSpatialContactCoordinate":q},
+                "earlierInwardRootsExcluded":true,"strictlyInward":true,"exactSpatialContactCoordinate":scalar_position,
+                "exactGeometryCoordinates":true_geometry,"actualPositionEnclosureEachCoordinate":positions,
+                "effectiveInverseMassEnclosure":[effective_inverse.low,effective_inverse.high],"exactNormalDerivative":g,
+                "actualImpulseEnclosureNewtonSeconds":[ideal_lambda.low,ideal_lambda.high]},
             "executionClock":clock,"executionClockIsPhysicalRoot":false,"actualTimeErrorUpperSeconds":time_error,
-            "actualPositionCorrectionUpperMetres":position_error,"unconstrainedNumericalEndCoordinate":nominal,
-            "physicalRootVelocityEnclosure":[true_v.low,true_v.high],"actualIncomingVelocityErrorUpperMetresPerSecond":velocity_error,
-            "actualOutgoingVelocityErrorUpperMetresPerSecond":post_error,"physicalRootNormalRestitutionResidualUpperMetresPerSecond":normal_error,
-            "physicalRootMomentumResidualUpperNewtonSeconds":momentum_error,"physicalRootWorkBalance":root_work,
+            "actualPositionCorrectionUpperMetres":position_error.high,"unconstrainedNumericalEndCoordinate":scalar_nominal,
+            "unconstrainedNumericalEndCoordinates":nominal,"actualPhysicalRootPositionErrorUpperMetres":physical_position_error.high,
+            "physicalRootVelocityEnclosure":scalar_velocity,"physicalRootVelocityEnclosureEachCoordinate":root_velocities,
+            "actualIncomingVelocityErrorUpperMetresPerSecond":velocity_error.high,
+            "actualOutgoingVelocityErrorUpperMetresPerSecond":post_error.high,"physicalRootNormalRestitutionResidualUpperMetresPerSecond":normal_error,
+            "physicalRootMomentumResidualUpperNewtonSeconds":momentum_error.high,"physicalRootWorkBalance":root_work,
+            "fullStateErrorNorm":"directed-L1-bound-also-bounds-Euclidean-error",
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":true,
-            "scope":"one-coordinate stationary affine frictionless contact; local event error, not a global accumulated trajectory bound",
+            "scope":"multi-coordinate stationary finite frictionless contact; local full-state event errors, not a global accumulated trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
-    pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
         if result["state"]["coordinates"]!=json!(self.terminal)||
             result["state"]["velocity"]!=self.receipt["representativeImpulse"]["originalVelocity"]||
             result["converged"]!=true||result["continuousVerification"]["state"]!="proved"{
             return Err("E_EVIDENCE: bounded event candidate did not retain the actual verified incoming path".into());
         }
-        let q0=[real(&preview["coordinates"][0])?];let v0=[real(&preview["velocity"][0])?];
-        let q1=[real(&result["state"]["coordinates"][0])?];let v1=[real(&result["state"]["velocity"][0])?];
+        let n=acceleration.len();
+        let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
+        let q0=vector(&preview["coordinates"],b)?;let v0=vector(&preview["velocity"],b)?;
+        let q1=vector(&result["state"]["coordinates"],b)?;let v1=vector(&result["state"]["velocity"],b)?;
         let path=Path{previous:&q0,previous_velocity:&v0,current:&q1,current_velocity:&v1,
             dt:real(&interval["dt"])?,cubic:true};
-        // Cubic Hermite acceleration is affine in the local parameter:
-        // checking both endpoint enclosures proves the entire incoming cell.
+        // Every coordinate's cubic Hermite acceleration is affine in the
+        // local parameter. Checking both endpoints proves the whole cell.
         let mut maximum=0f64;
         for u in [0.,1.]{
-            b.charge(128,c)?;
-            maximum=maximum.max(bound(path.acceleration(0,Range::exact(u))?.sub(Range::exact(acceleration)),
-                self.policy.acceleration,"whole incoming flight acceleration")?);
+            let mut endpoint=Range::exact(0.);
+            for (i,&a) in acceleration.iter().enumerate(){
+                b.charge(128,c)?;
+                add_error(&mut endpoint,path.acceleration(i,Range::exact(u))?.sub(Range::exact(a)),
+                    self.policy.acceleration,"whole incoming flight acceleration")?;
+            }
+            maximum=maximum.max(endpoint.high);
         }
         self.receipt["actualWholeFlightAccelerationErrorUpperMetresPerSecondSquared"]=json!(maximum);
         self.receipt["incomingContinuousCollisionAndConstraintProof"]=json!(true);
+        drop((q0,v0,q1,v1));b.release(bytes(n,32)?);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod deferred{
+    use super::*;
+    fn coupled_fixture()->(Value,Value){
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let k=|v:f64|json!({"op":"constant","value":v});
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let xy=[[0.,0.],[2.,0.],[0.,2.]];
+        // Both actual horizontal triangles translate in x. The upper one
+        // also falls in z. At t=sqrt(1/2), x=0 and z=1 exactly; an unrelated
+        // third coordinate remains moving and is independently bounded.
+        let first=xy.map(|p|[e("add",vec![k(p[0]),q(0)]),k(p[1]),q(1)]);
+        let second=xy.map(|p|[e("add",vec![k(p[0]),q(0)]),k(p[1]),k(0.)]);
+        let weights=[0.25,0.25,0.5];
+        let anchor=|face:&[[Value;3];3],j:usize|e("add",(0..3).map(|i|
+            e("mul",vec![k(weights[i]),face[i][j].clone()])).collect());
+        let edge=|i:usize,j:usize|e("sub",vec![second[i][j].clone(),second[0][j].clone()]);
+        let cross=(0..3).map(|j|{
+            let (a,z)=((j+1)%3,(j+2)%3);
+            e("sub",vec![e("mul",vec![edge(1,a),edge(2,z)]),e("mul",vec![edge(1,z),edge(2,a)])])
+        }).collect::<Vec<_>>();
+        let norm=e("sqrt",vec![e("add",cross.iter().map(|value|e("mul",vec![value.clone(),value.clone()])).collect())]);
+        let normal=cross.iter().map(|value|e("div",vec![value.clone(),norm.clone()])).collect::<Vec<_>>();
+        let displacement=(0..3).map(|j|e("sub",vec![anchor(&first,j),anchor(&second,j)])).collect::<Vec<_>>();
+        let gap=e("add",vec![e("add",(0..3).map(|i|e("mul",vec![normal[i].clone(),displacement[i].clone()])).collect()),k(-1.)]);
+        let tangent=[[k(1.),k(0.),k(0.)],[k(0.),k(1.),k(0.)]];
+        let tangent_equations=tangent.iter().map(|direction|e("add",(0..3).map(|i|
+            e("mul",vec![direction[i].clone(),displacement[i].clone()])).collect())).collect::<Vec<_>>();
+        let a=json!({"component":"upper","triangle":0});let z=json!({"component":"lower","triangle":0});
+        let geometry=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+            "vertices":first.iter().chain(&second).enumerate().map(|(i,p)|json!({"id":format!("vertex-{i}"),"position":p})).collect::<Vec<_>>(),
+            "triangles":[{"id":"upper-triangle","source":a,"vertices":[0,1,2],"thickness":0.25},
+                         {"id":"lower-triangle","source":z,"vertices":[3,4,5],"thickness":0.75}]});
+        let input=json!({"constraints":[{"id":"boundary","kind":"nonnegative","unit":"m","compliance":0.,
+            "expression":gap,"residualScale":1.,"friction":{"coefficient":0.,"normalOffset":k(-1.),
+                "normalVector":normal,"relativeDisplacement":displacement,"basisVectors":tangent,"expressions":tangent_equations,
+                "basis":"orthonormal-material-displacement","unit":"m","frame":"world-contact-tangents",
+                "compliance":0.,"residualScale":1.,"multiplierScale":1.,
+                "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":a,"second":z,
+                    "anchors":{"first":{"component":"upper","triangle":0,"barycentric":weights},
+                        "second":{"component":"lower","triangle":0,"barycentric":weights}}}}}],
+            "collisionGeometry":geometry,"time":0.,"dt":1.,"damping":0.,"forces":[-4.,-4.,-2.],
+            "state":{"coordinates":[0.5,1.5,-1.],"velocity":[0.,0.,0.25]},
+            "trajectory":{"interpolation":"cubic-hermite"},"coordinateUnits":["m","m","m"],"forceUnits":["N","N","N"],
+            "inverseMass":{"diagonal":[0.5,0.5,0.5]},
+            "clock":{"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1},"units":"s"},
+            "discoverContactImpact":{"schema":"asterion.native-initial-frictionless-contact-impact/1","constraint":"boundary",
+                "restitution":0.5,"maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8}});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"constrained-step",
+            "maximumExpressionNodes":2048,"maximumExpressionDepth":32,"maximumIterations":8,"residualTolerance":1e-8,"warmStart":false,
+            "frictionSolve":{"basisTolerance":1e-8,"pivotTolerance":1e-9,"maximumIterations":16,"multiplierTolerance":1e-9},
+            "continuous":{"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0001,"scaledTolerance":1e-8,
+                "allowConstantForceBallisticDiscovery":true,"allowPolynomialContactDiscovery":true,
+                "maximumContactIsolationDepth":40,"maximumContactIsolationCells":256,
+                "maximumImpactWorkResidualJoules":1e-8,
+                "boundedInwardEventExecution":{"schema":"asterion.native-bounded-inward-event-execution/1",
+                    "maximumClockErrorSeconds":1e-10,"maximumPositionErrorMetres":1e-10,
+                    "maximumVelocityErrorMetresPerSecond":1e-9,"maximumFlightAccelerationErrorMetresPerSecondSquared":1e-8}},
+            "collision":{"allowBoundSurfaceContact":true,"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0001,
+                "maximumVertices":16,"maximumTriangles":8,"leafTriangles":2,"maximumPairs":32,"maximumCoverageCells":64}});
+        (input,program)
+    }
+
+    #[test]
+    fn exact_polynomial_reduction_keeps_only_representable_physical_configuration()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let gap=[1,0,-2,0,0,0,0].map(BigInt::from);
+        assert_eq!(exact_contact_coordinate(1.5,0.,-2.,&gap,&mut b,&cancel)?,1.);
+        assert_eq!(exact_contact_coordinate(0.5,0.,-2.,&gap,&mut b,&cancel)?,0.);
+        assert!(exact_contact_coordinate(0.5,0.125,-2.,&gap,&mut b,&cancel).is_err());
+        let non_dyadic_clock=[1,-3,0,0,0,0,0].map(BigInt::from);
+        assert_eq!(exact_contact_coordinate(1.,-3.,0.,&non_dyadic_clock,&mut b,&cancel)?,0.);
+        assert!(exact_contact_coordinate(0.,1.,0.,&non_dyadic_clock,&mut b,&cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn actual_coupled_contact_geometry_and_free_coordinate_survive_the_irrational_jump()->Result<()>{
+        let (mut input,program)=coupled_fixture();let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<33);
+        let output=super::super::super::execute(&program,&input,&mut b,&cancel)?;
+        let frames=output["segmentFrames"].as_array().ok_or("actual bounded flight cells")?;
+        assert_eq!(frames.len(),2);
+        let incoming=&frames[0]["integration"]["boundedInwardEvent"];
+        assert_eq!(incoming["physicalRoot"]["exactGeometryCoordinates"],json!([0.,1.,null]));
+        assert_eq!(incoming["representativeImpulse"],frames[1]["integration"]["initialContactImpact"]);
+        assert_eq!(incoming["executionClockIsPhysicalRoot"],false);
+        assert!(incoming["physicalRootMomentumResidualUpperNewtonSeconds"].as_f64().unwrap()<1e-8);
+        for (actual,expected) in frames[1]["state"]["velocity"].as_array().unwrap().iter().zip([-2.,3.*0.5f64.sqrt()-2.,-0.75]){
+            assert!((actual.as_f64().unwrap()-expected).abs()<1e-9);
+        }
+        let tolerance=&incoming["actualWholeFlightAccelerationErrorUpperMetresPerSecondSquared"];
+        assert!(tolerance.as_f64().unwrap()<1e-8);
+        input["state"]["velocity"][0]=json!(0.125);
+        let error=super::super::super::execute(&program,&input,&mut b,&cancel).unwrap_err();
+        assert!(error.to_string().contains("nonconstant coordinate at the physical root"));
         Ok(())
     }
 }
