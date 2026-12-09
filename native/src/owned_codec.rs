@@ -604,6 +604,69 @@ fn part_weights_are_not_empty(value:Option<&Value>)->bool{
 #[path="owned_codec_render_parity.rs"]mod render_parity;
 #[path="owned_codec_rotor_glb.rs"]mod rotor_glb;
 pub(crate) use render_parity::observe_surface as observe_protected_surface_raster;
+fn scene_material(material:&Value)->Result<Value>{
+    let imported=material.get("gltf");
+    if imported.is_some_and(|value|!value.is_object()){return Err("E_TYPE: actual retained ordinary material record".into());}
+    let mut result=imported.cloned().unwrap_or_else(||json!({"name":material["id"],"pbrMetallicRoughness":{}}));
+    for (field,key) in [("base_color","baseColorFactor"),("metallic","metallicFactor"),("roughness","roughnessFactor")]{
+        if let Some(value)=material.get(field).or_else(||if imported.is_none()&&field=="base_color"{material.get("baseColor")}else{None}){
+            result["pbrMetallicRoughness"][key]=value.clone();
+        }
+    }
+    if imported.is_none(){
+        if result["pbrMetallicRoughness"]["metallicFactor"].is_null(){
+            result["pbrMetallicRoughness"]["metallicFactor"]=json!(0.);
+        }
+        for key in ["alphaMode","alphaCutoff","doubleSided","normalTexture","occlusionTexture","emissiveTexture"]{
+            if let Some(value)=material.get(key){result[key]=value.clone();}
+        }
+        if result["alphaMode"].is_null()&&result["pbrMetallicRoughness"]["baseColorFactor"][3].as_f64().is_some_and(|v|v<1.){
+            result["alphaMode"]=json!("BLEND");
+        }
+        if material["unlit"]==true{result["extensions"]["KHR_materials_unlit"]=json!({});}
+        if let Some(values)=material.get("emissive"){
+            let channels=values.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual native emissive spectrum")?;
+            let rgb=[number(&channels[0])?,number(&channels[1])?,number(&channels[2])?];
+            if rgb.iter().any(|v|*v<0.||*v>f64::from(f32::MAX)){return Err("E_TYPE: finite nonnegative native material radiance".into());}
+            let strength=rgb.into_iter().fold(1f64,f64::max);
+            result["emissiveFactor"]=json!(rgb.map(|v|v/strength));
+            if strength>1.{result["extensions"]["KHR_materials_emissive_strength"]=json!({"emissiveStrength":strength});}
+        }
+        if let Some(texture)=material.get("metallicRoughnessTexture"){result["pbrMetallicRoughness"]["metallicRoughnessTexture"]=texture.clone();}
+        if let Some(texture)=material.get("baseTexture").or_else(||material.get("texture_rgba")){
+            result["pbrMetallicRoughness"]["baseColorTexture"]=texture.clone();
+        }
+    }else if let Some(texture)=material.get("texture_rgba"){
+        result["pbrMetallicRoughness"]["baseColorTexture"]=texture.clone();
+    }
+    Ok(result)
+}
+fn owned_material_texture(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,usize,usize)>{
+    if texture.get("shape").is_some(){
+        let (mut frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),texture,b,c)?;
+        let frame=frames.pop().ok_or("E_TYPE: actual material texture pixels")?;
+        if !frames.is_empty(){return Err("E_TYPE: actual material textures are still images".into());}
+        return Ok((frame,width,height));
+    }
+    let rows=texture.get("rgba").unwrap_or(texture).as_array().filter(|rows|!rows.is_empty())
+        .ok_or("E_TYPE: complete native rectangular RGBA texture")?;
+    let width=rows[0].as_array().map(Vec::len).filter(|n|*n>0).ok_or("E_SHAPE: actual native RGBA texture width")?;
+    let height=rows.len();let bytes=byte_extent(&[width,height,4])?;
+    b.reserve(u64::try_from(bytes)?)?;let mut image=Vec::new();image.try_reserve_exact(bytes)?;
+    let scale=if texture["dtype"]=="u8"{255.}else{1.};
+    for row in rows{
+        for pixel in row.as_array().filter(|row|row.len()==width).ok_or("E_SHAPE: native rectangular RGBA texture rows")?{
+            b.charge(4,c)?;
+            for value in pixel.as_array().filter(|p|p.len()==4).ok_or("E_SHAPE: RGBA texture pixels")?{
+                let value=number(value)?;
+                if !(0. ..=scale).contains(&value){return Err("E_RANGE: native RGBA texture channel".into());}
+                image.push((value*if scale==255.{1.}else{255.}).round()as u8);
+            }
+        }
+    }
+    Ok((image,width,height))
+}
+
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }
@@ -645,19 +708,8 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
                 native["inverse_bind"]=json!(column_major);skeleton.push(native);
             }normalized["skeleton"]=json!(skeleton);
         }
-        normalized["materials"]=json!(mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().map(|material|{
-            let mut result=if material["gltf"].is_object(){material["gltf"].clone()}else{json!({"name":material["id"],"pbrMetallicRoughness":{}})};
-            if let Some(value)=material.get("base_color"){result["pbrMetallicRoughness"]["baseColorFactor"]=value.clone();}
-            if let Some(value)=material.get("metallic"){result["pbrMetallicRoughness"]["metallicFactor"]=value.clone();}
-            if let Some(value)=material.get("roughness"){result["pbrMetallicRoughness"]["roughnessFactor"]=value.clone();}
-            if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}
-            if material.get("gltf").is_none(){
-                for name in ["normalTexture","occlusionTexture"]{
-                    if let Some(texture)=material.get(name){result[name]=texture.clone();}
-                }
-            }
-            result
-        }).collect::<Vec<_>>());
+        normalized["materials"]=json!(mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter()
+            .map(scene_material).collect::<Result<Vec<_>>>()?);
     }
     if let Some(cloth)=normalized.pointer_mut("/timeline/cloth").and_then(|value|match value.take(){
         Value::Array(rows)=>Some(rows),_=>None,
@@ -1021,27 +1073,32 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         }
     }
     for material in materials.as_array_mut().ok_or("E_TYPE: actual material array")?{
-        for (name,strength_key) in [("normalTexture","scale"),("occlusionTexture","strength")]{
-            let record=material.as_object_mut().ok_or("E_TYPE: actual material record")?;
-            let Some(texture)=record.get(name).filter(|v|v["index"].is_null())else{continue;};
-            if !texture["shape"].is_array()||!texture["values"].is_array(){
-                return Err(mechanical_glb::Unavailable("authored runtime normal or occlusion resources are not materialized in the portable asset").into());
+        let flat_native=material.as_object_mut().ok_or("E_TYPE: actual material record")?.remove("nativeTexture");
+        if let Some(texture)=flat_native{material["pbrMetallicRoughness"]["baseColorTexture"]=texture;}
+        for (field,pbr,strength_key) in [("normalTexture",false,Some("scale")),("occlusionTexture",false,Some("strength")),
+            ("metallicRoughnessTexture",true,None),("emissiveTexture",false,None),("baseColorTexture",true,None)]{
+            let target=if pbr{
+                let Some(target)=material.get_mut("pbrMetallicRoughness")else{continue;};target
+            }else{&mut *material};
+            let Some(texture)=target.get(field).filter(|v|v["index"].is_null())else{continue;};
+            if !texture["shape"].is_array()&&!texture["rgba"].is_array()&&!texture.is_array(){
+                return Err(mechanical_glb::Unavailable("an authored native material texture has no admitted inline pixels for the portable asset").into());
             }
             let (mut info,sampler)=crate::scene_asset::portable_native_texture_parameters(texture)?;
             authored_texture_transform|=info.get("extensions").is_some();
-            let strength=if let Some(strength)=texture.get("strength"){number(strength)?}
-                else if name=="normalTexture"&&texture["scale"].is_number(){number(&texture["scale"])?}else{1.};
-            if strength.abs()>f64::from(f32::MAX)||name=="occlusionTexture"&&!(0.0..=1.0).contains(&strength){
-                return Err("E_TYPE: actual portable signed normal gain or bounded occlusion strength".into());
+            if let Some(key)=strength_key{
+                let strength=if let Some(strength)=texture.get("strength"){number(strength)?}
+                    else if field=="normalTexture"&&texture["scale"].is_number(){number(&texture["scale"])?}else{1.};
+                if strength.abs()>f64::from(f32::MAX)||field=="occlusionTexture"&&!(0.0..=1.0).contains(&strength){
+                    return Err("E_TYPE: actual portable signed normal gain or bounded occlusion strength".into());
+                }
+                info[key]=json!(strength);
             }
-            info[strength_key]=json!(strength);
             let sampler_index=conventional_samplers.len();
             conventional_samplers.push(sampler);
             let baseline=b.live_bytes;
             let encoded=b.with_live_scope(|b|->Result<_>{
-                let (mut frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),texture,b,c)?;
-                if frames.len()!=1{return Err("E_TYPE: actual static authored material map frame count".into());}
-                let rgba=frames.pop().ok_or("E_TYPE: actual owned material map pixels")?;
+                let (rgba,width,height)=owned_material_texture(texture,b,c)?;
                 let count=u64::try_from(rgba.len())?;
                 let estimate=count.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: actual authored PNG codec workspace")?;
                 b.reserve(estimate)?;b.charge(count.checked_mul(12).ok_or("E_LIMIT: native portable map encoding work")?,c)?;
@@ -1070,18 +1127,10 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
             let image=images.len();images.push(json!({"bufferView":view,"mimeType":"image/png"}));
             let index=textures.len();textures.push(json!({"source":image,"sampler":sampler_index}));
             info["index"]=json!(index);
-            record.insert(name.to_string(),info);
+            target[field]=info;
             let retained=u64::try_from(binary.capacity().saturating_sub(capacity_before))?.checked_add(8192)
                 .ok_or("E_LIMIT: appended authored map extent")?;
             drop(encoded);b.live_bytes=baseline.checked_add(retained).ok_or("E_LIMIT: appended authored map accounting")?;
-        }
-        if let Some(texture)=material.as_object_mut().ok_or("E_TYPE: material record")?.remove("nativeTexture"){
-            let(frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),&texture,b,c)?;
-            if frames.len()!=1{return Err("E_TYPE: static material texture frame count".into());}let encoded=png(&frames[0],width,height)?;
-            b.release(u64::try_from(width.checked_mul(height).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: texture extent")?)?);
-            padded(&mut binary,0);let view=views.len();views.push(json!({"buffer":0,"byteOffset":binary.len(),"byteLength":encoded.len()}));binary.extend(encoded);
-            let image=images.len();images.push(json!({"bufferView":view,"mimeType":"image/png"}));let index=textures.len();textures.push(json!({"source":image}));
-            material["pbrMetallicRoughness"]["baseColorTexture"]=json!({"index":index});
         }
     }padded(&mut binary,0);
     let mut scene=(0..mesh_nodes).collect::<Vec<_>>();if let Some(skeleton)=mesh["skeleton"].as_array(){scene.extend(skeleton.iter().enumerate().filter(|(_,joint)|joint["parent"].is_null()).map(|(i,_)|mesh_nodes+i));}

@@ -1458,7 +1458,21 @@ fn observe_material_payloads(source:&Value,document:&gltf::Document,bytes:&[u8],
             images.push(record);
         }
         let decoded=json!({"document":document_json,"images":images});
-        crate::owned_surface::verify_export_materials(source,&decoded,b,c)
+        let actual_uv=|material:usize,set:u32,b:&mut Budget,c:&AtomicBool|->Result<()>{
+            for mesh in document.meshes(){for primitive in mesh.primitives(){
+                b.charge(32,c)?;
+                if primitive.material().index()!=Some(material){continue;}
+                let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+                let positions=reader.read_positions().ok_or("E_EXPORT: material-bound GLB positions")?.len();
+                let uv=reader.read_tex_coords(set).ok_or("E_EXPORT: actual bound texture has no decoded UV accessor")?.into_f32();
+                if uv.len()!=positions{return Err("E_EXPORT: full decoded material UV accessor coverage".into());}
+                for p in uv{b.charge(8,c)?;
+                    if p.iter().any(|v|!v.is_finite()){return Err("E_EXPORT: finite actual decoded material UV coordinates".into());}
+                }
+            }}
+            Ok(())
+        };
+        crate::owned_surface::verify_export_materials_with_uv(source,&decoded,&actual_uv,b,c)
     })();
     b.live_bytes=baseline;
     if let Ok(result)=&result{b.reserve(crate::native_program::value_bytes(result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}

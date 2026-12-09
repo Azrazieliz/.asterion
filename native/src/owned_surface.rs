@@ -228,6 +228,11 @@ pub(crate) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
 pub(crate) fn verify_export_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     export::verify_materials(expected,decoded,b,c)
 }
+pub(crate) fn verify_export_materials_with_uv(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&mut Budget,&AtomicBool)->Result<()>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    export::verify_materials_with_uv(expected,decoded,uv,b,c)
+}
+
 
 fn has_texture(value:&Value)->bool{match value{Value::Object(fields)=>fields.iter().any(|(key,value)|key.ends_with("Texture")||has_texture(value)),
     Value::Array(values)=>values.iter().any(has_texture),_=>false}}
