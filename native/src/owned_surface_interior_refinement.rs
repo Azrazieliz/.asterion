@@ -165,17 +165,32 @@ fn ancestry(part:&Value,indices:[usize;3],w:Point,b:&mut Budget,c:&AtomicBool)->
     if (total-1.).abs()>1e-8{return Err("E_BINDING: actual new ancestry is not normalized".into());}
     Ok(Value::Array(result))
 }
-// Varying group weights lead to pose-dependent normalized normals and
-// tangents even when the exact position field is preserved. Admit that
-// additional position law only where the actual shader is explicitly
-// unlit, rather than relabeling lit shading as preserved.
-fn unlit_surface(asset:&Value,part:&Value,reopened:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+// A positional moment proof does not by itself protect a normalized shading
+// direction. Classify real material slots and, for lit surfaces, independently
+// prove the actual normal survives every weighted rotating palette.
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum RotatingAppearance{Unlit,AxialNormal}
+fn rotating_appearance(asset:&Value,part:&Value,reopened:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<RotatingAppearance>{
     let materials=rows(asset,"materials")?;
     let faces=rows(part,"triangles")?;
     let per_face=part.get("faceMaterials").filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==faces.len())
-        .ok_or("E_BINDING: exact source unlit face/material incidence")).transpose()?;
-    let unlit=|material:&Value|material.pointer("/extensions/KHR_materials_unlit").is_some_and(Value::is_object);
+        .ok_or("E_BINDING: exact source rotating face/material incidence")).transpose()?;
+    let classify=|material:&Value|->Result<RotatingAppearance>{
+        if !material.is_object(){return Err("E_BINDING: actual rotating interior material".into());}
+        if material.pointer("/extensions/KHR_materials_unlit").is_some_and(Value::is_object){
+            return Ok(RotatingAppearance::Unlit);
+        }
+        // Renderers may synthesize vertex tangents at bind. Do not equate
+        // an omitted tangent accessor with an invariant tangent frame when
+        // the actual material consumes a normal map or an extension.
+        if !material["normalTexture"].is_null()||!material["extensions"].is_null()&&
+            material["extensions"].as_object().is_none_or(|v|!v.is_empty()){
+            return Err("E_UNIDENTIFIED: lit rotating interior material needs a separate tangent/extension proof".into());
+        }
+        Ok(RotatingAppearance::AxialNormal)
+    };
     let mut verified=BTreeSet::new();
+    let mut appearance=RotatingAppearance::Unlit;
     for face in 0..faces.len(){
         b.charge(16,c)?;
         let slot=usize::try_from(exact_id(per_face.map_or(&part["material"],|v|&v[face]))?)?;
@@ -183,23 +198,31 @@ fn unlit_surface(asset:&Value,part:&Value,reopened:Option<&Value>,b:&mut Budget,
         b.reserve(64)?;
         verified.insert(slot);
         let source=materials.get(slot).ok_or("E_BINDING: actual original surface material slot")?;
-        if !unlit(&source["gltf"])||reopened.is_some_and(|decoded|!unlit(&decoded["document"]["materials"][slot])){
-            return Err("E_UNIDENTIFIED: varying rotating interior blend preserves position only; actual source and wire surface must be explicitly unlit".into());
+        let native=classify(&source["gltf"])?;
+        if let Some(decoded)=reopened{
+            if classify(&decoded["document"]["materials"][slot])?!=native{
+                return Err("E_EXPORT: actual rotating interior draw material changed shading class".into());
+            }
         }
+        if native==RotatingAppearance::AxialNormal{appearance=native;}
     }
-    if verified.is_empty(){return Err("E_BINDING: actual nonempty unlit interior surface".into());}
-    Ok(())
+    if verified.is_empty(){return Err("E_BINDING: actual nonempty rotating interior surface".into());}
+    Ok(appearance)
 }
 fn grouped_or_axis_skin(source:&Value,part:&Value,support:[usize;4],bary:Point,b:&mut Budget,c:&AtomicBool)
     ->Result<(&'static str,Option<usize>,Option<usize>)>{
     match diagonal_skin::native_interior_grouped(source,part,support,b,c){
         Ok(_)=>Ok(("certified-grouped-linear-over-independent-articulated-hierarchies",None,None)),
         Err(error) if diagonal_skin::interior_axis_moment_possible(&error.to_string())=>{
-            unlit_surface(source,part,None,b,c)?;
+            let appearance=b.with_live_scope(|b|rotating_appearance(source,part,None,b,c))?;
+            if appearance==RotatingAppearance::AxialNormal{
+                let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,true,b,c)?;
+                return Ok(("certified-varying-rotation-moments-with-axial-lit-normal",None,Some(count)));
+            }
             match diagonal_skin::native_interior_axis_moments(source,part,support,bary,b,c){
                 Ok(axis)=>Ok(("certified-varying-rotation-axial-moments-unlit",Some(axis),None)),
                 Err(error) if diagonal_skin::interior_independent_axis_moment_possible(&error.to_string())=>{
-                    let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,b,c)?;
+                    let count=diagonal_skin::native_interior_independent_moments(source,part,support,bary,false,b,c)?;
                     Ok(("certified-varying-rotation-independent-moments-unlit",None,Some(count)))
                 },
                 Err(error)=>Err(error),
@@ -501,7 +524,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
             }
         }
     }
-    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;let mut grouped_skin_domains=0usize;let mut grouped_cells=0usize;let mut axial_domains=0usize;let mut independent_axis_domains=0usize;
+    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;let mut grouped_skin_domains=0usize;let mut grouped_cells=0usize;let mut axial_domains=0usize;let mut independent_axis_domains=0usize;let mut lit_axis_domains=0usize;
     for row in history{
         b.charge(128,c)?;b.reserve(96)?;
         if row["schema"]!="asterion.surface-interior-subdivision/1"{return Err("E_BINDING: actual interior history schema".into());}
@@ -542,7 +565,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
             Some(law @ ("certified-common-linear-with-independent-translations"|
                 "certified-grouped-linear-over-independent-articulated-hierarchies"|
                 "certified-varying-rotation-axial-moments-unlit"|
-                "certified-varying-rotation-independent-moments-unlit"))=>{
+                "certified-varying-rotation-independent-moments-unlit"|
+                "certified-varying-rotation-moments-with-axial-lit-normal"))=>{
                 let (asset,glb)=scene.ok_or("E_EXPORT: moving interior refinement requires the actual reopened scene")?;
                 if joints.is_empty(){return Err("E_EXPORT: independently reopened moving-interior lost original supports".into());}
                 let corners=[ids[0],ids[1],ids[2],m];
@@ -550,16 +574,24 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                 let grouped=law=="certified-grouped-linear-over-independent-articulated-hierarchies";
                 let axial=law=="certified-varying-rotation-axial-moments-unlit";
                 let independent_axes=law=="certified-varying-rotation-independent-moments-unlit";
-                if independent_axes{
-                    b.with_live_scope(|b|unlit_surface(asset,component,Some(glb),b,c))?;
-                    let count=diagonal_skin::reopen_interior_independent_moments(asset,glb,decoded,corners,w,b,c)?;
+                let lit=law=="certified-varying-rotation-moments-with-axial-lit-normal";
+                if independent_axes||lit{
+                    let expected=if lit{RotatingAppearance::AxialNormal}else{RotatingAppearance::Unlit};
+                    if b.with_live_scope(|b|rotating_appearance(asset,component,Some(glb),b,c))?!=expected{
+                        return Err("E_EXPORT: actual rotating interior material class differs from the original proof".into());
+                    }
+                    let count=diagonal_skin::reopen_interior_independent_moments(asset,glb,decoded,corners,w,lit,b,c)?;
                     if row["actualIndependentJointMomentDomains"].as_u64()!=Some(u64::try_from(count)?){
                         return Err("E_EXPORT: independently recovered fixed-axis support roster differs from protected source".into());
                     }
-                    independent_axis_domains=independent_axis_domains.checked_add(1)
-                        .ok_or("E_LIMIT: reopened independent axes interior moment domains")?;
+                    if lit{lit_axis_domains=lit_axis_domains.checked_add(1)
+                        .ok_or("E_LIMIT: reopened lit rotating interior moment domains")?;}
+                    else{independent_axis_domains=independent_axis_domains.checked_add(1)
+                        .ok_or("E_LIMIT: reopened independent axes interior moment domains")?;}
                 }else if axial{
-                    b.with_live_scope(|b|unlit_surface(asset,component,Some(glb),b,c))?;
+                    if b.with_live_scope(|b|rotating_appearance(asset,component,Some(glb),b,c))?!=RotatingAppearance::Unlit{
+                        return Err("E_EXPORT: actual axial interior positional proof requires unlit material".into());
+                    }
                     let axis=diagonal_skin::reopen_interior_axis_moments(asset,glb,decoded,corners,w,b,c)?;
                     if row["actualPrincipalMomentAxis"].as_u64()!=Some(u64::try_from(axis)?){
                         return Err("E_EXPORT: independently recovered rotation axis differs from protected interior source".into());
@@ -579,7 +611,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                     }
                     Ok(())
                 })?;
-                if !grouped&&!axial&&!independent_axes{moving_skin_domains=moving_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened translating interior domains")?;}
+                if !grouped&&!axial&&!independent_axes&&!lit{moving_skin_domains=moving_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened translating interior domains")?;}
             },
             None if row["skinLaw"].is_null()=>{
                 if !joints.is_empty()&&ids.iter().any(|&v|joints[v]!=joints[m]||skin[v]!=skin[m]){
@@ -596,7 +628,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
         "actualCommonLinearIndependentTranslationInteriorDomains":moving_skin_domains,
         "actualGroupedIndependentArticulationInteriorDomains":grouped_skin_domains,"actualGroupedInteriorRankCells":grouped_cells,
         "actualVaryingRotationalMomentUnlitDomains":axial_domains,
-        "actualVaryingIndependentAxisMomentUnlitDomains":independent_axis_domains}))
+        "actualVaryingIndependentAxisMomentUnlitDomains":independent_axis_domains,
+        "actualVaryingRotationalMomentLitNormalDomains":lit_axis_domains}))
 }
 
 #[cfg(test)]
@@ -786,6 +819,29 @@ mod tests{
         assert_eq!(read["actualVaryingRotationalMomentUnlitDomains"],1);
         glb["document"]["materials"][0]["extensions"]=Value::Null;
         assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+
+        // The same positional law now preserves the actual lit normal:
+        // each independently rotating joint fixes z, despite different
+        // clocks and weight palettes. A material that consumes tangent
+        // space, or a differently oriented normal, is not equivalent.
+        source["materials"][0]["gltf"]=json!({"name":"authored-lit","pbrMetallicRoughness":{"metallicFactor":0.}});
+        glb["document"]["materials"][0]=source["materials"][0]["gltf"].clone();
+        source["components"][0].as_object_mut().unwrap().remove("tangents");
+        source["components"][0]["morphTargets"][0].as_object_mut().unwrap().remove("normals");
+        let lit=apply(&source,&scope(),&mut b,&c).unwrap();
+        let lit_part=&lit["asset"]["components"][0];
+        let mut lit_decoded=lit_part.clone();
+        for field in ["texcoords","jointSets","weightSets"]{lit_decoded[field]=decoded[field].clone();}
+        let lit_read=observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),&mut b,&c).unwrap();
+        assert_eq!(lit_read["actualVaryingRotationalMomentLitNormalDomains"],1);
+        glb["document"]["materials"][0]["normalTexture"]=json!({"index":0});
+        assert!(observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),&mut b,&c).is_err());
+        glb["document"]["materials"][0].as_object_mut().unwrap().remove("normalTexture");
+        glb["animations"][0]["channels"][0]["samples"][1]=json!([sz,0.,0.,cz]);
+        assert!(observe(lit_part,&lit_decoded,&ids,&weights,Some((&lit["asset"],&glb)),&mut b,&c).is_err());
+        source["components"][0]["normals"]=json!(vec![[1.,0.,0.];4]);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err());
+        source["components"][0]["normals"]=json!(vec![[0.,0.,1.];4]);
         source["components"][0]["morphTargets"][0]["positions"][1][0]=json!(2.);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
     }

@@ -162,7 +162,50 @@ fn verify_independent_moments(field:&Value,ids:[usize;4],bary:Vec3,palette:&Pale
     Ok(())
 }
 
-pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,
+// A common authored normal can be interpolated across varying rotating weights
+// whenever each actual rotation fixes both B*n and B^-T*n, where B is the
+// shared scale/inverse-bind block. The second test uses B^T*axis parallel n,
+// avoiding a rounded inversion. This covers either direct skinned normals or
+// inverse-transpose normals, including the inverse transpose of the blend.
+fn certify_axial_normal(part:&Value,ids:[usize;4],matrix:[[f64;3];3],scale:Vec3,
+    domains:&[(usize,Option<Vec3>)],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if !part["tangents"].is_null(){
+        return Err("E_UNIDENTIFIED: lit rotating interior tangent field needs its own invariant proof".into());
+    }
+    let [base,z,q,m]=source_points(&part["normals"],ids)?;
+    if base==[0.;3]||[z,q,m].into_iter().any(|v|v!=base){
+        return Err("E_UNIDENTIFIED: lit rotating interior needs a common nonzero actual normal".into());
+    }
+    let mut effective=[[0.;3];3];
+    for i in 0..3{for j in 0..3{
+        effective[i][j]=exact_scalar(&[scale[i]],&[matrix[i][j]],b,c)?;
+    }}
+    let mut direct=[0.;3];
+    for i in 0..3{direct[i]=exact_scalar(&effective[i],&base,b,c)?;}
+    for (_,axis) in domains{
+        b.charge(96,c)?;
+        let Some(axis)=axis else{continue;};
+        let mut transpose=[0.;3];
+        for i in 0..3{
+            transpose[i]=exact_scalar(axis,&[effective[0][i],effective[1][i],effective[2][i]],b,c)?;
+        }
+        if !parallel(direct,*axis,b,c)?||!parallel(transpose,base,b,c)?{
+            return Err("E_UNIDENTIFIED: lit rotating interior normal is not fixed by every actual joint direction map".into());
+        }
+    }
+    if let Some(targets)=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null()){
+        for target in rows(targets)?{
+            b.charge(16,c)?;
+            if !target["tangents"].is_null()||!target["normals"].is_null()&&
+                source_points(&target["normals"],ids)?.into_iter().any(|v|v!=[0.;3]){
+                return Err("E_UNIDENTIFIED: lit rotating interior varying direction morph needs a continuous invariant proof".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bary:Vec3,palette:&Palette,verify_lit:bool,
     b:&mut Budget,c:&AtomicBool)->Result<usize>{
     common_interior_partition(palette,b,c)?;
     let mut support=BTreeSet::new();
@@ -188,6 +231,7 @@ pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bar
     // Joint axes and clocks can be different. Their convex directional
     // maps stay nonsingular by a common quaternion cone, not axis equality.
     rotating::shared_quaternion_cone(&joints,b,c)?;
+    if verify_lit{b.with_live_scope(|b|certify_axial_normal(part,ids,a,first.scale,&domains,b,c))?;}
     b.with_live_scope(|b|verify_independent_moments(&part["vertices"],ids,bary,palette,first,&domains,b,c))?;
     let targets=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null());
     if let Some(targets)=targets{
@@ -199,4 +243,29 @@ pub(super) fn certify_independent_axes(rig:Rig<'_>,part:&Value,ids:[usize;4],bar
         }
     }
     Ok(domains.len())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn lit_normal_requires_both_actual_skin_direction_conventions(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let part=json!({"normals":vec![[0.,0.,1.];4]});
+        let domain=[(0,Some([0.,0.,1.]))];
+        let pass=[[2.,0.,0.],[0.25,1.,0.],[0.,0.,1.]];
+        assert!(certify_axial_normal(&part,[0,1,2,3],pass,[1.,1.,1.],&domain,&mut b,&c).is_ok());
+        // Direct B*n stays on z, but the third row shears B^-T*n away.
+        let shear=[[1.,0.,0.],[0.,1.,0.],[0.25,0.,1.]];
+        assert!(certify_axial_normal(&part,[0,1,2,3],shear,[1.,1.,1.],&domain,&mut b,&c).is_err());
+        // An arbitrary common axis does not have to be a coordinate axis.
+        let diagonal=json!({"normals":vec![[0.6,0.8,0.];4]});
+        let same=json!({"normals":vec![[0.5,0.5,0.];4]});
+        let axis=[(0,Some([0.25,0.25,0.])),(1,None)];
+        let identity=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        assert!(certify_axial_normal(&same,[0,1,2,3],identity,[1.,1.,1.],&axis,&mut b,&c).is_ok());
+        assert!(certify_axial_normal(&diagonal,[0,1,2,3],identity,[1.,1.,1.],&axis,&mut b,&c).is_err());
+    }
 }
