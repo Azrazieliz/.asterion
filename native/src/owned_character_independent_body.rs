@@ -1374,7 +1374,7 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
         let mut completion_sources=Vec::new();
         let mut chart_digests=BTreeSet::new();
         let prior=&retained["priorHiddenCompletions"];let prior_grant=&grant["priorHiddenCompletions"];
-        let prior_rows=if prior.is_null()&&prior_grant.is_null(){&[][..]}else{
+        let prior_rows=if prior.is_null(){&[][..]}else{
             let rows=prior.as_array().ok_or("E_SCOPE: actual retained independent completion roster")?;
             let enrolled=prior_grant.as_array().ok_or("E_SCOPE: separately enrolled completion roster")?;
             if rows.is_empty()||rows.len()!=enrolled.len(){return Err("E_BINDING: complete immutable enrolled inference roster".into());}
