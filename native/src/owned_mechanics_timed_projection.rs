@@ -60,14 +60,15 @@ fn native_clock(first:Rational,second:Rational,b:&mut Budget,c:&AtomicBool)->Res
 }
 
 struct Plan{first:Rational,last:Rational,keys:Vec<Rational>,clocks:Vec<(f64,f64,Value)>,constraints:usize,
-    seating_at_first_child:bool}
+    seating_at_first_child:bool,phase_forces:Option<Vec<Vec<f64>>>}
 
 fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Plan>>{
     let policy=&program["continuous"]["forceBalance"];
     let Some(grant)=super::super::optional(policy,"automaticFiniteContactSubdivision")else{return Ok(None);};
     if policy["requireFiniteLoadSupportWindows"]!=true||
         policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||
-        grant.as_object().is_none_or(|fields|fields.len()!=1||!fields.contains_key("maximumSegments")){
+        grant.as_object().is_none_or(|fields|!fields.contains_key("maximumSegments")||
+            fields.keys().any(|key|!matches!(key.as_str(),"maximumSegments"|"phaseForces"))){
         return Err("E_SCOPE: automatic finite subdivision needs a signed positive segment grant and finite force observer".into());
     }
     let maximum=super::super::size(&grant["maximumSegments"])?;
@@ -106,7 +107,12 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     b.charge(u64::try_from(keys.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: exact finite cut ordering")?,c)?;
     keys.sort_unstable_by(exact_order);
     keys.dedup();
-    if keys.len()==2{return Ok(None);}
+    if keys.len()==2{
+        if !grant["phaseForces"].is_null(){
+            return Err("E_CLOCK: a signed child force schedule must cover the original subdivided phase".into());
+        }
+        return Ok(None);
+    }
     if keys.len()-1>maximum{return Err("E_BUDGET: signed finite contact subdivision exceeds its segment grant".into());}
     if inputs["signedBallisticFlight"]==true{
         return Err("E_SCOPE: finite subdivision cannot reuse an independently admitted ballistic step".into());
@@ -130,7 +136,28 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     clocks.try_reserve_exact(keys.len()-1)?;
     for pair in keys.windows(2){clocks.push(native_clock(pair[0],pair[1],b,c)?);}
     let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: finite subdivision actual constraint roster")?.len();
-    Ok(Some(Plan{first,last,keys,clocks,constraints,seating_at_first_child}))
+    let phase_forces=if let Some(raw)=super::super::optional(grant,"phaseForces"){
+        if ["forceExpressions","potentialExpression","viscousMetric"].into_iter().any(|key|super::super::optional(inputs,key).is_some()){
+            return Err("E_SCOPE: signed child Newton forces cannot shadow an already owned continuous force or viscous law".into());
+        }
+        let count=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty())
+            .ok_or("E_TYPE: actual signed finite phase coordinate roster")?.len();
+        let rows=raw.as_array().filter(|v|v.len()==clocks.len())
+            .ok_or("E_CLOCK: signed child force schedule must identify every exact finite phase in order")?;
+        let mut forces=Vec::new();
+        b.reserve(super::super::bytes(rows.len(),std::mem::size_of::<Vec<f64>>())?)?;
+        forces.try_reserve_exact(rows.len())?;
+        for (row,keys) in rows.iter().zip(keys.windows(2)){
+            b.charge(32,c)?;
+            if row.as_object().is_none_or(|fields|fields.len()!=3)||
+                rational(&row["startClock"])?!=keys[0]||rational(&row["endClock"])?!=keys[1]{
+                return Err("E_CLOCK: signed Newton force row belongs to a different physical phase".into());
+            }
+            forces.push(super::super::vector(&row["forces"],count,b)?);
+        }
+        Some(forces)
+    }else{None};
+    Ok(Some(Plan{first,last,keys,clocks,constraints,seating_at_first_child,phase_forces}))
 }
 fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,frontier:Option<&Value>,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -140,7 +167,8 @@ fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,fron
     let mut child=serde_json::Map::new();
     for (name,value) in fields{
         if name=="frontier"||name=="state"||name=="time"||name=="dt"||name=="clock"||
-            index!=0&&matches!(name.as_str(),"initialContactImpact"|"contactImpactBoundary"){continue;}
+            index!=0&&matches!(name.as_str(),"initialContactImpact"|"contactImpactBoundary")||
+            name=="forces"&&plan.phase_forces.is_some(){continue;}
         b.reserve(u64::try_from(name.len())?)?;child.insert(name.clone(),super::super::copy(value,b,c)?);
     }
     let mut state=super::super::copy(previous.map_or(&inputs["state"],|v|&v["state"]),b,c)?;
@@ -150,6 +178,11 @@ fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,fron
     b.reserve(super::super::bytes(plan.constraints,256)?.checked_add(1024).ok_or("E_LIMIT: subdivision phase state")?)?;
     state["multipliers"]=json!(vec![0.;plan.constraints]);
     state["frictionMultipliers"]=json!(vec![[0.;2];plan.constraints]);
+    if let Some(forces)=&plan.phase_forces{
+        let actual=forces.get(index).ok_or("E_INVARIANT: actual source-owned child force roster")?;
+        b.reserve(super::super::bytes(actual.len(),128)?.checked_add(1024).ok_or("E_LIMIT: signed child force binding")?)?;
+        child.insert("forces".into(),json!(actual));
+    }
     child.insert("state".into(),state);
     child.insert("time".into(),json!(time));child.insert("dt".into(),json!(dt));
     child.insert("clock".into(),super::super::copy(source_clock,b,c)?);
@@ -164,14 +197,51 @@ fn require_complete(frame:&Value)->Result<()>{
     }
     Ok(())
 }
+fn actual_automatic_feature_handoffs(frames:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    let mut result=Vec::new();
+    for cells in frames.windows(2){
+        b.charge(16,c)?;
+        let (left,right)=(&cells[0],&cells[1]);
+        let key=&left["integration"]["sourceClock"]["end"];
+        if key!=&right["integration"]["sourceClock"]["start"]{
+            return Err("E_INVARIANT: sequential finite contact cells lost their exact adjacent source clock".into());
+        }
+        let link=|seat:&Value,flight:&Value,starts:bool,b:&mut Budget,c:&AtomicBool,result:&mut Vec<Value>|->Result<()>{
+            let selected=seat["integration"]["originalSweptFocalSelection"]["selectedFiniteRelations"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            for endpoint in flight["integration"]["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"].as_array().into_iter().flatten(){
+                b.charge(16,c)?;
+                if endpoint["independentlyAcquiredOriginalFocal"]!=true||endpoint["atInitialBoundary"]!=starts{continue;}
+                let name=&endpoint["constraint"];
+                let candidate=selected.iter().find(|candidate|&candidate["constraint"]==name)
+                    .ok_or("E_EVIDENCE: acquired detached endpoint is not connected to its adjacent signed active finite seat")?;
+                if candidate["chosenOriginalCorner"]!=endpoint["vertexCorner"]||
+                    candidate["independentlyVerifiedResolvedSweep"]["completeContinuousCoverage"]!=true{
+                    return Err("E_BINDING: adjacent active and detached original sweeps disagree on the actual boundary corner".into());
+                }
+                b.reserve(2048)?;
+                result.push(json!({"sourceClock":key,"constraint":name,"resolvedOriginalCorner":endpoint["vertexCorner"],
+                    "handoff":if starts{"active-seat-to-certified-open-flight"}else{"certified-open-flight-to-active-seat"},
+                    "activeAndDetachedProofsIndependentlyBound":true}));
+            }
+            Ok(())
+        };
+        link(left,right,true,b,c,&mut result)?;
+        link(right,left,false,b,c,&mut result)?;
+    }
+    Ok(result)
+}
+
 fn finish(plan:&Plan,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if frames.len()!=plan.clocks.len(){return Err("E_INVARIANT: complete exact finite subdivision before publication".into());}
+    let handoffs=actual_automatic_feature_handoffs(&frames,b,c)?;
     let mut terminal=super::super::copy(frames.last().ok_or("E_INVARIANT: nonempty exact finite subdivision")?,b,c)?;
     b.reserve(super::super::bytes(plan.keys.len(),1024)?.checked_add(4096).ok_or("E_LIMIT: actual finite subdivision receipt")?)?;
     terminal["integration"]["finiteContactSubdivision"]=json!({"state":"proved","sourceClock":{
         "start":plan.first,"end":plan.last,"units":"s"},"exactKeys":plan.keys,"segmentCount":frames.len(),
         "terminalFieldsScope":"last independently verified child; complete path and per-child impulses are in segmentFrames",
         "warmMultipliersResetPerChild":true,"seatingImpulseScopedToFirstChild":plan.seating_at_first_child,
+        "independentlyReboundOriginalFiniteFeatureHandoffs":handoffs,
+        "usesSignedOriginalChildNewtonForces":plan.phase_forces.is_some(),
         "coverageComplete":true});
     terminal["segmentFrames"]=Value::Array(frames);
     Ok(terminal)

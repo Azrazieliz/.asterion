@@ -143,9 +143,12 @@ pub(super) fn detached_endpoints(program:&Value,inputs:&Value,geometry:&Value,b:
             b.charge(8,c)?;
             for cell in pair["intervals"].as_array().into_iter().flatten(){
                 b.charge(8,c)?;
-                let witness=&cell["exactSignedFixedNormalSeatingEndpoint"];
-                if witness["constraint"]==key&&witness["atInitialBoundary"]==begins{
-                    if found.replace(witness).is_some(){return Err("E_INVARIANT: multiple finite endpoint witnesses for one signed transition".into());}
+                let examples=std::iter::once(&cell["exactSignedFixedNormalSeatingEndpoint"])
+                    .chain(cell["exactSignedFiniteFlightEndpoints"].as_array().into_iter().flatten());
+                for witness in examples{
+                    if witness["constraint"]==key&&witness["atInitialBoundary"]==begins{
+                        if found.replace(witness).is_some(){return Err("E_INVARIANT: multiple finite endpoint witnesses for one signed transition".into());}
+                    }
                 }
             }
         }
@@ -842,6 +845,102 @@ mod future_sustained_friction{
         assert_eq!(staged["solution"]["continuousVerification"],direct["continuousVerification"]);
         let (unsolved,without_normal_placement)=scene_with_carrier(true,false,true,false,true);
         assert!(!matches!(super::super::execute(&unsolved,&without_normal_placement,&mut b,&c),Ok(v) if v["converged"]==true));
+        Ok(())
+    }
+
+    #[test]
+    fn two_original_source_corners_seat_on_each_side_of_a_certified_open_flight()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
+        let (mut program,mut input)=scene(false,false);
+        let k=|n,d|json!({"numerator":n,"denominator":d});
+        input["collisionGeometry"]["vertices"].as_array_mut().unwrap().truncate(6);
+        input["collisionGeometry"]["triangles"].as_array_mut().unwrap().truncate(2);
+        let surface=input["collisionGeometry"]["surfacePhysics"].as_object_mut().unwrap();
+        surface.remove("right");surface.remove("surface-B");
+        input["collisionGeometry"]["vertices"][1]["position"][2]=json!({"op":"sub","args":[
+            {"op":"add","args":[{"op":"coordinate","index":1},{"op":"constant","value":0.5}]},{"op":"time"}]});
+        let original=&input["constraints"][0];
+        let geometry=&input["collisionGeometry"];
+        let points=super::super::affine_impact::original_signed_finite_corners(geometry,
+            &original["friction"]["geometryBinding"],&mut b,&c)?;
+        let mut early=super::super::affine_impact::rebind_signed_finite_corner(original,geometry,points,0,[0.5,0.25,0.25],&mut b,&c)?;
+        early["id"]=json!("early");let mut late=early.clone();late["id"]=json!("late");
+        input["constraints"]=json!([early,late]);
+        input["state"]=json!({"coordinates":[0.5,0.],"velocity":[0.25,0.]});
+        input["inverseMass"]=json!({"diagonal":[1.,1.]});
+        input["coordinateUnits"]=json!(["m","m"]);input["forceUnits"]=json!(["N","N"]);
+        input["trajectory"]["interpolation"]=json!("cubic-hermite");
+        input["forces"]=json!([1.,-2.]);
+        program["collision"]["contactLawWindows"]=json!([
+            {"constraint":"early","startClock":k(0,1),"endClock":k(1,4)},
+            {"constraint":"late","startClock":k(3,4),"endClock":k(1,1)}]);
+        program["continuous"]["forceBalance"]["allowSignedFixedNormalContactTransitions"]=json!(true);
+        program["continuous"]["forceBalance"]["automaticFiniteFocalSelection"]=json!({
+            "constraints":["early","late"],"maximumIntervalsPerPair":128,"maximumDepth":12});
+        let mut signed_program=program.clone();
+        signed_program["operation"]=json!("constrained-step-stage");
+        signed_program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]=json!({
+            "maximumSegments":3,"phaseForces":[
+                {"startClock":k(0,1),"endClock":k(1,4),"forces":[1.,-2.]},
+                {"startClock":k(1,4),"endClock":k(3,4),"forces":[0.,2.]},
+                {"startClock":k(3,4),"endClock":k(1,1),"forces":[1.,-2.]}]});
+        let mut outer=input.clone();
+        outer["dt"]=json!(1.);outer["clock"]=json!({"start":k(0,1),"end":k(1,1),"units":"s"});
+        let stage1=super::super::execute(&signed_program,&outer,&mut b,&c)?;
+        assert_eq!(stage1["state"],"yielded");
+        outer["frontier"]=stage1["frontier"].clone();
+        let stage2=super::super::execute(&signed_program,&outer,&mut b,&c)?;
+        assert_eq!(stage2["state"],"yielded");
+        outer["frontier"]=stage2["frontier"].clone();
+        let complete=super::super::execute(&signed_program,&outer,&mut b,&c)?;
+        assert_eq!(complete["state"],"completed");
+        let compound=&complete["solution"]["integration"]["finiteContactSubdivision"];
+        assert_eq!(compound["segmentCount"],json!(3));
+        assert_eq!(compound["usesSignedOriginalChildNewtonForces"],true);
+        let handoffs=compound["independentlyReboundOriginalFiniteFeatureHandoffs"].as_array().unwrap();
+        assert_eq!(handoffs.len(),2);
+        assert_eq!(handoffs[0]["resolvedOriginalCorner"],json!(0));
+        assert_eq!(handoffs[1]["resolvedOriginalCorner"],json!(1));
+        let mut forged=outer;
+        forged["frontier"]["frames"][1]["integration"]["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"][1]["vertexCorner"]=json!(0);
+        assert!(super::super::execute(&signed_program,&forged,&mut b,&c).is_err());
+
+        let first=super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(first["converged"],true);
+        assert_eq!(first["integration"]["originalSweptFocalSelection"]["selectedFiniteRelations"][0]["chosenOriginalCorner"],json!(0));
+
+        let mut flight_input=input.clone();
+        flight_input["state"]=first["state"].clone();
+        flight_input["time"]=json!(0.25);flight_input["dt"]=json!(0.5);
+        flight_input["clock"]=json!({"start":k(1,4),"end":k(3,4),"units":"s"});
+        flight_input["forces"]=json!([0.,2.]);
+        program["operation"]=json!("constrained-step-stage");
+        let gap_stage=super::super::execute(&program,&flight_input,&mut b,&c)?;
+        assert_eq!(gap_stage["state"],"completed");
+        let flight=&gap_stage["solution"];
+        assert_eq!(flight["converged"],true);
+        assert_eq!(flight["state"]["coordinates"][1],json!(0.25));
+        assert_eq!(flight["state"]["velocity"][1],json!(1.));
+        assert!(flight["integration"]["initialContactImpact"].is_null());
+        let witness=&flight["integration"]["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"];
+        assert_eq!(witness[0]["constraint"],"early");assert_eq!(witness[0]["vertexCorner"],json!(0));
+        assert_eq!(witness[1]["constraint"],"late");assert_eq!(witness[1]["vertexCorner"],json!(1));
+        assert!(flight["continuousVerification"]["continuousManifoldForceBalance"]["intervals"].as_array().unwrap()
+            .iter().all(|interval|interval["actualFiniteLoadSupport"].as_array().is_some_and(Vec::is_empty)));
+
+        let mut next_input=input;
+        next_input["state"]=flight["state"].clone();
+        next_input["time"]=json!(0.75);next_input["dt"]=json!(0.25);
+        next_input["clock"]=json!({"start":k(3,4),"end":k(1,1),"units":"s"});
+        let last=super::super::execute(&program,&next_input,&mut b,&c)?;
+        assert_eq!(last["state"],"completed");
+        assert_eq!(last["solution"]["converged"],true);
+        let other=&last["solution"]["integration"]["originalSweptFocalSelection"]["selectedFiniteRelations"][0];
+        assert_eq!(other["constraint"],"late");assert_eq!(other["chosenOriginalCorner"],json!(1));
+        assert!(last["solution"]["integration"]["initialContactImpact"].is_null());
+
+        flight_input["forces"]=json!([0.,1.75]);
+        assert!(!matches!(super::super::execute(&program,&flight_input,&mut b,&c),Ok(v) if v["solution"]["converged"]==true));
         Ok(())
     }
 

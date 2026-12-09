@@ -2823,8 +2823,120 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
 
 #[derive(Clone,Copy)]
 struct TimedLaw<'a>{law:BoundaryLaw<'a>,range:[f64;2]}
+fn automatic_focal_gap_authorized(program:&Value,lanes:&[TimedLaw<'_>])->bool{
+    let Some(ids)=program["continuous"]["forceBalance"]["automaticFiniteFocalSelection"]["constraints"].as_array()else{return false;};
+    !lanes.is_empty()&&lanes.len()<=2&&lanes.iter().all(|entry|entry.range==[0.,1.]&&
+        entry.law.transition_endpoint.is_some()&&entry.law.moving_cartesian_face.is_some_and(|chart|
+            chart.rotation_axis.is_none()&&chart.body_rotation_axis.is_none()&&chart.body_local_rotor_axis.is_none())&&
+        ids.iter().any(|id|id.as_str()==Some(entry.law.id)))&&
+        (lanes.len()==1||lanes[0].law.transition_endpoint!=lanes[1].law.transition_endpoint)
+}
+
+// Every original body corner's normal gap is a cubic on the retained
+// Hermite phase when its actual source-normal projection is affine in
+// native coordinates and time. Nonnegative directed Bernstein controls
+// and at least one positive control prove strictly open positive clearance
+// for *all* body vertices, hence the entire body triangle. Each physically
+// different endpoint may independently reopen a different finite vertex.
+fn automatic_focal_flight(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,
+    program:&Value,policy:&Value,lanes:&[TimedLaw<'_>],b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    if !path.cubic||triangles[first].radius!=0.||triangles[second].radius!=0.||contact_gap(policy)?.is_some(){return Ok(None);}
+    let first_law=lanes[0].law;
+    let Some(support)=first_law.ordered_second_face else{return Ok(None);};
+    let Some(chart)=first_law.moving_cartesian_face else{return Ok(None);};
+    if support>=2||lanes.iter().any(|entry|entry.law.ordered_second_face!=Some(support)||
+        !entry.law.moving_cartesian_face.is_some_and(|other|other.axis==chart.axis&&
+            other.sign==chart.sign&&other.direction==chart.direction)){
+        return Ok(None);
+    }
+    let body=1-support;
+    let faces=[triangles[first].vertices,triangles[second].vertices];
+    let point=|id:usize|->Result<[&Value;3]>{
+        let original=sources.get(id).and_then(|row|row["position"].as_array()).filter(|v|v.len()==3)
+            .ok_or("E_BINDING: actual sequential flight original source corner")?;
+        Ok([&original[0],&original[1],&original[2]])
+    };
+    let support_terms=[point(faces[support][0])?,point(faces[support][1])?,point(faces[support][2])?];
+    let body_terms=[point(faces[body][0])?,point(faces[body][1])?,point(faces[body][2])?];
+    let controls=b.with_live_scope(|b|{
+        let mut controls=[[Range::exact(0.);4];3];
+        let dt_over_three=Range::exact(path.dt).div(Range::exact(3.));
+        let direction=chart.direction();
+        let norm=interval::sqrt_range(direction.into_iter().fold(Range::exact(0.),|a,x|a.add(Range::exact(x).square())),b,c)?;
+        if !norm.defined||norm.low<=0.{return Ok(None);}
+        for (row,vertex) in controls.iter_mut().zip(body_terms){
+            let Some(model)=prepare_fixed_normal_gap(vertex,support_terms,direction,program,b,c)?else{return Ok(None);};
+            let Some([left,v_left])=model.affine_endpoint(path.previous,path.previous_velocity,time,b,c)?else{return Ok(None);};
+            let Some([right,v_right])=model.affine_endpoint(path.current,path.current_velocity,time+path.dt,b,c)?else{return Ok(None);};
+            *row=[left,left.add(dt_over_three.mul(v_left)),right.sub(dt_over_three.mul(v_right)),right].map(|v|v.div(norm));
+            if row.iter().any(|v|!v.defined||v.low<0.)||!row.iter().any(|v|v.low>0.){return Ok(None);}
+        }
+        Ok(Some(controls))
+    })?;
+    let Some(controls)=controls else{return Ok(None);};
+    let positions=if body==0{
+        [body_terms[0],body_terms[1],body_terms[2],support_terms[0],support_terms[1],support_terms[2]]
+    }else{[support_terms[0],support_terms[1],support_terms[2],body_terms[0],body_terms[1],body_terms[2]]};
+    let Some(model)=correlated_narrow::Source::read_bound_positions(positions,size(&program["maximumExpressionDepth"])?,b,c)?
+        else{return Ok(None);};
+    let cell=|u:Range,b:&mut Budget|->Result<Option<correlated_narrow::Cell>>{
+        let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+        let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+            time:Some(if u.low==u.high&&u.low==1.{Range::exact(time+path.dt)}else{Range::exact(time).add(u.mul(Range::exact(path.dt)))})};
+        for position in positions{
+            for expr in position{if !interval::evaluate(expr,&state,program,b,c)?.defined{return Ok(None);}}
+        }
+        model.enclose(&state,program,b,c)
+    };
+    let Some(whole)=cell(Range::interval(0.,1.),b)?else{return Ok(None);};
+    if !whole.fixed_face_orientation_positive(body,chart.axis,chart.sign,b,c)?{return Ok(None);}
+    let mut endpoints=Vec::new();
+    b.reserve(32768)?;endpoints.try_reserve_exact(2)?;
+    for (starts,column) in [(true,0),(false,3)]{
+        let signed=lanes.iter().find(|entry|entry.law.transition_endpoint==Some(starts));
+        let mut actual=None;
+        for (corner,range) in controls.iter().map(|row|row[column]).enumerate(){
+            if range.low==0.&&range.high==0.{
+                if actual.replace(corner).is_some(){return Ok(None);}
+            }else if range.low<=0.{return Ok(None);}
+        }
+        let (Some(signed),Some(corner))=(signed,actual)else{
+            if signed.is_some()||actual.is_some(){return Ok(None);}
+            continue;
+        };
+        let Some(geometry)=cell(Range::exact(if starts{0.}else{1.}),b)?else{return Ok(None);};
+        let Some(weights)=geometry.sliding_fixed_normal_barycentric(body,corner,chart.axis,chart.sign,b,c)?else{return Ok(None);};
+        let gaps=Vec::from([controls[(corner+1)%3][column].low,controls[(corner+2)%3][column].low]);
+        endpoints.push(json!({"atInitialBoundary":starts,"constraint":signed.law.id,"vertexTriangle":if body==0{first}else{second},
+            "faceTriangle":if support==0{first}else{second},"vertexCorner":corner,
+            "actualEndpointMaterialWeights":weights.map(|v|[v.low,v.high]),"originalNormalGapBernsteinBounds":controls[corner].map(|v|[v.low,v.high]),
+            "signedWorldNormalDirection":chart.direction(),"otherCornerNormalClearanceLowerMetres":gaps,
+            "independentlyAcquiredOriginalFocal":true,"continuousLoadTransferProved":false}));
+    }
+    let rows=controls.map(|row|row.map(|v|[v.low,v.high]));
+    Ok(Some(json!({"triangles":[first,second],"intervals":[{
+        "parameter":[0.,1.],"depth":0,"classification":"proved-open-flight-between-original-finite-contact-seats",
+        "exactSignedFiniteFlightEndpoints":endpoints,
+        "exactSignedFiniteFlight":{"strictlySeparatedAtEveryOpenPhaseTime":true,
+            "originalCornerNormalGapBernsteinBoundsMetres":rows,"supportMetricAndOriginalOrientationProvedThroughout":true,
+            "source":"all three original body corners, actual directed support plane and complete Hermite path",
+            "certifiedNoContinuousContactLoad":true}}],
+        "coverageComplete":true,"parameter":[0.,1.],"testedTemporalCells":1,"state":"proved"})))
+}
+
 fn pair_with_laws(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     laws:&[TimedLaw<'_>],joined:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if automatic_focal_gap_authorized(program,laws){
+        return match automatic_focal_flight(first,second,triangles,sources,path,time,program,policy,laws,b,c)?{
+            Some(proof)=>Ok(proof),
+            None=>{
+                b.reserve(2048)?;
+                Ok(json!({"triangles":[first,second],"intervals":[{"parameter":[0.,1.],
+                    "classification":"unresolved-automatic-finite-flight-or-transition"}],"coverageComplete":true,
+                    "parameter":[0.,1.],"testedTemporalCells":1,"state":"unresolved"}))
+            }
+        };
+    }
     if laws.is_empty(){return pair_with_join(first,second,triangles,sources,path,time,program,policy,None,joined,b,c);}
     if laws.len()==1&&laws[0].range==[0.,1.]{
         return pair_with_join(first,second,triangles,sources,path,time,program,policy,Some(laws[0].law),joined,b,c);
@@ -3031,7 +3143,7 @@ fn admitted_pairs<'a>(program:&Value,policy:&Value,inputs:&'a Value,triangles:&[
     for lanes in admitted.values_mut(){
         b.charge(u64::try_from(lanes.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: enrolled boundary law window ordering")?,c)?;
         lanes.sort_unstable_by(|a,z|a.range[0].total_cmp(&z.range[0]));
-        if lanes.windows(2).any(|p|p[0].range[1]>p[1].range[0]){
+        if lanes.windows(2).any(|p|p[0].range[1]>p[1].range[0])&&!automatic_focal_gap_authorized(program,lanes){
             return Err("E_SCOPE: two actual boundary contact laws overlap on the same pair clock".into());
         }
     }
