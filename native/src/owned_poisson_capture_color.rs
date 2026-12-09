@@ -79,7 +79,16 @@ impl<'a> Capture<'a>{
         let intrinsics=inverse(camera.map(|r|[r[0],r[1],r[2]]),p)?;
         let origin=mul(intrinsics,camera.map(|r|-r[3]));
         let lamp=color.get("registeredLampTransfer").filter(|v|!v.is_null()).map(|v|Lamp::read(v,p,n)).transpose()?;
-        let gloss=color.get("registeredDirectionalGloss").filter(|v|!v.is_null()).map(|v|gloss::Observation::read(v,original,receipt,p,n)).transpose()?;
+        let directional=color.get("registeredDirectionalGloss").filter(|v|!v.is_null());
+        let positional=color.get("registeredPositionalGloss").filter(|v|!v.is_null());
+        if directional.is_some()&&positional.is_some(){
+            return Err("E_EVIDENCE: one controlled original must name exactly one calibrated gloss emitter".into());
+        }
+        if directional.is_some_and(|v|v["schema"]!="asterion.registered-directional-linear-gloss/1")||
+            positional.is_some_and(|v|v["schema"]!="asterion.registered-positional-linear-gloss/1"){
+            return Err("E_EVIDENCE: controlled original emitter kind disagrees with its calibrated source port".into());
+        }
+        let gloss=directional.or(positional).map(|v|gloss::Observation::read(v,original,receipt,p,n)).transpose()?;
         if gloss.is_some()&&lamp.is_some(){
             return Err("E_EVIDENCE: one original exposure cannot be both an isolated diffuse fit and an independent total specular view".into());
         }
@@ -546,10 +555,10 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         // Closed-form fixture radiometry is authored independently of the
         // fitted interval code. Pixels face the view and a suite of actual
         // controlled directional illuminants at different half angles.
-        let angular_view=|hex:&str,identity:&str,light:Point,roughness:f64,index:f64|{
-            let mut item=original(hex,[0.;3]);
-            let colors=(0..9).map(|p|{
+        let angular_pixels=|illumination:&dyn Fn(Point)->(Point,Point),roughness:f64,index:f64|{
+            (0..9).map(|p|{
                 let x=(p%3)as f64;let y=(p/3)as f64;let d=(x*x+y*y+1.).sqrt();
+                let (light,incident)=illumination([x,y,1.]);
                 let view=[-x/d,-y/d,-1./d];let axial=view[2]+light[2];
                 let half_length=((view[0]+light[0]).powi(2)+(view[1]+light[1]).powi(2)+axial.powi(2)).sqrt();
                 let hn=-axial/half_length;
@@ -559,13 +568,39 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
                 let normal_fresnel=((index-1.)/(index+1.)).powi(2);
                 let f=normal_fresnel+(1.-normal_fresnel)*(1.-vh).powi(5);
                 let specular=d*f/(4.*(l*(1.-k)+k)*(v*(1.-k)+k));
-                diffuse.map(|albedo| 0.6*l*((1.-f)*albedo/std::f64::consts::PI+specular))
-            }).collect::<Vec<_>>();
+                std::array::from_fn::<_,3,_>(|i|incident[i]*l*((1.-f)*diffuse[i]/std::f64::consts::PI+specular))
+            }).collect::<Vec<_>>()
+        };
+        let angular_view=|hex:&str,identity:&str,light:Point,roughness:f64,index:f64|{
+            let mut item=original(hex,[0.;3]);
+            let colors=angular_pixels(&|_|(light,[0.6;3]),roughness,index);
             item["value"]["registeredLinearRgb"]["pixels"]=json!(colors);
             item["value"]["registeredLinearRgb"]["registeredDirectionalGloss"]=json!({
                 "schema":"asterion.registered-directional-linear-gloss/1","calibrationSha256":"b".repeat(64),
                 "illuminationIdentity":identity,"irradianceConvention":"absolute-directional-radiance-before-cosine",
                 "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","directionToLight":light,"linearRadiance":[0.6;3],
+                "radianceSigma":vec![[2e-5;3];9],"unclipped":vec![true;9]});
+            item
+        };
+        let punctual_view=|hex:&str,identity:&str,position:Point,spot:Option<(Point,f64,f64)>|{
+            let mut item=original(hex,[0.;3]);
+            let intensity=[5.,4.,3.];let cutoff=9f64;
+            let colors=angular_pixels(&|surface|{
+                let delta=[position[0]-surface[0],position[1]-surface[1],position[2]-surface[2]];
+                let squared=dot(delta,delta);let distance=squared.sqrt();
+                let light=delta.map(|v|v/distance);
+                let beam=spot.map_or(1.,|(direction,inner,outer)|{
+                    let ratio=((-dot(direction,light)-outer)/(inner-outer)).clamp(0.,1.);ratio*ratio
+                });
+                let white=beam*(1.-(squared/(cutoff*cutoff)).powi(2))/squared;
+                (light,intensity.map(|v|v*white))
+            },exact,1.5);
+            item["value"]["registeredLinearRgb"]["pixels"]=json!(colors);
+            item["value"]["registeredLinearRgb"]["registeredPositionalGloss"]=json!({
+                "schema":"asterion.registered-positional-linear-gloss/1","calibrationSha256":"c".repeat(64),
+                "illuminationIdentity":identity,"irradianceConvention":"absolute-radiant-intensity-per-steradian",
+                "ambientAndUnmodeledLightAbsent":true,"metricFrame":"world","positionMetres":position,"linearRadiantIntensity":intensity,
+                "rangeMetres":cutoff,"spot":spot.map(|(direction,inner,outer)|json!({"directionFromLight":direction,"cosInner":inner,"cosOuter":outer})),
                 "radianceSigma":vec![[2e-5;3];9],"unclipped":vec![true;9]});
             item
         };
@@ -604,6 +639,20 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         let mut mismatched=originals.clone();
         mismatched[4]=angular_view(&"5".repeat(64),"specular-held",[0.,-0.8,-0.6],0.9,1.5);
         assert!(apply(&asset,&report,&json!(mismatched),&policy,&mut b,&c).is_err());
+
+        let mut mixed=originals.clone();
+        mixed[3]=punctual_view(&"4".repeat(64),"measured-point",[-1.5,0.,-1.],None);
+        let axis=[1.,5.,2.].map(|v|v/30f64.sqrt());
+        mixed[4]=punctual_view(&"5".repeat(64),"independent-measured-spot",[0.,-4.,-1.],Some((axis,0.97,0.6)));
+        let mixed_fit=apply(&asset,&report,&json!(mixed),&policy,&mut b,&c)?;
+        assert!((real(&mixed_fit["asset"]["materials"][1]["roughness"])?-exact).abs()<0.003);
+        let glb=crate::owned_codec::encode(&codec,&json!({"actual":mixed_fit["asset"]}),&mut b,&c)?;
+        let readback=crate::owned_codec::decode(&codec,&json!({"bytes":glb["bytes"]}),&mut b,&c)?;
+        let mut mixed_witness=json!({"sources":mixed,"receipts":report["components"],"policy":policy});
+        let measured=verify_reopened_directional(&mixed_fit["asset"],&readback,&mixed_witness,&mut b,&c)?.unwrap();
+        assert_eq!(measured["heldoutObservations"][0]["illuminationKind"],"spot");
+        mixed_witness["sources"][4]["value"]["registeredLinearRgb"]["registeredPositionalGloss"]["linearRadiantIntensity"]=json!([10.,8.,6.]);
+        assert!(verify_reopened_directional(&mixed_fit["asset"],&readback,&mixed_witness,&mut b,&c).is_err());
 
         let mut joint_originals=originals;
         let actual_index=1.8;

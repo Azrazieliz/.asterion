@@ -8,8 +8,16 @@ use serde_json::json;
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 const MIN_NATIVE_ROUGHNESS:f64=0.04;
 
+#[derive(Clone,Copy)]
+enum Emitter{
+    Directional{direction:Point,radiance:Point},
+    Positional{position:Point,intensity:Point,range:Option<f64>,cone:Option<(Point,f64,f64)>},
+}
+pub(super) struct Incident{
+    pub(super) direction:Point,pub(super) radiance:Point,pub(super) visibility_ray:Ray,pub(super) visibility_interval:Interval,
+}
 pub(super) struct Observation<'a>{
-    pub(super) calibration:&'a str,pub(super) illuminant:&'a str,pub(super) direction:Point,pub(super) radiance:Point,
+    pub(super) calibration:&'a str,pub(super) illuminant:&'a str,emitter:Emitter,
     pub(super) clipped:&'a [Value],pub(super) sigma:&'a [Value],
 }
 fn unit(v:Point)->Result<Point>{
@@ -19,20 +27,22 @@ fn unit(v:Point)->Result<Point>{
 }
 impl<'a> Observation<'a>{
     pub(super) fn read(record:&'a Value,original:&Value,receipt:&Value,p:&Policy,n:usize)->Result<Self>{
-        if record["schema"]!="asterion.registered-directional-linear-gloss/1"||
-            record.as_object().is_none_or(|fields|fields.len()!=10)||
-            record["irradianceConvention"]!="absolute-directional-radiance-before-cosine"||
-            record["ambientAndUnmodeledLightAbsent"]!=true{
-            return Err("E_EVIDENCE: original directional reflectance capture needs calibrated absolute radiance and controlled background".into());
+        let positional=match record["schema"].as_str(){
+            Some("asterion.registered-directional-linear-gloss/1")=>false,
+            Some("asterion.registered-positional-linear-gloss/1")=>true,
+            _=>return Err("E_EVIDENCE: original registered directional or positional gloss calibration".into()),
+        };
+        let convention=if positional{"absolute-radiant-intensity-per-steradian"}else{"absolute-directional-radiance-before-cosine"};
+        if record.as_object().is_none_or(|fields|fields.len()!=if positional{12}else{10})||
+            record["irradianceConvention"]!=convention||record["ambientAndUnmodeledLightAbsent"]!=true{
+            return Err("E_EVIDENCE: original reflectance capture needs calibrated absolute illumination and controlled background".into());
         }
         let calibration=super::super::digest(&record["calibrationSha256"])?;
         let illuminant=record["illuminationIdentity"].as_str().filter(|v|!v.is_empty()&&v.len()<=p.label_bytes)
             .ok_or("E_EVIDENCE: exact original gloss illuminant identity")?;
-        let source:Point=vector(&record["directionToLight"])?;
-        if (dot(source,source)-1.).abs()>1e-7{return Err("E_EVIDENCE: actual registered unit direction to the original lamp".into());}
         let light_frame=record["metricFrame"].as_str().filter(|v|!v.is_empty()&&v.len()<=p.label_bytes)
-            .ok_or("E_FRAME: exact actual directional lamp metric frame")?;
-        let direction=if receipt["frame"]==light_frame{unit(source)?}else{
+            .ok_or("E_FRAME: exact actual gloss lamp metric frame")?;
+        let registration=if receipt["frame"]==light_frame{None}else{
             let transform=&receipt["calibrationRegistration"];
             if original["value"]["frame"]!=light_frame||transform["schema"]!="asterion.verified-depth-frame-registration/1"||
                 transform["exactOriginalSha256"]!=original["sha256"]||transform["sourceFrame"]!=light_frame||
@@ -48,13 +58,66 @@ impl<'a> Observation<'a>{
             if (det-1.).abs()>1e-5||(0..3).any(|i|(0..3).any(|j|(dot(rotation[i],rotation[j])-if i==j{1.}else{0.}).abs()>1e-5)){
                 return Err("E_FRAME: actual registered directional optics requires a proper rigid rotation".into());
             }
-            unit(rotation.map(|axis|dot(axis,source)))?
+            let translation=if positional{vector(&transform["alignment"]["translationMetres"])?}else{[0.;3]};
+            Some((rotation,translation))
         };
-        let radiance:Point=vector(&record["linearRadiance"])?;
-        if radiance.iter().any(|v|*v<=0.){return Err("E_EVIDENCE: all controlled lamp channels must be independently measured and positive".into());}
+        let direction=|source:Point|->Result<Point>{
+            if (dot(source,source)-1.).abs()>1e-7{return Err("E_EVIDENCE: actual measured lamp axis unit norm".into());}
+            unit(registration.map_or(source,|(rotation,_)|rotation.map(|axis|dot(axis,source))))
+        };
+        let power:Point=vector(if positional{&record["linearRadiantIntensity"]}else{&record["linearRadiance"]})?;
+        if power.iter().any(|v|*v<=0.){return Err("E_EVIDENCE: all controlled lamp channels must be independently measured and positive".into());}
+        let emitter=if positional{
+            if record.get("rangeMetres").is_none()||record.get("spot").is_none(){
+                return Err("E_EVIDENCE: independently calibrated positional range and cone or explicit nulls".into());
+            }
+            let source=vector(&record["positionMetres"])?;
+            let position:Point=registration.map_or(source,|(rotation,translation)|
+                std::array::from_fn(|i|dot(rotation[i],source)+translation[i]));
+            if position.iter().any(|n|!n.is_finite()){return Err("E_FRAME: finite registered position of measured lamp".into());}
+            let range=record.get("rangeMetres").filter(|v|!v.is_null()).map(positive).transpose()?;
+            let cone=record.get("spot").filter(|v|!v.is_null()).map(|spot|->Result<_>{
+                if spot.as_object().is_none_or(|v|v.len()!=3){return Err("E_EVIDENCE: complete original spot calibration".into());}
+                let axis=direction(vector(&spot["directionFromLight"])?)?;
+                let inner=spot["cosInner"].as_f64().filter(|v|(0. ..=1.).contains(v)).ok_or("E_RANGE: calibrated inner cone cosine")?;
+                let outer=spot["cosOuter"].as_f64().filter(|v|(0. ..inner).contains(v)).ok_or("E_RANGE: calibrated outer cone cosine")?;
+                Ok((axis,inner,outer))
+            }).transpose()?;
+            Emitter::Positional{position,intensity:power,range,cone}
+        }else{Emitter::Directional{direction:direction(vector(&record["directionToLight"])?)?,radiance:power}};
         let clipped=array(&record["unclipped"])?;let sigma=array(&record["radianceSigma"])?;
         if clipped.len()!=n||sigma.len()!=n{return Err("E_EVIDENCE: complete original angular capture uncertainty lattice".into());}
-        Ok(Self{calibration,illuminant,direction,radiance,clipped,sigma})
+        Ok(Self{calibration,illuminant,emitter,clipped,sigma})
+    }
+    pub(super) fn kind(&self)->&'static str{match self.emitter{
+        Emitter::Directional{..}=>"directional",Emitter::Positional{cone:None,..}=>"point",Emitter::Positional{cone:Some(_),..}=>"spot",
+    }}
+    fn direction_at(&self,position:Point)->Result<Point>{
+        match self.emitter{
+            Emitter::Directional{direction,..}=>Ok(direction),
+            Emitter::Positional{position:source,..}=>unit(std::array::from_fn(|i|source[i]-position[i])),
+        }
+    }
+    pub(super) fn incident(&self,position:Point)->Result<Option<Incident>>{
+        match self.emitter{
+            Emitter::Directional{direction,radiance}=>Ok(Some(Incident{direction,radiance,
+                visibility_ray:Ray{origin:position,direction},visibility_interval:Interval::open(0.,f64::INFINITY)})),
+            Emitter::Positional{position:source,intensity,range,cone}=>{
+                let segment:Point=std::array::from_fn(|i|source[i]-position[i]);
+                let distance=segment[0].hypot(segment[1]).hypot(segment[2]);
+                if !distance.is_finite()||distance<1e-8{return Err("E_EVIDENCE: measured point has undefined positional illuminance".into());}
+                if range.is_some_and(|r|distance>=r){return Ok(None);}
+                let direction=segment.map(|v|v/distance);
+                let cone=cone.map_or(1.,|(axis,inner,outer)|(((-dot(axis,direction)-outer)/(inner-outer)).clamp(0.,1.)).powi(2));
+                if cone==0.{return Ok(None);}
+                let attenuation=range.map_or(1.,|r|1.-(distance/r).powi(4))*cone/distance.powi(2);
+                let radiance=intensity.map(|v|v*attenuation);
+                if radiance.iter().any(|n|!n.is_finite()||*n<=0.){
+                    return Err("E_EVIDENCE: finite positive measured local lamp response".into());
+                }
+                Ok(Some(Incident{direction,radiance,visibility_ray:Ray{origin:position,direction:segment},visibility_interval:Interval::open(0.,1.)}))
+            }
+        }
     }
 }
 struct IorSettings{indices:[f64;2],fresnel:Range,width:f64}
@@ -139,13 +202,14 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
         if sample.indices.iter().any(|i|!observed[*i]){return Ok(None);}
         std::array::from_fn(|k|dot(sample.weights,sample.indices.map(|i|colors[i][k])))
     };
-    let direction=obs.direction;
+    let Some(incident)=obs.incident(sample.hit.position)?else{return Ok(None);};
+    let direction=incident.direction;
     let [a,z,q]=faces[sample.hit.index].points;
     let sub=|p:Point,q:Point|std::array::from_fn(|i|p[i]-q[i]);
     let e=sub(z,a);let f=sub(q,a);
     let geometric=unit([e[1]*f[2]-e[2]*f[1],e[2]*f[0]-e[0]*f[2],e[0]*f[1]-e[1]*f[0]])?;
     if dot(geometric,direction)<=0.{return Ok(None);}
-    if tree.closest(Ray{origin:sample.hit.position,direction},Interval::open(0.,f64::INFINITY),&[sample.hit.index],b,c)?.is_some(){
+    if tree.closest(incident.visibility_ray,incident.visibility_interval,&[sample.hit.index],b,c)?.is_some(){
         // Do not assume the measured source ray illuminated an occluded site.
         return Ok(None);
     }
@@ -165,7 +229,7 @@ fn field_sample(sample:&Sample,obs:&Observation<'_>,normals:&[Point],colors:&[[f
     let zero=Range::exact(0.);let mut spectral=[Spectral{diffuse:zero,estimated:zero,certified:zero};3];
     for k in 0..3{
         let base=base_color[k];
-        let gain=Range::exact(ndl).mul(Range::exact(obs.radiance[k]));
+        let gain=Range::exact(ndl).mul(Range::exact(incident.radiance[k]));
         // Match the native ordinary pinned metallic=0 BRDF parametrization.
         // RGB is the previously fitted linear diffuse, never a specular fit.
         let unit_diffuse=Range::exact(base).div(Range::exact(std::f64::consts::PI));
@@ -342,6 +406,8 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
         let mut fitted=BTreeSet::new();let mut independent=BTreeSet::new();let mut captures_seen=BTreeSet::new();
         let mut fit_face_support=BTreeSet::new();let mut heldout_face_support=BTreeSet::new();
         let mut fit_lamps=Vec::new();let mut independent_lamps=Vec::new();
+        let anchor=faces.iter().find(|f|f.owner==owner).ok_or("E_BINDING: actual editable angular support")?;
+        let anchor:Point=std::array::from_fn(|i|anchor.points.iter().map(|p|p[i]/3.).sum());
         for capture in captures{
             b.reserve(96)?;b.charge(96,c)?;
             if !captures_seen.insert(super::super::digest(capture.digest)?){return Err("E_EVIDENCE: duplicate raw capture cannot cross diffuse or angular evidence partitions".into());}
@@ -352,7 +418,7 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             let obs=capture.gloss.as_ref().ok_or("E_INVARIANT: actual registered gloss view")?;
             b.reserve(1024)?;b.charge(48,c)?;
             let (pool,directions)=if capture.heldout{(&mut independent,&mut independent_lamps)}else{(&mut fitted,&mut fit_lamps)};
-            pool.insert(obs.illuminant);directions.push(obs.direction);
+            pool.insert(obs.illuminant);directions.push(obs.direction_at(anchor)?);
             let mut rows=Vec::new();
             capture.observe(faces,owner,tree,p,b,c,|s,b|{
                 let Some(row)=field_sample(&s,obs,&normals,colors,&observed,atlas,faces,tree,&settings,b,c)? else{return Ok(());};
@@ -365,7 +431,7 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             if rows.len()<settings.min_per_view{
                 return Err("E_EVIDENCE: controlled original gloss view lacks enough unclipped depth, shading and source unoccluded support".into());
             }
-            let receipt=json!({"originalSha256":capture.digest,"calibrationSha256":obs.calibration,"illuminationIdentity":obs.illuminant,
+            let receipt=json!({"originalSha256":capture.digest,"calibrationSha256":obs.calibration,"illuminationIdentity":obs.illuminant,"illuminationKind":obs.kind(),
                 "matchedVisibleSamples":rows.len()});
             if capture.heldout{heldout.push((receipt,rows));}else{
                 for row in &rows{b.charge(8,c)?;minimum=minimum.min(row.ndh);maximum=maximum.max(row.ndh);}
@@ -421,6 +487,6 @@ pub(super) fn fit(captures:&[Capture<'_>],asset:&Value,mesh:&Value,owner:usize,c
             "maximumRadianceResidualSigma":settings.sigma,"heldoutUsedForFit":false,
             "fitObservedSceneFaceOrdinals":fit_face_support,"heldoutObservedSceneFaceOrdinals":heldout_face_support,
             "explicitAssumption":"one shared isotropic lobe on this editable material component; recorded measured strata do not prove constant angular response on unobserved faces",
-            "scope":"common isotropic dielectric material with pre-fitted linear diffuse and known directional illumination; no anisotropy, arbitrary specular color or empirical competence claim"}))
+            "scope":"common isotropic dielectric material with pre-fitted linear diffuse and measured directional, point or spot illumination; no anisotropy, arbitrary specular color or empirical competence claim"}))
     })
 }

@@ -2,7 +2,7 @@
 //! mesh, active geometry and standard material. No construction fitting or
 //! fitted shader samples are reused. The shared exact ray predicate and
 //! original-camera enrollment preserve common geometric measurement rules.
-use super::{array,atlas,count,dot,finite,positive,vector,Budget,Bvh,Capture,Interval,Point,Policy,Ray,Result,Sample,SceneFace,Value};
+use super::{array,atlas,count,dot,finite,positive,vector,Budget,Bvh,Capture,Point,Policy,Result,Sample,SceneFace,Value};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
@@ -130,16 +130,17 @@ fn measure(s:&Sample,obs:&super::gloss::Observation<'_>,attr:&Attr,faces:&[Scene
     let [a,z,q]=faces[s.hit.index].points;
     let u:Point=std::array::from_fn(|i|z[i]-a[i]);let v:Point=std::array::from_fn(|i|q[i]-a[i]);
     let plane=unit([u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]])?;
-    if dot(plane,obs.direction)<=0.||
-        tree.closest(Ray{origin:s.hit.position,direction:obs.direction},Interval::open(0.,f64::INFINITY),&[s.hit.index],b,c)?.is_some(){
+    let Some(incident)=obs.incident(s.hit.position)?else{return Ok(None);};
+    if dot(plane,incident.direction)<=0.||
+        tree.closest(incident.visibility_ray,incident.visibility_interval,&[s.hit.index],b,c)?.is_some(){
         return Ok(None);
     }
     let n=unit(std::array::from_fn(|i|dot(s.weights,s.indices.map(|j|attr.normals[j][i]))))?;
     let out=unit(s.ray.direction.map(|v|-v))?;
-    if dot(n,obs.direction)<1e-4||dot(n,out)<=0.{return Ok(None);}
+    if dot(n,incident.direction)<1e-4||dot(n,out)<=0.{return Ok(None);}
     let Some(color)=attr.diffuse.color(s)else{return Ok(None);};
     let material=attr.material.as_ref().ok_or("E_EXPORT: active opened directional material lobe")?;
-    let expected=prediction(n,out,obs.direction,obs.radiance,material,color)?;
+    let expected=prediction(n,out,incident.direction,incident.radiance,material,color)?;
     let sigma:Point=vector(&obs.sigma[s.pixel])?;
     if sigma.iter().any(|n|*n<=0.){return Err("E_EVIDENCE: angular replay needs original nonzero channel uncertainty".into());}
     let mut maximum=0f64;
@@ -253,7 +254,8 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
                     let (accepted,margin,min,max)=angle_limits.ok_or("E_AUTHORITY: actual directional replay limits")?;
                     let claimed=array(&declared["directionalGloss"]["heldoutViews"])?.iter().find(|row|row["originalSha256"]==digest)
                         .ok_or("E_EVIDENCE: supplied angular original was not the actual independent enrolled view")?;
-                    if !observed_angles.insert(digest)||claimed["illuminationIdentity"]!=obs.illuminant||claimed["calibrationSha256"]!=obs.calibration{
+                    let exact_kind=claimed["illuminationKind"].as_str().unwrap_or("directional");
+                    if !observed_angles.insert(digest)||claimed["illuminationIdentity"]!=obs.illuminant||claimed["calibrationSha256"]!=obs.calibration||exact_kind!=obs.kind(){
                         return Err("E_EVIDENCE: changed original independent optical cohort or calibration".into());
                     }
                     let mut n=0usize;let mut error=0f64;
@@ -268,7 +270,7 @@ pub(super) fn observe(asset:&Value,decoded:&Value,inputs:&Value,b:&mut Budget,c:
                     }
                     let material=attr.material.as_ref().ok_or("E_EXPORT: actually decoded independently tested ordinary dielectric")?;
                     b.reserve(1280)?;
-                    angular_checks.push(json!({"component":key,"originalSha256":digest,"illuminationIdentity":obs.illuminant,"calibrationSha256":obs.calibration,
+                    angular_checks.push(json!({"component":key,"originalSha256":digest,"illuminationIdentity":obs.illuminant,"illuminationKind":obs.kind(),"calibrationSha256":obs.calibration,
                         "actualDepthMatchedSamples":visible,"actualComparedAngularSamples":n,"maximumRadianceResidualSigma":error,
                         "emittedRoughness":material.roughness,"emittedIor":material.ior}));
                 }else if !declared["uvTexture"].is_null(){
