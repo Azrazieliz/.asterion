@@ -249,6 +249,23 @@ def observe_motion_acquisition(native,reference,budget):
     lateral=segment*math.sin(band[0])
     if abs(segment-.4)>length_error or abs(lateral-.4*math.sin(.1/math.sqrt(2)))>position_error:
         fail("D15 retargeting did not preserve actual independently measured receiver dimensions")
+    # NativeExperimentSession independently reopens and fingerprints actual
+    # signed package closures before and after the enrolled native requests.
+    before, after = native.get("receiversBefore"), native.get("receiversAfter")
+    if not isinstance(before,dict) or before!=after or native_file.get("profile")!="K06":
+        fail("D15 native K06 and novel receiver revisions lack independently reopened immutable closures")
+    for role, expected in (("motion",native_file),("receiver",receiver)):
+        reopened=before.get(role)
+        def sha(value):
+            return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+        if (not isinstance(reopened,dict) or reopened.get("materialized") is not True
+                or not all(reopened.get(k)==expected.get(k) for k in ("namespace","revision"))
+                or not all(sha(reopened.get(k)) for k in ("signedManifestChunk","closureDigest"))):
+            fail("D15 independently reopened closure does not bind the actual complete package",role=role)
+    from .wp04_d15_hinge_authority import observe_hinge_authority
+    authority=observe_hinge_authority(law,captured,mapped,actual.get("source"),transfer.get("source"),bound,
+                                     samples,mapped_samples,segment,angle_error,velocity_error,budget)
     return {"actualFitBiasCosSin":[bias,cos,sin],"independentSourceWorksDisjoint":True,
             "actualSampledPhases":len(samples),"actualRetargetLateralMetres":lateral,
-            "forceIdentification":"not-established-by-kinematic-evidence"}
+            "forceIdentification":"not-established-by-kinematic-evidence",
+            "actualReopenedHingeAuthority":authority}
