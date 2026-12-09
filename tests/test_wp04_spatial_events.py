@@ -93,3 +93,13 @@ def test_reopened_spatial_event_gates_precede_every_journaled_raster():
         for event in row["observed"] if event["kind"] == witness["kind"])
     assert actual["state"] == "unresolved"
     assert actual[witness["failedPredicate"]] is False
+
+
+def test_packaging_admits_read_only_original_algebraic_coulomb_source_observation():
+    from asterion.knowledge_providers import _validate_program
+
+    program={"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+        "operation":"observe-original-algebraic-coulomb-branches","warmStart":False,
+        "maximumExpressionNodes":2048,"maximumExpressionDepth":32,"maximumIterations":16,
+        "residualTolerance":1e-8}
+    _validate_program(program,set())

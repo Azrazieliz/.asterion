@@ -2974,7 +2974,8 @@ def _validate_program(program, allowed_references):
                 elif isinstance(child, list):
                     stack.extend(item for item in child if isinstance(item, dict))
     elif program.get("schema") == "asterion.mechanics/1":
-        if program.get("numericPolicy") != "strict-reference-v1" or program.get("operation") not in ("constrained-step", "periodic-cycle", "expression-gradient", "observe-path"):
+        if program.get("numericPolicy") != "strict-reference-v1" or program.get("operation") not in ("constrained-step", "periodic-cycle", "expression-gradient", "observe-path",
+                "observe-original-algebraic-coulomb-branches"):
             fail("invalid_owned_program", "Native mechanics has no supported actual numerical operation")
         for field in ("maximumExpressionNodes", "maximumExpressionDepth"):
             if type(program.get(field)) is not int or program[field] <= 0:

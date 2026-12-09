@@ -921,6 +921,20 @@ class ExecutableNativeConstructor:
                                     "contract":contract(native_entries["mechanical_step_stage"],step_inputs,
                                         ["state","frontier","solution"],nullable=["forceExpressions","potentialExpression","inverseMass",
                                             "massMatrix","forceUnits","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier","solution",*viscous_fields])})
+                                branch_observer=prefix+"observe-original-algebraic-coulomb-branches"
+                                # Same owned staged policy, inputs and warm-start
+                                # rule. The observer never returns a replacement
+                                # frontier or an authorized impulse.
+                                native_entries["algebraic_coulomb_branches"]=branch_observer
+                                codecs.append({"operation":branch_observer,"program":{
+                                    **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                    "operation":"observe-original-algebraic-coulomb-branches","warmStart":False},
+                                    "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                    "contract":contract(branch_observer,step_inputs,
+                                        ["schema","state","sourceEquationDigest","originalInputFrontierCursor","operationAdvanced","authorizedImpulse"],
+                                        nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix","forceUnits",
+                                            "initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier",
+                                            "originalInputFrontierCursor",*viscous_fields])})
                             native_entries["spatial_frame_png"]=codec(prefix+"journal-spatial-frame","png",layout="RGBA8")
                             native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
                                 maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
