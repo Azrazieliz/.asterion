@@ -478,6 +478,11 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
                     Surface::LocalMeasuredAttachment=>return Err("E_SCOPE: original fitted local attachment appearance authority".into()),
                     Surface::ExactSeam=>{
                         if origin["sourceKind"]!="visible-shared-body"{continue;}
+                        // Exact-copy authority alone does not admit a
+                        // reparameterized child. Independently acquired
+                        // material on this new oriented face can use the
+                        // native direct field acquisition route instead.
+                        if origin["originalFaceExactlySubdivided"]==true{continue;}
                         count(&origin["sourceFace"])?
                     },
                 };

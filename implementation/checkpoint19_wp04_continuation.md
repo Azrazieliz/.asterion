@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current tracer-path refinement:
-`0b0a51ce62c5e069921d4aa55382ac36bf5b7e5d`.
+WP04 remains source-open. Latest verified remote checkpoint before the current cross-region seam batch:
+`da1a7e46ffea8d186c36d8e529dff17766e16421`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5297,3 +5297,16 @@ override. Only the native stage adapter can pass an admitted, typed,
 borrowed recovery witness after checking the original frontier,
 component and retained physical exchange ledger. Both source entry
 points have a future forged-input regression fixture; no execution.
+
+
+K01 exact seam assembly now accepts a whole measured reverse chain
+covering one coarser original boundary, across visible and bare source
+regions. Uses only opposite original vertices, retains their owning
+source and original face provenance, proves each modified original
+face partition and independently reopens the stitched topology and
+surface intersections; nearer but noncollinear or incomplete
+chains are not accepted. The enrollment grant
+`maximumBoundaryRefinementPairs` opt-in bounds exact comparisons.
+Refined faces require a direct independent appearance binding rather
+than borrowing an unsplit source chart solely on its source face ID.
+Arbitrary nonmatching or missing measured topology remains open.

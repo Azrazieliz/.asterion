@@ -30,7 +30,7 @@ fn same_original_vertex(a:&Piece,ai:usize,z:&Piece,zi:usize,b:&mut Budget,c:&Ato
         (None,None)=>Ok(true),
     }
 }
-fn seam_contacts(pieces:&[Piece],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[Boundary;2]>>>{
+fn boundaries(pieces:&[Piece],b:&mut Budget,c:&AtomicBool)->Result<Option<BTreeMap<[Position;2],Vec<Boundary>>>>{
     let mut families=BTreeMap::<[Position;2],Vec<Boundary>>::new();
     for (piece_id,piece) in pieces.iter().enumerate(){
         let mut edges=BTreeMap::<[usize;2],(usize,[usize;2],usize)>::new();
@@ -54,8 +54,11 @@ fn seam_contacts(pieces:&[Piece],maximum:usize,b:&mut Budget,c:&AtomicBool)->Res
             families.entry(ordered(positions[0],positions[1])).or_default().push(Boundary{piece:piece_id,face,local,positions});
         }
     }
+    Ok(Some(families))
+}
+fn seam_contacts(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Boundary>>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[Boundary;2]>>>{
     let mut pairs=Vec::new();
-    for rows in families.into_values(){
+    for rows in families.values(){
         b.charge(u64::try_from(rows.len())?.checked_mul(16).and_then(|v|v.checked_add(32)).ok_or("E_LIMIT: measured seam owner enumeration")?,c)?;
         let cross=rows.iter().any(|row|pieces[row.piece].family=="visible-shared-body")
             &&rows.iter().any(|row|pieces[row.piece].family=="measured-bare-counterpart");
@@ -71,6 +74,105 @@ fn seam_contacts(pieces:&[Piece],maximum:usize,b:&mut Budget,c:&AtomicBool)->Res
         pairs.push([*a,*z]);
     }
     Ok(Some(pairs))
+}
+
+#[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
+struct EdgeId(usize,usize,[usize;2]);
+impl Boundary{
+    fn id(self)->EdgeId{EdgeId(self.piece,self.face,self.local)}
+}
+struct Chain{parent:Boundary,edges:Vec<Boundary>}
+fn subdivision_chains(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Boundary>>,pairs:&[[Boundary;2]],
+    check_limit:usize,edge_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Chain>>>{
+    let mut result=Vec::new();
+    if check_limit==0{return Ok(Some(result));}
+    let mut used=BTreeSet::new();
+    for row in pairs{for edge in row{
+        b.reserve(128)?;used.insert(edge.id());
+    }}
+    let mut checks=0usize;let mut uses=pairs.len();
+    let boundary=||families.values().flatten().copied();
+    for parent in boundary(){
+        let piece=&pieces[parent.piece];
+        if used.contains(&parent.id())||piece.rational_refinement.is_some()||
+            !matches!(piece.family,"visible-shared-body"|"measured-bare-counterpart"){continue;}
+        let [a,z]=parent.local.map(|i|piece.vertices[i]);
+        let Some(axis)=(0..3).find(|&k|a[k]!=z[k])else{continue;};
+        let lower=a[axis].min(z[axis]);let upper=a[axis].max(z[axis]);
+        let (chain,examined)=b.with_live_scope(|b|->Result<_>{
+            let mut candidates=BTreeMap::<Position,Boundary>::new();
+            for child in boundary(){
+                b.charge(16,c)?;
+                let peer=&pieces[child.piece];
+                if peer.family==piece.family||!matches!(peer.family,"visible-shared-body"|"measured-bare-counterpart")
+                    ||peer.rational_refinement.is_some()||used.contains(&child.id()){continue;}
+                let [u,v]=child.local.map(|j|peer.vertices[j]);
+                if u[axis]<lower||u[axis]>upper||v[axis]<lower||v[axis]>upper||
+                    (0..3).any(|k|u[k]<a[k].min(z[k])||u[k]>a[k].max(z[k])||v[k]<a[k].min(z[k])||v[k]>a[k].max(z[k]))||
+                    !(a[axis]<z[axis]&&u[axis]>v[axis]||a[axis]>z[axis]&&u[axis]<v[axis]){
+                    continue;
+                }
+                checks=checks.checked_add(1).filter(|n|*n<=check_limit)
+                    .ok_or("E_LIMIT: actual independent Character seam subdivision comparisons")?;
+                if crate::native_geometry::common_line_axis([a,z,u,v],[[0.;3];4],b,c)?.is_none(){continue;}
+                b.reserve(192)?;
+                if candidates.insert(child.positions[0],child).is_some(){
+                    // A truly ambiguous exact branch cannot be chosen by
+                    // iteration order or presentation error.
+                    return Ok((None,checks));
+                }
+            }
+            let mut at=parent.positions[1];let stop=parent.positions[0];
+            let mut chain=Vec::new();
+            while at!=stop{
+                b.charge(48,c)?;
+                let Some(next)=candidates.remove(&at)else{return Ok((Some(Vec::new()),checks));};
+                b.reserve(160)?;chain.push(next);at=next.positions[1];
+                if chain.len()>edge_limit{return Err("E_LIMIT: exact measured Character subdivision chain".into());}
+            }
+            if chain.len()>1&&!candidates.is_empty(){
+                // In addition to a route, another measured edge occupies
+                // some of that same seam. Do not lose that original.
+                return Ok((None,checks));
+            }
+            Ok((Some(chain),checks))
+        })?;
+        checks=examined;
+        let Some(chain)=chain else{return Ok(None);};
+        if chain.len()<2{continue;}
+        uses=uses.checked_add(chain.len()).filter(|n|*n<=edge_limit).ok_or("E_LIMIT: actual Character seam segments")?;
+        b.reserve(u64::try_from(chain.len())?.checked_mul(384).and_then(|n|n.checked_add(256))
+            .ok_or("E_LIMIT: retained measured Character seam chains")?)?;
+        used.insert(parent.id());
+        for edge in &chain{used.insert(edge.id());}
+        result.push(Chain{parent,edges:chain});
+    }
+    Ok(Some(result))
+}
+
+fn partition_face(original:[usize;3],cuts:&BTreeMap<[usize;2],Vec<usize>>,vertices:&[Point],b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<Vec<[usize;3]>>>{
+    let mut children=vec![original];
+    for k in 0..3{
+        let [start,end]=[original[k],original[(k+1)%3]];
+        let Some(points)=cuts.get(&[start,end])else{continue;};
+        let mut from=start;
+        for &mid in points{
+            b.charge(u64::try_from(children.len())?.checked_mul(48).ok_or("E_LIMIT: exact body seam facet incidence")?,c)?;
+            let (i,e)=children.iter().enumerate().find_map(|(i,face)|
+                (0..3).find(|&e|face[e]==from&&face[(e+1)%3]==end).map(|e|(i,e)))
+                .ok_or("E_INTEGRITY: exact Character seam split must retain the actual original oriented edge")?;
+            let other=children[i][(e+2)%3];
+            children[i]=[from,mid,other];
+            b.reserve(192)?;children.push([mid,end,other]);from=mid;
+        }
+    }
+    if children.len()>1{
+        b.reserve(u64::try_from(children.len())?.checked_mul(96).ok_or("E_LIMIT: exact Character seam source face partition")?)?;
+        let parts=children.iter().map(|tri|tri.map(|i|vertices[i])).collect::<Vec<_>>();
+        if !crate::native_geometry::exact_planar_partition(original.map(|i|vertices[i]),&parts,b,c)?{return Ok(None);}
+    }
+    Ok(Some(children))
 }
 
 struct Union {parent:Vec<usize>,depth:Vec<u8>}
@@ -143,10 +245,18 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
         let edge_limit=size(&scope["maximumSeamEdges"])?;
         let pair_limit=size(&scope["maximumVerificationPairs"])?;
         if edge_limit>262144||pair_limit>16777216{return Err("E_LIMIT: exact independent Character seam grants".into());}
-        let Some(pairs)=seam_contacts(pieces,edge_limit,b,c)?else{
+        let split_limit=scope.get("maximumBoundaryRefinementPairs").map(size).transpose()?.unwrap_or(0);
+        if split_limit>16_777_216{return Err("E_LIMIT: independent Character seam subdivision grant".into());}
+        let Some(boundary)=boundaries(pieces,b,c)?else{
             return Ok(unresolved("unresolved-ambiguous-directed-measured-body-seams"));
         };
-        if pairs.is_empty(){return Ok(unresolved("unresolved-no-exact-measured-body-seam"));}
+        let Some(pairs)=seam_contacts(pieces,&boundary,edge_limit,b,c)?else{
+            return Ok(unresolved("unresolved-ambiguous-directed-measured-body-seams"));
+        };
+        let Some(chains)=subdivision_chains(pieces,&boundary,&pairs,split_limit,edge_limit,b,c)?else{
+            return Ok(unresolved("unresolved-ambiguous-exact-measured-seam-subdivision"));
+        };
+        if pairs.is_empty()&&chains.is_empty(){return Ok(unresolved("unresolved-no-exact-measured-body-seam"));}
         let mut offsets=Vec::new();let mut vertices_count=0usize;let mut face_count=0usize;
         for piece in pieces{
             b.charge(16,c)?;b.reserve(48)?;offsets.push(vertices_count);
@@ -172,18 +282,28 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 "second":source_receipt(pieces,Ref{domain:z.piece,face:z.face}),
                 "sourceEndpoints":[pieces[a.piece].vertices[a.local[0]],pieces[a.piece].vertices[a.local[1]]]}));
         }
+        // A whole reversed chain must cover the original edge. Join
+        // only exact input endpoints; intermediate coordinates remain
+        // actual vertices of the finer source, not projected inventions.
+        for chain in &chains{
+            let parent=chain.parent;let first=chain.edges[0];let last=chain.edges[chain.edges.len()-1];
+            for edge in &chain.edges{components.join(parent.piece,edge.piece,b,c)?;}
+            union.join(index(parent.piece,parent.local[1]),index(first.piece,first.local[0]),b,c)?;
+            union.join(index(parent.piece,parent.local[0]),index(last.piece,last.local[1]),b,c)?;
+            for rows in chain.edges.windows(2){
+                let [a,z]=[rows[0],rows[1]];
+                union.join(index(a.piece,a.local[1]),index(z.piece,z.local[0]),b,c)?;
+            }
+        }
         let mut remap=BTreeMap::<usize,usize>::new();let mut vertices=Vec::new();let mut origins=Vec::<Vec<Value>>::new();
         let mut rational_sources=Vec::<Option<(usize,usize)>>::new();
         // An actual multi-chart junction is admissible when its complete link
         // is a manifold. It cannot, however, identify two different vertices
         // inside any single measured source piece.
         let mut local_owners=BTreeSet::<(usize,usize)>::new();
-        let mut triangles=Vec::new();let mut face_refs=Vec::new();let mut domains=BTreeMap::<usize,Vec<usize>>::new();
+        let mut triangles=Vec::new();let mut face_refs=Vec::new();let mut face_refined=Vec::new();let mut domains=BTreeMap::<usize,Vec<usize>>::new();
+        let mut source_ids=Vec::new();
         for (piece_id,piece) in pieces.iter().enumerate(){
-            let domain=components.root(piece_id,b,c)?;
-            if domains.len()>=maximum_components&&!domains.contains_key(&domain){
-                return Err("E_LIMIT: actual independently assembled body component count".into());
-            }
             let mut ids=Vec::new();
             for (i,&point) in piece.vertices.iter().enumerate(){
                 b.charge(32,c)?;
@@ -200,11 +320,48 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                     "sourceRegionSeed":piece.region,"sourceVertex":piece.vertex_source[i]}));
                 ids.push(id);
             }
+            source_ids.push(ids);
+        }
+        let mut splits=BTreeMap::<(usize,usize),BTreeMap<[usize;2],Vec<usize>>>::new();
+        let mut chain_evidence=Vec::new();
+        for chain in &chains{
+            let parent=chain.parent;
+            let ids=&source_ids[parent.piece];
+            let key=parent.local.map(|j|ids[j]);
+            let mut cuts=Vec::new();let mut finer=Vec::new();
+            for (i,edge) in chain.edges.iter().rev().enumerate(){
+                b.charge(64,c)?;b.reserve(1280)?;
+                if i+1<chain.edges.len(){cuts.push(source_ids[edge.piece][edge.local[0]]);}
+                finer.push(source_receipt(pieces,Ref{domain:edge.piece,face:edge.face}));
+            }
+            if splits.entry((parent.piece,parent.face)).or_default().insert(key,cuts).is_some(){
+                return Err("E_INTEGRITY: more than one refined authority for an original Character edge".into());
+            }
+            chain_evidence.push(json!({"parent":source_receipt(pieces,Ref{domain:parent.piece,face:parent.face}),
+                "reversedMeasuredSubedges":finer,"sourceEndpoints":key.map(|j|vertices[j]),
+                "onlyOppositeOriginalVerticesInserted":true}));
+        }
+        for (piece_id,piece) in pieces.iter().enumerate(){
+            let domain=components.root(piece_id,b,c)?;
+            if domains.len()>=maximum_components&&!domains.contains_key(&domain){
+                return Err("E_LIMIT: actual independently assembled body component count".into());
+            }
+            let ids=&source_ids[piece_id];
             for (i,tri) in piece.faces.iter().enumerate(){
                 b.charge(24,c)?;
-                domains.entry(domain).or_default().push(triangles.len());
-                triangles.push(tri.map(|v|ids[v]));
-                face_refs.push(Ref{domain:piece_id,face:i});
+                let original=tri.map(|v|ids[v]);
+                let children=if let Some(cuts)=splits.get(&(piece_id,i)){
+                    let Some(parts)=partition_face(original,cuts,&vertices,b,c)?else{
+                        return Ok(unresolved("unresolved-measured-seam-does-not-partition-original-body-face"));
+                    };
+                    parts
+                }else{vec![original]};
+                let refined=children.len()!=1;
+                for child in children{
+                    b.reserve(256)?;
+                    domains.entry(domain).or_default().push(triangles.len());
+                    triangles.push(child);face_refs.push(Ref{domain:piece_id,face:i});face_refined.push(refined);
+                }
             }
         }
         let Some(boundary)=verify_topology(&triangles,&vertices,b,c)?else{
@@ -262,7 +419,9 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                     let n=local_points.len();local_points.push(vertices[v]);local_origins.push(std::mem::take(&mut origins[v]));
                     local_authority.push(rational_sources[v]);n
                 })));
-                sources.push(source_receipt(pieces,face_refs[face]));
+                let mut receipt=source_receipt(pieces,face_refs[face]);
+                if face_refined[face]{receipt["originalFaceExactlySubdivided"]=json!(true);}
+                sources.push(receipt);
             }
             let empty=Vec::new();
             let edges=retained_boundaries.get(&domain).unwrap_or(&empty);
@@ -301,7 +460,8 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             "nativeBody":{"schema":"asterion.character-independent-observed-body-mesh/1","characterForm":membership["characterForm"],
                 "frame":frame,"units":"m","space":"world","deformation":"final","registeredPoseSha256":membership["registeredPoseSha256"],
                 "bareConfigurationSha256":membership["bareConfigurationSha256"],"materials":[],"components":output},
-            "sourceMaps":source_maps,"measuredSeamEdgePairs":seam_faces,"actualPostStitchTrianglePairsTested":tested,
+             "sourceMaps":source_maps,"measuredSeamEdgePairs":seam_faces,"independentlyPartitionedSeamChains":chain_evidence,
+            "actualPostStitchTrianglePairsTested":tested,
             "hasExactRationalSourceGeometry":contains_rational,"actualDirectedRationalPairChecks":directed_pairs,"sourceObservationsRetained":true,
             "sourceGeometryMoved":false,"newBoundaryCaps":false,"unobservedAnatomyInferred":false,"newMaterialOrRigBinding":false,
             "canonicalMutation":false,"empiricalAcceptance":"pending"}))
@@ -334,6 +494,36 @@ mod tests{
         assert_eq!(output["measuredSeamEdgePairs"][0]["first"]["sourceFace"],4);
         assert_eq!(output["measuredSeamEdgePairs"][0]["second"]["sourceFace"],9);
         assert_eq!(output["sourceGeometryMoved"],false);
+    }
+    #[test]
+    fn exact_cross_region_subdivision_uses_the_entire_reverse_measured_edge_chain(){
+        let a=[0.,0.,1.];let z=[2.,0.,1.];let midpoint=[1.,0.,1.];let below=[1.,-1.,1.25];
+        let coarse=||patch("visible-shared-body",4,[a,z,[0.,1.,1.]]);
+        let finer=|moved:[f64;3]|{
+            let mut rows=patch("measured-bare-counterpart",9,[z,moved,below]);
+            rows.vertices.push(a);rows.vertex_source.push(3);
+            rows.faces.push([1,3,2]);rows.face_source.push(10);rows
+        };
+        let run=|pieces:&[Piece],with_refinement:bool|{
+            let mut value=json!({"maximumSeamEdges":16,"maximumVerificationPairs":64});
+            if with_refinement{value["maximumBoundaryRefinementPairs"]=json!(64);}
+            assemble(pieces,&json!("world"),&json!({"characterForm":"example"}),&value,8,
+                &mut Budget::new(1<<26,1<<25),&AtomicBool::new(false)).unwrap()
+        };
+        assert_eq!(run(&[coarse(),finer(midpoint)],false)["state"],"unresolved-no-exact-measured-body-seam");
+        let merged=run(&[coarse(),finer(midpoint)],true);
+        assert_eq!(merged["state"],"independently-checked-exact-from-measured-body-seams");
+        assert_eq!(merged["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),4);
+        assert_eq!(merged["sourceMaps"][0]["nativeOpenBoundaryEdges"].as_array().unwrap().len(),4);
+        assert_eq!(merged["sourceMaps"][0]["faceSources"][0]["originalFaceExactlySubdivided"],true);
+        assert_eq!(merged["sourceMaps"][0]["faceSources"][1]["sourceFace"],4);
+        assert_eq!(merged["independentlyPartitionedSeamChains"][0]["reversedMeasuredSubedges"].as_array().unwrap().len(),2);
+        let point_index=merged["nativeBody"]["components"][0]["vertices"].as_array().unwrap()
+            .iter().position(|v|v==&json!(midpoint)).unwrap();
+        assert_eq!(merged["sourceMaps"][0]["vertexSources"][point_index][0]["sourceKind"],"measured-bare-counterpart");
+        assert_eq!(run(&[coarse(),finer([1.,0.015625,1.])],true)["state"],"unresolved-no-exact-measured-body-seam");
+        let incomplete=patch("measured-bare-counterpart",9,[z,midpoint,below]);
+        assert_eq!(run(&[coarse(),incomplete],true)["state"],"unresolved-no-exact-measured-body-seam");
     }
     fn rational_corner(mut piece:Piece,corner:usize)->Piece{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<25);

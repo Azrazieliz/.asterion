@@ -255,6 +255,12 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
                 if type(value) is not int or not 1<=value<=hi:
                     fail("invalid_character_membership","Bound actual measured seam incidence and independent exact verification",field=name)
                 limits[name]=value
+            if "maximumBoundaryRefinementPairs" in seam:
+                value=seam["maximumBoundaryRefinementPairs"]
+                if type(value) is not int or not 1<=value<=16_777_216:
+                    fail("invalid_character_membership","Bound exact measured cross-region seam refinement comparisons",
+                         field="maximumBoundaryRefinementPairs")
+                limits["maximumBoundaryRefinementPairs"]=value
             composed["exactSeamJoining"]=limits
         if body.get("glb") is not None:
             glb=body["glb"]
