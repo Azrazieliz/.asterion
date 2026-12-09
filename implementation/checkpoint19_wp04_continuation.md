@@ -3758,3 +3758,10 @@ This also gates physically driven planar cycles. The new fixture
 detects an interior fold when both output triangles look valid.
 This proof covers original face regularity, not overlaps between
 distinct facets or novel cut/rejoin topologies.
+
+The native interval observer now rolls the admitted exact endpoint
+vectors forward rather than re-decoding each middle state as both
+an end and a start. Provably constant edge controls take a separate
+exact directed determinant path, so stationary or rigidly translating
+original regions need no degree-six arithmetic where those conditions
+hold.

@@ -175,10 +175,21 @@ fn area_controls(facet:&Facet<'_>,phase:&Phase<'_>,b:&mut Budget,c:&AtomicBool)-
         [q0,q0.add(v0.mul(phase.third)),q1.sub(v1.mul(phase.third)),q1]
     };
     let [p,q,r]=facet.points;
-    let (x,y,u,v)=(edge(p,q),edge(p+1,q+1),edge(p,r),edge(p+1,r+1));
+    let [x,y,u,v]=[edge(p,q),edge(p+1,q+1),edge(p,r),edge(p+1,r+1)];
+    let sign=Range::exact(if facet.positive{1.}else{-1.});
+    b.charge(160,c)?;
+    // If all edge velocities are exactly zero and corresponding exact
+    // endpoint differences agree, the triangle has constant directed
+    // geometry even if its world vertices all translated together.
+    let fixed_edge=|a:usize,z:usize,controls:[Range;4]|{
+        phase.v0[a]==phase.v0[z]&&phase.v1[a]==phase.v1[z]&&controls[0].defined&&controls[0].low==controls[0].high
+            &&controls[3].defined&&controls[3].low==controls[3].high&&controls[0].low==controls[3].low
+    };
+    if fixed_edge(p,q,x)&&fixed_edge(p+1,q+1,y)&&fixed_edge(p,r,u)&&fixed_edge(p+1,r+1,v){
+        return Ok([x[0].mul(v[0]).sub(y[0].mul(u[0])).mul(sign);7]);
+    }
     let factors3=[1.,3.,3.,1.];let factors6=[1.,6.,15.,20.,15.,6.,1.];
     let mut values=[Range::exact(0.);7];
-    let sign=Range::exact(if facet.positive{1.}else{-1.});
     for i in 0..4{for j in 0..4{
         b.charge(128,c)?;
         let scale=Range::exact(factors3[i]*factors3[j]).div(Range::exact(factors6[i+j]));
@@ -204,6 +215,8 @@ pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
     let (rows,facets)=original_rows(inputs,n,b,c)?;
     let mut intervals=Vec::new();intervals.try_reserve_exact(times.len()-1)?;
     let mut all_passed=true;
+    b.charge(bytes(n,2)?,c)?;
+    let mut q0=vector(&frames[0]["coordinates"],n,b)?;let mut v0=vector(&frames[0]["velocity"],n,b)?;
     for i in 0..times.len()-1{
         let start=&times[i];let end=&times[i+1];
         let (_,projected)=cycle::clock_projection(start,end)?;
@@ -213,8 +226,7 @@ pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
         if !exact.defined{return Err("E_CLOCK: finite native planar interval enclosure".into());}
         let third=Range::interval(exact.low.min(projected),exact.high.max(projected)).div(Range::exact(3.));
         let cursor=b.live_bytes;
-        b.charge(bytes(n,4)?,c)?;
-        let q0=vector(&frames[i]["coordinates"],n,b)?;let v0=vector(&frames[i]["velocity"],n,b)?;
+        b.charge(bytes(n,2)?,c)?;
         let q1=vector(&frames[i+1]["coordinates"],n,b)?;let v1=vector(&frames[i+1]["velocity"],n,b)?;
         b.reserve(bytes(rows.len(),1024)?)?;
         let mut obligations=Vec::new();obligations.try_reserve_exact(rows.len())?;
@@ -260,7 +272,10 @@ pub(super) fn verify(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->
             "scope":"original-oriented-facet-regularity-not-pairwise-overlap"});
         all_passed&=passed;
         let record=json!({"start":start,"end":end,"obligations":obligations,"topology":topology,"passed":passed});
-        drop((q0,v0,q1,v1));b.live_bytes=cursor;
+        // Old and new endpoints were admitted simultaneously above. The
+        // predecessor pair now drops, and the successor pair occupies its
+        // same charged extent on the next interval.
+        q0=q1;v0=v1;b.live_bytes=cursor;
         let retained=super::held(&record,b,c)?;b.reserve(retained)?;
         intervals.push(record);
     }
