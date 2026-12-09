@@ -90,7 +90,9 @@ class NativeEquipmentCardSwitch(unittest.TestCase):
             plate=assembly.object(f"equipment-plate/{i}","native:representation",{"width":16,"height":16,
                 "kind":"native-illustration","independent":True,
                 "paths":[{"id":"outline","points":[[2,2],[14,2],[8,14]],"closed":True,"fill":[v/255 for v in rgb]+[1.0]}],
-                "palette":[{"id":"swatch","label":name,"rgb":rgb}],"legend":[{"text":"Original "+name}]})
+                "palette":[{"id":"swatch","label":name,"rgb":rgb}]+([
+                    {"id":f"secondary-{n}","label":f"Extra colour {n}","rgb":[211,120,59]}
+                    for n in range(7)] if i==0 else []),"legend":[{"text":"Original "+name}]})
             card=assembly.object(f"equipment/{i}","native:representation",{"title":name,
                 "isolation":{"includesCharacterBody":False},"representations":{"2d":plate,"3d":mesh}})
             for rep,locator in ((mesh,{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.5,0.25,0.25]}),
@@ -139,11 +141,17 @@ class NativeEquipmentCardSwitch(unittest.TestCase):
                 info=session.request({"method":"sceneDescribe","object":mesh})
                 self.assertEqual(info["triangles"],len(expected[i][3]))
                 with Image.open(BytesIO(session.frame(720,780))) as frame:
-                    self.assertEqual(frame.convert("RGBA").getpixel((46,638)),tuple(expected[i][1])+ (255,))
+                    self.assertEqual(frame.convert("RGBA").getpixel((46,608 if i==0 else 638)),tuple(expected[i][1])+(255,))
                     raw_meshes.append(frame.crop((376,174,675,604)).tobytes())
                 state=session.request({"method":"viewState"})
                 self.assertEqual(state.get("isolation",[]),[])
+                self.assertEqual(state.get("palettePage",0),0)
                 if i==0:
+                    session.request({"method":"viewPalette","object":card,"page":1})
+                    with Image.open(BytesIO(session.frame(720,780))) as frame:
+                        self.assertEqual(frame.convert("RGBA").getpixel((46,608)),(211,120,59,255))
+                    with self.assertRaises(Exception):
+                        session.request({"method":"viewPalette","object":cards[1][0],"page":1})
                     session.request({"method":"viewIsolate","isolation":[{"node":0,"primitive":0}]})
                     self.assertEqual(session.request({"method":"viewState"})["isolation"],[{"node":0,"primitive":0}])
             self.assertNotEqual(raw_meshes[0],raw_meshes[1])

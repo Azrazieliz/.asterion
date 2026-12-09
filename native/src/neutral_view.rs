@@ -360,9 +360,25 @@ fn draw_mesh_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:
     if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
     ui.interaction(f,r,q,Some(("image","Interactive native mesh")))
 }
+fn swatch_rows(card:&Value)->Option<&Vec<Value>>{
+    let value=body(&card["palette"]);
+    value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array())
+}
+fn swatches_per_page(width:f32)->usize{((width/46.).floor() as usize).clamp(1,8)}
+fn palette_panel_height(card:&Value,width:f32)->f32{
+    84.+if swatch_rows(card).is_some_and(|rows|rows.len()>swatches_per_page(width)){30.}else{0.}
+}
 fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,paired_asset:Option<&str>)->Result<f32>{
-    let mut y=r[1];let value=body(&card["palette"]);let swatches=value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array());
-    if let Some(swatches)=swatches{let width=(r[2]/swatches.len().clamp(1,8) as f32).min(160.);let mut x=r[0];
+    let mut y=r[1];
+    if let Some(swatches)=swatch_rows(card){
+        let page_size=swatches_per_page(r[2]);
+        let pages=swatches.len().div_ceil(page_size).max(1);
+        let id=paired_asset.or_else(||card["id"].as_str()).ok_or("E_TYPE: card identity")?;
+        let active=selected(ui.session)==Some(id);
+        let page=if active{ui.session.view_state["palettePage"].as_u64().unwrap_or(0).min(pages as u64-1) as usize}else{0};
+        let start=page*page_size;let end=(start+page_size).min(swatches.len());
+        let shown=&swatches[start..end];
+        let width=(r[2]/shown.len().max(1) as f32).min(160.);let mut x=r[0];
         let mut registered=std::collections::BTreeMap::<&str,&str>::new();
         let related=snapshot["data"]["character"]["correspondences"].as_array();
         let records=related.into_iter().flatten();
@@ -385,7 +401,7 @@ fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,p
                 }
             }
         }}
-        for (i,swatch) in swatches.iter().enumerate(){ui.grant.charge(1)?;if i>0&&x+width>r[0]+r[2]+1.{x=r[0];y+=45.;}
+        for swatch in shown{ui.grant.charge(1)?;
             let rgb=if let Some(v)=swatch["rgb"].as_array(){if v.len()<3{return Err("E_TYPE: palette color".into());}std::array::from_fn(|k|v[k].as_u64().unwrap_or(256).min(256) as u16)}else{
                 let hex=swatch["hex"].as_str().or_else(||swatch["color"].as_str()).ok_or("E_TYPE: palette color")?.trim_start_matches('#');
                 if hex.len()!=6{return Err("E_TYPE: palette color".into());}let mut rgb=[0u16;3];for(k,pair)in hex.as_bytes().chunks_exact(2).enumerate(){rgb[k]=u16::from_str_radix(std::str::from_utf8(pair)?,16)?;}rgb};
@@ -399,7 +415,21 @@ fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,p
                 // representations. Keep the paired card open during review.
                 ui.interaction(f,[x,y,width-8.,40.],q,Some(("button",title)))?;
             }x+=width;
-        }y+=45.;
+        }
+        if !shown.is_empty(){y+=45.;}
+        if pages>1 && y+26.<=r[1]+r[3]{
+            let button_width=(r[2]-6.)/2.;
+            for (prev,label) in [(true,"Previous colours"),(false,"Next colours")]{
+                if (prev&&page==0)||(!prev&&page+1==pages){continue;}
+                let mut request=if active{action(snapshot,"viewPalette")}else{
+                    let mut request=select_action(snapshot,id);request["pane"]=json!("representation");request
+                };
+                if active{request["object"]=json!(id);request["page"]=json!(if prev{page-1}else{page+1});}
+                let x=if prev{r[0]}else{r[0]+button_width+6.};
+                ui.button(f,[x,y,button_width,24.],label,request,false)?;
+            }
+            y+=28.;
+        }
     }
     let legend=body(&card["legend"]);
     if let Some(value)=legend.as_str().or_else(||legend["text"].as_str()){y+=ui.paragraph(f,[r[0],y,r[2],r[3]-(y-r[1])],value,12.,MUTED)?;}
@@ -500,13 +530,15 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     if medium=="independent-asset"{
         let gap=16.;let half=(r[2]-gap)*0.5;
         let pair=card["id"].as_str().filter(|_|expanded);
-        draw_image_linked(s,snapshot,&card["illustration"],f,[r[0],r[1],half,r[3]-84.],expanded,grant,held,c,pair)?;
-        palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-76.,half,76.],&ui,
+        let below=palette_panel_height(&card["illustration"],half).min((r[3]-12.).max(0.));
+        draw_image_linked(s,snapshot,&card["illustration"],f,[r[0],r[1],half,(r[3]-below).max(1.)],expanded,grant,held,c,pair)?;
+        palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-below+8.,half,(below-8.).max(0.)],&ui,
             card["id"].as_str())?;
         return draw_mesh_linked(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c,pair);
     }
     if is_image(snapshot,card){
-        let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}else{84.};
+        let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}
+            else{palette_panel_height(card,r[2]).min((r[3]-12.).max(0.))};
         draw_image(s,snapshot,card,f,[r[0],r[1],r[2],(r[3]-palette_height).max(1.)],expanded,grant,held,c)?;
         if palette_height>0.{palette(snapshot,card,f,[r[0],r[1]+r[3]-palette_height+8.,r[2],palette_height-8.],&ui,None)?;}
         return Ok(());
@@ -941,7 +973,7 @@ fn image_pick(snapshot:&Value,q:&Value,grant:&media::Grant<'_>,state:&mut Value,
 /// and both candidate and returned copies fit one live session reservation.
 fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::operative::Budget<'_>)->Result<Option<Value>>{
     let clearing=method=="viewSelect"&&q["object"].is_null();
-    if !clearing&&!matches!(method,"viewSection"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"toggle"|"tick"|"textScale"){return Ok(None);}
+    if !clearing&&!matches!(method,"viewSection"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewPalette"|"viewScroll"|"viewGraph"|"toggle"|"tick"|"textScale"){return Ok(None);}
     let c=work.cancellation();check(c)?;let bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(65536+196608)).ok_or("E_LIMIT: presentation state projection")?;
     if bytes>work.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: native presentation state grant".into());}work.charge(bytes.div_ceil(16)+1,0)?;
     let _memory=s.reserve_external(bytes)?;let mut state=s.view_state.clone();
@@ -955,6 +987,12 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
             for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}},
         "viewImage"=>{for key in["imageZoom","imagePanX","imagePanY"]{if let Some(value)=q.get(key){let number=value.as_f64().filter(|n|n.is_finite()&&n.abs()<1_000_000.).ok_or("E_RANGE: image view")?;
             if key=="imageZoom"&&!(0.1..=20.).contains(&number){return Err("E_RANGE: image zoom".into());}state[key]=json!(number);}}},
+        "viewPalette"=>{
+            let id=q["object"].as_str().ok_or("E_TYPE: actual palette owner")?;
+            if selected(s)!=Some(id){return Err("E_STALE: palette owner is no longer the active representation".into());}
+            let page=q["page"].as_u64().filter(|v|*v<=100_000).ok_or("E_LIMIT: actual palette page")?;
+            state["palettePage"]=json!(page);
+        },
         "viewScroll"=>{let offset=q["offset"].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=10_000_000.).ok_or("E_RANGE: view scroll")?;
             let field=match q["area"].as_str(){None|Some("scroll")=>"scroll",Some("detailScroll")=>"detailScroll",Some("graphDetailScroll")=>"graphDetailScroll",_=>return Err("E_SCOPE: scroll panel".into())};state[field]=json!(offset);},
         "viewGraph"=>{if let Some(value)=q.get("focus"){if !value.is_null()&&value.as_str().is_none_or(|value|value.len()>4096){return Err("E_TYPE: bounded graph focus identity".into());}state["graphFocus"]=value.clone();state["graphOffset"]=json!(0);state["graphDetailScroll"]=json!(0);}
@@ -1062,6 +1100,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                 // preceding asset, never to the next independent element.
                 state["isolation"]=json!([]);state["feature"]=Value::Null;
             }
+            if state["selected"]["object"]!=handle["object"]{state["palettePage"]=json!(0);}
             if state["selected"]!=handle{state["detailScroll"]=json!(0);state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);}
             state["selected"]=handle;Ok(result)},
         "viewVersion"=>{let id=q["version"].as_str().ok_or("E_TYPE: Theme version")?;
