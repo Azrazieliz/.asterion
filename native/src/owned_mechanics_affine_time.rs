@@ -11,7 +11,7 @@ fn actual_constant(v:&Value)->Option<&Value>{
     else if v["op"]=="constant"&&v["value"].is_number(){Some(&v["value"])}
     else{None}
 }
-pub(super) struct ForceLaw<'a>{rows:&'a [Value],pub slope:Vec<f64>,metric:FixedMetric<'a>,base:Vec<f64>,tolerance:f64}
+pub(super) struct ForceLaw<'a>{rows:&'a [Value],pub slope:Vec<f64>,metric:FixedMetric<'a>,base:Vec<f64>,tolerance:f64,source_time:[Range;2]}
 fn parse(expr:&Value,depth:usize,remaining:&mut usize,maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],bool)>>{
     b.charge(16,c)?;
     *remaining=remaining.checked_sub(1).ok_or("E_LIMIT: bounded signed affine time-force source")?;
@@ -77,6 +77,13 @@ impl<'a> ForceLaw<'a>{
         let tolerance=real(&program["continuous"][if direct{"maximumAffineForceResidualNewtons"}
             else{"maximumAffineAccelerationErrorMetresPerSecondSquared"}])?;
         if tolerance<=0.||!direct&&tolerance>0.001{return Err("E_SCOPE: finite explicit physical residual tolerance for the authored force".into());}
+        b.charge(128,c)?;
+        super::cycle::validate_step_clock(inputs)?;
+        let exact=&inputs["clock"];
+        let source_time=["start","end"].map(|key|super::cycle::rational(&exact[key]).map(interval::rational_clock_key));
+        let [left,right]=source_time;
+        let source_time=[left?,right?];
+        if source_time.iter().any(|t|!t.defined){return Err("E_CLOCK: finite directed affine-time source endpoints".into());}
         let ceiling=size(&program["maximumExpressionNodes"])?;
         let depth=size(&program["maximumExpressionDepth"])?;
         let mut slope=Vec::new();b.reserve(bytes(n,8)?)?;slope.try_reserve_exact(n)?;
@@ -87,19 +94,18 @@ impl<'a> ForceLaw<'a>{
         }
         if slope.iter().all(|v|*v==0.){drop(slope);b.release(bytes(n,8)?);return Ok(None);}
         let base=if let Some(source)=inputs.get("forces"){vector(source,n,b)?}else{b.reserve(bytes(n,8)?)?;vec![0.;n]};
-        Ok(Some(Self{rows,metric,base,slope,tolerance}))
+        Ok(Some(Self{rows,metric,base,slope,tolerance,source_time}))
     }
 
-    pub(super) fn verify(&self,program:&Value,path:&Path<'_>,time:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    pub(super) fn verify(&self,program:&Value,path:&Path<'_>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let missing=|_|Err("E_SCOPE: affine time-force proof encountered a hidden state coordinate".into());
         let maximum=b.with_live_scope(|b|->Result<f64>{
             b.reserve(bytes(self.rows.len(),2*std::mem::size_of::<Range>())?)?;
             let mut rows=Vec::new();rows.try_reserve_exact(self.rows.len())?;
             let mut accelerations=Vec::new();accelerations.try_reserve_exact(self.rows.len())?;
             let mut maximum=0.0f64;
-            for u in [0.,1.]{
+            for (u,at) in [0.,1.].into_iter().zip(self.source_time){
                 let u=Range::exact(u);
-                let at=Range::exact(time).add(Range::exact(path.dt).mul(u));
                 rows.clear();accelerations.clear();
                 for (i,original) in self.rows.iter().enumerate(){
                     b.charge(48,c)?;
@@ -141,7 +147,8 @@ impl<'a> ForceLaw<'a>{
                 FixedMetric::InverseDense(_)=>Some("full-dense-coupling"),FixedMetric::InverseDiagonal(_)=>Some("diagonal"),_=>None},
             "usesAuthoredDirectConstantMass":direct,
             "scope":"entire cubic Hermite interval; source and drift acceleration are affine and independently rebound at both endpoints",
-            "independentSourceForceExpressionsReopened":true,"stateDependentConstitutiveLawInferred":false}))
+            "independentSourceForceExpressionsReopened":true,"outwardEnclosedOriginalRationalClockKeys":true,
+            "stateDependentConstitutiveLawInferred":false}))
     }
 }
 
@@ -168,7 +175,7 @@ mod future_affine_force_source{
         assert_eq!(actual["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"],true);
         let forged=Path{previous:&[0.],previous_velocity:&[0.],current:&[2.],current_velocity:&[3.],dt:1.,cubic:true};
         let law=ForceLaw::read(&input,&program,1,0.,&mut b,&c).unwrap().unwrap();
-        assert!(law.verify(&program,&forged,0.,&mut b,&c).is_err());
+        assert!(law.verify(&program,&forged,&mut b,&c).is_err());
         // A rounded zero in a time-dependent slope never authorizes a
         // nonlinear product as an affine source.
         let nested=json!({"op":"mul","args":[{"op":"sub","args":[{"op":"time"},{"op":"time"}]},{"op":"time"}]});
@@ -198,7 +205,7 @@ mod future_affine_force_source{
             current_velocity:&[3.625,-1.25],dt:1.,cubic:true};
         input["inverseMass"]["matrix"]=json!([[0.5,0.],[0.,0.75]]);
         let wrong=ForceLaw::read(&input,&program,2,0.,&mut b,&c).unwrap().unwrap();
-        assert!(wrong.verify(&program,&actual_path,0.,&mut b,&c).is_err());
+        assert!(wrong.verify(&program,&actual_path,&mut b,&c).is_err());
     }
 
     #[test]
@@ -224,6 +231,19 @@ mod future_affine_force_source{
         assert!(actual["integration"]["affineTimeForceObservation"]["maximumForceResidualNewtons"].as_f64().unwrap()<1e-8);
         input["massMatrix"]["entries"][0][0]=json!({"op":"time"});
         assert!(ForceLaw::read(&input,&program,2,0.,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn independently_enclosed_keys_do_not_call_a_rounded_large_clock_exact(){
+        let within=interval::rational_clock_key(crate::operative::contracts::Rational::new(9_007_199_254_740_993,1).unwrap());
+        assert_eq!(within.low,9_007_199_254_740_992.);
+        assert_eq!(within.high,9_007_199_254_740_994.);
+        let negative=interval::rational_clock_key(crate::operative::contracts::Rational::new(-9_007_199_254_740_993,1).unwrap());
+        assert_eq!(negative.low,-within.high);assert_eq!(negative.high,-within.low);
+        let exact=interval::rational_clock_key(crate::operative::contracts::Rational::new(1,1<<60).unwrap());
+        assert_eq!(exact.low,exact.high);
+        let third=interval::rational_clock_key(crate::operative::contracts::Rational::new(1,3).unwrap());
+        assert!(third.low<1./3.&&third.high>1./3.);
     }
 
 }

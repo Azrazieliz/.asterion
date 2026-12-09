@@ -3423,3 +3423,13 @@ residual to the existing event verifier. Nonrepresentable inward
 roots, zero-speed odd crossings and other unresolved cases still
 fail closed. Future source covers an earlier double graze, a
 nonnegative square and its invalid negative counterpart.
+
+The affine-force witness now evaluates the original rational start
+and end keys inside directed intervals rather than treating the
+producer's binary64 start/duration projection as an exact clock.
+Representable dyadic keys stay exact; other keys use outward integer
+and division enclosures. The actual cubic endpoint acceleration
+still comes from the stored numerical trajectory. Future source
+distinguishes a lossy large clock, its negative and a small exact
+dyadic case. This is a tighter source proof, not an alternative
+clock format or an empirical dynamics pass.

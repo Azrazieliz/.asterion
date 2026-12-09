@@ -332,7 +332,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         }
         let path=super::continuous::Path{previous:&previous,previous_velocity:&old_velocity,current:&selected.coordinates,
             current_velocity:&selected.velocity,dt,cubic:true};
-        law.verify(program,&path,start_time.ok_or("E_CLOCK: actual affine-time native flight start")?,b,c)?
+        law.verify(program,&path,b,c)?
     }else{Value::Null};
     let source_clock=inputs.get("clock").map(|value|super::copy(value,b,c)).transpose()?;
     let observations=if verify_continuous{super::observation::step(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}else{Value::Null};

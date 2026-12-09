@@ -26,6 +26,26 @@ impl Range{
     fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
     fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
 }
+/// The rounded integer casts are not themselves exact clock values.
+fn integer_enclosure(value:i128)->Range{
+    let shown=value as f64;
+    match (shown as i128).cmp(&value){
+        std::cmp::Ordering::Equal=>Range::exact(shown),
+        std::cmp::Ordering::Greater=>Range::interval(down(shown),shown),
+        std::cmp::Ordering::Less=>Range::interval(shown,up(shown)),
+    }
+}
+pub(super) fn rational_clock_key(clock:crate::operative::contracts::Rational)->Range{
+    let numerator=integer_enclosure(i128::from(clock.numerator));
+    let denominator=integer_enclosure(i128::from(clock.denominator));
+    if clock.numerator==0||clock.denominator==1{return numerator;}
+    if clock.denominator.is_power_of_two()&&numerator.low==numerator.high{
+        // The signed source clock fits i64/u64 and the power-of-two
+        // quotient is well within binary64's normal exponent domain.
+        return Range::exact(numerator.low/denominator.low);
+    }
+    numerator.div(denominator)
+}
 fn pi()->Range{Range::interval(f64::from_bits(0x4009_21fb_5444_2d18),f64::from_bits(0x4009_21fb_5444_2d19))}
 fn reciprocal_factorial(n:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{let mut result=Range::exact(1.);for k in 2..=n{b.charge(1,c)?;result=result.div(Range::exact(k as f64));}Ok(result)}
 pub(crate) fn sine_cosine(value:Range,cosine:bool,b:&mut Budget,c:&AtomicBool)->Result<Range>{
