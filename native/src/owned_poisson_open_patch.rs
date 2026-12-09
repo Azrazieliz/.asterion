@@ -119,6 +119,10 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     b.charge(0,c)?;
     let primary=count(&request["topologySource"])?;
     let maximum_edge=positive(&request["maximumPatchEdgeMetres"])?;
+    let partial_cells=match request.get("allowTriangularObservedCells"){
+        Some(value)=>value.as_bool().ok_or("E_TYPE: signed three-corner open depth cell admission")?,
+        None=>false,
+    };
     let max_sigma=positive(&request["maximumHeldoutRayErrorSigma"])?;
     if count(&request["boundaryLoops"])?==0{return Err("E_TYPE: open depth reconstruction requires an admitted boundary".into());}
     let selected=evidence.reports.iter().find(|r|r["source"].as_u64()==Some(primary as u64)&&r["partition"]=="fit")
@@ -193,18 +197,22 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
     let mut mapped=BTreeMap::<usize,usize>::new();
     let mut vertices=Vec::<Point>::new();let mut fit_pixels=Vec::new();let mut multi_view_support=Vec::new();let mut normals=Vec::<Point>::new();
     let mut faces=Vec::<[usize;3]>::new();
-    let mut counter=0usize;
+    let mut counter=0usize;let mut triangular_cells=0usize;
     for y in 0..height.saturating_sub(1){for x in 0..width.saturating_sub(1){
         b.charge(56,c)?;
         let a=y.checked_mul(width).and_then(|v|v.checked_add(x)).ok_or("E_LIMIT: open depth cell incidence")?;
         let ids=[a,a+1,a+width+1,a+width];
-        let [Some(a),Some(z),Some(u),Some(v)]=ids.map(|i|by_pixel.get(&i).copied())else{continue;};
-        let samples=[a,z,u,v];
-        if fusion.is_some()&&ids.iter().any(|pixel|!fused.contains_key(pixel)){continue;}
+        let samples=ids.map(|i|by_pixel.get(&i).copied().filter(|_|fusion.is_none()||fused.contains_key(&i)));
+        let mut supported=[0usize;4];let mut available=0usize;
+        for (index,sample) in samples.iter().enumerate(){
+            if sample.is_some(){supported[available]=index;available+=1;}
+        }
+        if available<3||available==3&&!partial_cells{continue;}
         let mut world=[[0.;3];4];
-        for i in 0..4{
+        for &i in &supported[..available]{
+            let sample=samples[i].ok_or("E_INVARIANT: retained measured open surface source corner")?;
             let (original,uncertainty)=if let Some((point,_,error))=fused.get(&ids[i]){(*point,*error)}else{
-                (domain.world(samples[i].point)?,samples[i].sigma*domain.size)
+                (domain.world(sample.point)?,sample.sigma*domain.size)
             };
             world[i]=original.map(|value|f64::from(value as f32));
             let displacement=norm(sub(original,world[i]));
@@ -212,32 +220,41 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
                 return Err("E_RANGE: conventional precision exceeds actual measured open patch uncertainty".into());
             }
         }
-        let score=|pair:[[usize;3];2]| -> Option<f64>{
+        let score=|triangles:&[[usize;3]]| -> Option<f64>{
             let mut max=0f64;
-            for face in pair{
+            for &face in triangles{
                 let [a,z,u]=face.map(|i|world[i]);
                 let cross=cross(sub(z,a),sub(u,a));let length=norm(cross);
                 if !length.is_finite()||length<=p.min_area*domain.size*domain.size{return None;}
-                let normal=scale(cross,1./length);let reference=dot(normal,samples[face[0]].normal);
-                if (0..3).any(|k|dot(normal,samples[face[k]].normal)*reference.signum()<p.min_normal){return None;}
+                let normal=scale(cross,1./length);let reference=dot(normal,samples[face[0]]?.normal);
+                for k in face{
+                    if dot(normal,samples[k]?.normal)*reference.signum()<p.min_normal{return None;}
+                }
                 for e in [[a,z],[z,u],[u,a]]{let length=norm(sub(e[0],e[1]));
                     if !length.is_finite()||length>maximum_edge{return None;}max=max.max(length);}
             }
             Some(max)
         };
-        let alternatives=[[[0,1,2],[0,2,3]],[[0,1,3],[1,2,3]]];
-        let scores=alternatives.map(score);
-        let selected=match scores{
-            [Some(a),Some(z)]=>if a<=z{alternatives[0]}else{alternatives[1]},
-            [Some(_),None]=>alternatives[0],[None,Some(_)]=>alternatives[1],[None,None]=>continue,
+        let full=[[[0,1,2],[0,2,3]],[[0,1,3],[1,2,3]]];
+        let observed=[[supported[0],supported[1],supported[2]]];
+        let selected:&[[usize;3]]=if available==3{
+            if score(&observed).is_none(){continue;}
+            triangular_cells+=1;&observed
+        }else{
+            let scores=[score(&full[0]),score(&full[1])];
+            match scores{
+                [Some(a),Some(z)]=>if a<=z{&full[0]}else{&full[1]},
+                [Some(_),None]=>&full[0],[None,Some(_)]=>&full[1],[None,None]=>continue,
+            }
         };
-        for face in selected{
+        for &face in selected{
             b.charge(64,c)?;
             if faces.len()>=p.faces{return Err("E_LIMIT: complete explicit open patch triangle extent".into());}
             let [a,z,u]=face.map(|i|world[i]);
             let normal=cross(sub(z,a),sub(u,a));
             let mut face=face;
-            if dot(normal,samples[face[0]].normal)<0.{face.swap(1,2);}
+            let source=samples[face[0]].ok_or("E_INVARIANT: retained open surface face source corner")?;
+            if dot(normal,source.normal)<0.{face.swap(1,2);}
             let mut actual=[0;3];
             for (slot,i) in face.into_iter().enumerate(){
                 let pix=ids[i];
@@ -330,7 +347,8 @@ pub(super) fn surface(evidence:&Evidence,sources:&Value,domain:Domain,original:&
             "minimumFacingCosine":p.min_normal,"heldout":samples,"free":free,
             "pinnedCaptures":evidence.reports.iter().map(|report|json!({"source":report["source"],"partition":report["partition"],
                 "resourcePin":report["resourcePin"],"measurementState":report["state"]})).collect::<Vec<_>>()},
-        "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"boundaryEdges":boundary_edges,
+        "report":{"kind":"registered-open-depth-patch","supportedCells":counter,"threeCornerObservedCells":triangular_cells,
+        "boundaryEdges":boundary_edges,
         "actualSelfIntersectionPairChecks":pairs,"outsideHoldoutRays":no_coverage,
         "multiViewFitRequested":fusion.is_some(),"multiViewFitJointRaySupport":fusion.is_some(),
         "sharedOriginalCalibrationSigmaMetres":fusion.as_ref().map(|v|v.shared_sigma),"supportedFittingVerticesBeforeMeshing":if fusion.is_some(){Some(fused.len())}else{None},"boundaryOnlyHoldoutRays":boundary_only,
@@ -464,6 +482,14 @@ mod tests{
         assert_eq!(result["report"]["boundaryEdges"],4);
         assert_eq!(result["component"]["triangles"].as_array().unwrap().len(),2);
         assert_eq!(result["report"]["eachTriangleIndependentlyObserved"],true);
+        let mut partial=Evidence{samples:evidence.samples.clone(),rays:evidence.rays.clone(),reports:evidence.reports.clone()};
+        partial.samples.retain(|sample|sample.heldout||sample.pixel!=4);
+        assert!(surface(&partial,&sources,domain,&prior,&request,"fabric",&p,&mut b,&c).is_err());
+        let mut enrolled=request.clone();enrolled["allowTriangularObservedCells"]=json!(true);
+        let triangle=surface(&partial,&sources,domain,&prior,&enrolled,"fabric",&p,&mut b,&c).unwrap();
+        assert_eq!(triangle["report"]["threeCornerObservedCells"],1);
+        assert_eq!(triangle["component"]["triangles"].as_array().unwrap().len(),1);
+        assert!(!triangle["component"]["reconstructionEvidence"]["fitPixels"].as_array().unwrap().contains(&json!(4)));
         let mut world=serde_json::from_value::<Vec<Point>>(result["component"]["vertices"].clone()).unwrap();
         let indices=serde_json::from_value::<Vec<[usize;3]>>(result["component"]["triangles"].clone()).unwrap();
         let retained=&result["exportEvidence"];

@@ -3896,3 +3896,13 @@ construction and decoded export reopening. An inferred primary may
 still seed an ordinary hypothesis, but cannot vote as a measured
 multiview contributor. Independent free-space replay does not treat
 inferred or unclassified fitting rays as direct observations.
+
+### Retain genuinely sampled irregular open-sheet boundaries
+
+An explicitly admitted E03 depth sheet can now retain the observed
+triangle of a source raster cell with exactly three supported
+corners. The missing fourth corner is neither generated nor counted.
+The actual retained triangle still undergoes native metric edge,
+normal, self-intersection, independent first-hit and decoded export
+verification. The future fixture contrasts the same incomplete
+original with and without the signed triangular-cell grant.
