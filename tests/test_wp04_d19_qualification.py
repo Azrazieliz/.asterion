@@ -1,0 +1,126 @@
+"""Future D19 exact signed normal E04 replacement qualification."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+import pytest
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.checkpoint19_wp04_scenarios import observe_worked_scenario, validate_worked_request
+from asterion.owned.conformance import NativeIndependentInstrument
+from asterion.owned.contracts import Budget, NativeHandle, Offer, OwnedFault
+from asterion.owned.full_product_validation import ObservedProduct
+from asterion.owned.native_backend import SessionBackend
+from asterion.owned.native_experiments import ExperimentFile, ExperimentGrant, NativeExperimentSession, exact_pointer
+from asterion.owned.wp04_d19_qualification import (
+    ATTACHMENTS,EQUATIONS,METRICS,OUTPUT,RAW_STAGES,build_d19_request,d19_measurement_input,seal_d19_task,
+)
+
+
+def _recipe():
+    source_ids={"motion":"b54231ac-5e08-4ce4-9632-0284b56784b5","unfamiliar":"cc526eb6-3211-4d34-a1cf-e8ffda40cbfe",
+                "animation":"e870fcb5-b0a2-4bfc-a5c4-afc9cbcec924","predecessor":"e870fcb5-b0a2-4bfc-a5c4-afc9cbcec924"}
+    sources={role:{"namespace":owner,"revision":str(index+1)*64,"signedManifestChunk":"a"*64,"closureDigest":"b"*64}
+             for index,(role,owner) in enumerate(source_ids.items())}
+    for clip in ("motion","unfamiliar"):
+        sources[clip].update(object=sources[clip]["namespace"]+":e0f55c56-e299-4db4-b0cc-a53a5119960a",
+                             operation="motion.mechanical-fields",lease=clip+"-owner-exact")
+    attachments={stage:{"method":"clipAttach","namespace":sources[RAW_STAGES[stage][1]]["namespace"],
+                        "revision":sources[RAW_STAGES[stage][1]]["revision"],"manifestChunk":"a"*64,
+                        "policy":{"activeLease":sources[RAW_STAGES[stage][1]]["lease"]}} for stage in ATTACHMENTS}
+    known={"phase":[1,8],"time":[1,4],"role":"hinge","driver":"hinge/flap","axis":[0,0,1],"point":[.4,0,0],
+           "translation":[0,0,0],"angleLimitRadians":.5}
+    novel=deepcopy(known)
+    novel.update(phase=[1,4],time=[1,2],driver="independent/hinge")
+    return dict(sources=sources,attachments=attachments,operation="animation.d19-hinge-transform/ordinary",known=known,
+                unfamiliar=novel,reference={"maximumPositionError":.00001,"maximumVelocityError":.00001,
+                "unfamiliar":{"phase":[1,4],"position":[.397,.03,0],"velocity":[-.01,.04,0],"role":"hinge"}},
+                adverse_role="outside-retained-hinge-contract",adverse_error="E_ASSERT",
+                equation_tolerances={"retargeted_tip_metres":1e-7,"retargeted_tip_velocity_metres_per_second":1e-7},
+                export_policy={},max_input_bytes=1<<20)
+
+
+def test_d19_exact_stable_export_actual_clips_and_same_adverse_native_path_are_bound():
+    args=_recipe()
+    compiled=build_d19_request(**args)
+    assert {descriptor["specification"]["metric"] for descriptor in compiled["independent_measurements"]}==set(METRICS.values())|set(EQUATIONS)
+    for row in compiled["independent_measurements"]:
+        spec=row["specification"]
+        branch=exact_pointer(compiled["truth"],spec["truth"])
+        for check in spec.get("checks",()):
+            if "truth" in check:
+                assert exact_pointer(branch,check["truth"]) is not None
+    request=compiled["request"]
+    assert validate_worked_request(request,{"profile":"E04","fixtures":["D19"]})["fixture"]=="D19"
+    candidate=request["experiments"]["candidate"]
+    assert set(candidate["immutableReceivers"])==set(args["sources"])
+    actual={row["id"]:row for row in candidate["steps"]}
+    assert actual["d19-signed-replacement"]["operation"]==args["operation"]
+    assert actual["d19-attach-unfamiliar"]["file"]=="animation"
+    assert actual["history"]["request"]["inputs"]["motion"]["lease"]["observedStep"]=="d19-attach-before"
+    assert actual["unfamiliar"]["request"]["inputs"]["motion"]["object"]["observedStep"]=="other-clip"
+    assert actual["adverse"]["request"]["inputs"]["role"]!=actual["after"]["request"]["inputs"]["role"]
+    assert actual["adverse"]["request"]["operation"]==actual["after"]["request"]["operation"]
+    changed=_recipe()
+    changed["attachments"]["after"]["policy"]["activeLease"]="unedited-lease-not-admitted"
+    with pytest.raises(OwnedFault,match="actual.*authorization cannot change|owner-issued motion authorization cannot change"):
+        build_d19_request(**changed)
+
+
+def test_actual_d19_signed_normal_replacement_and_native_independent_instruments():
+    envelope=os.environ.get("ASTERION_WP04_D19_NATIVE_QUALIFICATION_CASE")
+    if not envelope:
+        raise OwnedFault("unacquired_acceptance_case","Freeze the independent held-out original/flap K06, signed complete E04 revisions and actual native evaluators for D19.")
+    case=json.loads(Path(envelope).read_text(encoding="utf-8"))
+    grants=frozenset(case.get("phaseGrants",()))
+    if (case.get("schema")!="asterion.wp04.d19-native-qualification/1" or not
+            {"product_execution","independent_evaluation"}<=grants):
+        raise OwnedFault("execution_not_authorized","Actual D19 native verification belongs to the later authorized qualification phase.")
+    library=NativeLibrary(case["nativeLibrary"])
+    budget=Budget(**case["observationBudget"])
+    compiled=build_d19_request(**case["recipe"])
+    evaluator=case["instrumentFile"]
+    original=case["files"]
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-d19-") as directory, library.open(
+            evaluator["path"],**{**evaluator["openOptions"],"revision":evaluator["revision"]}) as inspection:
+        root=Path(directory)
+        files={}
+        for role,profile in (("motion","K06"),("unfamiliar","K06"),("predecessor","E04"),("animation","E04")):
+            file=original[role]
+            source=Path(file["path"])
+            opts=deepcopy(file["options"])
+            disposable=profile=="E04"
+            if disposable:
+                source=root/(role+".asterion")
+                shutil.copyfile(file["path"],source)
+                opts["edit"]=True
+                opts["dependencies"]=[{"path":original[clip]["path"],"revision":original[clip]["revision"]}
+                                      for clip in ("motion","unfamiliar")]
+            files[role]=ExperimentFile(source,file["namespace"],file["revision"],profile,opts,writable_root=root if disposable else None,
+                allowed_effects=frozenset({"clipAttach"}) if disposable else frozenset())
+        backend=SessionBackend(inspection,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])
+        offers=tuple(Offer(**{**row,"input_roles":tuple(row["input_roles"]),"output_roles":tuple(row["output_roles"]),
+                             "effects":frozenset(row.get("effects",()))}) for row in evaluator["offers"])
+        handle=NativeHandle(**evaluator["profileHandle"])
+        context=backend.context(pins={evaluator["namespace"]:evaluator["revision"]},
+                                handles=(handle,),offers=offers,grants=grants,budget=budget)
+        instruments={}
+        for descriptor in compiled["independent_measurements"]:
+            metric=descriptor["specification"]["metric"]
+            instruments[metric]=NativeIndependentInstrument.from_native_file(context,handle,metric=metric,
+                candidates={(source.namespace,source.revision) for source in files.values()})
+        row,task=seal_d19_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
+        assert validate_worked_request(task["request"],row)["fixture"]=="D19"
+        with NativeExperimentSession(library,files,primary="animation",grant=ExperimentGrant(**case["experimentGrant"]),
+                                      budget=budget,phase_grants=grants) as runner:
+            with runner.run(task["request"]["experiments"]["candidate"]) as executed:
+                report=observe_worked_scenario("D19",executed.native_state,{},budget,truth=task["truth"])
+                product=ObservedProduct(executed.profile,executed.native_state,executed.outputs,executed.receipts,{OUTPUT:report})
+                actual_task,actual_product=d19_measurement_input(task,row,product)
+                for key in row["instruments"]:
+                    metric=row["instruments"][key]["identity"]
+                    actual=instruments[metric].measure(actual_task,None,actual_product,budget)
+                    assert actual["verdict"]=="true" and actual["receipt"]

@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -196,6 +196,12 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             fail("D08 exact signed Character publication cannot allocate another fixture")
         validate_d08_binding(d08_enrollment)
         recipe=tuple((stage,role,("history",) if stage=="history" else methods,() if stage=="history" else deps)
+                     for stage,role,methods,deps in recipe)
+    if d19_attachments is not None:
+        from .wp04_d19_qualification import ATTACHMENTS
+        if fixture!="D19" or replacement_export is None or not isinstance(d19_attachments,dict) or set(d19_attachments)!=set(ATTACHMENTS):
+            fail("D19 signed replacement needs the exact ordinary old/new and unfamiliar Motion clip sequence")
+        recipe=tuple((stage,role,methods,(*deps,"d19-attach-"+stage) if stage in ATTACHMENTS else deps)
                      for stage,role,methods,deps in recipe)
     if not isinstance(stages, dict) or set(stages) != {row[0] for row in recipe}:
         fail("Worked trace needs every actual native stage", fixture=fixture)
@@ -228,6 +234,14 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if d08_enrollment is not None and stage=="stage":
             steps.append({"id":"d08-authorized-resolver","kind":"d08GuardResolvedPatch","file":"character",
                           "guard":deepcopy(d08_enrollment["guard"])})
+        if d19_attachments is not None and stage in d19_attachments:
+            attachment=d19_attachments[stage]
+            if not isinstance(attachment,dict) or set(attachment)!={"method","namespace","revision","manifestChunk","policy"} or attachment["method"]!="clipAttach":
+                fail("D19 ordinary evaluator cannot fake native foreign admission")
+            identity="d19-attach-"+stage
+            steps.append({"id":identity,"kind":"request","file":role,"request":deepcopy(attachment)})
+            available.add(identity)
+            origin[identity]=identity
         if d01_attachment is not None and stage=="visible":
             steps.append({"id":"d01-attach-character","kind":"request","file":"artwork","request":deepcopy(d01_attachment)})
             available.add("d01-attach-character")
@@ -363,7 +377,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None):
+                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -381,6 +395,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d01_attachment"]=deepcopy(d01_attachment)
     if d08_enrollment is not None:
         binding["d08_enrollment"]=deepcopy(d08_enrollment)
+    if d19_attachments is not None:
+        binding["d19_attachments"]=deepcopy(d19_attachments)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -399,7 +415,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -1294,7 +1310,12 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                                           enrollment=(truth or {}).get("wp04PreparedD15Motion"))
     if fixture == "D19":
         from .wp04_replacement_observation import observe_motion_replacement
-        return observe_motion_replacement(native_state,(truth or {}).get("wp04MotionReplacement"),budget)
+        report=observe_motion_replacement(native_state,(truth or {}).get("wp04MotionReplacement"),budget)
+        enrolled=(truth or {}).get("wp04D19Enrollment")
+        if enrolled is not None:
+            from .wp04_d19_qualification import observe_d19_enrollment
+            report=observe_d19_enrollment(native_state,report,enrolled,budget)
+        return report
     extent = (1600, 2400)
     originals = {}
     for name in ("original-plate", "editable-mask", "semantic-mark-mask", "motion-mask", "edited-plate"):

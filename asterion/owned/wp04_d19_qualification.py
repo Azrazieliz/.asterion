@@ -1,0 +1,246 @@
+"""Normal D19 signed E04 stable mechanism replacement and actual K06 use."""
+from copy import deepcopy
+from dataclasses import replace
+
+from .checkpoint19_worked_fixtures import compile_worked_fixture
+from .checkpoint19_wp04_scenarios import bind_worked_request
+from .conformance import NativeIndependentInstrument, rational
+from .contracts import OwnedFault, digest
+from .independent_metrics import compile_instrument
+from .native_evaluation import observed_fingerprint
+from .native_experiments import resolve_observed
+from .wp04_d19_signed_replacement import valid_export
+
+SCHEMA="asterion.wp04.d19-signed-qualification/1"
+OUTPUT="wp04-worked-observation"
+ROOT="/conventional/"+OUTPUT
+WORKED={"new_executable_revision":"compatible_replacement","unchanged_motion_file":"receiver_unchanged",
+        "positions_velocities":"compatible_replacement","new_unfamiliar_motion":"unfamiliar_knowledge",
+        "incompatibility_rejection":"effects","immutable_receiver_during_consumption":"receiver_unchanged"}
+METRICS={key:"G01/D19/"+key for key in dict.fromkeys(WORKED.values())}
+EQUATIONS=("D19/retargeted_tip_metres","D19/retargeted_tip_velocity_metres_per_second")
+RAW_STAGES={"before":("predecessor","motion"),"after":("animation","motion"),"unfamiliar":("animation","unfamiliar"),
+            "adverse":("animation","motion"),"history":("predecessor","motion")}
+ATTACHMENTS=("before","after","unfamiliar","adverse")
+_KNOWN_PHASE={"numerator":1,"denominator":8}
+_KNOWN_TIME={"numerator":1,"denominator":4}
+_PINS=("namespace","revision","signedManifestChunk","closureDigest")
+
+
+def _fail(detail):
+    raise OwnedFault("incomplete_worked_fixture","D19 signed E04 compatibility: "+detail)
+
+
+def _sha(value):
+    return isinstance(value,str) and len(value)==64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _ref(step,pointer):
+    return {"observedStep":step,"pointer":pointer}
+
+
+def _scope(sources):
+    if not isinstance(sources,dict) or set(sources)!={"motion","unfamiliar","predecessor","animation"}:
+        _fail("exact original, unfamiliar, predecessor and successor source pins are required")
+    for role,record in sources.items():
+        fields=set(_PINS)|({"operation","lease","object"} if role in ("motion","unfamiliar") else set())
+        if (not isinstance(record,dict) or set(record)!=fields or any(not isinstance(value,str) or not value for value in record.values())
+                or not all(_sha(record[key]) for key in _PINS[1:])
+                or (role in ("motion","unfamiliar") and (not valid_export(record["operation"])
+                    or not record["object"].startswith(record["namespace"]+":")))):
+            _fail("one necessary source file or actual portable Motion mechanism was not pinned")
+    old,new=sources["predecessor"],sources["animation"]
+    if (old["namespace"]!=new["namespace"] or old["revision"]==new["revision"]
+            or len({new["namespace"],sources["motion"]["namespace"],sources["unfamiliar"]["namespace"]})!=3):
+        _fail("same-owner executable supersession and independently sourced unfamiliar Motion are required")
+
+
+def _assert(actual,relation,*,truth=None,literal=None):
+    return {"actual":actual,"relation":relation,**({"truth":truth} if truth is not None else {"literal":literal})}
+
+
+def _metric(observable,checks,policy,max_input_bytes):
+    identity=METRICS[observable]
+    descriptor={"operation":"evaluation.measure/"+identity,"export_policy":deepcopy(policy),"max_input_bytes":max_input_bytes,
+        "specification":{"schema":"asterion.independent-measurement/1","metric":identity,"measure":"assertions","kind":"exact",
+            "actual":ROOT,"truth":"/wp04D19Enrollment","maximumElements":4096,"maximumChecks":len(checks),"maximumLoss":0,
+            "checks":checks,"observationScope":"D19 actual standalone signed mechanism and true compatibility across exact unchanged Motion closures"}}
+    compile_instrument(descriptor)
+    return descriptor
+
+
+def build_d19_request(*,sources,attachments,operation,known,unfamiliar,reference,adverse_role,adverse_error,
+                       equation_tolerances,export_policy,max_input_bytes):
+    _scope(sources)
+    if not valid_export(operation) or not isinstance(attachments,dict) or set(attachments)!=set(ATTACHMENTS):
+        _fail("same stable export and one actual signed clip attachment per native dispatch transition are required")
+    for stage,attachment in attachments.items():
+        role=RAW_STAGES[stage][1]
+        pin=sources[role]
+        if (not isinstance(attachment,dict) or set(attachment)!={"method","namespace","revision","manifestChunk","policy"}
+                or attachment["method"]!="clipAttach" or any(attachment[key]!=pin[key] for key in ("namespace","revision"))
+                or attachment["manifestChunk"]!=pin["signedManifestChunk"] or not isinstance(attachment["policy"],dict)
+                or attachment["policy"].get("activeLease")!=pin["lease"]):
+            _fail("the exact original owner-issued motion authorization cannot change between receiver versions")
+    fields={"phase","time","role","driver","axis","point","translation","angleLimitRadians"}
+    if (not isinstance(known,dict) or not isinstance(unfamiliar,dict) or set(known)!=fields or set(unfamiliar)!=fields
+            or known["role"]!="hinge" or rational(known["phase"])!=rational(_KNOWN_PHASE)
+            or rational(known["time"])!=rational(_KNOWN_TIME)
+            or known["axis"]!=[0,0,1] or known["point"]!=[.4,0,0] or known["translation"]!=[0,0,0]
+            or rational(unfamiliar["time"])<0 or not 0<=rational(unfamiliar["phase"])<1):
+        _fail("the native evaluation must use the exact stipulated flap hinge geometry and independent novel scope")
+    if (not isinstance(adverse_role,str) or not adverse_role or adverse_role==known["role"]
+            or not isinstance(adverse_error,str) or not adverse_error.startswith("E_")
+            or adverse_error in {"E_PERMISSION","E_CONFLICT","E_AUTHORITY","E_UNAVAILABLE","E_CANCELLED","E_RESOURCE_EXHAUSTED"}):
+        _fail("the negative trial must reject actual incompatibility, not access or resources")
+    if (not isinstance(reference,dict) or set(reference)!={"maximumPositionError","maximumVelocityError","unfamiliar"}
+            or not isinstance(reference["unfamiliar"],dict) or rational(reference["unfamiliar"]["phase"])!=rational(unfamiliar["phase"])
+            or reference["unfamiliar"]["role"]!=unfamiliar["role"]):
+        _fail("independently authored nonzero derivative and unfamiliar hinge references are required")
+    def query(role):
+        return [{"request":{"method":"nativeQuery","operation":"get","kind":"objects","id":sources[role]["object"],"limit":1}}]
+    stages={"clip":query("motion"),"other-clip":query("unfamiliar")}
+    for stage,(_,role) in RAW_STAGES.items():
+        actual="other-clip" if role=="unfamiliar" else "clip"
+        attach="d19-attach-"+("before" if stage=="history" else stage)
+        scope=dict(operation=sources[role]["operation"],object=_ref(actual,"/records/0/id"),
+                   **{key:_ref(attach,"/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")})
+        inputs={**deepcopy(unfamiliar if role=="unfamiliar" else known),"motion":scope}
+        for key in ("phase","time"):
+            clock=rational(inputs[key])
+            inputs[key]={"numerator":clock.numerator,"denominator":clock.denominator}
+        row={"request":{"method":"nativeInvoke","operation":operation,"inputs":inputs}}
+        if stage=="adverse":
+            inputs["role"]=adverse_role
+            row["expectedError"]=adverse_error
+        stages[stage]=[row]
+    request=bind_worked_request("D19",stages=stages,exports={},readers={},replacement_export=operation,
+                                d19_attachments=attachments)
+    request["wp04Qualification"]=SCHEMA
+    witness={"pointers":{stage:"/result" for stage in RAW_STAGES if stage!="adverse"},
+             "phase":deepcopy(_KNOWN_PHASE),"role":"hinge",**deepcopy(reference)}
+    enrolled={"sources":deepcopy(sources),"scope":{role:{key:pin[key] for key in _PINS} for role,pin in sources.items()},
+              "operation":operation,"adverseError":adverse_error,"adverseRole":adverse_role,
+              "adverseTemplate":deepcopy(stages["adverse"][0]["request"]),
+              "positionTolerance":reference["maximumPositionError"],"velocityTolerance":reference["maximumVelocityError"]}
+    checks={
+        "compatible_replacement":[_assert("/actualSignedMechanismReplacement/actualNativeDispatchComparisons","equal",literal=4),
+                                  _assert("/actualSignedOperation","equal",truth="/operation"),
+                                  _assert("/positionError","less-or-equal",truth="/positionTolerance"),
+                                  _assert("/velocityError","less-or-equal",truth="/velocityTolerance")],
+        "receiver_unchanged":[_assert("/actualNativeSignedScope","equal",truth="/scope"),
+                              _assert("/actualPredecessorReplayUnchanged","equal",literal=True)],
+        "unfamiliar_knowledge":[_assert("/actualUnfamiliarMotionExercised","equal",literal=True),
+                               _assert("/actualUnfamiliarSource","equal",truth="/scope/unfamiliar")],
+        "effects":[_assert("/actualAdverseRejection","equal",truth="/adverseError"),
+                   _assert("/actualRejectedIncompatibleRole","equal",truth="/adverseRole")]}
+    instruments=[_metric(observable,rows,export_policy,max_input_bytes) for observable,rows in checks.items()]
+    equations=compile_worked_fixture("D19",selectors={name:ROOT+"/"+name for name in
+        ("retargeted_tip_metres","retargeted_tip_velocity_metres_per_second")},tolerances=equation_tolerances,
+        export_policy=export_policy,max_input_bytes=max_input_bytes,maximum_elements=64,maximum_checks=2)
+    return {"schema":SCHEMA,"request":request,"truth":{"wp04MotionReplacement":witness,"wp04D19Enrollment":enrolled,
+            **equations["protectedTruth"]},"independent_measurements":[*instruments,*equations["independent_measurements"]]}
+
+
+def observe_d19_enrollment(native,report,enrolled,budget):
+    sources=enrolled["sources"]
+    _scope(sources)
+    steps=native["steps"]
+    witnesses=steps["d19-signed-replacement"]
+    signed=witnesses["result"]
+    closure_pins={}
+    if (witnesses["observation"].get("operation")!="independent_signed_export_replacement"
+            or signed["operation"]!=enrolled["operation"] or not report.get("actualSignedMechanismReplacement")):
+        _fail("native dispatch must belong to both independently reopened versions of the unchanged portable export")
+    for role,expected in sources.items():
+        closure=native["receiversBefore"][role]
+        pin=closure_pins[role]={key:closure[key] for key in _PINS}
+        if (any(pin[key]!=expected[key] for key in _PINS) or closure.get("authority")!="authorized-for-observation"
+                or closure.get("materialized") is not True):
+            _fail("every participating signed K06/E04 closure must remain exactly materialized")
+        if role in {"animation","predecessor"}:
+            reopened=signed["active" if role=="animation" else "predecessor"]
+            if any(reopened[key]!=pin[key] for key in ("namespace","revision","signedManifestChunk")):
+                _fail("actual invoked body has the wrong independently authenticated owner revision")
+    actual_sources={}
+    rejected_role=None
+    for stage,(role,clip) in RAW_STAGES.items():
+        budget.charge(work=64)
+        source,receiver=sources[clip],sources[role]
+        if stage=="history":
+            attach=steps["d19-attach-before"]
+        else:
+            attach=steps["d19-attach-"+stage]
+        admitted=attach["result"]
+        if (attach["observation"].get("operation")!="clipAttach" or admitted.get("attached") is not True
+                or admitted.get("receiverUnchanged") is not True or admitted.get("lease")!=source["lease"]
+                or any(admitted.get(key)!=source[key] for key in ("namespace","revision"))
+                or admitted.get("recipient")!={key:receiver[key] for key in ("namespace","revision")}):
+            _fail("the exact actual leased Motion source was not attached to this receiving edition")
+        if stage=="adverse":
+            rejected=steps[stage]["observation"]
+            resolved=resolve_observed(enrolled["adverseTemplate"],steps,budget)
+            rejected_role=resolved["inputs"]["role"]
+            if (rejected_role!=enrolled["adverseRole"] or digest(resolved)!=rejected.get("requestDigest")
+                    or rejected.get("actualNativeDispatch") is not True or rejected.get("nativeRequestMethod")!="nativeInvoke"
+                    or rejected.get("actualCode")!=enrolled["adverseError"] or
+                    rejected.get("sourceNamespace")!=receiver["namespace"] or rejected.get("sourceRevision")!=receiver["revision"]
+                    or not _sha(rejected.get("requestDigest"))):
+                _fail("the incompatible role must reach actual native dispatch rather than local scope rejection")
+            continue
+        envelope=steps[stage]["result"]
+        consumed=[row for row in envelope["dependencies"] if isinstance(row,dict) and row.get("object")==source["object"]
+                  and row.get("operation")==source["operation"] and row.get("consumerRevision")==receiver["revision"]]
+        actual=envelope["result"]["source"]
+        if (len(consumed)!=1 or any(consumed[0].get(key)!=source[key] for key in ("namespace","revision","lease"))
+                or consumed[0].get("generation")!=admitted.get("generation")
+                or consumed[0].get("lease_epoch")!=admitted.get("lease_epoch")
+                or any(actual.get(key)!=source[key] for key in ("namespace","revision","object","lease"))):
+            _fail("rebound Motion output must match the one exact genuine native lease receipt")
+        actual_sources[stage]={key:closure_pins[clip][key] for key in _PINS}
+    actual_after=steps["after"]["result"]["result"]
+    return report|{"actualNativeSignedScope":closure_pins,"actualSignedOperation":signed["operation"],
+        "actualUnfamiliarSource":actual_sources["unfamiliar"],"actualRejectedIncompatibleRole":rejected_role,
+        "retargeted_tip_metres":actual_after["position"],
+        "retargeted_tip_velocity_metres_per_second":actual_after["velocity"]}
+
+
+def seal_d19_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
+    metrics=set(METRICS.values())|set(EQUATIONS)
+    if (compiled.get("schema")!=SCHEMA or not evidence or
+            not all(isinstance(value,str) and value for value in (identity,independent_group,stratum))
+            or set(instruments)!=metrics):
+        _fail("independently signed scoped native input and all exact authored evaluators must actually enroll")
+    def binding(identity):
+        instance=instruments[identity]
+        if not isinstance(instance,NativeIndependentInstrument) or instance.metric!=identity:
+            _fail("an independently signed native measurement is unavailable")
+        return {"identity":identity,"owner":instance.owner,"revision":instance.revision,"kind":"exact"}
+    task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile="E04",
+              request=compiled["request"],truth=compiled["truth"])
+    row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
+    row.update(gate="G01",fixtures=["D19"],observables=list(METRICS),workedObservations={"D19":dict(WORKED)},
+               workedEquations=list(EQUATIONS),annexClauses=list(annex_clauses),
+               instruments={key:binding(instrument) for key,instrument in (METRICS|{eq:eq for eq in EQUATIONS}).items()},
+               requestDigest=observed_fingerprint(task["request"],budget),truthDigest=observed_fingerprint(task["truth"],budget))
+    return row,task
+
+
+def d19_measurement_input(task,frozen,observed):
+    if (frozen["profile"]!="E04" or frozen["gate"]!="G01" or frozen.get("fixtures")!=["D19"]
+            or frozen.get("workedObservations")!={"D19":WORKED} or frozen.get("workedEquations")!=list(EQUATIONS)
+            or set(frozen.get("observables",()))!=set(METRICS)
+            or any(frozen["instruments"].get(key,{}).get("identity")!=metric or frozen["instruments"][key]["kind"]!="exact"
+                   for key,metric in (METRICS|{eq:eq for eq in EQUATIONS}).items())):
+        _fail("a compact D19 signed replacement instrument cannot imply unobserved G01 strata")
+    report=observed.conventional.get(OUTPUT)
+    if not isinstance(report,dict) or not report.get("actualNativeSignedScope") or not report.get("actualUnfamiliarSource"):
+        _fail("independently observed exact old/new E04 and original/unfamiliar K06 actual compatibility is absent")
+    scoped={**task,"request":{"qualification":SCHEMA,"fullRequestDigest":frozen["requestDigest"],
+                             "fullTruthDigest":frozen["truthDigest"]},
+            "truth":{"worked":task["truth"]["worked"],
+                     "wp04D19Enrollment":{key:value for key,value in task["truth"]["wp04D19Enrollment"].items()
+                                           if key not in {"adverseTemplate","sources"}}}}
+    compact=replace(observed,native_state={key:observed.native_state[key] for key in ("files","experiment")},
+                    conventional={OUTPUT:report})
+    return scoped,compact
