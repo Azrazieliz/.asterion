@@ -3296,6 +3296,7 @@
       "source_line": 731,
       "state": "source-reconciled-partial",
       "sources": [
+        "asterion/knowledge_character_metric_surface.py",
         "native/src/owned_character_membership_attach.rs",
         "native/src/owned_character_membership_subfacets.rs",
         "asterion/knowledge_articulated_projection.py",
@@ -3330,6 +3331,7 @@
       "key": "K01.2@731",
       "runtime_verified": false,
       "connected_source_changes": [
+        "Separate signed measured K01 form/pose captures can produce a first-hit-checked closed native mesh; this path does not produce anatomy semantics, rig, materials or appearance on its own.",
         "C19-RESUME-18",
         "C19-RESUME-30",
         "C19-RESUME-39",
@@ -3450,6 +3452,7 @@
       "source_line": 734,
       "state": "source-reconciled-partial",
       "sources": [
+        "asterion/knowledge_character_metric_surface.py",
         "asterion/knowledge_character_occlusion.py",
         "asterion/knowledge_character_plate_fit.py",
         "asterion/knowledge_articulated_projection.py",
@@ -3497,6 +3500,7 @@
       "key": "K01.5@734",
       "runtime_verified": false,
       "connected_source_changes": [
+        "K01 consumes exact original metric captures through the shared E03 fitter and independent first-hit and closed topology checks. Arbitrary unmatched or unobserved anatomy is not closed.",
         "C19-RESUME-13",
         "C19-RESUME-30",
         "C19-RESUME-39",
@@ -4530,6 +4534,7 @@
       "source_line": 752,
       "state": "source-reconciled-partial",
       "sources": [
+        "native/src/owned_poisson_extract.rs",
         "asterion/knowledge_character_isolation.py",
         "asterion/knowledge_geometry.py",
         "asterion/owned/executable_providers.py",
@@ -4576,6 +4581,7 @@
       "key": "E03.1@752",
       "runtime_verified": false,
       "connected_source_changes": [
+        "Explicit independent original depth partitions now gate closed extraction and the independently reopened final GLB component even after editable surface preparation. General perceptual and empirical acceptance remain open.",
         "C19-RESUME-19",
         "C19-RESUME-44",
         "C19-FINAL-10"

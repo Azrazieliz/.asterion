@@ -355,9 +355,9 @@ fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&
 #[path="owned_surface_attribute_refinement.rs"]mod split_attribute_refinement;
 
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,&Value::Null,b,c)
+    verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,&Value::Null,&Value::Null,b,c)
 }
-pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,trim:&Value,decoded_cap:&Value,
+pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,closed_depth:&Value,trim:&Value,decoded_cap:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
@@ -383,6 +383,19 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 b.charge(16,c)?;b.reserve(128)?;
                 let id=row["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: open-depth component binding")?;
                 if depth_rows.insert(id,row).is_some(){return Err("E_BINDING: repeated final open-depth component".into());}
+            }
+        }
+        let mut closed_depth_rows=BTreeMap::new();
+        if !closed_depth.is_null(){
+            if closed_depth["schema"]!="asterion.closed-depth-export-evidence/1"||expected["lengthUnit"]!="m"{
+                return Err("E_TYPE: original closed-depth verification requires the retained metric witness".into());
+            }
+            for row in array(&closed_depth["components"])?{
+                b.charge(16,c)?;b.reserve(128)?;
+                let id=row["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: closed-depth component binding")?;
+                if depth_rows.contains_key(id)||closed_depth_rows.insert(id,row).is_some(){
+                    return Err("E_BINDING: repeated final depth component record".into());
+                }
             }
         }
         let mut trim_pending=!trim.is_null();
@@ -568,6 +581,16 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
                 result
             }else{Value::Null};
+            let closed_depth_observation=if let Some(row)=closed_depth_rows.remove(component_id){
+                b.with_live_scope(|b|{
+                    b.reserve(bytes(mesh.faces.len(),std::mem::size_of::<[[f64;3];3]>())?)?;
+                    let mut triangles=Vec::new();triangles.try_reserve_exact(mesh.faces.len())?;
+                    for face in &mesh.faces{
+                        b.charge(9,c)?;triangles.push(face.vertices.map(|i|mesh.vertices[i].position));
+                    }
+                    crate::owned_poisson::observe_reopened_closed_depth(row,&triangles,b,c)
+                })?
+            }else{Value::Null};
             let trim_observation=if trim_pending&&component["id"]==trim["component"]{
                 let mut proof=crate::owned_surface_edit::verify_reopened_trim(trim,component,positions,&indices,b,c)?;
                 if let Some(normal)=crate::owned_surface_edit::verify_decoded_cut_normals(trim,component,positions,
@@ -594,9 +617,10 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted an open-depth witness component".into());}
+        if !closed_depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted a closed-depth witness component".into());}
         if trim_pending{return Err("E_BINDING: actual decoded scene omitted the authorized trim component".into());}
         // Skeleton hierarchy and bind matrices remain actual conventional
         // data; they are not satisfied by a native metadata copy alone.

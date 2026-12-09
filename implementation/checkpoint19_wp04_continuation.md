@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 02:34 UTC)
+## Current source continuation (2026-12-09 03:08 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the following source additions: `57a6847096c6dddfdce9529b794e2b21c3bd1e95`.
+checkpoint before the following source additions: `bea6884398cb0112cd168a9aa58f820948763e6d`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -4629,3 +4629,12 @@ route; no canonical facts are written and no arbitrary unseen anatomy
 is claimed. The compiled closure fixture rejects unauthorized sources,
 mutable revisions and aggregate overread. Product and fixtures were not
 executed.
+
+
+The explicit E03 original-depth profile now also requires independent
+verification of the actual final reopened GLB component, after
+remeshing, atlas construction and conventional quantization. This
+comparison reuses the admitted original held-out rays rather than
+rereading or refitting their captures. It does not claim cross-component
+optical, artistic or device parity. Ordinary targeted revisions do not
+relabel past reconstruction evidence as fresh independent evidence.

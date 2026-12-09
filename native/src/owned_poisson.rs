@@ -299,7 +299,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             .and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual open depth reconstruction workspace")?
     }else{p.workspace(input)?};
     b.reserve(workspace)?;
-    let result=(||->Result<Value>{let mut output=asset.clone();let mut reports=Vec::new();let mut open_evidence=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
+    let result=(||->Result<Value>{let mut output=asset.clone();let mut reports=Vec::new();let mut open_evidence=Vec::new();let mut closed_evidence=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
         for row in rows{b.charge(1,c)?;let component=label(&row["component"],&p)?;if !used.insert(component.clone()){return Err("E_SCOPE: solid component was requested twice".into());}
             let selected=originals.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: solid replacement requires one actual named native component".into());}
             let(index,original)=selected[0];if !array(&original["weights"])?.is_empty()||!array(&original["joint_indices"])?.is_empty(){return Err("E_UNSUPPORTED: reconstructing an already bound skin requires its explicit skin-transfer fit".into());}
@@ -380,6 +380,12 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 .ok_or("E_INVARIANT: actual reconstructed component ownership")?;
             if open{open_evidence.push(extracted.get_mut("exportEvidence").map(Value::take)
                 .ok_or("E_INVARIANT: exact open reconstruction witness ownership")?);}
+            if !open&&p.closed_heldout_first_hit_sigma.is_some(){
+                let mut witness=extracted.get_mut("closedDepthWitness").map(Value::take)
+                    .filter(Value::is_object).ok_or("E_INVARIANT: exact closed reconstruction witness ownership")?;
+                witness["component"]=json!(component);
+                closed_evidence.push(witness);
+            }
             let requirements_rows=output["surfaceConstruction"]["components"].as_array_mut().ok_or("E_TYPE: existing operative surface requirements")?;
             let wanted=requirements_rows.iter_mut().filter(|r|r["component"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if wanted.len()!=1{return Err("E_SCOPE: reconstructed topology target must replace exactly its own component requirements".into());}
             *wanted.into_iter().next().ok_or("E_INVARIANT: native solid requirements")?=requirements;
@@ -398,7 +404,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
         let unconsumed=(0..array(sources)?.len()).filter(|i|!consumed.contains(i)).collect::<Vec<_>>();
         let mut result=json!({"state":"reconstructed","asset":null,"components":null,"method":if open_only{"registered-open-depth-patches"}else if rows.iter().any(|v|v["mode"]=="open-depth-patch"){
                 "per-component-closed-solid-or-open-depth-patch"}else{"weighted-screened-poisson-conforming-FEM"},"unconsumedDepthSources":unconsumed,
-            "openDepthEvidence":null,
+            "openDepthEvidence":null,"closedDepthEvidence":null,
             "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"});
         result["asset"]=output;
         result["components"]=Value::Array(reports);
@@ -407,8 +413,16 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             witness["components"]=Value::Array(open_evidence);
             result["openDepthEvidence"]=witness;
         }
+        if !closed_evidence.is_empty(){
+            result["closedDepthEvidence"]=json!({"schema":"asterion.closed-depth-export-evidence/1","components":null});
+            result["closedDepthEvidence"]["components"]=Value::Array(closed_evidence);
+        }
         Ok(result)
     })();b.live_bytes=baseline;if let Ok(v)=&result{let n=crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;}result
+}
+
+pub(crate) fn observe_reopened_closed_depth(witness:&Value,triangles:&[[Point;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    extract::observe_reopened_depth(witness,triangles,b,c)
 }
 
 
