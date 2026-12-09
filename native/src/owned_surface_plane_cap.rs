@@ -52,7 +52,7 @@ fn meets(a:Flat,z:Flat,p:Flat,q:Flat,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     Ok(opposite(d,e)&&opposite(f,g)||d==Ordering::Equal&&between(a,z,p)||e==Ordering::Equal&&between(a,z,q)
         ||f==Ordering::Equal&&between(p,q,a)||g==Ordering::Equal&&between(p,q,z))
 }
-fn triangulate(points:&[Flat],b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
+pub(crate) fn triangulate(points:&[Flat],b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
     let n=points.len();
     if n<3{return Err("E_TOPOLOGY: at least three distinct cap boundary vertices".into());}
     for i in 0..n{

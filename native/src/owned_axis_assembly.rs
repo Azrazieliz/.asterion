@@ -23,14 +23,16 @@ struct Frame{origin:V3,u:V3,v:V3,axis:V3}
 impl Frame{
     fn apply(&self,p:V3)->V3{add(self.origin,add(scale(self.u,p[0]),add(scale(self.v,p[1]),scale(self.axis,p[2]))))}
 }
-struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>}
+#[path="owned_rational_profile_loft.rs"]mod rational_loft;
+struct PathChart{parameters:Vec<f64>,heights:Vec<f64>,closed:bool,bounds:[[f64;2];2],ring_size:usize,accuracy:Value}
+struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>,axial:Option<(usize,f64)>,profile:Option<PathChart>}
 fn quad(part:&mut MetricPart,a:usize,z:usize,q:usize,w:usize,label:&'static str){
     part.faces.push(([a,z,q],label));
     part.faces.push(([a,q,w],label));
 }
 fn cuboid(dimensions:V3,center:V3)->Result<MetricPart>{
     if dimensions.into_iter().any(|d|d<=0.){return Err("E_RANGE: positive authored rectangular section".into());}
-    let mut part=MetricPart{vertices:Vec::with_capacity(8),faces:Vec::with_capacity(12),axial:None};
+    let mut part=MetricPart{vertices:Vec::with_capacity(8),faces:Vec::with_capacity(12),axial:None,profile:None};
     for p in [[-1.,-1.,-1.],[1.,-1.,-1.],[1.,1.,-1.],[-1.,1.,-1.],
               [-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]]{
         part.vertices.push(std::array::from_fn(|i|center[i]+p[i]*dimensions[i]*0.5));
@@ -46,7 +48,7 @@ fn sleeve(outer:f64,inner:Option<f64>,z0:f64,z1:f64,n:usize,b:&mut Budget,c:&Ato
     // vertex radius. Its polygon therefore circumscribes the requested circle.
     let bore=inner.map(|r|r/libm::cos(std::f64::consts::PI/n as f64));
     if bore.is_some_and(|r|!r.is_finite()||r>=outer){return Err("E_RANGE: actual finite bearing wall thickness".into());}
-    let mut part=MetricPart{vertices:Vec::with_capacity(4*n+2),faces:Vec::with_capacity(8*n),axial:Some((n,outer))};
+    let mut part=MetricPart{vertices:Vec::with_capacity(4*n+2),faces:Vec::with_capacity(8*n),axial:Some((n,outer)),profile:None};
     for (r,z) in [(outer,z0),(outer,z1),(bore.unwrap_or(0.),z0),(bore.unwrap_or(0.),z1)]{
         if r==0.{continue;}
         for k in 0..n{
@@ -76,7 +78,25 @@ fn sleeve(outer:f64,inner:Option<f64>,z0:f64,z1:f64,n:usize,b:&mut Budget,c:&Ato
 // seam shares the same welded positional IDs, while only the two sides of the
 // unwrapped axial cut intentionally have different UV IDs.
 fn authored_uv(index:usize,face:[usize;3],role:&str,points:&[V3],axial:Option<(usize,f64)>,
-               vertex:usize,k:usize)->Result<(usize,bool,[f64;2])>{
+               profile:Option<&PathChart>,vertex:usize,k:usize)->Result<(usize,bool,[f64;2])>{
+    if let Some(chart)=profile{
+        let last=chart.heights[chart.heights.len()-1];
+        let first=chart.heights[0];let ring=chart.ring_size;
+        if role=="rational-profile-side"{
+            let wrap=chart.closed&&vertex%ring==0&&face.iter().any(|id|id%ring==ring-1);
+            let u=if wrap{1.}else{chart.parameters[vertex%ring]};
+            let v=(chart.heights[vertex/ring]-first)/(last-first);
+            return Ok((0,wrap,[u,v]));
+        }
+        let [x,y,_]=points[vertex];let [lo,hi]=chart.bounds;
+        let (u,v)=((x-lo[0])/(hi[0]-lo[0]),(y-lo[1])/(hi[1]-lo[1]));
+        if !u.is_finite()||!v.is_finite(){return Err("E_UV: actual metric loft cap has no finite two-dimensional chart".into());}
+        return match role{
+            "rational-profile-start-cap"=>Ok((1,false,[u,1.-v])),
+            "rational-profile-end-cap"=>Ok((2,false,[u,v])),
+            _=>Err("E_BINDING: known native rational profile chart role".into())
+        };
+    }
     if let Some((n,radius))=axial{
         let match_chart=match role{
             "outer-wall"=>0,"bore-wall"=>1,"base-annular-ring"|"shaft-base"=>2,
@@ -115,7 +135,7 @@ fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool
         let normal=unit(cross(sub(local[1],local[0]),sub(local[2],local[0])))?;
         let first=vertices.len();
         for (k,&index) in indices.iter().enumerate(){
-            let (chart,wrap,coordinate)=authored_uv(i,indices,label,&part.vertices,part.axial,index,k)?;
+            let (chart,wrap,coordinate)=authored_uv(i,indices,label,&part.vertices,part.axial,part.profile.as_ref(),index,k)?;
             let id=atlas_ids.len();
             chart_ids.push(*atlas_ids.entry((chart,index,wrap)).or_insert(id));
             vertices.push(local[k]);normals.push(normal);topology.push(index);
@@ -129,7 +149,7 @@ fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool
     }else{(json!([]),json!([]))};
     Ok(json!({"id":id,"material":material,"vertices":vertices,"normals":normals,"triangles":faces,
         "uv":uv,"uvVertices":chart_ids,"topologyVertices":topology,"faceLabels":labels,"weights":w,"joint_indices":ji,
-        "attachedToHinge":attached,"editableChartMethod":"continuous-section-atlas-with-metric-seam-aliases"}))
+        "attachedToHinge":attached,"profileTessellation":part.profile.map(|p|p.accuracy),"editableChartMethod":"continuous-section-atlas-with-metric-seam-aliases"}))
 }
 
 pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -158,7 +178,7 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
             if attached{attached_count+=1;}
             if material>=materials.len(){return Err("E_BINDING: authored assembly material index outside asset".into());}
             let shape=row["shape"].as_str().ok_or("E_TYPE: actual metric part constructor")?;
-            let reservation=if shape=="box"{12usize}else{
+            let reservation=if shape=="box"{12usize}else if shape=="rational-loft"{0}else{
                 let n=cap(row,"segments")?;
                 if n>max_segments||n>max_faces/8{return Err("E_LIMIT: actual requested sectional facet count".into());}
                 n.checked_mul(8).ok_or("E_LIMIT: actual sectional face extent")?
@@ -166,6 +186,7 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
             b.reserve(u64::try_from(reservation)?.checked_mul(192).ok_or("E_LIMIT: temporary source assembly buffers")?)?;
             let part=match shape{
                 "box"=>cuboid(vector(&row["dimensionsMetres"])?,vector(&row["centerMetres"])?)?,
+                "rational-loft"=>rational_loft::construct(row,max_faces.saturating_sub(counters),b,c)?,
                 "sleeve"=>sleeve(positive(&row["outerRadiusMetres"])?,Some(positive(&row["innerRadiusMetres"])?),
                     number(&row["startMetres"])?,number(&row["endMetres"])?,cap(row,"segments")?,b,c)?,
                 "shaft"=>sleeve(positive(&row["radiusMetres"])?,None,number(&row["startMetres"])?,number(&row["endMetres"])?,

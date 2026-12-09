@@ -9,7 +9,7 @@ from .geometry_surface_native import surface_policy
 from .production_native import native_invocation,native_result,uuid_functions
 
 
-_METRIC_AXES={"box":{"length":("dimensionsMetres",0),"width":("dimensionsMetres",1),"thickness":("dimensionsMetres",2)},
+_METRIC_AXES={"rational-loft":{},"box":{"length":("dimensionsMetres",0),"width":("dimensionsMetres",1),"thickness":("dimensionsMetres",2)},
               "shaft":{"radius":("radiusMetres",None),"start":("startMetres",None),"end":("endMetres",None)},
               "sleeve":{"outsideRadius":("outerRadiusMetres",None),"boreRadius":("innerRadiusMetres",None),
                         "start":("startMetres",None),"end":("endMetres",None)}}
@@ -41,7 +41,7 @@ def enrolled_axis_assemblies(value,limits):
                 fail()
             parts[part["id"]]=(index,part)
         controls=row["controls"]
-        if not isinstance(controls,list) or not 1<=len(controls)<=3*len(parts):
+        if not isinstance(controls,list) or len(controls)>3*len(parts):
             fail()
         destinations=set()
         ids=set()

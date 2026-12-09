@@ -8,6 +8,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 type Point=[f64;3];
 type Edge=[u64;2];
 #[path="owned_surface_plane_cap.rs"]mod plane_cap;
+pub(crate) use plane_cap::triangulate as triangulate_simple_metric_cap;
 #[path="owned_surface_cap_fit.rs"]mod cap_fit;
 #[path="owned_surface_convex_trim.rs"]mod convex_trim;
 pub(super) use convex_trim::{apply_convex,verify_reopened_convex};

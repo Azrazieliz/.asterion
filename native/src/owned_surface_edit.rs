@@ -11,6 +11,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_semantic_refinement.rs"]mod semantic_refinement;
 #[path="owned_surface_boundary_weld.rs"]mod boundary_weld;
 #[path="owned_surface_halfspace_trim.rs"]mod halfspace_trim;
+pub(crate) use halfspace_trim::triangulate_simple_metric_cap;
 #[path="owned_surface_contained_void.rs"]mod contained_void;
 
 pub(crate) fn inspect_closed_topology(faces:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<[usize;3]>{
