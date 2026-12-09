@@ -287,6 +287,13 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_SCOPE: source correspondence queries require an actual enrolled attached body".into());
     }
     let attachment=policy.get("bodyAttachment").filter(|v|!v.is_null());
+    let pose=request["sampleAttachedBodyPose"]==true;
+    if pose&&(!attach||attachment.is_none_or(|v|v["poseObservation"].is_null())||
+        request["retainedBodyAttachment"]["poseObservation"].is_null()||
+        request["attachedBodySamples"].as_array().is_none_or(Vec::is_empty))||
+        !pose&&!request["retainedBodyAttachment"]["poseObservation"].is_null(){
+        return Err("E_SCOPE: exact separately enrolled alternate pose and actual attached body samples".into());
+    }
     if attach&&(attachment.is_none()||occlusion_scope.is_none()||request["retainedBodyAttachment"].is_null())||
         !attach&&!request["retainedBodyAttachment"].is_null(){
         return Err("E_SCOPE: separately enrolled actual retained measured body and hidden patch".into());

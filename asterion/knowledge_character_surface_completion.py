@@ -6,7 +6,7 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -151,6 +151,16 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 G(V("found"),"/records"),"exact-independent-owned-native-reference-surface"),C(0)),"/value")),
         ],Call("completion.attach-reference",reference_record,request))
     attach=Q("eq",G(request,"/attachToIndependentBody",C(False)),C(True))
+    pose_requested=Q("eq",G(request,"/sampleAttachedBodyPose",C(False)),C(True))
+    pose_observation=C(None)
+    if attached_pose is not None:
+        pinned_pose=C(attached_pose)
+        pose_observation=L([
+            ("foundPose",{"op":"native.query","request":scoped_request(pinned_pose,operation=const("get"),kind=const("objects"),
+                id=get(pinned_pose,"/object"),pointer=const("/payload"))}),
+            ("poseObservation",G(At(Require(Both(G(V("foundPose"),"/complete"),Q("eq",Len(G(V("foundPose"),"/records")),C(1))),
+                G(V("foundPose"),"/records"),"exact-independent-heldout-attached-body-pose"),C(0)),"/value")),
+        ],V("poseObservation"))
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -170,7 +180,9 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 ("/exactSeamJoinedBody" if scope["bodySurface"]=="exact-measured-seam" else ""))),
             ("exactBody",Require(Q("eq",{"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":candidate},
                 C(scope["candidateDigest"])),candidate,"exact-original-measured-body-candidate-bytes")),
-        ],R(component=C(scope["component"]),evidenceRoot=C(scope["evidenceRoot"]),candidate=V("exactBody")))
+        ],R(component=C(scope["component"]),evidenceRoot=C(scope["evidenceRoot"]),candidate=V("exactBody"),
+            poseObservation=T(pose_requested,Require(C(attached_pose is not None),pose_observation,
+                "enrolled-independent-alternate-pose-not-caller-coordinates"),C(None))))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
@@ -377,6 +389,7 @@ def install_surface_completion(assembly, character, authorized):
                 proved["minimumIndependentAlignmentCaptures"]=captures
             policy["shapeReference"][field]={"schema":schema,**proved}
     body_handle=None
+    pose_handle=None
     attachment=source.get("bodyAttachment")
     if attachment is not None:
         schema="asterion.character-hidden-body-attachment-policy/1"
@@ -413,5 +426,35 @@ def install_surface_completion(assembly, character, authorized):
         body_handle={k:handle[k] for k in required+optional if handle.get(k) is not None}
         policy["bodyAttachment"]={k:attachment[k] for k in ("schema","evidenceRoot","characterForm","component","bodySurface",*pins)}
         policy["bodyAttachment"]["geometry"]=bounded
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle),
+        pose=attachment.get("poseObservation")
+        if pose is not None:
+            pose_schema="asterion.character-attached-body-pose-policy/1"
+            pose_pins=("sourceMediaSha256","registeredPoseSha256","observationDigest")
+            pose_witness=pose.get("witness") if isinstance(pose,dict) else None
+            pose_root=pose.get("evidenceRoot") if isinstance(pose,dict) else None
+            capture_pins=policy.get("hiddenTexture",{}).get("capturePins",{})
+            source_roots=set(evidence)|set(capture_pins)|{root,occlusion["evidenceRoot"],
+                occlusion["originalDepthRoot"],policy.get("shapeReference",{}).get("evidenceRoot")}
+            source_digests={occlusion["sha256"]}
+            for capture_pin in capture_pins.values():
+                for channel in ("color","depth"):
+                    source_roots.add(capture_pin[channel]["sourceRoot"])
+                    source_digests.add(capture_pin[channel]["sha256"])
+            if (not isinstance(pose,dict) or pose.get("schema")!=pose_schema or not isinstance(pose_root,str)
+                    or pose_root not in authorized or pose_root in source_roots
+                    or any(not isinstance(pose.get(k),str) or len(pose[k])!=64
+                        or any(v not in "0123456789abcdef" for v in pose[k]) for k in pose_pins)
+                    or pose["registeredPoseSha256"]==attachment["registeredPoseSha256"]
+                    or pose["sourceMediaSha256"] in source_digests
+                    or not isinstance(pose_witness,dict) or any(not isinstance(pose_witness.get(k),str) or not pose_witness[k] for k in required)
+                    or pose_witness["revision"]=="self"
+                    or not pose_witness["object"].startswith(pose_witness["namespace"]+":")):
+                fail("unscoped_character_attached_body_pose","Enroll a distinct original measured alternate pose of this retained rest body")
+            error=finite(pose.get("maximumPositionErrorMetres"))
+            if not 0<error:
+                fail("invalid_character_attached_body_pose","Require an independently calibrated positive pose measurement error bound")
+            pose_handle={k:pose_witness[k] for k in required+optional if pose_witness.get(k) is not None}
+            policy["bodyAttachment"]["poseObservation"]={k:pose[k] for k in ("schema","evidenceRoot",*pose_pins)}
+            policy["bodyAttachment"]["poseObservation"]["maximumPositionErrorMetres"]=error
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

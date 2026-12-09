@@ -9,6 +9,7 @@ use crate::{native_geometry::{orientation_2d,Bvh,RationalPlane,RationalVertex},o
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_exact_body_seam.rs"]mod exact_seam;
+#[path="owned_character_attached_pose.rs"]mod attached_pose;
 
 struct Settings{parts:usize,vertices:usize,faces:usize,outputs:usize,pairs:usize,conflicts:usize}
 impl Settings {
@@ -1165,7 +1166,7 @@ fn weighted_source<const N:usize>(weights:[Range;3],corners:[[Range;N];3])->Resu
 }
 
 fn attached_body_samples(assembled:&Value,pieces:&[Piece],patch:&Value,samples:&Value,maximum:usize,
-    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    pose:Option<&attached_pose::Observation<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let rows=samples.as_array().filter(|r|r.len()<=maximum)
         .ok_or("E_LIMIT: admitted attached Character source locator count")?;
     if rows.is_empty(){return Ok(json!([]));}
@@ -1264,6 +1265,10 @@ fn attached_body_samples(assembled:&Value,pieces:&[Piece],patch:&Value,samples:&
                 let rgb=[tuple::<3>(&colors[a])?,tuple::<3>(&colors[z])?,tuple::<3>(&colors[q])?];
                 sample["linearDiffuseBounds"]=json!(weighted_source(source_weights,rgb.map(|v|v.map(Range::exact)))?);
             }
+        }
+        if let Some(pose)=pose{
+            let ids=[count(&triangle[0])?,count(&triangle[1])?,count(&triangle[2])?];
+            sample["alternatePose"]=pose.sample(i,face,ids,coordinate,child,is_inferred)?;
         }
         result.push(sample);
     }
@@ -1376,7 +1381,13 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             "canonicalMutation":false});
         if let Some(requested)=sampled{
             let maximum=size(&limits["maximumSourceFaces"])?;
-            let found=attached_body_samples(&assembled,&pieces,patch,requested,maximum,b,c)?;
+            let found=b.with_live_scope(|b|{
+                let pose=if request["sampleAttachedBodyPose"]==true{
+                    Some(attached_pose::Observation::read(&retained["poseObservation"],grant,request,mesh,&pieces,&assembled,b,c)?)
+                }else{None};
+                attached_body_samples(&assembled,&pieces,patch,requested,maximum,pose.as_ref(),b,c)
+            })?;
+            b.reserve(crate::native_program::value_bytes(&found,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             assembled["attachedBodySamples"]=found;
         }
         assembled["combinedMaterialAndRigVerified"]=json!(false);
@@ -1559,6 +1570,40 @@ mod tests{
         assert_eq!(found["epistemic"],"inferred-supported-candidate");
         assert_eq!(sampled["attachedBodySamples"][1]["epistemic"],"retained-measured-original");
         assert!(sampled["attachedBodySamples"][1]["linearDiffuseBounds"].is_null());
+
+        let alternate="d".repeat(64);let alternate_source="e".repeat(64);
+        let pose_points=[[10.,1.,0.],[11.,1.,0.],[10.,2.,0.],[10.,1.,1.]].map(|position|
+            json!({"state":"observed-registered-metric","position":position,"maximumPositionErrorMetres":0.00001}));
+        let mut pose_record=json!({"schema":"asterion.character-attached-body-measured-pose/1",
+            "partition":"heldout","epistemic":"measured-metric-native-correspondence","evidenceRoot":"pose-original",
+            "sourceWork":"independent-pose-work","captureLineage":"alternate-camera-group","sourceMediaSha256":alternate_source,
+            "registeredPoseSha256":alternate,"registeredRestPoseSha256":pose,"restCandidateDigest":digest,
+            "bareConfigurationSha256":bare,"characterForm":form,"component":"body","frame":"world","units":"m",
+            "components":[{"component":"observed","triangles":[[0,2,1],[0,1,3],[0,3,2]],
+                "vertices":pose_points}]});
+        let pose_pin=|record:&Value,b:&mut Budget|super::super::body_rig::digest(
+            "K01-attached-body-heldout-pose/v1",record,b,&c).unwrap();
+        let mut pose_grant=grant.clone();
+        pose_grant["poseObservation"]=json!({"schema":"asterion.character-attached-body-pose-policy/1",
+            "evidenceRoot":"pose-original","sourceMediaSha256":alternate_source,"registeredPoseSha256":alternate,
+            "maximumPositionErrorMetres":0.0001,"observationDigest":pose_pin(&pose_record,&mut b)});
+        sample_request["sampleAttachedBodyPose"]=json!(true);
+        sample_request["retainedBodyAttachment"]["poseObservation"]=pose_record.clone();
+        sample_request["attachedBodySamples"].as_array_mut().unwrap().push(
+            json!({"component":name,"face":inferred,"barycentric":[0.5,0.5,0.]}));
+        let posed=attach_hidden_completion(&completed,&sample_request,&pose_grant,&mut b,&c).unwrap();
+        let posed_rows=posed["attachedBodySamples"].as_array().unwrap();
+        assert_eq!(posed_rows[0]["alternatePose"]["state"],"unresolved-inferred-interior-or-unmeasured-seam-pose");
+        assert_eq!(posed_rows[1]["alternatePose"]["state"],"correspondence-on-independently-measured-posed-original-face");
+        assert_eq!(posed_rows[2]["alternatePose"]["state"],"inferred-locator-on-independently-measured-posed-seam");
+        assert!(covers(&posed_rows[2]["alternatePose"]["posedWorldPositionBoundsMetres"][0],10.75));
+        assert!(covers(&posed_rows[2]["alternatePose"]["posedWorldPositionBoundsMetres"][1],1.25));
+        assert_eq!(posed_rows[2]["alternatePose"]["unifiedRigBound"],false);
+        pose_record["components"][0]["triangles"][0]=json!([0,1,2]);
+        pose_grant["poseObservation"]["observationDigest"]=json!(pose_pin(&pose_record,&mut b));
+        sample_request["retainedBodyAttachment"]["poseObservation"]=pose_record;
+        assert!(attach_hidden_completion(&completed,&sample_request,&pose_grant,&mut b,&c).is_err());
+        sample_request["sampleAttachedBodyPose"]=json!(false);
         sample_request["attachedBodySamples"][0]["face"]=json!(4096);
         assert!(attach_hidden_completion(&completed,&sample_request,&grant,&mut b,&c).is_err());
         completed["representation"]["vertices"][1]=json!([0.5,0.5,0.01]);
