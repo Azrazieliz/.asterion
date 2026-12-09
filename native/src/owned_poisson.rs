@@ -327,6 +327,51 @@ fn open_work(rows:&[Value],sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBoo
     Ok(work)
 }
 
+// Bound the whole requested FEM lattice, without first pessimistically
+// reserving the profile's theoretical maximum for every ordinary capture.
+// Fitting samples only increase the requested cell width through uncertainty;
+// balancing splits a coarser leaf, never above the deepest seeded level.
+fn actual_closed_workspace(rows:&[Value],sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Policy>{
+    let capped_add=|a:usize,z:usize,maximum:usize|a.saturating_add(z).min(maximum);
+    let extent=|d:u8|1usize.checked_shl(u32::from(d)).unwrap_or(usize::MAX);
+    let mut capped=p.clone();
+    capped.cells=0;capped.nodes=0;capped.tetrahedra=0;capped.nonzeros=0;capped.samples=0;
+    let (mut base_vertices,mut base_faces)=(0usize,0usize);
+    for row in rows{
+        b.charge(96,c)?;
+        let domain=Domain::read(&row["domain"])?;
+        let target=positive(&row["targetCellSize"])?/domain.size;
+        if !(0.<target&&target<1.){return Err("E_RANGE: actual solid cell scale".into());}
+        let mut depth=p.minimum_depth;
+        while depth<p.depth&&(1./extent(depth) as f64)>target{b.charge(16,c)?;depth+=1;}
+        let width=extent(depth);
+        let leaves=width.saturating_pow(3);
+        // Full octree descendants; the half-grid includes both face centers
+        // and cell centers. Each leaf has at most six faces, four patches on
+        // each balanced face and sixteen tetrahedra on each face patch.
+        let cells=(0..=depth).fold(0usize,|sum,d|sum.saturating_add(extent(d).saturating_pow(3)));
+        let tets=leaves.saturating_mul(6*4*16).min(p.tetrahedra);
+        let nodes=width.saturating_mul(2).saturating_add(1).saturating_pow(3).min(p.nodes);
+        capped.cells=capped_add(capped.cells,cells,p.cells);
+        capped.nodes=capped_add(capped.nodes,nodes,p.nodes);
+        capped.tetrahedra=capped_add(capped.tetrahedra,tets,p.tetrahedra);
+        capped.nonzeros=capped_add(capped.nonzeros,nodes.saturating_mul(p.stencil),p.nonzeros);
+        base_vertices=capped_add(base_vertices,tets.saturating_mul(6),p.vertices);
+        base_faces=capped_add(base_faces,tets.saturating_mul(2),p.faces);
+        for id in array(&row["depthSources"])?{
+            b.charge(24,c)?;
+            let original=sources.get(count(id)?).ok_or("E_EVIDENCE: actual planned depth source ordinal")?;
+            let n=count(&original["value"]["width"])?.checked_mul(count(&original["value"]["height"])?)
+                .ok_or("E_LIMIT: actual planned depth raster extent")?;
+            capped.samples=capped_add(capped.samples,n,p.samples);
+        }
+    }
+    if rows.iter().all(|row|row["hiddenCompletions"].is_null()){
+        capped.vertices=base_vertices;capped.faces=base_faces;
+    }
+    Ok(capped)
+}
+
 pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let rows=array(&request["components"])?;let originals=array(&asset["components"])?;
     if rows.is_empty()||rows.len()>p.components||asset["lengthUnit"]!="m"{return Err("E_TYPE: explicit supported solid component request".into());}
@@ -343,6 +388,8 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             .and_then(|v|v.checked_add(bound.faces.checked_mul(2048)?))
             .and_then(|v|v.checked_add(bound.largest_source.checked_mul(64)?))
             .and_then(|v|v.checked_add(4<<20)).ok_or("E_LIMIT: actual open depth reconstruction workspace")?
+    }else if rows.iter().all(|r|r["mode"].is_null()){
+        actual_closed_workspace(rows,array(sources)?,&p,b,c)?.workspace(input)?
     }else{p.workspace(input)?};
     b.reserve(workspace)?;
     let result=(||->Result<Value>{let sources_catalog=array(sources)?;

@@ -181,3 +181,19 @@ fn original_depth_partition_does_not_leak_heldout_bytes_into_learned_conditionin
     sources[1]["value"]["independentPartition"]=Value::Null;
     assert!(conditioning(&sources,&profile,&signed_policy,&mut b,&c).unwrap_err().to_string().contains("positional split"));
 }
+
+#[test]
+fn actual_shallow_measured_work_does_not_reserve_the_entire_phone_profile()->Result<()>{
+    let base=Policy::read(&policy())?;
+    let request=json!([{"domain":{"size":1.,"origin":[0.,0.,0.]},"targetCellSize":0.5,"depthSources":[0]}]);
+    let sources=json!([{"value":{"width":11,"height":11}}]);
+    let c=AtomicBool::new(false);let mut b=budget();
+    let effective=actual_closed_workspace(array(&request)?,array(&sources)?,&base,&mut b,&c)?;
+    assert_eq!(effective.cells,73);
+    assert_eq!(effective.nodes,9usize.pow(3));
+    assert_eq!(effective.samples,121);
+    assert!(effective.workspace(4096)?<base.workspace(4096)?);
+    let mut retained=request.clone();retained[0]["hiddenCompletions"]=json!({"retained":true});
+    assert_eq!(actual_closed_workspace(array(&retained)?,array(&sources)?,&base,&mut b,&c)?.vertices,base.vertices);
+    Ok(())
+}
