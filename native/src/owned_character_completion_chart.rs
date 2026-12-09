@@ -2,7 +2,7 @@
 //! independently known chart incidence. Synthetic seams and chart gaps do
 //! not become a reference shape.
 use super::{count,positive,tuple,Budget,Result,Value};
-use crate::{native_geometry::{exact_triangle_weights,orientation_2d,Bvh},owned_mechanics::interval::Range};
+use crate::{native_geometry::{exact_triangle_weights,orientation_2d,Bvh,RationalPlane,RationalVertex},owned_mechanics::interval::Range};
 use serde_json::json;
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 type Point=[f64;3];
@@ -39,6 +39,117 @@ fn combined(a:Enclosure,z:[Range;3],limit:f64)->Result<Enclosure>{
         return Err("E_UNIDENTIFIED: actual reference donors disagree on the transported differential point".into());
     }
     Ok(Enclosure{hull,common})
+}
+
+/// A target may cross a *remeshing* seam of the same original affine
+/// differential, but not a gap or change in that original differential.
+/// Prove the exact union of independently clipped convex source pieces.
+fn common_affine_cover(child:[Point;3],original:&[[usize;3]],chart:&[Point],physical:&[Point],used:&mut usize,
+    maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<([[Range;3];3],Value)>>{
+    let base=b.live_bytes;
+    let result=(||->Result<Option<([[Range;3];3],Value)>>{
+        b.reserve(8192)?;
+        let plane=RationalPlane::axis(2,0.,b,c)?;
+        let reference=[RationalVertex::from_binary64(child[0],b,c)?,RationalVertex::from_binary64(child[1],b,c)?,
+            RationalVertex::from_binary64(child[2],b,c)?];
+        let sign=RationalVertex::orientation(&reference[0],&reference[1],&reference[2],2,b,c)?;
+        let bounds=|points:[Point;3],k:usize|points.into_iter().fold([f64::INFINITY,f64::NEG_INFINITY],|e,p|
+            [e[0].min(p[k]),e[1].max(p[k])]);
+        let wanted=[bounds(child,0),bounds(child,1)];
+        let mut patches=Vec::<[RationalVertex;3]>::new();
+        let mut donors=Vec::new();
+        let mut field=None::<[RationalPlane;3]>;
+        let mut corners=[None;3];
+        let mut corner_authority=[None,None,None];
+        for (index,face) in original.iter().enumerate(){
+            b.charge(72,c)?;
+            let domain=face.map(|id|chart[id]);
+            if (0..2).any(|axis|{
+                let [lo,hi]=bounds(domain,axis);
+                lo>wanted[axis][1]||hi<wanted[axis][0]
+            }){continue;}
+            *used=used.checked_add(1).filter(|n|*n<=maximum).ok_or("E_LIMIT: actual common chart overlay candidate pairs")?;
+            let saved=b.live_bytes;
+            let poly=(||->Result<Vec<RationalVertex>>{
+                let mut zone=reference.to_vec();
+                for k in 0..3{
+                    if zone.len()<3{break;}
+                    let split=plane.edge_partition([domain[k],domain[(k+1)%3]],b,c)?;
+                    let opposite=RationalVertex::from_binary64(domain[(k+2)%3],b,c)?;
+                    let keep=split.side(&opposite,b,c)?;
+                    if keep==Ordering::Equal{return Err("E_EVIDENCE: original measured chart edge has no interior".into());}
+                    let mut clipped=Vec::new();clipped.try_reserve_exact(zone.len().checked_add(2).ok_or("E_LIMIT: clipped reference chart")?)?;
+                    for n in 0..zone.len(){
+                        let a=&zone[n];let z=&zone[(n+1)%zone.len()];
+                        let sa=split.side(a,b,c)?;let sz=split.side(z,b,c)?;
+                        if sa==Ordering::Equal||sa==keep{
+                            if clipped.last()!=Some(a){clipped.push(a.clone());}
+                        }
+                        if sa!=Ordering::Equal&&sz!=Ordering::Equal&&sa!=sz{
+                            let cross=RationalVertex::cut(a,z,&split,b,c)?;
+                            b.reserve(cross.resident_bytes()?.checked_add(256).ok_or("E_LIMIT: exact chart clipping intersections")?)?;
+                            if clipped.last()!=Some(&cross){clipped.push(cross);}
+                        }
+                    }
+                    if clipped.len()>1&&clipped.first()==clipped.last(){clipped.pop();}
+                    zone=clipped;
+                }
+                Ok(zone)
+            })();
+            b.live_bytes=saved;
+            let poly=poly?;
+            if poly.len()<3{continue;}
+            let amount=poly.iter().try_fold(0u64,|sum,v|->Result<u64>{
+                sum.checked_add(v.resident_bytes()?).ok_or_else(||"E_LIMIT: retained clipped donor chart".into())
+            })?;
+            b.reserve(amount)?;
+            let first=patches.len();
+            for i in 1..poly.len()-1{
+                let orientation=RationalVertex::orientation(&poly[0],&poly[i],&poly[i+1],2,b,c)?;
+                if orientation==Ordering::Equal{continue;}
+                if orientation!=sign{return Err("E_INTEGRITY: exact measured source clip reversed target chart incidence".into());}
+                b.reserve(poly[0].resident_bytes()?.checked_add(poly[i].resident_bytes()?)
+                    .and_then(|v|v.checked_add(poly[i+1].resident_bytes().ok()?)).and_then(|v|v.checked_add(256))
+                    .ok_or("E_LIMIT: retained exact clipped source cells")?)?;
+                patches.push([poly[0].clone(),poly[i].clone(),poly[i+1].clone()]);
+            }
+            drop(poly);b.release(amount);
+            if first==patches.len(){continue;}
+            let metric=face.map(|v|physical[v]);
+            let lifted=|coordinate:usize|std::array::from_fn(|i|[domain[i][0],domain[i][1],metric[i][coordinate]]);
+            let law=[RationalPlane::from_triangle(lifted(0),b,c)?,RationalPlane::from_triangle(lifted(1),b,c)?,
+                RationalPlane::from_triangle(lifted(2),b,c)?];
+            if field.as_ref().is_some_and(|prior|prior!=&law){return Ok(None);}
+            if field.is_none(){
+                for row in &law{b.reserve(row.resident_bytes()?)?;}
+                field=Some(law);
+            }
+            b.reserve(128)?;
+            donors.push(index);
+            for k in 0..3{
+                if corners[k].is_some(){continue;}
+                if let Some(weights)=exact_triangle_weights(child[k],domain,b,c)?{
+                    corners[k]=Some(reparameterized_point(weights,metric));
+                    corner_authority[k]=Some(json!({"sourceTriangle":index,"originalVertexOrdinals":face,"exactWeightEnclosures":weights}));
+                }
+            }
+        }
+        let [Some(a),Some(z),Some(q)]=corners else{return Ok(None);};
+        let count=patches.len();
+        *used=used.checked_add(count.checked_mul(count.saturating_sub(1)).ok_or("E_LIMIT: actual rational overlay coverage pair extent")?/2)
+            .filter(|n|*n<=maximum).ok_or("E_LIMIT: actual independently clipped original coverage comparisons")?;
+        b.reserve(u64::try_from(count)?.checked_mul(64).ok_or("E_LIMIT: exact overlay partition reference list")?)?;
+        let tiles=patches.iter().map(|v|[&v[0],&v[1],&v[2]]).collect::<Vec<_>>();
+        if !RationalVertex::exact_partition([&reference[0],&reference[1],&reference[2]],&tiles,&plane,b,c)?{return Ok(None);}
+        Ok(Some(([a,z,q],json!({"actualAffineDonorTriangles":donors,"cornerMembership":corner_authority,
+            "exactOriginalChartAreaPartition":true,"independentlyClippedCells":count}))))
+    })();
+    b.live_bytes=base;
+    if let Ok(Some((_,proof)))=&result{
+        let n=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(n)?;
+    }
+    result
 }
 
 pub(super) fn project(source:&Value,target:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Point>,Value)>{
@@ -111,8 +222,18 @@ pub(super) fn project(source:&Value,target:&Value,policy:&Value,b:&mut Budget,c:
                 proof=Some(json!({"sourceTriangle":id,"originalVertexOrdinals":donor,"exactWeightEnclosures":[a,z,q]}));
                 Ok(true)
             },b,c)?;
+            if proof.is_none(){
+                let Some((supported,receipt))=common_affine_cover(child,&original,&source_chart,&geometry,&mut used,search,b,c)? else{
+                    return Err("E_UNIDENTIFIED: a new target chart face crosses an original fold or absent reference material coverage".into());
+                };
+                for (i,&index) in face.iter().enumerate(){
+                    let actual=supported[i];
+                    transported[index]=Some(combined(transported[index].unwrap_or(Enclosure{hull:actual,common:actual}),actual,limit)?);
+                }
+                proof=Some(receipt);
+            }
             b.reserve(1024)?;
-            witnesses.push(proof.ok_or("E_UNIDENTIFIED: a new target chart face crosses unverified or absent reference material coverage")?);
+            witnesses.push(proof.ok_or("E_INVARIANT: actual differential donor witness")?);
         }
         let mut positions=Vec::new();positions.try_reserve_exact(transported.len())?;
         let mut worst=0f64;
@@ -166,6 +287,13 @@ mod future_original_chart_refinement_fixtures{
         target["vertices"][3]["chart"]=json!([1.,1.]);
         target["faces"]=json!([[0,1,3],[0,3,2]]);
         assert!(project(&reference,&target,&policy,&mut b,&cancel).is_err());
+        // The flipped target diagonal is admissible only when both actual
+        // source charts carry the same measured affine differential.
+        reference["vertices"][3]["position"]=json!([1.,1.,3.]);
+        let (actual,overlay)=project(&reference,&target,&policy,&mut b,&cancel)?;
+        assert!((actual[3][2]-3.).abs()<1e-14);
+        assert_eq!(overlay["targetFaceDonors"][0]["exactOriginalChartAreaPartition"],true);
+        assert_eq!(overlay["targetFaceDonors"][1]["actualAffineDonorTriangles"],json!([0,1]));
         Ok(())
     }
 }

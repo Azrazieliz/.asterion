@@ -5761,3 +5761,13 @@ single-sided backfaces cannot masquerade as blockers. The D10 future
 case cross-checks this continuous certificate against actual separate
 conventional pixels inside independently frozen windows. Transition gaps
 are not asserted; all fixture source remains unexecuted.
+
+K01 can now also transport an actual reference differential over a
+different triangulation spanning multiple original chart faces when each
+face carries exactly the same independently measured affine relation.
+Exact rational clipping and the actual area partition prove gap-free
+coverage; differing original folds remain unmerged. Native provenance
+records the actual contributing original faces and corner memberships.
+The authored flipped-diagonal fixture accepts the exactly compatible
+reference and rejects the same remeshing across a measured fold.
+No fixture execution or broader Character completion is asserted.
