@@ -34,14 +34,23 @@ fn sample(action:&Action,t:usize)->Pose{
     }else{action.terminal}
 }
 
-#[derive(Clone,Copy)]
-struct Influence{origin:[f64;2],direction:[f64;2],base:f64,slope:f64}
-const UNIFORM:Influence=Influence{origin:[0.,0.],direction:[0.,0.],base:1.,slope:0.};
+#[path="owned_animation_vector_split.rs"]
+mod split;
+
+struct Influence{origin:[f64;2],direction:[f64;2],base:f64,slope:f64,knots:Vec<[f64;2]>}
+const UNIFORM:Influence=Influence{origin:[0.,0.],direction:[0.,0.],base:1.,slope:0.,knots:Vec::new()};
 impl Influence{
-    fn coordinate(self,[x,y]:[f64;2])->f64{
+    fn coordinate(&self,[x,y]:[f64;2])->f64{
         (x-self.origin[0])*self.direction[0]+(y-self.origin[1])*self.direction[1]
     }
-    fn extent(self)->f64{self.base.abs().max((self.base+self.slope).abs())}
+    fn extent(&self)->f64{self.knots.iter().fold(self.base.abs().max((self.base+self.slope).abs()),
+        |extent,row|extent.max(row[1].abs()))}
+    fn at(&self,t:f64)->(f64,f64){
+        if self.knots.is_empty(){return (self.base,self.slope);}
+        let index=self.knots.partition_point(|a|a[0]<=t).saturating_sub(1).min(self.knots.len()-2);
+        let [a,u]=self.knots[index];let [z,v]=self.knots[index+1];let slope=(v-u)/(z-a);
+        (u-a*slope,slope)
+    }
 }
 struct Motion{layer:usize, opacity:bool, composable:bool, samples:Vec<[f64;2]>,
     influence:Influence, closed:bool}
@@ -51,16 +60,18 @@ fn chart_influence(layer:&Value,knots:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let first=pair(&law[0])?;let last=pair(&law[law.len()-1])?;
     if first[0]!=0.||last[0]!=1.||!(0. ..=1.).contains(&first[1])||!(0. ..=1.).contains(&last[1]){
         return Err("E_SCOPE: affine vector weights must explicitly cover normalized source attachment to distal anchor".into());}
-    let slope=last[1]-first[1];let mut before=-1.;
+    let slope=last[1]-first[1];let mut before=-1.;let mut linear=true;
+    b.reserve((law.len() as u64).checked_mul(16).ok_or("E_LIMIT: native vector chart knots")?)?;
+    let mut normalized=Vec::with_capacity(law.len());
     for knot in law{
         b.charge(1,c)?;
         let [x,y]=pair(knot)?;
-        if x<=before||!(0. ..=1.).contains(&x)||!(0. ..=1.).contains(&y)||
-            (y-(first[1]+x*slope)).abs()>8.*f64::EPSILON{
-            return Err("E_SCOPE: subdivide or fit a non-affine weighted field before it can be applied to one intact editable curve".into());
-        }before=x;
+        if x<=before||!(0. ..=1.).contains(&x)||!(0. ..=1.).contains(&y){
+            return Err("E_SCOPE: bounded strictly ordered signed vector spatial weights".into());}
+        linear=linear&&y==first[1]+x*slope;
+        normalized.push([x,y]);before=x;
     }
-    if slope==0.{return Ok(Influence{base:first[1],..UNIFORM});}
+    if linear&&slope==0.{return Ok(Influence{base:first[1],..UNIFORM});}
     let geometry=layer["regions"].get(0).or_else(||layer["paths"].get(0)).ok_or("E_EVIDENCE: original editable layer anatomy")?;
     let anchors=&layer["motionAnchors"];
     let point=|name:&str|->Result<[f64;2]>{
@@ -72,24 +83,11 @@ fn chart_influence(layer:&Value,knots:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let origin=point("attachment")?;let end=point("distal")?;
     let delta=[end[0]-origin[0],end[1]-origin[1]];let length=delta[0]*delta[0]+delta[1]*delta[1];
     if !length.is_finite()||length<=f64::EPSILON{return Err("E_EVIDENCE: distinct original signed vector attachment and distal anchors".into());}
-    let result=Influence{origin,direction:[delta[0]/length,delta[1]/length],base:first[1],slope};
+    let result=Influence{origin,direction:[delta[0]/length,delta[1]/length],base:first[1],slope,
+        knots:if linear{Vec::new()}else{normalized}};
     for field in ["regions","paths"]{
         for curve in layer[field].as_array().into_iter().flatten(){
-            for row in curve["commands"].as_array().into_iter().flatten(){
-                b.charge(1,c)?;
-                for key in ["point","control","control1","control2"]{
-                    if let Some(p)=row.get(key){
-                        let x=result.coordinate(pair(p)?);
-                        if !(-1e-12 ..=1.+1e-12).contains(&x){
-                            return Err("E_SCOPE: a signed vector anchor span does not cover its actual Bézier control hull".into());}
-                    }
-                }
-            }
-            for key in ["points","polygon"]{for p in curve[key].as_array().into_iter().flatten(){
-                b.charge(1,c)?;
-                if !(-1e-12 ..=1.+1e-12).contains(&result.coordinate(pair(p)?)){
-                    return Err("E_SCOPE: original editable polygon lies outside its signed attachment span".into());}
-            }}
+            split::complete_chart(curve,&|point|result.coordinate(point),b,c)?;
         }
     }
     Ok(result)
@@ -148,13 +146,14 @@ impl Affine{
         let(s,k)=p.angle.rem_euclid(360.).to_radians().sin_cos();
         Self{matrix:[[k,-s],[s,k]],shift:[p.x+x-k*x+s*y,p.y+y-s*x-k*y],opacity:p.opacity}
     }
-    fn overlay(&mut self,motion:&Motion,frame:usize){
+    fn overlay(&mut self,motion:&Motion,frame:usize,coordinate:f64){
         let value=motion.samples[frame];
         if motion.opacity{self.opacity*=value[0];return;}
-        let q=motion.influence;let offset=q.base-q.slope*(q.origin[0]*q.direction[0]+q.origin[1]*q.direction[1]);
+        let q=&motion.influence;let (base,slope)=q.at(coordinate);
+        let offset=base-slope*(q.origin[0]*q.direction[0]+q.origin[1]*q.direction[1]);
         for (axis,delta) in value.into_iter().enumerate(){
             self.shift[axis]+=delta*offset;
-            for d in 0..2{self.matrix[axis][d]+=delta*q.direction[d]*q.slope;}
+            for d in 0..2{self.matrix[axis][d]+=delta*q.direction[d]*slope;}
         }
     }
     fn point(self,[x,y]:[f64;2])->[f64;2]{
@@ -208,28 +207,61 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
     for motion in motions{b.charge(1,c)?;layers.entry(motion.layer).or_default().1.push(motion);}
     for (index,(action,drivers)) in layers{
         b.charge(drivers.len()as u64+1,c)?;
-        let mut affine=Affine::authored(action,frame);
+        let seed=Affine::authored(action,frame);
         let mut displacement_bound=action.map_or(0.,|a|{let p=sample(a,frame);p.x.hypot(p.y)});
-        for motion in drivers{
-            if !motion.opacity{let [x,y]=motion.samples[frame];displacement_bound+=x.hypot(y)*motion.influence.extent();}
-            affine.overlay(motion,frame);
+        let knot_count=drivers.iter().filter(|motion|!motion.opacity).try_fold(0usize,|n,m|
+            n.checked_add(m.influence.knots.len()).ok_or("E_LIMIT: overlapping material boundaries"))?;
+        b.reserve((knot_count as u64).checked_mul(128).ok_or("E_LIMIT: piecewise chart operators")?)?;
+        let mut cuts=Vec::<f64>::new();cuts.try_reserve_exact(knot_count)?;
+        let mut chart=None;
+        for motion in &drivers{
+            if !motion.opacity{
+                let [x,y]=motion.samples[frame];displacement_bound+=x.hypot(y)*motion.influence.extent();
+                if !motion.influence.knots.is_empty()&&[x,y]!=[0.,0.]{
+                    chart=Some(&motion.influence);
+                    cuts.extend(motion.influence.knots.iter().skip(1).take(motion.influence.knots.len()-2).map(|row|row[0]));
+                }
+            }
         }
-        if displacement_bound>max_shift||!affine.det().is_finite()||affine.det()<=1e-10{
-            return Err("E_SCOPE: composed K06 vector displacement or actual painted-patch orientation exceeded its admitted domain".into());}
-        let layer=&mut value["layers"][index];
+        b.charge((cuts.len()as u64).saturating_mul(u64::from(cuts.len().max(1).ilog2())+1),c)?;
+        cuts.sort_by(f64::total_cmp);cuts.dedup_by(|a,z|a==z);
+        if displacement_bound>max_shift{return Err("E_SCOPE: composed K06 vector displacement exceeded its admitted domain".into());}
+        let mut transforms=Vec::new();transforms.try_reserve_exact(cuts.len()+1)?;
+        for i in 0..=cuts.len(){
+            b.charge(drivers.len()as u64+1,c)?;
+            let start=if i==0{0.}else{cuts[i-1]};
+            let end=cuts.get(i).copied().unwrap_or(1.);
+            let mut affine=seed;
+            for motion in &drivers{affine.overlay(motion,frame,0.5*(start+end));}
+            if !affine.det().is_finite()||affine.det()<=1e-10{
+                return Err("E_SCOPE: actual piecewise vector material orientation exceeded its admitted domain".into());}
+            transforms.push(affine);
+        }
+        let layer=&mut value["layers"][index];let affine=transforms[0];
         if affine.opacity!=1.{
             let alpha=layer.get("opacity").map(number).transpose()?.unwrap_or(1.);
             layer["opacity"]=json!(alpha*affine.opacity);
         }
-        if affine.matrix==[[1.,0.],[0.,1.]]&&affine.shift==[0.,0.]{continue;}
-        let apply=|point:[f64;2]|->Result<[f64;2]>{
-            let result=affine.point(point);
+        if cuts.is_empty()&&affine.matrix==[[1.,0.],[0.,1.]]&&affine.shift==[0.,0.]{continue;}
+        let apply=|part:Affine,point:[f64;2]|->Result<[f64;2]>{
+            let result=part.point(point);
             if (result[0]-point[0]).hypot(result[1]-point[1])>max_shift*(1.+8.*f64::EPSILON){
                 return Err("E_SCOPE: actual editable control motion exceeds the signed pixel envelope".into());
             }Ok(result)
         };
         for field in ["regions","paths"]{if let Some(parts)=layer.get_mut(field){
-            for part in parts.as_array_mut().ok_or("E_TYPE: animated vector elements")?{transform(part,&apply,b,c)?;}
+            for part in parts.as_array_mut().ok_or("E_TYPE: animated vector elements")?{
+                if let Some(chart)=chart.filter(|_|!cuts.is_empty()){
+                    split::partition(part,field=="regions",&|point|chart.coordinate(point),&cuts,
+                        &|coordinate,point|{
+                            // Piecewise map applies one affine transformation
+                            // to the whole De Casteljau control polygon. Using
+                            // a control point's own region would distort the curve.
+                            let part=transforms[cuts.partition_point(|bound|*bound<=coordinate)];
+                            apply(part,point)
+                        },b,c)?;
+                }else{transform(part,&|point|apply(affine,point),b,c)?;}
+            }
         }}
     }
     if let Some(scope)=selection {
@@ -423,6 +455,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending","width":w,"height":h,
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
             "actualK06ClippedFields":motions.len(),"exactClippedValueAndDerivativeSeam":motion_closed,
+            "nativePiecewiseWeightLaws":motions.iter().filter(|m|!m.influence.knots.is_empty()).count(),
             "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
             "protectedPixelSamplesExactlyRechecked":protected_pixels}});
     result["media"]["values"]=media;Ok(result)
@@ -478,7 +511,7 @@ mod future {
                 {"value":[0.,0.],"derivative":[4.,0.]}]});
         let cancel=AtomicBool::new(false);let mut budget=Budget::new(16<<20,16<<20);
         let motions=clip_motion(&json!([field]),source["layers"].as_array().ok_or("source layers")?,4,2,20.,&mut budget,&cancel)?;
-        let mut matrix=Affine::authored(None,1);matrix.overlay(&motions[0],1);
+        let mut matrix=Affine::authored(None,1);matrix.overlay(&motions[0],1,0.5);
         assert_eq!(matrix.point([1.,3.]),[1.,3.]);
         assert_eq!(matrix.point([6.,3.]),[11.,3.]);
         let output=run(&program,&json!({"source":source,"motion":[field],"actions":[]}),&mut budget,&cancel)?;
