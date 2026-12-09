@@ -181,7 +181,7 @@ class NativeCharacterStudyTests(unittest.TestCase):
             candidate["features"][self.feature]["native"][key] = value
             # Unchanged numeric coordinates cannot disguise altered
             # anatomical authority as an unaffected independent drawing.
-            with self.assertRaises(Exception, match="(?i)(actual-canonical-feature-dimension|native|require)"):
+            with self.assertRaisesRegex(Exception, "(?i)(actual-canonical-feature-dimension|native|require)"):
                 self.reconstruct(candidate)
             with self.assertRaises(Exception):
                 self.verify(candidate, self.original)
