@@ -166,6 +166,34 @@ fn metric_native_occurrence(source:&Value,handle:&Value)->Value{
         "pinnedProvenance":source["pin"]["provenance"]})
 }
 
+/// Catalog identity is the original pinned resource, not the capture ordinal
+/// that referenced it. Keep authority-bearing and canonical bindings exact.
+fn metric_media_original(source:&Value,handle:&Value,descriptor:&Value,rights:&Value,name:&str)->(Value,Value){
+    let root=&source["sha256"];
+    let mut asset=json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,
+        "descriptor":descriptor,"evidence":[root],"canonicalAssetId":source["canonicalAssetId"],
+        "provenance":{"sources":[root]},"rightsReceipt":rights,"claimsCanonicalTruth":false});
+    if let Some(value)=source.get("memoryRights"){asset["memoryRights"]=value.clone();}
+    let port=json!({"root":root,"sha256":root,"source":handle,"mime":source["mime"],"bytes":source["bytes"],
+        "rightsReceipt":rights,"provenance":{"sources":[root]},
+        "native":{"observations":[],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
+            "calibratedOriginalAdmission":"signed-K01-metric-input-descriptor-only",
+            "epistemic":"uninterpreted-calibrated-original","claimsCanonicalTruth":false}});
+    (asset,port)
+}
+fn metric_media_occurrence(source:&Value,handle:&Value)->Value{
+    json!({"source":handle,"root":source["sha256"],"sourceGroups":source["groups"],
+        "sourceProvenance":source["provenance"],"pinnedSourceGroups":source["pin"]["sourceGroups"],
+        "pinnedProvenance":source["pin"]["provenance"]})
+}
+fn check_reused_original(existing:Option<&Value>,incoming:&Value,b:&mut Budget<'_>)->Result<bool>{
+    let Some(prior)=existing else{return Ok(false);};
+    let bytes=crate::native_program::value_bytes(incoming,b.limits.memory_bytes,0)?;
+    b.charge(bytes.div_ceil(16).saturating_add(1),0)?;
+    if prior!=incoming{return Err("E_CONFLICT: original media byte identity has conflicting native authority or provenance".into());}
+    Ok(true)
+}
+
 impl NativeSession{
     fn corpus_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).ok_or("E_PERMISSION: native acquisition is a separately granted host effect")?;
@@ -209,7 +237,7 @@ impl NativeSession{
         match_original_selection(expected,&result["sampleDigest"],sources,b)?;
         let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
         let maximum=configuration["graphAcquisition"]["maximumSampleBytes"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE: actual prepared sample byte grant")?;
-        let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut metric_ports=BTreeMap::new();let mut metric_occurrences=serde_json::Map::new();
+        let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut metric_ports=BTreeMap::new();let mut metric_occurrences=serde_json::Map::new();let mut metric_media_occurrences=serde_json::Map::new();
         let mut port_reservations=Vec::new();
         let mut evidence=BTreeSet::from([operative::field(&result,"sampleDigest")?.to_owned()]);
         let mut retained=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;let mut handles=BTreeMap::new();
@@ -239,18 +267,31 @@ impl NativeSession{
                 Digest::from_str(operative::field(source,"sha256")?)?;evidence.insert(operative::field(source,"sha256")?.to_owned());originals.insert(name.clone(),actual["info"].clone());
                 let asset_name=format!("source/{}@{}/{}",operative::field(&handle,"namespace")?,operative::field(&handle,"revision")?,operative::field(&handle,"object")?);
                 let descriptor=json!({"bytes":actual["info"]["size"],"size":actual["info"]["size"],"sha256":actual["info"]["sha256"],"chunks":actual["info"]["chunks"],"mime":actual["info"]["mime"]});
-                if character_metric_port_admitted(profile,character_identity,&handle,&source["sha256"],source["mime"].as_str(),b)?{
-                    metric_port=Some(json!({"root":source["sha256"],"sha256":source["sha256"],"source":handle,"mime":source["mime"],"bytes":source["bytes"],
-                        "groups":groups,"rightsReceipt":row["rightsReceipt"],"provenance":source.get("provenance").unwrap_or(&row["provenance"]),
-                        "native":{"observations":[],"nativeResource":{"name":asset_name,"descriptor":descriptor,"source":handle},
-                            "calibratedOriginalAdmission":"signed-K01-metric-input-descriptor-only",
-                            "epistemic":"uninterpreted-calibrated-original","claimsCanonicalTruth":false}}));
+                let asset=if character_metric_port_admitted(profile,character_identity,&handle,&source["sha256"],source["mime"].as_str(),b)?{
+                    let(asset,port)=metric_media_original(source,&handle,&descriptor,&row["rightsReceipt"],&asset_name);
+                    metric_port=Some(port);
+                    let occurrence=metric_media_occurrence(source,&handle);
+                    let bytes=crate::native_program::value_bytes(&occurrence,b.limits.memory_bytes,0)?;
+                    retained=retained.checked_add(bytes).ok_or("E_LIMIT: actual K01 calibrated media occurrence state")?;
+                    port_reservations.push(self.reserve_external(bytes.checked_add(1024)
+                        .ok_or("E_LIMIT: retained original K01 media occurrence")?)?);
+                    metric_media_occurrences.insert(name.clone(),occurrence);
+                    asset
+                }else{
+                    let mut asset=json!({"origin":"observed-input","state":"materialized-evidence",
+                        "resource":handle,"descriptor":descriptor,
+                        "evidence":[source["sha256"]],"canonicalAssetId":source["canonicalAssetId"],
+                        "provenance":source["provenance"],"claimsCanonicalTruth":false});
+                    for key in ["groups","memoryRights"]{if let Some(value)=source.get(key){asset[key]=value.clone();}}
+                    asset
+                };
+                if !check_reused_original(media.get(&asset_name),&asset,b)?{
+                    let bytes=crate::native_program::value_bytes(&asset,b.limits.memory_bytes,0)?;
+                    retained=retained.checked_add(bytes).ok_or("E_LIMIT: actual original media catalog state")?;
+                    port_reservations.push(self.reserve_external(bytes.checked_add(1024)
+                        .ok_or("E_LIMIT: retained original media catalog asset")?)?);
+                    media.insert(asset_name,asset);
                 }
-                let mut asset=json!({"origin":"observed-input","state":"materialized-evidence",
-                    "resource":handle,"descriptor":descriptor,
-                    "evidence":[source["sha256"]],"canonicalAssetId":source["canonicalAssetId"],"provenance":source["provenance"],"claimsCanonicalTruth":false});
-                for key in ["groups","memoryRights"]{if let Some(value)=source.get(key){asset[key]=value.clone();}}
-                media.insert(asset_name,asset);
             }else{return Err("E_EVIDENCE: descriptions or generated labels cannot replace actual acquisition sources".into());}
             retained=retained.checked_add(crate::native_program::value_bytes(originals.get(name).ok_or("E_INVARIANT: actual source")?,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: source preparation state")?;
             if let Some(port)=metric_port{
@@ -299,6 +340,7 @@ impl NativeSession{
              "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":"construction","mediaAssets":media});
         if !metric_ports.is_empty(){sample["characterMetricPorts"]=json!(metric_ports);}
         if !metric_occurrences.is_empty(){sample["characterMetricNativeOccurrences"]=Value::Object(metric_occurrences);}
+        if !metric_media_occurrences.is_empty(){sample["characterMetricMediaOccurrences"]=Value::Object(metric_media_occurrences);}
         for key in ["provenance","memoryRights"]{if let Some(value)=row.get(key){sample[key]=value.clone();}}
         if crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?>maximum{return Err("E_RESOURCE_EXHAUSTED: complete sample and actual provenance retention".into());}Ok(sample)
     }
@@ -408,13 +450,23 @@ impl NativeSession{
                         metric_ports.insert(key.clone(),value.clone());
                     }
                     for(name,value)in sample["mediaAssets"].as_object().ok_or("E_TYPE: actual original input resources")?{
-                        if media.insert(name.clone(),value.clone()).is_some_and(|prior|prior!=*value){return Err("E_CONFLICT: original media byte identity has conflicting native authority or provenance".into());}
+                        if !check_reused_original(media.get(name),value,b)?{
+                            let bytes=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+                            retained=retained.checked_add(bytes).ok_or("E_LIMIT: retained original construction media")?;
+                            if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete original construction media catalog".into());}
+                            evidence_memory.push(self.reserve_external(bytes.checked_add(1024)
+                                .ok_or("E_LIMIT: retained original construction media")?)?);
+                            media.insert(name.clone(),value.clone());
+                        }
                     }
                     let mut provenance=sample.get("provenance").cloned().unwrap_or_else(||json!({}));
                     if !provenance.is_object(){return Err("E_TYPE: actual original acquisition provenance".into());}
                     provenance["nativeAcquisition"]=json!({"corpus":observed[corpus],"ordinal":ordinal,"sources":sample["evidence"],"groups":sample["groups"],"preparation":sample["preparation"]});
                     if let Some(occurrences)=sample.get("characterMetricNativeOccurrences"){
                         provenance["nativeAcquisition"]["metricNativeOccurrences"]=occurrences.clone();
+                    }
+                    if let Some(occurrences)=sample.get("characterMetricMediaOccurrences"){
+                        provenance["nativeAcquisition"]["metricMediaOccurrences"]=occurrences.clone();
                     }
                     if provenance.get("groups").is_none(){provenance["groups"]=sample["groups"].clone();}
                     // Retain original source/work and optional memory grants
@@ -564,6 +616,34 @@ impl NativeSession{
         assert_ne!(metric_native_occurrence(a,&object),metric_native_occurrence(d,&object));
         assert_ne!(invariant,metric_native_original(&object,&d["digest"],&record,&json!({"grant":"other"})));
         assert_ne!(invariant,metric_native_original(&object,&json!("changed-record"),&record,&rights));
+    }
+
+    #[test]fn repeated_signed_calibrated_media_keeps_the_byte_port_and_distinct_occurrences(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let handle=json!({"namespace":"owner","revision":"exact","object":"depth"});
+        let descriptor=json!({"bytes":3,"size":3,"chunks":[{"chunk":"depth-chunk","bytes":3}],"sha256":"depth-bytes","mime":"image/png"});
+        let rights=json!({"purpose":"train_owned_candidate","grant":"fixed"});
+        let one=json!({"canonicalAssetId":"depth-reference","mime":"image/png","bytes":3,"sha256":"depth-bytes",
+            "groups":["original-depth"],"provenance":{"work_group":"left-registered-capture"},"memoryRights":{"grant":"remember-exact"}});
+        let mut two=one.clone();
+        two["provenance"]["work_group"]=json!("right-registered-capture");
+        let (asset,port)=metric_media_original(&one,&handle,&descriptor,&rights,"depth");
+        let (same,other_port)=metric_media_original(&two,&handle,&descriptor,&rights,"depth");
+        assert!(check_reused_original(Some(&asset),&same,&mut b).unwrap());
+        assert_eq!(port,other_port);
+        assert_ne!(metric_media_occurrence(&one,&handle),metric_media_occurrence(&two,&handle));
+        for change in ["rights","bytes","canonical","memory"]{
+            let(mut src,mut desc,mut grant)=(two.clone(),descriptor.clone(),rights.clone());
+            match change{
+                "rights"=>grant["grant"]=json!("different"),
+                "bytes"=>desc["chunks"][0]["chunk"]=json!("different"),
+                "canonical"=>src["canonicalAssetId"]=json!("different"),
+                _=>src["memoryRights"]["grant"]=json!("different"),
+            }
+            let (changed,_)=metric_media_original(&src,&handle,&desc,&grant,"depth");
+            assert!(check_reused_original(Some(&asset),&changed,&mut b).is_err());
+        }
     }
 
     #[test]fn shared_corpus_only_ports_original_k01_sources_from_the_target_canonical_roster(){
