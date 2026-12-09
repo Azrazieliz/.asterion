@@ -1,7 +1,7 @@
 //! Recover relative pose from original signed two-image correspondences and
 //! independently known intrinsics and metric baseline. No scale is inferred
 //! from pixels. Both axis assumptions and metric evidence precede the solve.
-use super::{add,cap,cross,dot,finite_row,length,observe_pair,real,sample,scale,sub,Budget,Camera,Numerics,Result,V3,View};
+use super::{add,cap,cross,dot,finite_row,length,luma,observe_pair,real,sample,scale,sub,Budget,Camera,Numerics,Result,V3,View};
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 type M3=[V3;3];
@@ -154,16 +154,26 @@ fn features(image:&image::RgbaImage,policy:&Value,p:Numerics,withheld:&[[f64;2]]
         b.charge(32,c)?;
         let mut feature:Option<Feature>=None;
         for yy in ty..h.min(ty.saturating_add(tile)){for xx in tx..w.min(tx.saturating_add(tile)){
-            b.charge(450+u64::try_from(withheld.len())?.saturating_mul(16),c)?;
+            b.charge(85+u64::try_from(withheld.len())?.saturating_mul(16),c)?;
+            let (ix,iy)=(xx+margin,yy+margin);
+            let d=u32::try_from(stride)?;
+            let pix=|x,y|luma(image.get_pixel(x,y).0,p.alpha);
+            let [Some(a),Some(n),Some(w),Some(e),Some(z)]=
+                [pix(ix,iy),pix(ix,iy-d),pix(ix-d,iy),pix(ix+d,iy),pix(ix,iy+d)] else{continue;};
+            // Prefer a visible local corner over a flat center even when a
+            // surrounding window has texture; the full signed variance and
+            // two-axis structure check still adjudicate selected candidates.
+            if [n,w,e,z].into_iter().all(|v|v==a){continue;}
             let xy=[f64::from(xx+margin),f64::from(yy+margin)];
             // Withheld patch support may not overlap the actual fitting support.
             let clearance=f64::from(2*stride+p.radius+2);
             if withheld.iter().any(|q|(q[0]-xy[0]).abs()<clearance&&(q[1]-xy[1]).abs()<clearance){continue;}
+            b.charge(330,c)?;
             let mut raw=[0.;PATCH_COUNT];
             let mut available=true;
             for (i,d) in raw.iter_mut().enumerate(){
                 let dx=(i%PATCH_SIDE)as i32-2;let dy=(i/PATCH_SIDE)as i32-2;
-                let Some(v)=sample(image,[xy[0]+f64::from(dx*stride),xy[1]+f64::from(dy*stride)],p.alpha)
+                let Some(v)=pix(ix.saturating_add_signed(dx*stride),iy.saturating_add_signed(dy*stride))
                     else{available=false;break;};
                 *d=v;
             }
