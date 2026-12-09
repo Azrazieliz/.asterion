@@ -149,8 +149,10 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
     let source=&rig["geometrySource"];
     let _=digest_pin(&source["candidateDigest"])?;
     let body=&rig["nativeRiggedBody"];
-    if rig["state"]!="exact-body-rig-bound-to-independently-measured-alternate-poses"||
-        appearance["state"]!="measured-metric-surface-appearance-candidate"||body.is_null(){
+    let direct=appearance["schema"]=="asterion.creator-character-metric-material/1";
+    let success=if direct{appearance["material"]["state"]=="directly-acquired-independent-bare-body-diffuse"}
+        else{appearance["state"]=="measured-metric-surface-appearance-candidate"};
+    if rig["state"]!="exact-body-rig-bound-to-independently-measured-alternate-poses"||!success||body.is_null(){
         return Ok(unresolved("unresolved-no-complete-metric-rig-and-supported-appearance"));
     }
     let result=b.with_live_scope(|b|{
@@ -163,13 +165,28 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
         }
         let part=&parts[0];let field=&appearance["appearance"];
         let positions=array(&part["vertices"])?;let faces=array(&part["triangles"])?;
-        let flat=array(&field["faceMaterials"])?;
-        let observed=array(&field["faceObservations"])?;
-        if field["colorSpace"]!="linear-srgb"||flat.len()!=faces.len()||observed.len()!=faces.len()||
-            array(&part["weights"])?.len()!=positions.len()||array(&part["joint_indices"])?.len()!=positions.len(){
-            return Err("E_BINDING: ordered actual metric skin and independently supported diffuse face assignments".into());
+        let (texture,flat,observed)=if direct{
+            let retained=&appearance["material"]["retainedFieldCandidate"]["payload"];
+            if retained["schema"]!="asterion.character-retained-body-diffuse-field/1"||
+                appearance["bindingGeometryDigest"]!=geometry||retained["bodyGeometryDigest"]!=geometry||
+                retained["geometry"]["vertices"]!=part["vertices"]||retained["geometry"]["triangles"]!=part["triangles"]||
+                retained["characterForm"]!=rig["scope"]["canonicalForm"]||retained["registeredStateSha256"]!=rig["scope"]["registeredPose"]||
+                retained["bareConfigurationSha256"]!=rig["scope"]["registeredConfigurationSha256"]||
+                super::independent_body_appearance::field_digest(retained,b,c)?!=digest_pin(&retained["retainedFieldDigest"])?{
+                return Err("E_BINDING: exact independently fitted Creator material does not bind the measured rig rest geometry and original material domain".into());
+            }
+            (&retained["texture"],None,None)
+        }else{
+            let flat=array(&field["faceMaterials"])?;
+            let observed=array(&field["faceObservations"])?;
+            if field["colorSpace"]!="linear-srgb"||flat.len()!=faces.len()||observed.len()!=faces.len(){
+                return Err("E_BINDING: ordered independently supported diffuse face assignments".into());
+            }
+            (&field["texture"],Some(flat),Some(observed))
+        };
+        if array(&part["weights"])?.len()!=positions.len()||array(&part["joint_indices"])?.len()!=positions.len(){
+            return Err("E_BINDING: ordered actual measured rig skin assignment".into());
         }
-        let texture=&field["texture"];
         let charts=if texture.is_null(){None}else{
             let degree=count(&texture["degree"])?;
             let charts=array(&texture["charts"])?;
@@ -186,7 +203,8 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
         let mut materials=vec![json!({"baseColor":[0.5,0.5,0.5,1.]})];
         let mut indices=Vec::new();indices.try_reserve_exact(faces.len())?;
         let mut supported=0usize;let mut detailed=0usize;
-        for (i,face_material) in flat.iter().enumerate(){
+        for i in 0..faces.len(){
+            let face_material=flat.map_or(&Value::Null,|rows|&rows[i]);
             b.charge(64,c)?;
             let chart=charts.and_then(|(degree,rows)|{
                 (rows[i]["state"]=="independently-supported-nonuniform-diffuse-chart").then_some((degree,&rows[i]))
@@ -207,6 +225,7 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
                 Some(json!({"nativeDiffuseReflectance":{"schema":"asterion.native-triangular-bernstein-diffuse/1",
                     "degree":degree,"controlsLinearRGB":chart["controls"]}}))
             }else if !face_material.is_null(){
+                let observed=observed.ok_or("E_BINDING: retained original flat metric color observations")?;
                 if count(&observed[i]["face"])?!=i||observed[i]["material"]!=*face_material
                     ||observed[i]["state"]!="inferred-heldout-supported-face-diffuse"
                     ||observed[i]["heldoutIndependentViews"].as_u64().unwrap_or(0)==0{

@@ -419,48 +419,73 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             # Registered source scopes are compiler data, not caller-supplied arrays.
             roster,register=creator_metric_roster(entry)
             program=compile_metric_surface(assembly.namespace,assembly.operation(decode),{key:entry},p)
-            bindings=[("metric",program["body"])]
-            result=V("metric")
             scope=entry["scope"]
-            raw=row["scopes"][key].get("appearance")
-            if raw is not None:
+            enrolled=row["scopes"][key]
+            material=rig=None
+            occupied={v for original in entry["originals"] for v in (original["evidenceRoot"],original["sha256"])}
+            bindings=[("metric",program["body"]),("scope",G(V("metric"),"/scope")),
+                ("retainedCandidate",R(state=C("retained-supported-metric-surface"),canonicalMutation=C(False),
+                    scope=V("scope"),representation=G(V("metric"),"/representation"),
+                    constructiveEvidence=metric_originals(V("metric"),"fit"),validationEvidence=metric_originals(V("metric"),"heldout"),
+                    rigBindingGeometryDigest=G(V("metric"),"/rigBindingGeometryDigest"),
+                    source=R(candidateDigest=G(V("metric"),"/candidateDigest"))))]
+            if enrolled.get("appearance") is not None or enrolled.get("rig") is not None:
                 config=scope.get("registeredConfigurationSha256")
                 pose=scope["registeredPose"]
-                if (not isinstance(raw,dict) or raw.get("schema")!="asterion.character-direct-measured-bare-body-appearance-policy/1"
-                        or config is None or len(pose)!=64 or any(ch not in "0123456789abcdef" for ch in pose)
-                        or not 0<finite(raw.get("minimumDepth"))):
-                    fail("invalid_character_metric_surface","Direct Creator material needs the exact registered pose and bare configuration")
-                occupied={v for original in entry["originals"] for v in (original["evidenceRoot"],original["sha256"])}
+                if config is None or len(pose)!=64 or any(ch not in "0123456789abcdef" for ch in pose):
+                    fail("invalid_character_metric_surface","Creator material and rigging need the exact original rest pose and bare configuration")
                 membership={"characterForm":scope["canonicalForm"],"component":scope["component"],
                     "registeredPoseSha256":pose,"bareConfigurationSha256":config}
+            raw=enrolled.get("appearance")
+            if raw is not None:
+                if (not isinstance(raw,dict) or raw.get("schema")!="asterion.character-direct-measured-bare-body-appearance-policy/1"
+                        or not 0<finite(raw.get("minimumDepth"))):
+                    fail("invalid_character_metric_surface","Direct Creator material needs calibrated original acquisition bounds")
                 material,captures=prepare_direct_body_appearance(raw,membership,authorized,occupied)
                 inputs=body_appearance_functions(material,captures)
                 if set(inputs)&set(program["functions"]):
                     fail("invalid_character_metric_surface","Independent Creator metric and original material readers must remain distinct")
                 program["functions"].update(inputs)
+                occupied.add(material["fitFieldEvidenceRoot"])
                 for capture in captures["captures"]:
                     register(capture["witness"])
+                    occupied.add(capture["evidenceRoot"])
                     for part in ("color","depth"):
                         register(capture[part],capture[part]["sha256"])
+                        occupied.update((capture[part]["sourceRoot"],capture[part]["sha256"]))
+            raw_rig=enrolled.get("rig")
+            if raw_rig is not None:
+                from .knowledge_character_body_rig import prepare_body_rig, body_rig_functions
+                if not isinstance(raw_rig,dict) or "measuredAttachmentRegion" in raw_rig:
+                    fail("invalid_character_metric_surface","Creator rig fitting binds the exact measured whole component")
+                rig,rig_sources=prepare_body_rig(raw_rig,membership,authorized,occupied)
+                inputs=body_rig_functions(rig,rig_sources)
+                if set(inputs)&set(program["functions"]):
+                    fail("invalid_character_metric_surface","Creator rig and material original readers must remain distinct")
+                program["functions"].update(inputs)
+                for pin in [rig_sources["rig"],*rig_sources["poses"]]:
+                    register(pin["handle"])
                 bindings.extend([
-                    ("scope",G(V("metric"),"/scope")),
+                    ("rigInputs",Call("hull.body-rig.all",R(frame=G(V("scope"),"/frame")))),
+                    ("rig",{"op":"geometry.bind-character-metric-rig","candidate":V("retainedCandidate"),
+                        "request":R(frame=G(V("scope"),"/frame"),bodyRigBinding=V("rigInputs")),"policy":C(rig)})])
+            else:
+                bindings.extend([("rigInputs",C(None)),("rig",C(None))])
+            if material is not None:
+                bindings.extend([
                     ("materialInputs",Call("hull.body-appearance.all",R(frame=G(V("scope"),"/frame"),component=G(V("scope"),"/component")))),
-                    ("retainedCandidate",R(state=C("retained-supported-metric-surface"),canonicalMutation=C(False),
-                        scope=V("scope"),representation=G(V("metric"),"/representation"),
-                        constructiveEvidence=metric_originals(V("metric"),"fit"),validationEvidence=metric_originals(V("metric"),"heldout"),
-                        rigBindingGeometryDigest=G(V("metric"),"/rigBindingGeometryDigest"),
-                        source=R(candidateDigest=G(V("metric"),"/candidateDigest")))),
                     ("material",{"op":"geometry.measure-character-metric-appearance",
                         "candidate":V("retainedCandidate"),
                         "request":R(frame=G(V("scope"),"/frame"),component=G(V("scope"),"/component"),
-                            bodyAppearanceBinding=V("materialInputs")),
+                            bodyAppearanceBinding=V("materialInputs"),disjointFromRigCaptures=V("rigInputs")),
                         "policy":C({"schema":"asterion.creator-direct-character-metric-material/1",
                             "maximumSourceVertices":p["maximumVertices"],"maximumSourceFaces":p["maximumFaces"],
-                            "minimumDepth":finite(raw.get("minimumDepth")),
-                            "retainedAppearance":material})})])
-                result=Merge(result,R(independentMaterial=V("material")))
+                            "minimumDepth":finite(raw.get("minimumDepth")),"retainedAppearance":material})})])
             else:
-                result=Merge(result,R(independentMaterial=C(None)))
+                bindings.append(("material",C(None)))
+            scene=T(Both(Q("ne",V("rig"),C(None)),Q("ne",V("material"),C(None))),
+                {"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("material")},C(None))
+            result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=scene))
             name=prefix+f"K01-measured-scope-{index}-{scope_index}"
             # Every candidate path is bound to the exact admitted construction
             # identity and to real source records supplied to this Creator run.
@@ -471,7 +496,8 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 L(bindings,result),"exact-Creator-K01-target-and-original-capture-roster")
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
-                    "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial"],nullable=["independentMaterial"]),
+                    "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial","independentRig",
+                    "riggedAppearanceScene"],nullable=["independentMaterial","independentRig","riggedAppearanceScene"]),
                 dependencies=[{"table":"mechanisms","id":assembly.operation(decode)}])
             catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"roster":roster}
     return catalog

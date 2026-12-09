@@ -385,7 +385,7 @@ fn compare(view:&View<'_>,native:&Geometry,eligible:&[bool],charts:&[Option<Char
     Ok(result)
 }
 
-fn field_digest(field:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+pub(super) fn field_digest(field:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.with_live_scope(|b|{
         let bytes=crate::native_program::value_bytes(field,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(bytes)?;
@@ -828,6 +828,13 @@ pub(super) fn fit_creator_metric_appearance(candidate:&Value,request:&Value,poli
                 for line in capture["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact metric original lineage")?{
                     insert(&mut occupied,line,b,c)?;
                 }
+            }
+        }
+        if let Some(bank)=request.get("disjointFromRigCaptures").filter(|row|!row.is_null()){
+            if bank["rig"].is_null(){return Err("E_EVIDENCE: exact Creator rig source evidence to exclude from material".into());}
+            let poses=bank["poses"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact Creator rig pose evidence to exclude from material")?;
+            for record in std::iter::once(&bank["rig"]).chain(poses){
+                capture_pins(record,&mut occupied,b,c)?;
             }
         }
         let bytes=crate::native_program::value_bytes(representation,b.max_bytes.saturating_sub(b.live_bytes),0)?;

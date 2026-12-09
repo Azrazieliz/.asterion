@@ -23,13 +23,14 @@ METRIC_OPERATION="character.surface.read-reconstruction"
 def metric_reconstruction_contract():
     return ordinary_contract("character","surface-read-reconstruction",["request"],
         ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-         "canonicalMutation","empiricalAcceptance","independentMaterial"],nullable=["independentMaterial"])
+         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene"],
+        nullable=["independentMaterial","independentRig","riggedAppearanceScene"])
 
 
 def metric_fit_program():
     # The target K01 executes its own retained field/candidate, without a
     # dependency on the E09 producer or its model.
-    from ..knowledge_character_metric_surface import metric_candidate_digest
+    from ..knowledge_character_metric_surface import metric_candidate_digest, metric_rig_geometry_digest
     candidate=V("retainedMetric")
     material=V("retainedMaterial")
     field=V("retainedField")
@@ -43,10 +44,42 @@ def metric_fit_program():
             Q("eq",G(material,"/bindingGeometryDigest"),G(candidate,"/rigBindingGeometryDigest")),
             Q("eq",G(material,"/canonicalMutation"),C(False)),
             T(Q("eq",field,C(None)),C(True),Q("eq",G(field,"/retainedFieldDigest"),field_digest))))
+    rig=V("retainedRig")
+    body=V("retainedRigBody")
+    body_catalog={"op":"digest","domain":"K01-measured-body-rig-catalog/v1","value":R(
+        joints=G(body,"/joints"),inverse_bind_matrices=G(body,"/inverse_bind_matrices"),matrixConvention=G(body,"/matrixConvention"))}
+    def body_geometry(value):
+        return metric_rig_geometry_digest(G(candidate,"/scope"),Merge(At(G(value,"/components"),C(0)),R(units=G(value,"/units"))))
+    rig_scope=T(Q("eq",rig,C(None)),C(True),
+        Both(Q("eq",G(rig,"/scope"),G(candidate,"/scope")),Q("eq",G(rig,"/canonicalMutation"),C(False)),
+            Q("eq",G(rig,"/geometrySource/candidateDigest"),G(candidate,"/candidateDigest")),
+            T(Q("eq",body,C(None)),C(True),Both(
+                Q("eq",G(rig,"/state"),C("exact-body-rig-bound-to-independently-measured-alternate-poses")),
+                Q("eq",G(rig,"/heldoutUsedForFitting"),C(False)),
+                Q("eq",G(rig,"/bindingGeometryDigest"),G(candidate,"/rigBindingGeometryDigest")),
+                Q("eq",Len(G(body,"/components")),C(1)),
+                Q("eq",G(At(G(body,"/components"),C(0)),"/id"),G(candidate,"/scope/component")),
+                Q("eq",body_geometry(body),G(rig,"/bindingGeometryDigest")),
+                Q("eq",body_catalog,G(rig,"/actualRigCatalogDigest"))))))
+    scene=G(candidate,"/riggedAppearanceScene",None)
+    scene_body=G(scene,"/nativeRiggedAppearanceBody",None)
+    scene_scope=T(Q("eq",scene_body,C(None)),C(True),
+        Both(Q("eq",G(scene,"/schema"),C("asterion.character-measured-metric-rig-and-diffuse/1")),
+            Q("eq",G(scene,"/canonicalMutation"),C(False)),Q("eq",G(scene,"/scope"),G(candidate,"/scope")),
+            Q("eq",G(scene,"/geometrySource/candidateDigest"),G(candidate,"/candidateDigest")),
+            Q("eq",G(scene,"/bindingGeometryDigest"),G(rig,"/bindingGeometryDigest")),
+            Q("eq",G(scene,"/actualRigCatalogDigest"),G(rig,"/actualRigCatalogDigest")),
+            Q("eq",G(scene_body,"/joints"),G(body,"/joints")),
+            Q("eq",G(scene_body,"/inverse_bind_matrices"),G(body,"/inverse_bind_matrices")),
+            Q("eq",Len(G(scene_body,"/components")),C(1)),
+            *[Q("eq",G(At(G(scene_body,"/components"),C(0)),"/"+field),
+                G(At(G(body,"/components"),C(0)),"/"+field)) for field in ("id","joint_indices","weights")],
+            Q("eq",body_geometry(scene_body),G(rig,"/bindingGeometryDigest"))))
     return Program(L([("retainedMetric",{"op":"const","value":{"nativeFit":METRIC_FIT}}),
         ("retainedMaterial",G(candidate,"/independentMaterial",None)),
-        ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None))],
-        Require(Both(material_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
+        ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None)),
+        ("retainedRig",G(candidate,"/independentRig",None)),("retainedRigBody",G(rig,"/nativeRiggedBody",None))],
+        Require(Both(material_scope,rig_scope,scene_scope,Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),
             Q("eq",G(candidate,"/state"),C("supported-inferred-metric-surface")),
             Q("eq",G(candidate,"/canonicalMutation"),C(False)),
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
@@ -87,7 +120,7 @@ def metric_reconstruction_operation(namespace,plan,operations):
             ("roots",Unique(Map(creator_metric_port_rows(G(At(V("enrolled"),C(1)),"/roster"),I("/evidence")),
                 G(At(V("item"),C(0)),"/root")))),
             ("uncertainty",List(R(scope=C("Character reconstruction"),status=C("inferred-unaccepted"),
-                reason=C("Closed original-depth geometry is fitted; unseen identity, rig and unobserved appearance are not acquired.")))),
+                reason=C("Closed original-depth geometry is fitted; only separately verified rig and material are reusable. Unseen identity remains unacquired.")))),
         ],R(fits=R(**{METRIC_FIT:R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("K01"),
             kind=C("measured-metric-reconstruction"),value=V("candidate"),program=C(metric_fit_program()),
             contract=C(metric_reconstruction_contract()),resources=C([]),sourceScope=R(sourceRoots=V("roots"),
