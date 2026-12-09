@@ -94,18 +94,23 @@ def finite_motion_functions(policy):
         "key":_rational(V("item"),floating=True)}
     joint=L([("clock",Require(Q("le",Len(clock),C(policy["maximumObservations"])),clock,"bounded actual union of finite Motion clocks"))],
         Merge(first_fit,R(samples=Map(V("clock"),call("joint-knot",fits,V("item"))))))
+    fixed_hinge=Q("eq",g(first_fit,"/domain/quantity",None),C("component-hinge-angle"))
+    hinge_proof=lambda track:Both(Q("eq",g(track,"/extraction/fixedHingeWitness/state",None),C("verified-original-fixed-hinge-binding")),
+        Q("eq",g(track,"/extraction/fixedHingeWitness/domain",None),g(track,"/domain")))
+    fixed_sources=T(fixed_hinge,All(rows,hinge_proof(V("item"))),C(True))
     exact_sample=Merge(V("item"),R(exactTime=_rational(g(V("item"),"/time"))))
     exact_track=Merge(V("track"),R(samples=Map(g(V("track"),"/samples"),exact_sample)))
     exact_observations=Map(rows,Call("motion.track",exact_track),"track")
     define("reconstruct",["rows"],L([
         ("rows",exact_observations),("fits",select("fit")),("selection",select("selection")),
-        ("admitted",Require(independent,C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
+        ("admitted",Require(Both(independent,fixed_sources),C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
         ("fit",T(Q("eq",Len(V("fits")),C(1)),first_fit,joint)),
         ("pieces",Filter(intervals,Q("ne",V("item"),C(None)))),
         ("pieces",Filter(Map(V("pieces"),qualified,"segment"),Q("ne",V("item"),C(None)))),
     ],Require(Q("gt",Len(V("pieces")),C(0)),R(schema=C(SCHEMA),basis=C("observed-piecewise-affine"),starts=g(At(V("pieces"),C(0)),"/start"),
         ends=g(At(V("pieces"),Z("sub",Len(V("pieces")),C(1))),"/end"),segments=V("pieces"),
         domain=g(fit,"/domain"),frame=g(fit,"/frame"),units=g(fit,"/units"),period=C(None),
+        fixedHingeOriginalWitnesses=T(fixed_hinge,Map(rows,g(V("item"),"/extraction/fixedHingeWitness")),C([])),
         wrap=C(False),extrapolation=C(False),forceEvidence=C(False),clockUnits=C("s")),
         "finite-Motion-needs-actual-supported-unseen-between-knot-observations")))
     return f

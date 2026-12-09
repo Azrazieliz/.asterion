@@ -165,6 +165,23 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     if views[0]["sourceRoot"]==views[1]["sourceRoot"]||views[0]["sourceSha256"]==views[1]["sourceSha256"]{
         return Err("E_EVIDENCE: stereo Motion inputs cannot share an original occurrence".into());
     }
+    let fixed_binding=if request["requireFixedHingeBinding"]==true{
+        let a=&views[0]["fixedHingeBinding"];let z=&views[1]["fixedHingeBinding"];
+        let fields=a.as_object().filter(|x|x.len()==7).ok_or("E_EVIDENCE: exact original fixed-hinge chart fields")?;
+        if a!=z||fields.keys().any(|key|!matches!(key.as_str(),"schema"|"authority"|"frame"|"component"|"axis"|"pivot"|"maximumPivotErrorMetres"))||
+            a["schema"]!="asterion.native-fixed-hinge-source-chart/1"||a["authority"]!="independently-measured-fixed-component-hinge"||
+            a["frame"]!=chart["frame"]||a["component"].as_str().is_none_or(|s|s.is_empty()||s.len()>512)||moving_reference||moving_plane{
+            return Err("E_EVIDENCE: both signed camera originals must bind the same fixed component and stationary metrology chart".into());
+        }
+        let axis=finite_row::<3>(&a["axis"])?;let pivot=finite_row::<3>(&a["pivot"])?;
+        let max=real(&a["maximumPivotErrorMetres"])?;
+        if length(sub(axis,n))>1.0e-9||max<gap||max>tolerance{
+            return Err("E_UNACCEPTED: signed fixed-hinge axis or pivot envelope disagrees with the calibrated acquisition chart".into());
+        }
+        let domain=json!({"quantity":"component-hinge-angle","axis":a["axis"],"pivot":a["pivot"],"component":a["component"]});
+        Some((pivot,max,domain))
+    }else{None};
+    let mut maximum_pivot_error=0.0f64;
     let a=Camera::new(&views[0]["projection"])?;let z=Camera::new(&views[1]["projection"])?;
     if length(sub(a.origin,z.origin))<real(&policy["minimumBaselineMetres"])?{
         return Err("E_EVIDENCE: actual original camera centers must be separately resolved".into());
@@ -203,6 +220,13 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
         }
         let point=|key:&str|triangulate(a,z,finite_row::<2>(&x[key])?,finite_row::<2>(&y[key])?,leverage,gap,reprojection);
         let root=point("root")?;let hinge=point("hinge")?;let tip=point("tip")?;
+        if let Some((fixed,tolerance,_))=fixed_binding.as_ref(){
+            let error=length(sub(hinge,*fixed));
+            if !error.is_finite()||error>*tolerance{
+                return Err("E_UNACCEPTED: actual visible original hinge marker leaves the independently signed stationary pivot".into());
+            }
+            maximum_pivot_error=maximum_pivot_error.max(error);
+        }
         let (first,second)=(sub(hinge,root),sub(tip,hinge));
         let axis=if let Some(span)=axis_length{
             let p=sub(point("axis")?,hinge);let size=length(p);
@@ -250,6 +274,13 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     Ok(json!({"samples":output,"phaseOrigin":output.first().ok_or("E_EVIDENCE: actual first original hinge frame")?["time"],
         "sourceRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],"sourceSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
         "state":"actual-observed-stereo-hinge","occludedOriginalSamples":missing,
+        "fixedHingeDomain":fixed_binding.as_ref().map(|(_,_,domain)|domain),
+        "fixedHingeWitness":fixed_binding.as_ref().map(|(_,tolerance,domain)|json!({
+            "state":"verified-original-fixed-hinge-binding","domain":domain,"frame":chart["frame"],
+            "originalRoots":[views[0]["sourceRoot"],views[1]["sourceRoot"]],
+            "originalSha256":[views[0]["sourceSha256"],views[1]["sourceSha256"]],
+            "observedPivotResidualMetres":maximum_pivot_error,"maximumPivotErrorMetres":tolerance,
+            "visiblePivotObservations":output.len()-missing,"occludedPivotProved":false})),
         "usedActualMovingProximalArmReference":moving_reference,"usedActualMovingAxisMarker":moving_plane,"hiddenTrajectoryObserved":false,
         "forceEvidence":false,"canonicalMutation":false}))
 }
@@ -366,6 +397,27 @@ mod future_calibrated_stereo_hinge_source{
         assert_eq!(out["samples"][1]["time"],json!({"numerator":1,"denominator":2}));
         assert!((out["samples"][1]["value"][0].as_f64().unwrap()-0.1).abs()<1.0e-9);
         assert_eq!(out["forceEvidence"],false);
+        assert!(out["fixedHingeWitness"].is_null());
+        let mut fixed=request.clone();
+        fixed["requireFixedHingeBinding"]=json!(true);
+        let original_binding=json!({"schema":"asterion.native-fixed-hinge-source-chart/1",
+            "authority":"independently-measured-fixed-component-hinge","frame":"bench-metric",
+            "component":"observed-panel","axis":[0.,0.,1.],"pivot":[0.3,0.,2.],
+            "maximumPivotErrorMetres":0.001});
+        fixed["views"][0]["fixedHingeBinding"]=original_binding.clone();
+        fixed["views"][1]["fixedHingeBinding"]=original_binding;
+        let observed=check(&fixed).unwrap();
+        assert_eq!(observed["fixedHingeDomain"]["component"],json!("observed-panel"));
+        assert_eq!(observed["fixedHingeWitness"]["visiblePivotObservations"],json!(5));
+        assert!(observed["fixedHingeWitness"]["observedPivotResidualMetres"].as_f64().unwrap()<1.0e-9);
+        let mut alias=fixed.clone();
+        alias["views"][1]["fixedHingeBinding"]["component"]=json!("unrelated-panel");
+        assert!(check(&alias).unwrap_err().to_string().contains("same fixed component"));
+        let mut displaced=fixed.clone();
+        for view in displaced["views"].as_array_mut().unwrap(){
+            view["fixedHingeBinding"]["pivot"]=json!([0.33,0.,2.]);
+        }
+        assert!(check(&displaced).unwrap_err().to_string().contains("stationary pivot"));
         request["views"][1]["frames"][1]["phase"]=json!([126,500]);
         assert!(check(&request).is_err());
     }

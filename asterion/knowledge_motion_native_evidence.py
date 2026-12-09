@@ -87,6 +87,8 @@ def motion_source_functions(namespace,plan,operations):
     companion_root=G(stereo_pin,"/companionRoot",None)
     stereo_point=Q("eq",G(stereo_pin,"/kind",None),C("stereo-world-point"))
     view_ref=V("viewRef")
+    fixed_hinge=Q("eq",G(V("row"),"/domain/quantity",None),C("component-hinge-angle"))
+    fixed_pointer=G(view_ref,"/kinematicBindingPointer",None)
     observed_view=L([
         ("candidates",Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),G(view_ref,"/root")))),
         ("source",Require(Both(Q("eq",Len(V("candidates")),C(1)),Q("in",G(view_ref,"/root"),G(V("row"),"/sourceRoots"))),
@@ -103,7 +105,9 @@ def motion_source_functions(namespace,plan,operations):
             C(True),"actual named camera work must agree with the signed stereo frame selector")),
     ],R(sourceRoot=G(V("source"),"/root"),sourceSha256=G(V("source"),"/sha256"),
         projection={"op":"get","value":V("values"),"path":G(view_ref,"/projectionPointer")},
-        frames={"op":"get","value":V("values"),"path":G(view_ref,"/framesPointer")}))
+        frames={"op":"get","value":V("values"),"path":G(view_ref,"/framesPointer")},
+        fixedHingeBinding=T(Q("eq",fixed_pointer,C(None)),C(None),
+            {"op":"get","value":V("values"),"path":fixed_pointer})))
     if stereo is not None or stereo_world is not None:
         population={"maximumObservations":policy["maximumObservations"],"minimumTrackSamples":policy["minimumTrackSamples"]}
         define("stereo-view",["row","viewRef"],observed_view)
@@ -121,17 +125,22 @@ def motion_source_functions(namespace,plan,operations):
                 T(stereo_point,Both(C(stereo_world is not None),Q("in",G(V("row"),"/units"),C(["m",["m","m","m"]]))),
                     Both(C(stereo is not None),Q("in",G(V("row"),"/units"),C(["rad",["rad"]]))))),
                 C(True),"actual metric stereo pair and hinge clock on the selected source work")),
-            ("observed",{"op":"geometry.observe-stereo-motion-hinge","request":R(chart=V("chart"),views=V("originals")),
+            ("observed",{"op":"geometry.observe-stereo-motion-hinge","request":R(chart=V("chart"),views=V("originals"),
+                requireFixedHingeBinding=fixed_hinge),
                 "policy":T(stereo_point,C({**(stereo_world or {}),**population}),C({**(stereo or {}),**population}))}),
         ],Require(Both(Q("eq",G(V("observed"),"/state"),T(stereo_point,
                 C("actual-observed-stereo-world-point"),C("actual-observed-stereo-hinge"))),
             Q("eq",G(V("observed"),"/sourceRoots"),List(G(stereo_pin,"/sourceRoot"),companion_root)),
-            Q("eq",G(V("observed"),"/forceEvidence"),C(False)),Q("eq",G(V("observed"),"/canonicalMutation"),C(False))),
-            Merge(V("row"),R(samples=G(V("observed"),"/samples"),phaseOrigin=G(V("observed"),"/phaseOrigin"),
+            Q("eq",G(V("observed"),"/forceEvidence"),C(False)),Q("eq",G(V("observed"),"/canonicalMutation"),C(False)),
+            T(fixed_hinge,Both(Q("eq",stereo_point,C(False)),Q("eq",G(V("row"),"/kind"),C("finite-observed-field")),
+                Q("eq",G(V("observed"),"/fixedHingeWitness/state",None),C("verified-original-fixed-hinge-binding"))),C(True))),
+            Merge(V("row"),T(fixed_hinge,R(domain=G(V("observed"),"/fixedHingeDomain")),C({})),
+                R(samples=G(V("observed"),"/samples"),phaseOrigin=G(V("observed"),"/phaseOrigin"),
                 representation=C("native-3d"),originalInterpolation=C("LINEAR"),
                 extraction=R(kind=T(stereo_point,C("actual-calibrated-original-stereo-world-point"),C("actual-calibrated-original-stereo-hinge")),
                     sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root,
                     sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),forceEvidence=C(False),
+                    fixedHingeWitness=G(V("observed"),"/fixedHingeWitness",None),
                     usedActualMovingProximalArmReference=G(V("observed"),"/usedActualMovingProximalArmReference",C(False)),
                     usedActualMovingAxisMarker=G(V("observed"),"/usedActualMovingAxisMarker",C(False))))),
             "measured original stereo yields a kinematic hinge track, not invented force or canonical authority")))
