@@ -5196,3 +5196,14 @@ accounted separately; a rate payload on a non-cubic track is not
 silently ignored. This is native interpolation source; conventional
 GLB lowering/reopened checks for those additional authored tracks
 remain a separate step, not an export claim.
+
+The authored cubic world-surface track now also lowers to real GLB
+morph position and normal-rate accessors, whether standalone or
+alongside separate mechanical joint paths. The original timeline
+must be exact in the portable clock. A distinct outgoing derivative
+gets its own target, without replacing the incoming derivative.
+Independent byte reopening checks all interval coefficients and
+observes both source and decoded continuous shading geometry.
+An authored future fixture checks a genuine between-key motion with
+identical visible positions at all keys, altered outgoing rate and
+unrepresentable portable cadence. No runtime or visual parity claim.

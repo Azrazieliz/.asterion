@@ -659,7 +659,20 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     }){
         let parts=normalized["parts"].as_array_mut().ok_or("E_TYPE: actual cloth components")?;
         let mut selected=std::collections::BTreeSet::new();
-        for field in cloth{
+        let authored_times=if !mechanical&&cloth.iter().any(|row|row["interpolation"]=="CUBICSPLINE"){
+            let keys=mesh["timeline"]["times"].as_array().ok_or("E_CLOCK: original authored cubic surface times")?;
+            if keys.len()<2||keys.last()!=Some(&mesh["timeline"]["duration"]){
+                return Err("E_CLOCK: authored cubic conventional duration must equal its exact last key".into());
+            }
+            b.reserve(u64::try_from(byte_extent(&[keys.len(),16])?)?)?;
+            b.charge(u64::try_from(keys.len())?,c)?;
+            Some(glb_times(&mesh["timeline"]["times"])?)
+        }else{None};
+        for mut field in cloth{
+            if !mechanical&&field["interpolation"]!="CUBICSPLINE"&&
+                (field.get("velocities").is_some()||field.get("outgoingVelocities").is_some()){
+                return Err("E_SCOPE: authored surface tangents need an explicit native cubic track".into());
+            }
             let component=field["component"].as_str().ok_or("E_TYPE: native cloth component identity")?;
             if !selected.insert(component.to_owned())||field["space"]!="world"||field["deformation"]!="final"{
                 return Err("E_TYPE: cloth export requires one final world-space deformation per actual component".into());
@@ -671,7 +684,11 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             if first.len()!=original.len(){return Err("E_TYPE: cloth preserves actual component topology".into());}
             let normals=mesh_normals(&first,&part["faces"])?;
             part["vertices"]=frames[0].clone();part["normals"]=json!(normals.chunks_exact(3).collect::<Vec<_>>());
-            part["finalWorldDeformation"]=field.clone();
+            if let Some(times)=authored_times.as_ref().filter(|_|field["interpolation"]=="CUBICSPLINE"){
+                let keys=mesh["timeline"]["times"].as_array().ok_or("E_CLOCK: original authored cubic surface times")?;
+                mechanical_glb::prepare_authored_cubic_surface(&mut field,original.len()/3,keys,times,b,c)?;
+            }
+            part["finalWorldDeformation"]=field;
             // These are already posed world vertices, so applying the skin
             // again would deform twice. The original independent skin stays
             // in the retained native construction, not in this baked node.
@@ -1067,7 +1084,8 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());out.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(text.len())?.to_le_bytes());out.extend_from_slice(&0x4e4f534au32.to_le_bytes());out.extend(text);
     out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);
-    let mut observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}else{Value::Null};
+    let mut observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}
+        else{mechanical_glb::observe_authored_cubic_bytes(original,&out,b,c)?};
     if !original["timeline"]["materialChannels"].is_null(){
         if !mechanical{return Err("E_UNSUPPORTED: native material pointer export requires a separately verified mechanical timeline".into());}
         let base_bytes=u64::try_from(out.capacity())?;b.reserve(base_bytes)?;
