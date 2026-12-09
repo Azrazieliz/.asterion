@@ -99,7 +99,7 @@ def _glb(raw, request, budget, owner):
                     fail("invalid_observation", "Independent JSON pose uses exact canonical node indices")
                 overrides[int(index)] = value
             poses.append(reader.pose(animation=edit.get("animation"), time=time, scene=edit.get("scene"),
-                overrides=overrides, weight_tolerance=edit.get("weightTolerance", 1e-4)))
+                overrides=overrides, weight_tolerance=edit.get("weightTolerance", 1e-4), include_geometry=request.get("includeGeometry", False)))
             owner.claim(poses)
         # The complete independently parsed source and actual conventional
         # bitstream remain available to geometry/material instruments. Pose
