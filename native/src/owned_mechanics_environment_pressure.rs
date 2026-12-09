@@ -10,6 +10,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_environment_impedance.rs"]mod impedance;
 #[path="owned_mechanics_environment_continuity.rs"]mod continuity;
+#[path="owned_mechanics_environment_panel.rs"]mod original_panel;
 use continuity::{Circuits,Transport};
 pub(super) const SCHEMA:&str="asterion.native-small-signal-environment-pressure/1";
 const FRONTIER:&str="asterion.native-liquid-window-frontier/2";
@@ -323,7 +324,7 @@ impl<'a> Plan<'a>{
                 let max_integral=positive(&permission["maximumModalIntegralRelativeError"])?;
                 let max_slope=positive(&permission["maximumLinearSlopeMagnitude"])?;
                 if max_integral>1e-6||max_slope>0.2{return Err("E_SCOPE: actual membrane linear gradient and integral accuracy".into());}
-                let (shape,integrals)=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,Some(max_integral),b,c)?;
+                let (shape,integrals)=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,Some(max_integral),law_error,b,c)?;
                 let [area,area_square,gradient_square,half_span]=integrals.ok_or("E_BINDING: complete original tensioned membrane mode basis")?;
                 if !inside(e(travel).div(e(half_span)),max_slope){
                     return Err("E_SCOPE: original tensioned membrane leaves its signed linear gradient regime".into());
@@ -334,7 +335,7 @@ impl<'a> Plan<'a>{
                 let mass=positive(&entry["massKg"])?;let spring=positive(&entry["stiffnessNewtonsPerMetre"])?;
                 let loss=real(&entry["dampingNewtonSecondsPerMetre"])?;
                 if entry.as_object().is_none_or(|v|v.len()!=8){return Err("E_TYPE: finite original piston pressure material".into());}
-                let (shape,_)=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,None,b,c)?;
+                let (shape,_)=panel_geometry(component,cell,axis,upper,&areas,bindings,&rest,collision,None,law_error,b,c)?;
                 (shape,full_area,mass,spring,loss,None)
             };
             if [effective_area,mass,spring].iter().any(|v|!v.is_finite()||*v<=0.)||!loss.is_finite()||loss<0.{
@@ -374,7 +375,7 @@ impl<'a> Plan<'a>{
                 if !names.insert(material.component){
                     return Err("E_BINDING: original acoustic material must bind an exclusive static component".into());
                 }
-                b.with_live_scope(|b|panel_geometry(material.component,cell,axis,true,&areas,bindings,&rest,collision,None,b,c).map(|_|()))?;
+                b.with_live_scope(|b|panel_geometry(material.component,cell,axis,true,&areas,bindings,&rest,collision,None,law_error,b,c).map(|_|()))?;
                 screens.push(material);
             }
         }
@@ -447,6 +448,20 @@ impl<'a> Plan<'a>{
     fn panel_celerity(&self,p:&Panel<'_>)->f64{
         let lower=self.cells[p.cell].c;
         p.peer.map_or(lower,|i|lower.min(self.cells[i].c))
+    }
+    fn rigid_topology(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        let mut rows=Vec::new();
+        for p in &self.panels{
+            b.charge(44,c)?;
+            if p.membrane.is_some(){continue;}
+            b.reserve(bytes(p.coords.len(),48)?.checked_add(512).ok_or("E_LIMIT: actual rigid pressure aperture receipt")?)?;
+            b.charge(bytes(p.coords.len(),16)?,c)?;
+            rows.try_reserve(1)?;
+            rows.push(json!({"component":p.component,"axis":p.axis,"areaSquareMetres":p.area,
+                "signedWorldNormal":p.orientation,"movedOriginalNormalCoordinates":p.coords,
+                "fullOriginalPlanarPartition":true,"retessellatedOriginal":false}));
+        }
+        Ok(if rows.is_empty(){Value::Null}else{Value::Array(rows)})
     }
     fn interior_topology(&self,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let mut rows=Vec::new();
@@ -830,7 +845,7 @@ impl<'a> Plan<'a>{
 }
 struct PanelDomain{dim:[usize;3],n:usize,origin:[f64;3],spacing:[f64;3],area:[f64;3]}
 fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelDomain,bindings:&[Value],positions:&[f64],
-    geometry:&Value,membrane_error:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Option<[f64;4]>)>{
+    geometry:&Value,membrane_error:Option<f64>,measure_error:f64,b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Option<[f64;4]>)>{
     if cell>=domain.n{return Err("E_BINDING: actual original diaphragm cell range".into());}
     let cell=coords(domain.dim,cell);
     let basis=[(axis+1)%3,(axis+2)%3];
@@ -840,15 +855,23 @@ fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelD
         return Err("E_EVIDENCE: actual noncollapsed resident panel face geometry".into());
     }
     let normal=if upper{high[axis]}else{low[axis]};
-    let centre=if membrane_error.is_some(){
+    let physical_area=e(high[basis[0]]).sub(e(low[basis[0]])).mul(e(high[basis[1]]).sub(e(low[basis[1]])));
+    if !inside(physical_area.sub(e(domain.area[axis])).div(e(domain.area[axis])),measure_error){
+        return Err("E_EVIDENCE: actual original pressure aperture area disagrees with the signed grid measure".into());
+    }
+    let Some(error)=membrane_error else{
+        let moved=original_panel::rectangular(component,axis,normal,low,high,bindings,positions,geometry,b,c)?;
+        return Ok((moved,None));
+    };
+    let centre={
         let mut centre=[0.;2];
         for (i,&k) in basis.iter().enumerate(){
             let [a,z]=crate::native_geometry::exact_affine_enclosure(&[0.5,0.5],&[low[k],high[k]],0.,b,c)?;
             if a!=z||a<=low[k]||a>=high[k]{return Err("E_EVIDENCE: exact native original membrane midpoint".into());}
             centre[i]=a;
         }
-        Some(centre)
-    }else{None};
+        centre
+    };
     let vertices=array(&geometry["vertices"])?;
     let mut physical=BTreeMap::new();let mut corners=BTreeSet::new();let mut source_ids=BTreeSet::new();
     let mut moved=Vec::new();let mut all=BTreeSet::new();
@@ -873,16 +896,15 @@ fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelD
         }
         let corner=|k:usize|->Result<u8>{if xyz[k]==low[k]{Ok(0u8)}else if xyz[k]==high[k]{Ok(1u8)}
             else{Err("E_EVIDENCE: original diaphragm corners must cover exact signed cell face".into())}};
-        let key=if centre.is_some_and(|p|p==[xyz[basis[0]],xyz[basis[1]]]){(2,2)}
+        let key=if centre==[xyz[basis[0]],xyz[basis[1]]]{(2,2)}
             else{(corner(basis[0])?,corner(basis[1])?)};
         if xyz[axis]!=normal||!corners.insert(key){
             return Err("E_EVIDENCE: diaphragm vertices do not form one exact original pressure interface".into());
         }
         physical.insert(i,key);
-        if centre.is_none()||key==(2,2){moved.push(p[axis]);}
+        if key==(2,2){moved.push(p[axis]);}
     }
-    let (points,movable,facets)=if centre.is_some(){(5,1,4)}else{(4,4,2)};
-    if moved.len()!=movable||corners.len()!=points||
+    if moved.len()!=1||corners.len()!=5||
         bindings.iter().filter(|v|v["id"]==component).count()!=all.len(){
         return Err("E_BINDING: actual responsive diaphragm requires a complete and exclusive original boundary and enrolled moving coordinates".into());
     }
@@ -891,13 +913,13 @@ fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelD
         b.charge(61,c)?;
         if triangle["source"]["component"]!=component{continue;}
         let v=array(&triangle["vertices"])?;
-        if v.len()!=3||faces.len()>=facets{return Err("E_EVIDENCE: exact original full pressure face triangulation".into());}
+        if v.len()!=3||faces.len()>=4{return Err("E_EVIDENCE: exact original full pressure face triangulation".into());}
         let mut corners=BTreeSet::new();
         for key in v{corners.insert(*physical.get(&size(key)?).ok_or("E_BINDING: actual panel triangle does not use its original membrane vertices")?);}
         if corners.len()!=3{return Err("E_EVIDENCE: original diaphragm pressure triangle has degenerate vertices".into());}
         b.reserve(512)?;faces.push(corners);
     }
-    if let Some(error)=membrane_error{
+    {
         if faces.len()!=4{return Err("E_EVIDENCE: all four original membrane facets are required".into());}
         let mut edges=BTreeSet::new();
         let mut integral=[e(0.);3];
@@ -928,15 +950,8 @@ fn panel_geometry(component:&str,cell:usize,axis:usize,upper:bool,domain:&PanelD
         }
         return Ok((moved,Some([analytic[0],analytic[1],analytic[2],half[0].low.min(half[1].low)])));
     }
-    if faces.len()!=2||faces[0].union(&faces[1]).count()!=4{
-        return Err("E_EVIDENCE: original pressure diaphragm does not cover entire independently observed cell face".into());
-    }
-    let mut diagonal=faces[0].intersection(&faces[1]);
-    if let (Some(a),Some(z))=(diagonal.next(),diagonal.next()){
-        if a.0==z.0||a.1==z.1{return Err("E_EVIDENCE: overlapping panel triangles cannot represent a pressure bearing full face".into());}
-    }else{return Err("E_EVIDENCE: exact original thin panel triangulation split by its diagonal".into());}
-    Ok((moved,None))
 }
+
 fn confirm(p:&Plan<'_>,s:&State,proof:Ledger,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let error=p.energy(s,b,c)?.sub(p.energy(&p.initial,b,c)?).sub(proof.source).add(proof.loss);
     if !error.defined||error.low>proof.absolute.high||error.high< -proof.absolute.high{
@@ -955,6 +970,8 @@ fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,transport:&Transport,frames:Ve
         "initialEnergyJoules":row(p.energy(&p.initial,b,c)?),"verifiedTerminalEnergyJoules":row(p.energy(s,b,c)?),
         "mechanicalEnergy":proof.wire(p),"fluidContinuity":continuity,"exactSourceClock":&p.times[..=frames.len()],"frames":frames,
         "scope":"linear heterogeneous compressible pressure exchange; verified perturbation work, not nonlinear flow or pressure-wave visual raster equivalence"});
+    let rigid=p.rigid_topology(b,c)?;
+    if !rigid.is_null(){observation["originalRigidPressureApertures"]=rigid;}
     let topology=p.interior_topology(b,c)?;
     if !topology.is_null(){observation["reciprocalInteriorDiaphragms"]=topology;}
     let membranes=p.membrane_topology(b,c)?;
@@ -997,6 +1014,7 @@ pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Re
         let frames=array(&retained["frames"])?;
         if !(1..p.times.len()-1).contains(&i)||prior["schema"]!=FRONTIER||prior["planDigest"]!=identity||
             retained["environmentPressureSchema"]!=SCHEMA||prior["clock"]!=p.times[i]||
+            retained["originalRigidPressureApertures"]!=p.rigid_topology(b,c)?||
             retained["reciprocalInteriorDiaphragms"]!=p.interior_topology(b,c)?||
             retained["tensionedMembraneTopology"]!=p.membrane_topology(b,c)?||
             retained["passiveInteriorScreenTopology"]!=p.screen_topology(b,c)?||
@@ -1149,6 +1167,60 @@ mod authored_fixtures{
             corrupted["conservation"]["fluidContinuity"]["circuits"][0][key]=json!([0.1,0.1]);
             assert!(crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":corrupted}),&mut b,&c).is_err());
         }
+    }
+    #[test]
+    fn ordinary_original_pressure_translates_every_independently_covered_aperture_vertex(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<29);
+        let mut program=grant();let mut input=source();
+        let two_faces=super::super::animate(&program,&input,&mut b,&c).unwrap();
+        input["coordinates"]=json!(15);
+        input["initial"]["coordinates"].as_array_mut().unwrap().extend([json!(2.),json!(0.375),json!(0.)]);
+        input["initial"]["velocity"].as_array_mut().unwrap().extend([json!(0.),json!(0.),json!(0.)]);
+        for axis in 0..3{
+            input["bindings"].as_array_mut().unwrap().push(json!({
+                "kind":"component","id":"membrane","vertex":4,"axis":axis,"frame":"world","unit":"m"}));
+        }
+        input["collisionGeometry"]["sourceBindings"]=input["bindings"].clone();
+        input["collisionGeometry"]["vertices"].as_array_mut().unwrap().push(json!({
+            "id":{"component":"membrane","vertex":4},"source":{"component":"membrane","vertex":4},
+            "position":[{"op":"coordinate","index":12},{"op":"coordinate","index":13},{"op":"coordinate","index":14}]}));
+        input["collisionGeometry"]["triangles"]=json!([[0,4,3],[4,2,3],[4,1,2]].into_iter().enumerate()
+            .map(|(i,p)|json!({"id":{"component":"membrane","triangle":i},"source":{"component":"membrane","triangle":i},
+                "vertices":p,"thickness":0.})).collect::<Vec<_>>());
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("conserved-liquid-channel");
+        let direct=crate::owned_mechanics::execute(&program,&input,&mut b,&c).unwrap();
+        let bound=&direct["conservation"]["originalRigidPressureApertures"][0];
+        assert_eq!(bound["movedOriginalNormalCoordinates"],json!([0,3,6,9,12]));
+        assert_eq!(bound["areaSquareMetres"],1.);
+        for i in 0..2{
+            let posed=&direct["frames"][i]["state"]["coordinates"];
+            assert_eq!(posed[12],posed[0]);
+            assert_eq!(posed[13],0.375);
+            assert!(real(&posed[12]).unwrap()>2.);
+            assert_eq!(direct["conservation"]["frames"][i]["pressureState"],two_faces["conservation"]["frames"][i]["pressureState"]);
+        }
+        program["operation"]=json!("conserved-liquid-channel-stage");
+        let first=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":null}),&mut b,&c).unwrap();
+        let last=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(last["frame"],direct["frames"][1]);assert_eq!(last["conservation"],direct["conservation"]);
+        let mut stale=first["frontier"].clone();
+        stale["conservation"]["originalRigidPressureApertures"][0]["movedOriginalNormalCoordinates"][4]=json!(14);
+        assert!(crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":stale}),&mut b,&c).is_err());
+
+        program["operation"]=json!("conserved-liquid-channel");
+        let mut missing=input.clone();
+        // No change to input source facts or whole-rectangle bounding box:
+        // remove one actual enrolled interior triangle and observe refusal.
+        missing["collisionGeometry"]["triangles"].as_array_mut().unwrap().remove(1);
+        assert!(crate::owned_mechanics::execute(&program,&missing,&mut b,&c).is_err());
+        let mut overlapped=input.clone();
+        overlapped["collisionGeometry"]["triangles"][1]["vertices"]=json!([4,1,2]);
+        assert!(crate::owned_mechanics::execute(&program,&overlapped,&mut b,&c).is_err());
+        let mut lifted=input.clone();
+        lifted["initial"]["coordinates"][12]=json!(2.0001);
+        assert!(crate::owned_mechanics::execute(&program,&lifted,&mut b,&c).is_err());
     }
     #[test]
     fn original_midpoint_half_keys_replay_actual_pressure_tangents_before_and_after_resume(){
