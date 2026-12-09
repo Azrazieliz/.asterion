@@ -9,6 +9,7 @@ use sha2::{Digest,Sha256};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 type Matrix=[[f64;4];4];
 #[path="owned_character_body_rig_multi.rs"]mod multi;
+#[path="owned_character_body_marker_pose.rs"]mod marker_pose;
 
 pub(super) fn digest(domain:&str,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.with_live_scope(|b|{
@@ -473,10 +474,11 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
         for pose in records{
             let root=key(&pose["evidenceRoot"])?;let pin=&policy["posePins"][root];
             let angle=digest_pin(&pose["registeredPoseSha256"])?;
-            if pose["schema"]!="asterion.character-measured-alternate-body-pose/1"||!source_scope(pose,policy,request)
+            let captured_markers=pose["schema"]==marker_pose::schema();
+            if (!captured_markers&&pose["schema"]!="asterion.character-measured-alternate-body-pose/1")||!source_scope(pose,policy,request)
                 ||pose["partition"]!=pin["role"]||pose["sourceMediaSha256"]!=pin["sourceMediaSha256"]
                 ||pose["registeredPoseSha256"]!=pin["registeredPoseSha256"]||pose["registeredPoseSha256"]==policy["restPoseSha256"]
-                ||digest("K01-measured-body-alternate-local-pose/v1",&pose["joints"],b,c)?!=angle||!poses_seen.insert(angle)
+                ||!captured_markers&&digest("K01-measured-body-alternate-local-pose/v1",&pose["joints"],b,c)?!=angle||!poses_seen.insert(angle)
                 ||pose["epistemic"]!="measured-metric-native-correspondence"||!keys_equal(&rig["jointSupport"],&pose["measurements"]){
                 return Err("E_EVIDENCE: actual exact independent measured body pose and complete registered joint domain".into());
             }
@@ -489,6 +491,30 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
                 _=>return Err("E_EVIDENCE: exact calibrated measured pose partition".into())}
         }
         if countfit<2||countheld<1{return Err("E_EVIDENCE: observed alternate fit and independently withheld pose measurements".into());}
+        // Original joint marker subset and original surface measurements are
+        // independently authorized. Resolve local pose input only once, then
+        // reuse the same actual controls for fit, independent residuals and skin.
+        let seen_bytes=seen.iter().chain(occupied).try_fold(0u64,|sum,id|sum.checked_add(id.len()as u64+128).ok_or("E_LIMIT: actual independent articulated source index"))?;
+        b.reserve(seen_bytes)?;
+        let mut source_pins=seen.iter().map(|id|(*id).to_owned()).collect::<BTreeSet<_>>();
+        let resolved=if records.iter().any(|value|value["schema"]==marker_pose::schema()){
+            let mut exclusion=source_pins.clone();exclusion.extend(occupied.iter().map(|id|(*id).to_owned()));
+            b.reserve(seen_bytes)?;
+            let mut actual=Vec::new();
+            for record in records{
+                let size=crate::native_program::value_bytes(record,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.reserve(size.checked_mul(2).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: native observed body pose staging")?)?;
+                let mut value=record.clone();
+                if value["schema"]==marker_pose::schema(){
+                    let recovered=marker_pose::recover(rig,record,policy,&mut exclusion,b,c)?;
+                    value["joints"]=recovered["joints"].clone();value["jointMarkerRecovery"]=recovered;
+                }
+                actual.push(value);
+            }
+            source_pins.extend(exclusion.into_iter().filter(|id|!occupied.contains(id.as_str())));
+            Some(actual)
+        }else{None};
+        let records=resolved.as_deref().unwrap_or(records);
         let bank=owned_skin::retained_skin_transform_bank(rig,records,&policy["skinPolicy"],b,c)?;
         for (i,current) in bank.iter().enumerate(){for earlier in &bank[..i]{
             b.charge(u64::try_from(current.len())?.checked_mul(16).ok_or("E_LIMIT: actual distinct measured rig pose check")?,c)?;
@@ -633,7 +659,7 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
              "characterForm":membership["characterForm"],"frame":request["frame"],"restPoseSha256":policy["restPoseSha256"],
             "bareConfigurationSha256":membership["bareConfigurationSha256"],
             "bindingGeometryDigest":policy["bindingGeometryDigest"],"actualRigCatalogDigest":policy["rigCatalogDigest"],
-            "sourceRigCapturePins":seen,
+            "sourceRigCapturePins":source_pins,
             "bodyComponentReceipts":receipts,"actualHeldoutSurfaceObservations":observations,"actualWeightInferenceIntervals":uncertainties,
             "bindingProfile":if sources.iter().any(|part|part.binding.iter().any(|row|row.count>2)){
                 "bounded independently conditioned multi-joint blend from measured original fit and withheld pose; exact retained rig"
@@ -644,6 +670,21 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             let key=if policy.get("continuousHeldoutTRS").is_some(){"actualHeldoutTRSSweep"}else{"actualHeldoutTranslationSweep"};
             output[key]=swept;
         }
+        let mut library=Vec::new();
+        for record in records{
+            let proof=&record["jointMarkerRecovery"];
+            let limit=b.max_bytes.saturating_sub(b.live_bytes);
+            let bytes=crate::native_program::value_bytes(&record["joints"],limit,0)?.checked_add(crate::native_program::value_bytes(proof,limit,0)?)
+                .and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: portable measured pose controls/provenance")?;
+            b.reserve(bytes)?;
+            library.push(json!({"id":record["registeredPoseSha256"],"partition":record["partition"],
+                "joints":record["joints"],"controlDigest":digest("K01-measured-body-alternate-local-pose/v1",&record["joints"],b,c)?,
+                "evidenceRoot":record["evidenceRoot"],"sourceMediaSha256":record["sourceMediaSha256"],
+                "sourceWork":record["sourceWork"],"captureLineage":record["captureLineage"],
+                "nativeJointMarkerObservations":proof["actualJointMarkerObservations"],
+                "directlyConsumableByOwnedRig":true,"inverseBindUnchanged":true,"receiverTrainingRequired":false}));
+        }
+        output["measuredPoseLibrary"]=Value::Array(library);
         output["nativeRiggedBody"]=rigged;output["ordinaryNativeSkinVerification"]=normal_verification["witness"].clone();Ok(output)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -928,6 +969,65 @@ mod tests{
         assert!(result["ordinaryNativeSkinVerification"]["poses"].is_array());
         assert_eq!(result["heldoutUsedForFitting"],false);
         assert_eq!(result["canonicalMutation"],false);
+    }
+    #[test]
+    fn ordinary_character_rig_fits_regional_skin_from_original_marker_poses_and_retains_authentic_local_controls(){
+        let (body,mut request,mut policy,membership)=fixtures(false,false);
+        let bank=&mut request["bodyRigBinding"];
+        let catalog=json!({"protected-root":{"origin":[0.,0.,0.],"x":[0.2,0.,0.],"y":[0.,0.2,0.],"z":[0.,0.,0.2]},
+            "protected-local":{"origin":[0.,0.,0.],"x":[0.2,0.,0.],"y":[0.,0.2,0.],"z":[0.,0.,0.2]}});
+        bank["rig"]["jointMarkerCatalog"]=catalog.clone();
+        policy["markerPoseRecovery"]=json!({"schema":"asterion.character-observed-joint-pose-recovery-policy/1",
+            "restMarkerCatalogDigest":digest_fixture("K01-rest-rig-local-joint-marker-catalog/v1",&catalog),
+            "maximumMarkersPerJoint":8,"maximumMarkersPerPose":16,"maximumMarkerErrorMetres":0.0001,
+            "registration":{"schema":"asterion.character-proper-rigid-differential-registration/1",
+                "maximumJacobiRotations":128,"normalizedEigenTolerance":1e-12,"minimumNormalizedEigenGap":0.00001,
+                "maximumRotationRadians":3.,"maximumTranslationMetres":2.,"maximumFitErrorMetres":0.001,
+                "maximumHeldoutErrorMetres":0.001,"minimumIndependentAlignmentChecks":1,"minimumIndependentAlignmentCaptures":1}});
+        for (i,(record,d)) in bank["poses"].as_array_mut().unwrap().iter_mut()
+            .zip([[0.4,0.,0.],[0.,0.4,0.],[0.,0.,0.25]]).enumerate(){
+            record["schema"]=json!(marker_pose::schema());record["joints"]=Value::Null;
+            let turn=if i==2{0.12_f64}else{0.};
+            let orient=|p:Point,angle:f64|[angle.cos()*p[0]-angle.sin()*p[1],angle.sin()*p[0]+angle.cos()*p[1],p[2]];
+            let records=|label:&str,offset:Point,angle:f64|{
+                let expected=[("origin",false),("x",false),("y",false),("z",true)];
+                json!(expected.iter().map(|(marker,heldout)|{
+                    let local=orient(tuple::<3>(&catalog[label][*marker]).unwrap(),angle);let position:Point=std::array::from_fn(|k|local[k]+offset[k]);
+                    let cohort=usize::from(*heldout);let source=format!("pose-{i}-marker-capture-{cohort}");
+                    json!({"marker":marker,"partition":if *heldout{"heldout"}else{"fit"},"evidence":source,
+                        "sourceWork":format!("marker-work-{i}-{cohort}"),"sourceMediaSha256":format!("{:064x}",20+2*i+cohort),
+                        "captureLineage":[format!("original-camera-{i}-{cohort}")],
+                        "worldPositionMetres":position,"maximumPositionErrorMetres":0.00001})
+                }).collect::<Vec<_>>())
+            };
+            record["jointMarkerObservations"]=json!({"protected-root":records("protected-root",[0.;3],0.),
+                "protected-local":records("protected-local",d,turn)});
+            for (index,weight) in [0.2,0.6,0.4].into_iter().enumerate(){
+                let p=tuple::<3>(&body["components"][0]["vertices"][index]).unwrap();
+                let posed=orient(p,turn);let actual:Point=std::array::from_fn(|k|p[k]*(1.-weight)+(posed[k]+d[k])*weight);
+                record["measurements"]["measured-part"][index]["position"]=json!(actual);
+            }
+            let id=digest_fixture("K01-measured-body-alternate-joint-marker-pose/v1",&record["jointMarkerObservations"]);
+            record["registeredPoseSha256"]=json!(id);
+            policy["posePins"][record["evidenceRoot"].as_str().unwrap()]["registeredPoseSha256"]=json!(id);
+        }
+        let result=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(result["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses");
+        assert_eq!(result["measuredPoseLibrary"].as_array().unwrap().len(),3);
+        let original=&result["measuredPoseLibrary"][2];
+        assert_eq!(original["partition"],"heldout");
+        assert!((original["joints"][1]["translation"][2].as_f64().unwrap()-0.25).abs()<1e-10);
+        assert!((original["joints"][1]["rotation"][2].as_f64().unwrap().abs()-0.06_f64.sin()).abs()<1e-10);
+        assert!(original["nativeJointMarkerObservations"][1]["maximumReopenedOriginalResidualWithUncertaintyMetres"].as_f64().unwrap()<0.001);
+        assert_eq!(result["heldoutUsedForFitting"],false);
+        // Even a signed held-out replacement must fail its independent check,
+        // rather than changing the actual fitted local articulation.
+        let altered=&mut request["bodyRigBinding"]["poses"][2];
+        altered["jointMarkerObservations"]["protected-local"][3]["worldPositionMetres"][2]=json!(0.9);
+        let id=digest_fixture("K01-measured-body-alternate-joint-marker-pose/v1",&altered["jointMarkerObservations"]);
+        altered["registeredPoseSha256"]=json!(id);
+        policy["posePins"][altered["evidenceRoot"].as_str().unwrap()]["registeredPoseSha256"]=json!(id);
+        assert!(run(&body,&request,&policy,&membership).is_err());
     }
     #[test]
     fn actual_missing_or_conflicting_heldout_pose_does_not_replace_static_independent_geometry(){

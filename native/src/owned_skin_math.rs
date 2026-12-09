@@ -36,7 +36,7 @@ pub(super) fn worlds(joints:&[Value],local:&[Value],p:&Policy,b:&mut Budget,c:&A
         if matrix.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual hierarchical joint transform".into());}worlds.push(matrix);
     }Ok(worlds)
 }
-fn quaternion_from_rotation(r:M3,tolerance:f64)->Result<Quat>{
+pub(super) fn quaternion_from_rotation(r:M3,tolerance:f64)->Result<Quat>{
     let diagonal=[1.+r[0][0]-r[1][1]-r[2][2],1.-r[0][0]+r[1][1]-r[2][2],1.-r[0][0]-r[1][1]+r[2][2],1.+r[0][0]+r[1][1]+r[2][2]];
     let selected=(0..4).max_by(|a,z|diagonal[*a].total_cmp(&diagonal[*z]).then(a.cmp(z))).ok_or("E_RIG: actual rotation quaternion branch")?;
     if diagonal[selected]<=tolerance{return Err("E_RIG: unresolved actual rotation quaternion".into());}let root=diagonal[selected].sqrt()*0.5;let denominator=4.*root;

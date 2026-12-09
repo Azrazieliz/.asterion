@@ -227,6 +227,14 @@ fn pose_component(mesh:&Mesh,weights:&[Vec<f64>],matrices:&[M4],duals:&[Dual],co
     Ok(json!({"maximumDualLinearDifference":maximum_difference,"deformations":reports,"vertices":mesh.positions.len(),"faces":mesh.faces.len()}))
 }
 
+pub(crate) fn native_proper_rotation_quaternion(rotation:[[f64;3];3],tolerance:f64)->Result<[f64;4]>{
+    quaternion_from_rotation(rotation,tolerance)
+}
+pub(crate) fn native_reopen_joint_worlds(rig:&Value,local:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<[[f64;4];4]>>{
+    let p=Policy::read(policy)?;
+    worlds(array(&rig["joints"])?,array(local)?,&p,b,c)
+}
+
 /// Reuse the ordinary native hierarchy, measured local joint state and
 /// inverse-bind checks without granting authority to fit/change the rig.
 pub(crate) fn retained_skin_transform_bank(rig:&Value,poses:&[Value],policy:&Value,b:&mut Budget,c:&AtomicBool)

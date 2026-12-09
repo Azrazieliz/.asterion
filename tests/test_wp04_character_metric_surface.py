@@ -601,3 +601,17 @@ def test_reconstructed_character_semantics_consumes_real_editable_geometry_and_o
     assert "geometry.measure-character-metric-appearance" in nodes
     assert "geometry.infer-character-hull" not in nodes
     assert "geometry.reconstruct-solid" not in nodes
+
+
+def test_portable_owned_character_reopens_one_exact_observed_pose_without_receiver_fit():
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.character_reconstruction_native import metric_fit_program, metric_reconstruction_contract
+    program=metric_fit_program()
+    _validate_program(program,set())
+    nodes=list(walk(program))
+    assert "/observedPose" in nodes
+    assert "/measuredPoseLibrary" in nodes
+    assert "K01-measured-body-alternate-local-pose/v1" in nodes
+    assert "direct-local-controls-and-original-evidence-bind-the-retained-rig" in nodes
+    assert "reusablePose" in metric_reconstruction_contract()["outputs"]
+    assert all(not isinstance(node,dict) or node.get("op")!="native.invoke" for node in nodes)

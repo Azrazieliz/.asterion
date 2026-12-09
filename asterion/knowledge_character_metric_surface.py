@@ -162,7 +162,8 @@ def install_metric_rig(assembly, scopes, prepared, retained, authorized):
         "actual-enrolled-metric-rig-scope"))],result)
     assembly.program("character.surface.bind-metric-rig",Program(body,functions),
         ordinary_contract("character","surface-bind-metric-rig",["request"],
-            ["state","nativeRiggedBody","scope","geometrySource","geometryMutated","canonicalMutation"]))
+            ["state","nativeRiggedBody","scope","geometrySource","geometryMutated","canonicalMutation","measuredPoseLibrary"],
+            nullable=["nativeRiggedBody","measuredPoseLibrary"]))
 
 
 def install_matched_metric_body(assembly, source, prepared, authorized):

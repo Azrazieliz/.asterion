@@ -87,6 +87,41 @@ def prepare_body_rig(raw, membership, authorized, already_used):
         policy[key]=val
     if policy["maximumMeasurementErrorMetres"]>=min(policy["maximumFitErrorMetres"],policy["maximumHeldoutErrorMetres"]):
         fail("invalid_character_body_rig","Withheld metric verification must admit actual calibrated uncertainty")
+    markers=raw.get("markerPoseRecovery")
+    if markers is not None:
+        if (not isinstance(markers,dict) or markers.get("schema")!="asterion.character-observed-joint-pose-recovery-policy/1"
+                or set(markers)!={"schema","restMarkerCatalogDigest","maximumMarkersPerJoint","maximumMarkersPerPose","maximumMarkerErrorMetres","registration"}):
+            fail("unscoped_character_body_rig","Observed pose recovery requires a separate signed calibrated rigid joint marker policy")
+        marker_digest=markers["restMarkerCatalogDigest"]
+        if not isinstance(marker_digest,str) or len(marker_digest)!=64 or any(c not in "0123456789abcdef" for c in marker_digest):
+            fail("unscoped_character_body_rig","Each bone uses its own exact original local marker locations")
+        check={key:markers[key] for key in ("schema","restMarkerCatalogDigest")}
+        for key,lo,hi in (("maximumMarkersPerJoint",4,1024),("maximumMarkersPerPose",4,65536)):
+            value=markers[key]
+            if type(value) is not int or not lo<=value<=hi:
+                fail("invalid_character_body_rig","Admit finite independent marker rows and pose totals",field=key)
+            check[key]=value
+        check["maximumMarkerErrorMetres"]=finite(markers["maximumMarkerErrorMetres"])
+        reg=markers["registration"]
+        if not isinstance(reg,dict) or reg.get("schema")!="asterion.character-proper-rigid-differential-registration/1":
+            fail("unscoped_character_body_rig","Do not use arbitrary affine transforms or unmeasured scale as observed pose evidence")
+        limits={"schema":reg["schema"]}
+        for key,hi in (("maximumJacobiRotations",2048),("minimumIndependentAlignmentChecks",1024),("minimumIndependentAlignmentCaptures",64)):
+            value=reg.get(key)
+            if type(value) is not int or not 1<=value<=hi:
+                fail("invalid_character_body_rig","Bound actual registration work and reserve independent held-out marker support",field=key)
+            limits[key]=value
+        for key,hi in (("normalizedEigenTolerance",.999),("minimumNormalizedEigenGap",1.),
+                ("maximumRotationRadians",3.141592653589793),("maximumTranslationMetres",1000.),
+                ("maximumFitErrorMetres",.1),("maximumHeldoutErrorMetres",.1)):
+            value=finite(reg.get(key))
+            if not 0<value<=hi:
+                fail("invalid_character_body_rig","Require finite original calibrated registration tolerance",field=key)
+            limits[key]=value
+        if not 0<check["maximumMarkerErrorMetres"]<min(limits["maximumFitErrorMetres"],limits["maximumHeldoutErrorMetres"]):
+            fail("invalid_character_body_rig","The observed articulation uncertainty must be below actual fitting and independent checking tolerances")
+        check["registration"]=limits
+        policy["markerPoseRecovery"]=check
     search=raw.get("jointSupportSearch")
     if search is not None:
         schema="asterion.character-observed-joint-palette-search/1"

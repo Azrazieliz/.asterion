@@ -23,8 +23,8 @@ METRIC_OPERATION="character.surface.read-reconstruction"
 def metric_reconstruction_contract():
     return ordinary_contract("character","surface-read-reconstruction",["request"],
         ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","independentElements"],
-        nullable=["independentMaterial","independentRig","riggedAppearanceScene"])
+         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","independentElements","reusablePose"],
+        nullable=["independentMaterial","independentRig","riggedAppearanceScene","reusablePose"])
 
 
 def metric_fit_program():
@@ -75,6 +75,17 @@ def metric_fit_program():
             *[Q("eq",G(At(G(scene_body,"/components"),C(0)),"/"+field),
                 G(At(G(body,"/components"),C(0)),"/"+field)) for field in ("id","joint_indices","weights")],
             Q("eq",body_geometry(scene_body),G(rig,"/bindingGeometryDigest"))))
+    selection=G(I("/request"),"/observedPose",None)
+    pose=V("pose")
+    library=G(rig,"/measuredPoseLibrary",[])
+    selected=T(Q("eq",selection,C(None)),C(None),L([("selectedPoses",Filter(library,Q("eq",G(V("item"),"/id"),selection))),
+        ("pose",At(Require(Q("eq",Len(V("selectedPoses")),C(1)),V("selectedPoses"),"exact-retained-original-Character-pose-choice"),C(0)))],
+        Require(Both(Q("eq",G(pose,"/controlDigest"),{"op":"digest","domain":"K01-measured-body-alternate-local-pose/v1","value":G(pose,"/joints")}),
+            Q("eq",Len(G(pose,"/joints")),Len(G(body,"/joints"))),
+            Q("eq",Map(G(pose,"/joints"),G(V("item"),"/id")),Map(G(body,"/joints"),G(V("item"),"/id")))),
+            R(schema=C("asterion.character-retained-rig-observed-pose/1"),pose=pose,
+                bodyGeometryDigest=G(rig,"/bindingGeometryDigest"),rigCatalogDigest=G(rig,"/actualRigCatalogDigest"),
+                receiverTrainingRequired=C(False),canonicalMutation=C(False)),"direct-local-controls-and-original-evidence-bind-the-retained-rig")))
     return Program(L([("retainedMetric",{"op":"const","value":{"nativeFit":METRIC_FIT}}),
         ("retainedMaterial",G(candidate,"/independentMaterial",None)),
         ("retainedField",G(material,"/material/retainedFieldCandidate/payload",None)),
@@ -85,7 +96,7 @@ def metric_fit_program():
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
                 G(candidate,"/representation"),G(candidate,"/diagnostics"))),
             Q("eq",G(I("/request"),"/candidateDigest",G(candidate,"/candidateDigest")),G(candidate,"/candidateDigest"))),
-            candidate,"exact-owned-K01-metric-candidate-and-actual-retained-geometry")))
+            Merge(candidate,R(reusablePose=selected)),"exact-owned-K01-metric-candidate-and-actual-retained-geometry")))
 
 
 def metric_reconstruction_operation(namespace,plan,operations):
