@@ -421,7 +421,7 @@ class ExecutableNativeConstructor:
                                 pin_feature_tracks(window_policy["committedFeatureTracking"],actual,evidence["evidence"],spec.input_channels)
                             window_operation=prefix+"retain-animation-window"
                             native_entries["retain_animation_window"]=window_operation
-                            retention_policy={k:v for k,v in window_policy.items() if k!="registeredInferredPaint"}
+                            retention_policy={k:v for k,v in window_policy.items() if k not in ("registeredInferredPaint","sourceChartFallback")}
                             window_codec={"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
                                 "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],
                                 "latentShape":profile["latent_shape"],"codecFactor":factor,**retention_policy},
@@ -686,6 +686,18 @@ class ExecutableNativeConstructor:
                             "kernel":"media.render","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_raster"],["source","completion","originalCells","frames","origin","emitMedia"],
                                 ["media","inspection","frameProvenance"],nullable=["media"])})
+                        if "long_animation" in profile and "sourceChartFallback" in window_policy:
+                            native_entries["artwork_chart_fallback"]=prefix+"prepare-native-local-chart-paint"
+                            codecs.append({"operation":native_entries["artwork_chart_fallback"],"kernel":"media.render",
+                                "max_input_bytes":maximum_input,"program":{
+                                    "schema":"asterion.native-artwork-chart-candidate-window/1","channels":spec.input_channels,
+                                    "height":extent[1],"width":extent[2],"maximumFrames":extent[0],
+                                    "maximumCells":artwork["limits"]["regions"]*artwork["limits"]["triangles"],
+                                    "minimumArea":artwork["numerics"]["minimumArea"],
+                                    "maximumLayersPerRay":window_policy["revealedMaterialContinuity"]["maximumBackedLayersPerRay"]+1,
+                                    "policy":window_policy["sourceChartFallback"]},
+                                "contract":contract(native_entries["artwork_chart_fallback"],["source","originalCells","frames"],
+                                    ["frames"])})
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
                             artwork_context_count=artwork_context_count)
                         if "long_animation" in profile:

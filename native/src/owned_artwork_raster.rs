@@ -751,6 +751,117 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
     Ok((output,reason,reveal,local|local_back))
 }
 
+fn untouched_pose(pose:&Field<'_>,original:&Field<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(u64::try_from(pose.cells.len())?.checked_mul(96).ok_or("E_LIMIT: actual unchanged artwork state comparison")?,c)?;
+    Ok(pose.cells.len()==original.cells.len()&&pose.cells.iter().zip(&original.cells).all(|(a,z)|
+        a.region==z.region&&a.layer==z.layer&&a.points==z.points&&a.original==z.original
+        &&a.opacity==z.opacity&&a.flow==[0.;2]&&z.flow==[0.;2]
+        &&a.pigment.is_none()&&z.pigment.is_none()&&a.pigment_count==z.pigment_count))
+}
+
+/// Candidate preparation for the ordinary enrolled layer compositor. This
+/// reuses the same exact-chart analytic solver and does not render a second
+/// image or displace any observed, registered, or protected paint.
+pub(crate) fn prepare_chart_candidates(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let [channels,maximum_frames,height,width]=[qty(&program["channels"])?,qty(&program["maximumFrames"])?,
+        qty(&program["height"])?,qty(&program["width"])?];
+    let cfg=&program["policy"];
+    let radius=qty(&cfg["radiusPx"])?;
+    let disagreement=real(&cfg["maximumPremultipliedDisagreement"])?;
+    let limit=qty(&cfg["maximumCandidatesPerFrame"])?;
+    let layer_limit=qty(&program["maximumLayersPerRay"])?;
+    let cap=qty(&program["maximumCells"])?;
+    let minimum=real(&program["minimumArea"])?;
+    let frames=array(&input["frames"])?;
+    if program["schema"]!="asterion.native-artwork-chart-candidate-window/1"||!matches!(channels,3|4)
+        ||height==0||width==0||maximum_frames==0||frames.is_empty()||frames.len()>maximum_frames
+        ||cfg["schema"]!="asterion.native-planar-source-chart-candidate-policy/1"||!(1..=16).contains(&radius)
+        ||disagreement<=0.||disagreement>2.||!(1..=65536).contains(&limit)
+        ||!(1..=1025).contains(&layer_limit)||cap==0||minimum<=0.{
+        return Err("E_SCOPE: admitted native same-chart candidate preparation and window budgets".into());
+    }
+    let source=Media::read(&input["source"]["pixels"],[1,channels,1,height,width],true)?;
+    let editable=array(&input["source"]["locality"]["editable"])?;
+    if editable.len()!=extent(width,height)?{
+        return Err("E_BINDING: exact source locality before preparing optional inferred paint".into());
+    }
+    let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
+    let model=LocalMaterial{radius,disagreement};
+    reserve(b,frames.len(),256)?;
+    let mut output=Vec::with_capacity(frames.len());
+    let memo_cap=limit.min(4096);
+    let memo_bytes=u64::try_from(memo_cap)?.checked_mul(384).ok_or("E_LIMIT: ephemeral same-chart cache extent")?;
+    b.reserve(memo_bytes)?;
+    let result=(||->Result<Value>{
+    let mut memo=BTreeMap::<(&str,u64,u64,u64),Option<(Pixel,u8)>>::new();
+    for fields in frames{
+        let prepared=b.with_live_scope(|b|->Result<Value>{
+            let pose=Field::read(fields,width,height,cap,minimum,b,c)?;
+            if untouched_pose(&pose,&original,b,c)?{
+                // No copied or stationary original pixel needs any candidate.
+                return Ok(json!({"rows":[],"candidateBudgetSaturated":false}));
+            }
+            let mut rows=Vec::new();
+            let mut saturated=false;
+            'screen:for y in 0..height{for x in 0..width{
+                let pixel=y*width+x;
+                b.charge(16,c)?;
+                if !editable[pixel].as_bool().ok_or("E_BINDING: typed planar pixel locality")?{continue;}
+                let point=[x as f64,y as f64];
+                let mut before=None;
+                for layer_ordinal in 0..=layer_limit{
+                    let Some((cell,bary))=pose.visible_under(point,before,b,c)?else{break;};
+                    if layer_ordinal==layer_limit{
+                        return Err("E_LIMIT: local paint preparation exceeds the admitted actual material ray layers".into());
+                    }
+                    before=Some(cell.layer);
+                    let material=inverse_coordinate(cell,bary,point);
+                    let (direct,_)=shaped_source(&original,&source,material,cell,b,c)?;
+                    if let Some(value)=direct{
+                        if cell.opacity*signed_alpha(value,channels)==1.{break;}
+                        continue;
+                    }
+                    // Without original chart support this operation has
+                    // nothing to infer. Never use a different area's RGB.
+                    if !chart_support(&original,Some(cell),material,b,c)?{continue;}
+                    let bits=material.map(|v|if v==0.{0}else{v.to_bits()});
+                    let lookup=(cell.region,cell.layer,bits[0],bits[1]);
+                    b.charge(32,c)?;
+                    let exact=match memo.get(&lookup){
+                        Some(value)=>*value,
+                        None=>{
+                            let value=local_material_source(&original,&source,Some(cell),material,model,b,c)?;
+                            if memo.len()<memo_cap{memo.insert(lookup,value);}
+                            value
+                        }
+                    };
+                    if let Some((value,mode))=exact{
+                        if signed_alpha(value,channels)==0.{continue;}
+                        if rows.len()==limit{
+                            saturated=true;
+                            break 'screen;
+                        }
+                        b.reserve(u64::try_from(cell.region.len())?.checked_add(1536)
+                            .ok_or("E_LIMIT: actual source-style candidate proof")?)?;
+                        rows.push(json!({"pixelIndex":pixel,"layer":cell.layer,"region":cell.region,
+                            "sourceCoordinate":material,"values":&value[..channels],
+                            "method":if mode&MATERIAL_NONCOLLINEAR!=0{"noncollinear-source-chart"}else{"opposing-source-chart-chords"},
+                            "isOriginalObservation":false}));
+                    }
+                }
+            }}
+            Ok(json!({"rows":rows,"candidateBudgetSaturated":saturated}))
+        })?;
+        let n=crate::native_program::value_bytes(&prepared,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;
+        output.push(prepared);
+    }
+    Ok(json!({"frames":output}))
+    })();
+    b.release(memo_bytes);
+    result
+}
+
 pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let [channels,maximum_frames,height,width]=[qty(&program["channels"])?,qty(&program["maximumFrames"])?,
         qty(&program["height"])?,qty(&program["width"])?];
@@ -803,11 +914,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     for (f,fields) in frames.iter().enumerate(){
         let summary=b.with_live_scope(|b|->Result<Value>{
             let posing=Field::read(fields,width,height,cap,minimum,b,c)?;
-            let untouched=posing.cells.len()==original.cells.len()&&posing.cells.iter().zip(&original.cells).all(|(a,z)|
-                a.region==z.region&&a.layer==z.layer&&a.points==z.points&&a.original==z.original
-                &&a.opacity==z.opacity&&a.flow==[0.;2]&&z.flow==[0.;2]
-                &&a.pigment.is_none()&&z.pigment.is_none()&&a.pigment_count==z.pigment_count);
-            b.charge(u64::try_from(posing.cells.len())?.checked_mul(96).ok_or("E_LIMIT: actual unchanged artwork state comparison")?,c)?;
+            let untouched=untouched_pose(&posing,&original,b,c)?;
             if untouched&&!original_order_verified{
                 original.verify_unwarped_order(b,c)?;
                 original_order_verified=true;
@@ -924,12 +1031,26 @@ mod future_indexed_artwork_raster_fixtures{
         assert_eq!(receipt["firstRevealedMaterial"]["sourceChartMaterialHypothesis"],true);
         assert_eq!(receipt["firstRevealedMaterial"]["separatelyConditionedLayerCandidate"],false);
         assert_eq!(receipt["completionIsCanonicalObservation"],false);
+        let prepare=json!({"schema":"asterion.native-artwork-chart-candidate-window/1",
+            "channels":4,"width":5,"height":5,"maximumFrames":1,"maximumCells":16,"minimumArea":0.01,
+            "maximumLayersPerRay":4,"policy":{"schema":"asterion.native-planar-source-chart-candidate-policy/1",
+               "radiusPx":3,"maximumPremultipliedDisagreement":0.001,"maximumCandidatesPerFrame":32}});
+        let candidates=prepare_chart_candidates(&prepare,&input,&mut b,&c).unwrap();
+        let rows=candidates["frames"][0]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(),1);
+        assert_eq!(rows[0]["region"],"painted fabric");
+        assert_eq!(rows[0]["pixelIndex"],hidden);
+        assert_eq!(rows[0]["isOriginalObservation"],false);
+        for (actual,expected) in rows[0]["values"].as_array().unwrap().iter().zip([0.25,0.25,-0.5,1.]){
+            assert!((actual.as_f64().unwrap()-expected).abs()<1e-14);
+        }
         input["emitMedia"]=json!(false);
         let resumed=render(&program,&input,&mut b,&c).unwrap();
         assert_eq!(resumed["inspection"]["rasterDigest"],receipt["rasterDigest"]);
         input["emitMedia"]=json!(true);
         input["source"]["locality"]["editable"][hidden]=json!(false);
         assert!(render(&program,&input,&mut b,&c).is_err());
+        assert_eq!(prepare_chart_candidates(&prepare,&input,&mut b,&c).unwrap()["frames"][0]["rows"],json!([]));
         input["source"]["locality"]["editable"][hidden]=json!(true);
 
         // A discontinuity in a single chord is inconsistent with the other
@@ -939,6 +1060,7 @@ mod future_indexed_artwork_raster_fixtures{
         let disagreement=render(&program,&input,&mut b,&c).unwrap();
         assert_eq!(disagreement["inspection"]["sourceChartMaterialHypothesisPixels"],0);
         assert_eq!(disagreement["media"]["values"][hidden],-1.);
+        assert_eq!(prepare_chart_candidates(&prepare,&input,&mut b,&c).unwrap()["frames"][0]["rows"],json!([]));
 
         // Explicit separately conditioned authority retains its own path.
         pixels[11][0]=0.125;pixels[13][0]=0.375;

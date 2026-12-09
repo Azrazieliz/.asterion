@@ -200,7 +200,11 @@ def artwork_functions(namespace, plan, entries):
     _schedule_functions(functions, define, call, policy)
     _coupled_functions(functions, define, call, numerical)
     _appearance_functions(functions, define, call)
-    _raster_functions(functions, define, call, plan, numerical)
+    local_fallback=plan.get("animation_windows",{}).get("sourceChartFallback")
+    if local_fallback is not None and "artwork_chart_fallback" not in entries:
+        raise OwnedFault("incomplete_plan","Verified E04 material source needs its actual native same-chart preparation")
+    _raster_functions(functions, define, call, plan, numerical,
+        local_native=(namespace,entries["artwork_chart_fallback"]) if local_fallback is not None else None)
     # The tiled raster kernel is still the default for ordinary artwork.
     # An enrolled material compositor produces additional sample/geometry
     # evidence consumed by the sealed window retainer. Do not silently
@@ -735,7 +739,7 @@ def _appearance_functions(functions, define, call):
             "compatible-source-declared-pigment-composition")))
 
 
-def _raster_functions(functions, define, call, plan, policy):
+def _raster_functions(functions, define, call, plan, policy, *, local_native=None):
     height, width = plan["extent"][-2:]
     count = height * width
     frames = plan["extent"][0]
@@ -1222,9 +1226,21 @@ def _raster_functions(functions, define, call, plan, policy):
         else:
             inference_tiles=()
 
-    # Sample the separate decoded material inference for the actual ray
-    # member, not the flattened scene completion. Independently measured
-    # source/isolated backing samples still outrank a learned candidate.
+    if local_native is not None:
+        conditioned=Filter(G(V("source"),"/nativeChartCandidates/rows",C([])),Both(
+            Q("eq",G(V("item"),"/pixelIndex"),V("pixel")),
+            Q("eq",G(V("item"),"/region"),G(V("hit"),"/cell/region")),
+            Q("eq",G(V("item"),"/layer"),G(V("hit"),"/cell/layer")),
+            same_position(G(V("item"),"/sourceCoordinate"),V("position")),
+            Q("in",G(V("item"),"/method"),C(["noncollinear-source-chart","opposing-source-chart-chords"])),
+            Q("eq",G(V("item"),"/isOriginalObservation"),C(False))))
+        define("native-source-chart-material",["hit","source","point","pixel"],L([
+            ("position",source_position),("matching",conditioned)],
+            T(Q("eq",Len(V("matching")),C(1)),At(V("matching"),C(0)),C(None))))
+
+    # Sample each actual original material layer independently. Direct
+    # original paint wins over every hypothesis; separately validated
+    # alternate paint wins over the bounded source-chart and learned fills.
     layer_policy=plan.get("animation_windows",{}).get("learnedLayerCompletion")
     if layer_policy is not None:
         row=V("entry")
@@ -1236,26 +1252,33 @@ def _raster_functions(functions, define, call, plan, policy):
                 "exact-separately-conditioned-learned-material-for-unresolved-layer"),C(0)),"/media"))],
             Map(Range(C(0),C(channels)),At(G(V("tensor"),"/values"),Z("add",Z("mul",
                 Z("add",Z("mul",V("channel"),At(G(V("tensor"),"/shape"),C(2))),V("completionIndex")),C(count)),V("pixel"))),"channel")))
-    if layer_policy is not None or inference_tiles:
+    if layer_policy is not None or inference_tiles or local_native is not None:
         candidate=L([
             ("inferred",call("registered-inferred-material",V("item"),V("originalCells"),V("source"),V("point")) if inference_tiles else C(None)),
+            ("local",T(Q("eq",V("inferred"),C(None)),call("native-source-chart-material",V("item"),V("source"),V("point"),V("pixel")),
+                C(None)) if local_native is not None else C(None)),
             ("raw",T(Q("ne",V("inferred"),C(None)),G(V("inferred"),"/values"),
-                call("learned-material-pixel",V("item"),V("completion"),V("completionIndex"),V("pixel"))
-                    if layer_policy is not None else C(None)))],
+                T(Q("ne",V("local"),C(None)),G(V("local"),"/values"),
+                    call("learned-material-pixel",V("item"),V("completion"),V("completionIndex"),V("pixel"))
+                        if layer_policy is not None else C(None))))],
             T(Q("ne",V("raw"),C(None)),L([
                 ("paint",call("pigment",V("raw"),G(V("item"),"/cell/pigment"))),
                 ("alpha",A("mul",G(V("item"),"/cell/opacity"),
                     A("div",A("add",At(V("paint"),C(3)),C(1.)),C(2.))) if channels==4 else G(V("item"),"/cell/opacity"))],
-                R(values=V("paint"),coverage=V("alpha"),registeredPaint=G(V("inferred"),"/provenance",C(None)))),C(None)))
-        initial=Merge(background_stack,R(known=C(True),registeredPaint=C([])))
-        unknown=R(coverage=C(0.),rgb=C([-1.,-1.,-1.]),known=C(False),registeredPaint=C([]))
+                R(values=V("paint"),coverage=V("alpha"),registeredPaint=G(V("inferred"),"/provenance",C(None)),
+                    nativeChartMethod=G(V("local"),"/method",C(None)))),C(None)))
+        initial=Merge(background_stack,R(known=C(True),registeredPaint=C([]),nativeChartMethods=C([])))
+        unknown=R(coverage=C(0.),rgb=C([-1.,-1.,-1.]),known=C(False),registeredPaint=C([]),nativeChartMethods=C([]))
         def compound(use_lower):
             return L([("under",A("mul",G(V("acc"),"/coverage"),A("sub",C(1.),V("alpha"))) if use_lower else C(0.)),
                 ("coverage",A("add",V("alpha"),V("under"))),
-                ("provenance",G(V("selected"),"/registeredPaint",C(None)))],
+                ("provenance",G(V("selected"),"/registeredPaint",C(None))),
+                ("localMethod",G(V("selected"),"/nativeChartMethod",C(None)))],
                 R(coverage=V("coverage"),known=C(True),registeredPaint=Concat(
                     G(V("acc"),"/registeredPaint") if use_lower else C([]),
                     T(Q("ne",V("provenance"),C(None)),List(V("provenance")),C([]))),
+                    nativeChartMethods=Concat(G(V("acc"),"/nativeChartMethods") if use_lower else C([]),
+                        T(Q("ne",V("localMethod"),C(None)),List(V("localMethod")),C([]))),
                     rgb=Map(C([0,1,2]),A("div",A("add",
                         A("mul",V("alpha"),At(G(V("selected"),"/values"),V("ch"))),
                         A("mul",V("under"),At(G(V("acc"),"/rgb"),V("ch")))),V("coverage")),"ch")))
@@ -1270,14 +1293,18 @@ def _raster_functions(functions, define, call, plan, policy):
         backdrop=Fold(V("lowerRay"),initial,backing_color)
         define("learned-composite-backing",["lowerRay","originalCells","source","point","background","completion","completionIndex","pixel"],
             L([("stack",backdrop)],T(G(V("stack"),"/known"),
-                R(values=stack_values,registeredPaint=G(V("stack"),"/registeredPaint")),C(None))))
+                R(values=stack_values,registeredPaint=G(V("stack"),"/registeredPaint"),
+                    nativeChartMethods=G(V("stack"),"/nativeChartMethods")),C(None))))
 
     material_payload=R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
         sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
         completionWasGenerated=C(True),completionSample=V("layerGenerated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
         pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),
         usesGeneratedBackground=Both(Q("eq",V("isolatedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))
-    if layer_policy is not None or inference_tiles:
+    if local_native is not None:
+        material_payload=Merge(material_payload,R(sourceChartMaterialHypothesis=Q("ne",V("nativeChartPaint"),C(None)),
+            sourceChartMaterialMethod=G(V("nativeChartPaint"),"/method",C(None))))
+    if layer_policy is not None or inference_tiles or local_native is not None:
         material_payload=Merge(material_payload,R(unobservedLayeredBackground=Both(
             Q("eq",V("isolatedBacking"),C(None)),
             Either(Q("ne",V("learnedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))))
@@ -1310,9 +1337,13 @@ def _raster_functions(functions, define, call, plan, policy):
                 C("no-observed-source-at-inverse-coordinate"))))),
         ("registeredPaint",T(V("revealedMaterial"),call("registered-inferred-material",V("hit"),V("originalCells"),
             V("source"),V("point")),C(None)) if inference_tiles else C(None)),
+        ("nativeChartPaint",T(Both(Q("eq",V("known"),C(False)),Q("eq",V("registeredPaint"),C(None))),
+            call("native-source-chart-material",V("hit"),V("source"),V("point"),V("pixel")),C(None))
+            if local_native is not None else C(None)),
         ("layerGenerated",T(Q("ne",V("registeredPaint"),C(None)),G(V("registeredPaint"),"/values"),
-            T(V("known"),V("generated"),call("learned-material-pixel",V("hit"),V("completion"),V("completionIndex"),V("pixel")))
-                 if layer_policy is not None else V("generated"))),
+            T(Q("ne",V("nativeChartPaint"),C(None)),G(V("nativeChartPaint"),"/values"),
+                T(V("known"),V("generated"),call("learned-material-pixel",V("hit"),V("completion"),V("completionIndex"),V("pixel")))
+                    if layer_policy is not None else V("generated")))),
         ("sample", T(V("known"),T(V("stationary"),V("original"),call("bilinear-visible",V("source"),V("taps"))), V("layerGenerated"))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
         ("alpha", A("mul", G(V("hit"), "/cell/opacity"), A("div", A("add", At(V("sample"), C(3)), C(1.0)), C(2.0))) if channels == 4 else G(V("hit"), "/cell/opacity")),
@@ -1324,7 +1355,8 @@ def _raster_functions(functions, define, call, plan, policy):
             call("learned-composite-backing",Filter(V("currentRay"),Q("lt",G(V("item"),"/cell/layer"),V("layer"))),
                 V("originalCells"),V("source"),V("point"),
                 T(Q("eq",V("originalHit"),C(None)),V("original"),V("generated")),
-                V("completion"),V("completionIndex"),V("pixel")),C(None)) if layer_policy is not None or inference_tiles else C(None)),
+                V("completion"),V("completionIndex"),V("pixel")),C(None))
+            if layer_policy is not None or inference_tiles or local_native is not None else C(None)),
         ("background", T(Q("ne",V("isolatedBacking"),C(None)),G(V("isolatedBacking"),"/values"),
             T(Q("ne",V("learnedBacking"),C(None)),G(V("learnedBacking"),"/values"),
                 T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated"))))),
@@ -1337,9 +1369,14 @@ def _raster_functions(functions, define, call, plan, policy):
                 Both(Q("lt", V("alpha"), C(1.0)), Either(Q("ne", V("originalHit"), C(None)),
                     Q("ne", V("learnedBacking"), C(None)))))),
             inferredReason=T(V("unchanged"),C(None),T(Q("ne",V("registeredPaint"),C(None)),C("calibrated-view-fractional-material-inference"),
-                T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
-                    T(Both(Q("lt",V("alpha"),C(1.)),Either(Q("ne",V("originalHit"),C(None)),
-                            Q("ne",V("learnedBacking"),C(None)))),C("underlying-layer-not-observed"),C(None))))),
+                T(Q("ne",V("nativeChartPaint"),C(None)),C("source-chart-material-hypothesis"),
+                    T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
+                        T(Both(Q("lt",V("alpha"),C(1.)),Either(Q("ne",V("originalHit"),C(None)),
+                                Q("ne",V("learnedBacking"),C(None)))),C("underlying-layer-not-observed"),C(None)))))),
+            **({"nativeChartMethods":T(V("unchanged"),C([]),Concat(
+                T(Both(Q("gt",V("alpha"),C(0.)),Q("ne",V("nativeChartPaint"),C(None))),
+                    List(G(V("nativeChartPaint"),"/method")),C([])),
+                G(V("learnedBacking"),"/nativeChartMethods",C([]))))} if local_native is not None else {}),
             **({"registeredPaintProvenance":T(V("unchanged"),C([]),Concat(
                 T(Both(Q("gt",V("alpha"),C(0.)),Q("ne",V("registeredPaint"),C(None))),
                     List(G(V("registeredPaint"),"/provenance")),C([])),
@@ -1371,6 +1408,8 @@ def _raster_functions(functions, define, call, plan, policy):
         Merge(V("sample"), R(values=T(V("editable"), G(V("sample"), "/values"), V("original")),
             inferred=Both(V("editable"),G(V("sample"),"/inferred")),
             inferredReason=T(V("editable"),G(V("sample"),"/inferredReason"),C(None)),
+            **({"nativeChartMethods":T(V("editable"),G(V("sample"),"/nativeChartMethods",C([])),C([]))}
+                if local_native is not None else {}),
             **({"registeredPaintProvenance":T(V("editable"),G(V("sample"),"/registeredPaintProvenance",C([])),C([]))}
                 if inference_tiles else {}),
             revealedMaterial=T(V("editable"),G(V("sample"),"/revealedMaterial",C(None)),C(None)),
@@ -1381,7 +1420,9 @@ def _raster_functions(functions, define, call, plan, policy):
         ("pixels", Map(Range(C(0), C(count)), call("sample-pixel", V("cells"), V("originalCells"), V("source"), V("completion"),
             V("completionIndex"), V("pixel")), "pixel"))],
         R(cells=V("cells"), pixels=V("pixels"), protectedConflicts=Len(Filter(V("pixels"), G(V("item"), "/protectedConflict"))),
-            inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred")))))
+            inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred"))),
+            **({"nativeChartCandidateBudgetSaturated":G(V("source"),"/nativeChartCandidates/candidateBudgetSaturated")}
+                if local_native is not None else {})))
     define("render-frame", ["artwork", "sampled", "solved", "source", "completion", "originalCells", "sampleIndex", "completionIndex"], frame)
     # Compact actual witnesses survive long-window retention without
     # copying the full per-pixel computational record into the checkpoint.
@@ -1435,9 +1476,26 @@ def _raster_functions(functions, define, call, plan, policy):
                 Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/chartId"),"witness")))},
             "registeredPaintSourceViews":{"op":"unique","value":_flat(_flat(Map(G(V("frame"),"/pixels"),
                 Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/contributingViews"),"witness"))))}}
-            if inference_tiles else {}),**paint_probes)))
+            if inference_tiles else {}),**paint_probes,
+        **({"sourceChartMaterialHypothesisPixels":Len(Filter(G(V("frame"),"/pixels"),
+                Q("gt",Len(G(V("item"),"/nativeChartMethods",C([]))),C(0)))),
+            "sourceChartNoncollinearHypothesisPixels":Len(Filter(G(V("frame"),"/pixels"),
+                Q("in",C("noncollinear-source-chart"),G(V("item"),"/nativeChartMethods",C([]))))),
+            "nativeChartCandidateBudgetSaturated":G(V("frame"),"/nativeChartCandidateBudgetSaturated")}
+            if local_native is not None else {}))))
+    if local_native is not None:
+        namespace,operation=local_native
+        local_cells=call("cells",V("artwork"),G(At(G(V("solved"),"/frames"),V("time")),"/points"),
+            G(V("sampled"),"/fields"),V("time"))
+        define("prepare-window-native-chart-paint",["artwork","sampled","solved","source","originalCells","first","count"],
+            G(native_invocation(namespace,operation,R(source=R(pixels=G(V("source"),"/pixels"),locality=G(V("source"),"/locality")),
+                originalCells=V("originalCells"),frames=Map(Range(V("first"),Z("add",V("first"),V("count"))),local_cells,"time"))),"/result/frames"))
+    def chart_prep(first,length):
+        return call("prepare-window-native-chart-paint",V("artwork"),V("sampled"),V("solved"),V("source"),V("originalCells"),
+            first,length) if local_native is not None else C([])
     frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
-        V("source"), V("completion"), V("originalCells"), index, local)
+        Merge(V("source"),R(nativeChartCandidates=At(V("windowNativeChart"),local))) if local_native is not None else V("source"),
+        V("completion"), V("originalCells"), index, local)
     protected = lambda rendered: Require(Q("eq", _sum(Map(rendered, G(V("item"), "/protectedConflicts"))), C(0)), C(True),
         "actual-planar-motion-cannot-overwrite-protected-original-pixels")
     raster_values = lambda rendered: _flat(Map(Range(C(0), C(channels)),
@@ -1491,6 +1549,7 @@ def _raster_functions(functions, define, call, plan, policy):
             G(V("solved"), "/converged")), C(True), "exact-global-trajectory-and-local-completion-window")),
         ("supported", supported),
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        ("windowNativeChart",chart_prep(V("origin"),V("real"))),
         ("measured", Map(Range(C(0), V("real")), frame_at(Z("add", V("origin"), V("local")), V("local")), "local")),
         ("protected", protected(V("measured"))),
         ("values", window_values),
@@ -1500,6 +1559,7 @@ def _raster_functions(functions, define, call, plan, policy):
         materialSamples=material_samples)))
     define("render-terminal", ["artwork", "sampled", "solved", "source", "completion"], L([
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        ("windowNativeChart",chart_prep(G(V("sampled"),"/frameCount"),C(1))),
         ("exact", Require(Q("eq", G(V("completion"), "/shape"), C([1, channels, 1, height, width])),
             C(True), "one-retained-appearance-completion-at-the-exact-terminal-check"))],
         frame_at(G(V("sampled"), "/frameCount"), C(0))))
@@ -1509,7 +1569,9 @@ def _raster_functions(functions, define, call, plan, policy):
             "actual-complete-source-and-temporal-pixel-extent-with-converged-contacts")),
         ("supported", supported),
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        ("windowNativeChart",chart_prep(C(0),C(frames))),
         ("rendered", Map(Range(C(0), C(frames)), frame_at(V("sampleIndex"), V("sampleIndex")), "sampleIndex")),
+        ("windowNativeChart",chart_prep(C(frames),C(1))),
         ("inspectionEnd", frame_at(C(frames), C(0))),
         ("protected", protected(V("rendered")))],
         R(media=R(shape=C([1, channels, frames, height, width]), values=raster_values(V("rendered"))),

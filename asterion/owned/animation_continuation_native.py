@@ -552,7 +552,8 @@ def _validated_window_policy(value,extent,factor):
     join=("maximumCommittedJoinRateChangeRmsPerSecond","maximumCommittedJoinRateChangeAbsolutePerSecond")
     sequence=("maximumCommittedSequenceRateChangeRmsPerSecond","maximumCommittedSequenceRateChangeAbsolutePerSecond")
     required=set(sizes+errors)
-    optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity","learnedLayerCompletion","registeredInferredPaint"))
+    optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity","learnedLayerCompletion",
+                                             "registeredInferredPaint","sourceChartFallback"))
     if (not isinstance(value,dict) or not required<=set(value) or not set(value)<=(required|optional)
             or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join,sequence))
             or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
@@ -572,6 +573,18 @@ def _validated_window_policy(value,extent,factor):
             any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in sequence)):
         raise OwnedFault("invalid_resource_profile","Every committed raster transition needs two real retained samples and calibrated per-second bounds")
     out=dict(value)
+    if "sourceChartFallback" in out:
+        chart=out["sourceChartFallback"]
+        if (not isinstance(chart,dict) or set(chart)!={"schema","radiusPx","maximumPremultipliedDisagreement","maximumCandidatesPerFrame"}
+                or chart["schema"]!="asterion.native-planar-source-chart-candidate-policy/1"
+                or type(chart["radiusPx"]) is not int or not 1<=chart["radiusPx"]<=16
+                or type(chart["maximumPremultipliedDisagreement"]) not in (int,float)
+                or not 0<chart["maximumPremultipliedDisagreement"]<=2
+                or type(chart["maximumCandidatesPerFrame"]) is not int or not 1<=chart["maximumCandidatesPerFrame"]<=65536
+                or not isinstance(out.get("revealedMaterialContinuity"),dict)
+                or out["revealedMaterialContinuity"].get("schema")!="asterion.native-revealed-material-continuity-policy/11"):
+            raise OwnedFault("invalid_planar_layer_completion",
+                "Native same-chart fallback needs bounded local paint authority within the verified layer compositor")
     if "revealedMaterialContinuity" in out:
         material=out["revealedMaterialContinuity"]
         common={"schema","maximumAtlasSamples","maximumWindowSamples","maximumAppearanceDifference"}

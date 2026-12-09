@@ -214,3 +214,43 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         assert observed["evidenceSha256"]==["b"*64]
         assert observed["materials"][0]["contributingViews"]==["registered-inference"]
         assert observed["inferred"] and not observed["isOriginalObservation"]
+
+    def test_native_local_chart_is_used_only_after_real_registered_paint_and_before_scene_fill(self):
+        def evaluator(alternate):
+            functions=style_math()
+            define=lambda name,args,body: functions.update({"artwork."+name:{"parameters":args,"body":body}})
+            call=lambda name,*args:Call("artwork."+name,*args)
+            _appearance_functions(functions,define,call)
+            tile={"chartId":"authenticated-alternate","region":"rear","originalOccluder":"mask",
+                "artworkSha256":"a"*64,"sourceRect":[0,0,3,3],"channels":4,
+                "values":[0.75]*9+[-0.5]*9+[0.5]*9+[1.]*9,"support":[True]*9,
+                "observedCoverage":1.,"maximumHeldOutDifference":0.01}
+            scope={"registeredInferredPaint":{"tiles":[tile]}} if alternate else {}
+            _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+                "animation_windows":scope},{"minimumArea":0.01},local_native=("fixture","local-chart"))
+            for name in ("cells","render-frame","render-window","render-terminal","render","prepare-window-native-chart-paint"):
+                del functions["artwork."+name]
+            return Program(R(sample=call("sample-pixel",I("/cells"),I("/originalCells"),I("/source"),I("/completion"),
+                I("/sampleIndex"),I("/pixel"))),functions)
+        points=[[0.,0.],[4.,0.],[0.,3.]]
+        def cell(region,layer,flow):
+            return {"region":region,"role":region,"layer":layer,"points":points,"original":points,
+                "flow":flow,"pigment":[],"opacity":1.}
+        candidate={"pixelIndex":0,"region":"rear","layer":0,"sourceCoordinate":[1.,0.],
+            "values":[0.25,0.25,-0.5,1.],"method":"noncollinear-source-chart","isOriginalObservation":False}
+        request={"cells":[cell("rear",0,[1.,0.])],"originalCells":[cell("rear",0,[0.,0.]),cell("mask",1,[0.,0.])],
+            "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":[-1.]*36+[1.]*12},
+                      "locality":{"editable":[True]*12},"nativeChartCandidates":{"rows":[candidate],"candidateBudgetSaturated":False}},
+            "completion":{"shape":[1,4,1,3,4],"values":[-0.25]*36+[1.]*12},"sampleIndex":0,"pixel":0}
+        def result(alternate=False):
+            return self.invoke(evaluator(alternate),request,["sample"])["sample"]
+        inferred=result()
+        assert inferred["values"]==[0.25,0.25,-0.5,1.]
+        assert inferred["inferredReason"]=="source-chart-material-hypothesis"
+        assert inferred["nativeChartMethods"]==["noncollinear-source-chart"]
+        better=result(True)
+        assert better["values"]==[0.75,-0.5,0.5,1.]
+        assert better["nativeChartMethods"]==[]
+        candidate["sourceCoordinate"]=[1.25,0.]
+        assert result()["values"]==[-0.25,-0.25,-0.25,1.]
+        assert result()["nativeChartMethods"]==[]

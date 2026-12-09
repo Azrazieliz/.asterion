@@ -275,6 +275,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["kernel"]=="media.render"&&program["schema"]=="asterion.native-artwork-raster-window/1"{
         return crate::owned_artwork_raster::render(program,&q["inputs"],&mut numeric,cancelled);
     }
+    if q["kernel"]=="media.render"&&program["schema"]=="asterion.native-artwork-chart-candidate-window/1"{
+        return crate::owned_artwork_raster::prepare_chart_candidates(program,&q["inputs"],&mut numeric,cancelled);
+    }
     if q["kernel"]=="media.render"{
         if program["schema"]!="asterion.render/1"||program["layout"]!="native-scene"{return Err("E_UNSUPPORTED: owned native scene render program".into());}
         let scene=&q["inputs"][operative::field(program,"input")?];let view=&q["inputs"][operative::field(program,"viewInput")?];
