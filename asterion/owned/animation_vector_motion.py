@@ -1,7 +1,7 @@
 """Use the existing K06 sample-times operation on editable image-native layers."""
 from ..knowledge_motion import _rational, period_functions
 from ..knowledge_providers import (
-    At,Both,C,Call,Concat,Either,Filter,Fold,G,Len,List,L,Map,Merge,Obj,Q,R,Require,T,V,
+    At,Both,C,Call,Concat,Either,Filter,Fold,G,Len,List,L,Map,Merge,Obj,Q,R,Range,Require,T,V,
     motion_program_functions,
 )
 from .production_native import scoped_request
@@ -20,11 +20,11 @@ def vector_motion_functions(policy):
     driver=G(field,"/nativeDriver")
     mode=G(field,"/effect")
     fields=lambda reply:G(reply,"/result/fields")
-    def invoke(clock,periods,receiver,correspondence):
+    def invoke(clock,periods,receiver,correspondence,selection):
         return {"op":"native.invoke","request":scoped_request(src,operation=G(src,"/operation"),
             inputs=R(times=clock,start=C({"numerator":0,"denominator":1}),end=V("duration"),
                 receiver=C(None),correspondence=C(None),receiverState=receiver,correspondenceState=correspondence,
-                drivers=G(src,"/drivers",C(None)),periods=periods))}
+                drivers=selection,periods=periods))}
     first_last=List(At(samples,C(0)),At(samples,{"op":"integer","operator":"sub","args":[Len(samples),C(1)]}))
     target=G(field,"/target")
     layer=V("layer")
@@ -47,14 +47,15 @@ def vector_motion_functions(policy):
         Q("in",G(driver,"/appearanceOperator",C(None)),C(["add","multiply"])),
         Q("in",G(driver,"/appearanceBoundary",C(None)),C(["clamp","reject"])),
         Q("eq",G(driver,"/weightKnots",C(None)),C(None)))
+    mapped_field=Q("in",G(field,"/id"),V("transferIDs"))
     compatible=Both(Q("eq",G(field,"/source"),V("pin")),
         Q("eq",G(field,"/frame"),G(source,"/frame")),
-        T(V("retargeted"),Both(Q("eq",G(field,"/transfer/state"),C("native-correspondence-transferred")),
+        T(mapped_field,Both(Q("eq",G(field,"/transfer/state"),C("native-correspondence-transferred")),
             Q("eq",G(field,"/transfer/source"),V("pin")),
             Q("eq",G(field,"/transfer/receiver/digest"),{"op":"digest","domain":"motion-receiver-state/v1",
                 "value":G(V("mapping"),"/receiver")}),
             Q("eq",G(field,"/transfer/correspondence/digest"),{"op":"digest","domain":"motion-correspondence-state/v1",
-                "value":G(V("mapping"),"/correspondence")})),Q("eq",G(driver,"/retarget/required",C(False)),C(False))),
+                "value":G(V("mapping"),"/correspondence")})),Both(Q("eq",G(driver,"/retarget/required",C(False)),C(False)),Q("eq",G(field,"/transfer",C(None)),C(None)))),
         Q("eq",G(driver,"/stateLaw",C(None)),C(None)),Q("eq",G(field,"/observationPlan",C(None)),C(None)),
         Q("eq",Len(G(field,"/constraints",C([]))),C(0)),Q("eq",Len(G(field,"/forceExpressions",C([]))),C(0)),
         T(pigment,temporal_paint,T(Q("eq",mode,C("opacity")),
@@ -76,37 +77,76 @@ def vector_motion_functions(policy):
             weightKnots=G(driver,"/weightKnots",C(None)),samples=V("rows"),
             nativeLawDigest={"op":"digest","domain":"owned-live-vector-Motion/1","value":driver},
             period=G(driver,"/period"),periodChoice=At(V("choices"),G(field,"/id")),
-            correspondenceDigest=T(V("retargeted"),{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
+            correspondenceDigest=T(mapped_field,{"op":"digest","domain":"E04-owned-vector-retarget-proof/v1",
                 "value":G(field,"/transfer")},C(None))),
             T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
                         appearanceBoundary=G(driver,"/appearanceBoundary")),R())),
         "vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law"))
     initial=V("initial")
-    chosen=Obj(Map(fields(initial),L([
+    ids=lambda rows:Map(rows,G(V("item"),"/id"))
+    dependencies=lambda value:G(value,"/nativeDriver/dependencies",C([]))
+    def require_mapping(value):
+        return Either(G(value,"/nativeDriver/retarget/required",C(False)),
+            Q("ne",G(value,"/frame"),G(source,"/frame")))
+    # A field whose frame already matches may sample directly unless the
+    # source declares a dependency (in either direction) on a mapped field.
+    # Compute only the actual dependency-connected closure of mapped seeds.
+    population=V("population")
+    current=G(V("reach"),"/ids")
+    chosen_dependency=Fold(Filter(population,Q("in",G(V("item"),"/id"),current)),
+        C([]),Concat(V("acc"),dependencies(V("item"))))
+    neighbors=Filter(population,Either(Q("in",G(V("item"),"/id"),current),
+        Q("in",G(V("item"),"/id"),V("dependencyIDs")),
+        Q("gt",Len(Filter(dependencies(V("item")),Q("in",V("dependency"),current),"dependency")),C(0))))
+    closure_step=T(G(V("reach"),"/settled"),V("reach"),L([
+        ("dependencyIDs",chosen_dependency),("next",ids(neighbors)),
+    ],R(ids=V("next"),settled=Q("eq",Len(V("next")),Len(current)))))
+    initial_ids=ids(Filter(population,require_mapping(V("item"))))
+    selection_closure=L([("seeds",initial_ids),("closure",
+        Fold(Range(C(0),Len(population)),R(ids=V("seeds"),settled=Q("eq",Len(V("seeds")),C(0))),closure_step,"round","reach"))],
+        Require(G(V("closure"),"/settled"),G(V("closure"),"/ids"),
+            "actual-Motion-driver-dependency-closure-before-vector-retargeting"))
+    define("transfer-selection",["source","population"],selection_closure)
+
+    chosen=Obj(Map(population,L([
         ("choice",Call("motion.period-choice",driver,V("duration"),C(policy["maximumCycles"])))
     ],List(G(field,"/id"),V("choice"))),"field"))
+    period_map=Obj(Map(population,L([("choice",At(V("choices"),G(field,"/id")))],
+        List(G(field,"/id"),T(G(V("choice"),"/valid"),G(V("choice"),"/period"),G(driver,"/period")))),"field"))
+    selection=V("selection")
+    mapping=V("mapping")
+    sampled=V("sampled")
+    exact_reply=lambda reply:Both(Q("eq",G(reply,"/result/source"),V("pin")),
+        Q("eq",G(reply,"/result/state"),C("native-sampled-fields")),
+        Q("eq",G(reply,"/result/sourceAuthorityUnchanged"),C(True)),
+        Q("eq",G(reply,"/result/receiverModified"),C(False)))
+    partition=T(Q("eq",Len(selection),C(0)),C([]),L([
+        ("periods",Obj(Map(selection,List(V("item"),At(V("periodMap"),V("item")))))),
+        ("sampled",invoke(samples,V("periods"),G(mapping,"/receiver",C(None)),
+            G(mapping,"/correspondence",C(None)),selection)),
+    ],Require(Both(exact_reply(sampled),Q("eq",G(sampled,"/result/clock/times"),samples),
+        Q("eq",ids(fields(sampled)),selection)),
+        fields(sampled),"actual-owned-Motion-partition-on-the-identical-exact-vector-clock")))
+    define("sample-partition",["clip","duration","times","pin","selection","periodMap","mapping"],partition)
+    sample_partition=lambda selected,binding:Call("vector.motion.sample-partition",src,V("duration"),samples,V("pin"),selected,V("periodMap"),binding)
+    transfer_ids=V("transferIDs")
     define("clip",["clip","source","sourcePin","times","duration"],L([
-        ("initial",invoke(first_last,C(None),C(None),C(None))),
-        ("pins",G(initial,"/result/source")),
-        ("pin",Require(Both(Q("eq",G(V("pins"),"/namespace"),G(src,"/namespace")),
-            Q("eq",G(V("pins"),"/revision"),G(src,"/revision")),
-            Q("eq",G(initial,"/result/state"),C("native-sampled-fields")),
-            Q("gt",Len(fields(initial)),C(0))),V("pins"),"exact-actual-compatible-K06-clip-and-source-revision")),
-        ("choices",chosen),
-        ("periods",Obj(Map(fields(initial),L([("choice",At(V("choices"),G(field,"/id")))],List(G(field,"/id"),
-            T(G(V("choice"),"/valid"),G(V("choice"),"/period"),G(driver,"/period")))),"field"))),
-        ("retargeted",Q("gt",Len(Filter(fields(initial),Either(
-            Q("eq",G(G(V("item"),"/nativeDriver"),"/retarget/required",C(False)),C(True)),
-            Q("ne",G(V("item"),"/frame"),G(source,"/frame"))))),C(0))),
-        ("mapping",T(V("retargeted"),Call("vector.motion.retarget",source,V("sourcePin"),src,V("pin"),fields(initial)),C(None))),
-        ("sampled",invoke(samples,V("periods"),G(V("mapping"),"/receiver",C(None)),G(V("mapping"),"/correspondence",C(None)))),
-        ("admitted",Require(Both(Q("eq",G(V("sampled"),"/result/source"),V("pin")),
-            Q("eq",G(V("sampled"),"/result/state"),C("native-sampled-fields")),
-            Q("eq",G(V("sampled"),"/result/sourceAuthorityUnchanged"),C(True)),
-            Q("eq",G(V("sampled"),"/result/receiverModified"),C(False)),
-            Q("eq",G(V("sampled"),"/result/clock/times"),samples),
-            Q("eq",Map(fields(V("sampled")),G(V("item"),"/id")),Map(fields(initial),G(V("item"),"/id")))),
-            fields(V("sampled")),"complete-actual-Motion-result-on-the-shared-exact-vector-clock")),
+        ("initial",invoke(first_last,C(None),C(None),C(None),G(src,"/drivers",C(None)))),
+        ("pin",G(initial,"/result/source")),
+        ("population",Require(Both(Q("eq",G(V("pin"),"/namespace"),G(src,"/namespace")),
+            Q("eq",G(V("pin"),"/revision"),G(src,"/revision")),exact_reply(initial),
+            Q("gt",Len(fields(initial)),C(0)),Q("le",Len(fields(initial)),C(policy["limits"]["drivers"])),
+            Q("eq",Len({"op":"unique","value":ids(fields(initial))}),Len(fields(initial)))),
+            fields(initial),"exact-bounded-actual-compatible-K06-clip-and-source-revision")),
+        ("choices",chosen),("periodMap",period_map),
+        ("transferIDs",Call("vector.motion.transfer-selection",source,population)),
+        ("directIDs",Filter(ids(population),{"op":"not","value":Q("in",V("item"),transfer_ids)})),
+        ("mapping",T(Q("eq",Len(transfer_ids),C(0)),C(None),
+            Call("vector.motion.retarget",source,V("sourcePin"),src,V("pin"),
+                Filter(population,Q("in",G(V("item"),"/id"),transfer_ids))))),
+        ("sampled",Concat(sample_partition(transfer_ids,mapping),sample_partition(V("directIDs"),C(None)))),
+        ("byID",Obj(Map(sampled,List(G(V("item"),"/id"),V("item"))))),
+        ("admitted",Map(ids(population),At(V("byID"),V("item")))),
     ],Map(V("admitted"),collect,"field")))
     clips=V("clips")
     all_fields=Fold(Map(clips,Call("vector.motion.clip",V("item"),source,V("sourcePin"),samples,V("duration"))),

@@ -78,3 +78,29 @@ class VectorMotionCorrespondence(unittest.TestCase):
         forgotten=deepcopy(packed);del forgotten["layers"][0]["regions"][1]["motionAnchors"]
         with self.assertRaisesRegex(Exception,"true-signed-E01-attachment-and-distal"):
             self.invoke(p,{"drawing":forgotten},["fields"],setup=setup,data={"motion":motion})
+
+        # A same-frame appearance field has no invented K06 prototype.
+        # Its signed native source clock still samples alongside the
+        # differently oriented geometry field in this very same K06.
+        motion["drivers"]["native-mark-coverage"]={
+            "target":"untouched-mark","frame":"canvas-plane","units":"opacity",
+            "effect":"opacity","basis":"harmonic","period":[2,1],"phase":0.,
+            "offset":[0.7],"harmonics":[{"order":1,"sin":[0.2],"cos":[0.]}],
+            "composition":"multiplicative","retarget":{"required":False,"dimension":1,
+                "valueKind":"scalar","scaleBehavior":"invariant","quantityKind":"dimensionless",
+                "admittedScale":[1.,1.]}}
+        together=self.invoke(p,{"drawing":packed},["fields"],setup=setup,data={"motion":motion})["fields"]
+        by_id={row["driver"]:row for row in together}
+        assert set(by_id)=={"ribbon-swing","native-mark-coverage"}
+        assert by_id["ribbon-swing"]["samples"]==selected_motion["samples"]
+        coverage=by_id["native-mark-coverage"]
+        assert coverage["targetRole"]=="untouched-mark" and coverage["correspondenceDigest"] is None
+        assert abs(coverage["samples"][1]["value"][0]-0.9)<1e-12
+        assert [row["time"] for row in coverage["samples"]]==clock
+
+        # Do not silently drop a source-owned dependency by partitioning.
+        # The next archive cannot bind the same-frame field as part of the
+        # retargeted component because it did not supply a real prototype.
+        motion["drivers"]["ribbon-swing"]["dependencies"]=["native-mark-coverage"]
+        with self.assertRaises(Exception):
+            self.invoke(p,{"drawing":packed},["fields"],setup=setup,data={"motion":motion})
