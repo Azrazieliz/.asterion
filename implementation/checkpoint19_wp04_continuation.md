@@ -4370,3 +4370,12 @@ manifold fans and reopened intersection checks. The result explicitly
 replaces whole faces only in that local view and retains any remaining
 open boundary. No new material, complete body, conventional export or
 canonical authority is inferred from these local assemblies.
+
+The native local body alternatives now have a distinct independently
+enrolled, revision- and digest-pinned read operation,
+`character.surface.read-measured-body-attachments`. It returns
+selected retained patches without rerunning reconstruction or fitting,
+and does not reuse the narrower standalone-subregion grant. A capture
+with verified subfacets but no completely classified parent face now
+reports a usable partial result rather than treating all evidence as
+unresolved.

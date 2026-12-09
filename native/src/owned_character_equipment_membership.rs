@@ -551,7 +551,13 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             if !partial.is_null(){
                 let limit=size(&composition["maximumCrossIntersectionPairs"])?
                     .saturating_sub(assembled.get("actualCrossDomainTrianglePairsChecked").map(count).transpose()?.unwrap_or(0));
-                assembled["actualLocallyAttachedMeasuredSurfaces"]=attachment::materialize(&partial,&regions,s.cells,limit,b,c)?;
+                let mut attached=attachment::materialize(&partial,&regions,s.cells,limit,b,c)?;
+                b.reserve(1536)?;
+                for field in ["characterForm","registeredPoseSha256","bareConfigurationSha256","equippedConfigurationSha256"]{
+                    attached[field]=policy[field].clone();
+                }
+                attached["canonicalMutation"]=json!(false);
+                assembled["actualLocallyAttachedMeasuredSurfaces"]=attached;
             }
             assembled
         }else{Value::Null};
@@ -560,8 +566,11 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let body_binding=if request["bindIndependentBodyRig"]==true{
             body_rig::bind_composed(&body,request,&policy["independentBody"]["rigBinding"],policy,&seen,b,c)?
         }else{Value::Null};
+        let any_subregions=partial["nativeConnectedSubregions"].as_array().is_some_and(|rows|!rows.is_empty());
         let mut result=json!({"schema":"asterion.character-controlled-body-equipment-membership/1",
-            "state":if resolved[0]+resolved[1]>0{"independent-partial-native-body-equipment-representations"}else{"unresolved-controlled-membership"},
+            "state":if resolved[0]+resolved[1]>0{"independent-partial-native-body-equipment-representations"}
+                else if any_subregions{"independent-partial-native-measured-subfacet-representations"}
+                else{"unresolved-controlled-membership"},
             "actualBodyFaces":resolved[BODY],"actualSeparableEquipmentFaces":resolved[EQUIPMENT],
             "unresolvedFaces":triangles.len()-resolved[0]-resolved[1],"characterForm":policy["characterForm"],
             "frame":request["frame"],"component":request["component"],"registeredPoseSha256":policy["registeredPoseSha256"],
