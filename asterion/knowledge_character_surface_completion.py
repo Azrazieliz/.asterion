@@ -111,6 +111,27 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         ],R(id=G(V("measurement"),"/vertex"),chart=G(V("measurement"),"/chart"),
             position=G(V("measurement"),"/position"),epistemic=G(reference_record,"/epistemic"),
             sourceMediaSha256=G(reference_record,"/sourceMediaSha256"))))
+        refine=policy["shapeReference"].get("chartRefinement")
+        source_order=G(reference_record,"/vertexOrder",C(None))
+        chart_identity=G(reference_record,"/chartIdentity",C(None))
+        source_rows=Map(G(request,"/vertices"),Call("completion.reference-vertex",V("item"),reference_record))
+        if refine is not None:
+            define("original-reference-member",["identity","referenceRecord"],L([
+                ("actual",At(G(reference_record,"/observations"),V("identity"))),
+                ("measurement",Require(Both(Q("eq",G(V("actual"),"/vertex"),V("identity")),
+                    Q("eq",G(V("actual"),"/visibility"),C("observed"))),V("actual"),
+                    "actual-signed-measured-reference-chart-member")),
+            ],R(id=G(V("measurement"),"/vertex"),chart=G(V("measurement"),"/chart"),
+                position=G(V("measurement"),"/position"),epistemic=G(reference_record,"/epistemic"),
+                sourceMediaSha256=G(reference_record,"/sourceMediaSha256"))))
+            owned_order=Require(Both(Q("eq",chart_identity,C(refine["chartIdentity"])),
+                 Q("eq",G(request,"/chartIdentity",C(None)),chart_identity),
+                 Q("gt",Len(source_order),C(0)),Q("le",Len(source_order),C(refine["maximumSourceVertices"])),
+                 Q("eq",Len({"op":"unique","value":source_order}),Len(source_order)),
+                 Q("le",Len(G(reference_record,"/faces")),C(refine["maximumSourceFaces"]))),
+                 source_order,"the independently authorized original topology determines differential incidence")
+            source_rows=T(Q("eq",source_order,C(None)),source_rows,
+                Map(owned_order,Call("completion.original-reference-member",V("item"),reference_record)))
         define("attach-reference",["referenceRecord","request"],T(
             Q("eq",G(reference_record,"/schema"),C("asterion.character-owned-differential-surface/1")),reference_record,
             Require(Both(Q("eq",G(reference_record,"/schema"),C("asterion.character-metric-observations/1")),
@@ -120,7 +141,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 R(schema=C("asterion.character-owned-differential-surface/1"),positionAuthority=G(reference_record,"/topologyState"),
                     **{key:G(reference_record,"/"+key) for key in ("units","frame","component","characterForm","evidenceRoot",
                         "sourceWork","sourceMediaSha256","captureLineage","acquisitionRevision","registeredStateSha256","faces")},
-                    vertices=Map(G(request,"/vertices"),Call("completion.reference-vertex",V("item"),reference_record))),
+                    chartIdentity=chart_identity,vertices=source_rows),
                 "exact-authorized-observed-feature-chart-source")))
         pinned=C(shape_prior)
         reference=L([
@@ -289,6 +310,17 @@ def install_surface_completion(assembly, character, authorized):
             "registeredReferenceStateSha256":reference_state,"registeredTargetStateSha256":target_state,
             "maximumRegistrationCorrectionMetres":displacement,
             "minimumIndependentChecksPerPatch":minimum}
+        chart=prior.get("chartRefinement")
+        if chart is not None:
+            schema="asterion.character-reference-chart-refinement-policy/1"
+            counts=("maximumSourceVertices","maximumSourceFaces","maximumCandidatePairs")
+            if (not isinstance(chart,dict)
+                    or set(chart)!=set(counts)|{"schema","chartIdentity","maximumMetricProjectionUncertaintyMetres"}
+                    or chart.get("schema")!=schema or not isinstance(chart.get("chartIdentity"),str)
+                    or not chart["chartIdentity"].strip() or any(type(chart.get(k)) is not int or chart[k]<=0 for k in counts)
+                    or finite(chart.get("maximumMetricProjectionUncertaintyMetres"))<=0):
+                fail("invalid_character_shape_reference","Enroll exact source chart incidence, original chart identity and positive transport uncertainty")
+            policy["shapeReference"]["chartRefinement"]={**chart}
         rigid=prior.get("rigidAlignment")
         metric=prior.get("metricAlignment")
         if rigid is not None and metric is not None:

@@ -208,8 +208,9 @@ fn diffuse_albedo(v:&Value)->Result<[f64;3]>{
     Ok(value)
 }
 
+#[path="owned_character_completion_chart.rs"]mod reference_chart;
 struct ShapePrior<'a>{
-    source:&'a Value, positions:Vec<[f64;3]>, maximum:f64, minimum_checks:usize,
+    source:&'a Value, positions:Vec<[f64;3]>, maximum:f64, minimum_checks:usize, correspondence:Value,
 }
 fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Value],b:&mut Budget,c:&AtomicBool)
     ->Result<Option<ShapePrior<'a>>>{
@@ -237,11 +238,25 @@ fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Val
     }
     let pairs=rows(source,"vertices")?;
     let incidence=rows(source,"faces")?;
-    if pairs.len()!=vertices.len()||incidence.len()!=faces.len(){
-        return Err("E_BINDING: actual shared observed patch chart extent".into());
-    }
     let origin=source["sourceMediaSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f')))
         .ok_or("E_EVIDENCE: exact differential reference original bytes")?;
+    let mut exact_indexed=pairs.len()==vertices.len()&&incidence.len()==faces.len();
+    if exact_indexed{
+        for (a,z) in incidence.iter().zip(faces){
+            b.charge(32,c)?;
+            if a!=z{exact_indexed=false;break;}
+        }
+        if exact_indexed{for (a,z) in pairs.iter().zip(vertices){
+            b.charge(64,c)?;
+            if a["id"]!=z["id"]||a["chart"]!=z["chart"]{exact_indexed=false;break;}
+        }}
+    }
+    if !exact_indexed{
+        let scoped=grant.get("chartRefinement").ok_or("E_BINDING: different target triangulation requires enrolled original chart reparameterization")?;
+        let (positions,correspondence)=reference_chart::project(source,request,scoped,b,c)?;
+        return Ok(Some(ShapePrior{source,positions,maximum:positive(grant,"maximumRegistrationCorrectionMetres")?,
+            minimum_checks:count(grant,"minimumIndependentChecksPerPatch")?,correspondence}));
+    }
     let mut positions=Vec::new();b.reserve(u64::try_from(pairs.len())?.checked_mul(64).ok_or("E_LIMIT: retained reference positional field")?)?;
     positions.try_reserve_exact(pairs.len())?;
     for (reference,target) in pairs.iter().zip(vertices){
@@ -257,7 +272,7 @@ fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Val
         if a!=z{return Err("E_BINDING: the reference source is not the same indexed chart incidence".into());}
     }
     Ok(Some(ShapePrior{source,positions,maximum:positive(grant,"maximumRegistrationCorrectionMetres")?,
-        minimum_checks:count(grant,"minimumIndependentChecksPerPatch")?}))
+        minimum_checks:count(grant,"minimumIndependentChecksPerPatch")?,correspondence:Value::Null}))
 }
 
 pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -629,6 +644,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             "originalSha256":prior.source["sourceMediaSha256"],"revision":prior.source["acquisitionRevision"],
             "registeredReferenceStateSha256":prior.source["registeredStateSha256"],
             "maximumActualCorrectionMetres":worst_correction,"heldoutUsedForFitting":false,"targetInteriorInferred":true,
+            "originalChartRefinement":prior.correspondence,
             "properRigidAlignment":if rigid_model.is_some(){&differential_registration}else{&Value::Null},
             "positiveMetricSimilarityAlignment":if metric_model.is_some(){&differential_registration}else{&Value::Null}});
     }

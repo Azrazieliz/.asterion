@@ -5734,3 +5734,17 @@ highlight law, separately frozen visible/occluded frame witnesses, and
 the real pixels across all three format decoders. No gate has run.
 Continuous occlusion remains a separate geometry/action obligation;
 sampled observation does not establish it.
+
+### K01 reuses measured differential references across a changed chart triangulation
+
+The existing hidden-surface completion operation now admits an explicitly
+enrolled reparameterization of an actual same-form reference chart.
+It reads the independently signed original vertex order and measured
+face incidence rather than substituting the caller's target topology.
+Every new target triangle must fit a complete actual original donor,
+and exact barycentric enclosures and joint source agreement reposition
+the reference for the existing held-out-validated differential solve.
+Chart gaps, overlapping donors, and remeshing across an unverified source
+fold remain unresolved. The future fixture exercises a genuinely new
+refinement vertex and a contradictory crossing. No product or fixture
+has been executed, and the result remains inferred target geometry.
