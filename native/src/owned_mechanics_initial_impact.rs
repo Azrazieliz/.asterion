@@ -140,28 +140,44 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
         if binding["first"]["component"]==binding["second"]["component"]{
             return Err("E_SCOPE: initial impulse must bind distinct actual material components".into());
         }
-        let (first,second,radius_a,radius_z)=if let Some(chart)=super::cartesian_face_slide::impact_chart(&constraint["friction"])?{
-            if !exact_clock{return Err("E_CLOCK: actual proper-carrier finite impact needs a located exact source-clock key".into());}
+        let anchors=[anchor(&binding["anchors"]["first"])?,anchor(&binding["anchors"]["second"])?];
+        let rotation=super::cartesian_face_slide::impact_chart(&constraint["friction"])?;
+        if let Some(chart)=rotation.filter(|chart|chart.impact_pivot_corner.is_some()){
+            let corner=chart.impact_pivot_corner.ok_or("E_INVARIANT: exact independently rotating pivot")?;
+            if !exact_clock||coulomb||binding["normal"]!="oriented-second-face"||
+                anchors[0]!=std::array::from_fn::<_,3,_>(|i|if i==corner{1.}else{0.})||
+                !anchors[1].iter().all(|v|*v>0.&&*v<1.){
+                return Err("E_SCOPE: located original independent frictionless pivot and exact finite support anchors".into());
+            }
             let corners=super::affine_impact::original_signed_finite_corners(geometry,binding,b,c)?;
             let points=std::array::from_fn(|i|std::array::from_fn(|axis|&corners[i/3][i%3][axis]));
-            let [first,second]=super::rotating_face::exact_local_impact_pose(points,chart,original,program,b,c)?;
-            (first,second,0.,0.)
-        }else{
-            let (first,radius_a)=impact_surface(&binding["first"],geometry,original,exact_clock,program,b,c)?;
-            let (second,radius_z)=impact_surface(&binding["second"],geometry,original,exact_clock,program,b,c)?;
-            (first,second,radius_a,radius_z)
-        };
-        let anchors=[anchor(&binding["anchors"]["first"])?,anchor(&binding["anchors"]["second"])?];
-        let exact_surface=exact_triangle_envelopes(first,second,[radius_a,radius_z],None,Some(anchors),b,c)?;
-        let oriented=if let Some(edge)=super::edge_impact_binding::EdgeBinding::from_source(binding)?{
-            if coulomb||!super::edge_impact_binding::normal_only(constraint,program)||!exact_clock||radius_a!=0.||radius_z!=0.{
-                return Err("E_SCOPE: actual transient edge impulse needs its original exact frictionless finite source grant".into());
+            let (point,support)=super::rotating_face::exact_independent_pivot_contact(points,chart,original,program,b,c)?;
+            if !crate::native_geometry::exact_barycentric_point(point,support,anchors[1],b,c)?{
+                return Err("E_EVIDENCE: actual independent rotating pivot is not at the signed finite original support".into());
             }
-            super::edge_impact_binding::exact_witness(first,second,edge.starts,b,c)?
-                .is_some_and(|proved|proved.binding==edge&&proved.weights==anchors)
-        }else{oriented_exact_anchor(first,second,anchors,b,c)?};
-        if exact_surface.thickness!=Ordering::Equal||!exact_surface.author_anchors_at_minimum||!oriented{
-            return Err("E_EVIDENCE: actual enrolled impact anchors are not at an exact oriented finite surface envelope contact".into());
+        }else{
+            let (first,second,radius_a,radius_z)=if let Some(chart)=rotation{
+                if !exact_clock{return Err("E_CLOCK: actual proper-carrier finite impact needs a located exact source-clock key".into());}
+                let corners=super::affine_impact::original_signed_finite_corners(geometry,binding,b,c)?;
+                let points=std::array::from_fn(|i|std::array::from_fn(|axis|&corners[i/3][i%3][axis]));
+                let [first,second]=super::rotating_face::exact_local_impact_pose(points,chart,original,program,b,c)?;
+                (first,second,0.,0.)
+            }else{
+                let (first,radius_a)=impact_surface(&binding["first"],geometry,original,exact_clock,program,b,c)?;
+                let (second,radius_z)=impact_surface(&binding["second"],geometry,original,exact_clock,program,b,c)?;
+                (first,second,radius_a,radius_z)
+            };
+            let exact_surface=exact_triangle_envelopes(first,second,[radius_a,radius_z],None,Some(anchors),b,c)?;
+            let oriented=if let Some(edge)=super::edge_impact_binding::EdgeBinding::from_source(binding)?{
+                if coulomb||!super::edge_impact_binding::normal_only(constraint,program)||!exact_clock||radius_a!=0.||radius_z!=0.{
+                    return Err("E_SCOPE: actual transient edge impulse needs its original exact frictionless finite source grant".into());
+                }
+                super::edge_impact_binding::exact_witness(first,second,edge.starts,b,c)?
+                    .is_some_and(|proved|proved.binding==edge&&proved.weights==anchors)
+            }else{oriented_exact_anchor(first,second,anchors,b,c)?};
+            if exact_surface.thickness!=Ordering::Equal||!exact_surface.author_anchors_at_minimum||!oriented{
+                return Err("E_EVIDENCE: actual enrolled impact anchors are not at an exact oriented finite surface envelope contact".into());
+            }
         }
         let equation=&constraint["expression"];
         position_only(equation,exact_clock,program,b,c)?;

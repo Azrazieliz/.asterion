@@ -459,6 +459,19 @@ impl Cell{
     /// Prove strict departure from or approach to a zero-thickness
     /// vertex-on-face endpoint. The actual unnormalized face can move and
     /// deform; separating the vertex velocities alone omits its normal rate.
+    pub(super) fn signed_metric_point_gap(&self,point_side:usize,vertex:usize,axis:usize,sign:f64)->Range{
+        let (point,face)=if point_side==0{(0,3)}else{(3,0)};
+        self.delta[face][point+vertex][axis].mul(Range::exact(sign))
+    }
+    pub(super) fn signed_metric_point_endpoint(&self,rates:&Cell,point_side:usize,vertex:usize,
+        axis:usize,sign:f64,starts:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],f64)>>{
+        b.charge(32,c)?;
+        let (point,face)=if point_side==0{(0,3)}else{(3,0)};
+        let g=self.delta[face][point+vertex][axis].mul(Range::exact(sign));
+        let dg=rates.delta[face][point+vertex][axis].mul(Range::exact(sign));
+        let directed=if starts{dg.low}else{-dg.high};
+        Ok((g.defined&&dg.defined&&g.high>=0.&&directed>0.).then_some(([0.,g.high],directed)))
+    }
     pub(super) fn finite_endpoint_gap(&self,rates:&Cell,point_side:usize,vertex:usize,starts_here:bool,
         b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],f64)>>{
         b.charge(192,c)?;

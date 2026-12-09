@@ -186,6 +186,7 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
 
     let mut selected:Option<Feature<'a>>=None;
     for corner in 0..3{
+        if rotating.and_then(|chart|chart.impact_pivot_corner).is_some_and(|pivot|pivot!=corner){continue;}
         let prefix=selected.as_ref().map_or(clock[1],|one|&one.clock);
         // The orientation equation does not depend on the choice of point
         // ON the second plane. Use a provably affine one-hot point while
@@ -244,6 +245,26 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                     let (q,time)=native_exact_pose(preview,acceleration,jerk,clock[0],&at,b,c)?;
                     let zeros=vec![0.;q.len()];b.reserve(bytes(q.len(),8)?)?;
                     let state=super::super::expression::State{coordinates:&q,velocity:&zeros,time:Some(time)};
+                    if let Some(chart)=rotating.filter(|chart|chart.impact_pivot_corner.is_some()){
+                        let (p,z)=super::super::rotating_face::exact_independent_pivot_contact(original_world,chart,state,program,b,c)?;
+                        let bounds=crate::native_geometry::exact_triangle_weights(p,z,b,c)?
+                            .ok_or("E_UNIDENTIFIED: independently rotating body pivot first inward plane pass is outside its actual finite support")?;
+                        if bounds.iter().any(|v|v[0]<=0.||v[0]!=v[1]||v[1]>=1.){
+                            return Err("E_UNIDENTIFIED: independent pivot impact needs exact strictly interior original material support weights".into());
+                        }
+                        let weights=bounds.map(|v|v[0]);
+                        if !crate::native_geometry::exact_barycentric_point(p,z,weights,b,c)?{
+                            return Err("E_BINDING: exact independent pivot witness did not reopen actual original support".into());
+                        }
+                        let actual=rebound(source,geometry,material,corner,weights,b,c)?;
+                        let witness=json!({"constraint":request["constraint"],"clock":at,"first":binding["first"],"second":binding["second"],
+                            "actualFirstVertexCorner":corner,"actualSecondFaceWeights":weights,"strictFiniteFaceInterior":true,
+                            "frame":chart.impact_metric_reference(),"actualProperCarrierPreservesWorldMetric":false,
+                            "independentlyRotatingOriginalOperativePoses":true,"bodyAndSupportRotationAxesAreNonparallel":true,
+                            "exactOriginalPivotAndFiniteSupportReopened":true,"otherOriginalBodyCornersPositiveAtImpact":true,
+                            "earlierUnsupportedPlanePassesExcluded":true});
+                        return Ok(Some(Feature{clock:at,request,constraint:actual,witness}));
+                    }
                     let [a,z]=if let Some(chart)=rotating{
                         super::super::rotating_face::exact_local_impact_pose(original_world,chart,state,program,b,c)?
                     }else{[source_triangle(material[0],state,program,b,c)?,source_triangle(material[1],state,program,b,c)?]};
@@ -405,7 +426,7 @@ pub(super) fn install(interval:&mut Value,incoming:&[Value],outgoing:&[Feature<'
 mod future_owned_workflow {
     use super::*;
 
-    fn proper_carrier_impact_fixture(mismatched:bool, independent_axial:bool)->(Value,Value){
+    fn proper_carrier_impact_fixture(mismatched:bool, independent_axial:bool, independent_pivot:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|x:f64|json!({"op":"constant","value":x});
         let time=json!({"op":"time"});
@@ -421,7 +442,11 @@ mod future_owned_workflow {
             }
         };
         let r=spin(0.125);
-        let body_r=if independent_axial{spin(-0.25)}else{r.clone()};
+        let body_r=if independent_pivot{
+            let angle=e("mul",vec![c(-0.25),time.clone()]);
+            let sin=e("sin",vec![angle.clone()]);let cos=e("cos",vec![angle]);
+            [[c(1.),c(0.),c(0.)],[c(0.),cos.clone(),e("neg",vec![sin.clone()])],[c(0.),sin,cos]]
+        }else if independent_axial{spin(-0.25)}else{r.clone()};
         let drift=|speed|e("mul",vec![c(speed),time.clone()]);
         let support_shift=if independent_axial{[drift(0.125),c(0.),c(0.)]}
             else{[drift(0.25),c(0.),drift(-0.125)]};
@@ -434,9 +459,18 @@ mod future_owned_workflow {
             })
         };
         let x=if independent_axial{0.28125}else{0.53125};
-        let a=[[c(x),c(0.5),q.clone()],
-            [c(x+0.25),c(0.5),e("add",vec![q.clone(),c(0.25)])],
-            [c(x),c(0.75),e("add",vec![q,c(0.25)])]].map(|local|world(local,&body_r,&body_shift,false));
+        let a=if independent_pivot{
+            let original_corner=[c(0.125),c(0.),c(0.)];
+            let local_moving=[e("add",vec![c(0.40625),drift(0.125)]),c(0.5),q.clone()];
+            let pivot=world(local_moving,&r,&support_shift,false);
+            let origin=std::array::from_fn(|axis|e("sub",vec![pivot[axis].clone(),e("add",
+                (0..3).map(|k|e("mul",vec![body_r[axis][k].clone(),original_corner[k].clone()])).collect())]));
+            [original_corner,[c(0.375),c(0.),c(0.25)],[c(0.125),c(0.25),c(0.375)]].map(|p|world(p,&body_r,&origin,false))
+        }else{
+            [[c(x),c(0.5),q.clone()],
+                [c(x+0.25),c(0.5),e("add",vec![q.clone(),c(0.25)])],
+                [c(x),c(0.75),e("add",vec![q,c(0.25)])]].map(|local|world(local,&body_r,&body_shift,false))
+        };
         let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(0.125),time.clone()])]),c(0.),c(0.)],
             [c(0.),c(2.),c(0.)]].map(|local|world(local,&r,&support_shift,mismatched));
         let source=[json!({"component":"rigid-carried-body","triangle":0}),json!({"component":"deforming-carried-support","triangle":0})];
@@ -459,9 +493,12 @@ mod future_owned_workflow {
                 "basis":"orthonormal-material-displacement","compliance":0.,"residualScale":1.,"multiplierScale":1.,
                 "normalVector":normal,"relativeDisplacement":displacement,"basisVectors":basis,
                 "normalOffset":c(0.),"expressions":[dot(&basis[0]),dot(&basis[1])],
-                "frame":{"schema":if independent_axial{"asterion.native-independent-axial-finite-impact/1"}
+                "frame":if independent_pivot{json!({"schema":"asterion.native-independent-pivot-finite-impact/1","id":"signed-original-rotating-support",
+                    "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":1,"bodyWorldRotationAxis":0,"firstVertexCorner":0,
+                    "parameterEvidence":["signed independent original moving pivots and material"]})}else{json!({
+                    "schema":if independent_axial{"asterion.native-independent-axial-finite-impact/1"}
                     else{"asterion.native-proper-carrier-finite-impact/1"},"id":"signed-original-rotating-support",
-                    "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":if independent_axial{2}else{1},"parameterEvidence":["signed original support pose and material"]},
+                    "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":if independent_axial{2}else{1},"parameterEvidence":["signed original support pose and material"]})},
                 "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":source[0],"second":source[1],
                     "anchors":{"first":{"component":source[0]["component"],"triangle":0,"barycentric":anchor},
                         "second":{"component":source[1]["component"],"triangle":0,"barycentric":anchor}}}}});
@@ -470,7 +507,7 @@ mod future_owned_workflow {
             "frictionSolve":{"basisTolerance":1e-7,"pivotTolerance":1e-9,"maximumIterations":32,"multiplierTolerance":1e-9},
             "continuous":{"maximumIntervals":128,"maximumDepth":14,"minimumParameterWidth":0.00001,"scaledTolerance":1e-8,
                 "allowConstantForceBallisticDiscovery":true,"allowProperCarrierFiniteImpacts":true,"allowVariableContactNormalization":true,
-                "allowIndependentAxialFiniteImpacts":independent_axial,
+                "allowIndependentAxialFiniteImpacts":independent_axial,"allowIndependentPivotFiniteImpacts":independent_pivot,
                 "allowPolynomialContactDiscovery":true,"maximumImpactWorkResidualJoules":1e-7,
                 "automaticFiniteFaceFeatures":{"maximumPointFeatures":3,"maximumPlaneRoots":32},
                 "maximumContactIsolationCells":512,"maximumContactIsolationDepth":40,"maximumContactPolynomialDegree":6},
@@ -493,7 +530,7 @@ mod future_owned_workflow {
     #[test]
     fn actual_rotating_deforming_original_face_is_hit_under_force_at_an_unscheduled_key()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
-        let (mut program,mut input)=proper_carrier_impact_fixture(false,false);
+        let (mut program,mut input)=proper_carrier_impact_fixture(false,false,false);
         let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
         assert_eq!(direct["converged"],true);
         let flights=direct["segmentFrames"].as_array().unwrap();
@@ -517,7 +554,7 @@ mod future_owned_workflow {
         let done=super::super::super::execute(&program,&input,&mut b,&c)?;
         assert_eq!(done["state"],"completed");
         assert_eq!(done["solution"]["segmentFrames"],direct["segmentFrames"]);
-        let (unshared,actual)=proper_carrier_impact_fixture(true,false);
+        let (unshared,actual)=proper_carrier_impact_fixture(true,false,false);
         assert!(super::super::super::execute(&unshared,&actual,&mut b,&c).is_err());
         Ok(())
     }
@@ -525,7 +562,7 @@ mod future_owned_workflow {
     #[test]
     fn independent_spinning_and_drifting_original_workpieces_locate_the_finite_impact_under_load()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
-        let (mut program,mut input)=proper_carrier_impact_fixture(false,true);
+        let (mut program,mut input)=proper_carrier_impact_fixture(false,true,false);
         let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
         let flights=direct["segmentFrames"].as_array().unwrap();
         assert_eq!(flights.len(),2);
@@ -550,7 +587,7 @@ mod future_owned_workflow {
         assert_eq!(second["state"],"completed");
         assert_eq!(second["solution"]["segmentFrames"],direct["segmentFrames"]);
 
-        let (mut unsigned,actual)=proper_carrier_impact_fixture(false,true);
+        let (mut unsigned,actual)=proper_carrier_impact_fixture(false,true,false);
         unsigned["continuous"]["allowIndependentAxialFiniteImpacts"]=Value::Bool(false);
         assert!(super::super::super::execute(&unsigned,&actual,&mut b,&c).is_err());
         Ok(())
@@ -561,7 +598,7 @@ mod future_owned_workflow {
         let c=AtomicBool::new(false);
         for independent in [false,true]{
             let mut b=Budget::new(1<<29,1<<32);
-            let (mut program,mut input)=proper_carrier_impact_fixture(false,independent);
+            let (mut program,mut input)=proper_carrier_impact_fixture(false,independent,false);
             let key=|n,d|json!({"numerator":n,"denominator":d});
             input["dt"]=json!(1.);input["clock"]["end"]=key(1,1);
             let arrival=super::super::super::execute(&program,&input,&mut b,&c)?;
@@ -598,6 +635,41 @@ mod future_owned_workflow {
             let bad=super::super::super::execute(&program,&input,&mut b,&c);
             assert!(!bad.is_ok_and(|value|value["converged"]==true));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn nonparallel_original_rotations_and_actual_pivot_drift_find_force_driven_finite_impact()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<33);
+        let (mut program,mut input)=proper_carrier_impact_fixture(false,false,true);
+        let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(direct["converged"],true);
+        let flight=direct["segmentFrames"].as_array().unwrap();
+        assert_eq!(flight.len(),2);
+        let actual=&flight[0]["integration"]["independentlyReboundFiniteContactFeatures"][0];
+        assert_eq!(actual["clock"],json!({"numerator":1,"denominator":1}));
+        assert_eq!(actual["actualSecondFaceWeights"],json!([0.5,0.25,0.25]));
+        assert_eq!(actual["bodyAndSupportRotationAxesAreNonparallel"],true);
+        assert_eq!(actual["otherOriginalBodyCornersPositiveAtImpact"],true);
+        let impulse=&flight[1]["integration"]["initialContactImpact"];
+        assert_eq!(impulse["finiteImpactMetricReference"],"exact-original-independent-oblique-pivot-support-metric");
+        assert!(flight.iter().all(|part|part["continuousVerification"]["geometry"]["state"]=="proved"));
+        let incoming=flight[0]["continuousVerification"]["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
+        assert!(incoming.iter().any(|row|row["exactZeroSheetEndpoint"]["scope"]=="analytic-independent-oblique-pivot-with-world-nonfocal-clearance"&&
+            row["exactZeroSheetEndpoint"]["minimumDirectedMetricNormalRateMetresPerSecond"].as_f64().is_some_and(|v|v>0.)));
+        assert!((direct["state"]["coordinates"][0].as_f64().unwrap()-0.4375).abs()<1e-7);
+
+        program["operation"]=json!("constrained-step-stage");
+        let first=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(first["state"],"yielded");
+        input["frontier"]=first["frontier"].clone();
+        let completed=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(completed["state"],"completed");
+        assert_eq!(completed["solution"]["segmentFrames"],direct["segmentFrames"]);
+
+        let (unsigned,mut wrong)=proper_carrier_impact_fixture(false,false,true);
+        wrong["constraints"][0]["friction"]["frame"]["bodyWorldRotationAxis"]=json!(1);
+        assert!(super::super::super::execute(&unsigned,&wrong,&mut b,&c).is_err());
         Ok(())
     }
 

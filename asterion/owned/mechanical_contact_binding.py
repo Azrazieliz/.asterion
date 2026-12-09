@@ -63,7 +63,7 @@ def binding_functions():
     catalog=var("catalog");discovery=var("discovery");row=var("row")
     schema=get(row,"/friction/frame/schema",None)
     transient=compare("in",schema,const(["asterion.native-proper-carrier-finite-impact/1",
-        "asterion.native-independent-axial-finite-impact/1"]))
+        "asterion.native-independent-axial-finite-impact/1","asterion.native-independent-pivot-finite-impact/1"]))
     named=branch(compare("eq",get(discovery,"/constraint",None),const(None)),
         map_(get(discovery,"/contacts",[]),"member",get(var("member"),"/constraint")),array(get(discovery,"/constraint")))
     keep=branch(transient,compare("in",get(row,"/id"),named),const(True))

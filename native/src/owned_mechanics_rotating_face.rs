@@ -200,6 +200,27 @@ impl<'a> Carrier<'a>{
         }else{None};
         Ok(Self{locals,matrix,angle,body,rotor,impact_axial_body:None})
     }
+    pub(super) fn validate_rigid_pivot_offsets(&self,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let body=self.body.ok_or("E_BINDING: actual independently rotating impact body")?;
+        let mut v=[[Range::exact(0.);3];3];
+        for (row,offsets) in v.iter_mut().zip(body.offsets){
+            for (out,term) in row.iter_mut().zip(offsets){
+                b.charge(16,c)?;
+                let x=if term["op"]=="constant"{super::real(&term["value"])?}else{super::real(term)?};
+                *out=Range::exact(x);
+            }
+        }
+        let u:[Range;3]=std::array::from_fn(|i|v[1][i].sub(v[0][i]));
+        let z:[Range;3]=std::array::from_fn(|i|v[2][i].sub(v[0][i]));
+        if !(0..3).any(|i|{
+            let (p,q)=((i+1)%3,(i+2)%3);
+            let side=u[p].mul(z[q]).sub(u[q].mul(z[p]));
+            side.defined&&(side.low>0.||side.high<0.)
+        }){
+            return Err("E_EVIDENCE: original independent impact body triangle has no nondegenerate proper rest patch".into());
+        }
+        Ok(())
+    }
     pub(super) fn invariant_world_axis_terms(&self,corner:usize)->Option<[&'a Value;2]>{
         self.impact_axial_body.map(|body|body.axial_terms[corner])
     }
@@ -235,8 +256,9 @@ impl<'a> Carrier<'a>{
     }
     pub fn observe(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)->Result<Option<MotionBounds>>{
         let changes=|rate:Range|rate.defined&&(rate.low>0.||rate.high<0.);
-        let (_,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-        if !changes(rate){return Ok(None);}
+        let pivot_impulse=chart.impact_pivot_corner.is_some();
+        let (angle,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+        if !angle.defined||!rate.defined||!pivot_impulse&&!changes(rate){return Ok(None);}
         let mut normal=[Range::exact(0.);3];
         if let Some(body)=self.impact_axial_body{
             let (_,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
@@ -249,8 +271,12 @@ impl<'a> Carrier<'a>{
             if !normal[i].defined{return Ok(None);}
         }
         let independent=if let Some(body)=self.body{
-            let (_,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
-            if !changes(body_rate)||chart.body_rotation_axis==chart.rotation_axis&&!changes(body_rate.sub(rate)){
+            let (body_angle,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+            // Instantaneous geometry needs actual proper orientation and
+            // clear nonfocal vertices, not an angular sign convention;
+            // a prescribed frame may pause or turn at the force event.
+            if !body_angle.defined||!body_rate.defined||!pivot_impulse&&
+                (!changes(body_rate)||chart.body_rotation_axis==chart.rotation_axis&&!changes(body_rate.sub(rate))){
                 return Ok(None);
             }
             let mut angles=[[Range::exact(0.);3];3];
@@ -298,6 +324,47 @@ impl<'a> Carrier<'a>{
         }else{None};
         Ok(Some((normal,rate,independent,rotor)))
     }
+}
+
+/// The real pivot point and support can be exactly re-opened in the
+/// support's proper coordinate system even when neither original world
+/// rotation is dyadic. No fictional local positions are made for the
+/// other real body vertices: independent positive world half-spaces
+/// exclude both of them and the complete nonfocal body edges.
+pub(super) fn exact_independent_pivot_contact(
+    points:[[&Value;3];6],chart:Chart,phase:super::expression::State<'_>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<([f64;3],[[f64;3];3])>{
+    let focal=chart.impact_pivot_corner.ok_or("E_SCOPE: actual independent pivot material corner")?;
+    let carrier=super::collision::admit_native_impact_carrier(points,chart,program,b,c)?;
+    let clock=phase.time.ok_or("E_CLOCK: exact independent pivot impact key")?;
+    let point=|i:usize|phase.coordinates.get(i).copied().map(Range::exact)
+        .ok_or_else(||"E_BINDING: actual independent pivot impact coordinate".into());
+    let rate=|i:usize|phase.velocity.get(i).copied().map(Range::exact)
+        .ok_or_else(||"E_BINDING: actual independent pivot impact velocity".into());
+    let state=State{coordinate:&point,velocity:&rate,time:Some(Range::exact(clock))};
+    if carrier.observe(chart,&state,b,c,program)?.and_then(|(_,_,body,_)|body).is_none(){
+        return Err("E_UNIDENTIFIED: original nonfocal rotating body corners did not independently clear the finite impact plane".into());
+    }
+    for world in points{
+        for term in world{
+            if !interval::evaluate(term,&state,program,b,c)?.defined{
+                return Err("E_UNIDENTIFIED: undefined original world source at independent pivot impact".into());
+            }
+        }
+    }
+    let mut rest=[[0.;3];4];
+    for (out,index) in rest.iter_mut().zip([focal,3,4,5]){
+        for (axis,term) in carrier.locals[index].into_iter().enumerate(){
+            out[axis]=super::initial_impact::rest_position(term,phase,true,program,b,c)?;
+        }
+    }
+    let [p,a,z,w]=rest;let i=(chart.axis+1)%3;let j=(chart.axis+2)%3;
+    let delta=|m:[f64;3],k:usize|Range::exact(m[k]).sub(Range::exact(a[k]));
+    let normal=delta(z,i).mul(delta(w,j)).sub(delta(z,j).mul(delta(w,i))).mul(Range::exact(chart.sign));
+    if !normal.defined||normal.low<=0.{
+        return Err("E_EVIDENCE: actual independently rotating finite support lost its signed orientation".into());
+    }
+    Ok((p,[a,z,w]))
 }
 
 // Caller supplies an exact authored key and a proved source state. Reopen

@@ -10,7 +10,7 @@ const INDEPENDENT_ROTATING_SCHEMA:&str="asterion.native-independent-rotating-piv
 const OFF_PIVOT_ROTOR_SCHEMA:&str="asterion.native-off-pivot-rotor-finite-face-coulomb/1";
 const TRANSPORT:&str="reopen-actual-support-material-point";
 #[derive(Clone,Copy,Debug)]
-pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,pub rotation_axis:Option<usize>,pub body_rotation_axis:Option<usize>,pub body_local_rotor_axis:Option<usize>,reference_axis:Option<usize>}
+pub(super) struct Chart{pub axis:usize,pub sign:f64,pub direction:Option<[f64;3]>,pub rotation_axis:Option<usize>,pub body_rotation_axis:Option<usize>,pub body_local_rotor_axis:Option<usize>,pub impact_pivot_corner:Option<usize>,reference_axis:Option<usize>}
 impl Chart{
     pub fn direction(self)->[f64;3]{self.direction.unwrap_or_else(||std::array::from_fn(|i|if i==self.axis{self.sign}else{0.}))}
     fn tangent(self)->[usize;2]{[(self.axis+1)%3,(self.axis+2)%3]}
@@ -34,7 +34,7 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
         if reference_axis.is_some_and(|i|i>=3||(direction[(i+1)%3]==0.&&direction[(i+2)%3]==0.)){
             return Err("E_BINDING: world axis used for a signed tangent chart cannot be parallel to its normal".into());
         }
-        return Ok(Some(Chart{axis,sign:direction[axis].signum(),direction:Some(direction),rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,reference_axis}));
+        return Ok(Some(Chart{axis,sign:direction[axis].signum(),direction:Some(direction),rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,reference_axis}));
     }
     if matches!(frame["schema"].as_str(),Some(ROTATING_SCHEMA|INDEPENDENT_ROTATING_SCHEMA|OFF_PIVOT_ROTOR_SCHEMA)){
         let axis=size(&frame["localNormalAxis"])?;let sign=real(&frame["localNormalSign"])?;
@@ -49,29 +49,36 @@ pub(super) fn chart(source:&Value)->Result<Option<Chart>>{
         if body_rotation_axis.is_some_and(|i|i>=3)||body_local_rotor_axis.is_some_and(|i|i>=3){
             return Err("E_BINDING: actual independent or local body rotation axis".into());
         }
-        return Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis,body_local_rotor_axis,reference_axis:None}));
+        return Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis,body_local_rotor_axis,impact_pivot_corner:None,reference_axis:None}));
     }
     let axis=size(&frame["worldNormalAxis"])?;let sign=real(&frame["worldNormalSign"])?;
     if axis>2||!matches!(sign,1.|-1.){
         return Err("E_BINDING: signed Cartesian world face normal".into());
     }
-    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,reference_axis:None}))
+    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:None,body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,reference_axis:None}))
 }
-/// Instantaneous finite impact under either a common proper carrier or
-/// separately prescribed parallel axial rotations. Neither chart enrolls
-/// the separate sustained load law.
+/// Instantaneous original finite impact only; never a sustained force.
 pub(super) fn impact_chart(source:&Value)->Result<Option<Chart>>{
     let frame=&source["frame"];
     let independent=frame["schema"]=="asterion.native-independent-axial-finite-impact/1";
-    if !independent&&frame["schema"]!="asterion.native-proper-carrier-finite-impact/1"{return Ok(None);}
+    let pivot=frame["schema"]=="asterion.native-independent-pivot-finite-impact/1";
+    if !independent&&!pivot&&frame["schema"]!="asterion.native-proper-carrier-finite-impact/1"{return Ok(None);}
     let axis=size(&frame["localNormalAxis"])?;let sign=real(&frame["localNormalSign"])?;
     let rotation=size(&frame["worldRotationAxis"])?;
+    let (body_rotation_axis,impact_pivot_corner)=if pivot{
+        let body=size(&frame["bodyWorldRotationAxis"])?;let corner=size(&frame["firstVertexCorner"])?;
+        if body>=3||body==rotation||corner>=3||real(&source["coefficient"])?!=0.{
+            return Err("E_SCOPE: independently tilted finite pivot impact needs nonparallel proper axes, a material corner and a frictionless law".into());
+        }
+        (Some(body),Some(corner))
+    }else{(None,None)};
     if axis>=3||rotation>=3||(axis==rotation)!=independent||!matches!(sign,1.|-1.)||
         frame["id"].as_str().is_none_or(str::is_empty)||frame["parameterEvidence"].as_array().is_none_or(|v|v.is_empty()||
             v.iter().any(|v|v.as_str().is_none_or(str::is_empty))){
         return Err("E_BINDING: original rotating finite impact chart and calibrated material evidence".into());
     }
-    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,reference_axis:None}))
+    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis,
+        body_local_rotor_axis:None,impact_pivot_corner,reference_axis:None}))
 }
 /// A whole original smooth bearing region, not a labelled focal seat.
 pub(super) fn bearing_chart(source:&Value)->Result<Option<Chart>>{
@@ -84,13 +91,14 @@ pub(super) fn bearing_chart(source:&Value)->Result<Option<Chart>>{
             e.iter().any(|v|v.as_str().is_none_or(str::is_empty))){
         return Err("E_BINDING: signed frictionless original deforming bearing and varying proper world normal".into());
     }
-    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,reference_axis:None}))
+    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,impact_pivot_corner:None,reference_axis:None}))
 }
 
 impl Chart{
     pub(super) fn independent_axial_impact(self)->bool{self.rotation_axis==Some(self.axis)}
     pub(super) fn impact_metric_reference(self)->&'static str{
-        if self.independent_axial_impact(){"exact-original-independent-axial-world-metric"}
+        if self.impact_pivot_corner.is_some(){"exact-original-independent-oblique-pivot-support-metric"}
+        else if self.independent_axial_impact(){"exact-original-independent-axial-world-metric"}
         else{"exact-original-proper-carrier-local-metric"}
     }
 }

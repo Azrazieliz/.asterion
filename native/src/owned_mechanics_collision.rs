@@ -1202,11 +1202,13 @@ pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::car
 }
 pub(super) fn admit_native_impact_carrier<'a>(points:[[&'a Value;3];6],chart:super::cartesian_face_slide::Chart,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<super::rotating_face::Carrier<'a>>{
-    let grant=if chart.independent_axial_impact(){"allowIndependentAxialFiniteImpacts"}else{"allowProperCarrierFiniteImpacts"};
+    let grant=if chart.impact_pivot_corner.is_some(){"allowIndependentPivotFiniteImpacts"}
+        else if chart.independent_axial_impact(){"allowIndependentAxialFiniteImpacts"}else{"allowProperCarrierFiniteImpacts"};
     if program["continuous"][grant]!=true||program["continuous"]["automaticFiniteFaceFeatures"].is_null(){
         return Err("E_SCOPE: signed native rotating automatic finite impact grant".into());
     }
-    let carrier=super::rotating_face::Carrier::read(points,chart,0,0,program,b,c)?;
+    let carrier=super::rotating_face::Carrier::read(points,chart,0,chart.impact_pivot_corner.unwrap_or(0),program,b,c)?;
+    if chart.impact_pivot_corner.is_some(){carrier.validate_rigid_pivot_offsets(b,c)?;}
     let local=correlated_narrow::Source::read_bound_positions(carrier.locals,size(&program["maximumExpressionDepth"])?,b,c)?
         .ok_or("E_UNIDENTIFIED: original rotating face cannot be reduced in its admitted exact contact metric")?;
     if !local.signed_support_direction(chart,b,c)?{
@@ -1828,6 +1830,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;let mut prescribed_model=None;let mut articulated_patch_model=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         let mut correlated_clearance=false;
+        let mut independent_pivot_clearance=false;
         let mut correlated_crossing=false;
         let mut focal_source_margins=None;
         let mut focal_normal_gradient=None;
@@ -1904,8 +1907,30 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                 }
             }
-            if rotating_bearing_frame.is_none()&&sliding_edge.is_none()&&zero_thickness{topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;}
-            if rotating_bearing_frame.is_none()&&sliding_edge.is_none()&&topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
+            if let Some((chart,side,_,_,_,carrier,model,_))=&proper_impact{
+                if let Some(pivot)=chart.impact_pivot_corner{
+                    if all_defined(&world_a)&&all_defined(&world_z){
+                        moving=b.with_live_scope(|b|{
+                            let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                            let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+                                time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                            let Some((normal,_,Some(_),_))=carrier.observe(*chart,&state,b,c,program)?else{return Ok(None);};
+                            let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok(None);};
+                            if !cell.fixed_face_orientation_positive(*side,chart.axis,chart.sign,b,c)?{return Ok(None);}
+                            let gap=cell.signed_metric_point_gap(*side,pivot,chart.axis,chart.sign);
+                            // Whole rigid body triangle is strictly above
+                            // the actual supporting sheet because its
+                            // other two vertices are strictly ABOVE the
+                            // already-separated original pivot.
+                            Ok((gap.defined&&gap.low>0.).then_some(MovingAxis{index:1-*side,direction:normal,
+                                signed_lower:gap.low,thickness_upper:0.}))
+                        })?;
+                        independent_pivot_clearance=moving.is_some();
+                    }
+                }
+            }
+            if rotating_bearing_frame.is_none()&&moving.is_none()&&sliding_edge.is_none()&&zero_thickness{topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;}
+            if rotating_bearing_frame.is_none()&&moving.is_none()&&sliding_edge.is_none()&&topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
                 let am=if common_translation||common_frame.is_some()||common_metric_frame{midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
                 let zm=if common_translation||common_frame.is_some()||common_metric_frame{midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
                 if let(Some(am),Some(zm))=(am,zm){let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius)).high;if !padding.is_finite(){return Err("E_NUMERIC: actual collision thickness sum".into());}
@@ -1916,7 +1941,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }}
             }
             let mut relative_cell=None;
-            if rotating_bearing_frame.is_none()&&sliding_edge.is_none()&&axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame{
+            if rotating_bearing_frame.is_none()&&moving.is_none()&&sliding_edge.is_none()&&axis.is_none()&&topological.is_none()&&common_frame.is_none()&&!common_translation&&!common_metric_frame{
                 let radius=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
                 if radius.defined{
                     moving=moving_axis(a,z,radius.high,b,c)?;
@@ -2481,6 +2506,27 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                 }else{
                                     super::expression::State{coordinates:path.current,velocity:path.current_velocity,time:Some(time+path.dt)}
                                 };
+                                if let Some(pivot)=chart.impact_pivot_corner{
+                                    if !inferred&&pivot!=*vertex{continue;}
+                                    let Some((gap,margin))=local.signed_metric_point_endpoint(
+                                        &rates,*side,pivot,chart.axis,chart.sign,starts,b,c)?else{continue;};
+                                    let exact=super::rotating_face::exact_independent_pivot_contact(*world,*chart,phase,program,b,c);
+                                    let (p,z)=match exact{
+                                        Ok(value)=>value,
+                                        Err(error) if inferred&&error.to_string().starts_with("E_UNIDENTIFIED:")=>continue,
+                                        Err(error)=>return Err(error),
+                                    };
+                                    let actual=if inferred{
+                                        let Some(row)=crate::native_geometry::exact_triangle_weights(p,z,b,c)?else{continue;};
+                                        if row.iter().any(|w|w[0]<=0.||w[0]!=w[1]||w[1]>=1.){continue;}
+                                        row.map(|w|w[0])
+                                    }else{*weights};
+                                    if actual.iter().all(|w|*w>0.&&*w<1.)&&
+                                        crate::native_geometry::exact_barycentric_point(p,z,actual,b,c)?{
+                                        return Ok(Some((starts,*side,pivot,actual,gap,margin)));
+                                    }
+                                    continue;
+                                }
                                 for corner in 0..3{
                                     if !inferred&&corner!=*vertex{continue;}
                                     let Some((gap,margin))=local.finite_endpoint_gap(&rates,*side,corner,starts,b,c)?else{continue;};
@@ -2877,8 +2923,12 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "atInitialBoundary":starts,"vertexTriangle":if side==0{first}else{second},
                 "faceTriangle":if side==0{second}else{first},"vertexCorner":vertex,
                 "exactFaceBarycentric":weights,"admittedConstraint":admitted_constraint,
-                "orientedNormalGapMetres":gap,"minimumDirectedOrientedVolumeRate":margin,
-                "scope":if proper_impact.as_ref().is_some_and(|(chart,..)|chart.independent_axial_impact()){
+                "orientedNormalGapMetres":gap,
+                "minimumDirectedOrientedVolumeRate":(!proper_impact.as_ref().is_some_and(|(chart,..)|chart.impact_pivot_corner.is_some())).then_some(margin),
+                "minimumDirectedMetricNormalRateMetresPerSecond":proper_impact.as_ref().is_some_and(|(chart,..)|chart.impact_pivot_corner.is_some()).then_some(margin),
+                "scope":if proper_impact.as_ref().is_some_and(|(chart,..)|chart.impact_pivot_corner.is_some()){
+                    "analytic-independent-oblique-pivot-with-world-nonfocal-clearance"
+                }else if proper_impact.as_ref().is_some_and(|(chart,..)|chart.independent_axial_impact()){
                     "analytic-independent-axial-world-metric-and-directed-original-finite-endpoint"
                 }else if proper_impact.is_some(){"analytic-original-proper-carrier-metric-and-local-directed-finite-source-endpoint"}
                     else{"original-directed-deforming-support-witness-only-at-endpoint"},
@@ -2905,7 +2955,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "movingAxis":moving.map(|proof|json!({"actualAxisIndex":proof.index,
                 "worldDirectionEnclosure":proof.direction.map(|v|[v.low,v.high]),"signedGapLower":proof.signed_lower,
                 "physicalThicknessProjectionUpper":proof.thickness_upper,
-                "predicate":if correlated_clearance{"strict actual moving axis using source-correlated corner differences and Euclidean thickness"}
+                "predicate":if independent_pivot_clearance{"strict original proper support metric and positive independently rotated nonfocal half-spaces"}
+                    else if correlated_clearance{"strict actual moving axis using source-correlated corner differences and Euclidean thickness"}
                     else{"strict actual time-varying face or edge axis in directed world bounds"}})),
             "sourceCorrelatedMovingNarrowPhase":if correlated_clearance{Some("nine-relative-corner-pair-support-bounds")}
                 else if correlated_crossing{Some("strict-oriented-edge-face-incidence-from-original-relative-corners")}
@@ -3685,8 +3736,11 @@ pub(super) fn exact_finite_endpoint_nonnegative<'a>(geometry:&'a Value,b:&mut Bu
                 let pair=super::edge_impact_binding::EdgeBinding{starts:[a,z],sign:i8::try_from(sign)?};
                 a<3&&z<3&& &receipt["actualTriangles"]==indices&&pair.weights_fit([a_weights,z_weights],b,c)?
             };
+            let metric_pivot=!point.is_null()&&receipt["scope"]=="analytic-independent-oblique-pivot-with-world-nonfocal-clearance";
+            let rate=if metric_pivot{&receipt["minimumDirectedMetricNormalRateMetresPerSecond"]}
+                else{&receipt["minimumDirectedOrientedVolumeRate"]};
             if !(0.<=from&&from<to&&to<=1.)||(if at_start{from!=0.}else{to!=1.})||l!=0.||h<0.||
-                real(&receipt["minimumDirectedOrientedVolumeRate"])?<=0.||!witness_valid{
+                real(rate)?<=0.||!witness_valid{
                 return Err("E_INVARIANT: exact finite point or edge gap must match its original retained support cell".into());
             }
             b.reserve(128)?;
