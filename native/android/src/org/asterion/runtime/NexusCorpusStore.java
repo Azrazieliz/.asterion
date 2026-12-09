@@ -181,7 +181,7 @@ public final class NexusCorpusStore implements Closeable {
             "E_RESOURCE_EXHAUSTED: metadata database plus rollback journal exceeds storage grant");
     }
 
-    private static IOException storageFailure(String operation,Exception error){
+    private static IOException storageFailure(String operation,Throwable error){
         if(error instanceof SQLiteFullException)return new IOException(
             "E_RESOURCE_EXHAUSTED: metadata and rollback pager ceiling reached",error);
         return new IOException(operation,error);
@@ -247,7 +247,7 @@ public final class NexusCorpusStore implements Closeable {
     synchronized void retainObservedSnapshot(String inventory,JSONObject pin,JSONObject verifiedQuery)throws IOException{
         try{
             validateObservedQuery(observedProgress(inventory),pin,verifiedQuery);
-            String snapshot=pin.getString("id"),encoded=NexusCorpusClient.canonical(verifiedQuery);
+            String snapshot=pin.getString("id"),encoded=NexusCorpusClient.canonicalJson(verifiedQuery);
             retain(pin);
             beginStorageTransaction();try{
                 db.execSQL("INSERT OR IGNORE INTO observed_queries(run,snapshot,query) VALUES(?,?,?)",
@@ -663,8 +663,8 @@ public final class NexusCorpusStore implements Closeable {
                 if(cursor.moveToFirst()){JSONObject prior=new JSONObject(cursor.getString(0));
                     for(String key:new String[]{"revision","taxonomyRevision","queryDigest","canonicalAuthority","authorityEpoch","assetCount"})
                         NexusCorpusClient.require(prior.get(key).equals(snapshot.get(key)),"E_CONFLICT: existing immutable corpus snapshot cannot be replaced");
-                    NexusCorpusClient.require(NexusCorpusClient.canonical(prior.getJSONArray("purposes")).equals(NexusCorpusClient.canonical(snapshot.getJSONArray("purposes")))&&
-                        NexusCorpusClient.canonical(prior.opt("researchAuthorization")).equals(NexusCorpusClient.canonical(snapshot.opt("researchAuthorization"))),
+                    NexusCorpusClient.require(NexusCorpusClient.canonicalJson(prior.getJSONArray("purposes")).equals(NexusCorpusClient.canonicalJson(snapshot.getJSONArray("purposes")))&&
+                        NexusCorpusClient.canonicalJson(prior.opt("researchAuthorization")).equals(NexusCorpusClient.canonicalJson(snapshot.opt("researchAuthorization"))),
                         "E_PERMISSION: renewal cannot change acquisition or research scope");
                     ContentValues values=new ContentValues();values.put("pin",encoded);db.update("snapshots",values,"id=?",new String[]{id});
                 }else{ContentValues values=new ContentValues();values.put("id",id);values.put("pin",encoded);values.put("query_digest",snapshot.getString("queryDigest"));db.insertOrThrow("snapshots",null,values);}
@@ -684,11 +684,11 @@ public final class NexusCorpusStore implements Closeable {
             String taxonomyRevision)throws IOException {
         try(Cursor cursor=db.rawQuery("SELECT pin FROM snapshots WHERE query_digest=? ORDER BY taxonomy_complete DESC,taxonomy_count DESC,id ASC",
                 new String[]{queryDigest})){
-            String scope=NexusCorpusClient.canonical(purposes);
+            String scope=NexusCorpusClient.canonicalJson(purposes);
             while(cursor.moveToNext()){
                 JSONObject pin=new JSONObject(cursor.getString(0));
                 if(authority.equals(pin.optString("canonicalAuthority"))&&epoch.equals(pin.optString("authorityEpoch"))&&
-                    taxonomyRevision.equals(pin.optString("taxonomyRevision"))&&scope.equals(NexusCorpusClient.canonical(pin.getJSONArray("purposes")))){
+                    taxonomyRevision.equals(pin.optString("taxonomyRevision"))&&scope.equals(NexusCorpusClient.canonicalJson(pin.getJSONArray("purposes")))){
                     return pin;
                 }
             }
@@ -710,7 +710,7 @@ public final class NexusCorpusStore implements Closeable {
         JSONArray rows=page.getJSONArray(taxonomy?"entries":"assets");long first=page.getLong("first");
         beginStorageTransaction();try{
             JSONObject current=progress(id);NexusCorpusClient.require(current.getLong(prefix+"Count")==prior.getLong(prefix+"Count")&&
-                NexusCorpusClient.canonical(current.get(prefix+"Cursor")).equals(NexusCorpusClient.canonical(prior.get(prefix+"Cursor")))&&
+                NexusCorpusClient.canonicalJson(current.get(prefix+"Cursor")).equals(NexusCorpusClient.canonicalJson(prior.get(prefix+"Cursor")))&&
                 !current.getBoolean(prefix+"Complete")&&first==current.getLong(prefix+"Count"),"E_CONFLICT: another corpus worker advanced this cursor");
             for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);ContentValues value=new ContentValues();
                 value.put("snapshot",id);value.put("id",row.getString(taxonomy?"canonicalId":"assetId"));value.put("ordinal",Math.addExact(first,i));value.put("payload",row.toString());

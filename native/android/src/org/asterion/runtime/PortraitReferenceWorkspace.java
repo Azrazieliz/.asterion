@@ -135,9 +135,9 @@ public final class PortraitReferenceWorkspace {
             reviewer.equals(body.getString("reviewer"))&&revision.equals(body.getString("reviewerRevision"))&&
             plan.equals(body.getString("plan"))&&decision.equals(body.getString("decision"))&&
             rationale.equals(body.getString("rationale"))&&body.getLong("expires")>now()&&
-            NexusCorpusClient.canonical(inspection).equals(NexusCorpusClient.canonical(body.getJSONObject("previewInspection")))&&
-            NexusCorpusClient.canonical(presentation.getJSONObject("sourcePair")).equals(
-                NexusCorpusClient.canonical(body.getJSONObject("sourcePair")))&&
+            NexusCorpusClient.canonicalJson(inspection).equals(NexusCorpusClient.canonicalJson(body.getJSONObject("previewInspection")))&&
+            NexusCorpusClient.canonicalJson(presentation.getJSONObject("sourcePair")).equals(
+                NexusCorpusClient.canonicalJson(body.getJSONObject("sourcePair")))&&
             !body.getBoolean("predictionScoresSupplied")&&!body.getBoolean("canonicalWrite"),
             "E_CONFLICT: signed native adjudication differs from the inspected pair");
         requireActive(cancelled);
