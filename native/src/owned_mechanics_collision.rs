@@ -1371,6 +1371,7 @@ pub(super) use anchored_edge_contact::{fixed_friction_frame,fixed_oriented_norma
 pub(super) const FINITE_EDGE_CROSS_KIND:&str="exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector";
 pub(super) const FINITE_EDGE_COULOMB_KIND:&str="exact-coulomb-crossed-sliding-edges-with-uniform-material-translation";
 pub(super) const FINITE_CLOCK_FOCAL_KIND:&str="exact-vertex-on-open-face-reduced-over-retained-source-clock";
+pub(super) const FINITE_CLOCK_PATCH_KIND:&str="exact-nested-moving-face-patch-with-uniform-material-virtual-work";
 
 #[path="owned_mechanics_rigid_reference.rs"]mod rigid_reference;
 #[path="owned_mechanics_thickness_support.rs"]mod thickness_support;
@@ -1597,12 +1598,13 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     };
     let mut exact_collinear_anchor_coincidence=None;
     let mut affine_local_distance=None;
-    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;let mut prescribed_model=None;
+    let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;let mut prescribed_model=None;let mut nested_patch_model=None;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut affine_metric_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut sliding_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         let mut correlated_clearance=false;
         let mut correlated_crossing=false;
         let mut focal_source_margins=None;
         let mut focal_normal_gradient=None;
+        let mut nested_patch=None;
         let mut zero_sheet_endpoint=None;
         let mut moving_edge_endpoint=None;
         let mut cell_coplanar_anchor=false;
@@ -1799,14 +1801,54 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                             }
                         }
                     }
+                    // Material nesting and uniform relative virtual work
+                    // are proved against every actual source coefficient.
+                    // This supports independently driven normal coordinates
+                    // and a changing face orientation without presuming a
+                    // rigid shared reference or a pressure distribution.
+                    let force_policy=&program["continuous"]["forceBalance"];
+                    if zero_thickness&&planar_contact.is_none()&&force_policy["requireFiniteLoadSupportWindows"]==true{
+                        let signed=law.filter(|row|row.frictionless_finite_patch)
+                            .and_then(|row|row.ordered_second_face.zip(row.anchor_rows));
+                        if let (Some((support,weights)),Some(cell),Some(Some(model)))=
+                            (signed,relative_cell.as_ref(),paired_source.as_ref()){
+                            let first=1-support;
+                            if nested_patch_model.is_none(){
+                                nested_patch_model=Some(model.nested_patch_rows(first,weights,b,c)?);
+                            }
+                            if let Some(Some(rows))=nested_patch_model{
+                                let coordinates=path.previous.len();
+                                if coordinates<=size(&force_policy["maximumCoordinates"])?{
+                                    let observed=b.with_live_scope(|b|{
+                                        let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                                        let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+                                            time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                                        if !model.focal_clock_coincidence(weights,&state,program,b,c)?{return Ok(None);}
+                                        let Some(area)=cell.nested_patch_metric(first,b,c)?else{return Ok(None);};
+                                        let Some(gradient)=model.focal_normal_gradient(cell,weights,first,coordinates,&state,program,b,c)?
+                                            else{return Ok(None);};
+                                        Ok(Some((area,gradient)))
+                                    })?;
+                                    if let Some((area,gradient))=observed{
+                                        b.reserve(bytes(gradient.capacity(),std::mem::size_of::<Range>())?
+                                            .checked_add(bytes(gradient.len(),128)?).ok_or("E_LIMIT: articulated finite patch wrench")?)?;
+                                        focal_normal_gradient=Some(gradient);
+                                        planar_contact=Some((area.projection_axis,"exact-source-affine-material-nesting",0,0));
+                                        pressure_footprint=Some(area);
+                                        nested_patch=Some((first,rows));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if admitted_constraint.is_some()&&planar_contact.is_some()&&zero_thickness{
                         b.charge(96,c)?;
                         let an=cross(subtract(tested_a[1],tested_a[0]),subtract(tested_a[2],tested_a[0]));
                         let zn=cross(subtract(tested_z[1],tested_z[0]),subtract(tested_z[2],tested_z[0]));
                         let opposed=dot(an,zn);
-                        admitted_patch=cell_prescribed_rotation_axis.is_some()||opposed.defined&&opposed.high<0.;
+                        admitted_patch=nested_patch.is_some()||cell_prescribed_rotation_axis.is_some()||opposed.defined&&opposed.high<0.;
                         if admitted_patch&&program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
-                            if let Some((axis,_,_,_))=planar_contact{
+                            if let Some((axis,_,_,_))=planar_contact.filter(|_|nested_patch.is_none()){
                                 let ([one,two],frame)=if let Some(metric)=prescribed_metric{
                                     (metric,"proved-prescribed-orthogonal-reference")
                                 }else if world_relative.is_some(){
@@ -2301,7 +2343,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 let sliding_load=sliding_edge.as_ref().map(|(_,_,_,normal,_)|*normal).filter(|normal|normal.signed_fixed_cross);
                 let sliding_load_normal=sliding_load.map(|normal|normal.direction);
                 let sliding_load_axis=sliding_load_normal.and_then(anchored_edge_contact::cartesian_axis);
-                let proof=if focal_normal_gradient.is_some(){FINITE_CLOCK_FOCAL_KIND}
+                let proof=if nested_patch.is_some(){FINITE_CLOCK_PATCH_KIND}
+                    else if focal_normal_gradient.is_some(){FINITE_CLOCK_FOCAL_KIND}
                     else if interior_contact.is_some(){"exact-vertex-on-open-face"}
                     else if let Some(normal)=sliding_load{if normal.coulomb{FINITE_EDGE_COULOMB_KIND}else{FINITE_EDGE_CROSS_KIND}}
                     else if anchored_edge.is_some(){"exact-interior-edge-anchors"}
@@ -2334,11 +2377,17 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         }else{None};
         let contact_patch=planar_contact.map(|(axis,kind,a,z)|json!({"planeAxis":axis,"predicate":kind,
             "localWitness":[a,z],"exactCommonAffinePlane":exact_affine_plane,
-            "planeAxisFrame":if cell_prescribed_rotation_axis.is_some(){"proved-prescribed-orthogonal-reference"}
+            "planeAxisFrame":if nested_patch.is_some(){"source-basis-articulated-world-metric"}
+                else if cell_prescribed_rotation_axis.is_some(){"proved-prescribed-orthogonal-reference"}
                 else if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
             "authorization":if admitted_patch{"exact-authored-boundary-law"}else{"unresolved"},
             "admittedConstraint":if admitted_patch{admitted_constraint}else{None},"penetrationInferred":false,
-            "bearingFootprint":pressure_footprint.as_ref(),"continuousLoadTransferProved":false}));
+            "bearingFootprint":pressure_footprint.as_ref(),"continuousLoadTransferProved":false,
+            "actualMaterialNesting":nested_patch.map(|(side,rows)|json!({
+                "nestedTriangle":if side==0{first}else{second},
+                "supportTriangle":if side==0{second}else{first},"nestedCornersInSupportMaterialCoordinates":rows,
+                "uniformRelativeVirtualDisplacementInEachActualBasis":true,"signedAnchorCoincidentThroughoutSourceClock":true
+            }))}));
         let sliding_is_coulomb=sliding_edge.is_some_and(|(_,_,_,binding,_)|binding.coulomb);
         let sliding_witness=sliding_edge.map(|(anchors,parameters,sides,binding,closure)|json!({
             "firstEdge":anchors.first,"secondEdge":anchors.second,"materialEdgeParameterEnclosures":parameters.map(|v|[v.low,v.high]),
@@ -2775,9 +2824,37 @@ pub(super) fn focal_receipt_matches_cell(seat:&Value,cell:&Value,pair:&Value,b:&
     }
     Ok(true)
 }
+pub(super) fn articulated_patch_receipt_matches_cell(seat:&Value,cell:&Value,pair:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(32,c)?;
+    let patch=&cell["coplanarContactWitness"];
+    let nesting=&patch["actualMaterialNesting"];
+    let outer=&nesting["supportTriangle"];let inner=&nesting["nestedTriangle"];
+    if patch["predicate"]!="exact-source-affine-material-nesting"||
+        patch["authorization"]!="exact-authored-boundary-law"||patch["admittedConstraint"]!=seat["constraint"]||
+        patch["planeAxisFrame"]!="source-basis-articulated-world-metric"||
+        nesting["uniformRelativeVirtualDisplacementInEachActualBasis"]!=true||
+        nesting["signedAnchorCoincidentThroughoutSourceClock"]!=true||outer==inner||
+        [outer,inner].iter().any(|side|*side!=&pair["triangles"][0]&&*side!=&pair["triangles"][1])||
+        seat["focalNormalGradientBounds"].as_array().is_none_or(Vec::is_empty)||
+        seat["bearingFootprint"]!=patch["bearingFootprint"]||
+        patch["bearingFootprint"]["method"]!="source-constant-material-nesting-and-world-cross-product"||
+        patch["bearingFootprint"]["metricFrame"]!="source-basis-articulated-world-metric"{
+        return Ok(false);
+    }
+    let Some(rows)=nesting["nestedCornersInSupportMaterialCoordinates"].as_array().filter(|v|v.len()==3)
+        else{return Ok(false);};
+    for row in rows{
+        let Some(w)=anchor_row(row)else{return Ok(false);};
+        if w.iter().any(|&v|!(0. ..=1.).contains(&v))||
+            crate::native_geometry::exact_affine_enclosure(&[1.;3],&w,-1.,b,c)?!=[0.,0.]{
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
     matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
-        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND)
+        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
     ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
@@ -2795,6 +2872,7 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
             let valid_covector=match kind{
                 FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
                 FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
+                FINITE_CLOCK_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,
                 "exact-oblique-open-patch-with-uniform-normal-covector"=>size(&finite["obliquePressureProjectionAxis"])?<=2,
                 _=>size(&finite["prescribedRotationReferenceProjectionAxis"])?<=2,
             };

@@ -77,8 +77,13 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 !super::super::super::collision::focal_receipt_matches_cell(proof,cell,pair,b,c)?{
                 return Err("E_INVARIANT: focal dual must consume original signed finite support".into());
             }
+            if kind==super::super::super::collision::FINITE_CLOCK_PATCH_KIND&&
+                !super::super::super::collision::articulated_patch_receipt_matches_cell(proof,cell,pair,b,c)?{
+                return Err("E_INVARIANT: articulated distributed load must consume its actual signed material nesting".into());
+            }
             let covector_world=super::super::super::collision::finite_edge_receipt_covector(proof,b,c)?;
-            let focal_normal_gradient=if kind==super::super::super::collision::FINITE_CLOCK_FOCAL_KIND{
+            let focal_normal_gradient=if matches!(kind,super::super::super::collision::FINITE_CLOCK_FOCAL_KIND|
+                super::super::super::collision::FINITE_CLOCK_PATCH_KIND){
                 Some(proof["focalNormalGradientBounds"].as_array().ok_or("E_INVARIANT: actual focal normal column")?.as_slice())
             }else{None};
             let bearing=&proof["bearingFootprint"];
@@ -88,8 +93,8 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                     patch["authorization"]!="exact-authored-boundary-law"||
                     bearing["scope"]!="certified-geometric-overlap-not-identified-loaded-area"||
                     size(&bearing["projectionAxis"])?!=size(&patch["planeAxis"])?||
-                    !matches!(bearing["method"].as_str(),Some("directed-moving-convex-clipping"|"directed-inner-square-and-outer-face-areas"))||
-                    !matches!(bearing["metricFrame"].as_str(),Some("original-world"|"source-correlated-world-translation"|"proved-prescribed-orthogonal-reference")){
+                    !matches!(bearing["method"].as_str(),Some("directed-moving-convex-clipping"|"directed-inner-square-and-outer-face-areas"|"source-constant-material-nesting-and-world-cross-product"))||
+                    !matches!(bearing["metricFrame"].as_str(),Some("original-world"|"source-correlated-world-translation"|"proved-prescribed-orthogonal-reference"|"source-basis-articulated-world-metric")){
                     return Err("E_INVARIANT: load seat footprint must match the original signed metric overlap".into());
                 }
                 let area=bearing["areaSquareMetres"].as_array().filter(|v|v.len()==2)

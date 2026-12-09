@@ -72,6 +72,52 @@ impl<'a> Source<'a>{
         Ok(true)
     }
 
+    /// Reconstruct an actual nesting map from independent source basis
+    /// channels. This is stronger than coplanarity at the opening pose:
+    /// every point of the smaller face has the same relative virtual
+    /// displacement as the signed material anchor, even off this clock.
+    pub(super) fn nested_patch_rows(&self,first:usize,anchors:[[f64;3];2],
+        b:&mut Budget,c:&AtomicBool)->Result<Option<[[f64;3];3]>>{
+        use crate::native_geometry::exact_affine_enclosure;
+        for row in anchors{
+            if row.iter().any(|w|!w.is_finite()||*w<0.||*w>1.)||
+                exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]{return Ok(None);}
+        }
+        let bases=||std::iter::once(&self.constant).chain(self.terms.iter().map(|(_,source,_)|source))
+            .flat_map(|source|(0..3).map(move|k|std::array::from_fn(|i|source[(i+3*first)%6][k])));
+        let mut initial=None;
+        let anchors=[anchors[first],anchors[1-first]];
+        for channel in bases(){
+            b.charge(16,c)?;
+            if channel[3]==channel[4]&&channel[3]==channel[5]{continue;}
+            let key=match initial{Some(key)=>key,None=>{initial=Some(channel);continue;}};
+            match nested_coordinates([key,channel],anchors,b,c)?{
+                Nest::Dependent=>continue,
+                Nest::Outside=>return Ok(None),
+                Nest::Inside(rows)=>{
+                    // A nonzero projected determinant only supplies candidate
+                    // material coordinates. Prove the same relation in every
+                    // actual source term before admitting pressure/virtual work.
+                    for row in 0..3{
+                        let mut corner=[0.;3];corner[row]=1.;
+                        let expected:[f64;12]=std::array::from_fn(|i|
+                            [corner,rows[row].map(|w|-w),anchors[0].map(|w|-w),anchors[1]][i/3][i%3]);
+                        let verified=b.with_live_scope(|b|{
+                            for basis in bases(){
+                                let mut values=[0.;12];values[..6].copy_from_slice(&basis);values[6..].copy_from_slice(&basis);
+                                if exact_affine_enclosure(&expected,&values,0.,b,c)?!=[0.,0.]{return Ok(false);}
+                            }
+                            Ok(true)
+                        })?;
+                        if !verified{return Ok(None);}
+                    }
+                    return Ok(Some(rows));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// At an exact focal coincidence n·(p−q)=0 and its generalized
     /// derivative is n·(∂p−∂q). The term containing ∂n vanishes exactly.
     /// Differentiate the original shared subexpressions after cancelling
@@ -144,6 +190,58 @@ impl<'a> Source<'a>{
     }
 }
 
+enum Nest{Dependent,Outside,Inside([[f64;3];3])}
+fn nested_coordinates(channels:[[f64;6];2],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<Nest>{
+    use super::super::affine_impact::dyadic_scaled;
+    use num_bigint::{BigInt,Sign};
+    // Fixed binary64 integers scaled by 2^1074; bound all products and
+    // reserve arithmetic scratch as a unit (no retained big integers).
+    b.with_live_scope(|b|{
+        b.reserve(131072)?;b.charge(24576,c)?;
+        let scale=BigInt::from(1u8)<<1074usize;
+        let p=channels.map(|r|r.map(dyadic_scaled));
+        let weights=weights.map(|r|r.map(dyadic_scaled));
+        let sub=|i:usize,j:usize|std::array::from_fn(|k|&p[k][i]-&p[k][j]);
+        let det=|a:&[BigInt;2],z:&[BigInt;2]|&a[0]*&z[1]-&a[1]*&z[0];
+        let (u,v)=(sub(4,3),sub(5,3));
+        let cross=det(&u,&v);
+        if cross.sign()==Sign::NoSign{return Ok(Nest::Dependent);}
+        let denominator=&cross*&scale;
+        let offset:[BigInt;2]=std::array::from_fn(|axis|{
+            (0..3).map(|k|&weights[1][k]*&p[axis][k+3]-&weights[0][k]*&p[axis][k]).sum()
+        });
+        let mut rows=[[0.;3];3];
+        for (i,row) in rows.iter_mut().enumerate(){
+            let w=std::array::from_fn(|k|&offset[k]+(&p[k][i]-&p[k][3])*&scale);
+            let beta=det(&w,&v);let gamma=det(&u,&w);
+            let alpha=&denominator-&beta-&gamma;
+            for (out,numerator) in row.iter_mut().zip([alpha,beta,gamma]){
+                if numerator.sign()==Sign::NoSign{continue;}
+                let (n,d)=if denominator.sign()==Sign::Minus{(-numerator,-&denominator)}
+                    else{(numerator,denominator.clone())};
+                if n.sign()!=Sign::Plus||n>d{return Ok(Nest::Outside);}
+                let (mut x,mut y)=(n.clone(),d.clone());
+                while y.sign()!=Sign::NoSign{
+                    b.charge(x.bits().div_ceil(32).max(1).checked_mul(y.bits().div_ceil(32).max(1))
+                        .ok_or("E_LIMIT: exact contact material quotient")?,c)?;
+                    let remainder=&x%&y;x=y;y=remainder;
+                }
+                let n=&n/&x;let d=&d/&x;
+                let exponent=d.bits()-1;
+                if exponent>1074||n.bits()>53||d!=BigInt::from(1u8)<<usize::try_from(exponent)?{
+                    return Ok(Nest::Outside);
+                }
+                let fraction=if exponent<=1022{f64::from_bits((1023-exponent)<<52)}
+                    else{f64::from_bits(1u64<<(1074-exponent))};
+                let value=(n.to_u64_digits().1[0] as f64)*fraction;
+                if dyadic_scaled(value)*d!=n*&scale{return Ok(Nest::Outside);}
+                *out=value;
+            }
+        }
+        Ok(Nest::Inside(rows))
+    })
+}
+
 pub(super) struct Cell{delta:Differences}
 impl Cell{
     pub(super) fn first_triangle_area(&self)->Range{
@@ -197,6 +295,23 @@ impl Cell{
         cross(self.delta[face][face+1],self.delta[face][face+2])
     }
 
+
+    pub(super) fn nested_patch_metric(&self,first:usize,b:&mut Budget,c:&AtomicBool)
+        ->Result<Option<super::contact_area::Footprint>>{
+        let nested=self.oriented_face_normal(1-first);
+        let support=self.oriented_face_normal(first);
+        let opposed=dot(nested,support);
+        if !opposed.defined||opposed.high>=0.{return Ok(None);}
+        let strength=|r:Range|if !r.defined{0.}else if r.low>0.{r.low}else{(-r.high).max(0.)};
+        let Some(axis)=(0..3).filter(|&i|strength(nested[i])>0.)
+            .max_by(|&i,&j|strength(nested[i]).total_cmp(&strength(nested[j])))else{return Ok(None);};
+        let norm=nested.into_iter().fold(Range::exact(0.),|value,axis|value.add(axis.square()));
+        let area=interval::sqrt_range(norm,b,c)?.mul(Range::exact(0.5));
+        if !area.defined||area.low<=0.{return Ok(None);}
+        Ok(Some(super::contact_area::Footprint{area:[area.low,area.high],projection_axis:axis,
+            method:"source-constant-material-nesting-and-world-cross-product",
+            frame:"source-basis-articulated-world-metric"}))
+    }
 
     /// Prove strict departure from or approach to a zero-thickness
     /// vertex-on-face endpoint. The actual unnormalized face can move and
@@ -393,6 +508,98 @@ mod future_workflow {
         program["frictionSolve"]=json!({"basisTolerance":1e-8,"pivotTolerance":1e-9,
             "maximumIterations":24,"multiplierTolerance":1e-9});
         (program,inputs)
+    }
+
+    fn articulated_bearing_fixture(contradictory_corner:bool)->(Value,Value){
+        let (mut program,mut inputs)=focal_assembly(false);
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let c=|value:f64|json!({"op":"constant","value":value});
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        // The large face is driven by the slope height q1 at x=1m.
+        // The inset opposing face follows the same articulated surface but
+        // has its own independent normal displacement coordinate q0.
+        let left=[[0.5,0.5],[0.5,1.],[1.,0.5]].map(|[x,y]|[c(x),c(y),
+            e("add",vec![q(0),e("mul",vec![c(if contradictory_corner&&x==1.{1.25}else{x}),q(1)])])]);
+        let right=[[0.,0.],[2.,0.],[0.,2.]].map(|[x,y]|[c(x),c(y),e("mul",vec![c(x),q(1)])]);
+        let weights=[[0.5,0.25,0.25],[0.375,0.3125,0.3125]];
+        let anchor=|f:&[[Value;3];3],w:[f64;3],k:usize|e("add",(0..3).map(|i|
+            e("mul",vec![c(w[i]),f[i][k].clone()])).collect());
+        let signed:Vec<_>=(0..3).map(|k|e("sub",vec![anchor(&left,weights[0],k),anchor(&right,weights[1],k)])).collect();
+        let delta=|i:usize,k:usize|e("sub",vec![right[i][k].clone(),right[0][k].clone()]);
+        let raw=(0..3).map(|axis|{let x=(axis+1)%3;let z=(axis+2)%3;
+            e("sub",vec![e("mul",vec![delta(1,x),delta(2,z)]),e("mul",vec![delta(1,z),delta(2,x)])])
+        }).collect::<Vec<_>>();
+        let length=e("sqrt",vec![e("add",raw.iter().map(|v|e("mul",vec![v.clone(),v.clone()])).collect())]);
+        let normal=raw.into_iter().map(|v|e("div",vec![v,length.clone()])).collect::<Vec<_>>();
+        let basis=[[c(0.),c(1.),c(0.)],[e("neg",vec![normal[2].clone()]),c(0.),normal[0].clone()]];
+        let dot=|direction:&[Value]|e("add",(0..3).map(|k|
+            e("mul",vec![direction[k].clone(),signed[k].clone()])).collect());
+        let law=&mut inputs["constraints"][0];
+        law["expression"]=e("add",vec![dot(&normal),c(0.)]);
+        law["friction"]["geometryBinding"]["anchors"]["first"]["barycentric"]=json!(weights[0]);
+        law["friction"]["geometryBinding"]["anchors"]["second"]["barycentric"]=json!(weights[1]);
+        law["friction"]["frame"]=json!({"schema":"asterion.native-material-virtual-work-frame/1",
+            "transport":"differentiate-signed-material-coordinates","id":"original articulated bearing faces"});
+        law["friction"]["basisVectors"]=json!(basis);
+        law["friction"]["expressions"]=json!([dot(&basis[0]),dot(&basis[1])]);
+        law["friction"]["normalVector"]=json!(normal);
+        law["friction"]["relativeDisplacement"]=json!(signed);
+        inputs["collisionGeometry"]["vertices"]=json!(left.iter().chain(&right).enumerate()
+            .map(|(i,p)|json!({"id":i,"position":p,"source":{"component":if i<3{"a"}else{"z"}}})).collect::<Vec<_>>());
+        inputs["state"]["coordinates"]=json!([0.,-0.03125]);
+        program["continuous"]["allowVariableContactNormalization"]=json!(true);
+        program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.02);
+        program["frictionSolve"]["basisTolerance"]=json!(0.01);
+        (program,inputs)
+    }
+
+    #[test]
+    fn actual_nested_articulated_faces_carry_continuous_distributed_load_in_direct_and_staged_motion()->Result<()>{
+        use super::super::FINITE_CLOCK_PATCH_KIND;
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (mut program,inputs)=articulated_bearing_fixture(false);
+        let run=super::super::super::execute;
+        let direct=run(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        let proof=&direct["continuousVerification"];
+        assert_eq!(proof["path"]["endCoordinates"],json!([0.,0.]));
+        let cells=proof["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
+        for row in cells{
+            assert_eq!(row["exactFiniteLoadSupport"]["kind"],FINITE_CLOCK_PATCH_KIND);
+            assert_eq!(row["exactFiniteLoadSupport"]["focalNormalGradientBounds"][1],json!([0.,0.]));
+            assert_eq!(row["coplanarContactWitness"]["actualMaterialNesting"]["nestedCornersInSupportMaterialCoordinates"],
+                json!([[0.5,0.25,0.25],[0.25,0.25,0.5],[0.25,0.5,0.25]]));
+        }
+        let force=&proof["continuousManifoldForceBalance"];
+        assert_eq!(force["solverMultipliersUsed"],false);
+        for row in force["intervals"].as_array().unwrap(){
+            let support=&row["actualFiniteLoadSupport"][0];
+            assert_eq!(support["pressureDistributionIdentified"],false);
+            assert_eq!(support["centerOfPressureIdentified"],false);
+            assert_eq!(support["actualLoadedAreaIdentified"],false);
+            let area=&support["certifiedGeometricOverlapAreaSquareMetres"];
+            let span=&row["parameter"];
+            let ideal=|u:f64|(1.+((-0.03125+0.03125*u).powi(2))).sqrt();
+            assert!(area[0].as_f64().unwrap()<=0.125*ideal(span[1].as_f64().unwrap()));
+            assert!(area[1].as_f64().unwrap()>=0.125*ideal(span[0].as_f64().unwrap()));
+            let traction=&support["equivalentMeanNormalTractionPascals"];
+            assert!(traction[0].as_f64().unwrap()<=16.&&traction[1].as_f64().unwrap()>=16.);
+        }
+        program["operation"]=json!("constrained-step-stage");
+        let staged=run(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(staged["state"],"completed");
+        assert_eq!(staged["solution"]["continuousVerification"],*proof);
+        let (bad_program,bad_input)=articulated_bearing_fixture(true);
+        // Same endpoint pose; a single corner has different original
+        // articulation. Direct independent observation of the full retained
+        // clock must not report a finite patch or borrow a producer success.
+        let bad=super::super::super::continuous::verify(&bad_program,&bad_input,&[0.,-0.03125],&[0.,0.03125],
+            &[0.,0.],&[0.,0.03125],&mut b,&cancel)?;
+        assert_ne!(bad["state"],"proved");
+        for cell in bad["geometry"]["pairs"][0]["intervals"].as_array().unwrap(){
+            assert_ne!(cell["exactFiniteLoadSupport"]["kind"],FINITE_CLOCK_PATCH_KIND);
+        }
+        Ok(())
     }
 
     #[test]
