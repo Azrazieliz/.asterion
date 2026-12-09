@@ -755,6 +755,55 @@ fn first_clock<'a,'b>(candidates:&'a [(Value,&'b Value)],b:&mut Budget,c:&Atomic
     Ok(selection.map(|(value,_)|(value,active)))
 }
 
+fn is_unrepresentable_contact_clock(error:&dyn std::error::Error)->bool{
+    matches!(error.to_string().as_str(),
+        "E_UNIDENTIFIED: genuine ballistic impact clock is not exactly rational in this source profile"|
+        "E_CLOCK: discovered impact numerator exceeds signed exact source range"|
+        "E_CLOCK: discovered impact denominator exceeds exact source range")
+}
+
+/// A later unrepresentable event is not evidence that an earlier exact
+/// candidate is unsafe. Recheck the blocked law over the *entire* earlier
+/// prefix, including the boundary so tied events are never dropped. This
+/// is intentionally not a fallback for exhausted proof grants or malformed
+/// authority. After applying a signed earlier impact, all laws run again
+/// from the actual new state and exact event clock.
+fn nominate_exact_boundaries<'a>(
+    authored:&[(&'a Value,&'a Value)],end:&Value,
+    mut observe:impl FnMut(&Value,&Value,&mut Budget)->Result<Option<Value>>,
+    b:&mut Budget,c:&AtomicBool,
+)->Result<(Vec<(Value,&'a Value)>,Vec<&'a Value>)>{
+    b.reserve(bytes(authored.len(),128)?)?;
+    let mut candidates=Vec::new();candidates.try_reserve_exact(authored.len())?;
+    let mut deferred=Vec::new();
+    for &(request,equation) in authored{
+        match observe(equation,end,b){
+            Ok(Some(boundary))=>{b.reserve(512)?;candidates.push((boundary,request));},
+            Ok(None)=>{},
+            Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
+                b.reserve(64)?;
+                deferred.push((request,equation,error));
+            },
+            Err(error)=>return Err(error),
+        }
+    }
+    let mut excluded=Vec::new();
+    if deferred.is_empty(){return Ok((candidates,excluded));}
+    let Some((limit,_))=first_clock(&candidates,b,c)?else{
+        return Err(deferred.swap_remove(0).2);
+    };
+    if limit==end{return Err(deferred.swap_remove(0).2);}
+    let limit=copy(limit,b,c)?;
+    for (request,equation,_) in deferred{
+        if let Some(boundary)=observe(equation,&limit,b)?{
+            b.reserve(512)?;candidates.push((boundary,request));
+        }else{
+            b.reserve(32)?;excluded.push(request);
+        }
+    }
+    Ok((candidates,excluded))
+}
+
 fn selected_law(law:&Value,active:&[&Value],single:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if single{return copy(law,b,c);}
     b.reserve(bytes(active.len(),2048)?)?;
@@ -991,27 +1040,25 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             let accel=time_coefficients.as_ref().map_or(acceleration.as_slice(),|value|value.0.as_slice());
             let jerk=time_coefficients.as_ref().map_or(&[][..],|value|value.1.as_slice());
             let preview=json!({"coordinates":state["coordinates"],"velocity":current_velocity});
-            let mut candidates=Vec::new();candidates.try_reserve_exact(staged.len())?;
-            for &(request,equation) in &staged{
-                let boundary=b.with_live_scope(|b|->Result<_>{
+            let (candidates,past_prefix)=nominate_exact_boundaries(&staged,&clock["end"],|equation,end,b|{
+                b.with_live_scope(|b|->Result<_>{
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
                     let permitted=polynomial_policy.map_or(2,|(_,_,degree)|degree);
                     let polynomial=if allow_normalizer{
-                        normalized_contact_polynomial(equation,&preview,accel,jerk,[&cursor,&clock["end"]],
+                        normalized_contact_polynomial(equation,&preview,accel,jerk,[&cursor,end],
                             origin,limits,polynomial_policy.ok_or("E_SCOPE: exact moving contact normalizer grant")?,b,c)?
                     }else{along_jets(equation,&preview,accel,jerk,[2,6],Some(origin),limits,permitted,0,&mut visited,b,c)?};
                     if degree(&polynomial)>permitted{
                         return Err("E_SCOPE: actual free-flight gap exceeds the signed polynomial degree".into());
                     }
-                    if let Some((cells,depth,_))=polynomial_policy{polynomial_clock(&cursor,&clock["end"],polynomial,cells,depth,b,c)}
+                    if let Some((cells,depth,_))=polynomial_policy{polynomial_clock(&cursor,end,polynomial,cells,depth,b,c)}
                     else{
                         let [p0,p1,p2,..]=polynomial;
-                        quadratic_clock(&cursor,&clock["end"],[p0,p1,p2],b,c)
+                        quadratic_clock(&cursor,end,[p0,p1,p2],b,c)
                     }
-                })?;
-                if let Some(boundary)=boundary{b.reserve(512)?;candidates.push((boundary,request));}
-            }
+                })
+            },b,c)?;
             let next=first_clock(&candidates,b,c)?;
             if next.is_none()&&frames.is_empty(){
                 let mut output=integration::step(program,&interval,b,c)?;output["segmentFrames"]=Value::Null;return Ok((output,None));
@@ -1049,6 +1096,12 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             b.reserve(bytes(candidates.len(),1024)?)?;
             result["integration"]["affineCandidateContactClocks"]=json!(candidates.iter().map(|(clock,request)|
                 json!({"clock":clock,"constraint":request["constraint"]})).collect::<Vec<_>>());
+            if !past_prefix.is_empty(){
+                b.reserve(bytes(past_prefix.len(),768)?)?;
+                result["integration"]["independentlyExcludedImpactBeforeExactBoundary"]=json!(past_prefix.iter().map(|request|
+                    json!({"constraint":request["constraint"],"checkedClosedPrefix":interval["clock"],
+                        "laterRelationRecomputedFromActualPostImpactFlight":true})).collect::<Vec<_>>());
+            }
             if boundary==clock["end"]{
                 // The approaching interval must retain its incoming
                 // derivative. Apply the independently verified impulse at
@@ -1138,6 +1191,28 @@ mod source_fixtures{
         assert_eq!(simplest_cell_fraction(0,63,&mut b,&c)?,(1,unit+1));
         assert_eq!(simplest_cell_fraction((unit-1)as u64,63,&mut b,&c)?,(unit,unit+1));
         Ok(())
+    }
+
+    #[test]
+    fn independently_excluded_later_irrational_candidate_cannot_block_a_real_earlier_impact(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":2,"denominator":1});
+        let irrational=json!([2.,0.,-1.]);let rational=json!([1.,-1.,0.]);let tied=json!([2.,-2.,0.]);
+        let a=json!({"constraint":"unrepresentable-clock"});let z=json!({"constraint":"first"});
+        let y=json!({"constraint":"first-tie"});
+        let coeff=|e:&Value|std::array::from_fn(|i|dyadic_scaled(e[i].as_f64().unwrap()));
+        let mut observe=|e:&Value,ceiling:&Value,b:&mut Budget|quadratic_clock(&start,ceiling,coeff(e),b,&c);
+        for entries in [[(&a,&irrational),(&z,&rational),(&y,&tied)],[(&y,&tied),(&z,&rational),(&a,&irrational)]]{
+            let (events,excluded)=nominate_exact_boundaries(&entries,&end,&mut observe,&mut b,&c).unwrap();
+            let (time,active)=first_clock(&events,&mut b,&c).unwrap().unwrap();
+            assert_eq!(time,&json!({"numerator":1,"denominator":1}));
+            assert_eq!(active.len(),2);
+            assert!(active.contains(&&z)&&active.contains(&&y));
+            assert_eq!(excluded,vec![&a]);
+        }
+        let later=json!([3.,-2.,0.]);
+        let err=nominate_exact_boundaries(&[(&z,&later),(&a,&irrational)],&end,&mut observe,&mut b,&c).unwrap_err();
+        assert!(is_unrepresentable_contact_clock(err.as_ref()));
     }
 
     #[test]

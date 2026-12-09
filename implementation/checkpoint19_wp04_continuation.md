@@ -5130,3 +5130,13 @@ subsequent planar equivalence and new-support screening. Future
 fixtures cover a seven-original duplicate group and an undersized
 grant. The static Rust import check also removed a duplicate Value
 import from the liquid provider.
+
+Automatic contact nomination no longer rejects a verified early
+impact merely because another signed relation has a later
+unrepresentable ballistic zero. The blocked relation must first be
+proved absent throughout the complete exact earlier prefix, including
+the boundary; ties remain active. The solver then recomputes all
+relations from the actual independently verified new velocity.
+Insufficient proof grants, invalid authority and earlier
+unrepresentable contacts still fail closed. No algebraic impact was
+rounded onto the source clock.
