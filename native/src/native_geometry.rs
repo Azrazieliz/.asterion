@@ -331,6 +331,47 @@ impl Bvh{
             best.as_ref().map(|hit|display_hit(hit,self.triangles[hit.index].points,&mut arithmetic)).transpose()
         })();budget.release(EXACT_SCRATCH);result
     }
+    /// Resolve one actual indexed vertex hit by parity of a symbolic
+    /// infinitesimal transverse displacement. The displacement never enters
+    /// actual ray lengths or floats; only exact barycentric derivative signs
+    /// decide whether the local manifold fan changes occupancy.
+    pub(crate) fn vertex_fan_crossing(&self,incident:&[(usize,usize)],direction:Point,budget:&mut Budget,cancel:&AtomicBool)->Result<bool>{
+        if incident.len()<3||direction.iter().any(|v|!v.is_finite())||direction.iter().all(|v|*v==0.){
+            return Err("E_BINDING: actual finite transversal original volume fan".into());
+        }
+        budget.with_live_scope(|budget|{
+            budget.reserve(EXACT_SCRATCH)?;
+            let mut a=Arithmetic{budget,cancel};
+            let trials=incident.len().checked_mul(4).ok_or("E_LIMIT: exact vertex fan perturbation domain")?;
+            if trials>1<<26{return Err("E_LIMIT: exact binary64 integer vertex fan basis extent".into());}
+            // For every nonzero linear edge constraint, (1,k,k²) can
+            // coincide with that edge for at most two distinct k. There
+            // are two such constraints per transverse original face.
+            'candidate:for k in 0..=trials{
+                let k=k as f64;let perturb=[1.,k,k*k];let mut parity=false;
+                for &(face,corner) in incident{
+                    if corner>=3{return Err("E_BINDING: actual original hit corner".into());}
+                    let points=self.triangles.get(face).ok_or("E_BINDING: actual original volume fan triangle")?.points;
+                    let e=exponent(points.into_iter().flatten().chain(direction).chain(perturb));
+                    let p0=a.vector(points[corner],e)?;
+                    let p1=a.vector(points[(corner+1)%3],e)?;
+                    let p2=a.vector(points[(corner+2)%3],e)?;
+                    let edge1=a.vector_sub(&p1,&p0)?;let edge2=a.vector_sub(&p2,&p0)?;
+                    let d=a.vector(direction,e)?;let w=a.vector(perturb,e)?;
+                    let p=a.cross(&d,&edge2)?;
+                    let orientation=a.dot(&edge1,&p)?.sign();
+                    if orientation==Sign::NoSign{return Err("E_UNIDENTIFIED: actual original ray lies on a volume fan plane".into());}
+                    let u=a.dot(&w,&p)?.sign();
+                    let q=a.cross(&w,&edge1)?;let v=a.dot(&d,&q)?.sign();
+                    if u==Sign::NoSign||v==Sign::NoSign{continue 'candidate;}
+                    if u==orientation&&v==orientation{parity=!parity;}
+                }
+                return Ok(parity);
+            }
+            Err("E_UNIDENTIFIED: no certified transverse infinitesimal original vertex incidence".into())
+        })
+    }
+
     /// Enumerate actual intersections in exact parameter order with one
     /// BVH traversal. Charge every retained exact determinant and do not
     /// round distances to order nearby independent layers.

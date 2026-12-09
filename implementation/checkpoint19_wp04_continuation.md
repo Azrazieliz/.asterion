@@ -4484,3 +4484,11 @@ observed crossings, rather than fixed 64-entry arrays. Clear volume
 boundaries do not also consume opaque-surface hit capacity; their
 original surface ordinals are still preserved for mesh binding.
 Future source covers ordering and more than 64 actual crossings.
+
+True transversal native volume vertex hits now use the complete
+original indexed manifold fan and exact infinitesimal barycentric
+signs to distinguish occupancy crossings from tangencies. Ray lengths
+remain those of the original unshifted ray. Coincident rays along a
+fan plane or missing/disconnected source incidence still abstain.
+Future source compares an analytic cube body diagonal, an isolated
+vertex graze and a boundary-parallel ambiguous path.

@@ -4,7 +4,7 @@
 use super::{position,Asset,NativeView,V3};
 use crate::{native_geometry::{exact_affine_enclosure,orientation_2d,Bvh,Interval,Ray},owned_inference::Budget,owned_mechanics::interval::{self,Range},Result};
 use serde_json::{json,Value};
-use std::{collections::BTreeMap,sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Policy{pairs:usize,crossings:usize,uncertainty:f64,optical:Option<f64>}
@@ -81,9 +81,9 @@ impl Law{
     }
 }
 
-#[derive(Clone,Copy)]struct Surface{instance:usize,triangle:usize,medium:usize,edge_mates:[usize;3]}
+#[derive(Clone,Copy)]struct Surface{instance:usize,triangle:usize,medium:usize,edge_mates:[usize;3],vertices:[u32;3],degrees:[usize;3]}
 pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<Law>,policy:Policy}
-#[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range,face:usize,mate:Option<usize>,front_facing:bool}
+#[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range,face:usize,mate:Option<usize>,front_facing:bool,vertex:Option<(u32,usize,usize)>}
 #[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:Law}
 pub(super) struct Path{segments:Vec<Segment>,metric:Range,uncertainty:f64,optical:Option<f64>,ray:Ray}
 
@@ -157,7 +157,7 @@ impl Volumes{
         }
         if active.is_empty(){return Ok(None);}
         let policy=policy.ok_or("E_SCOPE: explicit native volume profile")?;
-        b.reserve(u64::try_from(triangles)?.checked_mul(80).ok_or("E_LIMIT: retained native absorbing triangle bindings")?)?;
+        b.reserve(u64::try_from(triangles)?.checked_mul(128).ok_or("E_LIMIT: retained native absorbing triangle and vertex bindings")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(triangles)?;
         b.reserve(u64::try_from(active.len())?.checked_mul(112).ok_or("E_LIMIT: retained actual absorption laws")?)?;
         let mut media=Vec::new();media.try_reserve_exact(active.len())?;
@@ -168,9 +168,21 @@ impl Volumes{
             law.admit(instance,policy,b,c)?;
             let retained=u64::try_from(mates.capacity())?.checked_mul(24).ok_or("E_LIMIT: actual checked volume adjacency bytes")?;
             let medium=media.len();media.push(law);let first=faces.len();
+            let scratch=u64::try_from(instance.geometry.positions.len())?.checked_mul(16).ok_or("E_LIMIT: actual original volume vertex degrees")?;
+            b.reserve(scratch)?;
+            let mut degrees=vec![0usize;instance.geometry.positions.len()];
+            for triangle in &instance.geometry.triangles{for &vertex in triangle{
+                b.charge(12,c)?;
+                let degree=&mut degrees[vertex as usize];
+                *degree=degree.checked_add(1).ok_or("E_LIMIT: native volume vertex incident face count")?;
+            }}
             for (triangle,edge_mates) in mates.into_iter().enumerate(){
-                b.charge(56,c)?;faces.push(Surface{instance:index,triangle,medium,edge_mates:edge_mates.map(|v|first+v)});
+                b.charge(56,c)?;
+                let vertices=instance.geometry.triangles[triangle];
+                faces.push(Surface{instance:index,triangle,medium,edge_mates:edge_mates.map(|v|first+v),
+                    vertices,degrees:vertices.map(|v|degrees[v as usize])});
             }
+            drop(degrees);b.release(scratch);
             b.release(retained);
         }
         b.release(scratch);
@@ -187,21 +199,33 @@ impl Volumes{
             b.reserve(u64::try_from(count)?.checked_mul(640).ok_or("E_LIMIT: retained exact volume ray boundary and path workspace")?)?;
             let mut hits=Vec::new();hits.try_reserve_exact(count)?;
             let mut by_face=BTreeMap::new();
+            let mut vertex_clusters=BTreeMap::<(usize,u32),Vec<usize>>::new();
             for hit in observed{
                 b.charge(224,c)?;
                 let surface=self.faces[hit.index];
-                let mut edge=None;
+                let mut zeros=[0usize;3];let mut used=0;
                 for (i,bound) in hit.barycentric_bounds.iter().enumerate(){
                     if bound[0]>0.{continue;}
-                    if *bound!=[0.;2]||edge.replace(i).is_some(){
-                        return Err("E_UNIDENTIFIED: actual volume ray touches an unresolved original vertex".into());
-                    }
+                    if *bound!=[0.;2]{return Err("E_UNIDENTIFIED: actual native volume barycentric incidence".into());}
+                    zeros[used]=i;used+=1;
                 }
+                let (edge,vertex)=match used{
+                    0=>(None,None),
+                    1=>(Some(zeros[0]),None),
+                    2=>{
+                        let corner=3-zeros[0]-zeros[1];
+                        if hit.barycentric_bounds[corner]!=[1.;2]{return Err("E_INTEGRITY: exact original vertex weights".into());}
+                        let id=surface.vertices[corner];
+                        vertex_clusters.entry((surface.medium,id)).or_default().push(hits.len());
+                        (None,Some((id,corner,surface.degrees[corner])))
+                    },
+                    _=>return Err("E_INTEGRITY: invalid exact volume hit barycentrics".into()),
+                };
                 let bound=Range::interval(hit.parameter_bounds[0],hit.parameter_bounds[1]);
                 if !bound.defined||bound.low<0.{return Err("E_NUMERIC: directed native volume ray metric parameter".into());}
                 if by_face.insert(hit.index,hits.len()).is_some(){return Err("E_INTEGRITY: duplicated original volume ray hit".into());}
                 hits.push(Crossing{medium:surface.medium,parameter:bound,face:hit.index,
-                    mate:edge.map(|i|surface.edge_mates[i]),front_facing:hit.front_facing});
+                    mate:edge.map(|i|surface.edge_mates[i]),front_facing:hit.front_facing,vertex});
             }
             // Two exact transversal hits on the same original indexed edge
             // describe one crossing when facing agrees, or a tangent when it
@@ -218,6 +242,37 @@ impl Volumes{
                     return Err("E_INTEGRITY: actual exact volume edge hit order and metric parameter disagree".into());
                 }
                 keep[i]=false;keep[index]=entry.front_facing==other.front_facing;
+            }
+            for ((medium,vertex),indices) in vertex_clusters{
+                b.charge(u64::try_from(indices.len())?.checked_mul(96).ok_or("E_LIMIT: actual original volume fan work")?,c)?;
+                let first=hits[indices[0]];let bounds=first.parameter;
+                if first.vertex.is_none_or(|(_,_,degree)|degree!=indices.len()){
+                    return Err("E_UNIDENTIFIED: actual volume vertex lacks one or more transverse original fan faces".into());
+                }
+                let mut connected=BTreeSet::new();
+                let mut next=vec![indices[0]];
+                while let Some(i)=next.pop(){
+                    b.charge(128,c)?;
+                    if !connected.insert(i){continue;}
+                    let hit=hits[i];
+                    let (id,corner,degree)=hit.vertex.ok_or("E_BINDING: actual original fan vertex incidence")?;
+                    if hit.medium!=medium||id!=vertex||degree!=indices.len()||hit.parameter.low!=bounds.low||hit.parameter.high!=bounds.high{
+                        return Err("E_INTEGRITY: exact volume fan incidence or world hit parameter disagreement".into());
+                    }
+                    for direction in [(corner+1)%3,(corner+2)%3]{
+                        let original=self.faces[hit.face].edge_mates[direction];
+                        let matched=*by_face.get(&original).ok_or("E_UNIDENTIFIED: incomplete actual transverse original volume vertex fan")?;
+                        if !connected.contains(&matched){next.push(matched);}
+                    }
+                }
+                if connected.len()!=indices.len(){return Err("E_UNIDENTIFIED: actual native volume has separate vertex fan components".into());}
+                let fan=indices.iter().map(|&i|{
+                    let hit=hits[i];let corner=hit.vertex.ok_or("E_BINDING: certified actual volume fan corner")?.1;
+                    Ok((hit.face,corner))
+                }).collect::<Result<Vec<_>>>()?;
+                let crossing=self.tree.vertex_fan_crossing(&fan,ray.direction,b,c)?;
+                for &i in &indices{keep[i]=false;}
+                keep[indices[0]]=crossing;
             }
             let metric=if count==0{Range::exact(1.)}else{
                 interval::sqrt_range(ray.direction.iter().fold(Range::exact(0.),|sum,v|sum.add(Range::exact(*v).square())),b,c)?
