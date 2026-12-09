@@ -180,7 +180,7 @@ def vector_program(namespace,plan,operations):
             sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),producer=C(plan["operation"]),
             revisedConstruction=T(Q("eq",previous,C(None)),C(None),previous_id),
             motionBinding=V("motionBinding"),motionClips=Map(V("motions"),R(source=G(V("item"),"/source"),
-                driver=G(V("item"),"/driver"),layer=G(V("item"),"/layer"),period=G(V("item"),"/period"),
+                driver=G(V("item"),"/driver"),layer=G(V("item"),"/layer"),targetRole=G(V("item"),"/targetRole",C(None)),period=G(V("item"),"/period"),
                 nativeLawDigest=G(V("item"),"/nativeLawDigest"),correspondenceDigest=G(V("item"),"/correspondenceDigest"),
                 calibratedHinge=G(V("item"),"/hingeCalibration",C(None)))),
             finiteHingeTimeline=Filter(V("motions"),Q("eq",G(V("item"),"/effect"),C("observed-hinge"))),

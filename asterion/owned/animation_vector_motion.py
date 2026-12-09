@@ -28,12 +28,15 @@ def vector_motion_functions(policy):
     first_last=List(At(samples,C(0)),At(samples,{"op":"integer","operator":"sub","args":[Len(samples),C(1)]}))
     target=G(field,"/target")
     layer=V("layer")
-    def matches(element):
-        return Either(Q("eq",G(element,"/role",C(None)),target),
-            Q("eq",G(element,"/feature",C(None)),target))
+    def matches(element,selector):
+        return Either(*(Q("eq",G(element,"/"+key,C(None)),selector) for key in ("id","role","feature")))
+    def all_curves(value):
+        return Concat(G(value,"/regions",C([])),G(value,"/paths",C([])))
+    whole=lambda value,selector:Either(*(Q("eq",G(value,"/"+key,C(None)),selector) for key in ("id","role")))
+    define("curves",["layer","selector"],T(whole(layer,V("selector")),all_curves(layer),
+        Filter(all_curves(layer),matches(V("item"),V("selector")))))
     select=Filter(G(source,"/layers"),Both(G(layer,"/independentPlanar",C(False)),
-        Either(Q("eq",G(layer,"/id"),target),Q("eq",G(layer,"/role",C(None)),target),
-            Q("gt",Len(Filter(Concat(G(layer,"/regions",C([])),G(layer,"/paths",C([]))),matches(V("item")))),C(0)))),"layer")
+        Q("gt",Len(Call("vector.motion.curves",layer,target)),C(0))),"layer")
     define("layer",["source","field"],At(Require(Q("eq",Len(select),C(1)),select,
         "one-actual-original-vector-layer-for-the-clipped-Motion-role"),C(0)))
     pigment=Q("eq",mode,C("pigment"))

@@ -20,11 +20,28 @@ def vector_retarget_functions():
     pos=lambda i:R(kind=C("point"),index=i)
     scalar=Q("eq",G(driver,"/retarget/valueKind"),C("scalar"))
     geometry=V("geometry")
-    commands=G(geometry,"/commands")
-    locators=G(layer,"/motionAnchors",C(None))
-    def vector(name):
-        locator=G(locators,"/"+name)
-        return At(At(commands,G(locator,"/command")),G(locator,"/coordinate"))
+    locators=G(V("chart"),"/locators",C(None))
+    def vector(curve, anchors, name):
+        locator=G(anchors,"/"+name)
+        command=At(G(curve,"/commands"),G(locator,"/command"))
+        return At(command,G(locator,"/coordinate"))
+    def anchors(curve, descriptors):
+        return R(root=vector(curve,descriptors,"attachment"),tip=vector(curve,descriptors,"distal"),
+            locators=descriptors,curve=G(curve,"/id",C(None)))
+    whole=Either(Q("eq",G(layer,"/id"),role),Q("eq",G(layer,"/role",C(None)),role))
+    all_curves=Concat(G(layer,"/regions",C([])),G(layer,"/paths",C([])))
+    targeted=V("targeted")
+    legacy=G(layer,"/motionAnchors",C(None))
+    first=At(all_curves,C(0))
+    admitted_legacy=Both(Q("ne",legacy,C(None)),Q("in",first,targeted))
+    independent=Map(Filter(targeted,Q("ne",G(V("item"),"/motionAnchors",C(None)),C(None))),
+        anchors(V("item"),G(V("item"),"/motionAnchors")))
+    explicit=V("explicit")
+    original_chart=T(Both(whole,admitted_legacy),anchors(first,legacy),
+        L([("explicit",independent)],T(Q("gt",Len(explicit),C(0)),Require(
+            Q("eq",Len({"op":"unique","value":Map(explicit,List(G(V("item"),"/root"),G(V("item"),"/tip")))}),C(1)),
+            At(explicit,C(0)),"actual-receiving-curves-have-conflicting-signed-attachment-charts"),
+            T(admitted_legacy,anchors(first,legacy),C(None)))))
     def leaf(field,index):
         return At(V(field),C(index))
 
@@ -43,7 +60,7 @@ def vector_retarget_functions():
             Q("in",G(field,"/units"),C(["linear-rgb","srgb-unit"])),
             Q("in",G(field,"/units"),C(["1","ratio","unit","unitless","opacity","coverage","normalized","normalized-opacity","opacity-factor"]))),
             vector_scope))
-    evidence=R(source=V("sourcePin"),layer=G(layer,"/id"),commandLocators=locators,
+    evidence=R(source=V("sourcePin"),layer=G(layer,"/id"),commandLocators=locators,curve=G(V("chart"),"/curve",C(None)),targetRole=role,
         sourcePrototype=V("prototypeID"),authority=C("signed-vector-curves-and-signed-Motion-prototype"))
     mapped=R(driver=G(field,"/id"),key=digest("E04-direct-vector-Motion-chart/v1",R(layer=G(layer,"/id"),
         source=V("sourcePin"),driver=G(field,"/id"))),role=role,prototype=V("prototypeID"),
@@ -51,14 +68,17 @@ def vector_retarget_functions():
         anchors=V("anchors"),basis=List(V("axis"),List(A("neg",leaf("axis",1)),leaf("axis",0))),nativeEvidence=evidence)
     row=L([
         ("layer",Call("vector.motion.layer",source,field)),
-        ("geometry",At(Concat(G(layer,"/regions",C([])),G(layer,"/paths",C([]))),C(0))),
+        ("targeted",Call("vector.motion.curves",layer,role)),
+        ("geometry",At(targeted,C(0))),
+        ("originalChart",T(scalar,C(None),original_chart)),
+        ("chart",T(scalar,C(None),Require(Q("ne",V("originalChart"),C(None)),V("originalChart"),
+            "a-retargeted-K06-displacement-needs-true-signed-E01-attachment-and-distal-command-anchors"))),
         ("prototypeID",At(V("prototypes"),G(field,"/id"))),
         ("prototypeRead",read(V("prototypeID"))),
         ("record",G(one(V("prototypeRead")),"/payload")),
         ("prototype",G(V("record"),"/native",V("record"))),
-        ("root",T(Q("ne",locators,C(None)),vector("attachment"),Require(scalar,G(At(commands,C(0)),"/point"),
-            "a-retargeted-K06-displacement-needs-true-signed-E01-attachment-and-distal-command-anchors"))),
-        ("tip",T(scalar,V("root"),vector("distal"))),
+        ("root",T(scalar,G(At(G(geometry,"/commands"),C(0)),"/point"),G(V("chart"),"/root"))),
+        ("tip",T(scalar,V("root"),G(V("chart"),"/tip"))),
         ("delta",List(A("sub",leaf("tip",0),leaf("root",0)),A("sub",leaf("tip",1),leaf("root",1)))),
         ("size",A("sqrt",A("add",A("mul",leaf("delta",0),leaf("delta",0)),A("mul",leaf("delta",1),leaf("delta",1))))),
         ("axis",T(scalar,C([1.,0.]),measured_axis)),("anchors",T(scalar,C([]),source_anchors)),

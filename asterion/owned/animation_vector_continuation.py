@@ -85,10 +85,10 @@ def vector_task_program(namespace,plan,operations):
         pointer=C("/payload/native/nativeConstruction/schema"),limit=C(1))}
     original=At(G(V("renew"),"/records"),C(0))
     clip_pins=Map(G(state,"/motion"),R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
-        layer=G(V("item"),"/layer"),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
+        layer=G(V("item"),"/layer"),targetRole=G(V("item"),"/targetRole",C(None)),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
         correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))
     fields_pin=lambda v:Map(v,R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
-        layer=G(V("item"),"/layer"),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
+        layer=G(V("item"),"/layer"),targetRole=G(V("item"),"/targetRole",C(None)),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
         correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))
     define("live",["state","captured"],L([
         ("offer",Call("vector.verify-offer",handle,G(pin,"/object"))),

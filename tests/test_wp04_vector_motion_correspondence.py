@@ -62,6 +62,19 @@ class VectorMotionCorrespondence(unittest.TestCase):
         assert abs(field["samples"][1]["value"][0])<1e-10 and abs(field["samples"][1]["value"][1]-6.)<1e-10
         assert abs(field["samples"][3]["value"][1]+6.)<1e-10
         assert field["samples"][0]["derivative"]==field["samples"][-1]["derivative"]
-        forgotten=deepcopy(logical);del forgotten["layers"][0]["motionAnchors"]
+        packed=deepcopy(logical)
+        layer=packed["layers"][0]
+        layer["id"]="two-curve-layer"
+        layer["role"]="packed"
+        selected=layer["regions"][0]
+        selected["feature"]="ribbon"
+        selected["motionAnchors"]=deepcopy(layer["motionAnchors"])
+        layer["regions"].insert(0,{"id":"unrelated-shape","feature":"untouched-mark",
+            "commands":[{"op":"move","point":[12.,1.]},{"op":"line","point":[14.,1.]},
+                {"op":"line","point":[14.,4.]},{"op":"close"}]})
+        selected_motion,=self.invoke(p,{"drawing":packed},["fields"],setup=setup,data={"motion":motion})["fields"]
+        assert selected_motion["layer"]=="two-curve-layer" and selected_motion["targetRole"]=="ribbon"
+        assert selected_motion["samples"]==field["samples"]
+        forgotten=deepcopy(packed);del forgotten["layers"][0]["regions"][1]["motionAnchors"]
         with self.assertRaisesRegex(Exception,"true-signed-E01-attachment-and-distal"):
             self.invoke(p,{"drawing":forgotten},["fields"],setup=setup,data={"motion":motion})
