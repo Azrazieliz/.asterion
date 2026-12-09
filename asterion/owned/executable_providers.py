@@ -243,6 +243,7 @@ class ExecutableNativeConstructor:
                 defaults["surfaceFit"]=None
                 defaults["nativeSurfaceCorrection"]=None
                 defaults["protectedSurfaceRaster"]=None
+                defaults["protectedSurfaceRasterReplay"]=None
                 defaults["surfaceConstruction"]=None
                 defaults["solidReconstruction"]=None
                 defaults["directDepthConstruction"]=None

@@ -994,7 +994,8 @@ impl Machine<'_,'_,'_>{
                             .and_then(|mut evidence|{
                                 if !rendered.is_null(){
                                     let observation=crate::owned_codec::observe_protected_surface_raster(
-                                        &rendered["original"],&asset,&decoded,&evidence,&rendered["request"],&mut numerical,cancel)?;
+                                        &rendered["original"],&asset,&decoded,&evidence,&rendered["request"],&rendered["archive"],
+                                        &mut numerical,cancel)?;
                                     evidence["sampledProtectedLitRaster"]=observation;
                                 }
                                 Ok(evidence)

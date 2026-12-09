@@ -972,13 +972,25 @@ mod tests{
                 "minimumJointForegroundPixels":16,"requireParityForAlternate":true,"requireForegroundComponentAgreement":true,
                 "maximumVisibleFragmentOpacityError8Bit":0,
                 "renderBudget":{"decodedBytes":33554432,"fragmentWork":100000000}}});
-        let checked=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&mut b,&c).unwrap();
+        let checked=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&Value::Null,&mut b,&c).unwrap();
         assert_eq!(checked["state"],"sampled-lit-decoded-refinement-agreement");
+        let archive=&checked["replayWitness"];
+        assert_eq!(archive["poseWitnesses"].as_array().unwrap().len(),3);
+        assert!(archive["poseWitnesses"][1]["originalNoDirectionalPixelsSha256"].is_string());
+        assert_ne!(archive["poseWitnesses"][0]["originalProtectedPixelsSha256"],archive["poseWitnesses"][2]["originalProtectedPixelsSha256"]);
+        let replay=crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &Value::Null,archive,&mut b,&c).unwrap();
+        assert_eq!(replay["verifiedAgainstArchivedWitness"],true);
+        let mut tampered=archive.clone();
+        let other_pose=tampered["poseWitnesses"][0]["reopenedProtectedPixelsSha256"].clone();
+        tampered["poseWitnesses"][2]["reopenedProtectedPixelsSha256"]=other_pose;
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,
+            &Value::Null,&tampered,&mut b,&c).is_err());
         raster["target"]["sourceFace"]=json!(1); // unrelated visible geometry is insufficient
-        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&mut b,&c).is_err());
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&Value::Null,&mut b,&c).is_err());
         raster["target"]["sourceFace"]=json!(0);
         raster["lighting"]["directional"][0]["radiance"]=json!([0.,0.,0.]); // matched darkness is insufficient
-        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&mut b,&c).is_err());
+        assert!(crate::owned_codec::observe_protected_surface_raster(&source,asset,&reopened,&verified,&raster,&Value::Null,&mut b,&c).is_err());
         reopened["parts"][0]["tangents"][4][3]=json!(-1.);
         assert!(read(&reopened,&mut b).is_err());
         source["timeline"]["channels"][1]["samples"][0][2][2]=json!(-0.125);
