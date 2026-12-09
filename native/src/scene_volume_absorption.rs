@@ -1,35 +1,90 @@
 //! Actual native Beer-Lambert transport through retained posed closed shells.
-//! This is homogeneous nonrefracting absorption, not scattering or a
-//! substitute for surface material authority.
+//! Homogeneous or spatially affine nonrefracting absorption, not scattering
+//! or a substitute for surface material authority.
 use super::{position,Asset,NativeView,V3};
-use crate::{native_geometry::{orientation_2d,Bvh,Interval,Ray},owned_inference::Budget,owned_mechanics::interval::{self,Range},Result};
+use crate::{native_geometry::{exact_affine_enclosure,orientation_2d,Bvh,Interval,Ray},owned_inference::Budget,owned_mechanics::interval::{self,Range},Result};
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Debug)]
-pub(super) struct Policy{pairs:usize,crossings:usize,uncertainty:f64}
+pub(super) struct Policy{pairs:usize,crossings:usize,uncertainty:f64,optical:Option<f64>}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
-        if v["schema"]!="asterion.native-posed-homogeneous-absorption/1"||v.as_object().is_none_or(|m|m.len()!=4){
-            return Err("E_SCOPE: exact signed native homogeneous volume ray policy".into());
-        }
+        let optical=match v["schema"].as_str(){
+            Some("asterion.native-posed-homogeneous-absorption/1") if v.as_object().is_some_and(|m|m.len()==4)=>None,
+            Some("asterion.native-posed-affine-absorption/1") if v.as_object().is_some_and(|m|m.len()==5)=>
+                Some(v["maximumOpticalDepthUncertainty"].as_f64().filter(|v|v.is_finite()&&*v>0.)
+                    .ok_or("E_SCOPE: independently directed affine optical uncertainty grant")?),
+            _=>return Err("E_SCOPE: exact signed native volume ray policy".into()),
+        };
         let pairs=usize::try_from(v["maximumIndependentShellPairs"].as_u64().filter(|n|(1..=16_777_216).contains(n))
             .ok_or("E_LIMIT: actual native volume shell pair grant")?)?;
         let crossings=usize::try_from(v["maximumCrossingsPerRay"].as_u64().filter(|n|(2..=64).contains(n))
             .ok_or("E_LIMIT: actual supported homogeneous volume crossing grant")?)?;
         let uncertainty=v["maximumPathLengthUncertaintyMetres"].as_f64().filter(|v|v.is_finite()&&*v>0.)
             .ok_or("E_SCOPE: positive independent native volume metric uncertainty bound")?;
-        Ok(Self{pairs,crossings,uncertainty})
+        Ok(Self{pairs,crossings,uncertainty,optical})
     }
-    pub(super) fn value(self)->Value{json!({"schema":"asterion.native-posed-homogeneous-absorption/1",
-        "maximumIndependentShellPairs":self.pairs,"maximumCrossingsPerRay":self.crossings,"maximumPathLengthUncertaintyMetres":self.uncertainty})}
+    pub(super) fn value(self)->Value{
+        let mut result=json!({"schema":if self.optical.is_some(){"asterion.native-posed-affine-absorption/1"}
+                else{"asterion.native-posed-homogeneous-absorption/1"},
+            "maximumIndependentShellPairs":self.pairs,"maximumCrossingsPerRay":self.crossings,"maximumPathLengthUncertaintyMetres":self.uncertainty});
+        if let Some(optical)=self.optical{result["maximumOpticalDepthUncertainty"]=json!(optical);}
+        result
+    }
+}
+
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub(super) enum Law{
+    Homogeneous(V3),
+    Affine{base:V3,origin:V3,gradients:[V3;3]},
+}
+impl Law{
+    fn admit(self,instance:&super::Instance,policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let Self::Affine{base,origin,gradients}=self else{return Ok(());};
+        if policy.optical.is_none(){return Err("E_SCOPE: actual spatially affine absorption needs the separate optical depth grant".into());}
+        b.with_live_scope(|b|{
+            let geometry=&instance.geometry;
+            b.reserve(u64::try_from(geometry.positions.len())?.checked_add(128).ok_or("E_LIMIT: posed affine shell vertex use")?)?;
+            let mut seen=vec![false;geometry.positions.len()];
+            for face in &geometry.triangles{for &i in face{
+                b.charge(48,c)?;
+                if std::mem::replace(&mut seen[i as usize],true){continue;}
+                let p=position(instance.world,geometry.positions[i as usize]).map(f64::from);
+                for (k,g) in gradients.iter().enumerate(){
+                    let g=g.map(f64::from);
+                    let coeff=[g[0],g[1],g[2],-g[0],-g[1],-g[2]];
+                    let at=[p[0],p[1],p[2],f64::from(origin[0]),f64::from(origin[1]),f64::from(origin[2])];
+                    let [lo,_]=exact_affine_enclosure(&coeff,&at,f64::from(base[k]),b,c)?;
+                    // The actual occupied interior lies in the convex hull
+                    // of its independently closed indexed boundary.
+                    if lo<0.{return Err("E_EVIDENCE: signed spatial absorption becomes negative on the actual posed volume".into());}
+                }
+            }}
+            Ok(())
+        })?;
+        Ok(())
+    }
+    fn at(self,k:usize,point:[Range;3])->Result<Range>{
+        match self{
+            Self::Homogeneous(coefficient)=>Ok(Range::exact(f64::from(coefficient[k]))),
+            Self::Affine{base,origin,gradients}=>{
+                let value=(0..3).fold(Range::exact(f64::from(base[k])),|sum,axis|
+                    sum.add(Range::exact(f64::from(gradients[k][axis])).mul(point[axis].sub(Range::exact(f64::from(origin[axis]))))));
+                if !value.defined||value.high<0.{return Err("E_NUMERIC: actual directed affine absorption coefficient".into());}
+                // Nonnegative on each admitted posed shell by its exact
+                // world vertex certificate, including a true zero density.
+                Ok(Range::interval(value.low.max(0.),value.high))
+            }
+        }
+    }
 }
 
 #[derive(Clone,Copy)]struct Surface{instance:usize,triangle:usize,medium:usize,edge_mates:[usize;3]}
-pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<V3>,policy:Policy}
+pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<Law>,policy:Policy}
 #[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range,face:usize,mate:Option<usize>,front_facing:bool}
-#[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:V3}
-pub(super) struct Path{segments:[Option<Segment>;64],used:usize,metric:Range,uncertainty:f64}
+#[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:Law}
+pub(super) struct Path{segments:[Option<Segment>;64],used:usize,metric:Range,uncertainty:f64,optical:Option<f64>,ray:Ray}
 
 fn verify_closed(instance:&super::Instance,grant:usize,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
     let g=&instance.geometry;
@@ -96,18 +151,20 @@ impl Volumes{
                 if policy.is_none(){return Err("E_SCOPE: actual absorbing geometry needs explicitly admitted native volume transport".into());}
                 if found!=instance.geometry.triangles.len(){return Err("E_SCOPE: entire exact native boundary must use one enrolled homogeneous absorbing law".into());}
                 triangles=triangles.checked_add(found).ok_or("E_LIMIT: actual native absorbing triangle population")?;
-                b.reserve(96)?;scratch+=96;active.push((i,law));
+                b.reserve(192)?;scratch+=192;active.push((i,law));
             }
         }
         if active.is_empty(){return Ok(None);}
         let policy=policy.ok_or("E_SCOPE: explicit native volume profile")?;
         b.reserve(u64::try_from(triangles)?.checked_mul(80).ok_or("E_LIMIT: retained native absorbing triangle bindings")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(triangles)?;
+        b.reserve(u64::try_from(active.len())?.checked_mul(112).ok_or("E_LIMIT: retained actual absorption laws")?)?;
         let mut media=Vec::new();media.try_reserve_exact(active.len())?;
         let mut remaining=policy.pairs;
         for (index,law) in active{
             let instance=&asset.instances[index];
             let mates=verify_closed(instance,policy.pairs,&mut remaining,b,c)?;
+            law.admit(instance,policy,b,c)?;
             let retained=u64::try_from(mates.capacity())?.checked_mul(24).ok_or("E_LIMIT: actual checked volume adjacency bytes")?;
             let medium=media.len();media.push(law);let first=faces.len();
             for (triangle,edge_mates) in mates.into_iter().enumerate(){
@@ -191,7 +248,7 @@ impl Volumes{
             b.charge(48,c)?;
             segments[retained]=Some(Segment{start:Range::exact(0.),end:entry.parameter,coefficient:self.media[entry.medium]});retained+=1;
         }
-        Ok(Path{segments,used:retained,metric,uncertainty:self.policy.uncertainty})
+        Ok(Path{segments,used:retained,metric,uncertainty:self.policy.uncertainty,optical:self.policy.optical,ray})
     }
 }
 impl Path{
@@ -199,19 +256,35 @@ impl Path{
         let mut depth=[Range::exact(0.);3];
         for segment in self.segments[..self.used].iter().flatten(){
             b.charge(240,c)?;
+            if parameter.is_some_and(|[_,upper]|upper<=segment.start.low){continue;}
             let clip=|p:Range|match parameter{
                 Some([a,z])=>Range::interval(p.low.min(a),p.high.min(z)),None=>p,
             };
-            let length=clip(segment.end).sub(clip(segment.start));
+            let [start,end]=[clip(segment.start),clip(segment.end)];
+            let length=end.sub(start);
             if !length.defined{return Err("E_NUMERIC: actual finite native absorption interval".into());}
             let length=Range::interval(length.low.max(0.),length.high.max(0.)).mul(self.metric);
             let uncertainty=Range::exact(length.high).sub(Range::exact(length.low));
             if !length.defined||!uncertainty.defined||uncertainty.high>self.uncertainty{
                 return Err("E_UNIDENTIFIED: directed native volume path length exceeds its signed uncertainty grant".into());
             }
-            for k in 0..3{depth[k]=depth[k].add(length.mul(Range::exact(f64::from(segment.coefficient[k]))));}
+            if length.high==0.{continue;}
+            let point=if matches!(segment.coefficient,Law::Affine{..}){
+                b.charge(224,c)?;
+                let centre=start.mul(Range::exact(0.5)).add(end.mul(Range::exact(0.5)));
+                std::array::from_fn(|axis|Range::exact(self.ray.origin[axis]).add(Range::exact(self.ray.direction[axis]).mul(centre)))
+            }else{[Range::exact(0.);3]};
+            // The mean of an affine law along a straight segment is its
+            // exact law at the midpoint. No sampling/step bias is hidden.
+            for (k,section) in depth.iter_mut().enumerate(){*section=section.add(length.mul(segment.coefficient.at(k,point)?));}
         }
-        if depth.iter().any(|n|!n.defined){return Err("E_NUMERIC: finite accumulated native absorption".into());}
+        for range in &depth{
+            if !range.defined{return Err("E_NUMERIC: finite accumulated native absorption".into());}
+            if let Some(maximum)=self.optical{
+                let spread=Range::exact(range.high).sub(Range::exact(range.low));
+                if !spread.defined||spread.high>maximum{return Err("E_UNIDENTIFIED: independently directed affine optical depth exceeds its signed uncertainty".into());}
+            }
+        }
         Ok(depth.map(|d|libm::exp(-(d.low*0.5+d.high*0.5).max(0.))as f32))
     }
 }

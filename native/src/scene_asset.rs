@@ -78,7 +78,7 @@ struct RoughAxes{world:V3,alpha:[f32;2]}
 #[derive(Clone)]
 struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
-    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<V3>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<V3>}
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<V3>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>}
 #[derive(Clone)]
 struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value,rig:Option<Arc<dynamic::Rig>>}
 
@@ -1738,6 +1738,8 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
         "authoredNativeGgxConductor":frame.evaluated.materials.iter().any(|v|v.rough_conductor.is_some()),
         "authoredNativeAnisotropicConductor":frame.evaluated.materials.iter().any(|v|v.rough_axes.is_some()),
         "authoredNativeVolumeAbsorption":frame.evaluated.materials.iter().any(|v|v.volume_absorption.is_some()),
+        "authoredNativeWorldAffineVolumeAbsorption":frame.evaluated.materials.iter()
+            .any(|v|matches!(v.volume_absorption,Some(volume_absorption::Law::Affine{..}))),
         "posedVisibleLightTransportOnly":true,
         "work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});

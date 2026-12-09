@@ -98,10 +98,13 @@ def mechanical_schema(limits):
         "allowIdealMirrorTransport":{"type":"boolean"},
         "maximumMirrorBounces":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
         "roughReflectionSamples":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
-        "volumeAbsorption":object_schema({"schema":{"const":"asterion.native-posed-homogeneous-absorption/1"},
+        "volumeAbsorption":{"oneOf":[object_schema({
+            "schema":{"const":"asterion.native-posed-"+kind+"-absorption/1"},
             "maximumIndependentShellPairs":{"type":"integer","minimum":1,"maximum":16_777_216},
             "maximumCrossingsPerRay":{"type":"integer","minimum":2,"maximum":64},
-            "maximumPathLengthUncertaintyMetres":positive}),
+            "maximumPathLengthUncertaintyMetres":positive,
+            **({"maximumOpticalDepthUncertainty":positive} if kind=="affine" else {})})
+            for kind in ("homogeneous","affine")]},
         "diffuseEnvironment":object_schema({"schema":{"const":"asterion.native-cosine-sampled-diffuse-environment/1"},
             "worldUp":vector(3),"skyRadiance":vector(3),"groundRadiance":vector(3),
             "samples":{"type":"integer","minimum":4,"maximum":128,"maxDigits":3}})})

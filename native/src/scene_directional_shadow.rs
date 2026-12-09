@@ -777,6 +777,31 @@ mod future_directional_shadow_source{
         assert!((cam[0]-libm::exp(-0.5) as f32).abs()<1e-6);
         let inside=shadow.camera_transmission([0.25,0.125,2.],[0.,0.,1.],4.,&mut work,1<<29,&c).unwrap();
         assert!(inside.into_iter().zip(cam).all(|(a,z)|(a-z).abs()<1e-6));
+        let mut affine=mesh.clone();
+        affine["materials"][1]["nativeVolumeAbsorption"]=json!({
+            "schema":"asterion.native-world-affine-absorption-coefficient/1","inverseMetresLinearRGB":[-1.,1.5,0.],
+            "originWorldMetres":[0.,0.,0.],"gradientInverseSquareMetresLinearRGB":[[0.,0.,1.],[0.,0.,-0.5],[0.,0.,0.]]});
+        let scene_affine=NativeAsset::from_mesh(&affine,Value::Null,&budget,&c).unwrap();
+        assert!(Shadow::new(&scene_affine.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).is_err());
+        let affine_view=NativeView::from_value(&json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+            "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":8,
+                "maximumIntersectionsPerRay":8,"surfaceBiasMetres":0.,
+                "volumeAbsorption":{"schema":"asterion.native-posed-affine-absorption/1","maximumIndependentShellPairs":256,
+                    "maximumCrossingsPerRay":8,"maximumPathLengthUncertaintyMetres":1e-8,"maximumOpticalDepthUncertainty":1e-8}}}})).unwrap();
+        let mut affine_ray=Shadow::new(&scene_affine.asset,&affine_view,affine_view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
+        let light=affine_ray.visibility(&scene_affine.asset,0,[0.25,0.125,0.],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
+        // On the actual [1,3] path, integrals of z-1 and 1.5-z/2 are two and one.
+        assert!((light[0]-libm::exp(-2.)as f32).abs()<1e-6);
+        assert!((light[1]-libm::exp(-1.)as f32).abs()<1e-6);
+        let behind=affine_ray.camera_transmission([0.25,0.125,0.],[0.,0.,2.],1.,&mut work,1<<29,&c).unwrap();
+        assert!((behind[0]-libm::exp(-0.5)as f32).abs()<1e-6);
+        assert!((behind[1]-libm::exp(-0.75)as f32).abs()<1e-6);
+        let not_reached=affine_ray.camera_transmission([0.25,0.125,0.],[0.,0.,1.],0.5,&mut work,1<<29,&c).unwrap();
+        assert_eq!(not_reached,[1.;3]);
+        affine["materials"][1]["nativeVolumeAbsorption"]["inverseMetresLinearRGB"][0]=json!(-1.25);
+        let invalid=NativeAsset::from_mesh(&affine,Value::Null,&budget,&c).unwrap();
+        assert!(Shadow::new(&invalid.asset,&affine_view,affine_view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).is_err());
         let mut open=mesh;open["components"][1]["triangles"].as_array_mut().unwrap().pop();
         let invalid=NativeAsset::from_mesh(&open,Value::Null,&budget,&c).unwrap();
         assert!(Shadow::new(&invalid.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).is_err());

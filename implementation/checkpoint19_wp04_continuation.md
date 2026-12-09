@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 01:53 UTC)
+## Current source continuation (2026-12-09 02:34 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the following source additions: `12229350f0c1863e521bca2de43b4a59eb3e55a0`.
+checkpoint before the following source additions: `57a6847096c6dddfdce9529b794e2b21c3bd1e95`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -4462,3 +4462,17 @@ perfect overlapping predictions cannot hide a new-frame jump.
 The exact rational delay is bound across resumed tails and used to
 enclose both per-sample and RMS rate differences. Phase pre-roll is
 not silently counted as already published history.
+
+### Native posed spatially affine absorption
+
+The actual native camera and sampled-light rays now integrate a
+signed RGB world-affine attenuation field through closed posed
+geometry. Independently checked exact original boundary vertex
+extrema prove nonnegative absorption throughout the occupied
+region. The actual clipped segment midpoint exactly gives the
+linear field's mean; a separate accumulated optical uncertainty
+grant bounds the resulting directed integral. The authored box
+fixture compares analytical full and clipped intervals, including
+a zero boundary coefficient, and rejects a negative posed medium.
+Scattering, refraction, general heterogeneous media and viewer
+parity are not inferred.
