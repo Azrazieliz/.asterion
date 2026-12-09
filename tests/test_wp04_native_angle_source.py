@@ -36,3 +36,17 @@ def test_motion_video_measurement_uses_original_clock_not_candidate_schedules():
     assert any(node.get("name")=="motion.source.original-bytes" for node in whole)
     assert any(node.get("path")=="/completeOriginalClockObserved" for node in whole)
     assert not any(node.get("path")=="/frames/values" for node in whole)
+
+
+def test_original_motion_preflight_checks_each_row_and_keeps_one_decode_per_source_kind():
+    from asterion.knowledge_motion_native_evidence import motion_source_functions
+    entries={"geometry_decode":"geometry","video_decode":"bounded-video","json_decode":"clock","motion_observe":"trajectory"}
+    terms=motion_source_functions("creator",{"entries":entries,"reconstruction_policy":{
+        "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20}},
+        {value:value for value in entries.values()})
+    batch=list(walk(terms["motion.source.raw-batch"]["body"]))
+    assert sum(node.get("name")=="motion.source.decode" for node in batch)==1
+    assert sum(node.get("name")=="motion.source.validated-source" for node in batch)==2
+    assert any(node.get("code")=="all observations independently admit the very same exact native source and scope" for node in batch)
+    assert any(node.get("path")=="/index" for node in walk(terms["motion.source.animation"]["body"]))
+    assert any(node.get("path")=="/native/clockEvidence" for node in walk(terms["motion.source.prepare"]["body"]))

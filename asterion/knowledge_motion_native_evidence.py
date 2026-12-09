@@ -44,7 +44,7 @@ def motion_source_functions(namespace,plan,operations):
             Q("le",G(V("descriptor"),"/size"),C(policy["maximumNativeSourceBytes"])),
             Q("in",G(V("row"),"/sourceWork"),G(V("original"),"/groups",G(G(V("original"),"/provenance",{}),"/groups",[])))),
             C(True),"Ugoira-clock-original-shares-the-actual-work-and-byte-pin")),
-        ("read",Call("read_animation_original",G(V("original"),"/native/nativeResource/source"))),
+        ("read",Call("read_bounded_animation_original",G(V("original"),"/native/nativeResource/source"),C(policy["maximumNativeSourceBytes"]))),
         ("same",Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("descriptor"),"/size")),
             Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("clock"),"/sha256"))),C(True),"original-Ugoira-timing-bytes-unchanged")),
         ("value",G(invoke("json_decode",R(bytes=G(V("read"),"/bytes"))),"/value"))],
@@ -59,24 +59,32 @@ def motion_source_functions(namespace,plan,operations):
     original=L([("descriptor",G(V("source"),"/native/nativeResource/descriptor")),
         ("bounded",Require(Both(Q("eq",G(V("descriptor"),"/sha256"),G(V("source"),"/sha256")),
             Q("eq",G(V("descriptor"),"/size"),G(V("source"),"/bytes")),Q("le",G(V("descriptor"),"/size"),C(policy["maximumNativeSourceBytes"]))),C(True),"bounded-actual-Motion-source-identity")),
-        ("read",Call("read_animation_original",G(V("source"),"/native/nativeResource/source")))],
+        ("read",Call("read_bounded_animation_original",G(V("source"),"/native/nativeResource/source"),C(policy["maximumNativeSourceBytes"])))],
         Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("source"),"/bytes")),
             Q("eq",G(V("read"),"/resourcePin/sha256"),G(V("source"),"/sha256")),
             Q("eq",{"op":"bytes.sha256","value":raw},G(V("source"),"/sha256"))),raw,"unchanged-original-Motion-bytes"))
     define("original-bytes",["source"],original)
     native=G(G(V("source"),"/native",{}),"/payload",G(V("source"),"/native",{}))
-    define("decode",["row"],L([("pin",G(V("row"),"/originalMotion")),("kind",G(V("pin"),"/kind")),("source",call("root",V("row")))],
+    source_for_row=L([("source",call("root",V("row")))],
         Require(Q("in",G(V("row"),"/sourceWork"),G(V("source"),"/groups",G(G(V("source"),"/provenance",{}),"/groups",[]))),
-            T(Q("eq",V("kind"),C("native-record")),Require(Both(Q("in",G(V("row"),"/epistemic"),C(["retained-signed-native-source","prepared-native-evidence"])),
-                Q("eq",G(V("source"),"/native/nativeResource",None),C(None))),native,"inferred-observation-cannot-be-reread-as-independent-native-measurement"),
-                L([("bytes",call("original-bytes",V("source")))],
-                    T(Q("eq",V("kind"),C("animation-channel")),invoke("geometry_decode",R(bytes=V("bytes"))),
-                        Require(Q("eq",V("kind"),C("native-json")),G(invoke("json_decode",R(bytes=V("bytes"))),"/value"),
-                            "implemented-actual-Motion-original-kind")))),
-            "same-actual-source-work-for-native-Motion-measurement")))
+            V("source"),"same-actual-source-work-for-native-Motion-measurement"))
+    define("validated-source",["row"],source_for_row)
+    define("decode",["row"],L([("pin",G(V("row"),"/originalMotion")),("kind",G(V("pin"),"/kind")),
+        ("source",call("validated-source",V("row")))],
+        T(Q("eq",V("kind"),C("native-record")),Require(Both(Q("in",G(V("row"),"/epistemic"),C(["retained-signed-native-source","prepared-native-evidence"])),
+            Q("eq",G(V("source"),"/native/nativeResource",None),C(None))),native,"inferred-observation-cannot-be-reread-as-independent-native-measurement"),
+            L([("bytes",call("original-bytes",V("source")))],T(Q("eq",V("kind"),C("animation-channel")),
+                L([("decoded",invoke("geometry_decode",R(bytes=V("bytes"))))],
+                    Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("source"),"/sha256")),V("decoded"),
+                        "actual native Motion GLB decoder retained the signed original SHA")),
+                Require(Q("eq",V("kind"),C("native-json")),G(invoke("json_decode",R(bytes=V("bytes"))),"/value"),
+                    "implemented-actual-Motion-original-kind"))))))
+
 
     # Retain exact authored controls for actual source-curve sampling.
-    channel=At(G(At(G(V("decoded"),"/animations"),G(V("pin"),"/animation")),"/channels"),G(V("pin"),"/channel"))
+    authored_clip=At(Require(Q("eq",Len(V("authoredClips")),C(1)),V("authoredClips"),
+        "actual unique original conventional clip identity"),C(0))
+    channel=At(G(authored_clip,"/channels"),G(V("pin"),"/channel"))
     cubic=Q("eq",G(V("channel"),"/interpolation"),C("CUBICSPLINE"))
     tangent_index=Z("mul",V("index"),C(3))
     animation_sample=R(time=At(G(V("channel"),"/times"),V("index")),
@@ -108,7 +116,9 @@ def motion_source_functions(namespace,plan,operations):
         ],Merge(fitted,R(samples=G(V("state"),"/samples"),extraction=Merge(G(fitted,"/extraction"),R(
             angularChart=angles,actualOriginalRestRotation=G(V("selectedNode"),"/rotation"),coordinateUnits=C("rad"),
             originalQuaternionTangentsRebound=C(True))))))
-    define("animation",["row","decoded"],L([("pin",G(V("row"),"/originalMotion")),("channel",channel)],
+    define("animation",["row","decoded"],L([("pin",G(V("row"),"/originalMotion")),
+        ("authoredClips",Filter(G(V("decoded"),"/animations"),Q("eq",G(V("item"),"/index"),G(V("pin"),"/animation")))),
+        ("channel",channel)],
         Require(Both(Q("eq",G(V("channel"),"/target"),G(V("pin"),"/target")),
             Q("le",Len(G(V("channel"),"/times")),C(policy["maximumObservations"])),Q("gt",G(V("row"),"/measurementSigma"),C(0.0))),
             L([("curveSource",Merge(V("row"),R(samples=Map(Range(C(0),Len(G(V("channel"),"/times"))),animation_sample,"index"),
@@ -162,8 +172,27 @@ def motion_source_functions(namespace,plan,operations):
         Merge(V("row"),G(V("actual"),"/measurement"),R(**{key:G(V("row"),"/"+key) for key in
             ("id","system","sourceWork","partition","sourceRoots","sourceMeasurementRoot","extractorRevision","epistemic")}),R(extraction=R(kind=C("actual-original-or-signed-native-measurement"),
             sourceRoot=G(V("pin"),"/sourceRoot"),sourcePath=G(V("pin"),"/pointer"),sourceValuesRecomputed=C(True)))),"actual-attributed-native-motion-observation"))
-    prepare=L([("pin",G(V("row"),"/originalMotion")),("decoded",call("decode",V("row")))],
-        T(Q("eq",G(V("pin"),"/kind"),C("animation-channel")),call("animation",V("row"),V("decoded")),native_row))
+    define("native-row",["row","decoded"],L([("pin",G(V("row"),"/originalMotion"))],native_row))
+    raw_pin=G(V("row"),"/originalMotion")
+    define("raw-key",["row"],R(root=G(raw_pin,"/sourceRoot"),kind=G(raw_pin,"/kind")))
+    same_key=Q("eq",call("raw-key",V("row")),call("raw-key",V("first")))
+    common=R(root=G(V("source"),"/root"),sha256=G(V("source"),"/sha256",None),
+        lease=G(V("source"),"/native/nativeResource/source",None))
+    use_source=V("checkedSource")
+    same_original=R(root=G(use_source,"/root"),sha256=G(use_source,"/sha256",None),
+        lease=G(use_source,"/native/nativeResource/source",None))
+    define("raw-batch",["rows"],L([
+        ("first",At(V("rows"),C(0))),
+        ("source",call("validated-source",V("first"))),
+        ("kind",G(V("first"),"/originalMotion/kind")),
+        ("authorized",Require(All(V("rows"),L([("checkedSource",call("validated-source",V("row")))],
+            Both(same_key,Q("eq",same_original,common),T(Q("eq",V("kind"),C("native-record")),
+                Q("in",G(V("row"),"/epistemic"),C(["retained-signed-native-source","prepared-native-evidence"])),C(True)))),"row"),
+            C(True),"all observations independently admit the very same exact native source and scope")),
+        ("decoded",call("decode",V("first"))),
+    ],Map(V("rows"),T(Q("eq",V("kind"),C("animation-channel")),call("animation",V("row"),V("decoded")),
+        call("native-row",V("row"),V("decoded"))),"row")))
+
     source_matches=Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),G(V("row"),"/sourceMeasurementRoot")))
     direct=L([("sources",source_matches),("source",Require(Q("eq",Len(V("sources")),C(1)),At(V("sources"),C(0)),"one-actual-prepared-Motion-source")),
         ("matches",Filter(G(native,"/reconstructionEvidence/observations"),Q("eq",G(V("item"),"/id"),G(V("row"),"/id"))))],
@@ -189,7 +218,10 @@ def motion_source_functions(namespace,plan,operations):
         Concat(List(R(kind=C("root"),value=root)),
             Map(Filter(optional_keys,nonempty(V("item"))),R(kind=C("original-byte-identity"),value=V("item"))),
             Map(Filter(V("lineage"),nonempty(V("item"))),R(kind=C("capture-lineage"),value=V("item"))))))
-    capture_roots=List(G(V("row"),"/originalMotion/sourceRoot",G(V("row"),"/sourceMeasurementRoot",None)))
+    primary_root=G(V("row"),"/originalMotion/sourceRoot",G(V("row"),"/sourceMeasurementRoot",None))
+    capture_roots=T(Q("eq",G(V("row"),"/originalMotion/kind",None),C("video-region")),
+        L([("clock",G(call("root",V("row")),"/native/clockEvidence",None))],T(Q("eq",V("clock"),C(None)),List(primary_root),
+            List(primary_root,G(V("clock"),"/root")))),List(primary_root))
     links=Flat(Map(V("rows"),Map(Flat(Map(capture_roots,call("capture-keys",V("item")))),
         R(key=V("item"),partition=G(V("row"),"/partition"))),"row"))
     keys=Map(V("links"),G(V("item"),"/key"))
@@ -203,7 +235,13 @@ def motion_source_functions(namespace,plan,operations):
         ("videoKeys",Unique(Map(V("videos"),call("video-key",V("item"))))),
         ("videoRows",Flat(Map(V("videoKeys"),call("video-batch",Filter(V("videos"),
             Q("eq",call("video-key",V("item")),V("key")))),"key"))),
-        ("videoById",Obj(Map(V("videoRows"),List(G(V("item"),"/id"),V("item")))))],
+        ("videoById",Obj(Map(V("videoRows"),List(G(V("item"),"/id"),V("item"))))),
+        ("rawRows",Filter(V("rows"),Both(Q("ne",G(V("row"),"/originalMotion",None),C(None)),Q("eq",is_video,C(False))),"row")),
+        ("rawKeys",Unique(Map(V("rawRows"),call("raw-key",V("item"))))),
+        ("rawObserved",Flat(Map(V("rawKeys"),call("raw-batch",Filter(V("rawRows"),
+            Q("eq",call("raw-key",V("item")),V("key")))),"key"))),
+        ("originalById",Obj(Map(V("rawObserved"),List(G(V("item"),"/id"),V("item")))))],
         Call("motion.source.observe-rows",Map(V("rows"),
-            T(is_video,At(V("videoById"),G(V("row"),"/id")),T(Q("eq",G(V("row"),"/originalMotion",None),C(None)),direct,prepare)),"row"))))
+            T(is_video,At(V("videoById"),G(V("row"),"/id")),
+                T(Q("eq",G(V("row"),"/originalMotion",None),C(None)),direct,At(V("originalById"),G(V("row"),"/id")))),"row"))))
     return f
