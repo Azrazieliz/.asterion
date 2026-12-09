@@ -22430,7 +22430,7 @@
     "deferred_integration_scope": "WP09 exclusively owned by parallel conversation; await independently justified WP04 source closure."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "6c321f5859c948e0c194c9739240167572db3191",
+    "preservedSourceCheckpoint": "0022e601814009b21eadba1ab67153531c4df729",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -24159,6 +24159,36 @@
         "sha": "6c321f5859c948e0c194c9739240167572db3191",
         "scope": "Export independently reopened K01 diffuse views as bounded unlit GLB",
         "entry": "asterion/knowledge_character_surface_completion.py"
+      },
+      {
+        "sha": "ab2e84c01f4ffff74408b455641fdfc1f41b51a9",
+        "scope": "Require independent collision clearance alongside sustained contact in normal D10",
+        "entry": "asterion/owned/wp04_continuous_observation.py"
+      },
+      {
+        "sha": "0b54287b7363f3cc7752903b45052a0b106fdf78",
+        "scope": "Admit jointly simulated signed hulls through ordinary E04 spatial production",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "1457dbe120c1630815a5c58c42ce96e878cb49bf",
+        "scope": "Keep single-component E04 profiles valid while adding fleet admission",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "ef6e8905aca63da288ea12e4dc3fdef011ddcf4d",
+        "scope": "Author the ordinary E04 fleet decoder admission fixture",
+        "entry": "tests/test_wp04_spatial_liquid_fleet_contract.py"
+      },
+      {
+        "sha": "3add6dae09ae5de5852f5daa5aa93eafd9634740",
+        "scope": "Solve and recover concurrent pressure-driven hulls in one native liquid grid",
+        "entry": "native/src/owned_mechanics_fluid.rs"
+      },
+      {
+        "sha": "0022e601814009b21eadba1ab67153531c4df729",
+        "scope": "Render validated inferred hidden paint from calibrated E04 views",
+        "entry": "asterion/owned/animation_continuation_native.py"
       }
     ],
     "openDefects": [
@@ -24170,12 +24200,12 @@
       "K01: the editable inferred body now consumes actual attached geometry and fitted rest appearance without making rig completion a prerequisite. Typed correction protects measured anatomy and material coordinates and leaves the new result unqualified. E04 now consumes the exact pinned frozen native body and its diffuse without receiver fitting, separately from the independently enrolled rig route. The exact immutable native reconstruction now has a standard unlit GLB view with independently reopened geometry, bounded chart color, no cracks, and retained measured/inferred/diagnostic distinctions. General relightable and rigged conventional parity, complete independent Character population, generalized unseen topology and appearance without compatible evidence, full adaptive assembly/rig/equipment, and evaluated production competence remain open.",
       "E03: the normal measured-depth option derives fitting domains and resolution from the pinned fit cohort and can construct registered multi-component scenes without a handcrafted preset. An enrolled primary original routes measured open topology to the independent patch path without assuming the asset is watertight, and finite scene bounds limit the closed-workspace reservation. Optional captured linear RGB from the original calibrated depth lattice uses scene first hits, operative bounded joint color fitting, held-out residuals, and decoded conventional COLOR_0; unsupported areas remain diagnostic, not albedo or canon. The separate sampled optics gate independently observes layered transparency against calibrated live backdrops. General unregistered imagery, appearance under arbitrary natural light, and continuous original/GLB raster equivalence remain open.",
       "K06/E04 mechanics: shared rigid, articulated and deforming source terms are cancelled before independent moving-triangle collision qualification. A signed moving focal vertex/face seat now provides verified generalized normal reactions to the existing signed finite contact and Coulomb solve. Original-bound finite area footprints now supply overlap-constrained patch-average traction under uniquely observable simultaneous load or conservatively bound ambiguous allocation. Local pressure distributions, centers of pressure, generalized moving edge manifolds, and unrestricted automatic impulse/friction/contact discovery remain open.",
-      "E04 fluid and artwork: no new broad fluid or planar inference closure claimed in this batch; preserve the bounded complete admitted-scene rotor GLB and measured registered texture source mechanisms. Unrestricted floating/multi-body hydrodynamics and arbitrary inferred artwork under unregistered views remain open.",
-      "Acceptance source: ordinary D10 independently decodes and clocks every output frame while retaining only frozen observations; D09/D10/D15 enroll concrete measured claims through signed native independent metric exports and plan rows. D15 has a real source path from E09 fit to a privately staged, signed K06 receiver and exact read-only sampling; it still needs later-phase execution and enrolled assets. Distinguish authored workflow from executed and independently accepted product. Remaining fixtures, cohorts and G02/G06/G14/G17 empirical qualification remain open.",
+      "E04 fluid and artwork: concurrent free axial hulls in disjoint signed swept corridors now solve independent hydrostatic recoil, reciprocal drag and geometric occupancy in a shared Eulerian update, with actual renderer projection and durable per-hull phase/pressure recovery. Overlapping hull interaction, unrestricted free-body axes and whole-system hydrostatic pressure momentum and torque closure remain open. Direct artwork animation now consumes fractional affine/projective hidden-paint inference reconstructed from original conditioning and verified on a separate withheld capture before actual composition; no original authority is claimed for inferred content. Unsupported or unregistered paint and general artistic acquisition remain open.",
+      "Acceptance source: ordinary D10 independently decodes and clocks every output frame while retaining only frozen observations; D10 now requires independently measured clearance as well as persistent contact. D09/D10/D15 enroll concrete measured claims through signed native independent metric exports and plan rows. D15 has a real source path from E09 fit to a privately staged, signed K06 receiver and exact read-only sampling; it still needs later-phase execution and enrolled assets. Distinguish authored workflow from executed and independently accepted product. Remaining fixtures, cohorts and G02/G06/G14/G17 empirical qualification remain open.",
       "Acquisition and integration: K01/E03 selected originals remain exact, source/fit/heldout cohorts remain distinct, and the bound compiled mechanisms do not retrain their receivers. Full one-pass Nexus traversal competence across K01/K06/E03/E04, and final WP09 semantic integration, are not established by this batch."
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
-    "latestBatchBase": "1c3a9b0ee5477758fd4e0dd25a60eddbfab86b84",
-    "latestBatchSourceCommits": 1
+    "latestBatchBase": "3e95412c6f35351c59cd99f785c80c1ad4b1e75e",
+    "latestBatchSourceCommits": 6
   }
 }
