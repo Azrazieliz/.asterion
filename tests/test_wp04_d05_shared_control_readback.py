@@ -91,6 +91,96 @@ def native_role_check(library, pin, expected):
         return {key:pin[key] for key in ("namespace","revision","object")}
 
 
+
+def spatial_scalar(node, coordinates, velocity, time, available, depth=0):
+    """Independent finite original contact expression evaluator for the fixture."""
+    assert depth < 32 and available[0]>0
+    available[0]-=1
+    if isinstance(node,(int,float)):
+        return node
+    op=node["op"]
+    if op=="coordinate":
+        return coordinates[node["index"]]
+    if op=="velocity":
+        return velocity[node["index"]]
+    if op=="time":
+        return time
+    if op=="constant":
+        return node["value"]
+    rows=[spatial_scalar(child,coordinates,velocity,time,available,depth+1) for child in node["args"]]
+    functions={"add":lambda v:math.fsum(v),"mul":lambda v:math.prod(v),
+        "sub":lambda v:v[0]-v[1],"div":lambda v:v[0]/v[1],"neg":lambda v:-v[0],
+        "sqrt":lambda v:math.sqrt(v[0]),"sin":lambda v:math.sin(v[0]),"cos":lambda v:math.cos(v[0]),
+        "exp":lambda v:math.exp(v[0]),"atan2":lambda v:math.atan2(v[0],v[1]),
+        "cos-sqrt":lambda v:math.cos(math.sqrt(v[0])),
+        "sinc-sqrt":lambda v:math.sin(math.sqrt(v[0]))/math.sqrt(v[0]) if v[0] else 1.}
+    return functions[op](rows)
+
+
+def hermite(previous, following, duration, u):
+    p,q=previous["coordinates"],following["coordinates"]
+    v,w=previous["velocity"],following["velocity"]
+    s,t=u*u,u*u*u
+    position=[(2*t-3*s+1)*a+(t-2*s+u)*duration*b+(-2*t+3*s)*z+(t-s)*duration*c
+        for a,b,z,c in zip(p,v,q,w,strict=True)]
+    rates=[(6*s-6*u)*a/duration+(3*s-4*u+1)*b+(-6*s+6*u)*z/duration+(3*s-2*u)*c
+        for a,b,z,c in zip(p,v,q,w,strict=True)]
+    return position,rates
+
+
+def independently_observe_wrist_contact(library, case):
+    pin=case["wristContactProduction"]
+    witness=case["truth"]["wristContact"]
+    with library.open(pin["package"],**pin["openOptions"]) as session:
+        scene=_value(session,pin,"/payload/scene")
+        physical=_value(session,pin,"/payload/mechanicalResult")
+    assert physical["converged"] is True
+    key=list(map(qtime,scene["timeline"]["times"]))
+    at=qtime(witness["time"])
+    step=witness["nativeStep"]
+    assert isinstance(step,int) and 0<=step<len(key)-1
+    assert key[step]<at<key[step+1]
+    states=scene["timeline"]["coordinatePath"]["states"]
+    assert scene["timeline"]["coordinatePath"]["interpolation"]=="cubic-hermite"
+    u=(at-key[step])/(key[step+1]-key[step])
+    position,velocity=hermite(states[step],states[step+1],float(key[step+1]-key[step]),float(u))
+    source=physical["collisionGeometry"]
+    assert len(source["triangles"])<=case["maximumIndependentGeometryTriangles"]
+    assert len(source["vertices"])<=case["maximumIndependentGeometryVertices"]
+    ids=[next(i for i,row in enumerate(source["triangles"]) if row["source"]==source_id) for source_id in witness["triangles"]]
+    assert ids[0]!=ids[1] and witness["triangles"][0]["component"]!=witness["triangles"][1]["component"]
+    weights=witness["materialBarycentric"]
+    available=[case["maximumVerificationExpressionNodes"]]
+    contact=[]
+    total_radius=0.
+    for ordinal,row in zip(ids,weights,strict=True):
+        assert len(row)==3 and all(k>=0 for k in row) and sum(map(Fraction,row))==1
+        triangle=source["triangles"][ordinal]
+        total_radius+=triangle["thickness"]
+        vertex_positions=[[spatial_scalar(x,position,velocity,float(at),available)
+            for x in source["vertices"][vertex]["position"]] for vertex in triangle["vertices"]]
+        point=[math.fsum(weight*v[axis] for weight,v in zip(row,vertex_positions,strict=True)) for axis in range(3)]
+        contact.append(point)
+    close(math.dist(*contact),total_radius,witness["maximumAnchorDistanceErrorMetres"])
+    step_result=physical["frames"][step]
+    report=step_result["continuousVerification"]["geometry"]
+    (pair,)= [row for row in report["pairs"] if sorted(row["triangles"])==sorted(ids)]
+    assert pair["coverageComplete"] is True
+    movable={
+        "proved-admitted-moving-vertex-open-face-contact":"movingVertexFaceContact",
+        "proved-admitted-unique-moving-edge-crossing-contact":"movingAnchoredEdgeContact",
+        "proved-admitted-normal-only-finite-sliding-edge-contact":"normalOnlySlidingEdgeContact",
+        "proved-admitted-moving-edge-contact":"movingBoundaryContact",
+    }
+    selected=[row for row in pair["intervals"] if Fraction(row["parameter"][0])<=u<=Fraction(row["parameter"][1])
+        and row["classification"] in movable and row[movable[row["classification"]]]["admittedConstraint"]==witness["constraint"]]
+    assert selected, "The real moving wrist edge must be coupled by a signed finite-surface constraint"
+    (solved,)= [row for row in step_result["residuals"] if row["id"]==witness["constraint"]]
+    assert solved["geometricallySatisfied"] is True
+    assert abs(solved["multiplier"])>=witness["minimumAbsoluteDiscreteMultiplier"]
+    assert step_result["forceVerification"]["state"]=="converged"
+
+
 def test_d05_real_character_body_cloth_and_two_motion_files_keep_one_coupled_native_path():
     filename = os.environ.get("ASTERION_WP04_D05_SHARED_CONTROL_CASE")
     if not filename:
@@ -233,3 +323,4 @@ def test_d05_real_character_body_cloth_and_two_motion_files_keep_one_coupled_nat
         with pytest.raises(Exception,match="(?i)(contradictory.*contact|hard.*constraint.*inconsistent|conflicting.*root|clipped hard assignments.*cannot share native coordinate)"):
             session.request({"method":"nativeInvoke","operation":case["productionOperation"],"inputs":adversarial["inputs"],
                 "seed":case["seed"],"budget":case["budget"]})
+    independently_observe_wrist_contact(library,case)

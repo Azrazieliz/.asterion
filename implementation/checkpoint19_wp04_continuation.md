@@ -5411,8 +5411,8 @@ reader. A separate exact rational Bernstein projection checks the
 enrolled finite torso/cloth clearance throughout each interval. Actual
 renderer endpoint/semantic cloth pixels and a real contradictory
 third-Motion request are checked when the separately authorized
-fixture is available. The wrist-edge perturbation and real case
-enrollment still need separate evidence and execution.
+fixture is available. Real case enrollment still needs separate
+evidence and execution.
 
 Asterion's native E04 constraint integration now accepts an explicitly
 enrolled mixed inertial/viscous diagonal model. Truly zero-mass
@@ -5462,3 +5462,13 @@ actual joint identity, parent, transform and inverse-bind equality,
 not name or index alone. Authored receiver fixture checks a nontrivial
 palette remap and rejects a substituted inverse bind. Unsupported
 frames and unavailable independent materials are not fabricated.
+
+
+Future D05 now also reopens the actual nonlinear wrist contact
+case. It independently evaluates the retained cubic state and both
+finite material anchors on the named original triangles at an
+interior signed clock, checks actual physical clearance, then
+binds that pair to the active geometry and nontrivial discrete
+constraint solve. No continuous load or strength is inferred from
+a success flag or discrete multiplier. Acquisition and execution
+of the signed positive and contradictory cases remain deferred.
