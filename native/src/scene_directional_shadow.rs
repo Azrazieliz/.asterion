@@ -3,9 +3,9 @@
 //! diffuse irradiance, posed area emission and explicitly bounded
 //! reflection paths, without claiming viewer equivalence.
 use super::{cross,dot,norm,position,sample,vector3,Asset,Coord,NativeMode,NativeView,RoughAxes,V3};
-use crate::{native_geometry::{orientation_3d,Bvh,Interval,Ray},owned_inference::Budget,Result};
+use crate::{native_geometry::{orientation_2d,orientation_3d,Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
-use std::sync::atomic::AtomicBool;
+use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Debug)]
 struct Environment{up:V3,sky:V3,ground:V3,samples:usize}
@@ -123,7 +123,7 @@ impl Policy{
     }
 }
 struct Face{
-    instance:usize, triangle:usize, mirrored:bool,
+    instance:usize, triangle:usize, mirrored:bool,transmission_mates:[usize;3],
 }
 // Only an exact two-vertex hit can identify the same interface by its authored
 // topology. A rounded zero or similar depth is not proof of a shared edge.
@@ -132,33 +132,67 @@ fn interior_ray_edge(hit:&crate::native_geometry::Hit)->Option<usize>{
     (0..3).find(|&i|bounds[i]==[0.;2] && bounds[(i+1)%3][0]>0. && bounds[(i+2)%3][0]>0.)
 }
 
-#[derive(Clone,Copy)]
-struct RayEdge{face:usize,opposite:usize,front:bool}
-
-fn duplicate_interface(asset:&Asset,faces:&[Face],prior:RayEdge,current:RayEdge,
-    meter:&mut Budget,c:&AtomicBool)->Result<bool>{
-    let a=&faces[prior.face];let b=&faces[current.face];
-    if a.instance!=b.instance||prior.front!=current.front{return Ok(false);}
-    let instance=&asset.instances[a.instance];
-    if instance.face_material(a.triangle)!=instance.face_material(b.triangle){return Ok(false);}
-    let geometry=&instance.geometry;
-    let ta=geometry.triangles[a.triangle];let tb=geometry.triangles[b.triangle];
-    let u=ta[(prior.opposite+1)%3];let v=ta[(prior.opposite+2)%3];
-    if u!=tb[(current.opposite+2)%3]||v!=tb[(current.opposite+1)%3]{return Ok(false);}
-    let [p,q,r]=ta.map(|i|position(instance.world,geometry.positions[i as usize]).map(f64::from));
-    let s=position(instance.world,geometry.positions[tb[current.opposite] as usize]).map(f64::from);
-    if !orientation_3d([p,q,r,s],meter,c)?.is_eq(){return Ok(false);}
-    // Nonmanifold/coincident authored surfaces don't get silently collapsed.
-    // Charge the actual topology walk only when a matched seam is encountered.
-    let mut incidence=0;
-    for triangle in &geometry.triangles{
-        meter.charge(8,c)?;
-        if triangle.contains(&u)&&triangle.contains(&v){
-            incidence+=1;
-            if incidence>2{return Ok(false);}
+// Bind exact seams once per posed transmitting instance. Nontransmitting
+// facets still contribute incidence, so a third facet cannot be ignored.
+fn bind_transmission_mates(instance:&super::Instance,asset:&Asset,faces:&mut [Face],first:usize,
+    meter:&mut Budget,c:&AtomicBool)->Result<()>{
+    meter.with_live_scope(|meter|{
+        let mut incidences=BTreeMap::<[u32;2],(usize,[(usize,usize);2])>::new();
+        let geometry=&instance.geometry;
+        let entries=geometry.triangles.len().checked_mul(3).ok_or("E_LIMIT: transmitting surface edge count")?;
+        let comparisons=u64::from(usize::BITS-entries.leading_zeros())*32;
+        let key=|row:[u32;3],opposite:usize|{
+            let a=row[(opposite+1)%3];let b=row[(opposite+2)%3];
+            [a.min(b),a.max(b)]
+        };
+        for (i,&row) in geometry.triangles.iter().enumerate(){
+            meter.charge(48,c)?;
+            let material=&asset.materials[instance.face_material(i)];
+            if !(material.blend||material.ray_transmission.is_some()){continue;}
+            for opposite in 0..3{
+                meter.charge(comparisons,c)?;
+                let edge=key(row,opposite);
+                if let std::collections::btree_map::Entry::Vacant(entry)=incidences.entry(edge){
+                    meter.reserve(128)?;
+                    entry.insert((0,[(0,0);2]));
+                }
+            }
         }
-    }
-    Ok(incidence==2)
+        if incidences.is_empty(){return Ok(());}
+        for (i,&row) in geometry.triangles.iter().enumerate(){
+            meter.charge(96,c)?;
+            for opposite in 0..3{
+                meter.charge(comparisons,c)?;
+                if let Some((count,owners))=incidences.get_mut(&key(row,opposite)){
+                    if *count<2{owners[*count]=(i,opposite);}
+                    *count=(*count).saturating_add(1).min(3);
+                }
+            }
+        }
+        for (count,[(a,ia),(b,ib)]) in incidences.into_values(){
+            meter.charge(48,c)?;
+            if count!=2||a==b||instance.face_material(a)!=instance.face_material(b){continue;}
+            let u=geometry.triangles[a];let v=geometry.triangles[b];
+            if u[(ia+1)%3]!=v[(ib+2)%3]||u[(ia+2)%3]!=v[(ib+1)%3]{continue;}
+            let world=|i:u32|position(instance.world,geometry.positions[i as usize]).map(f64::from);
+            let p=world(u[(ia+1)%3]);let q=world(u[(ia+2)%3]);
+            let r=world(u[ia]);let s=world(v[ib]);
+            if !orientation_3d([p,q,r,s],meter,c)?.is_eq(){continue;}
+            let mut opposite_sides=false;
+            for axis in 0..3{
+                let project=|point:[f64;3]|[point[(axis+1)%3],point[(axis+2)%3]];
+                let a=orientation_2d([p,q,r].map(project),meter,c)?;
+                if a.is_eq(){continue;}
+                let b=orientation_2d([p,q,s].map(project),meter,c)?;
+                opposite_sides=b==a.reverse();break;
+            }
+            if opposite_sides{
+                faces[a].transmission_mates[ia]=first+b;
+                faces[b].transmission_mates[ib]=first+a;
+            }
+        }
+        Ok(())
+    })
 }
 
 #[derive(Clone,Copy)]
@@ -227,6 +261,7 @@ impl Shadow{
             .ok_or("E_LIMIT: retained posed shadow primitive references")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(extent)?;
         for (i,instance) in asset.instances.iter().enumerate().filter(|(_,i)|view.includes(i)){
+            let first=faces.len();
             let mirrored=if policy.emissive_area||policy.reflection_samples!=0||policy.ideal_mirror||policy.rough_samples!=0{
                 let w=instance.world;
                 let column=|i:usize|[w[i][0],w[i][1],w[i][2]].map(f64::from);
@@ -249,7 +284,10 @@ impl Shadow{
                 if material.blend&&!policy.alpha_transmission&&material.ray_transmission.is_none(){
                     return Err("E_SCOPE: blended shadow surfaces need an actual typed transmission law".into());
                 }
-                faces.push(Face{instance:i,triangle,mirrored});
+                faces.push(Face{instance:i,triangle,mirrored,transmission_mates:[usize::MAX;3]});
+            }
+            if policy.alpha_transmission||policy.rgb_transmission{
+                bind_transmission_mates(instance,asset,&mut faces[first..],first,&mut meter,c)?;
             }
         }
         let tree=Bvh::build(faces.len(),8,|i|{
@@ -573,14 +611,11 @@ impl Shadow{
         let before=self.meter.work;
         self.meter.max_work=before.checked_add(limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: directional shadow fragment work")?)
             .ok_or("E_LIMIT: aggregate directional shadow work")?;
-        let baseline=self.meter.live_bytes;
         let result=(||->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
             self.meter.charge(32,c)?;
             self.rays=self.rays.checked_add(1).filter(|n|*n<=self.policy.maximum_rays)
                 .ok_or("E_RESOURCE_EXHAUSTED: actual native directional shadow ray count")?;
             let mut excluded=[usize::MAX;65];excluded[0]=receiver;let mut used=1usize;
-            let mut edges=[None;64];let mut edge_count=0usize;
-            self.meter.reserve(u64::try_from(std::mem::size_of_val(&edges))?)?;
             let mut transmittance=[1f32;3];
             let mut emission=[0f64;3];
             let mut bounce=None;
@@ -591,22 +626,15 @@ impl Shadow{
                 self.hits=self.hits.checked_add(1).ok_or("E_LIMIT: retained actual transport hit count")?;
                 let source=&self.faces[hit.index];let instance=&asset.instances[source.instance];
                 let material=&asset.materials[instance.face_material(source.triangle)];
+                let duplicate=if material.blend||material.ray_transmission.is_some(){
+                    interior_ray_edge(&hit).is_some_and(|opposite|{
+                        let mate=source.transmission_mates[opposite];
+                        mate!=usize::MAX&&mate!=receiver&&excluded[..used].binary_search(&mate).is_ok()
+                    })
+                }else{false};
                 let at=excluded[..used].binary_search(&hit.index).err().ok_or("E_INVARIANT: duplicate actual shadow exclusion")?;
                 excluded.copy_within(at..used,at+1);excluded[at]=hit.index;used+=1;
-                if material.blend||material.ray_transmission.is_some(){
-                    if let Some(opposite)=interior_ray_edge(&hit){
-                        let edge=RayEdge{face:hit.index,opposite,front:hit.front_facing};
-                        let mut duplicate=false;
-                        for prior in edges[..edge_count].iter().flatten().copied(){
-                            self.meter.charge(24,c)?;
-                            if duplicate_interface(asset,&self.faces,prior,edge,&mut self.meter,c)?{
-                                duplicate=true;break;
-                            }
-                        }
-                        if duplicate{continue;}
-                        edges[edge_count]=Some(edge);edge_count+=1;
-                    }
-                }
+                if duplicate{continue;}
                 let g=&instance.geometry;
                 let vertices=g.triangles[source.triangle].map(|i|i as usize);
                 let weights=hit.barycentric.map(|w|w as f32);
@@ -670,7 +698,6 @@ impl Shadow{
             let more=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
             if more.is_none(){Ok((transmittance,emission,bounce))}else{Err("E_RESOURCE_EXHAUSTED: actual transparent occluder chain exceeds shadow grant".into())}
         })();
-        self.meter.release(self.meter.live_bytes.saturating_sub(baseline));
         *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native shadow comparisons")?;
         result
     }
@@ -700,6 +727,26 @@ mod future_directional_shadow_source{
         assert_eq!(at_seam,[0.25,0.0625,1.]);
         assert_eq!(beside,at_seam);
         assert_eq!(shadow.observation().hits,6);
+    }
+
+    #[test]
+    fn overlapping_or_nonmanifold_original_surfaces_do_not_receive_a_planar_seam_mate(){
+        let c=AtomicBool::new(false);let mut work=0;
+        let view=NativeView::from_value(&json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+            "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":3,
+                "maximumIntersectionsPerRay":6,"surfaceBiasMetres":0.,"allowRGBSurfaceTransmission":true}}})).unwrap();
+        for (vertices,triangles) in [
+            (json!([[0.,0.,1.],[1.,0.,1.],[0.,1.,1.],[0.25,0.25,1.]]),json!([[0,1,2],[1,0,3]])),
+            (json!([[0.,0.,1.],[1.,0.,1.],[0.,1.,1.],[0.,-1.,1.],[0.,1.,2.]]),json!([[0,1,2],[1,0,3],[1,0,4]])),
+        ]{
+            let mesh=json!({"components":[{"id":"transmitting-original","vertices":vertices,"triangles":triangles,"material":0}],
+                "materials":[{"nativeRayTransmission":{"schema":"asterion.native-rgb-surface-light-transmission/1",
+                    "linearRGB":[0.5,0.25,1.]}}]});
+            let asset=NativeAsset::from_mesh(&mesh,Value::Null,&RenderBudget::default(),&c).unwrap();
+            let shadow=Shadow::new(&asset.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
+            assert!(shadow.faces.iter().all(|f|f.transmission_mates==[usize::MAX;3]));
+        }
     }
 
     #[test]

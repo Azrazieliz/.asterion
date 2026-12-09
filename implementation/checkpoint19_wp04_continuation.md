@@ -4093,3 +4093,11 @@ keep their original domain. The future fixture checks exact authority
 reopening and rejects altered rational evidence with unchanged
 display coordinates; pixel residuals still measure the presented
 geometry under the existing original-registration policy.
+
+The transmitting seam proof now runs once per actual posed instance,
+under metered topology preparation. Each ray uses the resulting
+indexed mate instead of walking original geometry repeatedly.
+Exact opposite-side tests reject overlapping faces even where their
+indices share a reversed edge; complete incidence excludes a third
+nontransmitting or transmitting facet alike. Future negative source
+preserves both independently authored overlapping layers.
