@@ -1153,7 +1153,7 @@ struct AxialCrossedEdges<'a>{
 }
 pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::cartesian_face_slide::Chart,path:&Path<'_>,
     time:f64,limits:[usize;2],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Value)>>{
-    if chart.body_rotation_axis.is_some()||chart.body_local_rotor_axis.is_some(){return Ok(None);}
+    if chart.independent_body()||chart.body_local_rotor_axis.is_some(){return Ok(None);}
     let carrier=if chart.material_carrier(){
         Some(super::rotating_face::Carrier::read(points,chart,0,0,program,b,c)?)
     }else{None};
@@ -2251,11 +2251,11 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                             if !all_defined(&world_a)||!all_defined(&world_z){return Ok(None);}
                                             let Some((carrier,model))=rotating_original.as_ref()else{return Ok(None);};
                                             let Some((normal,rate,independent,rotor))=carrier.observe(chart,&state,b,c,program)?else{return Ok(None);};
-                                            if independent.is_some()!=chart.body_rotation_axis.is_some()||
+                                            if independent.is_some()!=chart.independent_body()||
                                                 rotor.is_some()!=chart.body_local_rotor_axis.is_some(){return Ok(None);}
                                             let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok(None);};
                                             Ok(witness(&cell,model,independent.map(|value|value.0),b)?
-                                                .map(|result|(result,Some((scope,normal,rate,chart.body_rotation_axis.zip(independent),chart.body_local_rotor_axis.zip(rotor))))))
+                                                .map(|result|(result,Some((scope,normal,rate,chart.independent_body_scope().zip(independent),chart.body_local_rotor_axis.zip(rotor))))))
                                         }else if let (Some(cell),Some(Some(model)))=(relative_cell.as_ref(),paired_source.as_ref()){
                                             Ok(witness(cell,model,None,b)?.map(|result|(result,None)))
                                         }else{Ok(None)}
@@ -2782,8 +2782,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let rotating_material=rotating_face_frame.map(|(axes,normal,rate,body,rotor)|json!({"rotationAndLocalNormalAxes":axes,
             "signedWorldUnitNormalBounds":normal.map(|v|[v.low,v.high]),"angleRateRadiansPerSecond":rate.map(|r|[r.low,r.high]),
             "originalPrescribedProperSpatialCarrier":axes[0].is_none(),
-            "independentWorldBodyRotationAxis":body.map(|value|value.0),
-            "independentBodyAngleRateRadiansPerSecond":body.map(|(_,(_,value,_))|[value.low,value.high]),
+            "independentWorldBodyRotationAxis":body.and_then(|value|value.0),
+            "originalIndependentPrescribedProperSpatialBody":body.is_some_and(|value|value.0.is_none()),
+            "independentBodyAngleRateRadiansPerSecond":body.and_then(|(_,(_,value,_))|value).map(|rate|[rate.low,rate.high]),
             "actualIndependentBodyCornerNormalGapMetres":body.map(|(_, (margins,_,_))|margins.map(|v|[v.low,v.high])),
             "actualIndependentBodyMaterialAnchorMetres":body.map(|(_,(_,_,anchor))|anchor),
             "bodyLocalRotorAxis":rotor.map(|value|value.0),
@@ -3085,7 +3086,7 @@ fn automatic_focal_gap_authorized(program:&Value,lanes:&[TimedLaw<'_>])->bool{
     let Some(ids)=program["continuous"]["forceBalance"]["automaticFiniteFocalSelection"]["constraints"].as_array()else{return false;};
     !lanes.is_empty()&&lanes.len()<=2&&lanes.iter().all(|entry|entry.range==[0.,1.]&&
         entry.law.transition_endpoint.is_some()&&entry.law.moving_cartesian_face.is_some_and(|chart|
-            !chart.material_carrier()&&chart.body_rotation_axis.is_none()&&chart.body_local_rotor_axis.is_none())&&
+            !chart.material_carrier()&&!chart.independent_body()&&chart.body_local_rotor_axis.is_none())&&
         ids.iter().any(|id|id.as_str()==Some(entry.law.id)))&&
         (lanes.len()==1||lanes[0].law.transition_endpoint!=lanes[1].law.transition_endpoint)
 }
@@ -3591,7 +3592,8 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         if let Some(axis)=rotation{
             let rate=rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual carrier angle rate bounds")?;
             if axis>=3||real(&rate[0])?>real(&rate[1])?||frame["originalPrescribedProperSpatialCarrier"]==true{return Ok(false);}
-        }else if !rate.is_null()||frame["originalPrescribedProperSpatialCarrier"]!=true||kind!=Some(FINITE_ROTATING_FACE_SLIDE_KIND){
+        }else if !rate.is_null()||frame["originalPrescribedProperSpatialCarrier"]!=true||
+            !matches!(kind,Some(FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND)){
             return Ok(false);
         }
         for value in world{
@@ -3601,20 +3603,24 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
         let body_rate=&frame["independentBodyAngleRateRadiansPerSecond"];
         let body_margins=&frame["actualIndependentBodyCornerNormalGapMetres"];
         let body_anchor=&frame["actualIndependentBodyMaterialAnchorMetres"];
+        let spatial_body=frame["originalIndependentPrescribedProperSpatialBody"]==true;
         if kind==Some(FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND){
-            if size(body)?>=3{return Ok(false);}
             let anchor=body_anchor.as_array().filter(|v|v.len()==3).ok_or("E_INVARIANT: signed independent rotating body's actual material anchor")?;
             for coordinate in anchor{real(coordinate)?;}
-            let interval=body_rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: independently rotating body's angular velocity witness")?;
-            let (lo,hi)=(real(&interval[0])?,real(&interval[1])?);
-            if lo>hi{return Ok(false);}
+            if spatial_body{
+                if rotation.is_some()||!body.is_null()||!body_rate.is_null(){return Ok(false);}
+            }else{
+                if size(body)?>=3||rotation.is_none(){return Ok(false);}
+                let interval=body_rate.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: independently rotating body's angular velocity witness")?;
+                if real(&interval[0])?>real(&interval[1])?{return Ok(false);}
+            }
             let gaps=body_margins.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual independently rotating body non-focal clearance")?;
             for bound in gaps{
                 if bound.as_array().is_none_or(|row|row.len()!=2)||real(&bound[0])?<=0.||real(&bound[1])?<real(&bound[0])?{
                     return Ok(false);
                 }
             }
-        }else if !body.is_null()||!body_rate.is_null()||!body_margins.is_null()||!body_anchor.is_null(){return Ok(false);}
+        }else if spatial_body||!body.is_null()||!body_rate.is_null()||!body_margins.is_null()||!body_anchor.is_null(){return Ok(false);}
         let rotor=&frame["bodyLocalRotorAxis"];
         let rotor_rate=&frame["actualRotorAngularRateRadiansPerSecond"];
         let rotor_anchor=&frame["actualRotorAnchorFromAxisOriginMetres"];

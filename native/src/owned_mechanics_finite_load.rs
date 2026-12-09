@@ -3,7 +3,7 @@
 //! produced by the native collision verifier on this same retained path.
 use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
-pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub cartesian_face_weights:Option<[Range;3]>,pub deforming_edge_weights:Option<[Range;2]>,pub fixed_world_normal_direction:Option<[f64;3]>,pub rotating_scope:Option<[Option<usize>;2]>,pub independent_body_rotation:Option<usize>,pub body_local_rotor:Option<usize>,pub bearing_area:Option<[f64;2]>}
+pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub cartesian_face_weights:Option<[Range;3]>,pub deforming_edge_weights:Option<[Range;2]>,pub fixed_world_normal_direction:Option<[f64;3]>,pub rotating_scope:Option<[Option<usize>;2]>,pub independent_body_rotation:Option<Option<usize>>,pub body_local_rotor:Option<usize>,pub bearing_area:Option<[f64;2]>}
 impl Seat<'_>{
     pub fn focal_gradient(&self,index:usize,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
         let Some(column)=self.focal_normal_gradient else{return Ok(None);};
@@ -119,7 +119,8 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                     Some([(!axes[0].is_null()).then(||size(&axes[0])).transpose()?,Some(size(&axes[1])?)])
                 }else{None};
                 let independent_body_rotation=if kind==super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND{
-                    Some(size(&proof["actualCoRotatingMaterialFrame"]["independentWorldBodyRotationAxis"])?)
+                    let axis=&proof["actualCoRotatingMaterialFrame"]["independentWorldBodyRotationAxis"];
+                    Some((!axis.is_null()).then(||size(axis)).transpose()?)
                 }else{None};
                 let body_local_rotor=if kind==super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND{
                     Some(size(&proof["actualCoRotatingMaterialFrame"]["bodyLocalRotorAxis"])?)

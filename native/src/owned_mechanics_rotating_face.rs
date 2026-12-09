@@ -14,12 +14,12 @@ pub(super) struct Carrier<'a>{
     rotor:Option<LocalRotor<'a>>,
 }
 #[derive(Clone,Copy)]
-struct IndependentBody<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],offsets:[[&'a Value;3];3],focal:usize,anchor:[f64;3]}
+struct IndependentBody<'a>{angle:Option<&'a Value>,matrix:[[&'a Value;3];3],offsets:[[&'a Value;3];3],focal:usize,anchor:[f64;3]}
 #[derive(Clone,Copy)]
 struct ImpactAxialBody<'a>{angle:&'a Value,axial_terms:[[&'a Value;2];6]}
 #[derive(Clone,Copy)]
 struct LocalRotor<'a>{angle:&'a Value,matrix:[[&'a Value;3];3],anchor:[f64;3]}
-type MotionBounds=([Range;3],Option<Range>,Option<([Range;2],Range,[f64;3])>,Option<([Range;2],Range,[f64;3])>);
+type MotionBounds=([Range;3],Option<Range>,Option<([Range;2],Option<Range>,[f64;3])>,Option<([Range;2],Range,[f64;3])>);
 type Parts<'a>=([[&'a Value;3];3],[&'a Value;3],[&'a Value;3]);
 
 fn parts<'a>(point:[&'a Value;3],b:&mut Budget,c:&AtomicBool)->Result<Parts<'a>>{
@@ -68,6 +68,16 @@ fn valid_angle(angle:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     }
     Ok(())
 }
+fn valid_spatial(matrix:[[&Value;3];3],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let limits=[super::size(&program["maximumExpressionDepth"])?,super::size(&program["maximumExpressionNodes"])?];
+    let mut count=0;
+    for term in matrix.iter().flatten(){
+        if !prescribed(term,0,limits,&mut count,b,c)?{
+            return Err("E_SCOPE: proper 3D material orientation must be prescribed, independent of solved coordinates and velocities".into());
+        }
+    }
+    Ok(())
+}
 fn literal_zero(term:&Value)->bool{
     if term["op"]=="constant"{term["value"].as_f64()==Some(0.)}else{term.as_f64()==Some(0.)}
 }
@@ -112,13 +122,7 @@ impl<'a> Carrier<'a>{
             valid_angle(value,program,b,c)?;
             Some(value)
         }else if chart.proper_spatial(){
-            let limits=[super::size(&program["maximumExpressionDepth"])?,super::size(&program["maximumExpressionNodes"])?];
-            let mut count=0;
-            for term in matrix.iter().flatten(){
-                if !prescribed(term,0,limits,&mut count,b,c)?{
-                    return Err("E_SCOPE: proper 3D material carrier must be prescribed, independent of every solved coordinate and velocity".into());
-                }
-            }
+            valid_spatial(matrix,program,b,c)?;
             None
         }else{return Err("E_BINDING: actual moving support needs a proper carrier".into());};
         let mut locals=[first;6];
@@ -152,7 +156,7 @@ impl<'a> Carrier<'a>{
             return Ok(Self{locals:points,matrix,angle,body:None,rotor:None,
                 impact_axial_body:Some(ImpactAxialBody{angle:body_angle,axial_terms})});
         }
-        let body=if let Some(body_axis)=chart.body_rotation_axis{
+        let body=if chart.independent_body(){
             // T_body is the actual moving focal point P expressed in the
             // actual support pose. Its original transform is not inferred
             // from a sampled point, and its actual material coordinate is
@@ -164,9 +168,13 @@ impl<'a> Carrier<'a>{
             if !equal_frame(matrix,shift,pivot_matrix,pivot_shift,b,c)?{
                 return Err("E_BINDING: actual body pivot must be bound to the support's original proper coordinate transform".into());
             }
-            let body_angle=super::collision::exact_contact_rotation_angle(body_matrix,body_axis,b,c)?
-                .ok_or("E_BINDING: actual body needs its own proper world rotation")?;
-            valid_angle(body_angle,program,b,c)?;
+            let body_angle=if let Some(body_axis)=chart.body_rotation_axis{
+                let value=super::collision::exact_contact_rotation_angle(body_matrix,body_axis,b,c)?
+                    .ok_or("E_BINDING: actual body needs its own proper world rotation")?;
+                valid_angle(value,program,b,c)?;Some(value)
+            }else if chart.independent_spatial_body(){
+                valid_spatial(body_matrix,program,b,c)?;None
+            }else{return Err("E_BINDING: actual independent body needs its own independently signed proper orientation".into());};
             let mut offsets=[offset;3];
             for k in 0..3{
                 let (other,delta,actual)=parts(points[point+k],b,c)?;
@@ -298,12 +306,18 @@ impl<'a> Carrier<'a>{
             if !normal[i].defined{return Ok(None);}
         }
         let independent=if let Some(body)=self.body{
-            let (body_angle,body_rate)=interval::evaluate_with_rate(body.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
             // Nonfocal clearance depends on the proper orientations and
             // actual original offsets, not on the sign of either angle
             // rate or their difference. An independent body may momentarily
             // match the carrier rate without becoming the same rigid body.
-            if !body_angle.defined||!body_rate.defined{return Ok(None);}
+            let body_rate=if let Some(source)=body.angle{
+                let (angle,rate)=interval::evaluate_with_rate(source,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+                if !angle.defined||!rate.defined{return Ok(None);}
+                Some(rate)
+            }else{
+                if !super::collision::proper_contact_rotation(body.matrix,state,program,b,c)?{return Ok(None);}
+                None
+            };
             let mut angles=[[Range::exact(0.);3];3];
             for (i,row) in body.matrix.iter().enumerate(){for (j,term) in row.iter().enumerate(){
                 angles[i][j]=interval::evaluate(term,state,program,b,c)?;

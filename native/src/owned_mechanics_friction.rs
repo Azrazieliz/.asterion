@@ -65,7 +65,7 @@ pub(in crate::owned_mechanics) fn dependencies(e:&Value,limits:[usize;2],depth:u
 pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geometry:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if let Some(chart)=super::cartesian_face_slide::chart(source)?{
         let allowed=if chart.body_local_rotor_axis.is_some(){program["frictionSolve"]["allowOffPivotRotorFaceTransport"]==true}
-            else if chart.body_rotation_axis.is_some(){program["frictionSolve"]["allowIndependentRotatingFaceTransport"]==true}
+            else if chart.independent_body(){program["frictionSolve"]["allowIndependentRotatingFaceTransport"]==true}
             else if chart.material_carrier(){program["frictionSolve"]["allowCoRotatingFaceTransport"]==true}
             else if chart.direction.is_some(){program["frictionSolve"]["allowMovingFixedNormalFaceTransport"]==true}
             else{program["frictionSolve"]["allowMovingCartesianFaceTransport"]==true};
@@ -621,7 +621,9 @@ fn proper_spatial_seat_covers_path(id:&Value,geometry:Option<&Value>,b:&mut Budg
         for cell in cells{
             b.charge(24,c)?;
             let finite=&cell["exactFiniteLoadSupport"];
-            if &finite["constraint"]!=id||finite["kind"]!=super::collision::FINITE_ROTATING_FACE_SLIDE_KIND||
+            if &finite["constraint"]!=id||
+                !matches!(finite["kind"].as_str(),Some(super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
+                    super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND))||
                 finite["actualCoRotatingMaterialFrame"]["originalPrescribedProperSpatialCarrier"]!=true{break;}
             let bounds=cell["parameter"].as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual certified spatial seat clock")?;
             let [lo,hi]=[real(&bounds[0])?,real(&bounds[1])?];
