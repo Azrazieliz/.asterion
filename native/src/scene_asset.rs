@@ -16,6 +16,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_directional_shadow.rs"]mod directional_shadow;
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
 #[path="scene_volume_acquisition.rs"]pub(crate) mod volume_acquisition;
+#[path="scene_anisotropic_acquisition.rs"]pub(crate) mod anisotropic_acquisition;
 #[path="scene_thin_optical_acquisition.rs"]pub(crate) mod thin_optical_acquisition;
 #[path="scene_lambertian.rs"]mod lambertian;
 pub(crate) fn portable_native_texture_parameters(value:&Value)->Result<(Value,Value)>{
@@ -1964,6 +1965,24 @@ impl NativeAsset{
             description["measuredNativeVolumePreview"]=json!({"ambient":preview["ambient"],"directional":preview["directional"],
                 "exposure":preview["exposure"],"toneMap":preview["toneMap"],"directionalShadow":shadow.value()});
         }
+        if let Some(measured)=value.pointer("/extras/asterionMeasuredDirectionalConductor"){
+            let target=measured["component"].as_str().ok_or("E_BINDING: measured conductor component")?;
+            let mut instances_matching=parts.iter().zip(&instances).filter(|(part,_)|part["id"].as_str()==Some(target));
+            let (_,part)=instances_matching.next().ok_or("E_BINDING: measured conductor preview needs the actual optical component")?;
+            let tangent=vector3(&measured["actualUvTangentWorld"])?;
+            let f0=vector3(&measured["normalFresnelLinearRgb"])?;
+            let alpha=serde_json::from_value::<[f32;2]>(measured["alpha"].clone())?;
+            if measured["schema"]!="asterion.observed-native-directional-conductor/1"||measured["nativeRenderedOriginalRadianceVerified"]!=true||
+                instances_matching.next().is_some()||part.geometry.triangles.iter().enumerate().any(|(face,_)|{
+                    let m=&materials[part.face_material(face)];
+                    m.rough_conductor!=Some(f0)||m.rough_axes.is_none_or(|p|p.world!=tangent||p.alpha!=alpha)
+                }){
+                return Err("E_BINDING: actual independently observed native conductor axes must agree at preview".into());
+            }
+            let light=&measured["renderLighting"];NativeLighting::from_value(light)?;
+            directional_shadow::Policy::read(&light["directionalShadow"])?;
+            description["measuredNativeConductorPreview"]=light.clone();
+        }
         Ok(Self{asset:Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig}),source})
     }
     pub fn load(raw:&[u8],descriptor:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
@@ -2014,6 +2033,8 @@ impl NativeAsset{
         let light_source=&self.asset.description["portableDirectionalLighting"];
         let measured_volume=&self.asset.description["measuredNativeVolumePreview"];
         let use_measured_volume=!view.legacy&&view.directional_shadow.is_none()&&measured_volume.is_object();
+        let measured_conductor=&self.asset.description["measuredNativeConductorPreview"];
+        let use_measured_conductor=!view.legacy&&view.directional_shadow.is_none()&&measured_conductor.is_object();
         let camera_source=&self.asset.description["portableProductionCamera"];
         let use_lighting=!view.lighting_explicit&&!light_source.is_null();
         // Preserve the actual recorded frustum. A differently shaped
@@ -2026,12 +2047,16 @@ impl NativeAsset{
         let mut camera_work=0u64;
         let mut lighting_work=0u64;
         let mut view_budget=budget.clone();
-        let (view,mut fragment_cost)=if use_lighting||use_camera||use_measured_volume{
+        let (view,mut fragment_cost)=if use_lighting||use_camera||use_measured_volume||use_measured_conductor{
             let mut effective=view.clone();
             if use_measured_volume{
                 if !view.lighting_explicit{effective.lighting=NativeLighting::from_value(measured_volume)?;}
                 effective.directional_shadow=Some(directional_shadow::Policy::read(&measured_volume["directionalShadow"])?);
                 if effective.background.is_none(){effective.background=Some([220,220,220,255]);}
+            }
+            if use_measured_conductor{
+                if !view.lighting_explicit{effective.lighting=NativeLighting::from_value(measured_conductor)?;}
+                effective.directional_shadow=Some(directional_shadow::Policy::read(&measured_conductor["directionalShadow"])?);
             }
             if use_camera{
                 let mut camera=NativeCamera::from_value(&camera_source["camera"])?;

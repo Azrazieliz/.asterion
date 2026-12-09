@@ -1780,6 +1780,26 @@ class ExecutableNativeConstructor:
                         "nativeRoles":["sheetOriginals"]}],
                     "parameterControls":[],"inputDefaults":sheet_defaults,"hideInstruction":True,"nativeStateRetained":True},
                     role="executable.production")
+                conductor_operation="produce/measured-uv-conductor/"+label
+                conductor_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"conductorOriginals":[]}}
+                conductor_contract=contract(conductor_operation,["revision","seed",*conductor_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                conductor_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":conductor_operation,"kind":"native-measured-uv-conductor",
+                    "output_title":"Measured brushed material","entries":{},"mode":"deterministic",
+                    "input_defaults":conductor_defaults,"contract":conductor_contract,
+                    "maximum_absorption_originals":min(32,max(4,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-uv-conductor/"+label,"owned:production-interface",{
+                    "title":"Measured brushed material",
+                    "description":"Recover both directional widths from independent metered originals and a retained metric UV coupon.",
+                    "actions":{"produce":{"operation":conductor_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover brushed material"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"conductorOriginals",
+                        "label":"Original angular material calibrations","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["conductorOriginals"]}],"parameterControls":[],"inputDefaults":conductor_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
                 from .geometry_axis_assembly_native import enrolled_axis_assemblies
                 axis_assembly="produce/axis-assembly/"+label
                 axis_defaults={**base,"kind":"native-editable-axis-assembly",
