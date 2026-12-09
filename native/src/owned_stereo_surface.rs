@@ -29,10 +29,10 @@ impl Camera{
         let row=v.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: actual calibrated perspective projection rows")?;
         let rows=[finite_row::<4>(&row[0])?,finite_row::<4>(&row[1])?,finite_row::<4>(&row[2])?];
         let left=rows.map(|r|[r[0],r[1],r[2]]);
-        if (length(left[2])-1.).abs()>1.e-7{return Err("E_EVIDENCE: original camera denominator must measure metres".into());}
+        if (length(left[2])-1.).abs()>1.0e-7{return Err("E_EVIDENCE: original camera denominator must measure metres".into());}
         let a=cross(left[1],left[2]);let b=cross(left[2],left[0]);let c=cross(left[0],left[1]);let determinant=dot(left[0],a);
         let magnitude=left.into_iter().map(length).product::<f64>();
-        if !determinant.is_finite()||determinant.abs()<=1.e-12*magnitude{return Err("E_EVIDENCE: original pinhole camera basis is singular".into());}
+        if !determinant.is_finite()||determinant.abs()<=1.0e-12*magnitude{return Err("E_EVIDENCE: original pinhole camera basis is singular".into());}
         let inverse=std::array::from_fn(|i|[a[i]/determinant,b[i]/determinant,c[i]/determinant]);
         let right=rows.map(|r|r[3]);let origin=inverse.map(|r|-dot(r,right));
         if origin.iter().any(|n|!n.is_finite()){return Err("E_NUMERIC: original camera origin".into());}
@@ -214,7 +214,7 @@ fn triangle_contact(face:[usize;3],observed:&[Option<Sample>],a:View<'_>,z:View<
     let (near,far)=points.iter().fold((f64::INFINITY,0f64),|(low,high),p|(low.min(p.metric_depth),high.max(p.metric_depth)));
     if !extent.is_finite()||extent>p.edge||far>p.depth_ratio*near{return Ok(None);}
     let mut normal=cross(sub(y.position,x.position),sub(z_.position,x.position));
-    if length(normal)<=1.e-16{return Ok(None);}
+    if length(normal)<=1.0e-16{return Ok(None);}
     let support=points.iter().fold((1u16<<MAX_STEREO_VIEWS)-1,|acc,point|acc&point.support.iter().enumerate()
         .fold(0u16,|bits,(i,v)|bits|((v.is_some() as u16)<<i)));
     if (support.count_ones()as usize)<minimum{return Ok(None);}
@@ -255,12 +255,12 @@ fn triangle_contact(face:[usize;3],observed:&[Option<Sample>],a:View<'_>,z:View<
 }
 fn first_hit(origin:V3,ray:V3,a:V3,b:V3,d:V3)->Option<f64>{
     let ab=sub(b,a);let ad=sub(d,a);let normal=cross(ab,ad);let denom=dot(normal,ray);
-    if denom.abs()<=1.e-12*length(normal)*length(ray){return None;}
+    if denom.abs()<=1.0e-12*length(normal)*length(ray){return None;}
     let t=dot(normal,sub(a,origin))/denom;
     if t<=0.||!t.is_finite(){return None;}
     let p=add(origin,scale(ray,t));
     let sides=[dot(cross(ab,sub(p,a)),normal),dot(cross(sub(d,b),sub(p,b)),normal),dot(cross(sub(a,d),sub(p,d)),normal)];
-    sides.into_iter().all(|n|n>=-1.e-10*dot(normal,normal)).then_some(t)
+    sides.into_iter().all(|n|n>=-1.0e-10*dot(normal,normal)).then_some(t)
 }
 fn observe_independent(asset:&[V3],faces:&[[usize;3]],held:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let camera=Camera::new(&held["projection"])?;
@@ -391,10 +391,26 @@ fn transferred_camera(entry:&Value,target:&RgbaImage,sha:&str,frame:&Value,hashe
     if seed_tolerance<=0.||seed_tolerance>p.reciprocal_pixels{
         return Err("E_RANGE: transfer seed reprojection bound cannot exceed stereo reciprocity".into());
     }
-    let fitting=evidence["fitting"].as_array().ok_or("E_EVIDENCE: transfer fitting correspondence rows")?;
+    let auto=evidence["automaticFitting"]==true;
+    if !evidence["automaticFitting"].is_null()&&!auto{
+        return Err("E_TYPE: automatic support from original pixels or signed fitting rows".into());
+    }
+    let automatic_policy=&policy["automaticOriginalFeatures"];
+    let fitting=if auto{
+        if !evidence["fitting"].is_null()||automatic_policy.is_null(){
+            return Err("E_EVIDENCE: automatic support needs separate signed feature and target localization policy".into());
+        }
+        &[][..]
+    }else{
+        evidence["fitting"].as_array().ok_or("E_EVIDENCE: transfer fitting correspondence rows")?.as_slice()
+    };
     let held=evidence["heldout"].as_array().ok_or("E_EVIDENCE: disjoint transfer held-out correspondence rows")?;
     let limit=cap(fit_policy,"maximumAnchors")?;
-    let count=fitting.len().checked_add(held.len()).filter(|n|*n<=limit).ok_or("E_LIMIT: transfer anchors")?;
+    let count=if auto{limit}else{fitting.len().checked_add(held.len()).filter(|n|*n<=limit).ok_or("E_LIMIT: transfer anchors")?};
+    let least_fit=cap(fit_policy,"minimumFitAnchors")?;
+    if held.len()>limit.saturating_sub(least_fit)||held.len()<cap(fit_policy,"minimumHeldoutAnchors")?{
+        return Err("E_EVIDENCE: support-view transfer requires a separate complete withheld correspondence cohort".into());
+    }
     let min_sine=real(&policy["minimumTriangulationSine"])?;
     if !(0. ..1.).contains(&min_sine)||min_sine==0.{return Err("E_RANGE: nondegenerate camera transfer rays".into());}
     let (camera,receipt)=b.with_live_scope(|b|->Result<(Camera,Value)>{
@@ -408,7 +424,7 @@ fn transferred_camera(entry:&Value,target:&RgbaImage,sha:&str,frame:&Value,hashe
         let mut held_patches=Vec::new();
         let mut max_seed_error:f64=0.;
         let mut min_observed_sine:f64=1.;
-        for (partition,rows) in [fitting,held].into_iter().enumerate(){
+        for (partition,rows) in [fitting,held.as_slice()].into_iter().enumerate(){
             for row in rows{
                 b.charge(896,c)?;
                 let id=row["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: exact transfer anchor identity")?;
@@ -442,6 +458,34 @@ fn transferred_camera(entry:&Value,target:&RgbaImage,sha:&str,frame:&Value,hashe
                 if partition==1{held_patches.push((u,pair.match_[0]));}
             }
         }
+        if auto{
+            let sigma=finite_row::<2>(&automatic_policy["targetSigmaPixels"])?;
+            if sigma.iter().any(|v|*v<0.5){
+                return Err("E_RANGE: automatic rounded original targets need at least half-pixel localization uncertainty".into());
+            }
+            let left_hold=held.iter().map(|row|finite_row::<2>(&row["leftPixel"])).collect::<Result<Vec<_>>>()?;
+            let right_hold=held.iter().map(|row|finite_row::<2>(&row["rightPixel"])).collect::<Result<Vec<_>>>()?;
+            let target_hold=held.iter().map(|row|finite_row::<2>(&row["targetPixel"])).collect::<Result<Vec<_>>>()?;
+            let found=calibrated_pair::matching_pixels([seeds[0].image,target],automatic_policy,p,
+                [&left_hold,&target_hold],limit-held.len(),b,c)?;
+            let exclusion=f64::from(p.radius)*2.+2.;
+            for (i,[u,w]) in found.into_iter().enumerate(){
+                b.charge(896+u64::try_from(right_hold.len())?.saturating_mul(16),c)?;
+                let Some(pair)=observe_pair(seeds[0],seeds[1],0,u,ranges[0],ranges[1],p,&mut scores,b,c)?else{continue;};
+                let v=pair.pixel;
+                if right_hold.iter().any(|q|(q[0]-v[0]).abs()<exclusion&&(q[1]-v[1]).abs()<exclusion)||
+                    !pixel_sets[1].insert(v.map(|x|if x==0.{0}else{x.to_bits()})){continue;}
+                let a=seeds[0].camera.ray(u[0],u[1]);let z=seeds[1].camera.ray(v[0],v[1]);
+                let sine=length(cross(a,z))/(length(a)*length(z));
+                if !sine.is_finite()||sine<min_sine{continue;}
+                let id=format!("original-matched:{}:{i}",sha);
+                if seen_ids.contains(id.as_str()){return Err("E_EVIDENCE: independent original support holdout identity collision".into());}
+                min_observed_sine=min_observed_sine.min(sine);
+                points[0].push(json!({"surveyAnchor":id,"point":seeds[0].camera.unproject(u[0],u[1],pair.match_[0].depth),
+                    "image":w,"sigma":sigma}));
+            }
+            if points[0].len()<least_fit{return Err("E_UNACCEPTED: insufficient unique original support anchors with reciprocal metric depth".into());}
+        }
         let packet=json!({"schema":"asterion.surveyed-stereo-camera-anchors/1","sourceSha256":sha,"frame":frame,
             "lengthUnit":"m","imageOrigin":"top-left-pixel-centers","extent":[target.width(),target.height()],
             "fitting":points[0],"heldout":points[1]});
@@ -454,7 +498,9 @@ fn transferred_camera(entry:&Value,target:&RgbaImage,sha:&str,frame:&Value,hashe
                 .ok_or("E_UNACCEPTED: transferred camera does not reopen original held-out target texture")?;
             minimum_agreement=minimum_agreement.min(agreement);
         }
-        result["authority"]=json!("signed-original-correspondences-with-verified-metric-seed-cameras");
+        result["authority"]=json!(if auto{"automatically-observed-original-correspondences-with-verified-metric-seed-cameras"}
+            else{"signed-original-correspondences-with-verified-metric-seed-cameras"});
+        result["automaticTargetUncertaintyFromSignedPolicy"]=json!(auto);
         result["seedSourceSha256"]=json!(hashes);
         result["minimumObservedTriangulationSine"]=json!(min_observed_sine);
         result["maximumReciprocalSeedPixelError"]=json!(max_seed_error);
@@ -959,7 +1005,7 @@ mod future_calibrated_fixture{
         policy["stereoTransfer"]=json!({"maximumSeedReprojectionPixels":0.2,"minimumTriangulationSine":0.025});
         policy["surveyedCamera"]=json!({"maximumAnchors":48,"minimumFitAnchors":12,"minimumHeldoutAnchors":4,
             "iterations":4,"eigenSweeps":128,"minimumDepth":0.0001,"maximumFitRmsSigma":1.,
-            "maximumHeldoutRmsSigma":1.,"huberSigma":2.,"eigenTolerance":1.e-13,"rankTolerance":1.e-11});
+            "maximumHeldoutRmsSigma":1.,"huberSigma":2.,"eigenTolerance":1.0e-13,"rankTolerance":1.0e-11});
         let p=Numerics::new(&policy).unwrap();let mut budget=Budget::new(1<<28,1<<31);
         let cancel=AtomicBool::new(false);let frame=json!("measured-seed-frame");
         let project=|entry:&Value,budget:&mut Budget|transferred_camera(entry,&target,&target_sha,&frame,
@@ -970,6 +1016,48 @@ mod future_calibrated_fixture{
         assert_eq!(receipt["heldOutAnchorsInCameraSolve"],false);
         entry["transferCamera"]["heldout"][0]["targetPixel"][0]=json!(33.);
         assert!(project(&entry,&mut budget).is_err());
+    }
+
+    #[test]
+    fn original_support_proposals_from_pixels_do_not_need_fit_annotations(){
+        let (w,h)=(160u32,160u32);
+        let disparity=|y:u32|2+y/40;
+        // A distinct textured instrument pattern across separated depth bands
+        // supplies a physically metric nonplanar original-view fixture.
+        let scene=|x:u32,y:u32|if (x%20).abs_diff(10)<=4&&(y%20).abs_diff(10)<=4{
+            texture(x,y)
+        }else{Rgba([0,0,0,255])};
+        let left=RgbaImage::from_fn(w,h,scene);
+        let right=RgbaImage::from_fn(w,h,|x,y|scene(x+disparity(y),y));
+        let target=RgbaImage::from_fn(w,h,|x,y|scene(x+2*disparity(y),y));
+        let camera=|t|Camera::new(&json!([[30.,0.,80.,t],[0.,30.,80.,0.],[0.,0.,1.,0.]])).unwrap();
+        let seeds=[View{image:&left,camera:camera(0.)},View{image:&right,camera:camera(-6.)}];
+        let hashes=[format!("{:x}",Sha256::digest(encoded_png(&left))),format!("{:x}",Sha256::digest(encoded_png(&right)))];
+        let target_sha=format!("{:x}",Sha256::digest(encoded_png(&target)));
+        let held=[(30,10),(50,50),(70,90),(90,130)].into_iter().map(|(x,y)|{
+            let d=disparity(y);json!({"id":format!("held:{x}:{y}"),"leftPixel":[x,y],"rightPixel":[x-d,y],
+                "targetPixel":[x-2*d,y],"targetSigmaPixels":[0.5,0.5]})
+        }).collect::<Vec<_>>();
+        let mut entry=json!({"transferCamera":{"schema":"asterion.stereo-original-camera-transfer/1","automaticFitting":true,
+            "sourceSha256":target_sha,"seedSourceSha256":hashes,"frame":"measured-seed-frame","extent":[w,h],"heldout":held}});
+        let mut policy=settings();
+        policy["patchRadiusPixels"]=json!(2);policy["inverseDepthSamples"]=json!(601);
+        policy["minimumDistinctCorrelationMargin"]=json!(0.000001);
+        policy["stereoTransfer"]=json!({"maximumSeedReprojectionPixels":0.2,"minimumTriangulationSine":0.025,
+            "automaticOriginalFeatures":{"tilePixels":10,"patchSampleStride":1,"maximumFeaturesPerImage":120,
+                "minimumPatchCorrelation":0.995,"minimumDistinctMatchMargin":0.02,"targetSigmaPixels":[0.5,0.5]}});
+        policy["surveyedCamera"]=json!({"maximumAnchors":48,"minimumFitAnchors":10,"minimumHeldoutAnchors":4,
+            "iterations":4,"eigenSweeps":128,"minimumDepth":0.0001,"maximumFitRmsSigma":1.,
+            "maximumHeldoutRmsSigma":1.,"huberSigma":2.,"eigenTolerance":1.0e-13,"rankTolerance":1.0e-11});
+        let p=Numerics::new(&policy).unwrap();let cancel=AtomicBool::new(false);let frame=json!("measured-seed-frame");
+        let project=|entry:&Value|transferred_camera(entry,&target,&target_sha,&frame,&hashes,seeds,
+            [[1.,4.];2],p,&policy,&mut Budget::new(1<<28,1<<33),&cancel);
+        let (resolved,receipt)=project(&entry).unwrap();
+        assert!(length(sub(resolved.origin,[0.4,0.,0.]))<0.015);
+        assert_eq!(receipt["automaticTargetUncertaintyFromSignedPolicy"],true);
+        assert_eq!(receipt["heldOutAnchorsInCameraSolve"],false);
+        entry["transferCamera"]["fitting"]=json!([]);
+        assert!(project(&entry).is_err());
     }
 
     #[test]
@@ -1001,7 +1089,7 @@ mod future_calibrated_fixture{
         policy["depthTransfer"]=json!({"maximumRegisteredDepthPixels":w*h,"maximumAnchorDepthSigmaMetres":0.009});
         policy["surveyedCamera"]=json!({"maximumAnchors":48,"minimumFitAnchors":12,"minimumHeldoutAnchors":4,
             "iterations":4,"eigenSweeps":128,"minimumDepth":0.0001,"maximumFitRmsSigma":0.25,
-            "maximumHeldoutRmsSigma":0.25,"huberSigma":2.,"eigenTolerance":1.e-13,"rankTolerance":1.e-11});
+            "maximumHeldoutRmsSigma":0.25,"huberSigma":2.,"eigenTolerance":1.0e-13,"rankTolerance":1.0e-11});
         let p=Numerics::new(&policy).unwrap();let mut budget=Budget::new(1<<28,1<<31);
         let cancel=AtomicBool::new(false);let frame=json!("metric-source");
         let project=|packet:&Value,budget:&mut Budget|depth_registered_camera(a,&target,&sha,&frame,
@@ -1085,8 +1173,8 @@ mod future_calibrated_fixture{
         }}
         let mut surveyed=settings();
         surveyed["surveyedCamera"]=json!({"maximumAnchors":32,"minimumFitAnchors":8,"minimumHeldoutAnchors":3,
-            "maximumFitRmsSigma":0.005,"maximumHeldoutRmsSigma":0.005,"minimumDepth":1.e-8,"iterations":3,
-            "huberSigma":3.,"eigenSweeps":128,"eigenTolerance":1.e-13,"rankTolerance":1.e-10});
+            "maximumFitRmsSigma":0.005,"maximumHeldoutRmsSigma":0.005,"minimumDepth":1.0e-8,"iterations":3,
+            "huberSigma":3.,"eigenSweeps":128,"eigenTolerance":1.0e-13,"rankTolerance":1.0e-10});
         request["calibration"]["rightProjection"]=Value::Null;
         request["calibration"]["rightSurveyedCamera"]=json!({"schema":"asterion.surveyed-stereo-camera-anchors/1",
             "sourceSha256":format!("{:x}",Sha256::digest(&z)),"frame":"metric-source","extent":[w,h],

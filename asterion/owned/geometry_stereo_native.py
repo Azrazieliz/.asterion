@@ -64,11 +64,22 @@ def stereo_enrollment(value, max_source_bytes, surface):
     if "stereoTransfer" in p:
         opt=p["stereoTransfer"]
         if ("multiView" not in p or "surveyedCamera" not in p or not isinstance(opt,dict)
-                or set(opt)!={"maximumSeedReprojectionPixels","minimumTriangulationSine"}
-                or any(type(v) not in (int,float) or not math.isfinite(v) for v in opt.values())
+                or not {"maximumSeedReprojectionPixels","minimumTriangulationSine"}<=set(opt)<={"maximumSeedReprojectionPixels","minimumTriangulationSine","automaticOriginalFeatures"}
+                or any(type(opt[k]) not in (int,float) or not math.isfinite(opt[k]) for k in ("maximumSeedReprojectionPixels","minimumTriangulationSine"))
                 or not 0<opt["maximumSeedReprojectionPixels"]<=p["maximumReciprocalPixels"]
                 or not 0<opt["minimumTriangulationSine"]<1):
             raise OwnedFault("invalid_stereo_enrollment","Transfer needs two metric references, a separately checked camera fit, and finite reciprocal geometry bounds")
+        if "automaticOriginalFeatures" in opt:
+            f=opt["automaticOriginalFeatures"]
+            integral={"tilePixels":(5,128),"patchSampleStride":(1,4),"maximumFeaturesPerImage":(12,1024)}
+            floats={"minimumPatchCorrelation","minimumDistinctMatchMargin"}
+            if (not isinstance(f,dict) or set(f)!=set(integral)|floats|{"targetSigmaPixels"}
+                    or any(type(f[k]) is not int or not a<=f[k]<=z for k,(a,z) in integral.items())
+                    or any(type(f[k]) not in (int,float) or not math.isfinite(f[k]) for k in floats)
+                    or not .7<=f["minimumPatchCorrelation"]<=1 or not 0<f["minimumDistinctMatchMargin"]<1
+                    or not isinstance(f["targetSigmaPixels"],list) or len(f["targetSigmaPixels"])!=2
+                    or any(type(v) not in (int,float) or not math.isfinite(v) or v<.5 for v in f["targetSigmaPixels"])):
+                raise OwnedFault("invalid_stereo_enrollment","Automatic support images need signed pixel matching bounds and conservative target uncertainty")
     if "depthTransfer" in p:
         opt=p["depthTransfer"]
         if ("surveyedCamera" not in p or not isinstance(opt,dict)

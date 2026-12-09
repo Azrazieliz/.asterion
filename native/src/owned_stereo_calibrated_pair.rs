@@ -215,22 +215,20 @@ impl Candidate{
     fn unique(self,minimum:f64,margin:f64)->bool{self.best>=minimum&&self.next.is_finite()&&self.best-self.next>=margin}
 }
 
-fn image_anchors(images:[&image::RgbaImage;2],intrinsics:[Intrinsics;2],policy:&Value,p:Numerics,
-    held:&[Row],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Row>>{
+pub(super) fn matching_pixels(images:[&image::RgbaImage;2],policy:&Value,p:Numerics,
+    withheld:[&[[f64;2]];2],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<[[f64;2];2]>>{
     let n=cap(policy,"maximumFeaturesPerImage")?;
     let minimum=real(&policy["minimumPatchCorrelation"])?;
     let margin=real(&policy["minimumDistinctMatchMargin"])?;
     let start=Candidate{index:0,best:f64::NEG_INFINITY,next:f64::NEG_INFINITY};
-    if !(12..=1024).contains(&n)||minimum<0.7||minimum>1.||margin<=0.||margin>=1.{
+    if !(12..=1024).contains(&n)||!(0.7 ..=1.).contains(&minimum)||margin<=0.||margin>=1.{
         return Err("E_TYPE: bounded original mutual correspondence search".into());
     }
-    let result=b.with_live_scope(|b|->Result<Vec<Row>>{
+    let result=b.with_live_scope(|b|->Result<Vec<[[f64;2];2]>>{
         b.reserve(u64::try_from(n)?.checked_mul(1024).and_then(|v|v.checked_add(u64::try_from(maximum).ok()?.checked_mul(512)?))
             .ok_or("E_LIMIT: mutually retained original camera feature banks")?)?;
-        let source=held.iter().map(|row|row.left).collect::<Vec<_>>();
-        let target=held.iter().map(|row|row.right).collect::<Vec<_>>();
-        let x=features(images[0],policy,p,&source,b,c)?;
-        let y=features(images[1],policy,p,&target,b,c)?;
+        let x=features(images[0],policy,p,withheld[0],b,c)?;
+        let y=features(images[1],policy,p,withheld[1],b,c)?;
         let mut a=vec![start;x.len()];let mut z=vec![start;y.len()];
         for (i,f) in x.iter().enumerate(){for (j,g) in y.iter().enumerate(){
             b.charge(150,c)?;
@@ -246,13 +244,22 @@ fn image_anchors(images:[&image::RgbaImage;2],intrinsics:[Intrinsics;2],policy:&
         b.charge(u64::try_from(match_order.len())?.saturating_mul(16*usize::BITS as u64),c)?;
         match_order.sort_unstable_by(|a,b|b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         Ok(match_order.into_iter().take(maximum).map(|(_,i,j)|{
-            let left=x[i].xy;let right=y[j].xy;
-            Row{p:intrinsics[0].ray(left),q:intrinsics[1].ray(right),left,right}
+            [x[i].xy,y[j].xy]
         }).collect())
     })?;
-    b.reserve(u64::try_from(result.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<Row>())?)
+    b.reserve(u64::try_from(result.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<[[f64;2];2]>())?)
         .ok_or("E_LIMIT: actual selected original fitting correspondences")?)?;
     Ok(result)
+}
+
+fn image_anchors(images:[&image::RgbaImage;2],intrinsics:[Intrinsics;2],policy:&Value,p:Numerics,
+    held:&[Row],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Row>>{
+    b.reserve(u64::try_from(held.len())?.checked_mul(64).ok_or("E_LIMIT: excluded original anchor lattice")?)?;
+    let source=held.iter().map(|row|row.left).collect::<Vec<_>>();
+    let target=held.iter().map(|row|row.right).collect::<Vec<_>>();
+    let pixels=matching_pixels(images,policy,p,[&source,&target],maximum,b,c)?;
+    b.reserve(u64::try_from(pixels.len())?.checked_mul(128).ok_or("E_LIMIT: original anchor metric rows")?)?;
+    Ok(pixels.into_iter().map(|[left,right]|Row{p:intrinsics[0].ray(left),q:intrinsics[1].ray(right),left,right}).collect())
 }
 
 pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hashes:&[String;2],frame:&Value,
