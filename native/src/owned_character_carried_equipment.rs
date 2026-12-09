@@ -2,7 +2,7 @@
 //! against an actual second paired Character pose. Never weld or ingest element
 //! vertices into intrinsic body authority.
 use super::{array,compare,count,independent,positive,scoped,shared_identity,identities,size,
-    tuple,Box3,Matrix,Point,Range,sweep::Sweep};
+    tuple,Box3,Matrix,Point,Range,ArticulatedBody,DirectedMatrix,directed_transform,endpoint_agreement,sweep::Sweep};
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
@@ -33,6 +33,20 @@ fn proper(matrix:Matrix,tolerance:f64)->bool{
     });
     safe(det,1.)
 }
+fn proper_bounds(matrix:&DirectedMatrix,tolerance:f64)->bool{
+    let safe=|r:Range,reference:f64|{
+        let d=r.sub(Range::exact(reference));d.defined&&d.low>=-tolerance&&d.high<=tolerance
+    };
+    for i in 0..3{for j in 0..3{
+        let dot=(0..3).fold(Range::exact(0.),|dot,k|dot.add(matrix[i][k].mul(matrix[j][k])));
+        if !safe(dot,if i==j{1.}else{0.}){return false;}
+    }}
+    let det=(0..3).fold(Range::exact(0.),|det,i|{
+        let j=(i+1)%3;let k=(i+2)%3;
+        det.add(matrix[0][i].mul(matrix[1][j].mul(matrix[2][k]).sub(matrix[1][k].mul(matrix[2][j]))))
+    });
+    safe(det,1.)
+}
 fn transform(matrix:Matrix,p:Box3)->Box3{
     std::array::from_fn(|i|(0..3).fold(Range::exact(matrix[i][3]),|a,k|
         a.add(Range::exact(matrix[i][k]).mul(p[k]))))
@@ -44,7 +58,7 @@ fn digest(domain:&str,v:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
 #[allow(clippy::too_many_arguments)]
 pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<Matrix>],
     rest_geometry:&str,rest_source:&str,body_start:&[Box3],body_end:&[Box3],body_faces:&[[usize;3]],
-    sweep:Option<&Sweep<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    sweep:Option<&Sweep<'_>>,articulated:Option<&ArticulatedBody>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let readback=&grant["rigPoseReadback"];
         let attachment=&request["retainedBodyAttachment"];
@@ -217,7 +231,10 @@ pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<M
                     Ok(())
                 })?;
                 let remaining_pairs=remaining; // shared grant includes both discrete equipped checks.
-                verify_equipment_sweep(sweep,timed,&points,&faces,source,&source_digest,body_n,remaining_pairs,maximum,b,c)?
+                let articulated=if sweep.is_articulated(){
+                    Some((articulated.ok_or("E_INTEGRITY: actual independently verified body articulation path for equipment")?,joint,local_to_bind,matrix_error))
+                }else{None};
+                verify_equipment_sweep(sweep,timed,&points,&faces,source,&source_digest,body_n,remaining_pairs,maximum,articulated,b,c)?
             }else{
                 pending("unresolved-carried-equipment-needs-verified-intrinsic-body-sweep")
             };
@@ -241,7 +258,8 @@ pub(super) fn verify(request:&Value,grant:&Value,native_rig:&Value,poses:&[Vec<M
 
 #[allow(clippy::too_many_arguments)]
 fn verify_equipment_sweep(sweep:&Sweep<'_>,timed:&Value,points:&[Vec<Box3>;2],faces:&[[usize;3]],source:&Value,
-    source_digest:&str,body_offset:usize,maximum_pairs:usize,maximum:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    source_digest:&str,body_offset:usize,maximum_pairs:usize,maximum:f64,
+    articulated:Option<(&ArticulatedBody,usize,Matrix,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         if maximum_pairs==0{return Ok(pending("unresolved-carried-equipment-swept-pair-budget-exhausted"));}
         sweep.validate_parallel_original(timed,b,c)?;
@@ -249,10 +267,37 @@ fn verify_equipment_sweep(sweep:&Sweep<'_>,timed:&Value,points:&[Vec<Box3>;2],fa
         let n=local.len();
         let a=&points[0];let z=&points[1];
         let mut observed_count=0usize;let mut worst=0.;let mut endpoint_error=0.;
-        for (&left,&right) in a[body_offset..].iter().zip(&z[body_offset..]){
-            b.charge(768,c)?;
-            if !sweep.equivalent_endpoint(left,right,maximum,&mut endpoint_error){
-                return Ok(pending("unresolved-carried-equipment-does-not-follow-verified-rigid-body-law"));
+        if sweep.is_articulated()!=articulated.is_some()||a.len()!=z.len()||a.len().checked_sub(body_offset)!=Some(n){
+            return Err("E_INTEGRITY: exact articulated body and independently mounted equipment roster".into());
+        }
+        let mut bind_points=Vec::new();let mut invariant_rigidity=false;
+        if let Some((body,joint,mount,tolerance))=articulated{
+            b.reserve(u64::try_from(n)?.checked_mul(96).ok_or("E_LIMIT: retained mounted equipment bind coordinates")?)?;
+            bind_points.try_reserve_exact(n)?;
+            for row in local{
+                b.charge(192,c)?;
+                bind_points.push(transform(mount,tuple::<3>(row)?.map(Range::exact)));
+            }
+            invariant_rigidity=body.path.fixed_similarity_chain(joint,b,c)?;
+            for (u,expected) in [(0.,a),(1.,z)]{
+                let coherent=b.with_live_scope(|b|{
+                    let bank=body.path.bank(Range::exact(u),b,c)?;
+                    let matrix=bank.get(joint).ok_or("E_BINDING: actual mounted joint transform")?;
+                    if !proper_bounds(matrix,tolerance){return Ok(false);}
+                    for (bind,target) in bind_points.iter().zip(&expected[body_offset..]){
+                        b.charge(192,c)?;
+                        if !endpoint_agreement(directed_transform(matrix,*bind),*target,maximum,&mut endpoint_error){return Ok(false);}
+                    }
+                    Ok(true)
+                })?;
+                if !coherent{return Ok(pending("unresolved-articulated-equipment-endpoint-or-rigid-mount"));}
+            }
+        }else{
+            for (&left,&right) in a[body_offset..].iter().zip(&z[body_offset..]){
+                b.charge(768,c)?;
+                if !sweep.equivalent_endpoint(left,right,maximum,&mut endpoint_error){
+                    return Ok(pending("unresolved-carried-equipment-does-not-follow-verified-rigid-body-law"));
+                }
             }
         }
         for sample in array(&timed["observations"])?{
@@ -263,19 +308,48 @@ fn verify_equipment_sweep(sweep:&Sweep<'_>,timed:&Value,points:&[Vec<Box3>;2],fa
                 return Err("E_BINDING: exact independently observed local equipment incidence at every timed measurement".into());
             }
             let t=sweep.parameter(sample)?;
-            for k in 0..n{
-                b.charge(850,c)?;
-                let position=sweep.pose(a[body_offset+k],z[body_offset+k],t);
-                if !compare(position,&observations[k],maximum,&mut worst)?{
-                    return Ok(pending("unresolved-carried-equipment-timed-original-disagrees"));
+            let coherent=b.with_live_scope(|b|{
+                let matrix=if let Some((body,joint,_,tolerance))=articulated{
+                    let bank=body.path.bank(t,b,c)?;
+                    let matrix=*bank.get(joint).ok_or("E_BINDING: actual timed mounted joint")?;
+                    if !invariant_rigidity&&!proper_bounds(&matrix,tolerance){return Ok(false);}
+                    Some(matrix)
+                }else{None};
+                for k in 0..n{
+                    b.charge(850,c)?;
+                    let position=if let Some(matrix)=&matrix{directed_transform(matrix,bind_points[k])}
+                        else{sweep.pose(a[body_offset+k],z[body_offset+k],t)};
+                    if !compare(position,&observations[k],maximum,&mut worst)?{return Ok(false);}
+                    observed_count=observed_count.checked_add(1).ok_or("E_LIMIT: actual timed equipment vertex checks")?;
                 }
-                observed_count=observed_count.checked_add(1).ok_or("E_LIMIT: actual timed equipment vertex checks")?;
-            }
+                Ok(true)
+            })?;
+            if !coherent{return Ok(pending("unresolved-carried-equipment-timed-original-disagrees"));}
         }
         let bytes=crate::native_program::value_bytes(&source["vertices"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(bytes.checked_add(1024).ok_or("E_LIMIT: timed native element descriptions")?)?;
         let parts=[json!({"id":source["id"],"vertices":source["vertices"]})];
-        let mut proof=sweep.finish_from(a,z,faces,&parts,body_offset,maximum_pairs,worst,observed_count,endpoint_error,b,c)?;
+        let mut proof=if let Some((body,joint,_,tolerance))=articulated{
+            sweep.finish_projected(a.len(),faces,&parts,body_offset,maximum_pairs,worst,observed_count,endpoint_error,
+                |u,b|{
+                    let bank=body.path.bank(u,b,c)?;
+                    let matrix=bank.get(joint).ok_or("E_BINDING: actual interval mounted joint")?;
+                    let mut output=body.project_bank(&bank,b,c)?;
+                    if output.len()!=body_offset{return Err("E_INTEGRITY: mounted element and intrinsic articulation vertex domain".into());}
+                    b.reserve(u64::try_from(n)?.checked_mul(192).ok_or("E_LIMIT: actual interval mounted element coordinates")?)?;
+                    output.try_reserve_exact(n)?;
+                    // Uniform fixed scale along the ancestry preserves the
+                    // independently admitted endpoint Gram matrix. Otherwise
+                    // require the actual interval matrix to prove proper;
+                    // a broad inconclusive cell must subdivide, not pass.
+                    let proper=invariant_rigidity||proper_bounds(matrix,tolerance);
+                    for bind in &bind_points{
+                        b.charge(192,c)?;
+                        output.push(if proper{directed_transform(matrix,*bind)}else{[Range::interval(f64::NAN,f64::NAN);3]});
+                    }
+                    Ok(output)
+                },b,c)?
+        }else{sweep.finish_from(a,z,faces,&parts,body_offset,maximum_pairs,worst,observed_count,endpoint_error,b,c)?};
         if proof["continuousShellProof"]==true{
             let _=proof.as_object_mut().ok_or("E_INTEGRITY: bounded native carried equipment sweep receipt")?.remove("sourceSideSeamChecks");
             proof["schema"]=json!("asterion.character-verified-carried-element-sweep/1");
@@ -319,12 +393,12 @@ mod tests{
             "state":"observed-registered-metric","position":[x,y,z],"maximumPositionErrorMetres":0.00001}))});
         timed["observations"][0]["observedElementPose"]=original(1.25);
         let surfaces=[[0,1,2],[3,4,5]];
-        let result=verify_equipment_sweep(&sweep,&timed,&[mesh(1.),mesh(2.)],&surfaces,&local,&"b".repeat(64),3,256,0.001,&mut b,&c).unwrap();
+        let result=verify_equipment_sweep(&sweep,&timed,&[mesh(1.),mesh(2.)],&surfaces,&local,&"b".repeat(64),3,256,0.001,None,&mut b,&c).unwrap();
         assert_eq!(result["state"],"independently-observed-carried-element-on-verified-combined-body-path");
         assert_eq!(result["independentlyObservedEquipmentVertexChecks"],3);
         assert!(result["samples"][0]["components"].as_array().is_some_and(|v|v.len()==1&&v[0]["id"]=="satchel"));
         timed["observations"][0]["observedElementPose"]=original(0.5);
-        let result=verify_equipment_sweep(&sweep,&timed,&[mesh(1.),mesh(-1.)],&surfaces,&local,&"b".repeat(64),3,256,0.001,&mut b,&c).unwrap();
+        let result=verify_equipment_sweep(&sweep,&timed,&[mesh(1.),mesh(-1.)],&surfaces,&local,&"b".repeat(64),3,256,0.001,None,&mut b,&c).unwrap();
         assert_eq!(result["state"],"unresolved-combined-rig-sweep-interior-shell");
         assert!(result["samples"].is_null());
     }
@@ -394,7 +468,7 @@ mod tests{
             json!({"joints":[root(0.5),hand([0.,0.,q,q])]})],&skin,&mut b,&c).unwrap();
         let body_a=local_points.map(|[x,y,z]|[x,y,z+0.25].map(Range::exact));
         let body_z=local_points.map(|[x,y,z]|[x,y,z+0.5].map(Range::exact));
-        let read=|req:&Value,grant:&Value,b:&mut Budget|verify(req,grant,&rig,&poses,&rest_geo,&rest_source,&body_a,&body_z,&tri,None,b,&c);
+        let read=|req:&Value,grant:&Value,b:&mut Budget|verify(req,grant,&rig,&poses,&rest_geo,&rest_source,&body_a,&body_z,&tri,None,None,b,&c);
         let result=read(&req,&grant,&mut b).unwrap();
         assert_eq!(result["state"],"retained-joint-carriage-replayed-and-independently-observed");
         assert_eq!(result["continuousEquippedMotionVerified"],false);
