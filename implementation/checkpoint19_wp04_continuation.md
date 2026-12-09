@@ -5898,3 +5898,49 @@ An independently enrolled named element now has a standalone measured geometry c
 **Source still open:** Only the qualified observed source domain is established at source level, not full equipment coverage. Continue independently measured hidden/nonmatching/folded element reconstruction, general semantic correspondence, independent appearance/material and rig acquisition, meaningful attachments and complete canonical 2D/3D interoperability and operational identity. D08 and corresponding G acceptance remain open.
 
 WP04 source closure is not established. WP09 remains unchanged. No builds, tests, product execution, CI dispatch, acquisition or physical qualification occurred.
+
+### Coupled physical solving, target retessellation, hybrid shooting, feature-gap recovery and moving-bottom coupling
+
+Substantive source checkpoint: `54c1b3bf6e3362339e1b25a2817b75236fdfd392`, tree `f483b6efef51985e6a7b75f078d0c64e1d18d98f`.
+
+#### WP04-safeguarded-coupled-force-multisecants
+
+Commits: `a4bdc433e5a6894a67c634833d47eb597f49819c`.
+
+The actual configuration-dependent force and projected contact iteration uses a rank-revealing scaled multisecant correction. Proposed history corrections are evaluated by the same physical residual and rolled back on worse merit. Exact-bit journal history, bounded memory and deterministic continuation are retained. Stiff coupled feedback, adverse correction and stage-resume fixtures were authored, not executed.
+
+**Source still open:** General state-dependent event discovery, feature-changing finite supports with independently recovered contact loads and continuous dynamic friction remain open. No D10 acceptance.
+
+#### WP04-target-directed-protected-retessellation
+
+Commits: `e1c3432434ca793d401dd00a0ce24d8195b83ae9`, `54c1b3bf6e3362339e1b25a2817b75236fdfd392`.
+
+The existing actual E03 retriangulation entrypoint accepts explicit oriented target triangles by component and face role. A bounded target-directed search traverses independently admissible exact native edge flips, preserves oriented boundaries and vertex roster, and retains original source ancestry, UV chart and material-point authority. The final target is checked before transactional publication; failure does not mutate the source. Same-roster multi-flip, protected diagonal and orientation source fixtures were authored, not executed.
+
+**Source still open:** General retessellation outside the same-roster admissible flip graph, arbitrary nonuniform skin posed-domain equivalence, nonlinear deformation and full frozen D09 acceptance remain open.
+
+#### WP04-nonsmooth-independent-block-periodic-shooting
+
+Commits: `ea42ce094e5b83e0306b848e0d3d9ca0ed43f03e`, `d9410c8b9c18f1aaa4570bfeabe0c556b8b524a2`.
+
+The existing hybrid periodic solver can nominate independent block knots by actual certified step and impact replay, Jacobi defect updates and derivative-free polling, without differentiating through impact. Exact native-bit journals resume at individual physical replay steps. Publication still requires independently replayed whole-cycle closure and no terminal jump; the search is not an acceptance proof. Block endpoint and jump source fixtures were authored, not executed.
+
+**Source still open:** General nonrepresentable event execution, changing contact supports, all possible event schedules and convergent general nonsmooth closure remain open. No D10 acceptance.
+
+#### WP04-reachable-feature-gap-reacquisition
+
+Commits: `d9410c8b9c18f1aaa4570bfeabe0c556b8b524a2`.
+
+Independently enrolled bounded feature-gap recovery preserves reachable affine pose alternatives across missing or ambiguous actual raster observations and retained windows. A unique directed raster match across all reachable hypotheses is necessary for reacquisition; missing observations are not fabricated. The actual feature observation and continuation route retains the source pins and phase-cut observation requirement. Positive reacquisition and forged-state source fixtures were authored, not executed.
+
+**Source still open:** General nonaffine appearance and learned generation, arbitrary occluder dynamics, canonical identity beyond calibrated reachable feature evidence, arbitrary-window closure and D24 acceptance remain open.
+
+#### WP04-reciprocal-moving-bottom-fluid-coupling
+
+Commits: `2ddaa27aec4df5c7ef2a69b4019dd995a198332e`, `54c1b3bf6e3362339e1b25a2817b75236fdfd392`.
+
+The actual nonperiodic two-dimensional Saint-Venant route accepts independently enrolled vertically translating rigid full-cell impermeable bottom panels. Native geometry and physical cells are bound to original face and coordinate incidence; finite-volume transport is split around reciprocal hydrostatic pressure/displacement updates. Directed independent pressure impulse, body work, displaced volume and fluid conservation observations are retained. Actual dynamic bed heights and body coordinates enter native footprint, wet elevation and collision witnesses. Stage recovery rebinds signed source tolerances, physical update population, dynamic beds and body states. Analytic pressure movement, full solver/journal and adverse source authority fixtures were authored, not executed.
+
+**Source still open:** This is hydrostatic moving-bottom coupling, not arbitrary 3D moving immersed solids, horizontal or rotational displacement, vertical fluid inertia, general continuous subcell fronts or periodic solid-liquid closure. General two-way contact/manifold and D10/G qualification remain open.
+
+WP04 source closure is not established. ASRC-008, ASRC-012 and ASRC-013 remain open in assigned portions. WP09 remains unchanged. No builds, tests, product execution, CI dispatch, acquisition or physical qualification occurred.
