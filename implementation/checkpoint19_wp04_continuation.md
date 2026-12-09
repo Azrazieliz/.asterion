@@ -4772,3 +4772,11 @@ separate measured hidden geometry, held-out and intersection checks
 still gate the candidate. The future affine-obtuse fixture exercises
 a genuinely negative edge term and does not establish general
 unobserved topology.
+
+The independently observed K01 metric diffuse chart can also generate
+a separately authorized unlit conventional GLB study with bounded
+subtriangle sampling. Its dual-format binding verifies actual active
+scene placement, exact triangle order and decoded vertex colours.
+Unsupported charts remain omitted and are counted. This is a display
+projection only, not a replacement for intrinsic nonlinear material
+state, its measured rig or general conventional relighting parity.

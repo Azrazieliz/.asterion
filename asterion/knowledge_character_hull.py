@@ -31,7 +31,7 @@ def _matched_body_digest(value):
 
 
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None,
-        membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None):
+        membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None, metric_preview_ops=None):
     request = I("/request")
     item = V("source")
     functions={**resource_functions()}
@@ -133,14 +133,36 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             Call("hull.read-mask",At(V("maskPins"),V("item"))),At(V("depthPins"),V("item"))))),
     ]
     if metric_appearance_operation is not None:
+        export_texture=G(V("request"),"/includePreviewGlb")
+        preview=G(V("observed"),"/texturePreview")
+        conventional=C(None)
+        if metric_preview_ops is not None:
+            encode,decode=metric_preview_ops
+            conventional=T(export_texture,L([
+                ("display",Require(Q("eq",G(preview,"/state"),C("available-derived-unlit-texture-view")),
+                    G(preview,"/nativeMesh"),"bounded-supported-unlit-texture-display")),
+                ("encoded",G(native_invocation(namespace,encode,R(media=V("display"))),"/result")),
+                ("decoded",G(native_invocation(namespace,decode,R(bytes=G(V("encoded"),"/bytes"))),"/result")),
+                ("verified",{"op":"geometry.verify-character-metric-preview","preview":preview,"decoded":V("decoded")}),
+            ],Require(Both(Q("eq",G(V("verified"),"/state"),C("verified-actual-unlit-metric-preview")),
+                Q("eq",G(V("verified"),"/sourceSha256"),G(V("encoded"),"/sha256"))),
+                Merge(V("encoded"),R(inspection=V("verified"))),"actual-conventional-metric-preview-readback-and-digest")),C(None))
         return Program(L([
             ("candidate",G(native_invocation(namespace,metric_appearance_operation,
                 R(request=R(scope=G(request,"/metricScope")))),"/result")),
             ("request",R(frame=G(V("candidate"),"/scope/frame"),component=G(V("candidate"),"/scope/component"),
-                witnesses=G(request,"/witnesses"),inferTexture=G(request,"/inferTexture",C(False)))),
+                witnesses=G(request,"/witnesses"),inferTexture=G(request,"/inferTexture",C(False)),
+                texturePreviewSubdivisions=G(request,"/texturePreviewSubdivisions",C(None)),
+                includePreviewGlb=G(request,"/includePreviewGlb",C(False)))),
+            ("previewAuthority",Require(Both(Q("in",export_texture,C([False,True])),
+                T(export_texture,Both(C(metric_preview_ops is not None),
+                    Q("ne",G(V("request"),"/texturePreviewSubdivisions"),C(None))),C(True))),
+                C(True),"explicit-enrolled-metric-texture-preview-export")),
             *signed_inputs,*read_inputs,
-        ],{"op":"geometry.measure-character-metric-appearance","candidate":V("candidate"),
-            "request":R(views=V("views"),inferTexture=G(V("request"),"/inferTexture")),"policy":C(policy)}),functions)
+            ("observed",{"op":"geometry.measure-character-metric-appearance","candidate":V("candidate"),
+                "request":R(views=V("views"),inferTexture=G(V("request"),"/inferTexture"),
+                    texturePreviewSubdivisions=G(V("request"),"/texturePreviewSubdivisions")),"policy":C(policy)}),
+        ],Merge(V("observed"),R(previewGlb=conventional))),functions)
     functions["hull.solve"]={"parameters":["request"],"body":L([
         *signed_inputs,
         ("bodyAppearanceScope",Require(Both(
@@ -872,9 +894,19 @@ def install_silhouette_hull(assembly, character, authorized):
         name="character.surface.read-metric-solid"
         if not assembly.has_operation(name) or "appearance" not in policy or "originalDepth" not in policy:
             fail("unscoped_character_hull","Metric appearance needs an enrolled retained solid and registered original material captures")
+        preview_ops=None
+        if "preview" in policy["appearance"].get("texture",{}):
+            encode="character.surface.encode-metric-texture-preview"
+            decode="character.surface.decode-metric-texture-preview"
+            assembly.program(encode,{"schema":"asterion.codec/1","format":"glb","input":"media"},
+                ordinary_contract("character","encode-metric-texture-preview",["media"],["bytes","mime","sha256","format"]))
+            assembly.program(decode,{"schema":"asterion.codec/1","format":"glb"},
+                ordinary_contract("character","decode-metric-texture-preview",["bytes"],
+                    ["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]),kernel="media.decode")
+            preview_ops=(assembly.operation(encode),assembly.operation(decode))
         assembly.program("character.surface.observe-metric-appearance",hull_program(policy,witnesses,
             originals=originals,depth_originals=depth_originals,namespace=assembly.namespace,
-            metric_appearance_operation=assembly.operation(name)),
+            metric_appearance_operation=assembly.operation(name),metric_preview_ops=preview_ops),
             ordinary_contract("character","surface-observe-metric-appearance",["request"],
-                ["state","scope","geometrySource","registeredFirstHitDepth","appearance","evidenceRoots","geometryMutated",
-                    "canonicalMutation","empiricalAcceptance"]))
+                ["state","scope","geometrySource","registeredFirstHitDepth","appearance","texturePreview","previewGlb",
+                    "evidenceRoots","geometryMutated","canonicalMutation","empiricalAcceptance"]))

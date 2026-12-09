@@ -429,17 +429,78 @@ pub(crate) fn observe_metric_appearance(candidate:&Value,request:&Value,policy:&
         }
         let field=appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,
             near,true,texture,false,false,&Value::Null,b,c)?;
+        let preview=if request["texturePreviewSubdivisions"].is_null(){Value::Null}else{
+            let limits=&policy["appearance"]["texture"]["preview"];
+            if !texture||limits.is_null(){return Err("E_SCOPE: require enrolled actual metric texture preview".into());}
+            if field["texture"].is_null(){json!({"state":"unavailable-no-independently-supported-charts","nativeMesh":null})}
+            else{texture_preview::build(&field["texture"],&vertices,&triangles,component,count(&request["texturePreviewSubdivisions"])?,limits,b,c)?}
+        };
         let has_diffuse=field["faceMaterials"].as_array().is_some_and(|v|v.iter().any(|face|!face.is_null()));
         let texture_supported=field["texture"]["charts"].as_array().is_some_and(|v|v.iter().any(|row|
             row["state"]=="independently-supported-nonuniform-diffuse-chart"));
 
         Ok(json!({"state":if has_diffuse||texture_supported{"measured-metric-surface-appearance-candidate"}else{"unresolved-metric-surface-appearance"},"scope":scope,
-            "geometrySource":candidate["source"],"registeredFirstHitDepth":depth,"appearance":field,
+            "geometrySource":candidate["source"],"registeredFirstHitDepth":depth,"appearance":field,"texturePreview":preview,
             "evidenceRoots":roots,"geometryMutated":false,"canonicalMutation":false,"empiricalAcceptance":"pending"}))
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;
     Ok(result)
+}
+
+// The unlit derived display projection is a separate conventional
+// artifact. Reopen the actual binary without substituting native meshes
+// or calling the exporter a second time as a verification proxy.
+pub(crate) fn verify_metric_preview(preview:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    if preview["state"]!="available-derived-unlit-texture-view"{return Err("E_SCOPE: actual admitted metric texture preview".into());}
+    let expected=&values(&preview["nativeMesh"]["components"],1)?[0];
+    let observed=&values(&decoded["parts"],1)?[0];
+    let root=&values(&decoded["nodes"],1)?[0];
+    let doc=&decoded["document"];
+    let scene=&values(&doc["scenes"],1)?[0];
+    let declared=&values(&doc["meshes"],1)?[0];
+    let material=&values(&doc["materials"],1)?[0];
+    if doc["scene"]!=0||scene["nodes"]!=json!([0])||root["index"]!=0||root["mesh"]!=0
+        ||root["name"]!=expected["id"]||declared["name"]!=expected["id"]||observed["mesh"]!=0
+        ||observed["primitive"]!=0||observed["material"]!=0||observed["mode"]!="Triangles"||!root["skin"].is_null()||
+        root["children"].as_array().is_none_or(|v|!v.is_empty())||
+        decoded["skins"].as_array().is_none_or(|v|!v.is_empty())||
+        decoded["animations"].as_array().is_none_or(|v|!v.is_empty())||
+        !material["extensions"]["KHR_materials_unlit"].is_object()||
+        tuple::<4>(&material["pbrMetallicRoughness"]["baseColorFactor"])?!=[1.;4]||
+        !material["pbrMetallicRoughness"]["baseColorTexture"].is_null(){
+        return Err("E_EXPORT: actual decoded metric preview must be the unlit active source mesh and no other scene".into());
+    }
+    for (i,row) in values(&root["matrix"],4)?.iter().enumerate(){
+        for (j,x) in tuple::<4>(row)?.into_iter().enumerate(){
+            b.charge(8,c)?;
+            if x!=(if i==j{1.}else{0.}){return Err("E_EXPORT: actual preview world placement changed".into());}
+        }
+    }
+    let source_points=expected["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_GEOMETRY: actual metric preview vertices")?;
+    let source_faces=expected["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_GEOMETRY: actual metric preview faces")?;
+    let points=values(&observed["vertices"],source_points.len())?;
+    let colors=values(&observed["colors"]["0"],source_points.len())?;
+    let source_colors=values(&expected["colors"]["0"],source_points.len())?;
+    let indices=values(&observed["indices"],source_faces.len().checked_mul(3).ok_or("E_LIMIT: decoded preview indices")?)?;
+    for ((source,actual),(expected_color,actual_color)) in source_points.iter().zip(points).zip(source_colors.iter().zip(colors)){
+        b.charge(72,c)?;
+        let source=tuple::<3>(source)?;
+        let expected_color=tuple::<4>(expected_color)?.map(|x|f64::from(x as f32));
+        if tuple::<3>(actual)?!=source||tuple::<4>(actual_color)?!=expected_color{
+            return Err("E_EXPORT: decoded metric diagnostic differs from native position or color data".into());
+        }
+    }
+    for (source,actual) in source_faces.iter().zip(indices.chunks_exact(3)){
+        b.charge(24,c)?;
+        if values(source,3)?.iter().zip(actual).any(|(u,v)|u.as_u64().is_none()||u.as_u64()!=v.as_u64()){
+            return Err("E_EXPORT: decoded metric texture preview triangle order changed".into());
+        }
+    }
+    Ok(json!({"state":"verified-actual-unlit-metric-preview","sourceSha256":decoded["sourceSha256"],
+        "actualVertices":points.len(),"actualTriangles":source_faces.len(),"linearColorConversionVerified":true,
+        "omittedUnresolvedSourceFaces":preview["omittedUnresolvedSourceFaces"],"scope":"derived display only; no canonical, material or rig replacement"}))
 }
 
 pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -843,4 +904,30 @@ mod tests{
         assert!(view(&witness,&policy,&mut pixels,&mut masks,&mut raw_depth,&mut b,&cancel).is_err());
     }
 
+}
+
+#[cfg(test)]
+mod future_metric_preview_archive{
+    use super::*;
+
+    #[test]
+    fn actual_unlit_metric_preview_reopens_and_detects_a_reencoded_color_change()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<26);
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let preview=json!({"state":"available-derived-unlit-texture-view","omittedUnresolvedSourceFaces":1,
+            "nativeMesh":{"materials":[{"baseColor":[1.,1.,1.,1.],"unlit":true}],
+                "components":[{"id":"measured","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                    "material":0,"colors":{"0":[[0.13,0.5,0.2,1.],[0.2,0.4,0.6,1.],[0.1,0.3,0.5,1.]]}}]}});
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":preview["nativeMesh"]}),&mut b,&c)?;
+        let decoded=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c)?;
+        let receipt=verify_metric_preview(&preview,&decoded,&mut b,&c)?;
+        assert_eq!(receipt["sourceSha256"],encoded["sha256"]);
+        assert_eq!(receipt["omittedUnresolvedSourceFaces"],1);
+        let mut changed=preview["nativeMesh"].clone();
+        changed["components"][0]["colors"]["0"][1][0]=json!(0.8);
+        let encoded=crate::owned_codec::encode(&program,&json!({"media":changed}),&mut b,&c)?;
+        let decoded=crate::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut b,&c)?;
+        assert!(verify_metric_preview(&preview,&decoded,&mut b,&c).unwrap_err().to_string().contains("color data"));
+        Ok(())
+    }
 }
