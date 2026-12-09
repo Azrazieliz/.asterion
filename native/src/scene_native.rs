@@ -178,15 +178,17 @@ impl<'a> Textures<'a>{
         for extension in original["extensions"].as_object().into_iter().flat_map(|v|v.keys()){
             if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
             if !original["extensions"][extension].is_object(){return Err("E_TYPE: original material extension object".into());}}
-        let pbr=&original["pbrMetallicRoughness"];let normalized=json!({
+        let pbr=&original["pbrMetallicRoughness"];let mut normalized=json!({
             "baseColor":value.get("base_color").or_else(||pbr.get("baseColorFactor")).cloned().unwrap_or(json!([1,1,1,1])),
             "metallic":value.get("metallic").or_else(||pbr.get("metallicFactor")).cloned().unwrap_or(json!(1)),
             "roughness":value.get("roughness").or_else(||pbr.get("roughnessFactor")).cloned().unwrap_or(json!(1)),
             "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
+        for key in ["nativeRayTransmission","nativeDiffuseReflectance"]{
+            if let Some(law)=value.get(key){normalized[key]=law.clone();}
+        }
         let mut material=self.material(&normalized,geometry_bytes,c)?;
-        material.ray_transmission=Self::ray_transmission(value)?;
         let strength=optional_number(&original["extensions"]["KHR_materials_emissive_strength"],"emissiveStrength",1.)?;
         if !strength.is_finite()||strength<0.{return Err("E_RANGE: original emissive strength".into());}
         for channel in &mut material.emissive{let scaled=f64::from(*channel)*strength;if scaled>f32::MAX as f64{return Err("E_RANGE: material radiance representation".into());}*channel=scaled as f32;}
@@ -227,8 +229,20 @@ impl<'a> Textures<'a>{
         let mask=if value["alphaMode"]=="MASK"{let cutoff=optional_number(value,"alphaCutoff",0.5)?;if cutoff<0.||cutoff>f32::MAX as f64{return Err("E_RANGE: native alpha cutoff".into());}Some(cutoff as f32)}else{None};
         let mode=value.get("alphaMode").map(|v|v.as_str().ok_or("E_TYPE: native alpha mode")).transpose()?;
         let blend=match mode{None=>base[3]<1.,Some("OPAQUE"|"MASK")=>false,Some("BLEND")=>true,_=>return Err("E_TYPE: native alpha mode".into())};
+        let ray_transmission=Self::ray_transmission(value)?;
+        let unlit=optional_boolean(value,"unlit",false)?;
+        let diffuse_reflectance=value.get("nativeDiffuseReflectance").map(|law|->Result<V3>{
+            if law["schema"]!="asterion.native-lambertian-reflectance/1"||law.as_object().is_none_or(|v|v.len()!=2){
+                return Err("E_SCOPE: actual signed native Lambertian reflectance law".into());
+            }
+            let rgb=super::vector3(&law["linearRGB"])?;
+            if rgb.iter().any(|v|!(0. ..=1.).contains(v))||unlit||blend||mask.is_some()||ray_transmission.is_some(){
+                return Err("E_SCOPE: native indirect Lambertian reflector must be passively opaque".into());
+            }
+            Ok(rgb)
+        }).transpose()?;
         Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
-            mask,unlit:optional_boolean(value,"unlit",false)?,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
-            ray_transmission:Self::ray_transmission(value)?})
+            mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
+            ray_transmission,diffuse_reflectance})
     }
 }

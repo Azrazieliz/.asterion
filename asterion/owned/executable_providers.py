@@ -48,6 +48,10 @@ def spatial_schema(limits):
     material["properties"].update({
         "emissive": array({**number, "minimum": 0},3,3),
         "doubleSided": {"type":"boolean"},
+        "nativeDiffuseReflectance": object_schema({
+            "schema":{"const":"asterion.native-lambertian-reflectance/1"},
+            "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)
+        }),
         "nativeRayTransmission": object_schema({
             "schema":{"const":"asterion.native-rgb-surface-light-transmission/1"},
             "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)

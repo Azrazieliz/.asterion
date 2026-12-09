@@ -3535,3 +3535,16 @@ not the pixels. The dependency rule is documented in [RFC 6386](https://www.rfc-
 Future source checks actual packet layout, unseen reference inclusion
 and correct rejection of invalid starting/dependency boundaries.
 This does not claim VP8 decoder or handset qualification.
+
+### One actual native diffuse reflection through posed geometry
+
+A signed opaque Lambertian material and bounded view profile can now
+bounce the actual primary environment, directional or enabled area
+emitters once. The renderer uses the actual first struck posed surface,
+its geometric side and original reflectance, and admits new rays under
+the same work and intersection grants. Nearer native RGB transmission
+attenuates the reflected path. Secondary rays do not recurse or invent
+ambient energy. The E04 decoder exposes the typed options separately.
+Future source checks an analytic albedo/directional-light ratio and
+a reversed one-sided reflector. No multi-bounce, specular environment
+or conventional rendering equivalence is claimed.
