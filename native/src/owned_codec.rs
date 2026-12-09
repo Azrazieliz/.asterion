@@ -1402,6 +1402,10 @@ mod wp04_glb_source_tests {
         assert!(decode(&program,&input,&mut b,&c).is_err());
         program["phaseAcquisition"]=json!({"width":1,"height":1,"windowFrames":2,"codecFactor":1,"channels":3});
         let admitted=decode(&program,&input,&mut b,&c).unwrap();
+        let actual_source=crate::owned_video::decode(&program,&input,&bytes,&mut b,&c).unwrap();
+        assert_eq!(actual_source["positions"].as_array().unwrap().len(),4);
+        assert_eq!(actual_source["durations"],json!([t(1,4),t(1,4),t(1,4),t(1,4)]));
+        assert_eq!(actual_source["native"]["declaredDurations"].as_array().unwrap().len(),4);
         let first=admitted["media"]["values"][0].as_f64().unwrap();
         let second=admitted["media"]["values"][1].as_f64().unwrap();
         assert!((first-(32./127.5-1.)).abs()<1e-6&&(second-(200./127.5-1.)).abs()<1e-6);

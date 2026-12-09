@@ -1044,8 +1044,10 @@ fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>
         let last=kept.last_mut().ok_or("E_CLOCK: actual selected phase final picture")?;
         last.1=Some(next.0.sub(last.0)?);
     }
-    b.reserve(u64::try_from(amount(all_clocks.len(),1024)?)?)?;
+    b.reserve(u64::try_from(amount(all_clocks.len(),3072)?)?)?;
     let mut positions=Vec::new();positions.try_reserve_exact(all_clocks.len())?;
+    let mut durations=Vec::new();durations.try_reserve_exact(all_clocks.len())?;
+    let mut declared=Vec::new();declared.try_reserve_exact(all_clocks.len())?;
     for (i,&(time,duration)) in all_clocks.iter().enumerate(){
         b.charge(64,c)?;
         let resulting_duration=match all_clocks.get(i+1){
@@ -1054,11 +1056,15 @@ fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>
         };
         if resulting_duration.n<=0{return Err("E_CLOCK: complete native source presentation order and positive intervals".into());}
         positions.push(time.value()?);
+        durations.push(resulting_duration.value()?);
+        declared.push(duration.map(Time::value).transpose()?.unwrap_or(Value::Null));
     }
     let count=all_clocks.len();let clocks_storage=held(&all_clocks)?;
     drop(all_clocks);b.release(clocks_storage);
     let mut result=finish_channels(images,kept,metadata,total,bytes,channels,b,c)?;
     result["positions"]=Value::Array(positions);
+    result["durations"]=Value::Array(durations);
+    result["native"]["declaredDurations"]=Value::Array(declared);
     result["native"]["frameCount"]=json!(count);
     result["native"]["retainedPixelWindow"]=json!({"start":selection.start,"count":selection.len()});
     Ok(result)

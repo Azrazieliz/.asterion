@@ -68,6 +68,11 @@ pub(crate) fn project_window(decoded:&mut Value,alignment:&Value,p:&Value,b:&mut
         return Err("E_CLOCK: original independently observed terminal and codec lattice disagree".into());
     }
     let source_positions=decoded["positions"].as_array().filter(|x|x.len()==decoded_count).ok_or("E_CLOCK: actual original packet positions")?;
+    if !kept.is_null()&&(decoded["durations"].as_array().map(Vec::len)!=Some(decoded_count)||
+        decoded["native"]["declaredDurations"].as_array().map(Vec::len)!=Some(decoded_count)){
+        return Err("E_CLOCK: a retained phase window still needs the actual complete packet timing record".into());
+    }
+
     let cadence=Clock::read(&alignment["cadence"])?;
     let actual_zero=Clock::read(&source_positions[zero])?;
     if cadence.n<=0||actual_zero!=Clock::read(&alignment["phaseZeroTime"])?

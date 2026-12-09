@@ -3488,3 +3488,8 @@ the requested acquisition window, the validated array moves into the
 native temporal input without a second full-window copy. Full-source
 generic video remains RGBA; source clock, original pin and per-frame
 variation checks are unchanged.
+
+The native selective phase-decode record now keeps one complete source
+position, duration and declared-duration record per displayed source
+frame. Pixel offsets remain explicitly scoped. The phase consumer
+rejects timing catalogs that were reduced to the pixel window.
