@@ -5499,3 +5499,12 @@ owned revision as the clinical drawing refit and occluded clothed
 metadata. Replacement topology, mirrored orientation, or a plausible
 but incorrect .32 anchor cannot pass. This does not claim an arbitrary
 material bake or empirical acceptance.
+
+D08 now has future linked transaction readback source. It stages the
+actual signed Character patch in a bounded disposable copy, checks the
+physical mesh anchor and stable relation, independently evaluates the
+actual clinical cubic before/after while protecting unrelated art, and
+reopens the unchanged clothed occlusion. A wrong-side patch must fail
+without changing currentness. Only a separate future publication grant
+may advance the private copy and inspect byte-stable history. The case
+requires authorized originals and is authored, not executed.
