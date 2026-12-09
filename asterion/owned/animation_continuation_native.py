@@ -1036,7 +1036,7 @@ def window_program(namespace, plan, entries, functions):
         ("sources",G(defer,"/nativeInputs/source",C([]))),
         ("artwork",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
             ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-original-planar-animation-source"),C(0))),
-            ("resource",Call("read_animation_original",V("handle"))),
+            ("resource",Call("read_bounded_animation_original",V("handle"),C(plan["max_input_bytes"]))),
             ("decoded",invoke("source_decode",R(bytes=G(V("resource"),"/bytes")))),
             ("resourcePin",Require(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("resource"),"/resourcePin/sha256")),
                 G(V("resource"),"/resourcePin"),"actual-decoded-long-artwork-binds-signed-original-bytes")),

@@ -421,7 +421,8 @@ def visual_program(profile, namespace, plan, operations):
         *([("initial",initial)] if profile!="E04" else []),
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
-            ("resource", call("read_animation_original" if profile=="E04" else "read_resource", var("selected"))),
+            ("resource", (call("read_bounded_animation_original",var("selected"),const(plan["max_input_bytes"]))
+                if profile=="E04" else call("read_resource",var("selected")))),
             ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
             *([("resource_pin",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("resource"),"/resourcePin/sha256")),
                 get(var("resource"),"/resourcePin"),"actual-decoded-short-artwork-binds-signed-original-bytes"))] if profile=="E04" else []),

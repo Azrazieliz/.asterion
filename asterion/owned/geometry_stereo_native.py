@@ -82,7 +82,7 @@ def stereo_program(namespace, plan, operations):
             ("bounded",Require(Both(Q("eq",G(V("info"),"/sha256"),V("expected")),Q("in",G(V("info"),"/mime"),V("mime")),
                 Q("gt",G(V("info"),"/size"),C(0)),Q("le",G(V("info"),"/size"),C(policy["maximumOriginalBytes"]))),
                 C(True),"authorized bounded original stereo bytes")),
-            ("read",Call("read_animation_original",V("handle")))],
+            ("read",Call("read_bounded_animation_original",V("handle"),C(policy["maximumOriginalBytes"])))],
             Require(Q("eq",G(read,"/resourcePin/sha256"),V("expected")),read,"actual calibrated stereo immutable original"))}
     def resource(name, digest, mime):
         return Call("stereo.read-original",G(scope,"/"+name),digest,C(mime))

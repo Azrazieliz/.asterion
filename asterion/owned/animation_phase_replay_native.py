@@ -41,7 +41,7 @@ def phase_replay_resource_functions(limits):
             Q("gt",G(V("rawInfo"),"/info/size"),C(0)),
             Q("le",G(V("rawInfo"),"/info/size"),C(limits["maximumEncodedFrameBytes"]))),
             C(True),"authenticated-bounded-original-emitted-phase-PNG")),
-        ("material",Call("read_animation_original",V("resourceHandle"))),
+        ("material",Call("read_bounded_animation_original",V("resourceHandle"),C(limits["maximumEncodedFrameBytes"]))),
     ],Require(Both(Q("eq",G(V("material"),"/resourcePin/sha256"),G(frame,"/sha256")),
         Q("eq",G(V("material"),"/resourcePin/revision"),G(handle,"/revision")),
         Q("eq",{"op":"bytes.length","bytes":G(V("material"),"/bytes")},G(V("rawInfo"),"/info/size"))),

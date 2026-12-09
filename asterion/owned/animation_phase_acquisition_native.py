@@ -149,7 +149,7 @@ def phase_capture_functions(namespace, plan, operations, *, allowed_partitions=t
             Q("in",G(V("resourceInfo"),"/mime"),C(["video/quicktime","video/mp4","video/webm","video/x-ivf"])),
             Q("gt",G(V("resourceInfo"),"/size"),C(0)),Q("le",G(V("resourceInfo"),"/size"),C(policy["maximumSourceBytes"]))),
             G(V("resourceInfo"),"/size"),"bounded-actually-authorized-original-video-for-phase-fitting")),
-        ("resource",Call("read_animation_original",V("original"))),
+        ("resource",Call("read_bounded_animation_original",V("original"),C(policy["maximumSourceBytes"]))),
         ("bytes",Require(Both(Q("eq",{"op":"bytes.length","bytes":G(V("resource"),"/bytes")},V("sampleBytes")),
             Q("eq",G(V("resource"),"/resourcePin/sha256"),sha),
             Q("eq",{"op":"bytes.sha256","value":G(V("resource"),"/bytes")},sha)),
