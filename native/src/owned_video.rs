@@ -467,6 +467,9 @@ pub(crate) use webp_conditioning::{decode_webp_conditioning,decode_webp_conditio
 #[path="owned_gif_conditioning.rs"]
 mod gif_conditioning;
 pub(crate) use gif_conditioning::{decode_gif_projection,decode_gif_exact_tile};
+#[path="owned_bmp_conditioning.rs"]
+mod bmp_conditioning;
+pub(crate) use bmp_conditioning::{decode_bmp_managed_projection,decode_bmp_exact_tile,slice_dimensions as bmp_slice_dimensions};
 
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;

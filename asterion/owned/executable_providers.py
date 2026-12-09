@@ -318,7 +318,7 @@ class ExecutableNativeConstructor:
                             "title":"High-resolution image construction","description":"Complete composition and retained native detail at the selected image extent.",
                             "actions":{"produce":{"operation":operation,"taskOperation":image_task,"continuationProtocol":"asterion.continuation/1","mode":"creative"}},
                             "actionLabels":{"produce":"Construct high-resolution image"},
-                            "inputSlots":[{"id":"source","label":"Original source or reference","acceptedMimeTypes":["image/png","image/jpeg","image/webp","image/gif"],
+                            "inputSlots":[{"id":"source","label":"Original source or reference","acceptedMimeTypes":["image/png","image/jpeg","image/webp","image/gif","image/bmp","image/x-ms-bmp"],
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"width","label":"Image width","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[1]},
                                 {"id":"height","label":"Image height","type":"integer","minimum":1,"maximum":high["maximumPixels"],"default":extent[0]}],
@@ -1389,7 +1389,7 @@ class ExecutableNativeConstructor:
                         "actionLabels":{"produce":"Create long sound"},"inputSlots":[],"parameterControls":controls,
                         "inputDefaults":{**defaults,"instruction":""},"nativeStateRetained":True},role="executable.production")
                 source_required=item.derivative=="E08"
-                mime=["image/png","image/jpeg","image/webp","image/gif"] if item.derivative in ("E01","E02") else ["image/png","image/jpeg","image/webp"] if item.derivative in ("E03","E04","E08") else ["audio/wav","audio/flac","audio/mpeg"] if item.derivative in ("E05","E06") else ["text/plain","text/markdown"] if item.derivative=="E07" else ["text/plain","text/markdown","application/json"]
+                mime=["image/png","image/jpeg","image/webp","image/gif","image/bmp","image/x-ms-bmp"] if item.derivative in ("E01","E02") else ["image/png","image/jpeg","image/webp"] if item.derivative in ("E03","E04","E08") else ["audio/wav","audio/flac","audio/mpeg"] if item.derivative in ("E05","E06") else ["text/plain","text/markdown"] if item.derivative=="E07" else ["text/plain","text/markdown","application/json"]
                 slots=[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
                     "extensions":[],"required":source_required,"multiple":item.derivative=="E03","maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}]
                 if item.derivative=="E03":
