@@ -211,13 +211,17 @@ mod tests{
     use super::*;
     #[test]
     fn orthogonal_fold_is_certifiable_without_selecting_a_world_projection_or_welding(){
-        let a=[0.,0.,1.];let m=[0.5,0.,1.];let z=[1.,0.,1.];
+        let a=[0.,0.,1.];let z=[1.,0.,1.];
         let left=[0.,1.,1.];let right=[0.,0.,2.];
         // Two mutually orthogonal faces have no positive-area shared
         // Cartesian chart. The independently retessellated half cannot be
         // recovered by a same-count near-vertex path either.
         let source=[[a,z,left],[z,a,right]];
-        let target=[[a,m,left],[m,z,left],[z,m,right],[m,a,right]];
+        let midpoint=|a:Point,z:Point|std::array::from_fn(|i|(a[i]+z[i])*0.5);
+        let target=source.into_iter().flat_map(|[a,z,q]|{
+            let [az,zq,qa]=[midpoint(a,z),midpoint(z,q),midpoint(q,a)];
+            [[a,az,qa],[az,z,zq],[qa,zq,q],[az,zq,qa]]
+        }).collect::<Vec<_>>();
         let bank=|rows:&[Triangle]|rows.iter().map(|&tri|(tri,bbox(tri),normal(tri))).collect::<Vec<_>>();
         let (native,other)=(bank(&source),bank(&target));
         let mut b=Budget::new(1<<32,1<<30);let c=AtomicBool::new(false);let mut cells=128;
