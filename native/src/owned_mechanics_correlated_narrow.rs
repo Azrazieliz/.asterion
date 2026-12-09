@@ -51,6 +51,26 @@ impl<'a> Source<'a>{
         Ok(source)
     }
 
+    /// Independently verify the actual supporting face's original
+    /// coplanar direction before projecting any swept body candidates.
+    pub(super) fn signed_support_direction(&self,chart:super::super::cartesian_face_slide::Chart,
+        b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        use crate::native_geometry::exact_affine_enclosure;
+        let direction=chart.direction();
+        let coefficients=[direction[0],direction[1],direction[2],-direction[0],-direction[1],-direction[2]];
+        for row in std::iter::once(&self.constant).chain(self.terms.iter().map(|(_,row,_)|row)){
+            b.charge(16,c)?;
+            for corner in [4,5]{
+                if chart.direction.is_none(){
+                    if row[corner][chart.axis]!=row[3][chart.axis]{return Ok(false);}
+                }else if exact_affine_enclosure(&coefficients,&[row[corner][0],row[corner][1],row[corner][2],row[3][0],row[3][1],row[3][2]],0.,b,c)?!=[0.,0.]{
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Source-reduced normal projection for the discrete solver only.
     /// Eliminate jointly tangent source terms before numerical evaluation
     /// so a tangential correction cannot leave a spurious normal gap.
@@ -471,6 +491,39 @@ impl Cell{
         let bound=dot(normal,d).div(norm);
         if !bound.defined||bound.high<0.{return Ok(None);}
         Ok(Some(([0.,bound.high],minimum)))
+    }
+
+    /// Discover the unique strictly lowest original body corner in the
+    /// oriented, actually finite support chart. Cover the entire given
+    /// source-clock cell and retain the other two original clearances.
+    /// This is a nomination, not permission to penetrate or apply load.
+    pub(super) fn unique_swept_focal(&self,chart:super::super::cartesian_face_slide::Chart,b:&mut Budget,c:&AtomicBool)
+        ->Result<Option<(usize,[Range;3],f64)>>{
+        b.charge(160,c)?;
+        let n=chart.direction().map(Range::exact);
+        let norm2=n.into_iter().fold(Range::exact(0.),|a,v|a.add(v.square()));
+        let norm=interval::sqrt_range(norm2,b,c)?;
+        let normal_projection=|point:Point|dot(n,point);
+        let x=self.delta[3][4];let y=self.delta[3][5];
+        let area=cross(x,y)[chart.axis];
+        let oriented=area.mul(Range::exact(chart.sign));
+        if !norm.defined||norm.low<=0.||!oriented.defined||oriented.low<=0.{return Ok(None);}
+        for i in 0..3{
+            b.charge(80,c)?;
+            let lower=(1..3).map(|j|normal_projection(self.delta[i][(i+j)%3]).div(norm))
+                .map(|v|if v.defined{v.low}else{f64::NEG_INFINITY}).fold(f64::INFINITY,f64::min);
+            if lower<=0.||!lower.is_finite(){continue;}
+            let p=self.delta[3][i];
+            let projected=if chart.direction.is_none(){p}else{
+                let distance=normal_projection(p).div(norm2);
+                std::array::from_fn(|k|p[k].sub(n[k].mul(distance)))
+            };
+            let beta=cross(projected,y)[chart.axis].div(area);
+            let gamma=cross(x,projected)[chart.axis].div(area);
+            let row=[Range::exact(1.).sub(beta).sub(gamma),beta,gamma];
+            return Ok(row.iter().all(|w|w.defined&&w.low>0.&&w.high<1.).then_some((i,row,lower)));
+        }
+        Ok(None)
     }
 
     pub(super) fn fixed_face_orientation_positive(&self,side:usize,axis:usize,sign:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{

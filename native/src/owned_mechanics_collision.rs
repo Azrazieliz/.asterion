@@ -1142,6 +1142,55 @@ struct AxialCrossedEdges<'a>{
     shifts:[[&'a Value;3];2],
     axis:usize,
 }
+pub(super) fn nominate_swept_source_focal(points:[[&Value;3];6],chart:super::cartesian_face_slide::Chart,path:&Path<'_>,
+    time:f64,limits:[usize;2],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<(usize,Value)>>{
+    if chart.body_rotation_axis.is_some()||chart.body_local_rotor_axis.is_some(){return Ok(None);}
+    let carrier=if chart.rotation_axis.is_some(){
+        Some(super::rotating_face::Carrier::read(points,chart,0,0,program,b,c)?)
+    }else{None};
+    let local=carrier.as_ref().map_or(points,|binding|binding.locals);
+    let Some(source)=correlated_narrow::Source::read_bound_positions(local,size(&program["maximumExpressionDepth"])?,b,c)?else{return Ok(None);};
+    if !source.signed_support_direction(chart,b,c)?{return Ok(None);}
+    let mut pending=Vec::new();let mut observed=Vec::new();
+    let [maximum,depth]=limits;
+    b.reserve(bytes(depth+1,std::mem::size_of::<Segment>())?.checked_add(bytes(maximum,1408)?)
+        .ok_or("E_LIMIT: complete swept candidate source scan")?)?;
+    pending.try_reserve_exact(depth+1)?;observed.try_reserve_exact(maximum)?;
+    pending.push(Segment{low:0.,high:1.,depth:0});
+    let mut selected=None;let mut visited=0usize;let mut cursor=0.;
+    while let Some(s)=pending.pop(){
+        b.charge(16,c)?;
+        visited+=1;if visited>maximum{return Ok(None);}
+        let u=Range::interval(s.low,s.high);
+        let candidate=b.with_live_scope(|b|{
+            let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+            let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+            if let Some(frame)=&carrier{if frame.observe(chart,&state,b,c,program)?.is_none(){return Ok(None);}}
+            // Read every original world expression on this same cell; a
+            // well-behaved local chart cannot hide undefined world motion.
+            for world in points{
+                for expression in world{if !interval::evaluate(expression,&state,program,b,c)?.defined{return Ok(None);}}
+            }
+            let Some(cell)=source.enclose(&state,program,b,c)?else{return Ok(None);};
+            cell.unique_swept_focal(chart,b,c)
+        })?;
+        if let Some((corner,weights,minimum))=candidate{
+            if s.low!=cursor||selected.is_some_and(|previous|previous!=corner){return Ok(None);}
+            cursor=s.high;selected=Some(corner);
+            observed.push(json!({"sourcePhase":[s.low,s.high],"corner":corner,
+                "finiteProjectedFaceWeights":weights.map(|v|[v.low,v.high]),"nextCornerNormalClearanceLowerMetres":minimum}));
+        }else{
+            if s.depth>=depth{return Ok(None);}
+            let m=s.low+(s.high-s.low)*0.5;
+            if m<=s.low||m>=s.high{return Ok(None);}
+            pending.push(Segment{low:m,high:s.high,depth:s.depth+1});
+            pending.push(Segment{low:s.low,high:m,depth:s.depth+1});
+        }
+    }
+    if cursor!=1.{return Ok(None);}
+    Ok(selected.map(|corner|(corner,json!({"selectedOriginalCorner":corner,"testedCells":visited,
+        "completeContinuousCoverage":true,"intervals":observed,"switching":false}))))
+}
 pub(super) fn exact_contact_rotation_angle<'a>(matrix:[[&'a Value;3];3],axis:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<&'a Value>>{
     rigid_reference::proper_axis_angle(matrix,axis,b,c)
 }

@@ -5,6 +5,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_force_acceleration.rs"]mod acceleration;
 #[path="owned_mechanics_timed_projection.rs"]mod timed_projection;
+#[path="owned_mechanics_focal_selection.rs"]mod focal_selection;
 
 use super::deformable_surface::terminal_friction;
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool,
@@ -296,6 +297,26 @@ pub(super) fn event_flight(program:&Value,inputs:&Value,terminal:&[f64],b:&mut B
 }
 fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>)->Result<Value>{
     use super::deformable_surface::rediscovery;
+    if focal_selection::enrolled(program){
+        if !verify_continuous||event_terminal.is_some()||rediscovery::enrolled(inputs){
+            return Err("E_SCOPE: actual automatic focal selection requires a separately verified signed finite-contact solve".into());
+        }
+        let result=b.with_live_scope(|b|{
+            let selected=focal_selection::prepare(program,inputs,b,c)?;
+            let effective=selected.as_ref().map_or(inputs,|v|&v.input);
+            let mut solved=integrate_owned_rows(program,effective,b,c,true,staged,None)?;
+            if solved["state"]!="yielded"{
+                if let Some(selected)=selected.as_ref(){
+                    let frame=if staged.is_some(){&mut solved["solution"]}else{&mut solved};
+                    let receipt=selected.actual(program,frame,b,c)?;
+                    if receipt["state"]!="proved"{frame["converged"]=Value::Bool(false);}
+                    frame["integration"]["originalSweptFocalSelection"]=receipt;
+                }
+            }
+            Ok(solved)
+        })?;
+        let retained=super::held(&result,b,c)?;b.reserve(retained)?;return Ok(result);
+    }
     if !rediscovery::enrolled(inputs){return integrate_owned_rows(program,inputs,b,c,verify_continuous,staged,event_terminal);}
     if !verify_continuous||event_terminal.is_some(){
         return Err("E_SCOPE: moving garment/body rediscovery requires verified original path, not unobserved trial or bounded event override".into());

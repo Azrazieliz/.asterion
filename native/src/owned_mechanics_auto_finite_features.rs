@@ -22,8 +22,8 @@ impl Policy{
     }
 }
 
-type Corners<'a>=[[&'a [Value];3];2];
-fn corners<'a>(geometry:&'a Value,binding:&Value,b:&mut Budget,c:&AtomicBool)->Result<Corners<'a>>{
+pub(in crate::owned_mechanics) type Corners<'a>=[[&'a [Value];3];2];
+pub(in crate::owned_mechanics) fn corners<'a>(geometry:&'a Value,binding:&Value,b:&mut Budget,c:&AtomicBool)->Result<Corners<'a>>{
     let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: original finite witness triangles")?;
     let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: original finite witness vertices")?;
     let mut result=[[&[][..];3];2];
@@ -86,7 +86,7 @@ fn gap(law:&Value,delta:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let offset=copy(&law["normalOffset"],b,c)?;
     arithmetic("add",vec![projected,offset],b)
 }
-fn rebound(source:&Value,geometry:&Value,corners:Corners<'_>,corner:usize,w:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(in crate::owned_mechanics) fn rebound(source:&Value,geometry:&Value,corners:Corners<'_>,corner:usize,w:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let delta=displacement(corners,corner,w,b,c)?;
     let mut actual=copy(source,b,c)?;
     let law=&mut actual["friction"];

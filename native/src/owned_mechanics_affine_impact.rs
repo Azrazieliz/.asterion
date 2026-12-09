@@ -17,6 +17,8 @@ pub(super) fn dyadic_scaled(value:f64)->BigInt{
 }
 #[path="owned_mechanics_bounded_event.rs"]mod bounded_event;
 #[path="owned_mechanics_auto_finite_features.rs"]mod auto_features;
+pub(super) use auto_features::{corners as original_signed_finite_corners,rebound as rebind_signed_finite_corner};
+
 pub(super) use bounded_event::verify_cycle as verify_bounded_cycle;
 pub(super) use bounded_event::observe_finite_bracket;
 type Quadratic=[BigInt;3];

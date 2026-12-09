@@ -235,15 +235,17 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
     }
     if reobserve{
         b.with_live_scope(|b|{
-            let child=child_input(inputs,plan,index,previous,None,b,c)?;
+            let original_child=child_input(inputs,plan,index,previous,None,b,c)?;
+            let selected=super::focal_selection::prepare(program,&original_child,b,c)?;
+            let child=selected.as_ref().map_or(&original_child,|v|&v.input);
             let previous=super::super::vector(&start["coordinates"],n,b)?;
             let original=super::super::vector(&start["velocity"],n,b)?;
             let previous_velocity=if first_impulse{
-                let actual=roster(program,&child,b,c)?.ok_or("E_BINDING: restored signed seated phase clock roster")?;
-                if !super::super::cartesian_face_slide::admits_seating_impulse(program,&child,&actual,b,c)?{
+                let actual=roster(program,child,b,c)?.ok_or("E_BINDING: restored signed seated phase clock roster")?;
+                if !super::super::cartesian_face_slide::admits_seating_impulse(program,child,&actual,b,c)?{
                     return Err("E_BINDING: restored impulse is not authorized at this exact seated start".into());
                 }
-                let (post,independent)=super::super::initial_impact::apply(&child,program,&previous,&original,b,c)?
+                let (post,independent)=super::super::initial_impact::apply(child,program,&previous,&original,b,c)?
                     .ok_or("E_BINDING: restored first seated child lacks its signed original impact")?;
                 if independent!=*receipt{
                     return Err("E_BINDING: restored first seated child does not reproduce the original instantaneous momentum law".into());
@@ -255,13 +257,21 @@ fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Op
             // Do not trust a serialized producer success flag: reproduce the
             // real directed path, finite geometry, Coulomb loads and actual
             // spatial observations independently of retained XPBD diagnostics.
-            let observed=super::super::continuous::verify(program,&child,&previous,&previous_velocity,&current,&velocity,b,c)?;
-            let endpoints=super::super::cartesian_face_slide::detached_endpoints(program,&child,&observed["geometry"],b,c)?
+            let observed=super::super::continuous::verify(program,child,&previous,&previous_velocity,&current,&velocity,b,c)?;
+            let endpoints=super::super::cartesian_face_slide::detached_endpoints(program,child,&observed["geometry"],b,c)?
                 .ok_or("E_BINDING: restored signed approach/release did not reach its original physical endpoint")?;
             if !endpoints.is_empty()&&integration["signedFixedNormalSeatTransition"]["detachedFiniteBoundaries"]!=Value::Array(endpoints){
                 return Err("E_BINDING: restored finite approach/release evidence differs from original collision observation".into());
             }
-            let observations=super::super::observation::step(program,&child,&previous,&previous_velocity,&current,&velocity,b,c)?;
+            let observations=super::super::observation::step(program,child,&previous,&previous_velocity,&current,&velocity,b,c)?;
+            if let Some(selected)=selected.as_ref(){
+                let expected=selected.actual(program,frame,b,c)?;
+                if expected["state"]!="proved"||integration["originalSweptFocalSelection"]!=expected{
+                    return Err("E_BINDING: restored finite contact candidate does not reobserve on the independently bound original resolved sweep".into());
+                }
+            }else if !integration["originalSweptFocalSelection"].is_null(){
+                return Err("E_BINDING: restored finite contact claims an unauthorized automatic focal choice".into());
+            }
             let observed_work=super::super::held(&observed,b,c)?;
             b.charge(observed_work,c)?;
             if observed!=*result||observations!=integration["observations"]{

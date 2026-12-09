@@ -846,6 +846,60 @@ mod future_sustained_friction{
     }
 
     #[test]
+    fn ordinary_native_repeated_steps_rebind_obsolete_focal_corner_and_refuse_a_switch()->Result<()>{
+        let cancellation=AtomicBool::new(false);let mut budget=Budget::new(1<<29,1<<32);
+        let (mut program,mut input)=scene(false,false);
+        program["continuous"]["forceBalance"]["automaticFiniteFocalSelection"]=json!({
+            "constraints":["left","right"],"maximumIntervalsPerPair":256,"maximumDepth":12});
+        let clock=|n,d|json!({"numerator":n,"denominator":d});
+        for phase in program["collision"]["contactLawWindows"].as_array_mut().unwrap(){
+            phase["endClock"]=clock(1,2);
+        }
+        // Preserve original vertex identity and winding, but arrange the
+        // actual finite source so the authorized seed's example corner is
+        // not the mechanically closest one in either body triangle.
+        input["collisionGeometry"]["triangles"][0]["vertices"]=json!([1,2,0]);
+        input["collisionGeometry"]["triangles"][2]["vertices"]=json!([7,8,6]);
+        let rebind_seed=|input:&mut Value,b:&mut Budget|->Result<()>{
+            for index in 0..2{
+                let prior=&input["constraints"][index];
+                let geometry=&input["collisionGeometry"];
+                let points=super::super::affine_impact::original_signed_finite_corners(geometry,
+                    &prior["friction"]["geometryBinding"],b,&cancellation)?;
+                let rebuilt=super::super::affine_impact::rebind_signed_finite_corner(prior,geometry,points,0,[0.5,0.25,0.25],b,&cancellation)?;
+                input["constraints"][index]=rebuilt;
+            }
+            Ok(())
+        };
+        rebind_seed(&mut input,&mut budget)?;
+        let first=super::super::execute(&program,&input,&mut budget,&cancellation)?;
+        assert_eq!(first["converged"],true);
+        let selection=&first["integration"]["originalSweptFocalSelection"];
+        assert_eq!(selection["state"],"proved");
+        let actual=selection["selectedFiniteRelations"].as_array().unwrap();
+        assert_eq!(actual.len(),2);
+        assert!(actual.iter().all(|row|row["chosenOriginalCorner"]==2&&
+            row["independentlyVerifiedResolvedSweep"]["completeContinuousCoverage"]==true));
+        assert_eq!(first["continuousVerification"]["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],true);
+        input["state"]=first["state"].clone();
+        input["time"]=json!(0.25);input["clock"]=json!({"start":clock(1,4),"end":clock(1,2),"units":"s"});
+        program["operation"]=json!("constrained-step-stage");
+        let next=super::super::execute(&program,&input,&mut budget,&cancellation)?;
+        assert_eq!(next["state"],"completed");
+        assert_eq!(next["solution"]["converged"],true);
+        assert_eq!(next["solution"]["integration"]["originalSweptFocalSelection"]["state"],"proved");
+        let mut changing=input;
+        // The real first body's next-lowest corner now crosses the signed
+        // original corner mid-phase. No candidate may erase the tie or
+        // invent authority for a switch.
+        changing["collisionGeometry"]["vertices"][1]["position"][2]=json!({"op":"sub","args":[
+            {"op":"add","args":[{"op":"coordinate","index":1},{"op":"constant","value":0.375}]},{"op":"time"}]});
+        rebind_seed(&mut changing,&mut budget)?;
+        assert!(!matches!(super::super::execute(&program,&changing,&mut budget,&cancellation),Ok(v) if v["solution"]["converged"]==true));
+        Ok(())
+    }
+
+    #[test]
     fn simultaneous_slip_reopens_two_actual_moving_face_points_and_independently_observes_opposed_tractions()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
         let (mut program,inputs)=scene(false,false);
