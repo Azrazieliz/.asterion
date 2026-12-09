@@ -23,6 +23,7 @@ from .native_evaluation import observed_fingerprint, save_evaluation_record
 from .native_experiments import NativeExperimentSession, recovery_submission
 from .ownership import MemoryOwner
 from .retained_trial import RetainedTrialStore
+from .process_trial import ProcessTrialHost, process_policy
 
 
 def fail(code, message, **details):
@@ -72,13 +73,16 @@ class FullProductValidation:
     actual NativeExperimentSession backed by the existing C-ABI host.
     """
     def __init__(self, plan, *, task_reader, session_factory, instruments, journal,
-                 output_authorities=None, scratch_root=None):
+                 output_authorities=None, scratch_root=None, process_host=None):
         if not isinstance(plan, CompleteProductPlan):
             fail("incomplete_validation", "The complete checkpoint scope must be frozen before execution")
         self.plan, self.task_reader, self.session_factory = plan, task_reader, session_factory
         self.instruments, self.journal = dict(instruments), Path(journal)
         self.output_authorities = dict(output_authorities or {})
         self.scratch_root = scratch_root
+        if process_host is not None and not isinstance(process_host, ProcessTrialHost):
+            fail("incompatible_host", "Independent process observations require their actual protected process host")
+        self.process_host = process_host
         # The independent journal's host-owned sibling is its durable
         # conventional evidence store, never a path supplied by a candidate.
         self.trial_store = RetainedTrialStore(self.journal)
@@ -145,6 +149,17 @@ class FullProductValidation:
                     fail("invalid_validation", "Actual trial must bind its candidate and optional comparison sequences")
                 if any(binding["kind"] == "empirical" for binding in frozen["instruments"].values()) and "baseline" not in experiments:
                     fail("incomplete_validation", "Paired empirical observations require the actual frozen comparison")
+                process_trials = request.get("processTrials", {})
+                if not isinstance(process_trials, dict) or not set(process_trials) <= set(experiments):
+                    fail("invalid_validation", "Process observations must select exact frozen experiment sides")
+                process_trials = {side: process_policy(policy) for side, policy in process_trials.items()}
+                required = set(frozen["observables"])
+                offline = "offline_cpu" in required or bool(set(frozen.get("workedObservations", {}).get("D21", {})) & {"network_confinement", "cpu_only"})
+                if offline or "memory_cpu_wall" in required:
+                    if "candidate" not in process_trials or offline and not process_trials["candidate"]["requireCpuDispatch"]:
+                        fail("incomplete_validation", "Offline/CPU and process resource gates require actual frozen independent process trials")
+                if process_trials and self.process_host is None:
+                    fail("unavailable_process_isolation", "The actual protected process observer was not allocated")
                 full_digest = observed_fingerprint(task, budget)
                 row = state["tasks"].get(identity)
                 if row is None:
@@ -172,6 +187,16 @@ class FullProductValidation:
                                 # Its original source/task IDs, receipts and
                                 # conventional bytes remain exact.
                                 result = self.trial_store.restore(evidence, experiment, budget, retained)
+                            elif side in process_trials:
+                                submission = None
+                                if experiment.get("recovery") is not None or experiment.get("publicationRecovery") is not None:
+                                    submission = recovery_submission(experiment, self.plan.identity, identity, side)
+                                evidence = self.process_host.run(identity, side, experiment, process_trials[side],
+                                    store=self.trial_store, budget=budget, grants=frozenset(grants), submission=submission)
+                                row["executionEvidence"][side] = evidence
+                                retained.claim(state)
+                                save_evaluation_record(self.journal, state, budget)
+                                result = self.trial_store.restore(evidence, experiment, budget, retained)
                             else:
                                 with ExitStack() as actual_execution:
                                     session = self.session_factory(identity, side, budget, frozenset(grants))
@@ -196,6 +221,11 @@ class FullProductValidation:
                                 result = self.trial_store.restore(evidence, experiment, budget, retained)
                             if side == "candidate" and result.profile != frozen["profile"]:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
+                            if side in process_trials:
+                                actual_process = result.native_state.get("processObservation")
+                                if (not isinstance(actual_process, dict) or actual_process.get("schema") != "asterion.independent-process-observation/1"
+                                        or actual_process.get("policy") != process_trials[side] or actual_process.get("experiment") != digest(experiment)):
+                                    fail("unavailable_observation", "Actual retained process observation is missing or differs from frozen policy")
                             decoded = lifetime.enter_context(observe_outputs(result, request.get("outputObservations", {}).get(side, {}), budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root))
                             visual = {"edits": observe_visual_edits(result, request.get("visualObservations", {}).get(side, {}), task["truth"], budget),
