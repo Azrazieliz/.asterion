@@ -546,9 +546,10 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
     if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());}
     if bottom.is_some()||cross_column.is_some(){result["initialActualBedLevelsMetres"]=json!(initial_beds);}
-    if let Some(p)=cross_column.filter(|p|p.cross.as_ref().is_some_and(|r|r.dynamic())){
-        result["initialImmersedParticle"]=p.entry.wire();
+    if let Some(p)=particle{
+        result["initialImmersedParticle"]=p.encode(p.entry);
     }
+    particle::rotor::bind(config,program,&result,size(&result["verifiedSubsteps"])?)?;
     bottom::bind_receipt(&result,config,size(&result["verifiedSubsteps"])?,b,c)?;
     particle::bind_partial_support(config,&result["immersedParticleExchange"],size(&result["verifiedSubsteps"])?,b,c)?;
     particle::cross::bind(config,&result,size(&result["verifiedSubsteps"])?,b,c)?;
@@ -760,7 +761,7 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         }
         crests.initialize_pose(key,&mut values,b,c)?;
         if let Some(plan)=&tracer{
-            let state=if key==0{plan.entry}else{particle::State::read(particle_state)?};
+            let state=if key==0{plan.entry}else{plan.decode(particle_state)?};
             plan.project(state,&times[key],&mut values,b,c)?;
         }
         if let Some(p)=&bottom{let states=if key==0{&water["initialMovingBottomStates"]}else{&source[key-1]["movingBottomStates"]};p.project(states,&mut values,b,c)?;}
@@ -829,7 +830,9 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
             }
             if tracer.is_some(){
                 row["integration"]["immersedParticleSolvedState"]=super::copy(&frame["immersedParticle"],b,c)?;
-                row["integration"]["immersedParticleVisualPath"]=json!("bound source-key chord in native playback; physical substep residence checked separately");
+                row["integration"]["immersedParticleVisualPath"]=if tracer.as_ref().is_some_and(|p|p.rotor.is_some()){
+                    json!("independently projected native rigid endpoint yaw; playback uses verified source-key chord, not analytic inter-key yaw")
+                }else{json!("bound source-key chord in native playback; physical substep residence checked separately")};
             }
             if bottom.is_some(){row["integration"]["movingBottomSolvedStates"]=super::copy(&frame["movingBottomStates"],b,c)?;
                 row["integration"]["movingBottomVisualPath"]=json!("source-key chord independently swept; separate hydrostatic pressure substep trajectory");}
@@ -1000,6 +1003,53 @@ mod future_liquid_source_fixtures{
         let mut altered=first["frontier"].clone();altered["immersedParticle"]["velocityMetresPerSecond"]=json!(0.02);
         assert!(stage(&program,&json!({"source":source,"frontier":altered}),&mut budget(),&c)
             .unwrap_err().to_string().contains("physical tracer state"));
+
+        // The rotor has no translational freedom and starts with actual
+        // vertex velocities of a rigid yaw. Its kinetic energy now moves
+        // the initially still wet cell and its mesh rotates on both paths.
+        let mut mounted=source.clone();
+        let base=size(&mounted["coordinates"]).unwrap()-9;
+        let speeds=mounted["initial"]["velocity"].as_array_mut().unwrap();
+        for (k,v) in [0.,0.,0.,0.,0.,-0.015625,0.015625,0.,0.].into_iter().enumerate(){speeds[base+k]=json!(v);}
+        mounted["channel"]["immersedParticle"]["anchoredRotor"]=json!({
+            "schema":"asterion.native-anchored-immersed-rotor/1","pivotMetres":[0.,0.25,0.],
+            "effectiveTangentLeverArmMetres":0.015625,"axialMomentOfInertiaKgMetresSquared":0.0009765625,
+            "initialAngularSpeedRadiansPerSecond":0.5,"maximumAbsoluteAngleRadians":0.25});
+        let mut mounted_program=program.clone();
+        let grant=&mut mounted_program["fluid"]["immersedParticlePolicy"];
+        grant["allowAnchoredImmersedRotor"]=json!(true);
+        grant["maximumRotorAngularImpulseResidualNewtonMetreSeconds"]=json!(1e-10);
+        grant["maximumRotorAngleResidualRadians"]=json!(1e-10);
+        grant["maximumRotorProjectionErrorMetres"]=json!(1e-10);
+        grant["maximumRotorVelocityErrorMetresPerSecond"]=json!(1e-10);
+        grant["maximumRotorAbsoluteAngleRadians"]=json!(1.);
+        let rotating=animate(&mounted_program,&mounted,&mut budget(),&c).unwrap();
+        let angle=real(&rotating["conservation"]["frames"][0]["immersedParticle"]["angularPositionRadians"]).unwrap();
+        let omega=real(&rotating["conservation"]["frames"][0]["immersedParticle"]["angularSpeedRadiansPerSecond"]).unwrap();
+        assert!(angle>0.&&omega<0.5&&omega>0.);
+        assert!(real(&rotating["conservation"]["frames"][0]["state"][0][1]).unwrap()>0.);
+        assert_eq!(rotating["frames"][0]["state"]["coordinates"][base],json!(0.));
+        assert!(real(&rotating["frames"][0]["state"]["coordinates"][base+5]).unwrap()<0.);
+        let receipt=&rotating["conservation"]["immersedParticleExchange"]["anchoredRotor"];
+        assert_eq!(receipt["signedEffectiveArmMetres"],json!([0.,0.,0.015625]));
+        assert!(real(&receipt["actualRotorAngularImpulseNewtonMetreSeconds"][1]).unwrap()<0.);
+        assert!(real(&receipt["dissipatedKineticEnergyJoules"][0]).unwrap()>0.);
+        let win=stage(&mounted_program,&json!({"source":mounted,"frontier":null}),&mut budget(),&c).unwrap();
+        let after=stage(&mounted_program,&json!({"source":mounted,"frontier":win["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(after["frame"],rotating["frames"][1]);
+        assert_eq!(after["conservation"]["frames"],rotating["conservation"]["frames"]);
+        let mut false_angular=win["frontier"].clone();
+        false_angular["conservation"]["immersedParticleExchange"]["anchoredRotor"]
+            ["actualRotorAngularImpulseNewtonMetreSeconds"]=json!([1.,1.]);
+        assert!(stage(&mounted_program,&json!({"source":mounted,"frontier":false_angular}),&mut budget(),&c)
+            .unwrap_err().to_string().contains("moment balance"));
+        let mut wrong_bearing=win["frontier"].clone();
+        wrong_bearing["conservation"]["immersedParticleExchange"]["anchoredRotor"]
+            ["derivedBearingTangentImpulseNewtonSeconds"]=json!([1.,1.]);
+        assert!(stage(&mounted_program,&json!({"source":mounted,"frontier":wrong_bearing}),&mut budget(),&c).is_err());
+        let mut incompatible_spin=mounted.clone();
+        incompatible_spin["initial"]["velocity"][base+5]=json!(0.0);
+        assert!(animate(&mounted_program,&incompatible_spin,&mut budget(),&c).unwrap_err().to_string().contains("point velocities"));
 
         let mut solid=source.clone();
         let base=size(&solid["coordinates"]).unwrap();

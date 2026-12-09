@@ -49,8 +49,8 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
             before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
             return Err("E_BINDING: actual moving solid hydraulic occupancy changed at the recovered shared clock".into());
         }
-        if reciprocal&&before["frames"][step-1]["immersedParticle"]!=win["initialImmersedParticle"]{
-            return Err("E_BINDING: verified reciprocal hull phase changed at the recovered shared clock".into());
+        if before["frames"][step-1]["immersedParticle"]!=win["initialImmersedParticle"]{
+            return Err("E_BINDING: verified immersed body phase changed at the recovered shared clock".into());
         }
         let first_particle=&mut before["immersedParticleExchange"];
         for key in ["schema","component","cell","worldAxis","adjacentWetSupport","relativeLawIndependentlyObserved","displacedVolumeModel","residentDisplacedSolid"]{
@@ -69,9 +69,12 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         }
         let count=size(&first_particle["observedSubsteps"])?.checked_add(size(&next_particle["observedSubsteps"])?)
             .ok_or("E_LIMIT: retained total actual immersed tracer exchanges")?;
-        for key in ["bodyMomentumTransferNewtonSeconds","dissipatedExchangeEnergyJoules"]{
-            first_particle[key]=merge_interval(&first_particle[key],&next_particle[key],false)?;
+        if next_particle["anchoredRotor"].is_null(){
+            for key in ["bodyMomentumTransferNewtonSeconds","dissipatedExchangeEnergyJoules"]{
+                first_particle[key]=merge_interval(&first_particle[key],&next_particle[key],false)?;
+            }
         }
+        particle::rotor::merge(&mut first_particle["anchoredRotor"],&next_particle["anchoredRotor"])?;
         for key in ["prescribedCrossColumnExchange","reciprocalCrossColumnExchange"]{
             if !first_particle[key].is_null()||!next_particle[key].is_null(){
                 particle::cross::merge(&mut first_particle[key],&next_particle[key])?;
@@ -300,7 +303,8 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
                 ||exchange["residentDisplacedSolid"].is_null()==expect_solid{
                 return Err("E_BINDING: resumed physical tracer state or exchange ledger changed".into());
             }
-            particle::State::read(body)?;
+            if source["channel"]["immersedParticle"]["anchoredRotor"].is_null(){particle::State::read(body)?;}
+            else{particle::State::read_rotor(body)?;}
         }
         momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
         if axes==2&&prior["conservation"]["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(used)?){
@@ -312,6 +316,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         bottom::bind_original(source,&prior["conservation"],b,c)?;
         particle::cross::bind(&source["channel"],&prior["conservation"],used,b,c)?;
         particle_momentum::bind(source,program,&prior["conservation"],used,b,c)?;
+        particle::rotor::bind(&source["channel"],program,&prior["conservation"],used)?;
         (step,used)
     };
     let bound=maximum;
@@ -336,7 +341,8 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         }
         let tracer_resume=if step!=0&&!source["channel"]["immersedParticle"].is_null(){
             Some(particle::Resume{
-                state:particle::State::read(&prior["immersedParticle"])?,
+                state:if source["channel"]["immersedParticle"]["anchoredRotor"].is_null(){particle::State::read(&prior["immersedParticle"])?}
+                    else{particle::State::read_rotor(&prior["immersedParticle"])?},
                 name:source["channel"]["immersedParticle"]["component"].as_str().ok_or("E_BINDING: actual traced body identity")?,
                 original_coordinates:array(&source["initial"]["coordinates"])?,
             })
@@ -363,6 +369,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     bottom::bind_original(source,&conservation,b,c)?;
     particle::cross::bind(&source["channel"],&conservation,total,b,c)?;
     particle_momentum::bind(source,program,&conservation,total,b,c)?;
+    particle::rotor::bind(&source["channel"],program,&conservation,total)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["publishedVerifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);

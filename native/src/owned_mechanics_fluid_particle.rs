@@ -3,12 +3,14 @@
 //! A separate one-column route admits measured immersed solid occupancy;
 //! analytic authored vertical yaw may be admitted in the same fixed column.
 //! Cross-column occupied hulls can exchange passive axial drag. Fluid-driven
-//! torque, buoyancy dynamics and arbitrary walls are not inferred.
+//! free-body torque, buoyancy dynamics and arbitrary walls are not inferred.
+//! A separate anchored rotor admits passive tangential torque in one cell.
 use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
 #[path="owned_mechanics_fluid_particle_displacement.rs"]mod displacement;
 #[path="owned_mechanics_fluid_particle_cross.rs"]pub(super) mod cross;
+#[path="owned_mechanics_fluid_particle_rotor.rs"]pub(super) mod rotor;
 pub(super) const PARTIAL_FLOOR_LAW:&str="independently proved actual continuous swept tracer support beneath the two-subarea liquid head and above every reached original moving-floor patch";
 pub(super) fn bind_partial_support(config:&Value,exchange:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let particle=&config["immersedParticle"];
@@ -157,6 +159,13 @@ impl State{
     pub(super) fn wire(self)->Value{json!({"signedDisplacementMetres":self.displacement,"velocityMetresPerSecond":self.velocity})}
     pub(super) fn read(record:&Value)->Result<Self>{Ok(Self{displacement:real(&record["signedDisplacementMetres"])?,
         velocity:real(&record["velocityMetresPerSecond"])?})}
+    pub(super) fn rotor_wire(self)->Value{
+        json!({"angularPositionRadians":self.displacement,"angularSpeedRadiansPerSecond":self.velocity})
+    }
+    pub(super) fn read_rotor(record:&Value)->Result<Self>{
+        if record.as_object().is_none_or(|v|v.len()!=2){return Err("E_BINDING: exact mounted rotor state schema".into());}
+        Ok(Self{displacement:real(&record["angularPositionRadians"])?,velocity:real(&record["angularSpeedRadiansPerSecond"])?})
+    }
 }
 /// The private native stage adapter supplies this borrowed recovery
 /// witness only after validating the exact original frontier. It is
@@ -171,6 +180,7 @@ pub(super) struct Plan<'a>{
     pair:Option<pair::Support>,
     displacement:Option<displacement::Proof>,
     yaw:Option<displacement::Yaw>,
+    pub(super) rotor:Option<rotor::Rotor>,
     pub(super) cross:Option<cross::Cross>,
     mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,residence_depth:usize,
 }
@@ -207,6 +217,13 @@ impl<'a> Plan<'a>{
         let cross_record=if dynamic{reciprocal}else{prescribed};
         let cross_requested=!cross_record.is_null();
         let pressure_requested=!reciprocal["hydrostaticPressureRecovery"].is_null();
+        let rotor_record=&record["anchoredRotor"];
+        let rotary=!rotor_record.is_null();
+        if rotary&&(!record["residentDisplacedSolid"].is_null()||!record["adjacentWetSupport"].is_null()||
+            !input["channel"]["movingBottomCoupling"].is_null()||!input["channel"]["grid"]["stationaryBaffles"].is_null()||
+            input["collisionGeometry"]["surfacePhysics"][name]["domain"]!="surface"){
+            return Err("E_SCOPE: reduced mounted rotor needs one stationary unbaffled support without another load or volume law".into());
+        }
         if mass<=0.||density<=0.||(if !prescribed.is_null(){drag!=0.}else{drag<0.||drag==0.&&!pressure_requested})||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
             drag>real(&policy["maximumDragKgPerSecond"])?{
             return Err("E_SCOPE: actual positive bounded mass, density, coupling and independent residual grants".into());
@@ -241,6 +258,7 @@ impl<'a> Plan<'a>{
             let found=vertices.entry(size(&binding["vertex"])?).or_default();
             if *found&(1<<k)!=0{return Err("E_BINDING: duplicate immersed tracer native axis".into());}
             *found|=1<<k;
+            if rotary{continue;}
             if k==world_axis{
                 if baseline.is_none()&&initial_speed.replace(velocity[i]).is_some_and(|v|v!=velocity[i]){
                     return Err("E_BINDING: each admitted immersed tracer vertex must have the same rigid velocity".into());
@@ -276,6 +294,23 @@ impl<'a> Plan<'a>{
             }
             Some(proof)
         }else{None};
+        let rotor=if rotary{
+            let proof=rotor::Rotor::read(rotor_record,policy,axis,world_axis,name,bindings,positions,velocity,baseline,b,c)?;
+            if baseline.is_none(){entry=proof.entry();}
+            proof.check_state(entry)?;
+            proof.extend_envelope(&mut lower,&mut upper)?;
+            if baseline.is_some(){
+                b.with_live_scope(|b|{
+                    b.reserve(bytes(positions.len(),16)?)?;
+                    b.charge(bytes(positions.len(),2)?,c)?;
+                    let mut expected=positions.to_vec();
+                    proof.project(entry,&mut expected,b,c)?;
+                    if expected.as_slice()!=positions{return Err("E_BINDING: recovered mounted rotor pose differs from the original rigid projection".into());}
+                    Ok(())
+                })?;
+            }
+            Some(proof)
+        }else{None};
         let cross=if cross_requested{
             if yaw.is_some()||pair.is_some(){return Err("E_SCOPE: original cross-column solid cannot combine yaw and tracer drag authority".into());}
             let cross=cross::Cross::read(cross_record,policy,input,world_axis,axis,minimum_submersion,upper,lower,dynamic,b,c)?;
@@ -289,7 +324,7 @@ impl<'a> Plan<'a>{
             Some(cross)
         }else{None};
         Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
-            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,yaw,cross,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
+            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,yaw,rotor,cross,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
             residence_depth:size(&program["continuous"]["maximumDepth"])?}))
     }
 
@@ -323,13 +358,15 @@ impl<'a> Plan<'a>{
             }
         }
         if let Some(displacement)=self.displacement.as_mut(){displacement.locate(origin,spacing,axes,count,b,c)?;}
-        if self.entry.displacement<=self.residence[0]||self.entry.displacement>=self.residence[1]{
+        let at=if self.rotor.is_some(){0.}else{self.entry.displacement};
+        if at<=self.residence[0]||at>=self.residence[1]{
             return Err("E_EVIDENCE: actual immersed tracer starts outside its signed cell clearance".into());
         }
         Ok(())
     }
 
     pub(super) fn project(&self,state:State,time:&Value,values:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if let Some(rotor)=&self.rotor{return rotor.project(state,values,b,c);}
         if let Some(yaw)=&self.yaw{return yaw.project(time,self.world_axis,state.displacement,values,b,c);}
         for &(ordinal,source) in &self.coordinates{
             b.charge(16,c)?;
@@ -340,6 +377,24 @@ impl<'a> Plan<'a>{
         Ok(())
     }
 
+    pub(super) fn encode(&self,state:State)->Value{
+        if self.rotor.is_some(){state.rotor_wire()}else{state.wire()}
+    }
+    pub(super) fn decode(&self,v:&Value)->Result<State>{
+        if self.rotor.is_some(){State::read_rotor(v)}else{State::read(v)}
+    }
+    pub(super) fn spin(&self,before:State,cells:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
+        vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(State,rotor::Observation)>{
+        let r=self.rotor.as_ref().ok_or("E_BINDING: original mounted immersed rotor")?;
+        let q=cells.get_mut(self.cell).ok_or("E_BINDING: actual mounted rotor wet support cell")?;
+        let depth=q[0].min(old.get(self.cell).ok_or("E_BINDING: earlier native mounted rotor liquid stage")?[0]);
+        let floor=Range::exact(*bed.get(self.cell).ok_or("E_BINDING: actual mounted rotor bed")?);
+        self.verify_clearance(floor.add(Range::exact(depth)),floor,vertical)?;
+        let axis=if self.lane==0{1}else{3};
+        let (end,next,proof)=r.solve(before,q[axis],q[0],self.density,area,self.drag,dt,self.residence_depth,b,c)?;
+        q[axis]=next;
+        Ok((end,proof))
+    }
     pub(super) fn has_distributed_support(&self)->bool{self.pair.is_some()}
     pub(super) fn has_displaced_solid(&self)->bool{self.displacement.is_some()}
     pub(super) fn hydraulic_bed(&self,bed:&mut [f64])->Result<()>{

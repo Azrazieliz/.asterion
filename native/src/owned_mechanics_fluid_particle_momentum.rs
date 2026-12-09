@@ -49,7 +49,7 @@ pub(super) struct Spec{lane:usize,axes:[usize;2],rho:f64,mass:f64,volume_scale:R
 impl Spec{
     pub(super) fn read(config:&Value,program:&Value)->Result<Option<Self>>{
         let body=&config["immersedParticle"];let displaced=&body["residentDisplacedSolid"];
-        if body.is_null()||!displaced["prescribedCrossColumn"].is_null()
+        if body.is_null()||!body["anchoredRotor"].is_null()||!displaced["prescribedCrossColumn"].is_null()
             ||!displaced["reciprocalCrossColumn"]["hydrostaticPressureRecovery"].is_null(){return Ok(None);}
         let vertical=size(&config["verticalAxis"])?;
         let axis=size(&body["worldAxis"])?;

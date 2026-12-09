@@ -548,6 +548,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut maximum_crest_sweep=0f64;let mut hydraulic=HydraulicLedger::default();
             let mut tracer_state=particle.map(|plan|plan.entry);
             let mut cross_ledger=particle::cross::Ledger::new();
+            let mut rotor_ledger=particle::rotor::Ledger::new();
             if particle.is_some_and(|p|p.cross.is_some())&&(bottom.is_some()||periodic){
                 return Err("E_BINDING: prescribed immersed lane cannot consume a second moving boundary or a periodic seam".into());
             }
@@ -720,7 +721,13 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         let actual=momentum::Domain{bed,barriers:Some(active_baffles),rows,columns,spacing:[dx,dz],wrapped,gravity,drag};
                         Some(ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?)
                     }else{None};
-                    if let (Some(plan),Some(previous))=(particle.filter(|p|p.cross.is_none()),tracer_state){
+                    if let (Some(plan),Some(previous))=(particle.filter(|p|p.rotor.is_some()),tracer_state){
+                        let (next,observation)=plan.spin(previous,&mut updated,&water,bed,vertical_axis,area,dt,b,c)?;
+                        primitive(axis(updated[plan.cell],0),gravity,floor)?;primitive(axis(updated[plan.cell],1),gravity,floor)?;
+                        rotor_ledger.observe(observation)?;
+                        tracer_state=Some(next);
+                    }
+                    if let (Some(plan),Some(previous))=(particle.filter(|p|p.cross.is_none()&&p.rotor.is_none()),tracer_state){
                         let moving_clearance=|cell:usize,depth:f64,path:interval::Range,b:&mut Budget,c:&AtomicBool|match (bottom,&bottom_state){
                             (Some(p),Some(s))=>p.particle_clearance(s,plan,cell,depth,path,b,c),_=>Ok(None),
                         };
@@ -825,7 +832,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     frame["movingBottomStates"]=p.states(s);frame["actualBedLevelsMetres"]=json!(p.beds_for(s,|cell|Ok(water[cell][0]))?);}
                 if let Some(state)=tracer_state{
                     b.reserve(768)?;
-                    frame["immersedParticle"]=state.wire();
+                    frame["immersedParticle"]=particle.ok_or("E_BINDING: immersed state without original geometry")?.encode(state);
                     if let Some(p)=particle.filter(|p|p.cross.is_some()){
                         frame["actualBedLevelsMetres"]=b.with_live_scope(|b|{
                             let effective=p.cross_pressure(state,state,&water,bed,gravity,&mut particle::cross::Ledger::new(),b,c)?;
@@ -868,9 +875,16 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":(plan.cross.is_none()||reciprocal)&&plan.has_drag(),"displacedVolumeModel":plan.has_displaced_solid()});
+                    "relativeLawIndependentlyObserved":plan.rotor.is_none()&&(plan.cross.is_none()||reciprocal)&&plan.has_drag(),"displacedVolumeModel":plan.has_displaced_solid()});
                     if let Some(cross)=&plan.cross{
                         out[cross.receipt_key()]=cross.receipt(cross_ledger);
+                    }
+                    if let Some(rotor)=&plan.rotor{
+                        out["anchoredRotor"]=rotor.receipt(rotor_ledger,plan.cell);
+                        // Rotary receipt owns the physical work and moment;
+                        // do not present its angular impulse as linear drag.
+                        out.as_object_mut().ok_or("E_INVARIANT: actual rotor exchange receipt object")?.remove("bodyMomentumTransferNewtonSeconds");
+                        out.as_object_mut().ok_or("E_INVARIANT: actual rotor exchange receipt object")?.remove("dissipatedExchangeEnergyJoules");
                     }
                     if let Some(ledger)=passive_momentum{
                         out["wholeHorizontalMomentum"]=ledger.receipt();
