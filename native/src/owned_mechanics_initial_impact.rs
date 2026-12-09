@@ -613,6 +613,40 @@ mod fixtures{
     }
 
     #[test]
+    fn nonrepresentable_physical_root_executes_real_bounded_impulse_and_restarts(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let (mut input,mut program)=restitution_fixture(false);
+        let law=input.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        input["discoverContactImpact"]=law;
+        input["state"]=json!({"coordinates":[1.5],"velocity":[0.]});
+        input["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        input["dt"]=json!(1.);input["damping"]=json!(0.);input["forces"]=json!([-4.]);
+        program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
+        program["continuous"]["allowPolynomialContactDiscovery"]=json!(true);
+        program["continuous"]["maximumContactIsolationDepth"]=json!(40);
+        program["continuous"]["maximumContactIsolationCells"]=json!(256);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+        program["continuous"]["boundedInwardEventExecution"]=json!({
+            "schema":"asterion.native-bounded-inward-event-execution/1",
+            "maximumClockErrorSeconds":1e-10,"maximumPositionErrorMetres":1e-10,
+            "maximumVelocityErrorMetresPerSecond":1e-9,
+            "maximumFlightAccelerationErrorMetresPerSecondSquared":1e-8});
+        let output=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        let cells=output["segmentFrames"].as_array().unwrap();assert_eq!(cells.len(),2);
+        let event=&cells[0]["integration"]["boundedInwardEvent"];
+        assert_eq!(event["executionClockIsPhysicalRoot"],false);
+        assert_eq!(event["representativeImpulse"],cells[1]["integration"]["initialContactImpact"]);
+        assert_eq!(event,cells[1]["integration"].get("incomingBoundedInwardEvent").unwrap());
+        assert_eq!(cells[0]["state"]["coordinates"],json!([1.]));
+        assert!(cells[1]["integration"]["discoveredImpactClock"].is_null());
+        assert_eq!(cells[1]["integration"]["discoveredImpactExecutionClock"],event["executionClock"]);
+        assert!(cells[1]["state"]["coordinates"][0].as_f64().unwrap()>1.);
+        assert_eq!(output["converged"],true);
+        program["continuous"]["boundedInwardEventExecution"]["maximumClockErrorSeconds"]=json!(1e-16);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+    }
+
+    #[test]
     fn elastic_ballistic_hybrid_cycle_replays_exact_internal_contact_and_phase_seam(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
         let (mut step,mut program)=restitution_fixture(false);

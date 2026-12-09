@@ -197,8 +197,19 @@ fn bind_retained_hybrid(frame:&Value,definition:&Value,previous:Option<&Value>,i
         }
         if let Some(old)=prior{
             let old_path=&old["continuousVerification"]["path"];
+            let bounded=&old["integration"]["boundedInwardEvent"];
+            let correct_clock=if bounded.is_null(){
+                integration["discoveredImpactClock"]==clock["start"]&&integration["incomingBoundedInwardEvent"].is_null()
+            }else{
+                bounded["schema"]=="asterion.native-executed-bounded-inward-event/1"&&
+                bounded["executionClock"]==clock["start"]&&bounded["executionClockIsPhysicalRoot"]==false&&
+                bounded["incomingContinuousCollisionAndConstraintProof"]==true&&
+                integration["incomingBoundedInwardEvent"]==*bounded&&
+                integration["discoveredImpactClock"].is_null()&&
+                integration["discoveredImpactExecutionClock"]==clock["start"]&&bounded["representativeImpulse"]==*impulse
+            };
             if old["integration"]["discoveredImpactSourceClock"]!=old["integration"]["sourceClock"]
-                ||integration["discoveredImpactClock"]!=clock["start"]
+                ||!correct_clock
                 ||impulse["originalClock"]!=clock["start"]||impulse["trajectoryStartsWithPostImpactState"]!=true
                 ||impulse["state"]!="independently-observed-native-initial-normal-impulse"{
                 return Err("E_BINDING: restored interior flight has no corresponding exact observed boundary jump".into());
@@ -618,10 +629,15 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         Some(rotation_seam::witness(&schedule.windings,&initial,&final_state,&scale,tolerance,b,c)?)
     };
     let maximum=closure.iter().map(|value|value.abs()).fold(0.,f64::max).max(winding.as_ref().map_or(0.,|(bound,_)|*bound));
+    let bounded_event_replay=hybrid&&history.iter().any(|frame|frame["segmentFrames"].as_array()
+        .is_some_and(|cells|cells.iter().any(|cell|!cell["integration"]["boundedInwardEvent"].is_null())));
+    // Exact hybrid-cycle authorization is not authorization for an
+    // approximate physical event clock, even when committed bits close.
     let hybrid_seam=!hybrid||history.last().is_some_and(|last|last["integration"]["terminalContactImpact"].is_null())
         &&initial.iter().zip(&final_state).all(|(a,z)|a.to_bits()==z.to_bits())
         &&schedule.fixed.iter().all(|&(index,value)|initial[index]==value);
-    let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance&&hybrid_seam;
+    let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance&&hybrid_seam&&
+        (!bounded_event_replay||program["shooting"]["allowBoundedInwardEventCycle"]==true);
     b.reserve(bytes(variables,256)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual periodic result")?)?;
     let force_complete=history.iter().all(|frame|frame["forceVerification"]["state"]=="converged");
     let continuous_state=if program.get("continuous").is_none(){"not-requested"}else if history.iter().all(|frame|frame["continuousVerification"]["state"]=="proved"){"proved"}
@@ -630,14 +646,15 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         "converged":converged,"maximumScaledClosureResidual":maximum,"scaledClosureResidual":closure,
         "maximumScaledShootingResidual":shooting_maximum,"scaledShootingResidual":error,
         "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledShootingResidual":maximum})).collect::<Vec<_>>(),"frames":history,
-        "method":if hybrid{"exact-hybrid-cycle-replay"}else if !boundary_receipt.is_null(){"bounded-multiple-shooting-then-actual-coupled-replay"}
+        "method":if bounded_event_replay{"bounded-inward-event-hybrid-cycle-replay"}else if hybrid{"exact-hybrid-cycle-replay"}else if !boundary_receipt.is_null(){"bounded-multiple-shooting-then-actual-coupled-replay"}
             else if krylov.is_some(){"matrix-free-periodic-shooting"}else{"nonlinear-periodic-shooting"},
         "endpointBlending":false,"empiricalAcceptance":"pending",
         "forceVerification":{"state":if force_complete{"converged"}else{"unresolved"},"scope":"every-retained-actual-substep","integrationTruncationErrorBounded":false},
         "continuousVerification":{"schema":"asterion.mechanical-cycle-continuous-verification/1","state":continuous_state,
             "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}});
     if hybrid{
-        output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{"exact-same-native-phase"}else{"unresolved"},
+        output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{if bounded_event_replay{"same-committed-phase-with-local-bounded-event-errors"}else{"exact-same-native-phase"}}else{"unresolved"},
+            "boundedEventReplay":bounded_event_replay,"globalPhysicalErrorBounded":false,
             "interiorImpactReplayEnabled":true,"terminalSeamJumpAllowed":false,"smoothNewtonTrialsUsed":false,
             "initialPhaseSource":if derived_elastic{"derived-from-actual-barrier-force-metric-and-period"}
                 else if !boundary_receipt.is_null(){"independent-nonsmooth-block-seed-with-exact-final-replay"}else if pattern.is_some(){"bounded-derived-phase-candidate-with-exact-final-replay"}else{"supplied-native-phase"}});

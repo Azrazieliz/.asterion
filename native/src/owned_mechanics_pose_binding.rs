@@ -216,11 +216,13 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
     // the retained cyclic solver replays every cell and its seam closes
     // on the same native state without a boundary jump.
     let closure=&timeline["closure"];
-    let hybrid=timeline["periodic"]==true&&closure["method"]=="exact-hybrid-cycle-replay";
+    let bounded_cycle=timeline["periodic"]==true&&closure["method"]=="bounded-inward-event-hybrid-cycle-replay";
+    let hybrid=timeline["periodic"]==true&&(closure["method"]=="exact-hybrid-cycle-replay"||bounded_cycle);
     if hybrid{
         let last=states.last().ok_or("E_BINDING: actual final hybrid phase state")?;
         if closure["converged"]!=true||closure["continuousVerification"]["state"]!="proved"
-            ||closure["continuousVerification"]["hybridSeam"]["state"]!="exact-same-native-phase"
+            ||closure["continuousVerification"]["hybridSeam"]["state"]!=if bounded_cycle{
+                "same-committed-phase-with-local-bounded-event-errors"}else{"exact-same-native-phase"}
             ||!match_vectors(&states[0]["coordinates"],&last["coordinates"],b)?
             ||!match_vectors(&states[0]["velocity"],&last["velocity"],b)?
             ||last.get("outgoingVelocity").is_some(){
@@ -259,9 +261,32 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
         }
         let integration=&certified[index]["integration"];
         if segment["discoveredContactClock"]!=integration["discoveredImpactClock"]||
+            segment["discoveredContactExecutionClock"]!=integration["discoveredImpactExecutionClock"]||
+            segment["incomingBoundedInwardEvent"]!=integration["incomingBoundedInwardEvent"]||
+            segment["boundedInwardEvent"]!=integration["boundedInwardEvent"]||
             segment["approachingDiscoveryCell"]!=integration["discoveredImpactSourceClock"]||
             segment["originalDiscoveryWindow"]!=integration["affineDiscoveryOriginalWindow"]{
             return Err("E_BINDING: actual discovered impact clock or original window changed".into());
+        }
+        if !integration["incomingBoundedInwardEvent"].is_null(){
+            let event=&integration["incomingBoundedInwardEvent"];
+            let before=index.checked_sub(1).and_then(|i|certified.get(i))
+                .ok_or("E_BINDING: bounded inward execution has no actual approaching cell")?;
+            if !integration["discoveredImpactClock"].is_null()||
+                event["schema"]!="asterion.native-executed-bounded-inward-event/1"||
+                event["executionClockIsPhysicalRoot"]!=false||
+                event["incomingContinuousCollisionAndConstraintProof"]!=true||
+                event["representativeImpulse"]!=*source_impulse||
+                event!=&before["integration"]["boundedInwardEvent"]||
+                !same_rational(&event["executionClock"],&times[index])?||
+                !same_rational(&integration["discoveredImpactExecutionClock"],&times[index])?||
+                before["integration"]["discoveredImpactSourceClock"]!=before["integration"]["sourceClock"]||
+                before["integration"]["affineDiscoveryOriginalWindow"]!=integration["affineDiscoveryOriginalWindow"]||
+                (timeline["periodic"]==true&&!bounded_cycle){
+                return Err("E_BINDING: bounded physical root and actual representative impulse are not the same adjacent retained event".into());
+            }
+        }else if !integration["discoveredImpactExecutionClock"].is_null(){
+            return Err("E_BINDING: numerical event clock lacks its independently executed physical-root receipt".into());
         }
         if !integration["discoveredImpactClock"].is_null(){
             let before=index.checked_sub(1).and_then(|i|certified.get(i))
@@ -304,8 +329,16 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
             }
         }else if !integration["discoveredImpactSourceClock"].is_null(){
             let after=certified.get(index+1).ok_or("E_BINDING: discovered impact window lost the outgoing motion cell")?;
-            if !same_rational(&after["integration"]["discoveredImpactClock"],&times[index+1])?{
-                return Err("E_BINDING: discovered impact window lost its exact material contact event".into());
+            let event=&integration["boundedInwardEvent"];
+            if event.is_null(){
+                if !same_rational(&after["integration"]["discoveredImpactClock"],&times[index+1])?{
+                    return Err("E_BINDING: discovered impact window lost its exact material contact event".into());
+                }
+            }else if event!=&after["integration"]["incomingBoundedInwardEvent"]||
+                !same_rational(&event["executionClock"],&times[index+1])?||
+                !same_rational(&after["integration"]["discoveredImpactExecutionClock"],&times[index+1])?||
+                event["representativeImpulse"]!=after["integration"]["initialContactImpact"]{
+                return Err("E_BINDING: discovered physical event lost its executed numerical boundary".into());
             }
         }else if index+1==segments.len()&&states[index+1].get("outgoingVelocity").is_some(){
             return Err("E_BINDING: trailing derivative has no independently certified terminal event".into());

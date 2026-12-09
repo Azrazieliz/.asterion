@@ -110,6 +110,14 @@ def validate_contact_isolation(continuous):
     normalize = continuous.get("allowVariableContactNormalization")
     if normalize is not None and (type(normalize) is not bool or normalize and permit is not True):
         fail("invalid_motion_dynamics", "Moving contact normalization requires signed exact polynomial isolation")
+    bounded = continuous.get("boundedInwardEventExecution")
+    if bounded is not None:
+        bounds = {"maximumClockErrorSeconds", "maximumPositionErrorMetres",
+                  "maximumVelocityErrorMetresPerSecond", "maximumFlightAccelerationErrorMetresPerSecondSquared"}
+        if (permit is not True or not isinstance(bounded, dict) or set(bounded) != bounds | {"schema"}
+                or bounded["schema"] != "asterion.native-bounded-inward-event-execution/1"
+                or any(finite(bounded[k]) <= 0 for k in bounds)):
+            fail("invalid_motion_dynamics", "Bounded physical event execution requires exact isolation and independently calibrated positive error budgets")
     if permit is not True:
         if any(continuous.get(key) is not None for key in keys):
             fail("invalid_motion_dynamics", "Contact isolation limits do not authorize polynomial contact discovery")
@@ -124,6 +132,9 @@ def validate_contact_isolation(continuous):
 
 
 def validate_hybrid_pattern(shooting):
+    bounded = shooting.get("allowBoundedInwardEventCycle")
+    if bounded is not None and (type(bounded) is not bool or bounded and shooting.get("allowExactHybridCycle") is not True):
+        fail("invalid_motion_dynamics", "Bounded inward-event cycles require separate explicit hybrid replay authority")
     value = shooting.get("hybridPattern")
     if value is None:
         return

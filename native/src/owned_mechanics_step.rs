@@ -238,17 +238,22 @@ fn force_yield(digest:&str,guess:&[f64],guess_velocity:&[f64],trace:&[(usize,f64
 }
 #[derive(Clone,Copy)]struct StageLimits{force_iterations:usize,projection_sweeps:Option<usize>}
 enum ForceWork{Complete(Projection,Vec<f64>,Vec<f64>,f64,f64),Yielded(Value)}
-pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,true,None)}
-pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false,None)}
+pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,true,None,None)}
+pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false,None,None)}
 pub(super) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let force=super::optional(&program["forceSolve"],"maximumForceIterationsPerStage").map(size).transpose()?;
     let projection_sweeps=super::optional(&program["forceSolve"],"maximumProjectionSweepsPerStage").map(size).transpose()?;
     if force==Some(0)||projection_sweeps==Some(0)||force.is_none()&&projection_sweeps.is_none(){
         return Err("E_TYPE: positive staged actual force/projection solver work grant".into());
     }
-    integrate(program,inputs,b,c,true,Some(StageLimits{force_iterations:force.unwrap_or(1),projection_sweeps}))
+    integrate(program,inputs,b,c,true,Some(StageLimits{force_iterations:force.unwrap_or(1),projection_sweeps}),None)
 }
-fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>)->Result<Value>{
+// Internal only: a separately certified bounded physical event may propose
+// its exact spatial contact coordinate. No authored JSON can override drift.
+pub(super) fn event_flight(program:&Value,inputs:&Value,terminal:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    integrate(program,inputs,b,c,true,None,Some(terminal))
+}
+fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool,staged:Option<StageLimits>,event_terminal:Option<&[f64]>)->Result<Value>{
     b.charge(1,c)?;let rows=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual mechanical coordinate state")?;let n=rows.len();
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
@@ -286,6 +291,14 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     if ballistic&&(dependent||damping!=0.||staged.is_some()||program["warmStart"]==true||
         program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||inputs["trajectory"]["interpolation"]!="cubic-hermite"){
         return Err("E_SCOPE: exact ballistic phase must match signed constant force, mass and cubic playback authority".into());
+    }
+    if let Some(q)=event_terminal{
+        if q.len()!=n||q.iter().any(|x|!x.is_finite())||dependent||damping!=0.||
+            staged.is_some()||!verify_continuous||program["warmStart"]==true||
+            program["continuous"]["boundedInwardEventExecution"].is_null()||
+            inputs["trajectory"]["interpolation"]!="cubic-hermite"{
+            return Err("E_SCOPE: independently admitted bounded spatial event flight".into());
+        }
     }
     let policy=&program["forceSolve"];let iterations=if coupled{size(&policy["maximumIterations"])?}else{1};let tolerance=if coupled{real(&policy["residualTolerance"])?}else{real(&program["residualTolerance"])?};
     let relaxation=if coupled{real(&policy["relaxation"])?}else{1.};if iterations==0||tolerance<=0.||relaxation<=0.||relaxation>1.{return Err("E_TYPE: actual coupled force convergence policy".into());}
@@ -364,7 +377,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
                 (predicted,exact)
             };
             if predicted.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual coupled velocity prediction".into());}
-            let projection=match project(inputs,program,&constraints,&previous,&predicted,exact.as_deref(),&kinetic,
+            let projection=match project(inputs,program,&constraints,&previous,&predicted,event_terminal.or(exact.as_deref()),&kinetic,
                 expression::State{coordinates:&previous,velocity:&old_velocity,time:start_time},time,dt,journal,b,c)?{
                 ProjectionOutcome::Complete(value)=>value,
                 ProjectionOutcome::Yielded(value)=>return Ok(ForceWork::Yielded(value)),

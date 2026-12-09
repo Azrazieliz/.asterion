@@ -69,6 +69,27 @@ impl Track{
         let mut outgoing=Vec::new();outgoing.try_reserve_exact(segments.len())?;
         for (i,segment) in segments.iter().enumerate(){
             admit(48)?;let impact=&segment["contactImpulse"];
+            let incoming=&segment["incomingBoundedInwardEvent"];
+            if !incoming.is_null(){
+                let previous=i.checked_sub(1).and_then(|j|segments.get(j))
+                    .ok_or("E_BINDING: actual bounded event requires its retained approaching segment")?;
+                if previous["boundedInwardEvent"]!=*incoming||
+                    incoming["schema"]!="asterion.native-executed-bounded-inward-event/1"||
+                    incoming["executionClockIsPhysicalRoot"]!=false||
+                    incoming["executionClock"]!=segment["sourceClock"]["start"]||
+                    incoming["representativeImpulse"]!=*impact||
+                    segment["discoveredContactClock"]!=Value::Null||
+                    segment["discoveredContactExecutionClock"]!=incoming["executionClock"]{
+                    return Err("E_BINDING: renderer must retain the actual event and its separate numerical clock".into());
+                }
+            }else if !segment["discoveredContactExecutionClock"].is_null(){
+                return Err("E_BINDING: numerical contact key has no actual bounded event receipt".into());
+            }
+            if !segment["boundedInwardEvent"].is_null(){
+                if segments.get(i+1).is_none_or(|next|next["incomingBoundedInwardEvent"]!=segment["boundedInwardEvent"]){
+                    return Err("E_BINDING: bounded contact event has no actual outgoing numerical segment".into());
+                }
+            }
             let changed=states[i].get("outgoingVelocity");
             if let Some(raw)=changed{
                 if i==0||impact["state"]!="independently-observed-native-initial-normal-impulse"

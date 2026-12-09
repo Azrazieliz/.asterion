@@ -15,6 +15,7 @@ pub(super) fn dyadic_scaled(value:f64)->BigInt{
     let magnitude=BigInt::from(mantissa)<<exponent.saturating_sub(1);
     if bits>>63==0{magnitude}else{-magnitude}
 }
+#[path="owned_mechanics_bounded_event.rs"]mod bounded_event;
 type Quadratic=[BigInt;3];
 type Polynomial=[BigInt;7];
 fn degree<const N:usize>(p:&[BigInt;N])->usize{p.iter().rposition(|v|v.sign()!=Sign::NoSign).unwrap_or(0)}
@@ -1156,7 +1157,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
         })
     };
     let mut retained_boundary=retained_values([&state,&cursor,&pending],b)?;
-    let mut frames=Vec::new();
+    let mut frames:Vec<Value>=Vec::new();
     loop{
         let (result,next_boundary)=b.with_live_scope(|b|->Result<(Value,Option<(Value,Value)>)>{
             b.charge(128,c)?;
@@ -1211,7 +1212,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             let accel=time_coefficients.as_ref().map_or(acceleration.as_slice(),|value|value.0.as_slice());
             let jerk=time_coefficients.as_ref().map_or(&[][..],|value|value.1.as_slice());
             let preview=json!({"coordinates":state["coordinates"],"velocity":current_velocity});
-            let (candidates,past_prefix)=nominate_exact_boundaries(&staged,&clock["end"],|equation,end,b|{
+            let exact_nomination=nominate_exact_boundaries(&staged,&clock["end"],|equation,end,b|{
                 b.with_live_scope(|b|->Result<_>{
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
@@ -1229,7 +1230,22 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                         quadratic_clock(&cursor,end,[p0,p1,p2],b,c)
                     }
                 })
-            },b,c)?;
+            },b,c);
+            let mut bounded=None;
+            let (candidates,past_prefix)=match exact_nomination{
+                Ok(value)=>value,
+                Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
+                    let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
+                    if !single||coulomb||n!=1||time_coefficients.is_some(){return Err(error);}
+                    let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
+                    let actual=bounded_event::Event::prepare(program,&interval,law,staged[0].1,&preview,
+                        accel[0],limits,grant,policy,b,c)?;
+                    let candidate=copy(&actual.clock,b,c)?;
+                    bounded=Some(actual);
+                    (vec![(candidate,staged[0].0)],Vec::new())
+                },
+                Err(error)=>return Err(error),
+            };
             let next=first_clock(&candidates,b,c)?;
             if next.is_none()&&frames.is_empty(){
                 let mut output=integration::step(program,&interval,b,c)?;output["segmentFrames"]=Value::Null;return Ok((output,None));
@@ -1242,7 +1258,13 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 interval["clock"]["end"]=copy(boundary,b,c)?;
                 next_law=selected_law(law,&active,single,b,c)?;
             }
-            let mut result=integration::step(program,&interval,b,c)?;
+            let mut result=if let Some(event)=&bounded{
+                integration::event_flight(program,&interval,&event.terminal,b,c)?
+            }else{integration::step(program,&interval,b,c)?};
+            if let Some(event)=&mut bounded{
+                event.verify_flight(&interval,&preview,&result,accel[0],b,c)?;
+                result["integration"]["boundedInwardEvent"]=copy(&event.receipt,b,c)?;
+            }
             let observed=&result["integration"]["initialContactImpact"];
             let dt=real(&interval["dt"])?;
             if result["converged"]!=true||
@@ -1260,13 +1282,25 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
             result["integration"]["affineDiscoveryOriginalWindow"]=copy(clock,b,c)?;
             result["integration"]["constantForceBallisticDiscovery"]=json!(ballistic&&affine_time.is_none());
             result["integration"]["affineTimeForcePolynomialDiscovery"]=json!(affine_time.is_some());
-            if !pending.is_null(){result["integration"]["discoveredImpactClock"]=copy(&cursor,b,c)?;}
+            if !pending.is_null(){
+                if let Some(receipt)=frames.last().and_then(|frame|optional(&frame["integration"],"boundedInwardEvent")){
+                    if receipt["executionClock"]!=cursor||receipt["representativeImpulse"]!=result["integration"]["initialContactImpact"]{
+                        return Err("E_EVIDENCE: actual next flight did not apply the certified representative impulse".into());
+                    }
+                    result["integration"]["discoveredImpactExecutionClock"]=copy(&cursor,b,c)?;
+                    result["integration"]["incomingBoundedInwardEvent"]=copy(receipt,b,c)?;
+                }else{result["integration"]["discoveredImpactClock"]=copy(&cursor,b,c)?;}
+            }
             if next_law.is_null(){return Ok((result,None));}
             let boundary=copy(&interval["clock"]["end"],b,c)?;
             result["integration"]["discoveredImpactSourceClock"]=copy(&interval["clock"],b,c)?;
             b.reserve(bytes(candidates.len(),1024)?)?;
-            result["integration"]["affineCandidateContactClocks"]=json!(candidates.iter().map(|(clock,request)|
-                json!({"clock":clock,"constraint":request["constraint"]})).collect::<Vec<_>>());
+            if bounded.is_some(){
+                result["integration"]["affineCandidateContactClocks"]=Value::Null;
+            }else{
+                result["integration"]["affineCandidateContactClocks"]=json!(candidates.iter().map(|(clock,request)|
+                    json!({"clock":clock,"constraint":request["constraint"]})).collect::<Vec<_>>());
+            }
             if !past_prefix.is_empty(){
                 b.reserve(bytes(past_prefix.len(),768)?)?;
                 let mut excluded=Vec::new();excluded.try_reserve_exact(past_prefix.len())?;
