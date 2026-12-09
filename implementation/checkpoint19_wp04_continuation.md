@@ -4341,3 +4341,12 @@ from the published increment. The receipt follows the exact source
 window and survives native continuation. The source still prescribes
 motion; it does not integrate an immersed body or imply two-way load
 feedback.
+
+The shared crest and no-through-flow wall no longer guess near the
+physical switch based on a widened comparison. Production recovers
+the exact head side from a compensated sum at the rounded tie.
+The independent observer instead uses directed freeboard and exact
+source-bit dyadic arithmetic when ambiguous. An exactly level head
+remains a wall; even a positive representable microscopic excess is
+recognized without an arbitrary deadband. Future source includes
+threshold and signed impulse cases.

@@ -56,15 +56,28 @@ fn totals(water:&[Cell],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval:
 pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64, pub allows_overflow:bool }
 pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
 
+// If the rounded head and the original crest differ, the rounding bin
+// cannot cross that representable crest. At equality, the residual of
+// the two-sum recovers the exact side without a tolerance or deadband.
+fn head_above(bed:f64,depth:f64,top:f64)->Result<bool>{
+    let head=bed+depth;
+    if !head.is_finite(){return Err("E_NUMERIC: actual liquid head at native crest".into());}
+    if head!=top{return Ok(head>top);}
+    let rounded_depth=head-bed;
+    let residual=(bed-(head-rounded_depth))+(depth-rounded_depth);
+    if !residual.is_finite(){return Err("E_NUMERIC: exact native liquid head residual".into());}
+    Ok(residual>0.)
+}
+
 fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,floor:f64,
     reaction:&mut interval::Range,crest_reaction:&mut interval::Range,transport:&mut [interval::Range;2])->Result<[Cell;2]>{
     let mut strictly_below=true;
     for (q,bed) in [a,z].into_iter().zip(beds){
-        let head=interval::Range::exact(bed).add(interval::Range::exact(q[0]));
-        if !head.defined||bed<solid.bottom||(!solid.allows_overflow&&head.high>solid.top){
+        let overtops=head_above(bed,q[0],solid.top)?;
+        if bed<solid.bottom||(!solid.allows_overflow&&overtops){
             return Err("E_UNIDENTIFIED: original stationary baffle does not cover the actual liquid column; overtopping is not a wall".into());
         }
-        strictly_below&=head.high<=solid.top;
+        strictly_below&=!overtops;
     }
     let normal=if solid.axis==0{1}else{3};
     let flux=if solid.allows_overflow&&!strictly_below{
@@ -464,8 +477,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         let upper=solid.lower+if solid.axis==0{1}else{columns};
                         for i in [solid.lower,upper]{
                             b.charge(56,c)?;
-                            let head=interval::Range::exact(bed[i]).add(interval::Range::exact(updated[i][0]));
-                            if !head.defined||head.high>solid.top{
+                            if head_above(bed[i],updated[i][0],solid.top)?{
                                 return Err("E_UNIDENTIFIED: liquid step overtops the original stationary baffle".into());
                             }
                         }
@@ -525,7 +537,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 "admittedOvertoppingCrests":(admitted_crests!=0).then_some(admitted_crests),
                 "crestAndBedReactionImpulsePerDensity":(admitted_crests!=0).then(||crest_reaction.map(|x|[x.low,x.high])),
                 "absoluteCrestTransferCubicMetres":(admitted_crests!=0).then(||crest_transport.map(|x|x.map(|v|[v.low.max(0.),v.high]))),
-                "crestTransportScope":(admitted_crests!=0).then_some("fixed original crest and hydrostatic shallow-water reconstruction; no moving body or detached spray")})));
+                "crestTransportScope":(admitted_crests!=0).then_some("original crest geometry and hydrostatic shallow-water reconstruction; prescribed vertical tops only, no immersed body or detached spray")})));
         }
         if cycles==warm{return Err("E_UNIDENTIFIED: actual four-field liquid grid did not close within its original phase and work grant".into());}
         cycles+=1;entry=final_state;
@@ -535,6 +547,15 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
 #[cfg(test)]
 mod future_grid_channel_fixtures{
     use super::*;
+    #[test]
+    fn exact_native_crest_threshold_orders_heads_in_the_same_binary64_rounding_bin(){
+        let next=f64::from_bits(1f64.to_bits()+1);
+        assert!(!head_above(0.5,0.5,1.).unwrap());
+        assert!(head_above(1.,f64::from_bits(1),1.).unwrap());
+        assert!(!head_above(1.,f64::from_bits(1),next).unwrap());
+        assert!(!head_above(-1.,1.,0.).unwrap());
+        assert!(head_above(-1.,next,0.).unwrap());
+    }
     #[test]
     fn transports_actual_liquid_and_tracer_across_the_second_spatial_axis(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<26);

@@ -135,6 +135,24 @@ fn hydrostatic_net(a:f64,z:f64,beds:[f64;2],crest:f64,g:f64)->Range{
     };
     scalar(g).mul(scalar(0.5)).mul(deficit(z,beds[1]).sub(deficit(a,beds[0])))
 }
+fn independently_above_crest(bed:f64,depth:f64,top:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if ![bed,depth,top].iter().all(|v|v.is_finite()){
+        return Err("E_NUMERIC: independent finite source crest head".into());
+    }
+    b.charge(28,c)?;
+    let enclosed=scalar(depth).sub(scalar(top).sub(scalar(bed)));
+    if enclosed.defined&&enclosed.high<=0.{return Ok(false);}
+    if enclosed.defined&&enclosed.low>0.{return Ok(true);}
+    // Enclosure at the switching threshold is inconclusive. Recover
+    // dyadic integers from the source bits, rather than using or repeating
+    // the finite-volume producer's compensated sum.
+    b.with_live_scope(|b|{
+        b.charge(384,c)?;b.reserve(3072)?;
+        let unpack=super::super::force_cubic::scaled;
+        Ok(unpack(depth)>unpack(top)-unpack(bed))
+    })
+}
+
 fn barrier_net<const N:usize>(a:[f64;N],z:[f64;N],beds:[f64;2],solid:super::grid::Barrier,g:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let q=if solid.axis==0{1}else{3};
@@ -142,15 +160,10 @@ fn barrier_net<const N:usize>(a:[f64;N],z:[f64;N],beds:[f64;2],solid:super::grid
         Ok(reflected_pressure(z[0],z[q],g,false,b,c)?.sub(reflected_pressure(a[0],a[q],g,true,b,c)?))
     };
     if !solid.allows_overflow{return wall(b);}
-    let heads=[scalar(beds[0]).add(scalar(a[0])),scalar(beds[1]).add(scalar(z[0]))];
-    let crest=||hydrostatic_net(a[0],z[0],beds,beds[0].max(beds[1]).max(solid.top),g);
-    if heads.iter().all(|x|x.defined&&x.high<=solid.top){wall(b)}
-    else if heads.iter().any(|x|x.defined&&x.low>solid.top){Ok(crest())}
-    else{
-        let a=wall(b)?;let z=crest();
-        if !a.defined||!z.defined{return Err("E_NUMERIC: independent liquid crest momentum transition".into());}
-        Ok(Range::interval(a.low.min(z.low),a.high.max(z.high)))
-    }
+    if independently_above_crest(beds[0],a[0],solid.top,b,c)?
+        ||independently_above_crest(beds[1],z[0],solid.top,b,c)?{
+        Ok(hydrostatic_net(a[0],z[0],beds,beds[0].max(beds[1]).max(solid.top),g))
+    }else{wall(b)}
 }
 
 impl Ledger{
@@ -283,6 +296,9 @@ mod tests{
         let observer=Ledger::read(&policy,2).unwrap().unwrap();
         let wall=super::super::grid::Barrier{axis:0,lower:0,bottom:0.,top:2.,allows_overflow:true};
         let states=[[1.,0.,0.,0.],[0.5,0.,0.,0.]];
+        assert!(!independently_above_crest(0.5,0.5,1.,&mut b,&c).unwrap());
+        assert!(independently_above_crest(1.,f64::from_bits(1),1.,&mut b,&c).unwrap());
+        assert!(!independently_above_crest(1.,f64::from_bits(1),f64::from_bits(1f64.to_bits()+1),&mut b,&c).unwrap());
         // Analytic g h^2 / 2 gives 4 and 1. A quarter second and
         // width two yield signed +1.5 per unit liquid density.
         let observed=observer.verify_moving_face(states,[0.;2],wall,[8.,0.25,2.],[4.,1.],&mut b,&c).unwrap();
