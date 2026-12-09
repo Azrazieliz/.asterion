@@ -355,25 +355,35 @@ fn draw_mesh(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4]
 fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)->Result<f32>{
     let mut y=r[1];let value=body(&card["palette"]);let swatches=value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array());
     if let Some(swatches)=swatches{let width=(r[2]/swatches.len().clamp(1,8) as f32).min(160.);let mut x=r[0];
+        let mut registered=std::collections::BTreeMap::<&str,&str>::new();
+        let related=snapshot["data"]["character"]["correspondences"].as_array();
+        let records=related.into_iter().flatten();
+        let mut matched=0u64;
+        for edge in records.clone(){
+            ui.grant.charge(1)?;
+            if edge["representation"]==card["id"]&&edge["scope"]=="independent-equipment-original-registration"&&
+                edge["locator"]["swatch"].is_string(){matched=matched.checked_add(1).ok_or("E_LIMIT: plate swatch association count")?;}
+        }
+        let _palette_links=ui.grant.hold(matched.checked_mul(160).and_then(|n|n.checked_add(128))
+            .ok_or("E_LIMIT: registered plate swatch view workspace")?)?;
+        if matched!=0{for edge in records{
+            ui.grant.charge(1)?;
+            if edge["representation"]==card["id"]&&edge["scope"]=="independent-equipment-original-registration"{
+                if let Some(swatch)=edge["locator"]["swatch"].as_str(){
+                    let feature=edge["feature"].as_str().ok_or("E_TYPE: registered plate swatch association")?;
+                    if registered.insert(swatch,feature).is_some(){
+                        return Err("E_AMBIGUOUS: registered plate swatch selects several equipment features".into());
+                    }
+                }
+            }
+        }}
         for (i,swatch) in swatches.iter().enumerate(){ui.grant.charge(1)?;if i>0&&x+width>r[0]+r[2]+1.{x=r[0];y+=45.;}
             let rgb=if let Some(v)=swatch["rgb"].as_array(){if v.len()<3{return Err("E_TYPE: palette color".into());}std::array::from_fn(|k|v[k].as_u64().unwrap_or(256).min(256) as u16)}else{
                 let hex=swatch["hex"].as_str().or_else(||swatch["color"].as_str()).ok_or("E_TYPE: palette color")?.trim_start_matches('#');
                 if hex.len()!=6{return Err("E_TYPE: palette color".into());}let mut rgb=[0u16;3];for(k,pair)in hex.as_bytes().chunks_exact(2).enumerate(){rgb[k]=u16::from_str_radix(std::str::from_utf8(pair)?,16)?;}rgb};
             if rgb.iter().any(|v|*v>255){return Err("E_TYPE: palette channel".into());}ui.fill(f,[x,y,width-8.,16.],rgb.map(|v|v as u8))?;
             let title=label(swatch);ui.text(f,x,y+34.,12.,title,MUTED,width-8.,Face::Sans)?;
-            let mut observed_feature=None;
-            if let Some(swatch_id)=swatch["id"].as_str(){
-                for edge in snapshot["data"]["character"]["correspondences"].as_array().into_iter().flatten(){
-                    ui.grant.charge(1)?;
-                    if edge["representation"]==card["id"]&&edge["scope"]=="independent-equipment-original-registration"&&
-                        edge["locator"]["swatch"]==swatch_id{
-                        let feature=edge["feature"].as_str().ok_or("E_TYPE: registered plate swatch association")?;
-                        if observed_feature.replace(feature).is_some(){
-                            return Err("E_AMBIGUOUS: registered plate swatch selects several equipment features".into());
-                        }
-                    }
-                }
-            }
+            let observed_feature=swatch["id"].as_str().and_then(|id|registered.get(id).copied());
             if let Some(feature)=swatch["feature"].as_str().or_else(||swatch["target"].as_str()).or(observed_feature){
                 let mut q=select_action(snapshot,card["id"].as_str().ok_or("E_TYPE: card identity")?);q["feature"]=json!(feature);
                 ui.interaction(f,[x,y,width-8.,40.],q,Some(("button",title)))?;

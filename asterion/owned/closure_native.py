@@ -342,6 +342,11 @@ def full_file_program(namespace, plan, operations):
                             payload=record(role=const("independent-equipment-feature"),name=get(element_link,"/name"),
                                 native=record(position=get(element_link,"/worldPosition"),frame=get(element_item,"/native/frame"),
                                     units=const("m"),registeredLabel=get(element_link,"/name")),
+                                originalRegistration=record(projectedPixel=get(element_link,"/projectedPixel"),
+                                    observedPixel=get(element_link,"/point"),errorPixels=get(element_link,"/errorPixels"),
+                                    maximumErrorPixels=get(element_link,"/maximumErrorPixels"),
+                                    originalMeshResult=get(element_item,"/sourceDigest"),
+                                    originalPlateResult=get(element_item,"/illustration/originalCandidateDigest")),
                                 evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot"))))))),
                     map_(metric_illustrations,"measured_illustration",record(
                         key=metric_element_key(metric_illustration,":illustration"),type=const("native:representation"),

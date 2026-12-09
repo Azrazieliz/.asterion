@@ -1,5 +1,5 @@
 """Port independently admitted K01 elements without generating ownership tags."""
-from ..knowledge_providers import (At, Both, C, Filter, G, I, L, Len, List, Map, Q, R, Require, T, V,
+from ..knowledge_providers import (At, Both, C, Filter, G, I, L, Len, List, Map, Merge, Q, R, Require, T, V,
     Z, fail, ordinary_contract, Program)
 from .knowledge_reconstruction_native import All, G as optional_get
 from .construction_native import kind_is
@@ -180,7 +180,9 @@ def portable_element_program():
     ],Require(T(V("planar"),Q("eq",V("native"),V("original")),Both(Q("eq",G(V("native"),"/faces"),G(V("original"),"/faces")),
         Q("eq",G(V("native"),"/vertices"),G(V("original"),"/vertices")),
         Q("eq",G(V("native"),"/isolation/bodyGeometryIncluded"),C(False)))),
-        R(native=V("native"),source=R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),
+        R(native=T(V("planar"),V("native"),Merge(V("native"),
+            R(semanticBindings=optional_get(V("original"),"/semanticBindings",[])))),
+            source=R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),
             object=V("representation")),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
             spatiallySelectable=T(V("planar"),C(False),G(V("selected"),"/e04Selectable"))),
             "actual-independent-measured-K01-element-reopened-without-body")))
