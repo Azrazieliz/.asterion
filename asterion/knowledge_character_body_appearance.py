@@ -25,10 +25,10 @@ def prepare_direct_body_appearance(raw,membership,authorized,occupied):
     return policy,{"retainedField":None,"captures":captures}
 
 
-def prepare_body_appearance(raw,membership,authorized,already_used):
+def prepare_body_appearance(raw,membership,authorized,already_used,*,pose_replay=False):
     if raw is None:
         return None,None
-    if isinstance(raw,dict) and raw.get("schema")==_DIRECT:
+    if not pose_replay and isinstance(raw,dict) and raw.get("schema")==_DIRECT:
         return prepare_direct_body_appearance(raw,membership,authorized,already_used)
     if not isinstance(raw,dict) or raw.get("schema")!=_SCHEMA:
         fail("unscoped_character_body_appearance","Independent body appearance requires an actual separate retained field and fresh same-state originals")
@@ -96,7 +96,11 @@ def prepare_body_appearance(raw,membership,authorized,already_used):
         fail("invalid_character_body_appearance","The independent channel residual tolerance cannot be less than the measurement uncertainty")
     source=raw.get("retainedField")
     output_root=raw.get("produceFieldEvidenceRoot")
-    if output_root is not None:
+    if pose_replay:
+        if source is not None or output_root is not None or raw.get("retainedFieldDigest") is not None:
+            fail("unscoped_character_body_appearance","A posed check uses the exact already accepted rest chart, never a competing appearance fit")
+        field=None
+    elif output_root is not None:
         if source is not None or raw.get("retainedFieldDigest") is not None:
             fail("unscoped_character_body_appearance","Select either enrolled retained-field reopening or bounded first production")
         field=None
@@ -171,3 +175,73 @@ def body_appearance_functions(policy,sources):
             "exact-same-pose-bare-body-retained-field-before-new-verification-reads")),
     ],R(retainedField=found,captures=Call("completion.texture.all",req)))}
     return functions
+
+
+def prepare_attached_body_appearance(raw,attachment,authorized,occupied,occupied_handles):
+    """Enroll an actual composed-rest field and independent heldout pose RGB-D."""
+    schema="asterion.character-attached-body-material-replay-policy/1"
+    if not isinstance(raw,dict) or raw.get("schema")!=schema or not isinstance(raw.get("rest"),dict) or not isinstance(raw.get("heldoutPose"),dict):
+        fail("unscoped_character_attached_body_material","Require the actual same-body rest field and separate posed material observations")
+    seen=set(occupied)
+    handles=set(occupied_handles)
+    def consume_sources(policy,sources):
+        pins=set()
+        for root,row in policy["capturePins"].items():
+            pins.add(root)
+            for role in ("color","depth"):
+                pins.update((row[role]["sourceRoot"],row[role]["sha256"]))
+        for key in ("fitFieldEvidenceRoot","retainedFieldRoot"):
+            if key in policy:
+                pins.add(policy[key])
+        if pins & seen:
+            fail("unscoped_character_attached_body_material","Rest and pose material captures cannot reuse any original geometry, rig or texture source identity")
+        seen.update(pins)
+        def walk(v):
+            if isinstance(v,dict):
+                if all(key in v for key in ("namespace","revision","object")):
+                    identity=tuple(v[key] for key in ("namespace","revision","object"))
+                    if identity in handles:
+                        fail("unscoped_character_attached_body_material","Each original capture and retained field handle must have separate authority")
+                    handles.add(identity)
+                else:
+                    for item in v.values():
+                        walk(item)
+            elif isinstance(v,list):
+                for item in v:
+                    walk(item)
+        walk(sources)
+    rest=raw["rest"]
+    if rest.get("produceFieldEvidenceRoot") is not None:
+        fail("unscoped_character_attached_body_material","Select a direct independent rest acquisition or reopen an already retained attached-body field")
+    membership={key:attachment[key] for key in ("characterForm","component","registeredPoseSha256","bareConfigurationSha256")}
+    rp,rs=prepare_body_appearance(rest,membership,authorized,seen)
+    consume_sources(rp,rs)
+    posed=raw["heldoutPose"]
+    sha=posed.get("registeredPoseSha256")
+    if not isinstance(sha,str) or len(sha)!=64 or any(v not in "0123456789abcdef" for v in sha) or sha==membership["registeredPoseSha256"]:
+        fail("unscoped_character_attached_body_material","Pin the actual distinct heldout rig pose that the independent original RGB-D captures observe")
+    pp,ps=prepare_body_appearance(posed,{**membership,"registeredPoseSha256":sha},authorized,seen,pose_replay=True)
+    consume_sources(pp,ps)
+    if rp["calibrationSha256"]!=pp["calibrationSha256"]:
+        fail("unscoped_character_attached_body_material","Compare the same calibrated diffuse quantity in rest and posed observations")
+    return {"schema":schema,"rest":rp,"heldoutPose":pp},{"rest":rs,"heldoutPose":ps}
+
+
+def attached_body_appearance_functions(policy,sources):
+    """Keep independently enrolled rest, posed and hidden-patch readers distinct."""
+    functions={}
+    entries={}
+    for role in ("rest","heldoutPose"):
+        local=body_appearance_functions(policy[role],sources[role])
+        names={name:"completion.attached-material."+role+"."+name for name in local}
+        def rewrite(v):
+            if isinstance(v,str):
+                return names.get(v,v)
+            if isinstance(v,list):
+                return [rewrite(item) for item in v]
+            if isinstance(v,dict):
+                return {key:rewrite(item) for key,item in v.items()}
+            return v
+        functions.update({names[name]:rewrite(body) for name,body in local.items()})
+        entries[role]=names["hull.body-appearance.all"]
+    return functions,entries
