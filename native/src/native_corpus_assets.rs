@@ -6,6 +6,28 @@ use ed25519_dalek::Signer;
 use sha2::{Digest as HashDigest,Sha256};
 use crate::neutral::identity::{Genesis,RevisionManifest};
 
+/// A constructor may select an admitted original, but may not turn a local
+/// hash match or license claim into new source authority.
+fn verify_asset_transfer_binding(expected:Option<&Value>,asset:&Value,own:bool)->Result<()> {
+    let observed=asset["origin"]=="observed-input"||expected.is_some_and(|v|v["origin"]=="observed-input");
+    if own&&!observed{return Ok(());}
+    let expected=expected.ok_or("E_PERMISSION: constructor requested an ungranted acquired/media input")?;
+    for field in ["resource","descriptor","origin","model","profile","state","acquisition","lineage","evidence"]{
+        if expected.get(field)!=asset.get(field){return Err("E_INTEGRITY: constructor changed the actual acquired input provenance or bytes".into());}
+    }
+    if observed{
+        if asset["claimsCanonicalTruth"]!=false||expected["claimsCanonicalTruth"]!=false{
+            return Err("E_AUTHORITY: original media transfer cannot assert canonical truth".into());
+        }
+        for field in ["canonicalAssetId","rightsReceipt","memoryRights","provenance","groups"]{
+            if expected.get(field)!=asset.get(field){
+                return Err("E_INTEGRITY: constructor changed original media identity, rights or source provenance".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Store<'a,'b>{inner:input_store::InputWriter<'a,'b>,work:&'a Work,puts:u64}
 impl ChunkRead for Store<'_,'_>{
     fn get(&self,hash:Digest)->Result<neutral::Chunk>{self.inner.get(hash)}
@@ -232,14 +254,12 @@ impl NativeSession{
         for asset in transfers{
             let name=operative::field(asset,"name")?;let handle=&asset["resource"];let descriptor=&asset["descriptor"];
             let own=handle["namespace"]==self.source.namespace()&&handle["revision"]==self.source.revision();
-            if !own{
-                let expected=admitted.get(name).ok_or("E_PERMISSION: constructor requested an ungranted acquired/media input")?;
-                for field in ["resource","descriptor","origin","model","profile","state","acquisition","lineage","evidence"]{
-                    if expected.get(field)!=asset.get(field){return Err("E_INTEGRITY: constructor changed the actual acquired input provenance or bytes".into());}
-                }
-            }
+            verify_asset_transfer_binding(admitted.get(name),asset,own)?;
             let mut query=handle.clone();query["id"]=handle["object"].clone();query["operation"]=json!("resourceInfo");let info=self.query_metered(&query,b,cancel.clone())?;
-            if info["info"]["size"]!=descriptor["bytes"]||info["info"]["sha256"]!=descriptor["sha256"]||info["info"]["chunks"]!=descriptor["chunks"]{return Err("E_STALE: actual constructed asset transfer changed".into());}
+            if info["info"]["size"]!=descriptor["bytes"]||info["info"]["sha256"]!=descriptor["sha256"]||info["info"]["chunks"]!=descriptor["chunks"]||
+                descriptor.get("mime").is_some_and(|mime|*mime!=info["info"]["mime"]){
+                return Err("E_STALE: actual constructed asset transfer changed".into());
+            }
             let mut offset=0u64;let mut complete=Sha256::new();
             for reference in descriptor["chunks"].as_array().ok_or("E_TYPE: actual transfer chunks")?{
                 let size=reference["bytes"].as_u64().filter(|n|*n>0&&*n<=b.limits.memory_bytes/32).ok_or("E_RESOURCE_EXHAUSTED: actual construction transfer span")?;
@@ -324,5 +344,24 @@ impl NativeSession{
             "constructionObjective":state["request"]["constructionObjective"],"requestDigest":state["requestDigest"],
             "state":"unaccepted-native-closure","canonicalWrite":false,"acquisitionPerformed":true,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod original_transfer_cases{
+    use super::*;
+    #[test]fn matching_payload_does_not_authorize_relabelling_the_original_or_its_rights(){
+        let own=json!({"resource":{"namespace":"creator","revision":"exact","object":"depth"},"descriptor":{"bytes":3,"sha256":"exact","mime":"image/png"},
+            "origin":"observed-input","state":"materialized-evidence","claimsCanonicalTruth":false,"evidence":["exact"],
+            "canonicalAssetId":"calibrated-depth","rightsReceipt":"train-only","memoryRights":{"learn":true,"remember":false},
+            "provenance":{"sources":["exact"]},"groups":["frozen-camera"]});
+        assert!(verify_asset_transfer_binding(Some(&own),&own,true).is_ok());
+        assert!(verify_asset_transfer_binding(None,&own,true).is_err());
+        for field in ["canonicalAssetId","rightsReceipt","memoryRights","provenance","groups","claimsCanonicalTruth","origin"]{
+            let mut changed=own.clone();changed[field]=json!("changed");
+            assert!(verify_asset_transfer_binding(Some(&own),&changed,true).is_err());
+        }
+        let mut changed=own.clone();changed["descriptor"]["mime"]=json!("image/jpeg");
+        assert!(verify_asset_transfer_binding(Some(&own),&changed,true).is_err());
     }
 }
