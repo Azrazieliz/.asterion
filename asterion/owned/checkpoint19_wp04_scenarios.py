@@ -30,6 +30,15 @@ _QUERY = ("nativeQuery", "query")
 _PRODUCE = ("nativeInvoke", "derivativeInvoke", "nativeTask", "derivativeTask", "derivativeAction")
 _STUDY = ("nativeInvoke", "derivativeInvoke")
 _RECIPES = {
+    "D01": (
+        ("geometry", "character", _STUDY, ()),
+        ("marking", "character", _QUERY, ()),
+        ("study", "character", _QUERY, ()),
+        ("correspondence", "character", _STUDY, ("marking",)),
+        ("probe", "character", _STUDY, ("geometry",)),
+        ("visible", "artwork", _PRODUCE, ("geometry", "marking", "probe", "study", "correspondence")),
+        ("cropped", "artwork", _PRODUCE, ("geometry", "marking", "probe")),
+    ),
     "D05": (
         ("character", "character", _QUERY, ()),
         ("breathing", "breathing", _QUERY, ()),
@@ -95,8 +104,9 @@ _RECIPES = {
         ("ugoira", "animation", _PRODUCE + ("nativeExport",), ("animate",)),
     ),
 }
-_PRIMARY = {"D05":"animation", "D08": "character", "D09": "surface", "D10": "animation", "D15": "motion", "D19": "animation", "D24": "animation"}
+_PRIMARY = {"D01":"artwork", "D05":"animation", "D08": "character", "D09": "surface", "D10": "animation", "D15": "motion", "D19": "animation", "D24": "animation"}
 _FIXED = {
+    "D01": ("character", "artwork"),
     "D05": ("character", "breathing", "wind", "conflicting", "animation"),
     "D08": (),
     "D09": ("original", "surface"),
@@ -112,6 +122,7 @@ _VIDEO = ("video/mp4", "video/quicktime", "video/webm")
 _GLB = ("model/gltf-binary",)
 # Actual named artifacts, from the actual step specified, independently read.
 _OUTPUTS = {
+    "D01": {"visible-png": ("visible", _PNG)},
     "D05": {},
     "D08": {},
     "D09": {"constructed-glb": ("construct", _GLB), "reconstructed-glb": ("reconstruct", _GLB)},
@@ -309,7 +320,7 @@ def validate_worked_request(request, frozen):
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
-    profiles = {"D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D24": "E04"}
+    profiles = {"D01": "E01", "D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D24": "E04"}
     if fixture not in frozen.get("fixtures", ()) or frozen.get("profile") != profiles[fixture]:
         fail("Worked scenario is not allocated to the actual derivative/fixture", fixture=fixture)
     if (compiled["experiment"] != request.get("experiments", {}).get("candidate")
@@ -1016,6 +1027,9 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
     """
     if fixture not in _RECIPES:
         fail("Unknown WP04 worked trace", fixture=fixture)
+    if fixture == "D01":
+        from .wp04_unfamiliar_character_observation import observe_unfamiliar_character
+        return observe_unfamiliar_character(native_state, records,(truth or {}).get("wp04UnfamiliarCharacter"),budget)
     if fixture == "D05":
         from .wp04_shared_motion_observation import observe_shared_motion
         return observe_shared_motion(native_state,(truth or {}).get("wp04SharedMotion"),budget)
