@@ -312,7 +312,7 @@ pub(crate) fn decode_tiff_exact_tile(s:&mut impl ImageByteSource,max:usize,origi
         let tags=[(256u16,4u16,1u32,2u32),(257,4,1,2),(258,3,3,table as u32),
             (259,3,1,1),(262,3,1,2),(273,4,6,offsets as u32),(274,3,1,1),
             (277,3,1,3),(278,4,1,1),(279,4,6,counts as u32),(284,3,1,2),(317,3,1,2)];
-        let mut raw=b"II\\x2a\\x00\\x08\\x00\\x00\\x00".to_vec();
+        let mut raw=b"II\x2a\x00\x08\x00\x00\x00".to_vec();
         raw.extend(entries.to_le_bytes());
         for(tag,kind,count,value)in tags{raw.extend(tag.to_le_bytes());raw.extend(kind.to_le_bytes());raw.extend(count.to_le_bytes());raw.extend(value.to_le_bytes());}
         raw.extend(0u32.to_le_bytes());assert_eq!(raw.len(),table);
