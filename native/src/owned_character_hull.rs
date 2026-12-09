@@ -514,6 +514,10 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     if separate&&(pair_policy.is_null()||request["component"]!=pair_policy["component"])
         ||!separate&&!request["membershipPairs"].is_null()
         ||request["reconstructBareBodyCounterpart"]==true&&(!separate||pair_policy["bareCounterpart"].is_null())
+        ||request["composeIndependentEquipment"]==true&&(!separate||pair_policy["independentEquipment"].is_null()
+            ||pair_policy["existingEquipment"]["elementIdentity"].is_null())
+        ||request["includeIndependentEquipmentGlb"]==true&&(!separate||request["composeIndependentEquipment"]!=true
+            ||pair_policy["independentEquipment"]["glb"].is_null())
         ||request["composeIndependentBody"]==true&&(!separate||pair_policy["independentBody"].is_null())
         ||request["includeIndependentBodyGlb"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["glb"].is_null())
         ||request["includeLocalMeasuredAttachmentGlb"]==true&&(!separate||request["composeIndependentBody"]!=true

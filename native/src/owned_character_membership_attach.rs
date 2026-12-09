@@ -311,17 +311,20 @@ pub(super) fn selected_body(composition:&Value,selector:&Value,membership:&Value
 }
 
 pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    materialize_mode(mixed,whole,n,pairs,false,&Value::Null,b,c)
+    materialize_mode(mixed,whole,n,pairs,false,&Value::Null,None,b,c)
 }
 
 /// Construct entire original same-role regions, not merely the face touching
 /// a measured child. Independent composition must never count both a replaced
 /// whole region and its refined incarnation as different source observations.
 pub(super) fn materialize_source_regions(mixed:&Value,whole:&Value,n:usize,pairs:usize,owner:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    materialize_mode(mixed,whole,n,pairs,true,owner,b,c)
+    materialize_mode(mixed,whole,n,pairs,true,owner,None,b,c)
 }
 
-fn materialize_mode(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,complete_regions:bool,owner:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn materialize_equipment_regions(mixed:&Value,whole:&Value,n:usize,pairs:usize,owner:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    materialize_mode(mixed,whole,n,pairs,true,owner,Some("separable-equipment"),b,c)
+}
+fn materialize_mode(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,complete_regions:bool,owner:&Value,role:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let initial_pairs=pairs;
     if mixed.is_null(){return Ok(Value::Null);}
     if n<2||n>1<<20||!n.is_power_of_two(){return Err("E_BINDING: checked exact dyadic Character attachment share".into());}
@@ -331,6 +334,7 @@ fn materialize_mode(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,complete_r
     let mut by_face=BTreeMap::new();let mut adjacent=vec![Vec::new();groups.len()];let mut enabled=vec![false;groups.len()];
     for (i,group) in groups.iter().enumerate(){
         b.charge(48,c)?;
+        if role.is_some_and(|wanted|group["role"]!=wanted){continue;}
         if group["role"]!="body"&&(!complete_regions||group["role"]!="separable-equipment"){continue;}
         let links=rows(&group["exactSameRoleWholeBoundaryLinks"])?;
         if links.is_empty()&&!complete_regions{continue;}

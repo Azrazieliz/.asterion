@@ -192,6 +192,14 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 C("measuredAttachmentRegion" in enrollment.get("independentBody",{}).get("rigBinding",{})),
                 C(enrollment.get("independentBody",{}).get("retainedAppearance",{}).get("bodySurface")=="local-measured-attachment")),
             C(True)),C(True),"actual-exact-same-native-attachment-rig-and-independent-body-appearance")),
+        ("equipmentCompositionScope",Require(Both(
+            T(Q("eq",G(V("request"),"/composeIndependentEquipment",C(False)),C(True)),
+                Both(infer_membership,C("independentEquipment" in enrollment),
+                    C(enrollment.get("existingEquipment") is not None)),C(True)),
+            T(Q("eq",G(V("request"),"/includeIndependentEquipmentGlb",C(False)),C(True)),
+                Both(infer_membership,Q("eq",G(V("request"),"/composeIndependentEquipment",C(False)),C(True)),
+                    C("glb" in enrollment.get("independentEquipment",{}))),C(True))),C(True),
+            "actual-enrolled-independent-element-composition-and-optional-geometry-export")),
         ("bodyCompositionScope",Require(Both(
             T(Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
                 Both(infer_membership,C("independentBody" in enrollment)),C(True)),

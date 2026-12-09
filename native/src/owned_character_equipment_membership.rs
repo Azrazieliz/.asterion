@@ -9,6 +9,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_counterpart.rs"]mod bare_counterpart;
 #[path="owned_character_independent_body.rs"]mod independent_body;
+#[path="owned_character_independent_equipment.rs"]mod independent_equipment;
 #[path="owned_character_body_rig.rs"]mod body_rig;
 #[path="owned_character_independent_body_appearance.rs"]mod independent_body_appearance;
 #[path="owned_character_membership_subfacets.rs"]mod subfacets;
@@ -700,6 +701,9 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let regions=extract_regions(&labels,vertices,triangles,policy,&request["frame"],b,c)?;
         subfacets::bind_whole_region_edges(&mut partial,&regions,s.cells,b,c)?;
 
+        let equipment=if request["composeIndependentEquipment"]==true{
+            independent_equipment::compose(&regions,&partial,vertices,triangles,s.cells,request,policy,&policy["independentEquipment"],b,c)?
+        }else{Value::Null};
         let bare=if let Some(spec)=counterpart{
             bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,&partial,triangles.len(),s.cells,near,s.band,&request["frame"],b,c)?
         }else{Value::Null};
@@ -751,6 +755,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             "scope":"Actual equipped shell facets observed from separately fit and held-out controlled body/equipment depth pairs. Mixed, missing and contradictory evidence remains unresolved. Hidden bare body was not fabricated.",
             "canonicalMutation":false});
         result["faceAssignments"]=Value::Array(assignments);result["regions"]=regions;
+        if !equipment.is_null(){result["independentEquipmentRepresentation"]=equipment;}
         if !partial.is_null(){result["independentlyMeasuredMixedFacetSubregions"]=partial;}
         result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;result["independentBodyRepresentation"]=body;result["independentBodyRigBinding"]=body_binding;result["independentBodyAppearance"]=appearance;
         if !combined.is_null(){result["independentMatchedRigAndAppearanceBody"]=combined;}

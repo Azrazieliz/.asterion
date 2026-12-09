@@ -230,6 +230,30 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         if spec["minimumHeldoutPairs"]>counts["heldout"]:
             fail("unscoped_character_membership", "Require real independent heldout capture support for the bare body")
         policy["bareCounterpart"]=spec
+    equipment=raw.get("independentEquipment")
+    if equipment is not None:
+        if asset is None or not isinstance(equipment,dict) or equipment.get("schema")!="asterion.character-independent-equipment-composition-policy/1":
+            fail("unscoped_character_membership", "Equipment reuse must preserve an existing independently enrolled element identity")
+        composed={"schema":equipment["schema"]}
+        for name,hi in (
+            ("maximumSourceParts",16_384),("maximumSourceVertices",524_288),("maximumSourceFaces",1_048_576),
+            ("maximumOutputParts",16_384),("maximumCrossIntersectionPairs",16_777_216),("maximumConflictPairs",65_536),
+        ):
+            value=equipment.get(name)
+            if type(value) is not int or not 1<=value<=hi:
+                fail("invalid_character_membership", "Equipment geometry needs original-domain and independent verification resource bounds",field=name)
+            composed[name]=value
+        if equipment.get("glb") is not None:
+            glb=equipment["glb"]
+            if not isinstance(glb,dict):
+                fail("invalid_character_membership", "Admit actual independent equipment geometry conversion")
+            precision=finite(glb.get("maximumCoordinateShiftMetres"))
+            pairs=glb.get("maximumReopenedIntersectionPairs")
+            encoded=glb.get("maximumEncodedBytes")
+            if not 0<precision<=0.01 or type(pairs) is not int or not 1<=pairs<=16_777_216 or type(encoded) is not int or not 1<=encoded<=64<<20:
+                fail("invalid_character_membership", "Bound all reread conventional equipment geometry and original-coordinate error")
+            composed["glb"]={"maximumCoordinateShiftMetres":precision,"maximumReopenedIntersectionPairs":pairs,"maximumEncodedBytes":encoded}
+        policy["independentEquipment"]=composed
     body=raw.get("independentBody")
     rig_sources=None
     appearance_sources=None

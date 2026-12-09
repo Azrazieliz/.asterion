@@ -13,7 +13,10 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 struct Settings{parts:usize,vertices:usize,faces:usize,outputs:usize,pairs:usize,conflicts:usize}
 impl Settings {
     fn read(value:&Value)->Result<Self>{
-        if value["schema"]!="asterion.character-independent-body-composition-policy/1"{
+        Self::read_kind(value,"asterion.character-independent-body-composition-policy/1")
+    }
+    fn read_kind(value:&Value,schema:&str)->Result<Self>{
+        if value["schema"]!=schema{
             return Err("E_SCOPE: body composition needs actually enrolled independent K01 geometry".into());
         }
         let s=Self{parts:size(&value["maximumSourceParts"])?,vertices:size(&value["maximumSourceVertices"])?,faces:size(&value["maximumSourceFaces"])?,
@@ -1107,6 +1110,16 @@ fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicB
         .checked_add(crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)
         .ok_or("E_LIMIT: retained conventional stitched bytes and independent reopen proof")?;
     b.reserve(retained)?;Ok(result)
+}
+
+/// The same independent codec and reopened-world-geometry proof is shared
+/// with observed equipment. The native source remains an element, not body.
+pub(super) fn export_equipment_geometry(mesh:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    let s=Settings::read_kind(policy,"asterion.character-independent-equipment-composition-policy/1")?;
+    let (artifact,mut proof)=export_stitched(mesh,&s,&policy["glb"],b,c)?;
+    proof["sourceSurface"]=json!("independently-measured-equipment");
+    proof["wholeElementCoverageCertified"]=json!(false);
+    Ok((artifact,proof))
 }
 
 pub(super) fn export_local_attachment(composition:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
