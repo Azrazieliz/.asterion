@@ -1,0 +1,179 @@
+//! Independently prove the covered section of a moving whole-cell bed.
+//! Geometry may straddle cell edges; cell assignment comes from pressure
+//! domain authority, not from triangulation incidence.
+use super::*;
+use crate::{native_geometry::orientation_2d,owned_mechanics::affine_impact::dyadic_scaled};
+use num_bigint::{BigInt,Sign};
+use std::cmp::Ordering;
+
+type Point=[f64;2];
+type Triangle=[Point;3];
+type Rect=[[f64;2];2];
+
+fn determinant([a,z,p]:Triangle,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
+    // Binary64 source coordinates have at most 2098 scaled bits; product
+    // and enormous-coordinate subtraction stay exact. Charge a worst-case
+    // limb product before those native multiplications.
+    b.charge(42_000,c)?;
+    let [a,z,p]=[a,z,p].map(|q|q.map(dyadic_scaled));
+    Ok((&z[0]-&a[0])*(&p[1]-&a[1])-(&z[1]-&a[1])*(&p[0]-&a[0]))
+}
+fn positive_overlap(a:&Triangle,z:&Triangle,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    // For two CCW convex triangles, an edge of either is a separating
+    // axis iff all vertices of the other are on or outside it. Exact
+    // shared edges and points therefore do not count as covering area.
+    for (p,q) in [(a,z),(z,a)]{
+        for i in 0..3{
+            let mut inside=false;
+            for r in q{
+                if orientation_2d([p[i],p[(i+1)%3],*r],b,c)?==Ordering::Greater{inside=true;break;}
+            }
+            if !inside{return Ok(false);}
+        }
+    }
+    Ok(true)
+}
+fn bounds(points:&Triangle)->Rect{
+    std::array::from_fn(|i|[points.iter().map(|p|p[i]).fold(f64::INFINITY,f64::min),
+        points.iter().map(|p|p[i]).fold(f64::NEG_INFINITY,f64::max)])
+}
+fn open_boxes(a:Rect,z:Rect)->bool{(0..2).all(|i|a[i][0]<z[i][1]&&z[i][0]<a[i][1])}
+fn overlaps_cell(points:&Triangle,k:Rect,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let a=[k[0][0],k[1][0]];let z=[k[0][1],k[1][1]];
+    let q=[z[0],a[1]];let p=[a[0],z[1]];
+    Ok(positive_overlap(points,&[a,q,z],b,c)?||positive_overlap(points,&[a,z,p],b,c)?)
+}
+pub(super) fn reject_extra(covered:&[Triangle],mut actual:Triangle,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let box_actual=bounds(&actual);
+    match orientation_2d(actual,b,c)?{
+        Ordering::Equal=>return Ok(()),
+        Ordering::Less=>actual.swap(1,2),
+        Ordering::Greater=>{},
+    }
+    for &source in covered{
+        b.charge(26,c)?;
+        if !open_boxes(bounds(&source),box_actual){continue;}
+        let face=if orientation_2d(source,b,c)?==Ordering::Less{[source[0],source[2],source[1]]}else{source};
+        if positive_overlap(&face,&actual,b,c)?{
+            return Err("E_BINDING: unassigned original moving body triangles double-cover its hydraulic pressure domain".into());
+        }
+    }
+    Ok(())
+}
+struct Grid{axis:[Vec<[f64;2]>;2],columns:usize,rows:usize}
+impl Grid{
+    fn new(total:usize,columns:usize,origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if columns==0||total<columns||total%columns!=0||spacing.iter().any(|d|!d.is_finite()||*d<=0.){
+            return Err("E_TYPE: actual rectangular hydraulic footprint frame".into());
+        }
+        let rows=total/columns;
+        b.reserve(bytes(columns.checked_add(rows).ok_or("E_LIMIT: hydraulic cell axis extent")?,16)?)?;
+        let mut axis=[Vec::with_capacity(columns),Vec::with_capacity(rows)];
+        for i in 0..2{
+            let count=if i==0{columns}else{rows};
+            let dx=dyadic_scaled(spacing[i]);
+            for k in 0..count{
+                b.charge(550,c)?;
+                let center=origin[i]+k as f64*spacing[i];
+                let lo=center-0.5*spacing[i];let hi=center+0.5*spacing[i];
+                if !lo.is_finite()||!hi.is_finite()||lo>=hi||axis[i].last().is_some_and(|p:&[f64;2]|p[1]!=lo)
+                    ||dyadic_scaled(hi)-dyadic_scaled(lo)!=dx{
+                    return Err("E_UNIDENTIFIED: represented original cell rectangles need one exact nonoverlapping physical spacing".into());
+                }
+                axis[i].push([lo,hi]);
+            }
+        }
+        Ok(Self{axis,columns,rows})
+    }
+    fn rect(&self,cell:usize)->Rect{[self.axis[0][cell%self.columns],self.axis[1][cell/self.columns]]}
+    fn domain(&self)->Rect{[[self.axis[0][0][0],self.axis[0][self.columns-1][1]],
+        [self.axis[1][0][0],self.axis[1][self.rows-1][1]]]}
+}
+/// All input triangles are actual source-geometry XY (projected through
+/// the chosen hydraulic vertical axis). Coplanarity and source incidence
+/// are checked by the caller, independently of this coverage proof.
+pub(super) fn prove(points:&[Triangle],owned:&[usize],total:usize,columns:usize,origin:[f64;2],spacing:[f64;2],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.with_live_scope(|b|{
+        if points.is_empty()||owned.is_empty(){return Err("E_BINDING: actual populated rigid footprint".into());}
+        let grid=Grid::new(total,columns,origin,spacing,b,c)?;
+        let domain=grid.domain();
+        b.reserve(bytes(points.len(),112)?.checked_add(bytes(total,1)?).and_then(|n|n.checked_add(12_288))
+            .ok_or("E_LIMIT: exact rigid bottom footprint scratch")?)?;
+        let mut admitted=vec![false;total];
+        for &i in owned{
+            b.charge(8,c)?;
+            if std::mem::replace(admitted.get_mut(i).ok_or("E_BINDING: actual owned hydraulic cell")?,true){
+                return Err("E_BINDING: duplicate rigid bottom footprint cell".into());
+            }
+        }
+        let mut occupied=BigInt::from(0u8);
+        let mut triangles=Vec::with_capacity(points.len());
+        for &row in points{
+            for p in row{
+                b.charge(12,c)?;
+                if (0..2).any(|i|!p[i].is_finite()||p[i]<domain[i][0]||p[i]>domain[i][1]){
+                    return Err("E_BINDING: rigid bottom footprint leaves the original liquid domain".into());
+                }
+            }
+            let exact=determinant(row,b,c)?;
+            let triangle=match exact.sign(){
+                Sign::NoSign=>return Err("E_BINDING: degenerate actual rigid bottom triangle".into()),
+                Sign::Minus=>{occupied-=exact;[row[0],row[2],row[1]]},
+                Sign::Plus=>{occupied+=exact;row},
+            };
+            let bb=bounds(&triangle);
+            // Bound candidates on each grid axis before checking cell
+            // membership. Exact edge touches are not extra pressure area.
+            let xs=grid.axis[0].partition_point(|p|p[1]<=bb[0][0])..grid.axis[0].partition_point(|p|p[0]<bb[0][1]);
+            let ys=grid.axis[1].partition_point(|p|p[1]<=bb[1][0])..grid.axis[1].partition_point(|p|p[0]<bb[1][1]);
+            b.charge(u64::try_from(grid.columns.ilog2()+grid.rows.ilog2()+4)?.checked_mul(12).ok_or("E_LIMIT: footprint axis work")?,c)?;
+            for y in ys{for x in xs.clone(){
+                b.charge(14,c)?;
+                let cell=y*columns+x;
+                if !admitted[cell]&&overlaps_cell(&triangle,grid.rect(cell),b,c)?{
+                    return Err("E_BINDING: actual moving footprint covers an unowned hydraulic cell".into());
+                }
+            }}
+            for (p,previous) in &triangles{
+                b.charge(12,c)?;
+                if open_boxes(*previous,bb)&&positive_overlap(p,&triangle,b,c)?{
+                    return Err("E_BINDING: independently detected positive-area overlap in rigid moving-bottom coverage".into());
+                }
+            }
+            triangles.push((triangle,bb));
+        }
+        b.charge(45_000,c)?;
+        let need=dyadic_scaled(spacing[0])*dyadic_scaled(spacing[1])*BigInt::from(owned.len())*2u8;
+        if occupied!=need{return Err("E_BINDING: exact moving-bottom triangles do not cover the full admitted hydraulic cell union".into());}
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn large_original_triangles_cross_cell_seams_without_per_cell_mesh_cuts(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let p=[[[0.,0.],[2.,0.],[2.,1.]],[[0.,0.],[2.,1.],[0.,1.]]];
+        assert!(prove(&p,&[0,1],4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
+        assert!(prove(&p,&[0,2],4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+        assert!(prove(&p[..1],&[0,1],4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+        assert!(prove(&[p[0],p[0]],&[0,1],4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+        assert!(reject_extra(&p,[[0.,0.],[1.,0.],[1.,0.5]],&mut b,&c).is_err());
+        assert!(reject_extra(&p,[[0.,1.],[2.,1.],[1.,2.]],&mut b,&c).is_ok());
+    }
+    #[test]
+    fn nonrectangular_mesh_union_has_no_hidden_area_in_the_missing_corner(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let triangles=[
+            [[0.,0.],[2.,0.],[2.,1.]],[[0.,0.],[2.,1.],[1.,1.]],
+            [[0.,0.],[1.,1.],[0.,2.]],[[0.,2.],[1.,1.],[1.,2.]],
+        ];
+        assert!(prove(&triangles,&[0,1,2],4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
+        let mut changed=triangles;
+        changed[3][2]=[1.25,2.];
+        assert!(prove(&changed,&[0,1,2],4,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+    }
+}

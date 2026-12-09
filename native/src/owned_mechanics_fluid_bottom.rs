@@ -8,6 +8,7 @@ use super::*;
 use std::collections::{BTreeMap,BTreeSet};
 use interval::Range;
 #[path="owned_mechanics_fluid_bottom_links.rs"]mod links;
+#[path="owned_mechanics_fluid_bottom_footprint.rs"]mod footprint;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub(super) struct State{pub offset:f64,pub velocity:f64}
@@ -15,10 +16,25 @@ impl State{
     fn read(v:&Value)->Result<Self>{Ok(Self{offset:real(&v["offsetMetres"])?,velocity:real(&v["velocityMetresPerSecond"])?})}
     fn wire(self)->Value{json!({"offsetMetres":self.offset,"velocityMetresPerSecond":self.velocity})}
 }
+fn project_footprint(body:&Body,face:&Value,vertices:&[Value],q:&[f64],axes:[usize;2],vertical:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<([[f64;2];3],[f64;3])>>{
+    let ids=array(&face["vertices"])?;
+    if ids.len()!=3{return Err("E_BINDING: original moving footprint triangular incidence".into());}
+    let mut flat=[[0.;2];3];let mut height=[0.;3];
+    for (i,id) in ids.iter().enumerate(){
+        b.charge(55,c)?;
+        let r=vertices.get(size(id)?).ok_or("E_BINDING: original moving footprint vertex ordinal")?;
+        if r["source"]["component"]!=body.name{return Err("E_BINDING: original moving mesh footprint crosses rigid body authority".into());}
+        let local=body.vertices.get(&size(&r["source"]["vertex"])?).ok_or("E_BINDING: actual moving footprint vertex slots")?;
+        flat[i]=[q[local[axes[0]]],q[local[axes[1]]]];
+        height[i]=q[local[vertical]];
+    }
+    Ok(Some((flat,height)))
+}
 pub(super) struct Resume<'a>{pub states:&'a Value,pub original_coordinates:&'a [Value]}
 struct Body{
     name:String,mass:f64,force:f64,entry:State,coordinates:Vec<(usize,f64)>,
-    faces:Vec<(usize,[usize;2])>,vertices:BTreeMap<usize,[usize;3]>,
+    faces:Vec<(usize,Option<[usize;2]>)>,vertices:BTreeMap<usize,[usize;3]>,mesh_footprint:Option<Vec<usize>>,
 }
 pub(super) struct Plan{
     bodies:Vec<Body>,density:f64,step:f64,travel:f64,impulse_limit:f64,work_limit:f64,
@@ -95,17 +111,44 @@ impl Plan{
             }
             let entry=restored.unwrap_or(State{offset:0.,velocity:speed.unwrap_or(0.)});
             let mut faces=Vec::new();let mut triangle_ids=BTreeSet::new();
-            for cell in array(&row["cellFaces"])?{
-                b.charge(64,c)?;
-                let at=size(&cell["cell"])?;
-                let tri=array(&cell["triangles"])?;
-                if at>=cells||tri.len()!=2||!used.insert(at){return Err("E_BINDING: distinct full-cell moving bottom incidence".into());}
-                let pair=[size(&tri[0])?,size(&tri[1])?];
-                if !triangle_ids.insert(pair[0])||!triangle_ids.insert(pair[1]){return Err("E_BINDING: repeated original moving bottom triangle".into());}
-                faces.push((at,pair));
-            }
+            let mesh_footprint=if row["meshFootprint"].is_null(){
+                for cell in array(&row["cellFaces"])?{
+                    b.charge(64,c)?;
+                    let at=size(&cell["cell"])?;
+                    let tri=array(&cell["triangles"])?;
+                    if at>=cells||tri.len()!=2||!used.insert(at){return Err("E_BINDING: distinct full-cell moving bottom incidence".into());}
+                    let pair=[size(&tri[0])?,size(&tri[1])?];
+                    if !triangle_ids.insert(pair[0])||!triangle_ids.insert(pair[1]){return Err("E_BINDING: repeated original moving bottom triangle".into());}
+                    faces.push((at,Some(pair)));
+                }
+                None
+            }else{
+                if !row["cellFaces"].is_null(){return Err("E_BINDING: one actual moving-bottom footprint authority".into());}
+                let footprint=&row["meshFootprint"];
+                let occupied=array(&footprint["cells"])?;
+                let original=array(&footprint["triangles"])?;
+                if occupied.is_empty()||occupied.len()>cells||original.is_empty()
+                    ||original.len()>array(&input["collisionGeometry"]["triangles"])?.len(){
+                    return Err("E_SCOPE: actual global moving bottom mesh footprint population".into());
+                }
+                b.reserve(bytes(original.len(),96)?.checked_add(bytes(occupied.len(),64)?).ok_or("E_LIMIT: retained global bottom footprint")?)?;
+                for cell in occupied{
+                    b.charge(28,c)?;
+                    let at=size(cell)?;
+                    if at>=cells||!used.insert(at){return Err("E_BINDING: exclusive hydraulic authority of a moving whole-cell mesh footprint".into());}
+                    faces.push((at,None));
+                }
+                let mut selected=Vec::with_capacity(original.len());
+                for face in original{
+                    b.charge(25,c)?;
+                    let index=size(face)?;
+                    if !triangle_ids.insert(index){return Err("E_BINDING: duplicate original mesh footprint triangle".into());}
+                    selected.push(index);
+                }
+                Some(selected)
+            };
             if faces.is_empty(){return Err("E_BINDING: original moving bottom needs actual full-cell faces".into());}
-            bodies.push(Body{name:name.into(),mass,force,entry,coordinates,faces,vertices});
+            bodies.push(Body{name:name.into(),mass,force,entry,coordinates,faces,vertices,mesh_footprint});
         }
         let links=links::read(&raw["suspensionLinks"],&bodies,q,original,axis,b,c)?;
         Ok(Some(Self{bodies,density,step,travel,impulse_limit,work_limit,total_work_limit,axis,base,area:0.,links}))
@@ -140,7 +183,42 @@ impl Plan{
                     }}
                 }
                 if seen.len()!=body.vertices.len(){return Err("E_BINDING: moving body collision mesh omits native vertices".into());}
+                if let Some(selected)=&body.mesh_footprint{
+                    b.with_live_scope(|b|{
+                        b.reserve(bytes(selected.len(),160)?.checked_add(bytes(body.faces.len(),24)?).ok_or("E_LIMIT: actual planar moving footprint vertices")?)?;
+                        let plane=self.base[body.faces[0].0]+body.entry.offset;
+                        if !plane.is_finite(){return Err("E_NUMERIC: original moving mesh footprint plane".into());}
+                        let mut cells=Vec::with_capacity(body.faces.len());
+                        for &(cell,_) in &body.faces{
+                            b.charge(24,c)?;
+                            if self.base[cell]+body.entry.offset!=plane{
+                                return Err("E_UNIDENTIFIED: a planar moving footprint must coincide with all its actual original bed cells".into());
+                            }
+                            cells.push(cell);
+                        }
+                        let mut coverage=Vec::with_capacity(selected.len());
+                        for &identity in selected{
+                            let face=triangle_map.get(&(body.name.as_str(),identity)).ok_or("E_BINDING: actual original moving footprint face missing")?;
+                            if real(&face["thickness"])?!=0.{return Err("E_UNIDENTIFIED: plane-bound impermeable moving footprint".into());}
+                            coverage.push(project_footprint(body,face,source_vertices,q,[axes[0],axes[1]],self.axis,b,c)?
+                                .filter(|v|v.1==[plane;3]).ok_or("E_BINDING: source moving footprint leaves its admitted bed plane")?.0);
+                        }
+                        footprint::prove(&coverage,&cells,self.base.len(),columns,origin,spacing,b,c)?;
+                        // Separately inspect the actual source component,
+                        // not merely the author-selected subset of its mesh.
+                        let selected=selected.iter().copied().collect::<BTreeSet<_>>();
+                        for (&(name,index),&face) in &triangle_map{
+                            b.charge(19,c)?;
+                            if name!=body.name||selected.contains(&index){continue;}
+                            let Some((projected,elevations))=project_footprint(body,face,source_vertices,q,[axes[0],axes[1]],self.axis,b,c)?else{continue;};
+                            if elevations==[plane;3]{footprint::reject_extra(&coverage,projected,b,c)?;}
+                        }
+                        Ok(())
+                    })?;
+                    continue;
+                }
                 for &(cell,pair) in &body.faces{
+                    let pair=pair.ok_or("E_BINDING: actual legacy moving-bottom cell triangles")?;
                     let center=[origin[0]+(cell%columns)as f64*spacing[0],origin[1]+(cell/columns)as f64*spacing[1]];
                     let limits=[[center[0]-0.5*spacing[0],center[0]+0.5*spacing[0]],[center[1]-0.5*spacing[1],center[1]+0.5*spacing[1]]];
                     let bed=self.base[cell]+body.entry.offset;let mut masks=[0u8;2];
@@ -316,6 +394,17 @@ impl Plan{
             }
             receipt["reciprocalSuspension"]=observed;
         }
+        let mut verified=Vec::new();
+        for p in &self.bodies{
+            let Some(selected)=&p.mesh_footprint else{continue;};
+            let count=selected.len().checked_add(p.faces.len()).ok_or("E_LIMIT: moving footprint wire population")?;
+            b.reserve(bytes(count,96)?.checked_add(1536).ok_or("E_LIMIT: retained moving mesh footprint proof")?)?;
+            b.charge(bytes(count,12)?,c)?;
+            verified.push(json!({"component":p.name,"cells":p.faces.iter().map(|(i,_)|*i).collect::<Vec<_>>(),
+                "triangles":selected,"cellAreaSquareMetres":self.area,
+                "proof":"exact-cell-union-area-with-independent-positive-area-exclusivity"}));
+        }
+        if !verified.is_empty(){receipt["verifiedMeshFootprints"]=json!(verified);}
         Ok(receipt)
     }
 }
@@ -350,6 +439,25 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         }
     }
     links::bind(&receipt["reciprocalSuspension"],policy,steps,b,c)?;
+    let h=&receipt["verifiedMeshFootprints"];
+    if bodies.iter().any(|r|!r["meshFootprint"].is_null()){
+        let dx=real(&config["cellLengthMetres"])?;
+        let rows=size(&config["grid"]["rows"])?;
+        let dz=real(&config["channelWidthMetres"])?/rows as f64;
+        if rows==0||!dz.is_finite()||dz<=0.||dx<=0.{return Err("E_BINDING: actual moved mesh footprint cell area".into());}
+        let expected=dx*dz;
+        let mut recorded=array(h)?.iter();
+        for body in bodies.iter().filter(|v|!v["meshFootprint"].is_null()){
+            b.charge(96,c)?;
+            let fact=recorded.next().ok_or("E_BINDING: omitted verified original rigid footprint")?;
+            if fact["component"]!=body["component"]||fact["cells"]!=body["meshFootprint"]["cells"]||
+                fact["triangles"]!=body["meshFootprint"]["triangles"]||real(&fact["cellAreaSquareMetres"])?!=expected||
+                fact["proof"]!="exact-cell-union-area-with-independent-positive-area-exclusivity"{
+                return Err("E_BINDING: verified rigid bottom footprint differs from original mesh and cell authority".into());
+            }
+        }
+        if recorded.next().is_some(){return Err("E_BINDING: unexpected retained rigid bottom mesh footprint".into());}
+    }else if !h.is_null(){return Err("E_BINDING: no original rigid bottom mesh footprint authority".into());}
     let base=array(&conservation["actualCellBedLevelsMetres"])?;
     let check=|states:&Value,levels:&Value,b:&mut Budget|->Result<()>{
         let states=array(states)?;let levels=array(levels)?;
@@ -359,9 +467,12 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         for (row,body) in states.iter().zip(bodies){
             let state=State::read(row)?;
             if row["component"]!=body["component"]{return Err("E_BINDING: recovered actual moving bottom state identity".into());}
-            for cell in array(&body["cellFaces"])?{
+            let mesh=!body["meshFootprint"].is_null();
+            let cells=if mesh{array(&body["meshFootprint"]["cells"])?}else{array(&body["cellFaces"])?};
+            for cell in cells{
                 b.charge(32,c)?;
-                let slot=offsets.get_mut(size(&cell["cell"])?).ok_or("E_BINDING: recovered actual moving bottom cell")?;*slot=state.offset;
+                let i=if mesh{size(cell)?}else{size(&cell["cell"])?};
+                let slot=offsets.get_mut(i).ok_or("E_BINDING: recovered actual moving bottom cell")?;*slot=state.offset;
             }
         }
         for ((a,z),d) in base.iter().zip(levels).zip(offsets){
@@ -381,7 +492,7 @@ pub(super) fn bind_original(source:&Value,conservation:&Value,b:&mut Budget,c:&A
 }
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
-    for field in ["schema","components","maximumCumulativeWorkResidualJoules","model"]{
+    for field in ["schema","components","maximumCumulativeWorkResidualJoules","model","verifiedMeshFootprints"]{
         if before[field]!=after[field]{return Err("E_BINDING: moving bottom continuation authority".into());}
     }
     let count=size(&before["observedBodyHalfUpdates"])?.checked_add(size(&after["observedBodyHalfUpdates"])?).ok_or("E_LIMIT: moving bottom total work")?;
@@ -408,7 +519,7 @@ mod fixtures{
     fn actual_pressure_displaces_volume_and_returns_body_work(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
         let p=Plan{bodies:vec![Body{name:"floor".into(),mass:2.,force:8.,entry:State{offset:0.,velocity:0.},coordinates:vec![],
-            faces:vec![(0,[0,1])],vertices:BTreeMap::new()}],density:1.,step:0.125,travel:0.125,impulse_limit:1e-8,work_limit:1e-8,
+            faces:vec![(0,Some([0,1]))],vertices:BTreeMap::new(),mesh_footprint:None}],density:1.,step:0.125,travel:0.125,impulse_limit:1e-8,work_limit:1e-8,
             total_work_limit:1e-6,axis:1,base:vec![0.],area:1.,links:vec![]};
         let water=[[0.5,0.,0.25,0.]];
         let mut state=p.entry();let mut ledger=Ledger::new();
@@ -425,7 +536,7 @@ mod fixtures{
     fn reciprocal_suspension_conserves_antisymmetric_midpoint_and_retained_exchange(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
         let bodies=["a","z"].into_iter().enumerate().map(|(i,name)|Body{name:name.into(),mass:1.,force:8.,
-            entry:State{offset:0.,velocity:if i==0{1.}else{-1.}},coordinates:vec![],faces:vec![(i,[2*i,2*i+1])],vertices:BTreeMap::new()}).collect::<Vec<_>>();
+            entry:State{offset:0.,velocity:if i==0{1.}else{-1.}},coordinates:vec![],faces:vec![(i,Some([2*i,2*i+1]))],vertices:BTreeMap::new(),mesh_footprint:None}).collect::<Vec<_>>();
         let policy=json!({"maximumCumulativeWorkResidualJoules":1e-6,
             "suspensionLinks":[{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
                 "dampingNewtonSecondsPerMetre":1.,"restOffsetDifferenceMetres":0.}]});
@@ -462,8 +573,8 @@ mod fixtures{
     fn original_world_anchor_preload_moves_both_panels_and_rebinds_exactly(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
         let bodies=["a","z"].into_iter().enumerate().map(|(i,name)|Body{name:name.into(),mass:1.,force:8.,
-            entry:State{offset:0.,velocity:0.},coordinates:vec![],faces:vec![(i,[2*i,2*i+1])],
-            vertices:BTreeMap::from([(0,[i*3,i*3+1,i*3+2])])}).collect::<Vec<_>>();
+            entry:State{offset:0.,velocity:0.},coordinates:vec![],faces:vec![(i,Some([2*i,2*i+1]))],
+            vertices:BTreeMap::from([(0,[i*3,i*3+1,i*3+2])]),mesh_footprint:None}).collect::<Vec<_>>();
         let raw=json!([{"firstComponent":"a","secondComponent":"z","stiffnessNewtonsPerMetre":4.,
             "dampingNewtonSecondsPerMetre":0.,"worldAnchors":{"firstVertex":0,"secondVertex":0,"restSignedVerticalSeparationMetres":1.}}]);
         let original=[1.,0.25,2.,1.,0.75,2.];

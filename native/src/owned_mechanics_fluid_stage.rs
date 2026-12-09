@@ -429,6 +429,29 @@ mod future_source_window_fixtures{
         let mut wrong=source.clone();
         wrong["channel"]["movingBottomCoupling"]["bodies"][0]["cellFaces"][0]["triangles"]=json!([0,2]);
         assert!(animate(&program,&wrong,&mut budget(),&c).is_err());
+        // Same physical floor, but the original mesh has two large
+        // triangles across all four cells and no per-cell source cut.
+        let mut coarse=source.clone();
+        let mut geometry=source["collisionGeometry"]["triangles"].as_array().unwrap().iter()
+            .filter(|r|r["source"]["component"]!="floor").cloned().collect::<Vec<_>>();
+        for (i,ids) in [[4,6,12],[4,12,10]].into_iter().enumerate(){
+            geometry.push(json!({"id":{"component":"floor","triangle":i},"source":{"component":"floor","triangle":i},
+                "vertices":ids,"sourceMaterial":i,"thickness":0.}));
+        }
+        coarse["collisionGeometry"]["triangles"]=json!(geometry);
+        coarse["channel"]["movingBottomCoupling"]["bodies"][0]=json!({"component":"floor","massKg":2.,"externalForceNewtons":20.,
+            "meshFootprint":{"cells":[0,1,2,3],"triangles":[0,1]}});
+        let solved=animate(&program,&coarse,&mut budget(),&c).unwrap();
+        let actual=&solved["conservation"];
+        assert_eq!(actual["frames"],con["frames"]);
+        assert_eq!(actual["movingBottomExchange"]["verifiedMeshFootprints"][0]["cells"],json!([0,1,2,3]));
+        assert_eq!(actual["movingBottomExchange"]["bodyPressureImpulseNewtonSeconds"],con["movingBottomExchange"]["bodyPressureImpulseNewtonSeconds"]);
+        let initial=stage(&program,&json!({"source":coarse,"frontier":null}),&mut budget(),&c).unwrap();
+        let follow=stage(&program,&json!({"source":coarse,"frontier":initial["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(follow["conservation"]["frames"],actual["frames"]);
+        let mut forged=initial["frontier"].clone();
+        forged["conservation"]["movingBottomExchange"]["verifiedMeshFootprints"][0]["triangles"]=json!([0,2]);
+        assert!(stage(&program,&json!({"source":coarse,"frontier":forged}),&mut budget(),&c).is_err());
     }
 
     #[test]

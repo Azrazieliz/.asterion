@@ -149,13 +149,16 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-two-way-immersed-tracer/1"},"component":label,"cell":integer_,
         "worldAxis":{**integer_,"maximum":2},"massKg":positive,"liquidDensityKgPerCubicMetre":positive,
         "dragKgPerSecond":positive,"minimumSubmersionMetres":positive})
+    moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
+    bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
     schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]=object_schema({
         "schema":{"const":"asterion.native-reciprocal-moving-bottom/1"},
         "liquidDensityKgPerCubicMetre":positive,"maximumStepSeconds":positive,
         "maximumBottomTravelMetresPerSubstep":positive,"maximumImpulseResidualNewtonSeconds":positive,
         "maximumWorkResidualJoules":positive,"maximumCumulativeWorkResidualJoules":positive,
-        "bodies":arr(object_schema({"component":label,"massKg":positive,"externalForceNewtons":number,
-            "cellFaces":arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)}),limits["surface_components"],1)})
+        "bodies":arr({"oneOf":[object_schema({**moving_bottom_body,
+            "cellFaces":arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)}),
+            object_schema({**moving_bottom_body,"meshFootprint":bottom_footprint})]},limits["surface_components"],1)})
     link={"firstComponent":label,"secondComponent":label,"stiffnessNewtonsPerMetre":nonnegative,"dampingNewtonSecondsPerMetre":nonnegative}
     schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]["properties"]["suspensionLinks"]=arr({"oneOf":[
         object_schema({**link,"restOffsetDifferenceMetres":number}),
