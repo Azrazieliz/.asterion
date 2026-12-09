@@ -632,7 +632,13 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
     let maximum_layer_bank=program.get("maximumLearnedMaterialRegions").map(qty).transpose()?.unwrap_or(0);
     if maximum_layer_bank>64{return Err("E_LIMIT: actual learned layer policy population".into());}
-    let completion=Completion::read(&input["completion"],[1,channels,encoded,height,width],&original,maximum_layer_bank,b,c)?;
+    // A non-emitting terminal inspection may borrow frame zero of the
+    // exact published short-window completion. It does not duplicate that
+    // tensor or allow a shifted completion to supply seam evidence.
+    let completion_frames=if !emit&&input["completion"]["shape"].get(2).and_then(Value::as_u64)==Some(u64::try_from(maximum_frames)?){
+        maximum_frames
+    }else{encoded};
+    let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,b,c)?;
     let mut records=Vec::new();
     let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
@@ -827,6 +833,15 @@ mod future_indexed_artwork_raster_fixtures{
         let inspected=render(&program,&input,&mut b,&c).unwrap();
         assert_eq!(inspected["inspection"]["rasterDigest"],out["inspection"]["rasterDigest"]);
         assert!(inspected["media"].is_null());
+        let mut shorter=input.clone();
+        let first=make([[-1.,-1.,1.,1.];12]);
+        let second=make([[1.,0.5,-1.,1.];12]);
+        shorter["completion"]=json!({"shape":[1,4,2,3,4],"values":(0..4).flat_map(|k|
+            first[k*12..(k+1)*12].iter().chain(second[k*12..(k+1)*12].iter())).copied().collect::<Vec<_>>()});
+        let mut two=program.clone();two["maximumFrames"]=json!(2);
+        let borrowed=render(&two,&shorter,&mut b,&c).unwrap();
+        assert_eq!(borrowed["inspection"]["rasterDigest"],inspected["inspection"]["rasterDigest"]);
+        assert!(borrowed["media"].is_null());
         input["source"]["locality"]["editable"][0]=json!(false);
         assert!(render(&program,&input,&mut b,&c).is_err());
     }

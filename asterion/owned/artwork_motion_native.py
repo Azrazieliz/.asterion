@@ -212,7 +212,10 @@ def artwork_functions(namespace, plan, entries):
         define("raster-native-call",["artwork","sampled","solved","source","completion","origin","count","emitMedia"],L([
             ("last",Z("add",V("origin"),V("count"))),
             ("scope",Require(Both(G(V("solved"),"/converged"),Q("gt",V("count"),C(0)),
-                Q("le",V("last"),Len(G(V("solved"),"/frames")))),C(True),"native-raster-uses-the-actual-retained-planar-path")),
+                Q("le",V("last"),Len(G(V("solved"),"/frames"))),
+                _all(G(V("sampled"),"/fields"),Q("in",G(V("item"),"/effect"),
+                    C(["displacement","soft-trajectory","hard-contact","force","opacity","flow","pigment"])))),
+                C(True),"native-raster-uses-the-actual-retained-planar-path-and-supported-motion-fields")),
             ("originCells",call("cells",V("artwork"),call("rest",V("artwork")),C([]),C(0))),
             ("posedCells",Map(Range(V("origin"),V("last")),time_cells,"poseTime")),
         ],G(native_invocation(namespace,entries["artwork_raster"],R(source=R(pixels=G(V("source"),"/pixels"),locality=R(editable=G(V("source"),"/locality/editable"))),
@@ -224,6 +227,17 @@ def artwork_functions(namespace, plan, entries):
         define("render-terminal",["artwork","sampled","solved","source","completion"],
             G(call("raster-native-call",V("artwork"),V("sampled"),V("solved"),V("source"),V("completion"),
                 G(V("sampled"),"/frameCount"),C(1),C(False)),"/inspection"))
+        if "animation_windows" not in plan:
+            define("render",["artwork","sampled","solved","source","completion"],L([
+                ("scope",Require(Q("eq",G(V("sampled"),"/frameCount"),C(plan["extent"][0])),C(True),
+                    "native-short-planar-output-covers-every-actual-playback-tick")),
+                ("window",call("render-window",V("artwork"),V("sampled"),V("solved"),V("source"),V("completion"),C(0))),
+                ("terminal",call("render-terminal",V("artwork"),V("sampled"),V("solved"),V("source"),V("completion"))),
+            ],R(media=G(V("window"),"/media"),frameProvenance=G(V("window"),"/frameProvenance"),
+                inspection=R(start=G(V("window"),"/inspection"),end=V("terminal"),endpointIsPlaybackFrame=C(False)),
+                sampling=C("native-layered-inverse-original-sampling"),sourceSha256=G(V("source"),"/sourceSha256"),
+                inferredPixels=_sum(Map(G(V("window"),"/frameProvenance"),G(V("item"),"/inferredPixels"))),
+                protectedOriginalPixels=C("exact-input-values"),independentAppearanceAndTemporalVerification=C("required"))))
     from .artwork_motion_dynamics import functions as dynamic_functions
     functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical, entries.get("artwork_force_window"),
         entries.get("artwork_feedback_curve"), "artwork_static_contact" in entries))

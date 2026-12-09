@@ -479,11 +479,17 @@ def visual_program(profile, namespace, plan, operations):
         ])
         same_frame = lambda side: map_(get(var("artwork_render"),"/inspection/"+side+"/pixels"),
             "pixel", get(var("pixel"),"/values"))
+        endpoint = lambda side,key: get(var("artwork_render"),"/inspection/"+side+"/"+key,None)
+        same_raster = branch(compare("ne",endpoint("start","rasterDigest"),const(None)),
+            and_(compare("eq",endpoint("start","digestCodec"),const("asterion-e04-native-planar-frame-f64le/1")),
+                 compare("eq",endpoint("start","digestCodec"),endpoint("end","digestCodec")),
+                 compare("eq",endpoint("start","rasterDigest"),endpoint("end","rasterDigest"))),
+            compare("eq",same_frame("start"),same_frame("end")))
         boundary = branch(compare("eq",var("artwork_render"),const(None)),const(False),
             and_(call("artwork.placed-physical-seam",var("artwork_motion")),
                  compare("eq",get(var("artwork_render"),"/inspection/start/inferredPixels"),const(0)),
                  compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0)),
-                 compare("eq",same_frame("start"),same_frame("end"))))
+                 same_raster))
         values.append(("loop",call("animation.loop",get(inputs,"/playback","auto"),boundary)))
         from .animation_exports import selected_export
         encoded_output = selected_export(namespace, entries, inputs, var("media"), var("durations"),
