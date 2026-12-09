@@ -59,8 +59,8 @@ def _recipe(binding):
         fail("Use the actual stereo capture selector and exact E03 conventional source codec")
     names={"maximumBytes","maximumNodes","maximumVertices","maximumTriangles","maximumTexturePixels"}
     if (not isinstance(reader,dict) or set(reader)!=names or not all(_bounded(v) for v in reader.values())
-            or reader["maximumBytes"]>1<<20 or not _bounded(binding["maximumRays"])):
-        fail("G06 independent bounded conventional stereo route exceeds the exact one-page native read scope")
+            or reader["maximumBytes"]!=1<<20 or not _bounded(binding["maximumRays"])):
+        fail("G06 stereo convention registers the exact same one-page byte limit as the native original read")
     fitted,roots=binding["fittedOriginals"],binding["captureRoots"]
     if (not isinstance(fitted,list) or len(fitted)!=2 or not all(_sha(v) for v in fitted) or len(set(fitted))!=2
             or not isinstance(roots,list) or not roots or not all(_sha(v) for v in roots) or len(set(roots))!=len(roots)):
@@ -199,8 +199,10 @@ def observe_stereo_semantic(native,records,binding,budget):
         fail("Actual ordinary button capture or independently requested exported GLB did not come from the enrolled production")
     xyz,indices,labels=_stereo_geometry(records,native,binding,budget)
     native_parts=construction["asset"]["components"]
-    if len(native_parts)!=1 or native_parts[0]["faceLabels"]!=labels:
-        fail("Editable native semantic surface and actual conventional role incidence differ")
+    frame_id=construction["asset"]["frame"]
+    if (len(native_parts)!=1 or native_parts[0]["faceLabels"]!=labels or not isinstance(frame_id,str) or not frame_id
+            or construction["asset"]["lengthUnit"]!="m"):
+        fail("Editable native semantic surface and actual conventional metric role incidence differ")
     actual_roles=set();rays=0;probes=0
     with reserved(budget,len(xyz)*1024+len(indices)*512+16384):
         points=[vec(p,3) for p in xyz]
@@ -214,7 +216,11 @@ def observe_stereo_semantic(native,records,binding,budget):
                     or any(original[k]!=binding["original"][k] for k in ("namespace","revision"))
                     or capture["mediaSha256"]!=witness["sha256"] or capture["evidenceRoot"]!=witness["evidenceRoot"]
                     or capture["partition"]!="heldout" or capture["captureLineage"]!=witness["captureLineage"]
-                    or capture["measurementState"]!="source-asserted-measured" or capture["calibration"]["projection"]!=witness["projection"]):
+                    or not isinstance(capture["sourceWork"],str) or not capture["sourceWork"] or capture["sourceWork"]==signed["sourceWork"]
+                    or capture["measurementState"]!="source-asserted-measured" or capture["calibration"]["projection"]!=witness["projection"]
+                    or capture["calibration"]["frame"]!=frame_id or capture["calibration"]["lengthUnit"]!="m"
+                    or capture["calibration"]["depthConvention"]!="projective-denominator"
+                    or capture["calibration"]["imageOrigin"]!="top-left-pixel-centers"):
                 fail("Held-out role observation did not reopen its actual separately signed calibrated original")
             frame,=original["decoded"]["frames"]
             image=frame["rgba"];width,height=frame["width"],frame["height"]
