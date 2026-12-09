@@ -710,6 +710,53 @@ fn sampled_lane(doc:&Value,raw:&[u8],access:usize,start:usize,width:usize,p:&Pol
     }
     Ok(json!(values))
 }
+type ExactGuardPose=(Option<usize>,u64,u64);
+fn world_guard_pose(value:&Value)->Result<ExactGuardPose>{
+    if value.as_object().is_none_or(|v|v.len()!=2)||value.get("clip").is_none()||
+        value["time"].as_object().is_none_or(|v|v.len()!=2){
+        return Err("E_SCOPE: world-surface verification needs its exact signed clip and rational seconds".into());
+    }
+    let clip=value.get("clip").filter(|v|!v.is_null()).map(index).transpose()?;
+    let numerator=value["time"]["numerator"].as_u64().ok_or("E_CLOCK: nonnegative exact world pose numerator")?;
+    let denominator=value["time"]["denominator"].as_u64().filter(|n|*n>0).ok_or("E_CLOCK: positive exact world pose denominator")?;
+    let mut a=numerator;let mut z=denominator;
+    while z!=0{let remainder=a%z;a=z;z=remainder;}
+    if clip.is_none()&&numerator!=0{return Err("E_CLOCK: a rest-pose guard cannot name nonzero playback time without a clip".into());}
+    Ok((clip,numerator/a,denominator/a))
+}
+fn guard_edited_world(raw:&[u8],edited:&[u8],scene:usize,receipts:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut poses=BTreeMap::<ExactGuardPose,BTreeSet<usize>>::new();
+    for receipt in receipts{
+        if let Some(pose)=receipt.get("worldGuardPose"){
+            b.charge(64,c)?;b.reserve(384)?;
+            poses.entry(world_guard_pose(pose)?).or_default().insert(index(&receipt["node"])?);
+        }
+    }
+    let mut witnesses=Vec::new();witnesses.try_reserve_exact(poses.len())?;
+    for ((clip,numerator,denominator),targets) in poses{
+        let seconds=numerator as f64/denominator as f64;
+        let receipt=b.with_live_scope(|b|{
+            let old=crate::scene_asset::original_world_guard::scoped_world_witness(raw,scene,clip,seconds,&targets,p.pairs,b,c)?;
+            let new=crate::scene_asset::original_world_guard::scoped_world_witness(edited,scene,clip,seconds,&targets,p.pairs,b,c)?;
+            b.charge(u64::try_from(old.pairs.len().checked_add(new.pairs.len()).ok_or("E_LIMIT: exact world intersection comparison")?)?
+                .checked_mul(256).ok_or("E_LIMIT: original world witnesses comparison work")?,c)?;
+            if old.triangles!=new.triangles||old.edited_components!=new.edited_components{
+                return Err("E_INTEGRITY: independently sampled edited-world triangle universe changed".into());
+            }
+            if let Some(first)=new.pairs.difference(&old.pairs).next(){
+                return Err(format!("E_GEOMETRY: edited original introduces a cross-component world-boundary intersection between node/primitive/face {:?} and {:?}",first[0],first[1]).into());
+            }
+            Ok(json!({"schema":"asterion.e03-original-world-guard/1","scene":scene,"clip":clip,
+                "time":{"numerator":numerator,"denominator":denominator},"observedBinary64Seconds":seconds,
+                "editedOriginalNodeIds":targets,"retainedWorldTriangles":new.triangles,"editedActualComponents":new.edited_components,
+                "originalTestedPairs":old.tested,"reopenedEditedTestedPairs":new.tested,"previousExactIntersections":old.pairs.len(),
+                "retainedExactIntersections":new.pairs.len(),"newCrossComponentBoundaryIntersections":0,
+                "originalAndEditedConventionalSourcesReopened":true,"continuousPoseOrSolidContainmentCertified":false}))
+        })?;
+        reserve_tree(&receipt,b,c)?;witnesses.push(receipt);
+    }
+    Ok(Value::Array(witnesses))
+}
 fn verify_changed_lanes(doc:&Value,raw:&[u8],receipts:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     b.with_live_scope(|b|{
         let mut complete=BTreeSet::<(usize,usize,usize,&str)>::new();let mut total=0usize;
@@ -797,6 +844,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
                 "set-node-rest"=>&["node","property"],"set-material-factor"=>&["node","primitive","property"],
                 "set-source-pinned-roughness"=>&["node","primitive"],
                 "set-material-map"=>&["node","primitive","textureSlot","property"],"set-alpha-mode"=>&["node","primitive"],
+                "set-world-guarded-vertex-position"=>&["node","primitive","vertex","pose"],
                 "set-camera-yfov"=>&["node"],"set-vertex-position"=>&["node","primitive","vertex"],
                 "set-key-value"=>&["clip","channel","key"],
                 _=>return Err("E_SCOPE: unknown scoped independently editable scene action".into()),
@@ -817,6 +865,12 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
                 Some("set-material-map"|"set-alpha-mode")=>material_visual(&mut candidate,&mut ed,&original_scope,change,b,c)?,
                 Some("set-camera-yfov")=>camera_lens(&mut candidate,&original_scope,change,b,c)?,
                 Some("set-vertex-position")=>vertex_position(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?,
+                Some("set-world-guarded-vertex-position")=>{
+                    let (clip,numerator,denominator)=world_guard_pose(&change["pose"])?;
+                    let mut receipt=vertex_position(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?;
+                    receipt["worldGuardPose"]=json!({"clip":clip,"time":{"numerator":numerator,"denominator":denominator}});
+                    receipt
+                },
                 Some("set-key-value")=>animation_key(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?,
                 _=>return Err("E_SCOPE: unknown scoped independently editable scene action".into()),
             };
@@ -837,6 +891,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
         if readback!=candidate{return Err("E_INTEGRITY: independently reopened editable source document differs from the exact authored revision".into());}
         let mut proof=verify_preservation(&original,&readback,&original_scope,&receipts,bin,outgoing,b,c)?;
         proof["independentlyReopenedFinalChangedLanes"]=json!(verify_changed_lanes(&readback,outgoing,&receipts,&p,b,c)?);
+        proof["independentWorldMotionPoseGuard"]=guard_edited_world(&raw,&edited,scene,&receipts,&p,b,c)?;
         let sizes=|key:&str|readback[key].as_array().map_or(0,Vec::len);
         let view=readback["nodes"].as_array().ok_or("E_SHAPE: actual reopened scene graph")?;
         b.reserve(u64::try_from(view.len())?.checked_mul(384).ok_or("E_LIMIT: retained editable graph view")?)?;
@@ -967,5 +1022,23 @@ mod tests{
         assert_eq!(scoped["proof"]["independentlyReopenedFinalChangedLanes"],1);
         stale["edits"][0]["expected"]=json!("0000000000000000000000000000000000000000000000000000000000000000");
         assert!(revise(&bytes,&digest,&stale,&policy(),&mut b,&c).unwrap_err().to_string().contains("exact model bytes"));
+    }
+    #[test]
+    fn exact_posed_world_guard_rejects_intersections_absent_from_a_local_source_mesh(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let raw=original(&mut b,&c);let digest=json!(format!("{:x}",Sha256::digest(&raw)));let bytes=json!({"nativeBytes":raw});
+        let mut request=json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[
+            {"action":"set-world-guarded-vertex-position","node":1,"primitive":0,"vertex":0,"expected":[-1,-1,0],
+                "value":[-1.,-1.,-0.25],"pose":{"clip":0,"time":{"numerator":1,"denominator":2}}}]});
+        let clean=revise(&bytes,&digest,&request,&policy(),&mut b,&c).unwrap();
+        let witnessed=&clean["proof"]["independentWorldMotionPoseGuard"][0];
+        assert_eq!(witnessed["newCrossComponentBoundaryIntersections"],0);
+        assert_eq!(witnessed["continuousPoseOrSolidContainmentCertified"],false);
+        request["edits"][0]["value"]=json!([-1,-1,-2]);
+        assert!(revise(&bytes,&digest,&request,&policy(),&mut b,&c).unwrap_err().to_string().contains("cross-component world-boundary intersection"));
+        request["edits"][0]["action"]=json!("set-vertex-position");
+        request["edits"][0].as_object_mut().unwrap().remove("pose");
+        let only_local=revise(&bytes,&digest,&request,&policy(),&mut b,&c).unwrap();
+        assert_eq!(only_local["proof"]["independentWorldMotionPoseGuard"],json!([]));
     }
 }

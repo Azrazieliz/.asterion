@@ -9,6 +9,7 @@ mod spatial_style_projection;
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
 #[path="scene_gltf_authored_camera.rs"]mod authored_camera;
 #[path="scene_gltf_authored_lights.rs"]mod authored_lights;
+#[path="scene_gltf_world_guard.rs"]pub(crate) mod original_world_guard;
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_component_pose.rs"]pub(crate) mod component_pose;
 #[path="scene_native.rs"]mod native;
