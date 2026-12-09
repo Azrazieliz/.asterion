@@ -546,13 +546,12 @@ impl<'a> Plan<'a>{
     fn interval(&self,step:usize,s:&mut State,ledger:&mut Ledger,previous:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)
         ->Result<(Value,Value)>{
         let (time,duration)=cycle::clock_projection(&self.times[step],&self.times[step+1])?;
-        let raw=(duration/self.limits.step).ceil();
-        if !raw.is_finite()||raw<1.||raw>self.limits.max_steps.saturating_sub(ledger.count)as f64{
+        let ticks=self.ticks(duration)?;
+        if ticks>self.limits.max_steps.saturating_sub(ledger.count){
             return Err("E_LIMIT: shared bounded acoustic clock requires more signed execution substeps".into());
         }
-        let ticks=raw as usize;
         let mut dt=duration/ticks as f64*0.5;
-        let mut emitted=Vec::new();let mut last=Value::Null;let mut previous_clock=Value::Null;
+        let mut emitted:Vec<Value>=Vec::new();let mut previous_clock=Value::Null;
         let schedule=if let Some(replay)=&self.replay{
             let pieces=ticks.checked_mul(2).ok_or("E_LIMIT: actual acoustic replay subdivisions")?;
             if ledger.count.checked_mul(2).and_then(|n|n.checked_add(pieces)).is_none_or(|n|n>replay.max_segments){
@@ -562,7 +561,6 @@ impl<'a> Plan<'a>{
             let next=partition(first,end,1,pieces,b,c)?;
             (_,dt)=cycle::clock_projection(&self.times[step],&next)?;
             b.reserve(bytes(pieces,48)?)?;emitted.try_reserve_exact(pieces)?;
-            last=super::super::copy(previous,b,c)?;
             previous_clock=super::super::copy(&self.times[step],b,c)?;
             Some((first,end,pieces))
         }else{None};
@@ -578,8 +576,8 @@ impl<'a> Plan<'a>{
             self.check(s,b,c)?;
             if let Some((first,end,pieces))=schedule{
                 let next=partition(first,end,tick*2+1,pieces,b,c)?;
-                let piece=self.midpoint_frame(s,&last,program,&previous_clock,&next,dt,b,c)?;
-                last=super::super::copy(&piece["state"],b,c)?;
+                let old=emitted.last().map_or(previous,|frame|&frame["state"]);
+                let piece=self.midpoint_frame(s,old,program,&previous_clock,&next,dt,b,c)?;
                 previous_clock=next;emitted.push(piece);
             }
             for i in (0..self.faces.len()).rev(){self.face(s,i,dt,ledger,b,c)?;}
@@ -589,8 +587,8 @@ impl<'a> Plan<'a>{
             self.check(s,b,c)?;
             if let Some((first,end,pieces))=schedule{
                 let next=partition(first,end,tick*2+2,pieces,b,c)?;
-                let piece=self.midpoint_frame(s,&last,program,&previous_clock,&next,dt,b,c)?;
-                last=super::super::copy(&piece["state"],b,c)?;
+                let old=emitted.last().map_or(previous,|frame|&frame["state"]);
+                let piece=self.midpoint_frame(s,old,program,&previous_clock,&next,dt,b,c)?;
                 previous_clock=next;emitted.push(piece);
             }
         }
@@ -598,6 +596,7 @@ impl<'a> Plan<'a>{
             if previous_clock!=self.times[step+1]||emitted.is_empty(){
                 return Err("E_CLOCK: complete signed original acoustic midpoint playback clock".into());
             }
+            let last=super::super::copy(&emitted.last().ok_or("E_CLOCK: final actual acoustic midpoint key")?["state"],b,c)?;
             b.reserve(512)?;
             json!({"state":last,"converged":true,"segmentFrames":emitted,
                 "integration":{"method":"native-3d-small-signal-pressure-and-reciprocal-diaphragm","startTime":time,"dt":duration,
@@ -607,6 +606,23 @@ impl<'a> Plan<'a>{
         let frame=json!({"time":self.times[step+1],"pressureState":s.wire(),"mechanicalState":phase["state"]});
         let held=super::super::held(&frame,b,c)?;b.reserve(held)?;
         Ok((phase,frame))
+    }
+    fn ticks(&self,duration:f64)->Result<usize>{
+        let raw=(duration/self.limits.step).ceil();
+        if !raw.is_finite()||raw<1.||raw>self.limits.max_steps as f64{
+            return Err("E_LIMIT: shared bounded acoustic clock requires more signed execution substeps".into());
+        }
+        Ok(raw as usize)
+    }
+    fn elapsed_ticks(&self,keys:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+        let mut count=0usize;
+        for step in 0..keys{
+            b.charge(124,c)?;
+            let (_,duration)=cycle::clock_projection(&self.times[step],&self.times[step+1])?;
+            count=count.checked_add(self.ticks(duration)?).filter(|v|*v<=self.limits.max_steps)
+                .ok_or("E_LIMIT: exact recovered pressure integration count")?;
+        }
+        Ok(count)
     }
     fn presentation(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         b.reserve(bytes(self.rest.len(),8)?)?;
@@ -835,7 +851,9 @@ pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Re
         let phase=super::super::vector(&prior["state"]["coordinates"],p.rest.len(),b)?;
         if p.presentation(&s,b,c)?!=phase{return Err("E_BINDING: recovered pressure-driven diaphragm does not match its exact native visual key".into());}
         let proof=Ledger::read(&retained["mechanicalEnergy"],&p)?;
-        if proof.count<i||size(&retained["verifiedSubsteps"])?!=proof.count{return Err("E_CLOCK: actual cumulative environmental pressure work clock".into());}
+        if proof.count!=p.elapsed_ticks(i,b,c)?||size(&retained["verifiedSubsteps"])?!=proof.count{
+            return Err("E_CLOCK: actual cumulative environmental pressure work clock".into());
+        }
         if let Some(policy)=&p.replay{
             let actual_velocity=super::super::vector(&prior["state"]["velocity"],p.rest.len(),b)?;
             let local=&retained["acousticReplay"];
@@ -971,6 +989,11 @@ mod authored_fixtures{
         let substituted=corrupt["state"].clone();
         corrupt["conservation"]["frames"][0]["mechanicalState"]=substituted;
         assert!(super::super::stage(&program,&json!({"source":source,"frontier":corrupt}),&mut b,&c).is_err());
+        let mut count=paused["frontier"].clone();
+        count["conservation"]["verifiedSubsteps"]=json!(3);
+        count["conservation"]["acousticReplay"]["geometrySegments"]=json!(6);
+        count["conservation"]["mechanicalEnergy"]["observedSubsteps"]=json!(3);
+        assert!(super::super::stage(&program,&json!({"source":source,"frontier":count}),&mut b,&c).is_err());
         program["fluid"]["environmentPressurePolicy"]["midpointReplayPolicy"]["maximumSegments"]=json!(7);
         assert!(super::super::animate(&program,&source,&mut b,&c).is_err());
     }
