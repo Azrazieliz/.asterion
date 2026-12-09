@@ -738,6 +738,7 @@ def install_surface_completion(assembly, character, authorized):
             if attachment.get("materialReplay") is not None:
                 material,attached_material_handles=prepare_attached_body_appearance(attachment["materialReplay"],
                     policy["bodyAttachment"],authorized,prior_roots|prior_media,witness_ids)
+                material["minimumAxialDepthMetres"]=occlusion["minimumAxialDepthMetres"]
                 policy["bodyAttachment"]["materialReplay"]=material
         elif attachment.get("materialReplay") is not None:
             fail("unscoped_character_attached_body_material","Independent posed material replay requires actual combined native rig verification")
