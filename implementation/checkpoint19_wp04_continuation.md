@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current smooth liquid force batch:
-`8f981c70d508707f747544ad26030edddf634f1c`.
+WP04 remains source-open. Latest verified remote checkpoint before the current Character correspondence batch:
+`6b8b42aa1e881dba5e638cd1c47dafae3ff9a26d`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5354,3 +5354,15 @@ nonsmooth, unbounded and state-dependent feedback remain separate
 unimplemented physical scopes. Signed work/tolerance and original
 clock are carried through staged recovery. Analytic convolution and
 actual stage replay fixture source added, not executed.
+
+
+K01 graph correspondence no longer promotes the exact linear
+assignment's stable tie order into anatomical evidence. The
+existing exact branch-and-bound can retain a genuine alternative per
+observed role at the proven minimum. Bound checks prune subtrees
+that cannot improve the incumbent or resolve an untested tie; dummy
+unmatched columns are not distinct anatomical mappings. Completed
+ambiguous assignments and incident relations do not expose an
+arbitrary canonical match to E08. Versioned continuation retains
+the unproved alternatives and traversal together. Future symmetric
+and missing-evidence cases added without executing them.

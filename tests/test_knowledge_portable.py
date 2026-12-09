@@ -361,6 +361,32 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertGreater(result["unexpandedStates"], 0)
         self.assertEqual(result["continuation"]["coverage"], "requires-authorized-pinned-task-state")
 
+    def test_owned_graph_reports_exact_symmetric_alternatives_without_forcing_anatomical_identity(self):
+        node={"role":"unresolved-paired-feature","quantities":{}}
+        candidates={"nodes":{"x":node,"y":node},"relations":{},"closedRelationTypes":[]}
+        inputs={"observed":{"nodes":{"a":node,"b":node},"relations":{}},
+            "unmatchedCost":2.0,"relationMismatchCost":10.0,"unmatchedRelationCost":0.0,
+            "maximumSearchWork":200,"maximumFrontierStates":32}
+        fields=["assignments","relations","unaryLowerBound","bestCost","costBounds","exactCost","searchWork","unexpandedStates","state",
+            "identityEstablished","equivalentMappingsEnumerated","globalOptimumWithinTolerance","numericTolerance","completeness",
+            "resourceLimit","continuation","source","receiverModified"]
+        def compute(graph):
+            return self.invoke(compile_character_graph_match(self.profile_id), inputs, fields,
+                data={"character":{"graph":graph}})
+        actual=compute(candidates)
+        self.assertTrue(actual["globalOptimumWithinTolerance"])
+        self.assertEqual(actual["bestCost"],0.0)
+        self.assertEqual(actual["source"]["nodeMinimumUniqueness"],"exact-equivalent-node-mappings-found")
+        for row in actual["assignments"]:
+            self.assertIsNone(row["canonical"])
+            self.assertEqual(set(row["alternatives"]),{"x","y"})
+            self.assertEqual(row["state"],"ambiguous-minimum-correspondence")
+        # Dummy column permutations do not constitute evidence of an
+        # alternate observed role or canonical identity.
+        absent=compute({"nodes":{"z":{"role":"incompatible","quantities":{}}},"relations":{},"closedRelationTypes":[]})
+        self.assertEqual(absent["source"]["nodeMinimumUniqueness"],"unique-under-signed-cost")
+        self.assertTrue(all(row["state"]=="unmatched-observation" and not row["alternatives"] for row in absent["assignments"]))
+
     def test_graph_task_rejects_caller_asserted_checkpoint_authority(self):
         graph, request = self._graph_inputs(1)
         mechanism = self.assembly.identity("mechanism/regression")

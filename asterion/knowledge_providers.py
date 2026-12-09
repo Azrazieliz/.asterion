@@ -1112,30 +1112,49 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
     children = Map(V("choices"), R(position=Z("add", G(V("current"), "/position"), C(1)),
         chosen=Map(Range(C(0), Len(V("observations"))), T(Q("eq", V("row"), G(V("current"), "/position")), G(V("choice"), "/column"), At(G(V("current"), "/chosen"), V("row"))), "row"),
         unaryFactors=Concat(G(V("current"), "/unaryFactors"), List(G(V("choice"), "/cost")))), "choice")
+    # Equal-cost alternatives are material for intrinsic Character
+    # correspondence. Never treat stable solver tie order as evidence of a
+    # unique anatomical correspondence. Do not retain duplicate dummy
+    # columns or enumerate every equivalent mapping just to prove ambiguity.
+    empty_alternatives = Map(V("observations"), C(None))
+    alternative_rows = G(V("search"), "/alternate")
+    settled_difference = Q("ne", At(G(V("current"), "/chosen"), V("row")), At(G(V("search"), "/best"), V("row")))
+    can_differ = Q("gt", Len(Filter(Range(C(0), Len(V("observations"))), Both(
+        Q("eq", At(alternative_rows, V("row")), C(None)),
+        T(Q("lt", V("row"), G(V("current"), "/position")), settled_difference,
+            Either(Q("ne", At(G(V("search"), "/best"), V("row")), C(None)),
+                   Q("gt", Len(Filter(available(V("row")), Q("ne", V("column"),
+                       At(G(V("search"), "/best"), V("row"))), "column")), C(0))))), "row")), C(0))
+    collect_alternatives = Map(Range(C(0), Len(V("observations"))), T(
+        Both(Q("eq", At(alternative_rows, V("row")), C(None)), settled_difference),
+        R(column=At(G(V("current"), "/chosen"), V("row"))), At(alternative_rows, V("row"))), "row")
     step = L([("frontier", G(V("search"), "/frontier")),
         ("current", At(V("frontier"), Z("sub", Len(V("frontier")), C(1)))),
         ("rest", Map(Range(C(0), Z("sub", Len(V("frontier")), C(1))), At(V("frontier"), V("item")))),
         ("used", used), ("relations", relations_for(G(V("current"), "/chosen"), G(V("current"), "/position"))),
         ("factors", Concat(G(V("current"), "/unaryFactors"), Map(G(V("relations"), "/details"), G(V("item"), "/cost")))),
         ("bound", Concat(V("factors"), remaining_bound)),
+        ("rank", exact_compare(V("bound"), G(V("search"), "/bestFactors"))),
         ("next", Merge(V("search"), R(frontier=V("rest"), work=Z("add", G(V("search"), "/work"), C(1)))))],
-        T(Q("ge", exact_compare(V("bound"), G(V("search"), "/bestFactors")), C(0)), V("next"),
+        T(Either(Q("gt", V("rank"), C(0)), Both(Q("eq", V("rank"), C(0)), {"op":"not","value":can_differ})), V("next"),
             T(Q("eq", G(V("current"), "/position"), Len(V("observations"))),
-                Merge(V("next"), R(best=G(V("current"), "/chosen"), bestFactors=V("factors"))),
+                T(Q("lt", V("rank"), C(0)),
+                    Merge(V("next"), R(best=G(V("current"), "/chosen"), bestFactors=V("factors"), alternate=empty_alternatives)),
+                    Merge(V("next"), R(alternate=collect_alternatives))),
                 L([("choices", choices)], T(Q("le", Z("add", Len(V("rest")), Len(V("choices"))), I("/maximumFrontierStates")),
                     Merge(V("next"), R(frontier=Concat(V("rest"), children))),
                     Merge(V("search"), R(resourceBound=C(True), work=Z("add", G(V("search"), "/work"), C(1)))))))))
-    context_digest = {"op": "digest", "domain": "owned-character-graph-context/v2", "value": R(graph=V("graph"), observed=I("/observed"),
+    context_digest = {"op": "digest", "domain": "owned-character-graph-context/v3", "value": R(graph=V("graph"), observed=I("/observed"),
         source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision")),
         unmatched=I("/unmatchedCost"), relationMismatch=I("/relationMismatchCost"), unmatchedRelation=I("/unmatchedRelationCost"))}
-    initial_search = R(best=V("initial"), bestFactors=V("initialFactors"), work=C(0), resourceBound=C(False),
-        frontier=T(Q("eq", exact_compare(V("initialFactors"), V("initialUnary")), C(0)), C([]),
+    initial_search = R(best=V("initial"), bestFactors=V("initialFactors"), alternate=empty_alternatives, work=C(0), resourceBound=C(False),
+        frontier=T(Q("eq", Len(V("observations")), C(0)), C([]),
             List(R(position=C(0), chosen=Map(V("observations"), C(None)), unaryFactors=C([])))))
     if task_operation is not None:
         initial_search = T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), initial_search,
             L([("retained", G(V("taskContext"), "/continuation"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
                 R(best=G(V("retained"), "/best"), bestFactors=G(V("retained"), "/bestFactors"), frontier=G(V("retained"), "/frontier"),
-                  work=C(0), resourceBound=C(False)), "authenticated-graph-frontier-context")))
+                  alternate=G(V("retained"), "/alternate"), work=C(0), resourceBound=C(False)), "authenticated-graph-frontier-context")))
     else:
         # A Character called inside another file's task receives only a narrow
         # host continuation capability. Its parent cannot supply this state or
@@ -1145,19 +1164,36 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
             Q("ne", G(V("mechanismWork"), "/state"), C(None))),
             L([("retained", G(V("mechanismWork"), "/state"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
                 R(best=G(V("retained"), "/best"), bestFactors=G(V("retained"), "/bestFactors"), frontier=G(V("retained"), "/frontier"),
-                    work=C(0), resourceBound=C(False)), "host-retained-owned-graph-frontier-context")), initial_search)
+                    alternate=G(V("retained"), "/alternate"), work=C(0), resourceBound=C(False)), "host-retained-owned-graph-frontier-context")), initial_search)
     search = Fold(Range(C(0), I("/maximumSearchWork")), initial_search,
         T(Both(Q("gt", Len(G(V("search"), "/frontier")), C(0)), {"op": "not", "value": G(V("search"), "/resourceBound")}), step, V("search")), "iteration", "search")
     costs = Map(V("observations"), Concat(Map(V("candidates"), Call("graph.role-cost", At(V("observed"), C(1)), At(V("canonical"), C(1))), "canonical"),
         Map(V("observations"), I("/unmatchedCost"))), "observed")
-    assignment_rows = Map(Range(C(0), Len(V("observations"))), L([("column", At(G(V("search"), "/best"), V("row")))],
-        R(observed=At(At(V("observations"), V("row")), C(0)), canonical=T(Q("eq", V("column"), C(None)), C(None), At(At(V("candidates"), V("column")), C(0))),
-          cost=T(Q("eq", V("column"), C(None)), I("/unmatchedCost"), At(At(V("costs"), V("row")), V("column"))),
-          state=T(Q("eq", V("column"), C(None)), C("unmatched-observation"), C("assigned")),
-          quantitySupport=Call("graph.quantity-support", At(At(V("observations"), V("row")), C(1)),
-              T(Q("eq", V("column"), C(None)), C({}), At(At(V("candidates"), V("column")), C(1)))))), "row")
     complete = Q("eq", Len(G(V("search"), "/frontier")), C(0))
-    result = R(assignments=assignment_rows, relations=G(relations_for(G(V("search"), "/best"), Len(V("observations"))), "/details"),
+    canonical_for = lambda column: T(Q("eq", column, C(None)), C(None), At(At(V("candidates"), column), C(0)))
+    assignment_rows = Map(Range(C(0), Len(V("observations"))), L([
+        ("column", At(G(V("search"), "/best"), V("row"))),
+        ("alternative", At(alternative_rows, V("row"))),
+        ("uncertain", Both(complete, Q("ne", V("alternative"), C(None))))],
+        R(observed=At(At(V("observations"), V("row")), C(0)),
+          canonical=T(V("uncertain"), C(None), canonical_for(V("column"))),
+          cost=T(Q("eq", V("column"), C(None)), I("/unmatchedCost"), At(At(V("costs"), V("row")), V("column"))),
+          state=T(V("uncertain"), C("ambiguous-minimum-correspondence"),
+            T(Q("eq", V("column"), C(None)), C("unmatched-observation"), C("assigned"))),
+          alternatives=T(V("uncertain"), List(canonical_for(V("column")), canonical_for(G(V("alternative"), "/column"))), C([])),
+          quantitySupport=Call("graph.quantity-support", At(At(V("observations"), V("row")), C(1)),
+              T(Either(V("uncertain"), Q("eq", V("column"), C(None))), C({}), At(At(V("candidates"), V("column")), C(1)))))), "row")
+    ambiguous_rows=Map(Filter(Range(C(0), Len(V("observations"))),
+        Q("ne", At(alternative_rows, V("row")), C(None)), "row"), At(At(V("observations"), V("row")), C(0)), "row")
+    ambiguous=Q("gt", Len(ambiguous_rows), C(0))
+    relation_rows=Map(G(relations_for(G(V("search"), "/best"), Len(V("observations"))), "/details"), L([
+        ("targets", Entries(G(At(V("observedRelations"), G(V("report"), "/observed")), "/ports"))),
+        ("ambiguous", Both(complete, Q("gt", Len(Filter(V("targets"), Q("in", At(V("item"), C(1)), ambiguous_rows))), C(0))))],
+        T(V("ambiguous"), Merge(V("report"), R(canonical=C(None), state=C("ambiguous-minimum-correspondence"),
+            quantitySupport=R(compared=C(0), unresolved=Z("add", G(V("report"), "/quantitySupport/unresolved", C(0)),
+                G(V("report"), "/quantitySupport/compared", C(0))), state=C("unresolved-correspondence")))),
+            V("report"))), "report")
+    result = R(assignments=assignment_rows, relations=relation_rows,
         unaryLowerBound=G(V("assignment"), "/lowerBound"), bestCost=G(V("bestSum"), "/value"), costBounds=R(lower=G(V("bestSum"), "/lowerBound"), upper=G(V("bestSum"), "/upperBound")),
         exactCost=G(V("bestSum"), "/exactCost"), searchWork=G(V("search"), "/work"),
         unexpandedStates=Len(G(V("search"), "/frontier")), state=T(complete, C("minimum-cost-native-graph-correspondence"), C("bounded-partial-correspondence")),
@@ -1166,10 +1202,13 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
         resourceLimit=T(complete, C(None), T(G(V("search"), "/resourceBound"), C("frontier-capacity"), C("search-work-slice"))),
         continuation=T(complete, C(None), R(context=context_digest,
             best=G(V("search"), "/best"), bestFactors=G(V("search"), "/bestFactors"), frontier=G(V("search"), "/frontier"),
+            alternate=alternative_rows,
             coverage=C("authenticated-durable-task-state") if task_operation is not None else
                 T(G(V("mechanismWork"), "/authenticated"), C("authenticated-durable-owner-mechanism-state"), C("requires-authorized-pinned-task-state")))),
         source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision"),
-            projection=G(V("projected"), "/projection"), quantityPolicy=C("common-frame-evidence/v2")), receiverModified=C(False))
+            projection=G(V("projected"), "/projection"), quantityPolicy=C("common-frame-evidence/v2"),
+            nodeMinimumUniqueness=T(complete,T(ambiguous,C("exact-equivalent-node-mappings-found"),C("unique-under-signed-cost")),
+                C("not-yet-proved"))), receiverModified=C(False))
     graph_valid = Both(Q("ge", I("/unmatchedCost"), C(0.0)), Q("ge", I("/relationMismatchCost"), C(0.0)), Q("ge", I("/unmatchedRelationCost"), C(0.0)),
         Q("gt", I("/maximumSearchWork"), C(0)), Q("gt", I("/maximumFrontierStates"), C(0)),
         Q("eq", Len(Filter(Entries(V("observedRelations")), Q("eq", Len(Filter(Entries(G(At(V("edge"), C(1)), "/ports")),
