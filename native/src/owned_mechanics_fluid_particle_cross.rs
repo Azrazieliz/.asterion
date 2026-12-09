@@ -5,7 +5,7 @@
 use super::*;
 use super::displacement::occupancy::{self,Column,WaterColumn};
 use crate::native_geometry::Triangle;
-#[path="owned_mechanics_fluid_particle_pressure.rs"]mod pressure;
+#[path="owned_mechanics_fluid_particle_pressure.rs"]pub(in super::super) mod pressure;
 
 pub(in super::super) struct Cross{
     cells:Vec<usize>,columns:Vec<Column>,world_axis:usize,vertical_axis:usize,speed:f64,volume_error:f64,
@@ -272,80 +272,7 @@ impl Cross{
         self.check_state(state)?;
         b.with_live_scope(|b|{
             let occupied=self.occupies(source,solid,state,b,c)?;
-            let [mass,density,drag,maximum_momentum,maximum_energy]=physical;
-            let mut observed=*ledger;
-            let mut next=state;
-            b.reserve(bytes(occupied.len(),std::mem::size_of::<(usize,f64)>())?)?;
-            let mut changes=Vec::with_capacity(occupied.len());
-            for k in 0..occupied.len(){
-                b.charge(390,c)?;
-                let k=if reverse{occupied.len()-1-k}else{k};
-                let volume=occupied[k];
-                if volume.high==0.{continue;}
-                let w=volume.div(solid);
-                if !w.defined||w.low<=0.{
-                    return Err("E_EVIDENCE: unresolved positive original hull volume for reciprocal drag".into());
-                }
-                let cell=self.cells[k];
-                let row=water.get(cell).ok_or("E_BINDING: original occupied wet column")?;
-                let depth=row[0];
-                if depth<=0.{return Err("E_EVIDENCE: original occupied column has no liquid mass for passive drag".into());}
-                let scale=density*self.area;
-                let fluid_mass=scale*depth;
-                let fraction=w.low+0.5*(w.high-w.low);
-                let reduced=fluid_mass*(mass/(mass+fluid_mass));
-                let rate=drag*fraction*(1./mass+1./fluid_mass);
-                let before_speed=next.velocity;
-                let q=row[axis];
-                let u=q/depth;
-                let attenuation= -libm::expm1(-rate*dt);
-                let impulse=reduced*(u-before_speed)*attenuation;
-                let after_q=q-impulse/scale;
-                let after_speed=before_speed+impulse/mass;
-                if ![scale,reduced,fluid_mass,rate,u,after_q,after_speed].iter().all(|v|v.is_finite())||
-                    scale<=0.||fluid_mass<=0.||rate<=0.||after_speed.abs()>self.speed{
-                    return Err("E_EVIDENCE: finite actual passive exchange within original hull speed authority".into());
-                }
-                // Independent directed observer uses exact clipped-volume
-                // enclosure, stored discharge and original liquid/body mass.
-                // Neither the producer's attenuation nor impulse is trusted.
-                let e=Range::exact;
-                let scale=e(density).mul(e(self.area));let m=scale.mul(e(depth));
-                let native_rate=e(drag).mul(w).mul(e(1.).div(e(mass)).add(e(1.).div(m)));
-                let decay=interval::exp_range(native_rate.mul(e(dt)).neg(),b,c)?;
-                let u0=e(q).div(e(depth));let u1=e(after_q).div(e(depth));
-                let v0=e(before_speed);let v1=e(after_speed);
-                let momentum_water=scale.mul(e(after_q).sub(e(q)));
-                let momentum_body=e(mass).mul(v1.sub(v0));
-                let net=momentum_water.add(momentum_body);
-                let law=m.mul(u1.sub(v1).sub(u0.sub(v0).mul(decay)));
-                let kinetic=|u:Range,v:Range|e(0.5).mul(m.mul(u.square()).add(e(mass).mul(v.square())));
-                let energy=kinetic(u0,v0).sub(kinetic(u1,v1));
-                let min_mass=m.mul(e(mass).div(m.add(e(mass))));
-                let predicted=e(0.5).mul(min_mass).mul(u0.sub(v0).square()).mul(e(1.).sub(decay.square()));
-                let energy_defect=energy.sub(predicted);
-                let within=|r:Range,eps:f64|r.defined&&r.low>= -eps&&r.high<=eps;
-                if !within(net,maximum_momentum)||!within(law,maximum_momentum)||
-                    !within(energy_defect,maximum_energy)||!energy.defined||energy.low< -maximum_energy{
-                    return Err("E_EVIDENCE: independent submerged hull drag impulse, relaxation or energy bound exceeded".into());
-                }
-                observed.water_impulse=observed.water_impulse.add(momentum_water);
-                observed.solid_impulse=observed.solid_impulse.add(momentum_body);
-                observed.dissipation=observed.dissipation.add(energy);
-                changes.push((cell,after_q));
-                next.velocity=after_speed;
-            }
-            if changes.is_empty()||[observed.water_impulse,observed.solid_impulse,observed.dissipation].iter().any(|r|!r.defined){
-                return Err("E_EVIDENCE: independently observed finite original wet-hull support and cumulative exchange".into());
-            }
-            observed.kicks=observed.kicks.checked_add(1).ok_or("E_LIMIT: actual hull kick population")?;
-            observed.pairs=observed.pairs.checked_add(changes.len()).ok_or("E_LIMIT: actual solid-fluid pairs")?;
-            b.charge(bytes(changes.len(),16)?,c)?;
-            // Each admitted world column is distinct. Expose all
-            // independently verified discharges together, or none.
-            for (cell,q) in changes{water[cell][axis]=q;}
-            *ledger=observed;
-            Ok(next)
+            kick_columns(&self.cells,&occupied,solid,state,water,axis,physical,self.area,self.speed,dt,reverse,ledger,b,c)
         })
     }
     pub(in super::super) fn impulse_and_dissipation(l:Ledger)->(Range,Range){(l.solid_impulse.add(l.pressure_impulse),l.dissipation)}
@@ -384,6 +311,91 @@ impl Cross{
                 "fluidDrivenTorqueOrReciprocalForceOnActuator":false})
         }
     }
+}
+pub(in super::super) fn kick_columns(cells:&[usize],occupied:&[Range],solid:Range,state:State,water:&mut [[f64;4]],axis:usize,
+    physical:[f64;5],area:f64,maximum_speed:f64,dt:f64,reverse:bool,ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<State>{
+    if cells.len()!=occupied.len()||!dt.is_finite()||dt<=0.||![1,3].contains(&axis){
+        return Err("E_BINDING: complete actual occupied drag support and finite native clock".into());
+    }
+    b.with_live_scope(|b|{
+            let [mass,density,drag,maximum_momentum,maximum_energy]=physical;
+            let mut observed=*ledger;
+            let mut next=state;
+            b.reserve(bytes(occupied.len(),std::mem::size_of::<(usize,f64)>())?)?;
+            let mut changes=Vec::with_capacity(occupied.len());
+            for k in 0..occupied.len(){
+                b.charge(390,c)?;
+                let k=if reverse{occupied.len()-1-k}else{k};
+                let volume=occupied[k];
+                if volume.high==0.{continue;}
+                let w=volume.div(solid);
+                if !w.defined||w.low<=0.{
+                    return Err("E_EVIDENCE: unresolved positive original hull volume for reciprocal drag".into());
+                }
+                let cell=cells[k];
+                let row=water.get(cell).ok_or("E_BINDING: original occupied wet column")?;
+                let depth=row[0];
+                if depth<=0.{return Err("E_EVIDENCE: original occupied column has no liquid mass for passive drag".into());}
+                let scale=density*area;
+                let fluid_mass=scale*depth;
+                let fraction=w.low+0.5*(w.high-w.low);
+                let reduced=fluid_mass*(mass/(mass+fluid_mass));
+                let rate=drag*fraction*(1./mass+1./fluid_mass);
+                let before_speed=next.velocity;
+                let q=row[axis];
+                let u=q/depth;
+                let attenuation= -libm::expm1(-rate*dt);
+                let impulse=reduced*(u-before_speed)*attenuation;
+                let after_q=q-impulse/scale;
+                let after_speed=before_speed+impulse/mass;
+                if ![scale,reduced,fluid_mass,rate,u,after_q,after_speed].iter().all(|v|v.is_finite())||
+                    scale<=0.||fluid_mass<=0.||rate<=0.||after_speed.abs()>maximum_speed{
+                    return Err("E_EVIDENCE: finite actual passive exchange within original hull speed authority".into());
+                }
+                // Independent directed observer uses exact clipped-volume
+                // enclosure, stored discharge and original liquid/body mass.
+                // Neither the producer's attenuation nor impulse is trusted.
+                let e=Range::exact;
+                let scale=e(density).mul(e(area));let m=scale.mul(e(depth));
+                let native_rate=e(drag).mul(w).mul(e(1.).div(e(mass)).add(e(1.).div(m)));
+                let decay=interval::exp_range(native_rate.mul(e(dt)).neg(),b,c)?;
+                let u0=e(q).div(e(depth));let u1=e(after_q).div(e(depth));
+                let v0=e(before_speed);let v1=e(after_speed);
+                let momentum_water=scale.mul(e(after_q).sub(e(q)));
+                let momentum_body=e(mass).mul(v1.sub(v0));
+                let net=momentum_water.add(momentum_body);
+                let law=m.mul(u1.sub(v1).sub(u0.sub(v0).mul(decay)));
+                let kinetic=|u:Range,v:Range|e(0.5).mul(m.mul(u.square()).add(e(mass).mul(v.square())));
+                let energy=kinetic(u0,v0).sub(kinetic(u1,v1));
+                let min_mass=m.mul(e(mass).div(m.add(e(mass))));
+                let predicted=e(0.5).mul(min_mass).mul(u0.sub(v0).square()).mul(e(1.).sub(decay.square()));
+                let energy_defect=energy.sub(predicted);
+                let within=|r:Range,eps:f64|r.defined&&r.low>= -eps&&r.high<=eps;
+                if !within(net,maximum_momentum)||!within(law,maximum_momentum)||
+                    !within(energy_defect,maximum_energy)||!energy.defined||energy.low< -maximum_energy{
+                    return Err("E_EVIDENCE: independent submerged hull drag impulse, relaxation or energy bound exceeded".into());
+                }
+                observed.water_impulse=observed.water_impulse.add(momentum_water);
+                observed.solid_impulse=observed.solid_impulse.add(momentum_body);
+                observed.dissipation=observed.dissipation.add(energy);
+                changes.push((cell,after_q));
+                next.velocity=after_speed;
+            }
+            if changes.is_empty()||[observed.water_impulse,observed.solid_impulse,observed.dissipation].iter().any(|r|!r.defined){
+                return Err("E_EVIDENCE: independently observed finite original wet-hull support and cumulative exchange".into());
+            }
+            observed.kicks=observed.kicks.checked_add(1).ok_or("E_LIMIT: actual hull kick population")?;
+            observed.pairs=observed.pairs.checked_add(changes.len()).ok_or("E_LIMIT: actual solid-fluid pairs")?;
+            b.charge(bytes(changes.len(),16)?,c)?;
+            // Each admitted world column is distinct. Expose all
+            // independently verified discharges together, or none.
+            for (cell,q) in changes{water[cell][axis]=q;}
+            *ledger=observed;
+            Ok(next)
+    })
+}
+pub(in super::super) fn drag_receipt(ledger:Ledger)->(usize,usize,Range,Range,Range){
+    (ledger.kicks,ledger.pairs,ledger.water_impulse,ledger.solid_impulse,ledger.dissipation)
 }
 fn read_interval(row:&Value)->Result<Range>{
     let row=array(row)?;

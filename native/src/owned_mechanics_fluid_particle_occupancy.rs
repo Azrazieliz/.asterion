@@ -12,7 +12,7 @@ type Polygon=Vec<RationalVertex>;
 type Shell=Vec<Polygon>;
 
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub(in super::super) struct Column{pub axes:[usize;2],pub extents:[[f64;2];2]}
+pub(in super::super::super) struct Column{pub axes:[usize;2],pub extents:[[f64;2];2]}
 impl Column {
     fn check(&self)->Result<()> {
         if self.axes[0]>=3||self.axes[1]>=3||self.axes[0]==self.axes[1]||self.extents.iter().any(|r|
@@ -144,7 +144,7 @@ fn observed_volume(shell:&Shell,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !v.defined||v.high<0.{return Err("E_EVIDENCE: clipped actual immersed column volume orientation or directed arithmetic".into());}
     Ok(Range::interval(v.low.max(0.),v.high))
 }
-pub(in super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+pub(in super::super::super) fn sample(triangles:&[Triangle],column:Column,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     sample_translated(triangles,column,[0.;2],b,c)
 }
 fn sample_translated(triangles:&[Triangle],column:Column,offset:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Range>{
@@ -189,12 +189,23 @@ fn sample_translated(triangles:&[Triangle],column:Column,offset:[f64;2],b:&mut B
 }
 /// Every candidate column must be disjoint; its directed occupied volume
 /// is accounted for against the independently measured entire source shell.
-pub(in super::super) fn partition(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
+pub(in super::super::super) fn partition(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
     partition_translated(triangles,columns,whole,maximum_residual,None,b,c)
 }
-pub(in super::super) fn partition_translated(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
+pub(in super::super::super) fn partition_translated(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
     translation:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
+    let mut shift=[0.;3];
+    if let Some((axis,value))=translation{
+        if axis>=3||columns.iter().any(|column|!column.axes.contains(&axis)){
+            return Err("E_BINDING: native rigid translation must lie on an enrolled horizontal column axis".into());
+        }
+        shift[axis]=value;
+    }
+    partition_spatial(triangles,columns,whole,maximum_residual,shift,b,c)
+}
+pub(in super::super::super) fn partition_spatial(triangles:&[Triangle],columns:&[Column],whole:Range,maximum_residual:f64,
+    shift:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<Vec<Range>>{
     if columns.is_empty()||!whole.defined||whole.low<=0.||!maximum_residual.is_finite()||maximum_residual<=0.{
         return Err("E_BINDING: independently enrolled source volume and finite matched column occupancy".into());
     }
@@ -209,11 +220,7 @@ pub(in super::super) fn partition_translated(triangles:&[Triangle],columns:&[Col
                 return Err("E_EVIDENCE: native displaced liquid columns double-own actual world area".into());
             }
         }
-        let mut offset=[0.;2];
-        if let Some((axis,shift))=translation{
-            let i=col.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: native rigid translation must lie on an enrolled horizontal column axis")?;
-            offset[i]=shift;
-        }
+        let offset=col.axes.map(|world|shift[world]);
         let observed=sample_translated(triangles,col,offset,b,c)?;
         total=total.add(observed);
         rows.push(observed);
@@ -230,7 +237,7 @@ pub(in super::super) fn partition_translated(triangles:&[Triangle],columns:&[Col
 /// common inner column and enclosing outer column in original coordinates.
 /// This remains valid through reversals and arbitrarily many face grazes;
 /// endpoint occupancy alone is not used as a swept bound.
-pub(in super::super) fn swept(triangles:&[Triangle],column:Column,axis:usize,position:Range,
+pub(in super::super::super) fn swept(triangles:&[Triangle],column:Column,axis:usize,position:Range,
     b:&mut Budget,c:&AtomicBool)->Result<Range>{
     column.check()?;
     let i=column.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: actual horizontal swept displacement axis")?;
@@ -251,7 +258,11 @@ pub(in super::super) fn swept(triangles:&[Triangle],column:Column,axis:usize,pos
 /// Orthogonal submerged solid area crossing a shared world-column
 /// plane. A coincident supporting facet permits either one-sided
 /// derivative; enclose that kink instead of inventing a smooth force.
-pub(in super::super) fn section(triangles:&[Triangle],axis:usize,level:f64,offset:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+pub(in super::super::super) fn section(triangles:&[Triangle],axis:usize,level:f64,offset:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    section_strip(triangles,axis,level,offset,None,b,c)
+}
+pub(in super::super::super) fn section_strip(triangles:&[Triangle],axis:usize,level:f64,offset:f64,
+    strip:Option<(usize,[f64;2],f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.with_live_scope(|b|{
         let plane=RationalPlane::axis_pullback(axis,level,offset,b,c)?;
         b.reserve(plane.resident_bytes()?)?;
@@ -296,14 +307,23 @@ pub(in super::super) fn section(triangles:&[Triangle],axis:usize,level:f64,offse
             if RationalVertex::orientation(&corners[0],&corners[1],next,axis,b,c)?!=Ordering::Equal{area_possible=true;break;}
         }
         if !area_possible{return Ok(Range::exact(0.));}
-        let ring=cap(corners,axis,Ordering::Less,b,c)?;
+        let mut ring=cap(corners,axis,Ordering::Less,b,c)?;
+        if let Some((other,[lo,hi],shift))=strip{
+            if other==axis||other>=3||lo>=hi{return Err("E_BINDING: natural rectangular grid interface strip".into());}
+            let lower=RationalPlane::axis_pullback(other,lo,shift,b,c)?;
+            let upper=RationalPlane::axis_pullback(other,hi,shift,b,c)?;
+            b.reserve(lower.resident_bytes()?.checked_add(upper.resident_bytes()?).ok_or("E_LIMIT: exact grid interface strip limits")?)?;
+            ring=clip_open_face(ring,&lower,Ordering::Greater,true,b,c)?;
+            ring=clip_open_face(ring,&upper,Ordering::Less,true,b,c)?;
+            if ring.len()<3{return Ok(Range::exact(0.));}
+        }
         let mut area=Range::exact(0.);
         for i in 1..ring.len()-1{
             let [lo,hi]=RationalVertex::projected_area_bounds([&ring[0],&ring[i],&ring[i+1]],axis,b,c)?;
             area=area.add(Range::interval(lo,hi));
         }
         if !area.defined||area.high<0.{return Err("E_NUMERIC: valid exact native submerged section area".into());}
-        Ok(Range::interval(if inside&&outside{area.low.max(0.)}else{0.},area.high))
+        Ok(Range::interval(if strip.is_some()||inside&&outside{area.low.max(0.)}else{0.},area.high))
     })
 }
 
@@ -336,7 +356,7 @@ fn clip_open_face(face:Polygon,plane:&RationalPlane,keep:Ordering,owns_coinciden
 /// first-moment integral but torque is quadratic; a single centroid force
 /// does not in general produce the correct torque.
 #[derive(Clone,Copy)]
-pub(in super::super) struct Wrench{pub force:[Range;3],pub moment:[Range;3]}
+pub(in super::super::super) struct Wrench{pub force:[Range;3],pub moment:[Range;3]}
 impl Wrench{
     pub fn zero()->Self{Self{force:[Range::exact(0.);3],moment:[Range::exact(0.);3]}}
     pub fn add(self,row:Self)->Self{Self{
@@ -353,15 +373,20 @@ fn cross(a:[Range;3],z:[Range;3])->[Range;3]{std::array::from_fn(|i|{
     a[j].mul(z[k]).sub(a[k].mul(z[j]))
 })}
 
-pub(in super::super) fn exterior_pressure_wrench(triangles:&[Triangle],column:Column,axis:usize,vertical:usize,
+pub(in super::super::super) fn exterior_pressure_wrench(triangles:&[Triangle],column:Column,axis:usize,vertical:usize,
     offset:f64,head_above_datum:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    if !column.axes.contains(&axis){return Err("E_BINDING: original pressure projection lane".into());}
+    let mut shift=[0.;3];shift[axis]=offset;
+    exterior_spatial_wrench(triangles,column,vertical,shift,head_above_datum,datum,minimum_clearance,b,c)
+}
+pub(in super::super::super) fn exterior_spatial_wrench(triangles:&[Triangle],column:Column,vertical:usize,
+    shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     column.check()?;
-    if vertical>=3||column.axes.contains(&vertical)||!head_above_datum.defined{
+    if vertical>=3||column.axes.contains(&vertical)||!head_above_datum.defined||shift.iter().any(|v|!v.is_finite()){
         return Err("E_BINDING: original independently observed wet exterior projected axes".into());
     }
-    let lane=column.axes.iter().position(|&world|world==axis).ok_or("E_BINDING: original pressure projection lane")?;
     b.with_live_scope(|b|{
-        let shifts:[f64;2]=std::array::from_fn(|i|if i==lane{offset}else{0.});
+        let shifts=column.axes.map(|i|shift[i]);
         let make=|i:usize,side:usize,b:&mut Budget|->Result<RationalPlane>{
             let plane=RationalPlane::axis_pullback(column.axes[i],column.extents[i][side],shifts[i],b,c)?;
             b.reserve(plane.resident_bytes()?)?;
@@ -405,7 +430,7 @@ pub(in super::super) fn exterior_pressure_wrench(triangles:&[Triangle],column:Co
                     let area=cross(delta(z),delta(t)).map(|r|r.mul(e(0.5)));
                     if area.iter().all(|r|r.low==0.&&r.high==0.){z=t;continue;}
                     let positions=[a,z,t];
-                    let head=positions.map(|p|head_above_datum.sub(p[vertical].sub(e(datum))));
+                    let head=positions.map(|p|head_above_datum.sub(p[vertical].add(e(shift[vertical])).sub(e(datum))));
                     if head.iter().any(|r|!r.defined||r.low<minimum_clearance){
                         return Err("E_EVIDENCE: independent original pressure-bearing exterior lacks required submerged clearance".into());
                     }
@@ -415,7 +440,7 @@ pub(in super::super) fn exterior_pressure_wrench(triangles:&[Triangle],column:Co
                     // lambda_j] = (1 + [i=j]) / 12. This integrates the
                     // true pressure-weighted arm, not its centroid proxy.
                     let arm=std::array::from_fn(|i|{
-                        let shifted=positions.map(|p|p[i].add(e(if i==axis{offset}else{0.})));
+                        let shifted=positions.map(|p|p[i].add(e(shift[i])));
                         let total=shifted[0].add(shifted[1]).add(shifted[2]);
                         total.mul(sum).add(shifted[0].mul(head[0])).add(shifted[1].mul(head[1]))
                             .add(shifted[2].mul(head[2])).div(e(12.))
@@ -436,12 +461,12 @@ pub(in super::super) fn exterior_pressure_wrench(triangles:&[Triangle],column:Co
 /// complete submerged solid horizontally. The positive displacement can
 /// move between columns; water masses must not be changed by this split.
 #[derive(Clone,Copy)]
-pub(in super::super) struct WaterColumn {
+pub(in super::super::super) struct WaterColumn {
     pub area:f64,
     pub original_floor:f64,
     pub water_depth:f64,
 }
-pub(in super::super) fn represented_column_floor(datum:f64,gain:Range,maximum_error:f64)->Result<f64>{
+pub(in super::super::super) fn represented_column_floor(datum:f64,gain:Range,maximum_error:f64)->Result<f64>{
     if !datum.is_finite()||!gain.defined||gain.low<0.||!maximum_error.is_finite()||maximum_error<=0.{
         return Err("E_BINDING: actual finite solid gain and explicitly bounded hydraulic projection".into());
     }
@@ -453,7 +478,7 @@ pub(in super::super) fn represented_column_floor(datum:f64,gain:Range,maximum_er
     }
     Ok(bed)
 }
-pub(in super::super) struct Exchange {
+pub(in super::super::super) struct Exchange {
     pub represented_before:Vec<f64>,
     pub represented_after:Vec<f64>,
     pub total_body_volume_before:Range,
@@ -470,7 +495,7 @@ pub(in super::super) struct Exchange {
 /// NOT generally the change of a fictitious raised-bed potential. This is
 /// independently observed pressure work, separate from numerical
 /// advection. A reciprocal body solve must balance it independently.
-pub(in super::super) fn exchange(before:&[Range],after:&[Range],columns:&[WaterColumn],whole:Range,
+pub(in super::super::super) fn exchange(before:&[Range],after:&[Range],columns:&[WaterColumn],whole:Range,
     density:f64,gravity:f64,maximum_volume_residual:f64,maximum_head_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Exchange>{
     if columns.is_empty()||columns.len()!=before.len()||columns.len()!=after.len()||!whole.defined||whole.low<=0.
         ||[density,gravity,maximum_volume_residual,maximum_head_error].into_iter().any(|v|!v.is_finite()||v<=0.){
@@ -615,5 +640,23 @@ mod fixtures{
         let a=|p:f64,z:f64|(1.-p-z).max(0.).powi(3)/6.;
         let expected=a(0.15,0.2)-a(0.65,0.2)-a(0.15,0.72)+a(0.65,0.72);
         assert!(v.low-1e-14<=expected&&expected<=v.high+1e-14&&v.low>0.);
+    }
+}
+
+#[cfg(test)]
+mod planar_strip_fixtures{
+    use super::*;
+    #[test]
+    fn exact_original_cross_section_is_clipped_to_each_perpendicular_face_strip(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let row=section_strip(&original,0,0.25,0.,Some((2,[-0.5,0.25],0.)),&mut b,&c).unwrap();
+        let col=section_strip(&original,2,0.25,0.,Some((0,[-0.5,0.25],0.)),&mut b,&c).unwrap();
+        let cross_section=0.5*(0.75*0.75-0.5*0.5);
+        assert!(row.low<=cross_section&&row.high>=cross_section);
+        assert!(col.low<=cross_section&&col.high>=cross_section);
+        let moved=section_strip(&original,0,0.375,0.125,Some((2,[-0.25,0.5],0.25)),&mut b,&c).unwrap();
+        assert_eq!([moved.low,moved.high],[row.low,row.high]);
     }
 }

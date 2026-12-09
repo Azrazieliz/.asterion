@@ -39,6 +39,13 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         if !range.defined{return Err("E_NUMERIC: aggregate native liquid reaction or crest transfer".into());}
         Ok(json!([if absolute{range.low.max(0.)}else{range.low},range.high]))
     };
+    if !before["immersedPlanarSolidExchange"].is_null()||!win["immersedPlanarSolidExchange"].is_null(){
+        if before["frames"][step-1]["immersedPlanarSolid"]!=win["initialImmersedPlanarSolid"]||
+            before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
+            return Err("E_BINDING: recovered planar hull and actual shared bed phase changed between windows".into());
+        }
+        planar::merge(&mut before["immersedPlanarSolidExchange"],&win["immersedPlanarSolidExchange"])?;
+    }
     if !before["immersedFleetExchange"].is_null()||!win["immersedFleetExchange"].is_null(){
         if before["frames"][step-1]["immersedFleet"]!=win["initialImmersedFleet"]||
             before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
@@ -233,7 +240,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
                 *coordinates.get_mut(coordinate).ok_or("E_BINDING: actual periodic liquid prepared surface coordinate")?=json!(elevation);
             }
         }
-        animate_window_with_trial(&actual_program,&actual,Some(&config["initialState"]),Some(attempts),None,None,None,b,c)
+        animate_window_with_trial(&actual_program,&actual,Some(&config["initialState"]),Some(attempts),None,None,None,None,b,c)
     })?;
     let retained=super::super::held(&solved,b,c)?;b.reserve(retained)?;
     let unclosed=solved["state"]=="actual-unclosed-periodic-liquid-trial";
@@ -268,7 +275,7 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
 
 pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&inputs["source"];
-    if source.get("immersedParticleContinuation").is_some()||source.get("immersedFleetContinuation").is_some(){
+    if source.get("immersedParticleContinuation").is_some()||source.get("immersedFleetContinuation").is_some()||source.get("immersedPlanarSolidContinuation").is_some(){
         return Err("E_PERMISSION: authored source cannot provide a native tracer recovery state".into());
     }
     if source["periodic"]==true{return periodic_stage(program,inputs,b,c);}
@@ -317,6 +324,11 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
             prior["immersedFleet"]!=prior["conservation"]["frames"][step-1]["immersedFleet"]{
             return Err("E_BINDING: recovered concurrent immersed hull phase no longer matches authenticated previous window".into());
         }
+        if !source["channel"]["immersedPlanarSolid"].is_null()&&
+            prior["immersedPlanarSolid"]!=prior["conservation"]["frames"][step-1]["immersedPlanarSolid"]{
+            return Err("E_BINDING: recovered planar hull state no longer matches authenticated previous window".into());
+        }
+        planar::bind(&source["channel"],program,&prior["conservation"],used,b,c)?;
         fleet::bind(&source["channel"],program,&prior["conservation"],used,b,c)?;
         momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
         if axes==2&&prior["conservation"]["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(used)?){
@@ -362,10 +374,13 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         let fleet_resume=if step!=0&&!source["channel"]["immersedFleet"].is_null(){Some(fleet::Resume{
             states:&prior["immersedFleet"],original_coordinates:array(&source["initial"]["coordinates"])?,
         })}else{None};
+        let planar_resume=if step!=0&&!source["channel"]["immersedPlanarSolid"].is_null(){Some(planar::Resume{
+            state:&prior["immersedPlanarSolid"],originals:array(&source["initial"]["coordinates"])?,
+        })}else{None};
         let bottom_resume=if step!=0&&!source["channel"]["movingBottomCoupling"].is_null(){Some(bottom::Resume{
             states:&prior["conservation"]["frames"][step-1]["movingBottomStates"],original_coordinates:array(&source["initial"]["coordinates"])?,
         })}else{None};
-        animate_window_with_trial(&actual_program,&actual,Some(&source["channel"]["initialState"]),None,tracer_resume,fleet_resume,bottom_resume,b,c)
+        animate_window_with_trial(&actual_program,&actual,Some(&source["channel"]["initialState"]),None,tracer_resume,fleet_resume,planar_resume,bottom_resume,b,c)
     })?;
     let retained=super::super::held(&solved,b,c)?;b.reserve(retained)?;
     let win=solved["conservation"].take();
@@ -374,6 +389,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     let mut conservation=if step==0{win}else{
         merge_conservation(super::super::copy(&prior["conservation"],b,c)?,win,step,b,c)?
     };
+    planar::bind(&source["channel"],program,&conservation,total,b,c)?;
     fleet::bind(&source["channel"],program,&conservation,total,b,c)?;
     momentum::bind_receipt(&conservation["independentMomentum"],&source["channel"],axes,total,b,c)?;
     if axes==2&&conservation["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(total)?){
@@ -404,6 +420,9 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         }
         if !source["channel"]["immersedFleet"].is_null(){
             frontier["immersedFleet"]=super::super::copy(&conservation["frames"][step]["immersedFleet"],b,c)?;
+        }
+        if !source["channel"]["immersedPlanarSolid"].is_null(){
+            frontier["immersedPlanarSolid"]=super::super::copy(&conservation["frames"][step]["immersedPlanarSolid"],b,c)?;
         }
         frontier["state"]=solved["state"].take();
         frontier["conservation"]=conservation;

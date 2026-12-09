@@ -8,13 +8,13 @@ use super::*;
 
 pub(super) const LAW:&str="implicit midpoint axial force from original exact submerged section and opposing column heads; separate endpoint potential work";
 #[derive(Clone,Copy)]
-pub(super) struct Policy{
+pub(in super::super::super) struct Policy{
     pub impulse_error:f64,
     pub max_half_step:f64,
-    iterations:usize,
+    pub iterations:usize,
 }
 impl Policy{
-    pub(super) fn read(record:&Value,authority:&Value)->Result<Option<Self>>{
+    pub(in super::super::super) fn read(record:&Value,authority:&Value)->Result<Option<Self>>{
         if record.is_null(){return Ok(None);}
         let impulse_error=real(&record["maximumImpulseResidualNewtonSeconds"])?;
         let max_half_step=real(&record["maximumHalfStepSeconds"])?;

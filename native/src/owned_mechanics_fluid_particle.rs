@@ -8,7 +8,7 @@
 use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
-#[path="owned_mechanics_fluid_particle_displacement.rs"]mod displacement;
+#[path="owned_mechanics_fluid_particle_displacement.rs"]pub(super) mod displacement;
 #[path="owned_mechanics_fluid_particle_cross.rs"]pub(super) mod cross;
 #[path="owned_mechanics_fluid_particle_rotor.rs"]pub(super) mod rotor;
 pub(super) const PARTIAL_FLOOR_LAW:&str="independently proved actual continuous swept tracer support beneath the two-subarea liquid head and above every reached original moving-floor patch";
