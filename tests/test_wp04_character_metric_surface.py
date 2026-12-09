@@ -230,3 +230,39 @@ def test_creator_measured_rig_selects_frozen_fit_and_heldout_pose_originals():
     scope["rig"]["poses"][2]["sourceMediaSha256"]="a"*64
     with pytest.raises(OwnedFault,match="reused original"):
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
+
+
+def test_creator_independent_elements_admit_real_source_isolation_and_exact_e04_clip_interface():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.owned.creator_character_elements import OPERATION, portable_element_program
+    from asterion.owned.motion_native import retained_character_element_functions
+    profile,scope=setup_profile()
+    source=profile["nativeMetricSurface"]
+    source["canonicalForm"]="base"
+    scope["registeredPose"]="c"*64
+    scope["independentElements"]={"observed-coat":{
+        "role":"clothing","evidenceRoot":"independent-coat","candidateDigest":"d"*64,
+        "source":{"namespace":"element-file","revision":"exact","object":"element-file:coat"},
+        "pointer":"/payload/diagnostics/bodyEquipmentMembership/independentEquipment"}}
+    authorized={"fit-root","check-root","independent-coat"}
+    assembly=Enrollment()
+    catalog=install_creator_metric_surface(assembly,"creator/K01/source/",{"CH000123":source},authorized)
+    scope_port=catalog["CH000123"]["body"]
+    actual=list(walk(assembly.programs[scope_port["operation"]]))
+    assert len(scope_port["roster"])==3
+    assert "K01-retained-independent-element/v1" in actual
+    assert "exact-independent-element-result-identity-form-and-rest-pose" in actual
+    assert "element-reopen-excludes-foreign-geometry-and-preserves-original-buffer" in actual
+    assert any(isinstance(node,dict) and node.get("op")=="geometry.isolate-element" for node in actual)
+    clipped=list(walk(retained_character_element_functions()["motion.resolve-character-supplement"]))
+    assert OPERATION in clipped and "/spatiallySelectable" in clipped
+    assert "exact-owner-K01-element-and-receiving-body-source" in clipped
+    portable=list(walk(portable_element_program()))
+    assert "/payload/data/character/measuredMetricAcquisition/independentElements" in portable
+    assert "actual-independent-measured-K01-element-reopened-without-body" in portable
+    assert not any(isinstance(node,dict) and node.get("op")=="native.invoke" for node in portable)
+    with pytest.raises(OwnedFault,match="authorized element"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},{"fit-root","check-root"})
+    scope["independentElements"]["observed-coat"]["source"]={"namespace":"capture","revision":"fixed","object":"capture:fit"}
+    with pytest.raises(OwnedFault,match="another evidence lane"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)

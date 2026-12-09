@@ -20,6 +20,9 @@ def prepare_elements(raw,scope,authorized,occupied,register):
         return []
     if not isinstance(raw,dict) or not raw or len(raw)>256:
         fail("unscoped_creator_elements","Choose existing independently observed Character elements")
+    pose=scope["registeredPose"]
+    if len(pose)!=64 or any(ch not in "0123456789abcdef" for ch in pose):
+        fail("unscoped_creator_elements","An independently observed element must bind the exact signed Character rest pose")
     result=[]
     for owner,row in raw.items():
         required=("evidenceRoot","candidateDigest","role","source","pointer")
