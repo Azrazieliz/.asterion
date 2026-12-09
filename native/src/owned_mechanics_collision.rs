@@ -2927,6 +2927,7 @@ fn automatic_focal_flight(first:usize,second:usize,triangles:&[Triangle],sources
 fn pair_with_laws(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     laws:&[TimedLaw<'_>],joined:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if automatic_focal_gap_authorized(program,laws){
+        if size(&policy["maximumIntervals"])?==0{return Err("E_LIMIT: an actual finite flight cannot bypass its signed collision interval grant".into());}
         return match automatic_focal_flight(first,second,triangles,sources,path,time,program,policy,laws,b,c)?{
             Some(proof)=>Ok(proof),
             None=>{

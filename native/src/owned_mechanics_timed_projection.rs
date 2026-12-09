@@ -107,12 +107,62 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     b.charge(u64::try_from(keys.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: exact finite cut ordering")?,c)?;
     keys.sort_unstable_by(exact_order);
     keys.dedup();
-    if keys.len()==2{
-        if !grant["phaseForces"].is_null()||!grant["phaseImpacts"].is_null(){
-            return Err("E_CLOCK: a signed child force schedule must cover the original subdivided phase".into());
+    // The same signed E04 mechanics profile is used for every outer
+    // Motion step. Localize its global force/impact catalog to this
+    // exact half-open phase, otherwise unrelated earlier/later steps
+    // would reject valid calibration or accidentally consume an event.
+    let mut local_forces=Vec::new();
+    if let Some(raw)=super::super::optional(grant,"phaseForces"){
+        let rows=raw.as_array().filter(|v|!v.is_empty()&&v.len()<=8193)
+            .ok_or("E_CLOCK: bounded original signed Newton force schedule")?;
+        b.reserve(super::super::bytes(rows.len(),std::mem::size_of::<&Value>())?)?;
+        local_forces.try_reserve_exact(rows.len())?;
+        let mut previous_end=None;
+        for row in rows{
+            b.charge(32,c)?;
+            if row.as_object().is_none_or(|v|v.len()!=3)||!row["forces"].is_array(){
+                return Err("E_BINDING: exact signed Newton force row fields".into());
+            }
+            let [a,z]=[rational(&row["startClock"])?,rational(&row["endClock"])?];
+            if exact_order(&a,&z)!=Ordering::Less||
+                previous_end.is_some_and(|end|exact_order(&end,&a)==Ordering::Greater){
+                return Err("E_CLOCK: original signed Newton force windows must advance without overlap".into());
+            }
+            previous_end=Some(z);
+            if exact_order(&a,&last)==Ordering::Less&&exact_order(&z,&first)==Ordering::Greater{
+                if exact_order(&a,&first)==Ordering::Less||exact_order(&z,&last)==Ordering::Greater{
+                    return Err("E_CLOCK: actual outer Motion key cuts through an indivisible signed Newton force window".into());
+                }
+                local_forces.push(row);
+            }
         }
-        return Ok(None);
     }
+    let mut local_impacts=Vec::new();
+    if let Some(raw)=super::super::optional(grant,"phaseImpacts"){
+        if policy["allowSignedFixedNormalContactTransitions"]!=true{
+            return Err("E_SCOPE: scheduled child impulses need separately authorized inelastic finite seating".into());
+        }
+        let rows=raw.as_array().filter(|v|!v.is_empty()&&v.len()<=8193)
+            .ok_or("E_CLOCK: bounded original signed child impulse roster")?;
+        b.reserve(super::super::bytes(rows.len(),std::mem::size_of::<(Rational,&Value)>())?)?;
+        local_impacts.try_reserve_exact(rows.len())?;
+        let mut previous=None;
+        for row in rows{
+            b.charge(24,c)?;
+            if row.as_object().is_none_or(|fields|fields.len()!=2)||!row["law"].is_object(){
+                return Err("E_BINDING: authored child impulse requires exactly its signed source key and law".into());
+            }
+            let at=rational(&row["startClock"])?;
+            if previous.is_some_and(|old|exact_order(&old,&at)!=Ordering::Less){
+                return Err("E_CLOCK: original scheduled impacts require exactly one law per increasing clock".into());
+            }
+            previous=Some(at);
+            if exact_order(&first,&at)!=Ordering::Greater&&exact_order(&at,&last)==Ordering::Less{
+                local_impacts.push((at,&row["law"]));
+            }
+        }
+    }
+    if keys.len()==2&&local_forces.is_empty()&&local_impacts.is_empty(){return Ok(None);}
     if keys.len()-1>maximum{return Err("E_BUDGET: signed finite contact subdivision exceeds its segment grant".into());}
     if inputs["signedBallisticFlight"]==true{
         return Err("E_SCOPE: finite subdivision cannot reuse an independently admitted ballistic step".into());
@@ -136,21 +186,21 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
     clocks.try_reserve_exact(keys.len()-1)?;
     for pair in keys.windows(2){clocks.push(native_clock(pair[0],pair[1],b,c)?);}
     let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: finite subdivision actual constraint roster")?.len();
-    let phase_forces=if let Some(raw)=super::super::optional(grant,"phaseForces"){
+    let phase_forces=if !local_forces.is_empty(){
         if ["forceExpressions","potentialExpression","viscousMetric"].into_iter().any(|key|super::super::optional(inputs,key).is_some()){
             return Err("E_SCOPE: signed child Newton forces cannot shadow an already owned continuous force or viscous law".into());
         }
         let count=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty())
             .ok_or("E_TYPE: actual signed finite phase coordinate roster")?.len();
-        let rows=raw.as_array().filter(|v|v.len()==clocks.len())
-            .ok_or("E_CLOCK: signed child force schedule must identify every exact finite phase in order")?;
+        if local_forces.len()!=clocks.len(){
+            return Err("E_CLOCK: in-scope signed Newton forces must identify every exact child of the current outer Motion phase".into());
+        }
         let mut forces=Vec::new();
-        b.reserve(super::super::bytes(rows.len(),std::mem::size_of::<Vec<f64>>())?)?;
-        forces.try_reserve_exact(rows.len())?;
-        for (row,keys) in rows.iter().zip(keys.windows(2)){
+        b.reserve(super::super::bytes(local_forces.len(),std::mem::size_of::<Vec<f64>>())?)?;
+        forces.try_reserve_exact(local_forces.len())?;
+        for (row,keys) in local_forces.into_iter().zip(keys.windows(2)){
             b.charge(32,c)?;
-            if row.as_object().is_none_or(|fields|fields.len()!=3)||
-                rational(&row["startClock"])?!=keys[0]||rational(&row["endClock"])?!=keys[1]{
+            if rational(&row["startClock"])?!=keys[0]||rational(&row["endClock"])?!=keys[1]{
                 return Err("E_CLOCK: signed Newton force row belongs to a different physical phase".into());
             }
             forces.push(super::super::vector(&row["forces"],count,b)?);
@@ -158,50 +208,37 @@ fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option
         Some(forces)
     }else{None};
     let mut phase_impacts=BTreeMap::new();
-    if let Some(raw)=super::super::optional(grant,"phaseImpacts"){
-        if policy["allowSignedFixedNormalContactTransitions"]!=true{
-            return Err("E_SCOPE: scheduled child impulses need separately authorized inelastic finite seating".into());
+    b.reserve(super::super::bytes(local_impacts.len(),384)?)?;
+    for (key,law) in local_impacts{
+        b.charge(32,c)?;
+        let index=keys[..clocks.len()].binary_search_by(|candidate|exact_order(candidate,&key))
+            .map_err(|_|"E_CLOCK: impulse must begin one actual signed finite child")?;
+        if index==0&&seating_at_first_child||phase_impacts.contains_key(&index){
+            return Err("E_BINDING: one authorized instantaneous law at each original signed finite boundary".into());
         }
-        let rows=raw.as_array().filter(|v|!v.is_empty()&&v.len()<=clocks.len())
-            .ok_or("E_CLOCK: signed bounded child impulse roster")?;
-        b.reserve(super::super::bytes(rows.len(),384)?)?;
-        for row in rows{
-            b.charge(32,c)?;
-            if row.as_object().is_none_or(|fields|fields.len()!=2){
-                return Err("E_BINDING: authored child impulse requires exactly its signed source key and law".into());
+        let requests=match law["schema"].as_str(){
+            Some("asterion.native-initial-coulomb-contact-impact/1")=>std::slice::from_ref(law),
+            Some("asterion.native-initial-coulomb-impact-manifold/1")=>law["contacts"].as_array().filter(|v|v.len()>=2&&v.len()<=4096)
+                .map(Vec::as_slice).ok_or("E_SCOPE: bounded actually enrolled simultaneous child contacts")?,
+            _=>return Err("E_SCOPE: unknown signed finite child impact law".into()),
+        };
+        let mut names=super::BTreeSet::new();
+        b.reserve(super::super::bytes(requests.len(),128)?)?;
+        for requested in requests{
+            b.charge(16,c)?;
+            let name=requested["constraint"].as_str().filter(|v|!v.is_empty())
+                .ok_or("E_BINDING: child impact needs its actual signed finite relation identity")?;
+            if !names.insert(name)||super::super::real(&requested["restitution"])?!=0.{
+                return Err("E_SCOPE: unique inelastic finite seating relation per signed child".into());
             }
-            let key=rational(&row["startClock"])?;
-            let index=keys[..clocks.len()].binary_search_by(|candidate|exact_order(candidate,&key))
-                .map_err(|_|"E_CLOCK: impulse must begin one actual signed finite child")?;
-            if index==0&&seating_at_first_child||phase_impacts.contains_key(&index)||
-                !row["law"].is_object(){
-                return Err("E_BINDING: one authorized instantaneous law at each original signed finite boundary".into());
+            let mut found=false;
+            for original in rows{
+                b.charge(12,c)?;
+                if original["constraint"]==name&&rational(&original["startClock"])?==key{found=true;}
             }
-            let law=&row["law"];
-            let requests=match law["schema"].as_str(){
-                Some("asterion.native-initial-coulomb-contact-impact/1")=>std::slice::from_ref(law),
-                Some("asterion.native-initial-coulomb-impact-manifold/1")=>law["contacts"].as_array().filter(|v|v.len()>=2)
-                    .map(Vec::as_slice).ok_or("E_SCOPE: bounded actually enrolled simultaneous child contacts")?,
-                _=>return Err("E_SCOPE: unknown signed finite child impact law".into()),
-            };
-            let mut names=super::BTreeSet::new();
-            b.reserve(super::super::bytes(requests.len(),128)?)?;
-            for requested in requests{
-                b.charge(16,c)?;
-                let name=requested["constraint"].as_str().filter(|v|!v.is_empty())
-                    .ok_or("E_BINDING: child impact needs its actual signed finite relation identity")?;
-                if !names.insert(name)||super::super::real(&requested["restitution"])?!=0.{
-                    return Err("E_SCOPE: unique inelastic finite seating relation per signed child".into());
-                }
-                let mut found=false;
-                for original in collision["contactLawWindows"].as_array().into_iter().flatten(){
-                    b.charge(12,c)?;
-                    if original["constraint"]==name&&rational(&original["startClock"])?==key{found=true;}
-                }
-                if !found{return Err("E_CLOCK: child impact cannot move a signed seat to another original clock".into());}
-            }
-            phase_impacts.insert(index,super::super::copy(&row["law"],b,c)?);
+            if !found{return Err("E_CLOCK: child impact cannot move a signed seat to another original clock".into());}
         }
+        phase_impacts.insert(index,super::super::copy(law,b,c)?);
     }
     Ok(Some(Plan{first,last,keys,clocks,constraints,seating_at_first_child,phase_forces,phase_impacts}))
 }

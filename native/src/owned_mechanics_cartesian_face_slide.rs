@@ -898,6 +898,25 @@ mod future_sustained_friction{
             "phaseImpacts":[{"startClock":k(3,4),"law":{"schema":"asterion.native-initial-coulomb-contact-impact/1",
                 "constraint":"late","restitution":0.,"maximumMomentumResidualNewtonSeconds":1e-7,
                 "maximumNormalSpeedResidualMetresPerSecond":1e-7}}]});
+        // The same signed program is also used by the ordinary E04
+        // sequence of separate outer Motion steps. A key at the end of
+        // an approach belongs to the next step; unrelated source rows
+        // must not block the current step or reapply that impulse.
+        let mut explicit=input.clone();
+        for (index,(time,dt,start,end)) in [
+            (0.,0.25,k(0,1),k(1,4)),(0.25,0.5,k(1,4),k(3,4)),(0.75,0.25,k(3,4),k(1,1)),
+            (1.,0.25,k(1,1),k(5,4))].into_iter().enumerate(){
+            explicit["time"]=json!(time);explicit["dt"]=json!(dt);
+            explicit["clock"]=json!({"start":start,"end":end,"units":"s"});
+            explicit["forces"]=json!([0.,2.]);
+            let result=super::super::execute(&program,&explicit,&mut b,&c)?;
+            assert_eq!(result["state"],"completed");
+            let solution=&result["solution"];
+            assert_eq!(solution["converged"],true);
+            assert_eq!(solution["integration"]["initialContactImpact"].is_object(),index==2);
+            if index==3{assert!(solution["segmentFrames"].is_null());}
+            explicit["state"]=solution["state"].clone();
+        }
         input["dt"]=json!(1.);input["clock"]=json!({"start":k(0,1),"end":k(1,1),"units":"s"});
         let first=super::super::execute(&program,&input,&mut b,&c)?;
         assert_eq!(first["state"],"yielded");
