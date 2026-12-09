@@ -756,10 +756,11 @@ class ExecutableNativeConstructor:
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
                         native_entries["spatial_plan"]=decoder(prefix+"spatial-motion",mechanical_schema(spatial["mechanical_limits"]),"spatial_plan",
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
+                        viscous_fields=["viscousMetric"] if spatial["mechanics"].get("forceSolve",{}).get("allowMixedInertialViscousMetric") is True else []
                         for operation_kind,key,inputs_,outputs_ in (
                             ("constrained-step","mechanical_step",["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
                                 "inverseMass","massMatrix","stateScale","forceScale","forceUnits","constraints","controlReceipts","trajectory","collisionGeometry","clock",
-                                "initialContactImpact","contactImpactBoundary","discoverContactImpact"],
+                                "initialContactImpact","contactImpactBoundary","discoverContactImpact",*viscous_fields],
                                 ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","constraintGeneralizedImpulse",
                                 "forceVerification","continuousVerification","integration","segmentFrames"]),
                             ("periodic-cycle","mechanical_cycle",["initial","stateScale","fixed","steps"],
@@ -769,7 +770,7 @@ class ExecutableNativeConstructor:
                                 "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries[key],inputs_,outputs_,
                                     nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix","forceUnits","initialContactImpact",
-                                        "contactImpactBoundary","discoverContactImpact","segmentFrames"] if operation_kind=="constrained-step" else [])})
+                                        "contactImpactBoundary","discoverContactImpact","segmentFrames",*viscous_fields] if operation_kind=="constrained-step" else [])})
                         native_entries["mechanical_fluid"]=prefix+"conserved-liquid-channel"
                         fluid_policy=spatial["mechanics"].get("fluid",{"maximumCells":spatial["mechanical_limits"]["coordinates"],
                             "maximumSubsteps":spatial["mechanics"]["continuous"]["maximumIntervals"]})
@@ -860,13 +861,13 @@ class ExecutableNativeConstructor:
                                 native_entries["mechanical_step_stage"]=prefix+"journal-coupled-force-iteration"
                                 step_inputs=["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
                                     "inverseMass","massMatrix","stateScale","forceScale","forceUnits","constraints","controlReceipts",
-                                    "trajectory","collisionGeometry","clock","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier"]
+                                    "trajectory","collisionGeometry","clock","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier",*viscous_fields]
                                 codecs.append({"operation":native_entries["mechanical_step_stage"],"program":{
                                     **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
                                     "operation":"constrained-step-stage","warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
                                     "contract":contract(native_entries["mechanical_step_stage"],step_inputs,
                                         ["state","frontier","solution"],nullable=["forceExpressions","potentialExpression","inverseMass",
-                                            "massMatrix","forceUnits","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier","solution"])})
+                                            "massMatrix","forceUnits","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier","solution",*viscous_fields])})
                             native_entries["spatial_frame_png"]=codec(prefix+"journal-spatial-frame","png",layout="RGBA8")
                             native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
                                 maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],

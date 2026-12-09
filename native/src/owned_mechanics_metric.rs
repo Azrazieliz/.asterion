@@ -35,6 +35,11 @@ fn matrix(value:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         for value in row{b.charge(1,c)?;values.push(real(value)?);}}Ok(values)
 }
 impl Metric{
+    pub(super) fn from_effective_inverse(values:Vec<f64>,b:&mut Budget)->Result<Self>{
+        let n=values.len();
+        b.reserve(bytes(n,8)?)?;
+        Ok(Self{kind:Kind::InverseDiagonal(values),inertial:vec![0.;n],length:n,state_dependent:false})
+    }
     pub fn parse(inputs:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let n=state.coordinates.len();if state.velocity.len()!=n{return Err("E_TYPE: actual kinetic phase-space extent".into());}b.reserve(bytes(n,8)?)?;let mut inertial=vec![0.;n];
         if let Some(source)=super::optional(inputs,"massMatrix"){

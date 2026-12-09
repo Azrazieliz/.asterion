@@ -990,6 +990,9 @@ fn isolation_policy(continuous:&Value)->Result<Option<(usize,usize,usize)>>{
 }
 
 pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if optional(inputs,"viscousMetric").is_some()&&optional(inputs,"discoverContactImpact").is_some(){
+        return Err("E_SCOPE: a discrete viscous constraint metric cannot serve as physical impact inertia".into());
+    }
     let Some(law)=optional(inputs,"discoverContactImpact")else{
         let mut output=integration::step(program,inputs,b,c)?;output["segmentFrames"]=Value::Null;return Ok(output);
     };

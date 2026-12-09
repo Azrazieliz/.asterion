@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_expression.rs"]mod expression;
 #[path="owned_mechanics_metric.rs"]mod metric;
+#[path="owned_mechanics_viscous.rs"]mod viscous;
 #[path="owned_mechanics_step.rs"]mod integration;
 #[path="owned_mechanics_harmonic_seed.rs"]mod harmonic_seed;
 #[path="owned_mechanics_cycle.rs"]mod cycle;

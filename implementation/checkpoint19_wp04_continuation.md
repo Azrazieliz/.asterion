@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current Character scene cooperation batch:
-`8e1afed3b0654126e592a53cc2085889fde000f1`.
+WP04 remains source-open. Latest verified remote checkpoint before the current mixed dynamics batch:
+`30a4c6cf90942f98e2f4cc34335652bb2aa22f7e`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5413,3 +5413,16 @@ renderer endpoint/semantic cloth pixels and a real contradictory
 third-Motion request are checked when the separately authorized
 fixture is available. The wrist-edge perturbation and real case
 enrollment still need separate evidence and execution.
+
+Asterion's native E04 constraint integration now accepts an explicitly
+enrolled mixed inertial/viscous diagonal model. Truly zero-mass
+overdamped coordinates use positive physical drag rather than an
+infinite-mass pin or fabricated inertia; other coordinates retain
+their actual inertial mass. Implicit discrete constraint responses use
+M + dt D, while a separately directed force residual reconstructs
+M delta-v/dt + D v from the original SI parameters. Source-owned force
+trees, actual cloth/contact projection, periodic shooting and native
+force-iteration recovery can use that path. The profile does not
+fabricate inertial impacts on massless coordinates or claim
+continuous force-balance certification. Analytic discrete and genuine
+stage restart/tamper future fixtures were authored, not run.

@@ -250,6 +250,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
     let previous=vector(&inputs["state"]["coordinates"],n,b)?;let original_velocity=vector(&inputs["state"]["velocity"],n,b)?;
+    let viscous=super::viscous::Viscous::read(inputs,program,n,b,c)?;
     let (old_velocity,initial_impact)=if let Some((after,witness))=super::initial_impact::apply(inputs,program,&previous,&original_velocity,b,c)?{
         let released=bytes(original_velocity.capacity(),8)?;drop(original_velocity);b.release(released);
         (after,witness)
@@ -273,9 +274,9 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral});
     }
     admit_prescribed_assignments(&constraints,inputs,program,time,b,c)?;
-    let dependent=super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||
+    let dependent=viscous.is_some()||super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||
         super::optional(inputs,"massMatrix").is_some()||source.iter().any(|constraint|super::optional(constraint,metric::NORMAL_DASHPOT).is_some());
-    let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,damping,b,c)?;
+    let affine_time=if viscous.is_some(){None}else{super::affine_time::ForceLaw::read(inputs,program,n,damping,b,c)?};
     let coupled=dependent&&affine_time.is_none();
     let requires_state_iteration=coupled&&super::optional(inputs,"massMatrix").is_some();
     let ballistic=inputs["signedBallisticFlight"]==true;
@@ -328,13 +329,22 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         if projection_budget==Some(0){break;}
         let start=b.live_bytes;
         let work=(||->Result<ForceWork>{
-            let context=expression::State{coordinates:&guess,velocity:&guess_velocity,time};let kinetic=metric::Metric::parse(inputs,context,program,b,c)?;let source_forces=metric::forces(inputs,context,program,b,c)?;
-            b.reserve(bytes(n,16)?)?;let effective=source_forces.iter().zip(&kinetic.inertial).map(|(f,inertial)|f-inertial).collect::<Vec<_>>();let acceleration=kinetic.inverse(&effective,b,c)?;
+            let context=expression::State{coordinates:&guess,velocity:&guess_velocity,time};
+            let kinetic=if let Some(viscous)=&viscous{viscous.effective(dt,b,c)?}
+                else{metric::Metric::parse(inputs,context,program,b,c)?};
+            let source_forces=metric::forces(inputs,context,program,b,c)?;
+            let acceleration=if viscous.is_some(){Vec::new()}else{
+                b.reserve(bytes(n,16)?)?;
+                let effective=source_forces.iter().zip(&kinetic.inertial).map(|(f,inertial)|f-inertial).collect::<Vec<_>>();
+                kinetic.inverse(&effective,b,c)?
+            };
             let initial_force=if affine_time.is_some(){
                 Some(metric::forces(inputs,expression::State{coordinates:&previous,velocity:&old_velocity,time:start_time},program,b,c)?)
             }else{None};
             let journal=projection_budget.as_mut().map(|remaining|ProjectionJournal{remaining,received:received_projection});
-            let (predicted,exact)=if let (Some(law),Some(initial))=(&affine_time,&initial_force){
+            let (predicted,exact)=if let Some(viscous)=&viscous{
+                (viscous.predict(&kinetic,&old_velocity,&source_forces,dt,b,c)?,None)
+            }else if let (Some(law),Some(initial))=(&affine_time,&initial_force){
                 let start=kinetic.inverse(initial,b,c)?;let jerk=kinetic.inverse(&law.slope,b,c)?;
                 b.reserve(bytes(n,8)?)?;
                 let predicted=(0..n).map(|i|old_velocity[i]+dt*(start[i]+0.5*dt*jerk[i])).collect::<Vec<_>>();
@@ -355,7 +365,10 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
                 ProjectionOutcome::Yielded(value)=>return Ok(ForceWork::Yielded(value)),
             };
             let mut change=0f64;for index in 0..n{b.charge(4,c)?;change=change.max((projection.coordinates[index]-guess[index]).abs()/state_scale[index]).max((projection.velocity[index]-guess_velocity[index]).abs()/state_scale[n+index]);}
-            let(forces,residual,maximum)=same_state_verification(inputs,program,expression::State{coordinates:&projection.coordinates,velocity:&projection.velocity,time},&old_velocity,damping_factor,dt,&projection.impulses,&force_scale,initial_force.as_deref(),b,c)?;
+            let actual=expression::State{coordinates:&projection.coordinates,velocity:&projection.velocity,time};
+            let(forces,residual,maximum)=if let Some(viscous)=&viscous{
+                viscous.observe(inputs,program,actual,&old_velocity,dt,&projection.impulses,&force_scale,b,c)?
+            }else{same_state_verification(inputs,program,actual,&old_velocity,damping_factor,dt,&projection.impulses,&force_scale,initial_force.as_deref(),b,c)?};
             Ok(ForceWork::Complete(projection,forces,residual,maximum,change))
         })()?;
         let (projection,forces,residual,maximum,change)=match work{
@@ -405,15 +418,16 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         "friction":residual.friction.map(|value|json!({"multipliers":value.multiplier,"coneRadius":value.radius,"stationarity":value.stationarity,"complementarity":value.complementarity,"coneViolation":value.cone_violation,"maximumScaledResidual":value.maximum,"basisResidual":value.basis_residual,
             "basisScope":if super::friction::uses_incremental_transport(&constraint.source["friction"]){
                 "actual-world-anchor-increment-projected-into-prescribed-end-tangent"}else{"actual-corrected-state"}}))})).collect::<Vec<_>>();
-    let result=json!({"state":{"coordinates":selected.coordinates,"velocity":selected.velocity,"multipliers":selected.multipliers,"frictionMultipliers":selected.friction},"coordinateUnits":units,
+    let mut result=json!({"state":{"coordinates":selected.coordinates,"velocity":selected.velocity,"multipliers":selected.multipliers,"frictionMultipliers":selected.friction},"coordinateUnits":units,
         "converged":selected.converged&&force_converged&&continuous_converged,"residuals":residuals,"trace":selected.trace.iter().enumerate().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledResidual":maximum})).collect::<Vec<_>>(),
         "constraintVelocityChange":selected.velocity_change,"constraintGeneralizedImpulse":selected.impulses,
         "forceVerification":{"state":if force_converged{"converged"}else{"unresolved"},"evaluatedForces":evaluated_forces,"discreteBalanceResidual":force_residual,"maximumScaledResidual":force_maximum,"maximumScaledStateChange":state_maximum,
             "trace":force_trace.iter().map(|(iteration,force,state)|json!({"iteration":iteration,"maximumScaledForceResidual":force,"maximumScaledStateChange":state})).collect::<Vec<_>>(),"time":time,"residualScale":force_scale,"integrationTruncationErrorBounded":false},
         "continuousVerification":continuous,
-        "integration":{"method":if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
-            "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
+         "integration":{"method":if viscous.is_some(){"mixed-inertial-and-overdamped-implicit-step-with-directed-balance"}else if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
+             "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
+    if let Some(viscous)=&viscous{result["integration"]["viscousMetric"]=viscous.receipt();}
     if staged.is_some(){b.reserve(4096)?;Ok(json!({"state":"completed","frontier":null,"solution":result}))}else{Ok(result)}
 }
 

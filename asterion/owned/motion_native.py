@@ -131,6 +131,10 @@ def mechanical_schema(limits):
         "steps":arr(step,limits["steps"],1),"duration":time,"periodic":{"type":"boolean"},"view":view,
         "parameterEvidence":arr(label,limits["evidence"]),"uncertainty":nonnegative,"unresolved":arr(label,limits["evidence"]),
         **cooperation_schema(limits)})
+    schema["properties"]["viscousMetric"]={"oneOf":[{"type":"null"},object_schema({
+        "schema":{"const":"asterion.native-mixed-inertial-viscous-metric/1"},
+        "diagonalMassKg":arr(nonnegative,limits["coordinates"],1),
+        "diagonalDragKgPerSecond":arr(nonnegative,limits["coordinates"],1)})]}
     schema["properties"]["liquidChannel"]=object_schema({
         "schema":{"const":"asterion.native-conserved-shallow-liquid-channel/1"},
         "boundary":{"enum":["periodic","reflecting"]},"component":label,"verticalAxis":{**integer_,"maximum":2},"initialState":arr({"oneOf":[vector(3),vector(4)]},limits["coordinates"],3),
@@ -256,6 +260,7 @@ def equation_functions(namespace,plan,entries):
 def realization_functions(namespace,plan,entries):
     from .construction_native import kind_is
     functions={}
+    allows_viscous=plan["spatial_profile"].get("mechanics",{}).get("forceSolve",{}).get("allowMixedInertialViscousMetric") is True
     motion,scene=var("motion"),var("scene")
     binding=var("binding")
     table=branch(compare("eq",get(binding,"/kind"),const("component")),get(scene,"/components"),get(scene,"/joints"))
@@ -304,8 +309,16 @@ def realization_functions(namespace,plan,entries):
             const(True)),const(True),"one-shot-contact-impulses-cannot-enter-periodic-shooting")),
         ("complete_clock",require(and_(compare("le",var("last_time"),get(motion,"/duration")),compare("ge",var("last_time"),get(motion,"/duration"))),const(True),"mechanical-steps-cover-actual-duration")),
         ("pending",require(compare("eq",length(get(motion,"/unresolved")),const(0)),const(True),"unresolved-motion-equations-require-correction")),
-        ("metric_authority",require(compare("ne",compare("eq",get(motion,"/massMatrix",None),const(None)),compare("eq",get(motion,"/inverseMass",None),const(None))),const(True),"one-actual-kinetic-metric-authority")),
-        ("mass",branch(compare("eq",get(motion,"/massMatrix",None),const(None)),call("motion.mass",get(motion,"/inverseMass"),var("extent")),const(None))),
+        ("viscous",get(motion,"/viscousMetric",None)),
+        ("metric_authority",require(branch(compare("eq",var("viscous"),const(None)),
+            compare("ne",compare("eq",get(motion,"/massMatrix",None),const(None)),compare("eq",get(motion,"/inverseMass",None),const(None))),
+            and_(const(allows_viscous),compare("eq",get(motion,"/massMatrix",None),const(None)),
+                compare("eq",get(motion,"/inverseMass",None),const(None)),
+                compare("eq",length(get(var("viscous"),"/diagonalMassKg")),var("extent")),
+                compare("eq",length(get(var("viscous"),"/diagonalDragKgPerSecond")),var("extent")))),
+            const(True),"one-actual-kinetic-or-overdamped-metric-authority")),
+        ("mass",branch(and_(compare("eq",var("viscous"),const(None)),compare("eq",get(motion,"/massMatrix",None),const(None))),
+            call("motion.mass",get(motion,"/inverseMass"),var("extent")),const(None))),
         ("physics",branch(kind_is(get(motion,"/surfacePhysics"),"array"),{"op":"object","entries":map_(get(motion,"/surfacePhysics"),"surface",array(get(var("surface"),"/id"),var("surface")))},get(motion,"/surfacePhysics"))),
         ("interpolation",require(compare("in",get(motion,"/trajectory/interpolation"),const(["linear","cubic-hermite"])),const(True),"actual-retained-coordinate-interpolation")),
     ],merge(motion,record(inverseMass=var("mass"),surfacePhysics=var("physics")))))
@@ -348,7 +361,8 @@ def realization_functions(namespace,plan,entries):
                 compare("le",length(var("all")),const(plan["spatial_profile"]["mechanical_limits"]["constraints"]))),
                 var("all"),"actual-native-mechanical-and-action-constraint-grant")),
         controlReceipts=var("controls"),trajectory=get(motion,"/trajectory"),collisionGeometry=get(motion,"/collisionGeometry"),
-        clock=record(start=var("previous_time"),end=time,units=const("s")))))
+        clock=record(start=var("previous_time"),end=time,units=const("s")),
+        **({"viscousMetric":get(motion,"/viscousMetric",None)} if allows_viscous else {}))))
     schedule=fold(get(motion,"/steps"),"step",record(time=const({"numerator":0,"denominator":1}),steps=const([])),bind([
         ("definition",call("motion.step-definition",motion,step,get(var("acc"),"/time"),var("sources"),var("receiver"))),
     ],record(time=time,steps=concat(get(var("acc"),"/steps"),array(var("definition"))))))
