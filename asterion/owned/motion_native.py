@@ -564,6 +564,18 @@ def realization_functions(namespace,plan,entries):
     functions["motion.binding"] = function(["scene","binding"],bind([
         ("object",at(require(compare("eq",length(selected),const(1)),selected,"mechanical-binding-actual-scene-identity"),const(0))),
     ],require(branch(compare("eq",get(binding,"/kind"),const("component")),part_check,joint_check),binding,"native-mechanical-coordinate-frame")))
+    # Pressure has its own finite, calibrated diaphragm inertia and the
+    # original fluid inertance. It neither needs nor consumes an XPBD mass
+    # basis. Refuse such competing authored data instead of ignoring it.
+    pressure=compare("eq",get(motion,"/liquidChannel/schema",None),const("asterion.native-small-signal-environment-pressure/1"))
+    no_generic_mass=and_(compare("eq",get(motion,"/inverseMass",None),const(None)),
+        compare("eq",get(motion,"/massMatrix",None),const(None)))
+    no_viscous_mass=compare("eq",var("viscous"),const(None))
+    generic_metric_authority=branch(compare("eq",var("viscous"),const(None)),
+        compare("ne",compare("eq",get(motion,"/massMatrix",None),const(None)),compare("eq",get(motion,"/inverseMass",None),const(None))),
+        and_(const(allows_viscous),no_generic_mass,
+            compare("eq",length(get(var("viscous"),"/diagonalMassKg")),var("extent")),
+            compare("eq",length(get(var("viscous"),"/diagonalDragKgPerSecond")),var("extent"))))
     functions["motion.validate"] = function(["scene","motion"],bind([
         ("bindings",map_(get(motion,"/bindings"),"binding",call("motion.binding",scene,binding))),
         ("distinct",require(compare("eq",length({"op":"unique","value":map_(var("bindings"),"binding",call("surface.binding-normalized",binding))}),length(var("bindings"))),const(True),"one-native-binding-per-coordinate")),
@@ -582,14 +594,9 @@ def realization_functions(namespace,plan,entries):
         ("complete_clock",require(and_(compare("le",var("last_time"),get(motion,"/duration")),compare("ge",var("last_time"),get(motion,"/duration"))),const(True),"mechanical-steps-cover-actual-duration")),
         ("pending",require(compare("eq",length(get(motion,"/unresolved")),const(0)),const(True),"unresolved-motion-equations-require-correction")),
         ("viscous",get(motion,"/viscousMetric",None)),
-        ("metric_authority",require(branch(compare("eq",var("viscous"),const(None)),
-            compare("ne",compare("eq",get(motion,"/massMatrix",None),const(None)),compare("eq",get(motion,"/inverseMass",None),const(None))),
-            and_(const(allows_viscous),compare("eq",get(motion,"/massMatrix",None),const(None)),
-                compare("eq",get(motion,"/inverseMass",None),const(None)),
-                compare("eq",length(get(var("viscous"),"/diagonalMassKg")),var("extent")),
-                compare("eq",length(get(var("viscous"),"/diagonalDragKgPerSecond")),var("extent")))),
-            const(True),"one-actual-kinetic-or-overdamped-metric-authority")),
-        ("mass",branch(and_(compare("eq",var("viscous"),const(None)),compare("eq",get(motion,"/massMatrix",None),const(None))),
+        ("metric_authority",require(branch(pressure,and_(no_generic_mass,no_viscous_mass),generic_metric_authority),
+            const(True),"one-actual-kinetic-overdamped-or-native-pressure-inertial-authority")),
+        ("mass",branch(and_(compare("eq",pressure,const(False)),no_viscous_mass,compare("eq",get(motion,"/massMatrix",None),const(None))),
             call("motion.mass",get(motion,"/inverseMass"),var("extent")),const(None))),
         ("physics",branch(kind_is(get(motion,"/surfacePhysics"),"array"),{"op":"object","entries":map_(get(motion,"/surfacePhysics"),"surface",array(get(var("surface"),"/id"),var("surface")))},get(motion,"/surfacePhysics"))),
         ("interpolation",require(compare("in",get(motion,"/trajectory/interpolation"),const(["linear","cubic-hermite"])),const(True),"actual-retained-coordinate-interpolation")),

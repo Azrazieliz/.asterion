@@ -997,6 +997,81 @@ mod authored_fixtures{
         program["fluid"]["environmentPressurePolicy"]["midpointReplayPolicy"]["maximumSegments"]=json!(7);
         assert!(super::super::animate(&program,&source,&mut b,&c).is_err());
     }
+    #[test]
+    fn solved_pressure_cubic_midpoint_plays_in_the_native_renderer_and_reopened_standard_glb(){
+        use crate::scene_asset::{self,NativeAsset,NativeView,RenderBudget};
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<30);
+        let mut input=source();
+        input["trajectory"]["interpolation"]=json!("cubic-hermite");
+        input["channel"]["cells"][1]["initialPressurePascals"]=json!(0.05);
+        input["collisionGeometry"]["jointEnvelopes"]=json!([]);
+        let mut program=grant();
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("conserved-liquid-channel");
+        program["fluid"]["environmentPressurePolicy"]["midpointReplayPolicy"]=json!({"schema":REPLAY,
+            "maximumSegments":32,"maximumMidpointPositionDefectMetres":1e-12,"maximumMidpointSpeedDefectMetresPerSecond":1e-10});
+        let solved=crate::owned_mechanics::execute(&program,&input,&mut b,&c).unwrap();
+        // Use the same retained frames/fields that the ordinary E04
+        // motion.flatten-solver-frames and motion.timeline operations consume.
+        let pieces=solved["frames"].as_array().unwrap().iter()
+            .flat_map(|outer|outer["segmentFrames"].as_array().unwrap()).cloned().collect::<Vec<_>>();
+        let mut keys=vec![input["times"][0].clone()];let mut states=vec![solved["initial"].clone()];let mut segments=Vec::new();
+        for piece in &pieces{
+            let basis=&piece["integration"];
+            keys.push(basis["sourceClock"]["end"].clone());states.push(piece["state"].clone());
+            segments.push(json!({"sourceClock":basis["sourceClock"],"startTime":basis["startTime"],"dt":basis["dt"]}));
+        }
+        let vertices=states[0]["coordinates"].as_array().unwrap().chunks_exact(3).collect::<Vec<_>>();
+        let mut scene=json!({"frame":"world","units":"m","matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "componentCoordinates":"bind-world","joints":[],"inverse_bind_matrices":[],
+            "components":[{"id":"membrane","vertices":vertices,"triangles":[[0,1,2],[0,2,3]],"material":0}],
+            "materials":[{"id":"surface","base_color":[0.7,0.3,0.2,1.],"metallic":0.,"roughness":0.6}],
+            "timeline":{"duration":keys.last().unwrap(),"times":keys,"channels":[],"cloth":[],"periodic":false,
+                "units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"timeUnit":"s","encoding":"rational",
+                "coordinatePath":{"schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
+                    "bindings":input["bindings"],"states":states,"segments":segments}}});
+        let geometry=&input["collisionGeometry"];
+        let witness=crate::owned_mechanics::pose_binding::verify_continuous_binding(&scene["timeline"],&json!(pieces),geometry,&mut b,&c).unwrap();
+        let segment_count=usize::try_from(witness["segments"].as_u64().unwrap()).unwrap();
+        assert_eq!(segment_count,16);
+        scene["timeline"]["coordinateProofBinding"]=witness;
+        let track=&scene["timeline"]["coordinatePath"];
+        let q=|key:usize,name:&str|real(&track["states"][key][name][0]).unwrap();
+        let time=13./128.;
+        let dt=1./64.;
+        let expected_x=q(6,"coordinates")+(dt/2.)*q(6,"velocity")+(dt/8.)*(q(7,"velocity")-q(6,"velocity"));
+        assert!(expected_x>2.00001);
+        let view=json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[4.,0.5,0.5],"target":[2.,0.5,0.5],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":50.},
+            "lighting":{"ambient":[0.1,0.1,0.1],"directional":[{"direction":[1.,0.,0.],"radiance":[1.,1.,1.]}],
+                "exposure":1.,"toneMap":"linear"}});
+        let render_budget=RenderBudget::default();
+        let mut work=0;
+        let bind=json!({"maximumExpressionNodes":16,"maximumExpressionDepth":4,"absoluteMetres":1e-5,"relative":4e-6});
+        let rendered=scene_asset::rasterize_native_scene_bound(&scene,&view,48,48,&render_budget,
+            &|_,_,_|Err("E_EVIDENCE: fixture has no exterior resources".into()),&c,&mut work,Some((geometry,&bind))).unwrap();
+        assert_eq!(rendered.metadata["collisionPositionBinding"]["state"],"observed-agreement");
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"media","optionalMechanicalExport":true});
+        let artifact=crate::owned_codec::encode(&codec,&json!({"media":scene}),&mut b,&c).unwrap();
+        assert_eq!(artifact["state"],"available");
+        let bounds=&artifact["status"]["morphShading"]["componentBounds"][0];
+        assert_eq!(bounds["decodedGeometryUnresolvedVertexSegments"],0);
+        assert_eq!(bounds["decodedGeometryBoundedVertexSegments"],segment_count*4);
+        let raw=artifact["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter()
+            .map(|v|u8::try_from(v.as_u64().unwrap()).unwrap()).collect::<Vec<_>>();
+        let decoded=gltf::Gltf::from_slice(&raw).unwrap();
+        let animation=decoded.animations().next().unwrap();
+        assert_eq!(animation.channels().next().unwrap().sampler().interpolation(),gltf::animation::Interpolation::CubicSpline);
+        let portable=NativeAsset::load(&raw,&Value::Null,json!({}),&render_budget,&c).unwrap()
+            .render(48,48,&NativeView::from_value(&view).unwrap(),&render_budget,&c).unwrap();
+        let pixel=24*48+24;
+        assert_ne!(rendered.face_ids[pixel],u32::MAX);
+        assert_ne!(portable.face_ids()[pixel],u32::MAX);
+        assert!((f64::from(rendered.depth[pixel])-(4.-expected_x)).abs()<4e-6);
+        assert!((f64::from(portable.depth()[pixel])-(4.-expected_x)).abs()<4e-6);
+    }
 
     #[test]
     fn original_moving_partition_couples_two_heterogeneous_pressure_reservoirs(){
