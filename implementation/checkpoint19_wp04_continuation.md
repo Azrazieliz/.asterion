@@ -3969,3 +3969,12 @@ checks protected anchors between frames. It rebinds the delivered
 native artwork frame to the actual original bytes and extent instead
 of expecting a literal frame label. A counterfixture detects a fold
 between individually valid endpoints. The fixture is authored only.
+
+### Measured irregular E03 edges need not have four neighbors
+
+An explicit open-sheet profile admits one-sided normal estimates
+from actual visible neighbors when centered support is unavailable.
+It requires a calibrated signal margin at each one-sided tangent,
+and never bridges a depth jump or treats inferred depth as a new
+measured edge. Conventional first-hit, free-space and decoded
+geometry observations still own acceptance.

@@ -63,9 +63,15 @@ fn original_depth_pixels_are_backprojected_and_their_real_normal_uncertainty_ret
         "sourceGroup":"independent-physical-acquisition","measurementState":"source-asserted-measured","width":7,"height":7,
         "projection":[[4.,0.,3.,0.],[0.,4.,3.,0.],[0.,0.,1.,0.]],"calibration":{"scope":"mathematical source fixture"},
         "depth":depths,"sigma":vec![0.001;49],"valid":vec![true;49],"confidence":vec![1.;49],"freeDepth":vec![Value::Null;49]}});
-    let rows=evidence(&json!([0]),&json!([source]),Domain{origin:[-1.;3],size:2.},&p,&mut budget(),&AtomicBool::new(false))?;
+    let rows=evidence(&json!([0]),&json!([source]),Domain{origin:[-1.;3],size:2.},&p,None,&mut budget(),&AtomicBool::new(false))?;
     let measured=rows.samples.iter().find(|s|s.pixel==25).unwrap();assert!(norm(sub(measured.point,[0.6,0.5,0.9]))<1e-12);assert!(measured.normal[2]< -0.99);
-    assert_eq!(rows.reports[0]["state"],"source-asserted-measured");assert!(rows.reports[0]["sourceAuthority"].as_str().unwrap().contains("not a canonical fact"));Ok(())
+    assert_eq!(rows.reports[0]["state"],"source-asserted-measured");assert!(rows.reports[0]["sourceAuthority"].as_str().unwrap().contains("not a canonical fact"));
+    assert!(rows.samples.iter().all(|s|s.pixel!=48));
+    let with_edge=evidence(&json!([0]),&json!([source]),Domain{origin:[-1.;3],size:2.},&p,Some(4.),
+        &mut budget(),&AtomicBool::new(false))?;
+    assert!(with_edge.samples.iter().any(|s|s.pixel==48&&s.normal[2]< -0.99));
+    assert!(with_edge.reports[0]["oneSidedMeasuredNormals"].as_u64().unwrap()>0);
+    Ok(())
 }
 
 #[test]

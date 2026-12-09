@@ -88,7 +88,7 @@ fn inverse(a:[Point;3],p:&Policy)->Result<[Point;3]>{let s=a.iter().flat_map(|r|
 }
 fn mul(a:[Point;3],x:Point)->Point{a.map(|r|dot(r,x))}
 
-fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
+fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,one_sided_signal:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
     let selected=array(selected)?;let sources=array(sources)?;if selected.is_empty()||selected.len()>p.sources||sources.len()>p.sources{return Err("E_EVIDENCE: bounded original depth source set".into());}
     let mut used=BTreeSet::new();let mut hashes=BTreeSet::new();let mut groups=BTreeMap::<String,bool>::new();let mut samples=Vec::new();let mut rays=Vec::new();let mut reports=Vec::new();let mut pixels_total=0usize;
     for id in selected{b.charge(1,c)?;let id=count(id)?;if !used.insert(id){return Err("E_EVIDENCE: duplicate source in a solid fit".into());}
@@ -123,20 +123,58 @@ fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,b:&mut Budget
             }
         }
         let begin=samples.len();
-        for y in 1..height-1{for x in 1..width-1{b.charge(96,c)?;let i=y*width+x;
-            let Some(point)=points[i]else{continue};let neighbors=[i-1,i+1,i-width,i+width];
-            let Some(values)=neighbors.iter().map(|i|points[*i]).collect::<Option<Vec<_>>>()else{*rejected.entry("missing-normal-neighborhood".into()).or_default()+=1;continue;};
-            let center=real(&depth[i])?;if neighbors.iter().any(|j|depth[*j].as_f64().is_none_or(|z|(z-center).abs()>p.max_depth_jump*center)){
-                *rejected.entry("depth-edge-normal-uncertainty".into()).or_default()+=1;continue;}
-            let du=scale(sub(values[1],values[0]),0.5);let dv=scale(sub(values[3],values[2]),0.5);let mut normal=cross(du,dv);let area=norm(normal);
+        let signal=one_sided_signal.filter(|_|state=="source-asserted-measured");
+        let mut asymmetric=0usize;
+        let outer=usize::from(signal.is_none());
+        for y in outer..height-outer{for x in outer..width-outer{
+            b.charge(96,c)?;let i=y*width+x;
+            let Some(point)=points[i]else{continue;};
+            let center=real(&depth[i])?;
+            let allowed=|other:usize|depth[other].as_f64().is_some_and(|z|(z-center).abs()<=p.max_depth_jump*center);
+            let sides=[
+                [x.checked_sub(1).map(|z|y*width+z),(x+1<width).then(||i+1)],
+                [y.checked_sub(1).map(|z|z*width+x),(y+1<height).then(||i+width)],
+            ];
+            let mut neighbors_absent=false;let mut jumps=false;let mut weak=false;
+            let mut tangent=[[0.;3];2];let mut used_asymmetric=false;
+            for (axis,[left,right]) in sides.into_iter().enumerate(){
+                let before=left.and_then(|index|points[index].map(|point|(index,point)));
+                let after=right.and_then(|index|points[index].map(|point|(index,point)));
+                neighbors_absent|=before.is_none()||after.is_none();
+                jumps|=before.is_some_and(|(native,_)|!allowed(native))||after.is_some_and(|(native,_)|!allowed(native));
+                let first=before.filter(|(native,_)|allowed(*native));
+                let second=after.filter(|(native,_)|allowed(*native));
+                tangent[axis]=match (first,second,signal){
+                    (Some((_,a)),Some((_,z)),_)=>scale(sub(z,a),0.5),
+                    (Some((native,a)),None,Some(floor))=>{
+                        let delta=sub(point,a);let sigma=uncertainties[i]+uncertainties[native];
+                        if norm(delta)<=floor*sigma{weak=true;}
+                        used_asymmetric=true;delta
+                    },
+                    (None,Some((native,z)),Some(floor))=>{
+                        let delta=sub(z,point);let sigma=uncertainties[i]+uncertainties[native];
+                        if norm(delta)<=floor*sigma{weak=true;}
+                        used_asymmetric=true;delta
+                    },
+                    _=>{weak=true;[0.;3]},
+                };
+            }
+            if weak{
+                let reason=if jumps{"depth-edge-normal-uncertainty"}else if used_asymmetric{"one-sided-tangent-below-source-uncertainty"}
+                    else if neighbors_absent{"missing-normal-neighborhood"}else{"unresolved-source-tangent"};
+                *rejected.entry(reason.into()).or_default()+=1;continue;
+            }
+            let [du,dv]=tangent;let mut normal=cross(du,dv);let area=norm(normal);
             if !area.is_finite()||area<=p.min_area{*rejected.entry("unresolved-local-surface-area".into()).or_default()+=1;continue;}normal=scale(normal,1./area);
             let direction=sub(local_origin,point);let distance=norm(direction);if distance==0.||!distance.is_finite(){return Err("E_CAMERA: surface at the depth camera center".into());}
             let facing=dot(normal,scale(direction,1./distance));if facing<0.{normal=scale(normal,-1.);}if facing.abs()<p.min_normal{*rejected.entry("grazing-normal-support".into()).or_default()+=1;continue;}
+            if used_asymmetric{asymmetric+=1;}
             samples.push(Sample{point,normal,area,sigma:uncertainties[i],weight:probabilities[i],source:id,pixel:i,heldout});
             if samples.len()>p.samples{return Err("E_LIMIT: complete oriented source sample set".into());}
         }}
         reports.push(json!({"source":id,"handle":source["handle"],"resourcePin":source["resourcePin"],"sha256":hash,"sourceGroup":group,"frame":frame,"state":state,
-            "partition":if heldout{"heldout"}else{"fit"},"width":width,"height":height,"orientedSamples":samples.len()-begin,"rejected":rejected,
+            "partition":if heldout{"heldout"}else{"fit"},"width":width,"height":height,"orientedSamples":samples.len()-begin,
+            "oneSidedMeasuredNormals":asymmetric,"rejected":rejected,
             "camera":v["projection"],"calibrationSource":{"sha256":hash,"pointer":"/calibration"},"sourceAuthority":"asserted original depth/calibration retained; not a canonical fact"}));
     }
     let fitting=samples.iter().filter(|s|!s.heldout).count();if fitting<p.minimum_fit||samples.len()-fitting<p.minimum_heldout{return Err("E_EVIDENCE: actual independent depth support is below its declared requirement".into());}
@@ -209,7 +247,11 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             let open=row["mode"]=="open-depth-patch";
             if !open&&!row["mode"].is_null(){return Err("E_TYPE: actual supported depth reconstruction mode".into());}
             let domain=Domain::read(&row["domain"])?;let role=label(&row["surfaceRole"],&p)?;
-            let evidence=evidence(&row["depthSources"],sources,domain,&remaining,b,c)?;
+            let one_sided=row.get("oneSidedMeasuredNormals").filter(|v|!v.is_null()).map(|spec|{
+                if !open{return Err("E_SCOPE: one-sided measured normals only apply to explicitly registered open-sheet geometry".into());}
+                positive(&spec["minimumTangentSignalSigma"])
+            }).transpose()?;
+            let evidence=evidence(&row["depthSources"],sources,domain,&remaining,one_sided,b,c)?;
             for source in array(&row["depthSources"])?{consumed.insert(count(source)?);}
             if evidence.reports[0]["frame"]!=asset["frame"]{return Err("E_FRAME: original depth and native asset frames require an explicit transformation".into());}
             let (mut extracted,details)=if open{
