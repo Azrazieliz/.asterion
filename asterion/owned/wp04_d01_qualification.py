@@ -155,7 +155,8 @@ def compile_d01_qualification(*,sources,clip_attachment,draw_settings,cropped_pr
                 "expectedStudyPath":calibration["studyPath"],"expectedFeature":character["feature"],"signedPaintScope":paint_scope}
     checks={
         "held_out_geometry":[_assert("/nativeOriginalTriangle","equal",truth="/calibration/restTriangle"),
-                             _assert("/leftTempleSourceVerified","equal",literal=True)],
+                             _assert("/actualReadAnatomicalMark","equal",literal="m4"),
+                             _assert("/actualReadMarkLocalOrientation","equal",literal="positive")],
         "independent_plates":[_assert("/actualIndependentStudyPath","equal",truth="/expectedStudyPath"),
                               _assert("/actualStudyCorrespondenceFeature","equal",truth="/expectedFeature")],
         "orientation":[_assert("/actualCropOcclusion","equal",literal=True),
@@ -287,6 +288,8 @@ def observe_d01_enrollment(native,records,report,enrollment,budget):
     padding_distance=None
     color_removal=None
     native_side=None
+    observed_operations={}
+    projected_triangles={}
     for kind,calibration in (("visible","camera"),("cropped","croppedCamera")):
         name=kind+"-png"
         result=steps[kind]["result"]
@@ -309,8 +312,9 @@ def observe_d01_enrollment(native,records,report,enrollment,budget):
             if op=="get" and (row.get("object")!=character["feature"] or row.get("selector")!="/payload"):
                 _fail("raster marking source did not read the actual signed selected feature payload")
             operations.add(op)
-        if operations!=exact_ops:
+        if (operations!=exact_ops or any(op is None for op in operations)):
             _fail("E01 did not actually consume its bound K01 geometry, deform, correspondence and signed mark closures")
+        observed_operations[kind]=sorted(operations)
         rendered=records[name]
         frame=_frame(rendered,kind,expected_artifact)
         attribution=exact_pointer(result,ATTR)
@@ -336,7 +340,17 @@ def observe_d01_enrollment(native,records,report,enrollment,budget):
         q=[dot(row,(*world,Fraction(1))) for row in matrix]
         if not q[2]>0 or any(abs(actual-q[i]/q[2])>Fraction(".00001") for i,actual in enumerate(actual_pixel)):
             _fail("reopened native camera and independent calibrated physical camera disagree")
+        corners=[_viewport(actual_camera,corner) for corner in face_points]
+        projected_triangles[kind]=[list(map(float,corner)) for corner in corners]
         if kind=="visible":
+            # Make the independently checked raster pixel belong to the
+            # authored triangle interior, not an unrelated same-colour point.
+            pixel=tuple(map(Fraction,report["actualVisiblePixel"]))
+            def cross(a,b,c):
+                return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
+            wedges=[cross(corners[index],corners[(index+1)%3],pixel) for index in range(3)]
+            if not (all(x>0 for x in wedges) or all(x<0 for x in wedges)):
+                _fail("actual E01 conventional pixel must lie inside the authored oriented projected Character face")
             if (list(map(round,actual_pixel))!=report["actualVisiblePixel"] or attribution.get("sameBuffersUsedForFeatureAndSkin") is not True
                     or attribution.get("independentlyDecodedPngSha256")!=rendered["sha256"]
                     or attribution.get("withoutOwnedFragment")==report["actualPaletteRGBA"]):
@@ -346,8 +360,6 @@ def observe_d01_enrollment(native,records,report,enrollment,budget):
             native_side=attribution["sourceAnatomicalSide"]
         else:
             width,height=frame["width"],frame["height"]
-            x,y=actual_pixel
-            corners=[_viewport(actual_camera,corner) for corner in face_points]
             # Require the admitted whole triangular stroke footprint to miss
             # one viewport halfspace for this isolated crop witness.
             distance=max(-max(v[0] for v in corners),min(v[0] for v in corners)-width,
@@ -355,7 +367,11 @@ def observe_d01_enrollment(native,records,report,enrollment,budget):
             if distance<1 or attribution.get("pixel") is not None or records["visible-png"]["sha256"]==rendered["sha256"]:
                 _fail("the actual changed conventional output must crop rather than silently mirror or erase the marking")
             padding_distance=float(distance)
-    return report|{"actualObservedAuthorityPins":pins,"actualRecordedScopedOperations":sorted(exact_ops),
+    return report|{"actualObservedAuthorityPins":pins,"actualRecordedScopedOperations":observed_operations["visible"],
+                   "actualCroppedScopedOperations":observed_operations["cropped"],
+                   "actualIndependentProjectedTriangles":projected_triangles,
+                   "actualReadAnatomicalMark":mark["value"]["canonicalLabel"],
+                   "actualReadMarkLocalOrientation":mark["value"]["orientation"],
                    "actualVisibleOnSourceAnatomicalSide":native_side,"actualCroppedAnchorOutsideByPixels":padding_distance,
                    "actualCounterfactualWithoutK01FragmentRGBA":color_removal,
                    "actualReopenedPaintScope":mark["value"]["paintScope"],

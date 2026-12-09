@@ -1,6 +1,7 @@
 """Authored future native D01 enrollment and held-out candidate trial."""
 from copy import deepcopy
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -21,6 +22,27 @@ from asterion.owned.wp04_d01_qualification import (
 )
 
 
+def _ordinary_projective_fixture():
+    # The canonical posed triangle lies in the world x=.07 plane. Looking
+    # along -X rather than Z is essential; Z would collapse the face to a line.
+    constant=lambda x:{"constant":x}
+    def vector(values):
+        return [constant(x) for x in values]
+    camera={"projection":"orthographic","origin":vector((1.,0.,0.)),"rotation":vector((0.,-math.pi/2,0.)),
+        "focalPixels":constant(1000.),"pixelsPerUnit":constant(1000.),"principalPoint":vector((128.,224.)),
+        "near":.1,"far":5.}
+    # Independent existing 2D content keeps the ordinary scene usable while
+    # the explicit K01 clip contributes its actual anchored fragment.
+    rule={"id":"static-background-line","role":"annotation","feature":None,"space":"independent-planar",
+          "commands":[{"op":"move","point":vector((12.,200.))},{"op":"line","point":vector((42.,207.))}],
+          "fill":[0.,0.,0.,0.],"strokeColor":[.15,.22,.35,1.],"width":2.,"closed":False,"layer":0}
+    native={"camera":camera,"parameters":[],"joints":[],"patches":[],"materials":[],"lights":[],"curves":[rule],
+            "constraints":[],"background":[0.,0.,0.,0.],"purpose":"D01 independently authorized native projection"}
+    visible=[[0,0,1000,128],[0,-1000,0,224],[0,0,0,1]]
+    cropped=[[0,0,1000,-128],[0,-1000,0,224],[0,0,0,1]]
+    return native,visible,cropped
+
+
 def _recipe():
     owner="b54231ac-5e08-4ce4-9632-0284b56784b5"
     artist="cc526eb6-3211-4d34-a1cf-e8ffda40cbfe"
@@ -31,14 +53,14 @@ def _recipe():
               "operation":"produce/drawing/edition","mechanism":artist+":3956abab-6308-4c8c-89c9-3e230aba4df3"}
     readers={f"{kind}-png":{"mediaTypes":["image/png"],"maximumBytes":1<<20,"maximumFrames":1,"maximumPixels":512*512}
              for kind in ("visible","cropped")}
+    native,visible,cropped=_ordinary_projective_fixture()
     calibrate={"frame":"drawing-world","restTriangle":0,"studyPath":"m4-path","studyPointPixels":[80,40],
         "studyTolerancePixels":.02,"palette":"violet/1","rgba":[80,40,120,255],
         "transforms":[[[0,0,1,.05],[0,1,0,0],[-1,0,0,0],[0,0,0,1]]],
-        "maximumErrorMetres":1e-8,"camera":[[80,0,32,0],[0,-80,32,0],[0,0,1,0]],
-        "croppedCamera":[[80,0,-500,0],[0,-80,32,0],[0,0,1,0]]}
+        "maximumErrorMetres":1e-8,"camera":visible,"croppedCamera":cropped}
     return dict(sources={"character":source,"artwork":receiver},draw_settings={"instruction":"Draw this Character in the requested pose.",
-            "seed":5,"nativeDrawing":{"camera":{"principalPoint":[{"constant":32},{"constant":32}]}}},
-        cropped_principal_point=[-500,32],calibration=calibrate,readers=readers,
+            "seed":5,"nativeDrawing":native},
+        cropped_principal_point=[-128,224],calibration=calibrate,readers=readers,
         clip_attachment={"method":"clipAttach","namespace":owner,"revision":source["revision"],
                          "manifestChunk":source["signedManifestChunk"],"policy":{"activeLease":source["lease"]}},
         equation_tolerances={"anchor_metres":1e-9,"posed_anchor_metres":1e-9},export_policy={},max_input_bytes=2<<20)
@@ -81,7 +103,13 @@ def test_actual_d01_signed_ordinary_e01_production_and_independent_native_instru
         raise OwnedFault("execution_not_authorized","Actual D01 native verification belongs to the later authorized qualification phase.")
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
-    compiled=compile_d01_qualification(**case["recipe"])
+    recipe=deepcopy(case["recipe"])
+    if case.get("useAuthoredStandardProjection") is True:
+        native,visible,cropped=_ordinary_projective_fixture()
+        recipe["draw_settings"]={**recipe["draw_settings"],"nativeDrawing":native}
+        recipe["calibration"].update(camera=visible,croppedCamera=cropped)
+        recipe["cropped_principal_point"]=[-128,224]
+    compiled=compile_d01_qualification(**recipe)
     evaluator=case["instrumentFile"]
     original=case["files"]
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-d01-") as directory, library.open(
