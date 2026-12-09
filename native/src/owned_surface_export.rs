@@ -146,7 +146,7 @@ fn corrective_fields(component:&Value,part:&Value,source:&mut Value,b:&mut Budge
     let targets=array(&part["morphTargets"])?;
     let weights=array(&part["morphWeights"])?;
     let ids=array(&component["topologyVertices"])?;
-    if originals.is_empty()||originals.len()>8||targets.len()!=originals.len()||
+    if originals.is_empty()||originals.len()>crate::owned_skin::cap_corrective::MAX_BASIS_TERMS||targets.len()!=originals.len()||
         weights.len()!=targets.len()||weights.iter().any(|w|w.as_f64()!=Some(0.)){
         return Err("E_EXPORT: exact corrective morph basis/default weights changed".into());
     }

@@ -131,8 +131,10 @@ impl Path<'_>{
         if let Some(field)=self.corrective{
             b.reserve(u64::try_from(field.drivers.len())?*64)?;
             for driver in &field.drivers{
-                let joint=self.joints.get(driver.joint).ok_or("E_BINDING: actual corrective joint path")?;
-                correction.push(driver.range(joint.t0,joint.t1,u,b,c)?);
+                correction.push(driver.range(|id|{
+                    let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective joint path")?;
+                    Ok((joint.t0,joint.t1))
+                },u,b,c)?);
             }
         }
         let mut points=Vec::new();points.try_reserve_exact(self.rest.len())?;
