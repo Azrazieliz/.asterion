@@ -927,7 +927,9 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
         for record in rest_bundle["captures"].as_array().ok_or("E_EVIDENCE: actual enrolled rest appearance originals")?{
             capture_pins(record,&mut occupied,b,c)?;
         }
-        if !direct{
+        if direct{
+            insert(&mut occupied,&rest_policy["fitFieldEvidenceRoot"],b,c)?;
+        }else{
             let field=&rest_bundle["retainedField"];
             insert(&mut occupied,&field["evidenceRoot"],b,c)?;
             if let Some(rows)=field.pointer("/captureProvenance/previousBareBodyVerificationPins").and_then(Value::as_array){
@@ -967,8 +969,8 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
                 return Err("E_INTEGRITY: actual retained diffuse ordered Bernstein basis".into());
             }
         }}
-        let mut charts=(0..face_count).map(|_|None).collect::<Vec<_>>();
         b.reserve(u64::try_from(face_count)?.checked_mul(256).ok_or("E_LIMIT: actual rest and posed material chart bank")?)?;
+        let mut charts=(0..face_count).map(|_|None).collect::<Vec<_>>();
         if direct{
             let rows=field["texture"]["charts"].as_array().filter(|v|v.len()==face_count)
                 .ok_or("E_INTEGRITY: complete direct rest native chart incidence")?;
@@ -1058,13 +1060,22 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
         if super::body_rig::body_geometry_digest(original_rig,b,c)?!=geometry{
             return Err("E_INTEGRITY: retained reusable rig no longer binds actual material rest geometry".into());
         }
-        let rig_bytes=crate::native_program::value_bytes(original_rig,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-        b.reserve(rig_bytes.checked_add(4096).ok_or("E_LIMIT: reusable combined native rig and materials")?)?;
+        let mut copied=4096u64;
+        for value in [original_rig,field,posed,&assembled["sourceMaps"],&rest_result]{
+            let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            copied=copied.checked_add(bytes).ok_or("E_LIMIT: reusable combined native rig and materials")?;
+        }
+        b.reserve(copied)?;
+        let mut qualified_rest=Vec::new();
+        for part in &rest_parts{
+            let faces=(0..part.face_count).filter(|i|eligible[part.face_base+i]).collect::<Vec<_>>();
+            qualified_rest.push(json!({"component":part.id,"faces":faces}));
+        }
         let mut native=json!({"schema":"asterion.character-composed-material-skin-binding/1",
             "restGeometryDigest":geometry,"attachmentCorrespondenceDigest":source_authority,
             "restMaterialFieldDigest":field_digest_value,"poseGeometryDigest":pose_geometry,
             "registeredHeldoutPoseSha256":rig_proof["registeredPoseSha256"],
-            "nativeRiggedBody":original_rig,"restMaterial":field,"nativePosedBody":posed,
+            "nativeRiggedBody":original_rig,"retainedRestMaterial":field,"restQualifiedFaceDomains":qualified_rest,"nativePosedBody":posed,
             "sourceMaps":maps,"posedMaterialComponents":output,
             "materialCoordinates":"original-oriented-face-barycentric",
             "materialAndGeometryAuthoritySeparate":true,"receiverTrainingRequired":false,
@@ -1420,4 +1431,97 @@ mod tests{
         request["bodyAppearanceBinding"]["captures"][0]["captureLineage"]=json!(["prior-fit-lineage"]);
         assert!(run(&body,&request,&policy,&membership).unwrap_err().to_string().contains("must be independent"));
     }
+    fn attached_material_fixture(disagree:bool,direct:bool)->(Value,Value,Value,String){
+        let (body,mut request,rest_policy,membership)=if direct{
+            let (body,request,scope,membership)=directly_observed_fixture(false);
+            (body,request,scope["retainedAppearance"].clone(),membership)
+        }else{fixture(false,false,false)};
+        let source="6".repeat(64);
+        let mut rest_policy=rest_policy;
+        if !direct{
+            let field=&mut request["bodyAppearanceBinding"]["retainedField"];
+            field["captureProvenance"]=json!({"attachedSourceCorrespondenceDigest":source});
+            let digest=field_digest(field,&mut Budget::new(1<<24,1<<24),&AtomicBool::new(false)).unwrap();
+            field["retainedFieldDigest"]=json!(digest);
+            rest_policy["retainedFieldDigest"]=json!(digest);
+        }
+        let (_,mut pose_request,mut pose_policy,_)=fixture_at(disagree,false,false,4);
+        let pose="9".repeat(64);
+        pose_policy["registeredStateSha256"]=json!(pose);
+        let original=&mut pose_request["bodyAppearanceBinding"]["captures"][0];
+        original["registeredStateSha256"]=json!(pose);
+        original["camera"][0][3]=json!(-38.*0.25);
+        let mut posed=body.clone();
+        posed["space"]=json!("world");posed["deformation"]=json!("final");
+        for part in posed["components"].as_array_mut().unwrap(){
+            for vertex in part["vertices"].as_array_mut().unwrap(){
+                vertex[0]=json!(vertex[0].as_f64().unwrap()+0.25);
+            }
+        }
+        let geometry=super::super::body_rig::body_geometry_digest(&body,&mut Budget::new(1<<24,1<<24),&AtomicBool::new(false)).unwrap();
+        rest_policy["bodyGeometryDigest"]=json!(geometry);
+        let assembled=json!({"nativeBody":body,"sourceMaps":[
+            {"component":"actual-matched-body","faceSources":[{"sourceKind":"retained-measured-body","sourceFace":0}]},
+            {"component":"other-unmeasured-body","faceSources":[{"sourceKind":"inferred-hidden-patch","sourceFace":0}]}],
+            "combinedRigPoseVerification":{"state":"retained-combined-rig-replayed-and-independently-measured",
+                "originalRestGeometryDigest":geometry,"originalAttachmentCorrespondenceDigest":source,
+                "registeredPoseSha256":pose,"nativePosedBody":posed}});
+        let rest=request["bodyAppearanceBinding"].take();
+        let heldout=pose_request["bodyAppearanceBinding"]["captures"].take();
+        request["retainedBodyAttachment"]=json!({"candidate":{"originalCapturePins":["original-measured-body-capture"]},
+            "rigPoseReadback":{"fit":{"nativeRiggedBody":body}},
+            "materialReplay":{"rest":rest,"heldoutPose":{"retainedField":null,"captures":heldout}}});
+        let grant=json!({"characterForm":membership["characterForm"],"component":"assembled-body",
+            "registeredPoseSha256":membership["registeredPoseSha256"],"bareConfigurationSha256":membership["bareConfigurationSha256"],
+            "evidenceRoot":"original-retained-composite-body","geometry":{"maximumSourceVertices":32,"maximumSourceFaces":32},
+            "materialReplay":{"schema":"asterion.character-attached-body-material-replay-policy/1","minimumAxialDepthMetres":0.01,
+                "rest":rest_policy,"heldoutPose":pose_policy}});
+        (assembled,request,grant,source)
+    }
+
+    #[test]
+    fn retained_diffuse_reopens_on_actual_distinct_posed_geometry_without_promoting_unknown_faces(){
+        let (assembled,request,grant,source)=attached_material_fixture(false,false);
+        let run=|a:&Value,r:&Value,g:&Value|verify_attached(a,r,g,&source,&mut Budget::new(1<<29,1<<29),&AtomicBool::new(false));
+        let result=run(&assembled,&request,&grant).unwrap();
+        assert_eq!(result["supportedRestFaces"],1);
+        assert_eq!(result["independentlyReobservedPosedFaces"],1);
+        assert_eq!(result["combinedMaterialAndRigVerified"],false);
+        let binding=&result["nativePosedMaterial"];
+        assert_eq!(binding["restQualifiedFaceDomains"][0]["faces"],json!([0]));
+        assert!(binding["posedMaterialComponents"][0]["charts"][0]["controls"].is_array());
+        assert!(binding["posedMaterialComponents"][1]["charts"][0]["controls"].is_null());
+        assert_eq!(binding["inferredGeometryPromotedToCanon"],false);
+        let mut alias=request.clone();
+        alias["retainedBodyAttachment"]["materialReplay"]["heldoutPose"]["captures"][0]["captureLineage"]=json!(["new-body-capture-lineage-0"]);
+        assert!(run(&assembled,&alias,&grant).is_err());
+        let mut wrong_pose=assembled.clone();
+        wrong_pose["combinedRigPoseVerification"]["registeredPoseSha256"]=json!("7".repeat(64));
+        assert!(run(&wrong_pose,&request,&grant).is_err());
+        let mut wrong_face=assembled.clone();
+        wrong_face["combinedRigPoseVerification"]["nativePosedBody"]["components"][0]["triangles"][0]=json!([0,2,1]);
+        assert!(run(&wrong_face,&request,&grant).is_err());
+    }
+
+    #[test]
+    fn actual_posed_rgbd_contradiction_cannot_be_refitted_away(){
+        let (a,r,g,s)=attached_material_fixture(true,false);
+        let result=verify_attached(&a,&r,&g,&s,&mut Budget::new(1<<29,1<<29),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["supportedRestFaces"],1);
+        assert_eq!(result["independentlyReobservedPosedFaces"],0);
+        assert_eq!(result["nativePosedMaterial"]["posedMaterialComponents"][0]["charts"][0]["state"],"unresolved-posed-material-disagreement");
+        assert_eq!(result["materialOrGeometryRefittedForHeldoutPose"],false);
+    }
+
+    #[test]
+    fn new_composed_rest_fit_has_reusable_bound_authority_and_independent_posed_replay(){
+        let (a,r,g,s)=attached_material_fixture(false,true);
+        let result=verify_attached(&a,&r,&g,&s,&mut Budget::new(1<<29,1<<29),&AtomicBool::new(false)).unwrap();
+        assert!(result["independentlyReobservedPosedFaces"].as_u64().unwrap()>=1);
+        let field=&result["nativeRestMaterial"]["retainedFieldCandidate"]["payload"];
+        assert_eq!(field["captureProvenance"]["attachedSourceCorrespondenceDigest"],s);
+        assert_eq!(field["retainedFieldDigest"],field_digest(field,&mut Budget::new(1<<24,1<<24),&AtomicBool::new(false)).unwrap());
+        assert_eq!(result["heldoutUsedForFitting"],false);
+    }
+
 }
