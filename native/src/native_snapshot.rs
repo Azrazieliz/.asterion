@@ -320,14 +320,14 @@ impl NativeSession {
                 budget.charge(scratch.div_ceil(64),0)?;
                 let mut contract: operative::contracts::Contract = serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision == "self" { contract.owner_revision = revision.clone(); }
-                let applicable = contract.inputs.values().any(|role| matches!(role.semantic_id.as_str(), "asterion:native/construction" | "asterion:sound/score" | "asterion:sound/source-performance" | "asterion:motion/sample-times" | "asterion:motion/observation"|"asterion:motion/start" | "asterion:style/native"));
+                let applicable = contract.inputs.values().any(|role| matches!(role.semantic_id.as_str(), "asterion:native/construction" | "asterion:sound/score" | "asterion:sound/source-performance" | "asterion:motion/sample-times" | "asterion:motion/observation"|"asterion:motion/start" | "asterion:style/native" | "asterion:artwork/planar-drawing-source" | "asterion:spatial/retained-scene"));
                 if !applicable { continue; }
                 let binding = at_memory(budget, remaining - scratch, |b| router.bind_foreign(&namespace, &revision, operation, &lease, b));
                 if let Err(error) = &binding { if projection_fatal(error.as_ref()) { return Err(format!("{error}").into()); } }
                 let binding_bytes = match &binding { Ok(value) => amount(value, remaining)?, Err(error) => error.to_string().len() as u64 + 1024 };
                 for (construction_role, semantic_role) in &contract.inputs {
                     budget.charge(1,0)?;
-                    if !matches!(semantic_role.semantic_id.as_str(), "asterion:native/construction" | "asterion:sound/score" | "asterion:sound/source-performance" | "asterion:motion/sample-times" | "asterion:motion/observation"|"asterion:motion/start" | "asterion:style/native") { continue; }
+                    if !matches!(semantic_role.semantic_id.as_str(), "asterion:native/construction" | "asterion:sound/score" | "asterion:sound/source-performance" | "asterion:motion/sample-times" | "asterion:motion/observation"|"asterion:motion/start" | "asterion:style/native" | "asterion:artwork/planar-drawing-source" | "asterion:spatial/retained-scene") { continue; }
                     let size = record_bytes.checked_mul(3).and_then(|n| n.checked_add(binding_bytes))
                         .and_then(|n| n.checked_add((operation.len() + construction_role.len() + lease.id.len()) as u64 * 2))
                         .and_then(|n| n.checked_add(16384)).ok_or("E_LIMIT: contextual offer projection")?;
