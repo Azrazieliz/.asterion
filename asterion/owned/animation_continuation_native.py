@@ -164,7 +164,8 @@ def animation_window_policy(value, extent, factor):
             "asterion.native-revealed-material-continuity-policy/4":alpha,
             "asterion.native-revealed-material-continuity-policy/5":local,
             "asterion.native-revealed-material-continuity-policy/6":backing,
-            "asterion.native-revealed-material-continuity-policy/7":backing}
+            "asterion.native-revealed-material-continuity-policy/7":backing,
+            "asterion.native-revealed-material-continuity-policy/8":backing|{"maximumBackedLayersPerRay","maximumBackedRayCellsPerWindow"}}
         if (not isinstance(material,dict) or not isinstance(material.get("schema"),str)
                 or set(material)!=schemas.get(material["schema"])
                 or any(type(material[k]) is not int or not 1<=material[k]<=1_048_576 for k in ("maximumAtlasSamples","maximumWindowSamples"))
@@ -175,22 +176,26 @@ def animation_window_policy(value, extent, factor):
                 or not 0<material[k]<=1 for k in ("minimumEffectiveOpacity","maximumSourceUncertainty"))
                 or type(material["maximumPigmentLawsPerSample"]) is not int or not 1<=material["maximumPigmentLawsPerSample"]<=1024):
             raise OwnedFault("invalid_resource_profile","Composited revealed material needs calibrated observability and bounded pigment evaluation")
-        if material["schema"].endswith(("/3","/4","/5","/6","/7")) and (
+        if material["schema"].endswith(("/3","/4","/5","/6","/7","/8")) and (
                 type(material["maximumLinearOutputError"]) not in (int,float) or not math.isfinite(material["maximumLinearOutputError"])
                 or not 0<material["maximumLinearOutputError"]<=0.01 or type(material["maximumLinearSearchNodes"]) is not int
                 or not 32<=material["maximumLinearSearchNodes"]<=4096):
             raise OwnedFault("invalid_resource_profile","Linear-light material comparison needs a calibrated compositor tolerance and bounded inverse search")
-        if material["schema"].endswith(("/4","/5","/6","/7")) and (type(material["maximumAlphaSearchNodes"]) is not int
+        if material["schema"].endswith(("/4","/5","/6","/7","/8")) and (type(material["maximumAlphaSearchNodes"]) is not int
                 or not 32<=material["maximumAlphaSearchNodes"]<=4096):
             raise OwnedFault("invalid_resource_profile","Independent RGBA continuity needs a bounded source-alpha inverse search")
-        if material["schema"].endswith(("/5","/6","/7")):
+        if material["schema"].endswith(("/5","/6","/7","/8")):
             if type(material["maximumNeighbourCandidates"]) is not int or not 1<=material["maximumNeighbourCandidates"]<=65536:
                 raise OwnedFault("invalid_material_charts","Noncoincident material checks need bounded neighbourhood search authority")
             if material["coordinateCharts"]!=[] or material["schema"].endswith("/5"):
                 _check_material_charts(material["coordinateCharts"],extent)
-        if material["schema"].endswith(("/6","/7")):
+        if material["schema"].endswith(("/6","/7","/8")):
             _check_isolated_backings(material["isolatedBackings"],extent,material["maximumIsolatedBackingSamples"],
-                subpixel=material["schema"].endswith("/7"))
+                subpixel=material["schema"].endswith(("/7","/8")))
+        if material["schema"].endswith("/8") and (
+                type(material["maximumBackedLayersPerRay"]) is not int or not 1<=material["maximumBackedLayersPerRay"]<=1024
+                or type(material["maximumBackedRayCellsPerWindow"]) is not int or not 1<=material["maximumBackedRayCellsPerWindow"]<=1_048_576):
+            raise OwnedFault("invalid_layer_backings","Measured backing stacks need bounded ordered ray and actual triangle populations")
     if "committedFeatureTracking" in out:
         from .animation_feature_tracking_native import checked_feature_tracks
         out["committedFeatureTracking"]=checked_feature_tracks(out["committedFeatureTracking"], extent)
@@ -732,7 +737,7 @@ def window_program(namespace, plan, entries, functions):
             artworkMaterialSamples=T(Both(has_motion,C("revealedMaterialContinuity" in policy)),
                 Require(Q("ne",G(V("rendered"),"/materialSamples",C(None)),C(None)),
                     G(V("rendered"),"/materialSamples"),"actual-enrolled-complete-material-correspondence-roster"),C(None)),
-            originalArtworkPixels=T(Both(has_motion,C(policy.get("revealedMaterialContinuity",{}).get("schema","").endswith(("/2","/3","/4","/5","/6","/7")))),
+            originalArtworkPixels=T(Both(has_motion,C(policy.get("revealedMaterialContinuity",{}).get("schema","").endswith(("/2","/3","/4","/5","/6","/7","/8")))),
                 G(V("renderSource"),"/pixels"),C(None)),
             deferFrameProjection=progressive)))),
         ("phaseExit",T(Both(C(phased),Q("eq",G(V("retained"),"/nextIndex"),G(state,"/total"))),

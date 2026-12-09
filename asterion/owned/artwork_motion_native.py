@@ -767,7 +767,8 @@ def _raster_functions(functions, define, call, plan, policy):
         T(Q("gt", G(V("item"), "/cell/layer"), G(V("acc"), "/cell/layer")), V("item"),
             Require(Either(Q("ne", G(V("item"), "/cell/layer"), G(V("acc"), "/cell/layer")),
                 Q("eq", G(V("item"), "/cell/region"), G(V("acc"), "/cell/region"))), V("acc"), "explicit-order-for-overlapping-planar-regions"))))
-    define("hit", ["cells", "point"], L([("hits", hits)], top))
+    define("hit-list", ["cells", "point"], hits)
+    define("hit", ["cells", "point"], L([("hits", call("hit-list",V("cells"),V("point")))], top))
     define("pixel", ["pixels", "channel", "x", "y"], At(G(V("pixels"), "/values"),
         Z("add", Z("mul", V("channel"), C(count)), Z("add", Z("mul", V("y"), C(width)), V("x")))))
     # Derive the actual lattice support once per inverse sample. A visible
@@ -811,16 +812,18 @@ def _raster_functions(functions, define, call, plan, policy):
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
-    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7"))
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
+    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith("/8")
     if isolated_backings:
-        subpixel_backing=material_policy["schema"].endswith("/7")
+        subpixel_backing=material_policy["schema"].endswith(("/7","/8"))
         # The lower layer is the immediately underlying actual moved region.
         # An independently measured patch is not a new guess from the flattened
         # completion, and its unsupported neighbouring pixels stay unresolved.
         lower=V("lower")
         rect=G(V("item"),"/sourceRect")
-        metadata=[{k:v for k,v in row.items() if k not in ("samples","independentCalibration")} for row in isolated_backings]
+        metadata=[{**{k:v for k,v in row.items() if k not in ("samples","independentCalibration")},
+            **({"separateMedia":row["independentCalibration"]["mediaSha256"]} if stacked_backings else {})} for row in isolated_backings]
         within=lambda x,y: Both(
             Q("ge",x,At(rect,C(0))),Q("lt",x,Z("add",At(rect,C(0)),At(rect,C(2)))),
             Q("ge",y,At(rect,C(1))),Q("lt",y,Z("add",At(rect,C(1)),At(rect,C(3)))))
@@ -885,10 +888,11 @@ def _raster_functions(functions, define, call, plan, policy):
             ("chart",At(V("charts"),C(0))),("observed",observed)],
             T(Q("ne",V("observed"),C(None)),L([("effective",rgba_observed)],
                 T(Q("gt",At(V("effective"),C(3)),C(-1.)) if channels==4 else C(True),
-                    R(values=V("effective"),proof=R(backingId=G(V("chart"),"/backingId"),region=G(lower,"/cell/region"),
+                    R(values=V("effective"),separateMedia=G(V("chart"),"/separateMedia",C(None)),
+                        proof=R(backingId=G(V("chart"),"/backingId"),region=G(lower,"/cell/region"),
                         originalOccluder=G(V("cover"),"/cell/region"),sourceCoordinate=proof_point,
                         currentLayer=G(lower,"/cell/layer"),originalCoverLayer=G(V("cover"),"/cell/layer"),
-                        surfaceOpacity=V("lowerOpacity"),noInterveningLayers=C(True),**proof_scope)),
+                        surfaceOpacity=V("lowerOpacity"),noInterveningLayers=C(not stacked_backings),**proof_scope)),
                     C(None))),C(None))),C(None)))
         original_lower=Filter(V("originalCells"),Q("eq",G(V("item"),"/region"),G(lower,"/cell/region")))
         complete_footprint=_all(V("backingTaps"),
@@ -908,11 +912,42 @@ def _raster_functions(functions, define, call, plan, policy):
                 Q("eq",Len(G(lower,"/cell/pigment")),C(0)),
                 Q("ge",V("lowerOpacity"),C(1.)) if channels==3 else Q("gt",V("lowerOpacity"),C(0.)),
                 # No unobserved, distinct lower layer beneath the isolated backing.
+                C(True) if stacked_backings else
                 Q("eq",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(lower,"/cell/layer"))),V("point")),C(None))),
                 read_backing,C(None)))
-        define("isolated-backing",["front","cells","originalCells","source","point"],L([
-            ("lower",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(V("front"),"/cell/layer"))),V("point")))],
-            T(Q("ne",lower,C(None)),eligible,C(None))))
+        if stacked_backings:
+            define("isolated-backed-layer",["front","lower","cells","originalCells","source","point"],eligible)
+            candidates=Filter(call("hit-list",V("cells"),V("point")),
+                Q("lt",G(V("item"),"/cell/layer"),G(V("front"),"/cell/layer")))
+            layer_indices={"op":"unique","order":"numeric","value":Map(V("candidateHits"),G(V("item"),"/cell/layer"))}
+            at_layer=L([("hitsAtLayer",Filter(V("candidateHits"),Q("eq",G(V("item"),"/cell/layer"),V("depth")))),
+                ("firstAtLayer",At(V("hitsAtLayer"),C(0)))],
+                T(_all(V("hitsAtLayer"),Q("eq",G(V("item"),"/cell/region"),G(V("firstAtLayer"),"/cell/region"))),
+                    call("isolated-backed-layer",V("front"),V("firstAtLayer"),V("cells"),V("originalCells"),V("source"),V("point")),C(None)))
+            lower_layers=Map(V("depths"),at_layer,"depth")
+            coverage=lambda rgba: A("div",A("add",At(rgba,C(3)),C(1.)),C(2.)) if channels==4 else C(1.)
+            apply=L([("rgba",G(V("item"),"/values")),("a",coverage(V("rgba"))),("remain",A("sub",C(1.),V("a")))],R(
+                coverage=A("add",V("a"),A("mul",V("remain"),G(V("acc"),"/coverage"))),
+                premult=Map(C([0,1,2]),A("add",A("mul",V("a"),At(V("rgba"),V("axis"))),
+                    A("mul",V("remain"),At(G(V("acc"),"/premult"),V("axis")))),"axis")))
+            # This stack is ordered from farthest to nearest; each newly
+            # composited layer is an independently sampled actual foreground.
+            fold=Fold(V("observedLayers"),R(coverage=C(0.),premult=C([0.,0.,0.])),apply)
+            rgb=Map(C([0,1,2]),A("max",C(-1.),A("min",C(1.),
+                A("div",At(G(V("mixture"),"/premult"),V("item")),G(V("mixture"),"/coverage")))))
+            rgba=Concat(rgb,List(A("sub",A("mul",C(2.),G(V("mixture"),"/coverage")),C(1.)))) if channels==4 else rgb
+            distinct_media={"op":"unique","value":Map(V("observedLayers"),G(V("item"),"/separateMedia"))}
+            complete=L([("observedLayers",lower_layers)],T(Both(_all(V("observedLayers"),Q("ne",V("item"),C(None))),
+                Q("eq",Len(distinct_media),Len(V("observedLayers")))),L([("mixture",fold)],T(Q("gt",G(V("mixture"),"/coverage"),C(0.)),
+                    R(values=rgba,proof=Map(V("observedLayers"),G(V("item"),"/proof"))),C(None))),C(None)))
+            define("isolated-backing",["front","cells","originalCells","source","point"],
+                L([("candidateHits",candidates),("depths",layer_indices)],
+                    T(Both(Q("gt",Len(V("depths")),C(0)),Q("le",Len(V("depths")),C(material_policy["maximumBackedLayersPerRay"]))),
+                        complete,C(None))))
+        else:
+            define("isolated-backing",["front","cells","originalCells","source","point"],L([
+                ("lower",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(V("front"),"/cell/layer"))),V("point")))],
+                T(Q("ne",lower,C(None)),eligible,C(None))))
     material_payload=R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
         sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
         completionWasGenerated=C(True),completionSample=V("generated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
@@ -922,7 +957,8 @@ def _raster_functions(functions, define, call, plan, policy):
         material_payload=Merge(material_payload,R(pigmentLaws=Map(G(V("hit"),"/cell/pigment"),R(value=G(V("item"),"/value"),units=G(V("item"),"/units"),
                 operator=G(V("item"),"/operator"),boundary=G(V("item"),"/boundary"),composition=G(V("item"),"/composition")))))
     if isolated_backings:
-        material_payload=Merge(material_payload,R(isolatedBacking=G(V("isolatedBacking"),"/proof",C(None))))
+        key="isolatedBackingStack" if stacked_backings else "isolatedBacking"
+        material_payload=Merge(material_payload,R(**{key:G(V("isolatedBacking"),"/proof",C(None))}))
     warped = L([("position", source_position), ("visible", T(inside, call("hit", V("originalCells"), V("position")), C(None))),
         ("region", G(V("hit"), "/cell/region")),
         ("visibleCentre", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")))),
@@ -1027,6 +1063,11 @@ def _raster_functions(functions, define, call, plan, policy):
     # Retain exact material-coordinate evidence for every revealed sample,
     # not just the first witness or one example per region pair. A sealed
     # native window consumer compares only newly committed actual output.
+    stack_samples=Filter(V("samples"),Q("ne",G(V("item"),"/isolatedBackingStack",C(None)),C(None)))
+    ray_cells=Map(G(V("actualFrame"),"/cells"),R(region=G(V("item"),"/region"),layer=G(V("item"),"/layer"),
+        points=G(V("item"),"/points"),original=G(V("item"),"/original"),flow=G(V("item"),"/flow"),
+        surfaceOpacity=G(V("item"),"/opacity"),pigmentCount=Len(G(V("item"),"/pigment"))))
+    ray_geometry={"rayCells":T(Q("gt",Len(stack_samples),C(0)),ray_cells,C([]))} if stacked_backings else {}
     material_samples=C(None)
     if material_policy is not None:
         material_samples=R(schema=C("asterion.native-artwork-revealed-material-samples/2" if composite_receipts
@@ -1038,7 +1079,7 @@ def _raster_functions(functions, define, call, plan, policy):
                     ("sample",G(At(G(V("actualFrame"),"/pixels"),V("pixel")),"/revealedMaterial",C(None)))],
                     T(Q("eq",V("sample"),C(None)),C(None),Merge(V("sample"),R(pixelIndex=V("pixel"))))),"pixel"),
                     Q("ne",V("item"),C(None)))),
-            ],R(frame=Z("add",V("origin"),V("local")),sampleCount=Len(V("samples")),samples=V("samples"))),"local"))
+            ],R(frame=Z("add",V("origin"),V("local")),sampleCount=Len(V("samples")),samples=V("samples"),**ray_geometry)),"local"))
     define("render-window", ["artwork", "sampled", "solved", "source", "completion", "origin"], L([
         ("real", T(Q("le", Z("add", V("origin"), C(frames)), G(V("sampled"), "/frameCount")), C(frames),
             Z("sub", G(V("sampled"), "/frameCount"), V("origin")))),
