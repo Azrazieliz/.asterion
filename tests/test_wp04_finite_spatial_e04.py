@@ -17,10 +17,11 @@ from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,Nat
 from asterion.owned.spatial_finite_motion_native import defaults
 
 
-@pytest.mark.parametrize(("environment","angular","multiple"),[
-    ("ASTERION_WP04_FINITE_E04_CASE",False,False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True,False),
-    ("ASTERION_WP04_FINITE_CONCURRENT_E04_CASE",True,True)])
-def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular,multiple):
+@pytest.mark.parametrize(("environment","angular","multiple","joint"),[
+    ("ASTERION_WP04_FINITE_E04_CASE",False,False,False),("ASTERION_WP04_FINITE_HINGE_E04_CASE",True,False,False),
+    ("ASTERION_WP04_FINITE_CONCURRENT_E04_CASE",True,True,False),
+    ("ASTERION_WP04_FINITE_SKIN_HINGE_E04_CASE",True,False,True)])
+def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_loops(environment,angular,multiple,joint):
     path=os.environ.get(environment)
     if not path:
         raise OwnedFault("unacquired_acceptance_case","Enroll independently the owned nonperiodic K06 and ordinary E04 playback files.")
@@ -74,6 +75,16 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
         if multiple:
             trial["steps"].append({"id":"same-target-twice","request":{**invocation,
                 "inputs":{**inputs,"additionalFiniteMotionSources":[handle]}},"expectedError":"E_ASSERT"})
+        if joint:
+            independent=case["independentJointMarker"]
+            assert set(independent["originalCameraSha256"]).isdisjoint(case["fitAndSelectionOriginalSha256"])
+            assert len(set(independent["originalCameraSha256"]))>=2
+            assert case["joint"]!=case["unselectedComponent"]
+            trial["steps"].extend([
+                {"id":"outside-retained-joint-envelope","request":{**invocation,
+                 "inputs":{**inputs,"nativeScene":case["narrowEnvelopeScene"]}},"expectedError":"E_ASSERT"},
+                {"id":"unsupported-joint-is-not-an-object","request":{**invocation,
+                 "inputs":{**inputs,"nativeScene":case["objectInsteadOfJointScene"]}},"expectedError":"E_ASSERT"}])
         if angular:
             trial["steps"].extend([
                 {"id":"wrong-original-pivot","request":{**invocation,
@@ -95,7 +106,8 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             assert (timeline["sourcePins"][0]["namespace"],timeline["sourcePins"][0]["revision"])==(motion["namespace"],motion["revision"])
             assert len(timeline["channels"])==(2 if multiple else 1)
             lane=timeline["channels"][0]
-            assert lane["target"]=={"kind":"component","id":case["component"]} and lane["path"]==("rotation" if angular else "translation")
+            assert lane["target"]==({"kind":"joint","id":case["joint"]} if joint else {"kind":"component","id":case["component"]})
+            assert lane["path"]==("rotation" if angular else "translation")
             assert [rational(key) for key in lane.get("times",timeline["times"])]==[rational(key) for key in case["measuredKnots"]]
             if multiple:
                 assert authored["motionInterpretation"]=="kinematic-concurrent-independent-components"
@@ -108,7 +120,31 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
                 assert [rational(t) for t in secondary["times"]]==[rational(t) for t in case["secondMotionKnots"]]
                 assert (timeline["sourcePins"][1]["namespace"],timeline["sourcePins"][1]["revision"])==(
                     case["secondMotion"]["namespace"],case["secondMotion"]["revision"])
-            if angular:
+            if joint:
+                assert lane["nativeBinding"]=="observed-root-joint-skin"
+                assert authored["motionInterpretation"]=="kinematic-fixed-root-joint-hinge"
+                assert authored["scene"]["joints"]==inputs["nativeScene"]["joints"]
+                assert authored["scene"]["components"]==inputs["nativeScene"]["components"]
+                assert authored["scene"]["inverse_bind_matrices"]==inputs["nativeScene"]["inverse_bind_matrices"]
+                for key in ("outside-retained-joint-envelope","unsupported-joint-is-not-an-object","wrong-original-pivot"):
+                    assert rows[key]["observation"]["actualNativeDispatch"]
+                observations=authored["renderMetadata"]
+                times=[rational(t) for t in authored["samples"]]
+                keys={rational(t) for t in timeline["times"]}
+                truth={rational(row["time"]):row for row in independent["observations"]}
+                assert len(truth)>=3 and set(truth)<=set(times) and set(truth)-keys
+                points=[]
+                for index,time in enumerate(times):
+                    if time not in truth: continue
+                    sample,=tuple(p for p in observations[index]["sampledSurfacePointObservation"]["points"]
+                        if p["id"]==independent["surfaceProbe"])
+                    assert sample["component"]==independent["skinnedComponent"]
+                    assert sample["state"]=="observed-target-raster-fragment"
+                    actual=sample["worldPositionMetres"]
+                    points.append(actual)
+                    assert math.dist(actual,truth[time]["actualWorldPositionMetres"])<=independent["maximumErrorMetres"]
+                assert max(math.dist(points[0],p) for p in points[1:])>3*independent["maximumErrorMetres"]
+            elif angular:
                 if not multiple: assert authored["motionInterpretation"]=="kinematic-fixed-origin-hinge"
                 # Independent original world-space markers are sampled on a
                 # receiver with a documented identity rest orientation.

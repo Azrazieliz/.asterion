@@ -94,7 +94,7 @@ def finite_motion_functions(policy):
         "key":_rational(V("item"),floating=True)}
     joint=L([("clock",Require(Q("le",Len(clock),C(policy["maximumObservations"])),clock,"bounded actual union of finite Motion clocks"))],
         Merge(first_fit,R(samples=Map(V("clock"),call("joint-knot",fits,V("item"))))))
-    fixed_hinge=Q("eq",g(first_fit,"/domain/quantity",None),C("component-hinge-angle"))
+    fixed_hinge=Q("in",g(first_fit,"/domain/quantity",None),C(["component-hinge-angle","joint-hinge-angle"]))
     hinge_proof=lambda track:Both(Q("eq",g(track,"/extraction/fixedHingeWitness/state",None),C("verified-original-fixed-hinge-binding")),
         Q("eq",g(track,"/extraction/fixedHingeWitness/domain",None),g(track,"/domain")))
     fixed_sources=T(fixed_hinge,All(rows,hinge_proof(V("item"))),C(True))

@@ -222,6 +222,10 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
             _=>return Err("E_CAPABILITY: retained channel target kind/property".into()),
         };
         if node>=nodes.len(){return Err("E_SCOPE: retained channel node".into());}
+        if row["nativeBinding"]=="observed-root-joint-skin"
+            &&(node<joint_start||property!=Property::Rotation||nodes[node].parent.is_some()||row["interpolation"]!="LINEAR"){
+            return Err("E_SCOPE: an observed finite root hinge must rotate its actual parentless skinned joint".into());
+        }
         if !used.insert((node,property as u8)){return Err("E_CONFLICT: repeated retained animation property".into());}
         let interpolation=interpolation(&row["interpolation"])?;
         let channel_times=if let Some(own)=row.get("times"){
@@ -403,9 +407,18 @@ impl Rig{
             nodes[start+index]=Node{matrix:None,translation,rotation,scale,weights:Vec::new(),skin:None,parent};
         }
         let mut direct=BTreeSet::<&str>::new();
+        let mut observed_roots=BTreeSet::<usize>::new();
         if let Some(channels)=value["timeline"]["channels"].as_array(){
             for channel in channels{
                 admit(64)?;
+                if channel["nativeBinding"]=="observed-root-joint-skin"{
+                    let id=channel["target"]["id"].as_str().ok_or("E_BINDING: original fixed root joint identity")?;
+                    let index=*names.get(id).ok_or("E_SCOPE: original observed root joint is absent")?;
+                    if channel["target"]["kind"]!="joint"||nodes[start+index].parent.is_some()||!observed_roots.insert(index){
+                        return Err("E_CONFLICT: original root joint must have one parentless retained hierarchy lane".into());
+                    }
+                    bytes=bytes.checked_add(96).filter(|n|*n<=limit).ok_or("E_LIMIT: retained observed joint index")?;
+                }
                 if super::component_pose::direct_channel(channel){
                     let id=channel["target"]["id"].as_str().ok_or("E_BINDING: explicit direct animated object identity")?;
                     if direct.insert(id){
@@ -419,6 +432,13 @@ impl Rig{
                 .filter(|n|*n<=limit).ok_or("E_LIMIT: native retained component graph and rig allocation")?;
             super::component_pose::Hierarchy::read(parts,&admit)?
         }else{None};
+        let mut positive_skin=Vec::new();
+        if !observed_roots.is_empty(){
+            bytes=bytes.checked_add(joints.len()).filter(|n|*n<=limit).ok_or("E_LIMIT: original root skin validation palette")?;
+            admit(u64::try_from(joints.len())?)?;
+            positive_skin.try_reserve_exact(joints.len())?;
+            positive_skin.resize(joints.len(),false);
+        }
         let mut materialized=BTreeSet::new();
         for (part_index,(part,instance)) in parts.iter().zip(instances).enumerate(){
             let targets=instance.geometry.deformation.morphs.len();
@@ -431,7 +451,20 @@ impl Rig{
             }else{vec![0.;targets]};
             bytes=bytes.checked_add(targets*4).filter(|n|*n<=limit).ok_or("E_LIMIT: native morph weight memory")?;
             let skin=if instance.geometry.deformation.influences.is_empty(){None}else{if joints.is_empty(){return Err("E_INCOMPLETE: native skin has no owned joints".into());}Some(0)};
-            for(indices,_)in &instance.geometry.deformation.influences{if indices.iter().flatten().any(|i|usize::from(*i)>=joints.len()){return Err("E_SCOPE: native joint palette index".into());}}
+            for (indices,weights) in &instance.geometry.deformation.influences{
+                if positive_skin.is_empty(){
+                    if indices.iter().flatten().any(|i|usize::from(*i)>=joints.len()){return Err("E_SCOPE: native joint palette index".into());}
+                    continue;
+                }
+                for (vertex,(js,ws)) in indices.iter().zip(weights).enumerate(){
+                    if vertex%4096==0{check(c)?;}
+                    admit(32)?;
+                    for (&j,&w) in js.iter().zip(ws){
+                        let slot=positive_skin.get_mut(usize::from(j)).ok_or("E_SCOPE: native joint palette index")?;
+                        *slot|=w>0.;
+                    }
+                }
+            }
             let rest=super::component_pose::Trs::rest(part)?;
             let has_direct=part["id"].as_str().is_some_and(|id|direct.contains(id));
             if (has_direct||rest.is_some())&&skin.is_some()||has_direct&&(!part["transform"].is_null()||!part["flatNodeMatrix"].is_null()){
@@ -455,6 +488,21 @@ impl Rig{
         for(index,node)in nodes.iter().enumerate(){if let Some(parent)=node.parent{children[parent].push(index);}else{pending.insert(index);}}
         while let Some(node)=pending.pop_first(){order.push(node);for child in &children[node]{pending.insert(*child);}}
         if order.len()!=count{return Err("E_INTEGRITY: cyclic native rig".into());}
+        if !observed_roots.is_empty(){
+            // The actually weighted palette can address descendants rather
+            // than the root. Propagate real influence once up the validated
+            // hierarchy; a declared but inactive skeleton is not evidence.
+            for &node in order.iter().rev(){
+                if node<start{continue;}
+                admit(16)?;
+                if let Some(parent)=nodes[node].parent{
+                    if positive_skin[node-start]{positive_skin[parent-start]=true;}
+                }
+            }
+            if observed_roots.iter().any(|&root|!positive_skin[root]){
+                return Err("E_INCOMPLETE: original observed hinge owns no positively weighted posed geometry".into());
+            }
+        }
         let skins=if joints.is_empty(){Vec::new()}else{
             let matrices=value["inverse_bind_matrices"].as_array().filter(|v|v.len()==joints.len()).ok_or("E_INCOMPLETE: actual native inverse bind matrices")?;
             let mut inverse=Vec::with_capacity(joints.len());for matrix in matrices{admit(256)?;

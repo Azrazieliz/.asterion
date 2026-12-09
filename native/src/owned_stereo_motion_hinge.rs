@@ -167,18 +167,37 @@ pub(crate) fn observe(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)-
     }
     let fixed_binding=if request["requireFixedHingeBinding"]==true{
         let a=&views[0]["fixedHingeBinding"];let z=&views[1]["fixedHingeBinding"];
-        let fields=a.as_object().filter(|x|x.len()==7).ok_or("E_EVIDENCE: exact original fixed-hinge chart fields")?;
-        if a!=z||fields.keys().any(|key|!matches!(key.as_str(),"schema"|"authority"|"frame"|"component"|"axis"|"pivot"|"maximumPivotErrorMetres"))||
-            a["schema"]!="asterion.native-fixed-hinge-source-chart/1"||a["authority"]!="independently-measured-fixed-component-hinge"||
-            a["frame"]!=chart["frame"]||a["component"].as_str().is_none_or(|s|s.is_empty()||s.len()>512)||moving_reference||moving_plane{
-            return Err("E_EVIDENCE: both signed camera originals must bind the same fixed component and stationary metrology chart".into());
+        let fields=a.as_object().ok_or("E_EVIDENCE: exact original fixed-hinge chart fields")?;
+        if a!=z||a["frame"]!=chart["frame"]||moving_reference||moving_plane{
+            return Err("E_EVIDENCE: both signed camera originals must bind the same fixed component or joint and stationary metrology chart".into());
         }
         let axis=finite_row::<3>(&a["axis"])?;let pivot=finite_row::<3>(&a["pivot"])?;
         let max=real(&a["maximumPivotErrorMetres"])?;
         if length(sub(axis,n))>1.0e-9||max<gap||max>tolerance{
             return Err("E_UNACCEPTED: signed fixed-hinge axis or pivot envelope disagrees with the calibrated acquisition chart".into());
         }
-        let domain=json!({"quantity":"component-hinge-angle","axis":a["axis"],"pivot":a["pivot"],"component":a["component"]});
+        let valid_id=|v:&Value|v.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=512);
+        let domain=match a["schema"].as_str(){
+            Some("asterion.native-fixed-hinge-source-chart/1") if fields.len()==7
+                && fields.keys().all(|key|matches!(key.as_str(),"schema"|"authority"|"frame"|"component"|"axis"|"pivot"|"maximumPivotErrorMetres"))
+                && a["authority"]=="independently-measured-fixed-component-hinge"&&valid_id(&a["component"])=>{
+                json!({"quantity":"component-hinge-angle","axis":a["axis"],"pivot":a["pivot"],"component":a["component"]})
+            },
+            Some("asterion.native-fixed-joint-source-chart/1") if fields.len()==8
+                && fields.keys().all(|key|matches!(key.as_str(),"schema"|"authority"|"frame"|"joint"|"axis"|"pivot"|"maximumPivotErrorMetres"|"referenceAngleRadians"))
+                && a["authority"]=="independently-measured-fixed-skeleton-joint"&&valid_id(&a["joint"])=>{
+                // The camera gauge measures absolute angle from its forward
+                // axis. Reference angle declares what measured angle
+                // corresponds to the receiver's retained rest pose.
+                let reference=real(&a["referenceAngleRadians"])?;
+                if reference.abs()>std::f64::consts::PI{
+                    return Err("E_EVIDENCE: original joint rest reference must lie on the calibrated principal branch".into());
+                }
+                json!({"quantity":"joint-hinge-angle","axis":a["axis"],"pivot":a["pivot"],
+                    "joint":a["joint"],"referenceAngleRadians":reference})
+            },
+            _=>return Err("E_EVIDENCE: exact signed original component or skeleton joint binding".into()),
+        };
         Some((pivot,max,domain))
     }else{None};
     let mut maximum_pivot_error=0.0f64;
@@ -413,6 +432,18 @@ mod future_calibrated_stereo_hinge_source{
         let mut alias=fixed.clone();
         alias["views"][1]["fixedHingeBinding"]["component"]=json!("unrelated-panel");
         assert!(check(&alias).unwrap_err().to_string().contains("same fixed component"));
+        let mut rig=fixed.clone();
+        let original_joint=json!({"schema":"asterion.native-fixed-joint-source-chart/1",
+            "authority":"independently-measured-fixed-skeleton-joint","frame":"bench-metric","joint":"root-pivot",
+            "axis":[0.,0.,1.],"pivot":[0.3,0.,2.],"maximumPivotErrorMetres":0.001,"referenceAngleRadians":0.04});
+        for view in rig["views"].as_array_mut().unwrap(){view["fixedHingeBinding"]=original_joint.clone();}
+        let measured=check(&rig).unwrap();
+        assert_eq!(measured["fixedHingeDomain"]["quantity"],"joint-hinge-angle");
+        assert_eq!(measured["fixedHingeDomain"]["joint"],"root-pivot");
+        assert_eq!(measured["fixedHingeDomain"]["referenceAngleRadians"],json!(0.04));
+        assert!(measured["fixedHingeDomain"]["component"].is_null());
+        rig["views"][1]["fixedHingeBinding"]["referenceAngleRadians"]=json!(0.02);
+        assert!(check(&rig).is_err());
         let mut displaced=fixed.clone();
         for view in displaced["views"].as_array_mut().unwrap(){
             view["fixedHingeBinding"]["pivot"]=json!([0.33,0.,2.]);

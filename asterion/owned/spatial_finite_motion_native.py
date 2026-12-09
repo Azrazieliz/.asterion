@@ -11,6 +11,7 @@ EXTRA="additionalFiniteMotionSources"
 KIND="native-finite-spatial-motion"
 TASK="native-finite-spatial-motion-task"
 HINGE="component-hinge-angle"
+JOINT_HINGE="joint-hinge-angle"
 
 
 def clip_slot(*,additional=False):
@@ -52,11 +53,13 @@ def build(namespace,plan,operations):
     clip_response=V("sample")
     selected=Filter(G(clip_response,"/supportedSegments"),Both(Q("gt",G(row,"/end"),start),Q("lt",G(row,"/start"),end)))
     parts=G(scene,"/components")
-    signed_target=g(clip_response,"/domain/component")
+    on_joint=Q("eq",g(clip_response,"/domain/quantity"),C(JOINT_HINGE))
+    joints=T(Q("eq",g(scene,"/joints"),C(None)),C([]),G(scene,"/joints"))
+    signed_target=T(on_joint,g(clip_response,"/domain/joint"),g(clip_response,"/domain/component"))
     selected_target=T(Q("eq",V("requestedTarget"),C("")),signed_target,
         Require(T(Q("eq",signed_target,C(None)),C(True),Q("eq",signed_target,V("requestedTarget"))),
-            V("requestedTarget"),"selected E04 component must match the pinned original K06 target"))
-    candidate=Filter(parts,T(Q("eq",V("targetId"),C(None)),C(True),Q("eq",G(row,"/id"),V("targetId"))))
+            V("requestedTarget"),"selected E04 target must match the pinned original K06 target"))
+    candidate=Filter(T(on_joint,joints,parts),T(Q("eq",V("targetId"),C(None)),C(True),Q("eq",G(row,"/id"),V("targetId"))))
     unanimated=Q("eq",g(scene,"/timeline"),C(None))
     scene_choice=T(Q("eq",I("/"+SAVED),C(None)),I("/nativeScene"),
         Require(Q("eq",I("/nativeScene"),C(None)),G(Call("retained-scene.read",I("/"+SAVED),I("/"+SAVED_OBJECT)),"/scene"),
@@ -76,7 +79,7 @@ def build(namespace,plan,operations):
     translation=Map(plot,L([("point",G(row,"/value"))],
         Map(Range(C(0),C(3)),A("add",At(rest,xyz),At(V("point"),xyz)),"xyz")))
     frame_domain=G(V("sampled"),"/domain")
-    angular=Q("eq",G(frame_domain,"/quantity"),C(HINGE))
+    angular=Q("in",G(frame_domain,"/quantity"),C([HINGE,JOINT_HINGE]))
     signed_axis=V("signedAxis")
     axis_norm=lambda axis:Fold(Range(C(0),C(3)),C(0.0),
         A("add",V("acc"),A("mul",At(axis,V("lane")),At(axis,V("lane")))),"lane")
@@ -87,14 +90,29 @@ def build(namespace,plan,operations):
     # silently change its turn count. Bind the real object origin, not a
     # substitute pivot obtained by moving surface vertices.
     bounded_arc=every(Range(C(1),Len(plot)),Q("lt",A("abs",A("sub",At(angular_angles,row),
-        At(angular_angles,Z("sub",row,C(1))))),C(3.1415926535897927)))
-    rest_pivot=g(output_component,"/nodeTransform/translation",[0,0,0])
+        At(angular_angles,Z("sub",row,C(1))))),C(3.141591653589793)))
+    rest_pivot=T(on_joint,g(output_component,"/translation",[0,0,0]),
+        g(output_component,"/nodeTransform/translation",[0,0,0]))
+    joint_axis=g(output_component,"/axis",[])
+    joint_rest=g(output_component,"/angle",0)
+    joint_limits=g(output_component,"/limits",[])
+    joint_zero=G(frame_domain,"/referenceAngleRadians")
+    absolute_joint_angle=lambda item:A("add",joint_rest,A("sub",angle(item),joint_zero))
+    same_axis=every(Range(C(0),C(3)),Q("le",
+        A("abs",A("sub",At(joint_axis,row),At(signed_axis,row))),C(1e-8)))
+    def in_limits(value):
+        return Both(Q("ge",value,At(joint_limits,C(0))),Q("le",value,At(joint_limits,C(1))))
+    joint_scope=Both(Q("eq",g(output_component,"/parent"),C(None)),Q("eq",g(output_component,"/rotation"),C(None)),
+        T(Both(Q("eq",Len(joint_axis),C(3)),Q("eq",Len(signed_axis),C(3))),same_axis,C(False)),
+        T(Q("eq",Len(joint_limits),C(2)),Both(in_limits(joint_rest),
+            every(plot,in_limits(absolute_joint_angle(row)))),C(False)))
     source_pivot=V("sourcePivot")
     same_pivot=T(Q("eq",source_pivot,C(None)),C(False),T(Q("eq",Len(source_pivot),C(3)),
         every(Range(C(0),C(3)),Both(Q("ge",At(source_pivot,row),At(rest_pivot,row)),Q("le",At(source_pivot,row),At(rest_pivot,row)))),C(False)))
     angular_domain=L([("signedAxis",g(frame_domain,"/axis")),("sourcePivot",g(frame_domain,"/pivot")),
                       ("angularAngles",Map(plot,angle(row)))],
-        Both(Q("in",G(V("sampled"),"/units"),C(["rad",["rad"]])),Q("eq",g(frame_domain,"/component"),target),
+        Both(Q("in",G(V("sampled"),"/units"),C(["rad",["rad"]])),
+             Q("eq",signed_target,target),T(on_joint,joint_scope,C(True)),
              same_pivot,
              T(Q("eq",signed_axis,C(None)),C(False),T(Q("eq",Len(signed_axis),C(3)),
                  Q("le",A("abs",A("sub",axis_norm(signed_axis),C(1.0))),C(1e-8)),C(False))),
@@ -109,16 +127,19 @@ def build(namespace,plan,operations):
             A("add",term(w,Z_),term(x,Y),A("neg",term(y,X)),term(z,W)),
             A("sub",A("sub",A("sub",term(w,W),term(x,X)),term(y,Y)),term(z,Z_)))
     rest_quaternion=g(output_component,"/nodeTransform/rotation",[0,0,0,1])
-    # World-axis delta first, then the existing component rest orientation.
-    # No geometry, material, UV, local attachments or unselected nodes change.
-    rotation=Map(plot,L([("halfAngle",A("mul",C(0.5),angle(row))),
+    # Components apply the world-axis delta over their existing orientation.
+    # A joint reads the calibrated offset from the native angle-axis rest
+    # state and lets the actual rig propagate it through skin bindings.
+    rotation=Map(plot,L([("halfAngle",A("mul",C(0.5),T(on_joint,absolute_joint_angle(row),angle(row)))),
                         ("signedAxis",G(frame_domain,"/axis")),
                         ("sineScale",A("div",A("sin",V("halfAngle")),A("sqrt",axis_norm(signed_axis))))],
         mul(List(*(A("mul",lane(signed_axis,i),V("sineScale")) for i in range(3)),
-                 A("cos",V("halfAngle"))),rest_quaternion)))
-    motion_kind=T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only"))
-    channel=R(target=R(kind=C("component"),id=target),path=T(angular,C("rotation"),C("translation")),
-        interpolation=C("LINEAR"),samples=T(angular,rotation,translation))
+                 A("cos",V("halfAngle"))),T(on_joint,C([0,0,0,1]),rest_quaternion))))
+    motion_kind=T(on_joint,C("kinematic-fixed-root-joint-hinge"),
+        T(angular,C("kinematic-fixed-origin-hinge"),C("kinematic-translation-only")))
+    channel=Merge(R(target=R(kind=T(on_joint,C("joint"),C("component")),id=target),path=T(angular,C("rotation"),C("translation")),
+        interpolation=C("LINEAR"),samples=T(angular,rotation,translation)),
+        T(on_joint,R(nativeBinding=C("observed-root-joint-skin")),C({})))
     source_pin=R(namespace=G(motion,"/namespace"),revision=G(motion,"/revision"),operation=C(SAMPLE),system=G(V("sampled"),"/system"))
     tracks=V("tracks")
     first=At(tracks,C(0))
@@ -133,7 +154,9 @@ def build(namespace,plan,operations):
     timeline=R(duration=span,times=Map(V("knots"),relative(row)),units=C({"position":"m","time":"s","rotation":"unit-quaternion-xyzw"}),
         timeUnit=C("s"),encoding=C("rational"),periodic=C(False),duplicateEndpointFrame=C(False),cloth=C([]),
         channels=channels,sourcePins=Map(tracks,G(row,"/pin")))
-    interpretation=T(multiple,C("kinematic-concurrent-independent-components"),G(first,"/interpretation"))
+    interpretation=T(multiple,T(Q("gt",Len(Filter(tracks,Q("eq",G(row,"/channel/target/kind"),C("joint")))),C(0)),
+        C("kinematic-concurrent-independent-rig-and-object-targets"),C("kinematic-concurrent-independent-components")),
+        G(first,"/interpretation"))
     render_view=lambda key:Merge(T(Q("eq",view,C(None)),C({}),view),
         R(animation=C(0),time=_rational(key,floating=True),cameraSourceTime=key,loopAnimation=C(False)))
     def render(key):
@@ -151,7 +174,8 @@ def build(namespace,plan,operations):
         frameCount=C(frames),duration=span,scene=V("animated")),construction=R(scene=V("animated"),sourcePins=G(V("timeline"),"/sourcePins"),
         samples=V("renderTimes"),sourceTimes=primary_knots,sourceClocks=original_clocks,durations=V("durations"),renderMetadata=Map(V("rendered"),G(row,"/metadata")),
         trialEndpoint=G(V("endpoint"),"/metadata"),measuredFiniteMotion=G(first,"/sampled"),motionInterpretation=interpretation,
-        cooperatingFiniteMotions=Map(tracks,R(source=G(row,"/pin"),component=G(row,"/channel/target/id"),kind=G(row,"/interpretation"))),
+        cooperatingFiniteMotions=Map(tracks,R(source=G(row,"/pin"),component=T(Q("eq",G(row,"/channel/target/kind"),C("component")),G(row,"/channel/target/id"),C(None)),
+            target=G(row,"/channel/target"),kind=G(row,"/interpretation"))),
         collisionClaimed=C(False),playback=R(repeat=C(False),requested=I("/playback")),empiricalAcceptance=C("pending")),
         encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",acquisition_state=C("finite-observed-kinematic-candidate"))
     track=L([
@@ -159,10 +183,10 @@ def build(namespace,plan,operations):
         ("targetId",selected_target),
         ("candidates",candidate),
         ("component",At(Require(Q("eq",Len(V("candidates")),C(1)),V("candidates"),
-            "use the pinned original target or select exactly one actual native scene component"),C(0))),
-        ("targetScope",Require(Both(Q("eq",g(output_component,"/parentComponent"),C(None)),
-            Q("eq",g(output_component,"/transform"),C(None)),Q("eq",g(output_component,"/flatNodeMatrix"),C(None))),
-            C(True),"the finite metric frame must be the actual parentless native component translation frame")),
+            "use the pinned original target or select exactly one actual native scene component or joint"),C(0))),
+        ("targetScope",Require(T(on_joint,Q("eq",g(output_component,"/parent"),C(None)),Both(Q("eq",g(output_component,"/parentComponent"),C(None)),
+            Q("eq",g(output_component,"/transform"),C(None)),Q("eq",g(output_component,"/flatNodeMatrix"),C(None)))),
+            C(True),"the finite metric frame must be the actual parentless native component or root joint frame")),
         ("supports",selected),("cover",proof),
         ("knots",Require(Both(G(V("cover"),"/valid"),Q("ge",G(V("cover"),"/last"),end),
             Q("le",Len(V("supports")),C(plan["maximum_finite_spatial_knots"]-1))),knots,"actual finite source has a continuous observed support window")),
@@ -174,7 +198,7 @@ def build(namespace,plan,operations):
             Q("eq",G(row,"/state"),C("supported-finite-observation")),Q("eq",Len(G(row,"/value")),T(angular,C(1),C(3))))),
             T(angular,angular_domain,Both(Q("in",G(frame_domain,"/quantity"),C(["translation-displacement","component-origin-translation"])),
                 Q("in",G(V("sampled"),"/units"),C(["m",["m","m","m"]]))))),
-            C(True),"compatible original translation or signed fixed-origin hinge in the exact scene frame and clock")),
+            C(True),"compatible original translation or signed bounded fixed hinge in the exact scene frame and clock")),
     ],R(knots=V("knots"),sampled=V("sampled"),channel=channel,pin=source_pin,interpretation=motion_kind))
     f["finite.observe-track"]={"parameters":["driver","requestedSystem","requestedTarget","sourceScene","start","end"],"body":track}
     f["finite.read-authority"]={"parameters":["driver","system"],"body":admitted(actual_ordinary(C([]),V("system")))}
@@ -183,14 +207,14 @@ def build(namespace,plan,operations):
         ("start",first_key),("span",duration),("end",_rational(start,offset=span)),
         ("sourceScene",scene_choice),
         ("sceneProof",Require(Both(unanimated,Q("eq",G(scene,"/lengthUnit"),C("m"))),C(True),"one editable metric rest scene without conflicting animation")),
-        ("extraSources",Require(Q("le",Len(additional),Z("sub",Len(parts),C(1))),additional,
-            "each concurrent finite source needs its own actual editable component")),
+        ("extraSources",Require(Q("le",Len(additional),Z("sub",Z("add",Len(parts),Len(joints)),C(1))),additional,
+            "each concurrent finite source needs its own actual editable target")),
         ("primaryTrack",Call("finite.observe-track",primary,I("/motionSystem"),I("/motionComponent"),scene,start,end)),
         ("secondaryTracks",Map(V("extraSources"),Call("finite.observe-track",row,C(""),C(""),scene,start,end))),
         ("tracks",Concat(List(V("primaryTrack")),V("secondaryTracks"))),
-        ("targets",Map(tracks,G(row,"/channel/target/id"))),
+        ("targets",Map(tracks,G(row,"/channel/target"))),
         ("separate",Require(Q("eq",Len({"op":"unique","value":V("targets")}),Len(tracks)),C(True),
-            "concurrent finite clips must target different original parentless components")),
+            "concurrent finite clips must target different original parentless scene targets")),
         ("knots",main_clock),
         ("timeline",timeline),("animated",Merge(scene,R(timeline=V("timeline")))),
     ]
