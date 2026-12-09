@@ -24,7 +24,8 @@ def source_program(namespace):
 
 def slot():
     return {"id":INPUT,"label":"Saved editable 3D scene","semanticRole":ROLE,"requiresQuery":True,
-        "multiple":False,"required":False,"requiredContract":source_contract(),"nativeRetainedSceneChoice":True}
+        "multiple":False,"required":False,"operation":SOURCE_OPERATION,"requiredProfile":"E03",
+        "requiredContract":source_contract(),"nativeRetainedSceneChoice":True}
 
 
 def source_functions():
@@ -52,7 +53,8 @@ def source_functions():
         Q("eq",G(asset,"/lengthUnit"),C("m")),Q("gt",Len(G(asset,"/components")),C(0)),
         Q("ne",G(r,"/payload/surfaceProducer",C(None)),C(None)))
     chosen=L([
-        ("exact",Require(Both(Q("ne",G(handle,"/revision"),C("self")),Q("ne",G(handle,"/revision"),C(None))),
+        ("exact",Require(Both(Q("ne",G(handle,"/revision"),C("self")),Q("ne",G(handle,"/revision"),C(None)),
+            Q("eq",G(handle,"/operation"),C(SOURCE_OPERATION))),
             C(True),"explicit immutable 3D scene revision")),
         ("object",T(Q("in",V("object"),C([None,""])),L([
             ("found",Call("retained-scene.find",handle,C(None),C([]),C(16))),
