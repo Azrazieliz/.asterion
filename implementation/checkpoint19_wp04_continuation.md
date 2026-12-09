@@ -4971,3 +4971,15 @@ now import and use their existing native expression constructors. An
 authored runtime fixture checks the metric rig geometry digest changes
 for changed vertices but not separately edited appearance. No package
 was constructed or executed in this phase.
+
+K01 original-depth solid construction may now register a source whose
+pixels live in a local camera frame. Actual scoped world-landmark
+Knowledge records supply independently measured fit and held-out
+positions; the native solver reads their identified pixels from the
+unaltered depth raster, fits a proper rigid pose, and independently
+reopens projected pixel and axial-depth residuals. Intrinsics, original
+pins and measurement partitions are unchanged. All calibration pixels
+are excluded from geometry, normal neighborhoods and free-space data.
+This is calibrated original-world registration, not autonomous
+discovery of unlabelled landmarks or an appearance claim. Authored
+fixtures check an exact known pose and disjoint capture rejection.

@@ -4,6 +4,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_patch_registration.rs"]mod registration;
+pub(crate) use registration::{align as register_original_metric_frame,independent_sources as independent_metric_captures};
 
 fn rows<'a>(v:&'a Value,key:&str)->Result<&'a[Value]>{
     Ok(v[key].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: complete Character patch rows")?)

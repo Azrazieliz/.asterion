@@ -110,7 +110,7 @@ fn fit(source:&[Point],target:&[Point],anchors:&[usize],maximum:usize,epsilon:f6
     Ok(Some(Transform{rotation,translation,scale,angle,eigen_gap:gap}))
 }
 
-pub(super) fn independent_sources<'a>(records:impl ExactSizeIterator<Item=&'a Value>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(crate) fn independent_sources<'a>(records:impl ExactSizeIterator<Item=&'a Value>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     b.with_live_scope(|b|{
         let count=records.len();
         b.reserve(u64::try_from(count)?.checked_mul(32).ok_or("E_LIMIT: original rigid registration capture groups")?)?;
@@ -143,7 +143,7 @@ pub(super) fn independent_sources<'a>(records:impl ExactSizeIterator<Item=&'a Va
     })
 }
 
-pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&[bool],checks:&BTreeMap<usize,(Point,&str)>,independent_captures:usize,
+pub(crate) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&[bool],checks:&BTreeMap<usize,(Point,&str)>,independent_captures:usize,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let similarity=match policy["schema"].as_str(){
         Some("asterion.character-proper-rigid-differential-registration/1")=>false,

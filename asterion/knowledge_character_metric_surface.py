@@ -1,7 +1,7 @@
 """K01-native measured surfaces from the shared E03 original-depth solver."""
 from copy import deepcopy
 
-from .knowledge_providers import (At, Both, C, Call, Filter, G, I, L, Len, List, Map, Program, Q, R, Require, T, V,
+from .knowledge_providers import (At, Both, C, Call, Entries, Filter, G, I, L, Len, List, Map, Merge, Obj, Program, Q, R, Require, T, V,
     fail, finite, ordinary_contract)
 from .owned.geometry_poisson_native import poisson_policy
 from .owned.production_native import native_invocation, resource_functions, scoped_request
@@ -262,7 +262,31 @@ def install_metric_surface(assembly, character, authorized):
                 fail(fault,"Each original needs a distinct immutable digest, role and authorized exact resource")
             seen.add(row["sha256"])
             largest=max(largest,row["encodedBytes"])
-            entries.append({**{k:row[k] for k in required+optional if row.get(k) is not None},"evidenceRoot":root})
+            registration=row.get("frameRegistration")
+            if registration is not None:
+                if (not isinstance(registration,dict)
+                        or registration.get("schema")!="asterion.depth-rigid-original-frame-registration/1"
+                        or registration.get("depthOriginalSha256")!=row["sha256"]
+                        or registration.get("targetFrame")!=spec["frame"] or not label(registration.get("localFrame"))
+                        or registration["localFrame"]==spec["frame"] or not isinstance(registration.get("landmarks"),list)
+                        or not isinstance(registration.get("worldCaptures"),dict) or not registration["worldCaptures"]):
+                    fail(fault,"Bind original-frame registration to its exact authorized independent world landmarks and original depth digest")
+                def pinned_hash(value):
+                    return isinstance(value,str) and len(value)==64 and all(c in "0123456789abcdef" for c in value)
+                captures=registration["worldCaptures"]
+                for capture_root,capture in captures.items():
+                    if (capture_root not in authorized or not isinstance(capture,dict)
+                            or not all(isinstance(capture.get(k),str) and capture[k] for k in ("namespace","revision","object"))
+                            or capture["revision"]=="self" or not capture["object"].startswith(capture["namespace"]+":")
+                            or not pinned_hash(capture.get("sourceMediaSha256"))
+                            or not pinned_hash(capture.get("registeredStateSha256"))):
+                        fail(fault,"Pin each independent world landmark capture by its immutable scoped object and original digest")
+                if any(not isinstance(mark,dict) or set(mark)!={"pixel","role","evidence","landmark"}
+                        or mark["role"] not in ("fit","heldout") or not label(mark["evidence"]) or mark["evidence"] not in captures
+                        or not label(mark["landmark"]) for mark in registration["landmarks"]):
+                    fail(fault,"Select original landmark IDs; request-authored world coordinates cannot supply calibration evidence")
+            entries.append({**{k:row[k] for k in required+optional if row.get(k) is not None},"evidenceRoot":root,
+                            **({"frameRegistration":deepcopy(registration)} if registration is not None else {})})
         if sum(r["encodedBytes"] for r in entries)>total_budget or {r["role"] for r in entries}!={"fit","heldout"}:
             fail(fault,"Both independent roles must fit in the complete original resource admission")
         domain=spec.get("domain")
@@ -301,6 +325,36 @@ def install_metric_surface(assembly, character, authorized):
         ordinary_contract("character","decode-metric-original",["bytes"],["value","sourceSha256"]),kernel="media.decode")
     handle=V("handle")
     functions=resource_functions()
+    functions["character.metric-landmark-capture"]={"parameters":["world","scope","root"],"body":L([
+        ("lookup",{"op":"native.query","request":scoped_request(V("world"),operation=const("get"),kind=const("objects"),
+            id=get(V("world"),"/object"),pointer=const("/payload"))}),
+        ("one",At(Require(Both(G(V("lookup"),"/complete"),Q("eq",Len(G(V("lookup"),"/records")),C(1))),
+            G(V("lookup"),"/records"),"one-original-world-metric-landmark-source"),C(0))),
+        ("capture",G(V("one"),"/value")),
+    ],Require(Both(Q("eq",G(V("capture"),"/schema"),C("asterion.character-metric-observations/1")),
+        Q("eq",G(V("capture"),"/evidenceRoot"),V("root")),
+        Q("eq",G(V("capture"),"/sourceMediaSha256"),G(V("world"),"/sourceMediaSha256")),
+        Q("eq",G(V("capture"),"/frame"),G(V("scope"),"/frame")),Q("eq",G(V("capture"),"/units"),C("m")),
+        Q("eq",G(V("capture"),"/characterForm"),G(V("scope"),"/canonicalForm")),
+        Q("eq",G(V("capture"),"/component"),G(V("scope"),"/component")),
+        Q("eq",G(V("capture"),"/registeredStateSha256"),G(V("world"),"/registeredStateSha256")),
+        Q("in",G(V("capture"),"/epistemic"),C(["measured-metric","triangulated-from-pinned-observations"]))),
+        R(capture=V("capture"),witnessRevision=G(V("world"),"/revision"),witnessObject=G(V("world"),"/object")),
+        "actual-disjoint-world-calibration-capture-and-original-metric-authority"))}
+    functions["character.metric-frame-registration"]={"parameters":["registration","scope"],"body":L([
+        ("captures",Obj(Map(Entries(G(V("registration"),"/worldCaptures")),List(At(V("entry"),C(0)),
+            Call("character.metric-landmark-capture",At(V("entry"),C(1)),V("scope"),At(V("entry"),C(0)))),"entry"))),
+    ],Merge(V("registration"),R(landmarks=Map(G(V("registration"),"/landmarks"),L([
+        ("world",At(V("captures"),G(V("selection"),"/evidence"))),
+        ("capture",G(V("world"),"/capture")),
+        ("original",At(G(V("capture"),"/observations"),G(V("selection"),"/landmark"))),
+    ],Require(Both(Q("eq",G(V("original"),"/vertex"),G(V("selection"),"/landmark")),
+        Q("eq",G(V("original"),"/visibility"),C("observed")),Q("eq",Len(G(V("original"),"/position")),C(3))),
+        R(pixel=G(V("selection"),"/pixel"),role=G(V("selection"),"/role"),evidence=G(V("selection"),"/evidence"),
+            worldPointMetres=G(V("original"),"/position"),sourceWork=G(V("capture"),"/sourceWork"),
+            sourceMediaSha256=G(V("capture"),"/sourceMediaSha256"),captureLineage=G(V("capture"),"/captureLineage"),
+            witnessRevision=G(V("world"),"/witnessRevision"),witnessObject=G(V("world"),"/witnessObject"),
+            landmark=G(V("selection"),"/landmark")), "actual-observed-calibration-landmark-not-a-prediction")),"selection"))))}
     functions["character.metric-original"]={"parameters":["handle","scope"],"body":L([
         ("metadata",G({"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),
             id=get(handle,"/object"))},"/info")),
@@ -312,11 +366,13 @@ def install_metric_surface(assembly, character, authorized):
         ("bound",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(handle,"/sha256")),
             Q("eq",G(V("raw"),"/resourcePin/sha256"),G(handle,"/sha256")),
             Q("eq",G(V("original"),"/characterScope"),V("scope")),
-            Q("eq",G(V("original"),"/frame"),G(V("scope"),"/frame")),
+            Q("eq",G(V("original"),"/frame"),G(handle,"/frameRegistration/localFrame",G(V("scope"),"/frame"))),
             Q("eq",G(V("original"),"/measurementState"),C("source-asserted-measured")),
             Q("eq",G(V("original"),"/independentPartition/role"),G(handle,"/role"))),
             V("original"),"same-Character-form-pose-frame-and-independent-measurement")),
-    ],R(handle=handle,resourcePin=G(V("raw"),"/resourcePin"),sha256=G(V("decoded"),"/sourceSha256"),value=V("bound")))}
+    ],R(handle=handle,resourcePin=G(V("raw"),"/resourcePin"),sha256=G(V("decoded"),"/sourceSha256"),value=V("bound"),
+        frameRegistration=T(Q("eq",G(handle,"/frameRegistration",C(None)),C(None)),C(None),
+            Call("character.metric-frame-registration",G(handle,"/frameRegistration"),V("scope")))))}
     body=L([
         ("registered",At(C(prepared),I("/request/scope"))),
         ("scope",G(V("registered"),"/scope")),

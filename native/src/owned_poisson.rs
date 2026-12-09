@@ -16,6 +16,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_solve.rs"]mod solve;
 #[path="owned_poisson_extract.rs"]mod extract;
 #[path="owned_poisson_depth.rs"]mod depth;
+#[path="owned_poisson_frame.rs"]mod frame_registration;
 #[path="owned_poisson_open_patch.rs"]mod open_patch;
 pub use depth::conditioning;
 pub(crate) use open_patch::{observe_reopened as observe_reopened_open_depth,
@@ -162,6 +163,25 @@ fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,on
         return Err("E_EVIDENCE: bounded original depth source set".into());
     }
     let (partition,roles)=admitted;
+    let mut calibration_protected=BTreeSet::new();
+    if sources.iter().any(|source|source.get("frameRegistration").is_some_and(|x|!x.is_null())){
+        // A registered camera cannot use *any* enrolled reconstruction
+        // original (including a heldout view outside this component)
+        // as its independent world reference or via a shared lineage.
+        for source in sources{
+            let depth=&source["value"];let source_partition=&depth["independentPartition"];
+            let sha=digest(&source["sha256"])?;
+            b.charge(24,c)?;
+            if !calibration_protected.contains(sha){b.reserve(112)?;calibration_protected.insert(sha);}
+            for key in std::iter::once(&depth["sourceGroup"])
+                .chain((!source_partition.is_null()).then_some(&source_partition["sourceWork"]))
+                .chain(source_partition["captureLineage"].as_array().into_iter().flatten()){
+                b.charge(24,c)?;
+                let id=original_depth_label(key,p)?;
+                if !calibration_protected.contains(id){b.reserve(112)?;calibration_protected.insert(id);}
+            }
+        }
+    }
     let mut used=BTreeSet::new();let mut samples=Vec::new();let mut rays=Vec::new();let mut reports=Vec::new();let mut pixels_total=0usize;
     for id in selected{b.charge(1,c)?;let id=count(id)?;if !used.insert(id){return Err("E_EVIDENCE: duplicate source in a solid fit".into());}
         let source=sources.get(id).ok_or("E_EVIDENCE: selected actual depth source is absent")?;let hash=digest(&source["sha256"])?;
@@ -169,7 +189,7 @@ fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,on
         if v["schema"]!="asterion.depth-observations/1"||v["depthConvention"]!="projective-denominator"||v["imageOrigin"]!="top-left-pixel-centers"||v["lengthUnit"]!="m"{
             return Err("E_TYPE: actual native depth, camera and coordinate convention".into());}
         let group=label(&v["sourceGroup"],p)?;
-        let frame=label(&v["frame"],p)?;let state=v["measurementState"].as_str().filter(|s|matches!(*s,"source-asserted-measured"|"owned-inferred")).ok_or("E_TYPE: explicit depth uncertainty and source authority")?;
+        let original_frame=label(&v["frame"],p)?;let state=v["measurementState"].as_str().filter(|s|matches!(*s,"source-asserted-measured"|"owned-inferred")).ok_or("E_TYPE: explicit depth uncertainty and source authority")?;
         if v["calibration"].as_object().is_none_or(|v|v.is_empty()){return Err("E_EVIDENCE: original depth needs its actual stated camera/uncertainty calibration evidence".into());}
         let width=count(&v["width"])?;let height=count(&v["height"])?;let n=width.checked_mul(height).ok_or("E_LIMIT: depth sample image extent")?;
         pixels_total=pixels_total.checked_add(n).ok_or("E_LIMIT: complete selected depth extent")?;
@@ -177,9 +197,16 @@ fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,on
         let depth=array(&v["depth"])?;let sigma=array(&v["sigma"])?;let valid=array(&v["valid"])?;let confidence=array(&v["confidence"])?;let free=array(&v["freeDepth"])?;
         if [depth.len(),sigma.len(),valid.len(),confidence.len(),free.len()].iter().any(|n_|*n_!=n){return Err("E_TYPE: every original depth pixel retains mask, uncertainty, confidence and free-space support".into());}
         let projection=array(&v["projection"])?;if projection.len()!=3{return Err("E_CAMERA: actual depth projection rows".into());}let mut rows=[[0.;4];3];for(i,r)in projection.iter().enumerate(){rows[i]=vector(r)?;}
+        let registration=frame_registration::measure(source,rows,&calibration_protected,p,b,c)?;
+        if let Some(registration)=&registration{rows=registration.rows;}
+        let frame=registration.as_ref().map_or(original_frame.as_str(),|r|r.frame.as_str());
         let camera=inverse(rows.map(|r|[r[0],r[1],r[2]]),p)?;let translation=rows.map(|r|r[3]);let origin=scale(mul(camera,translation),-1.);let local_origin=domain.local(origin);
         let mut points=vec![None::<Point>;n];let mut uncertainties=vec![0.;n];let mut probabilities=vec![0.;n];let mut rejected=BTreeMap::<String,usize>::new();
         for pixel in 0..n{b.charge(64,c)?;let active=valid[pixel].as_bool().ok_or("E_TYPE: actual depth observation mask")?;if !active{continue;}
+            if registration.as_ref().is_some_and(|r|r.excluded.contains(&pixel)){
+                *rejected.entry("independent-camera-calibration-pixel".into()).or_default()+=1;
+                continue;
+            }
             let z=positive(&depth[pixel])?;let dz=positive(&sigma[pixel])?;let probability=real(&confidence[pixel])?;
             if !(0. ..=1.).contains(&probability){return Err("E_TYPE: actual depth confidence range".into());}
             if z<=p.min_depth||probability<p.min_confidence{*rejected.entry("insufficient-depth-or-confidence".into()).or_default()+=1;continue;}
@@ -247,8 +274,13 @@ fn selected_evidence(selected:&Value,sources:&[Value],domain:Domain,p:&Policy,on
             "partition":if heldout{"heldout"}else{"fit"},"explicitOriginalPartition":partition.explicit,
             "independentCaptureScope":v["independentPartition"],"width":width,"height":height,"orientedSamples":samples.len()-begin,
             "oneSidedMeasuredNormals":asymmetric,"rejected":rejected,
-            "camera":v["projection"],"calibrationSource":{"sha256":hash,"pointer":"/calibration"},"sourceAuthority":"asserted original depth/calibration retained; not a canonical fact"}));
+            "camera":if registration.is_some(){json!(rows)}else{v["projection"].clone()},
+            "originalCamera":registration.as_ref().map(|_|&v["projection"]),"calibrationRegistration":registration.as_ref().map(|r|&r.receipt),
+            "calibrationSource":{"sha256":hash,"pointer":"/calibration"},"sourceAuthority":"asserted original depth/calibration retained; not a canonical fact"}));
+        if let Some(registration)=registration{let retained=registration.retained_bytes;drop(registration);b.release(retained);}
     }
+    let blocked_bytes=u64::try_from(calibration_protected.len())?.checked_mul(112).ok_or("E_LIMIT: actual calibration exclusion ledger")?;
+    drop(calibration_protected);b.release(blocked_bytes);
     let fitting=samples.iter().filter(|s|!s.heldout).count();if fitting<p.minimum_fit||samples.len()-fitting<p.minimum_heldout{return Err("E_EVIDENCE: actual independent depth support is below its declared requirement".into());}
     if reports.iter().map(|r|r["frame"].as_str()).collect::<BTreeSet<_>>().len()!=1{return Err("E_FRAME: depth sources require one explicit calibrated world frame".into());}
     Ok(Evidence{samples,rays,reports})
@@ -319,6 +351,10 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             if targets.len()!=1||!array(&targets[0]["protectedVertices"])?.is_empty()||!array(&targets[0]["featureEdges"])?.is_empty(){
                 return Err("E_SCOPE: protected prior points or feature loops require actual correspondence before solid topology replacement".into());}
             let open=row["mode"]=="open-depth-patch";
+            if open&&array(&row["depthSources"])?.iter().any(|id|count(id).ok().and_then(|i|sources_catalog.get(i))
+                .is_some_and(|r|r.get("frameRegistration").is_some_and(|q|!q.is_null()))){
+                return Err("E_SCOPE: rigid depth-source registration currently binds the independent closed-solid observation route".into());
+            }
             if !open&&!row["mode"].is_null(){return Err("E_TYPE: actual supported depth reconstruction mode".into());}
             let domain=Domain::read(&row["domain"])?;let role=label(&row["surfaceRole"],&p)?;
             let one_sided=row.get("oneSidedMeasuredNormals").filter(|v|!v.is_null()).map(|spec|{
