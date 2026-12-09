@@ -818,7 +818,8 @@ class ExecutableNativeConstructor:
                             report=["schema","state","sourceWindow","constraint","first","second","physicalRootLowerAbsolute",
                                     "physicalRootUpperAbsolute","physicalRootPolynomialDegree","completeIsolatingDepth","visitedIsolationCells",
                                     "earlierInwardRootsExcludedInSignedRelation","originalFaceAreaStrictlyPositive",
-                                    "originalMaterialAnchorsAndFiniteSupportingPlaneProvedAtIsolatedRoot","eventKey",
+                                    "originalMaterialAnchorsAndFiniteSupportingPlaneProvedAtIsolatedRoot",
+                                    "sameSignedFacePairPreBracketPenetrationExcluded","wholeSceneClearanceClaimed","eventKey",
                                     "pointClockEqualityClaimed","impulseProved","trajectoryModified"]
                             codecs.append({"operation":native_entries["finite_contact_bracket"],"program":{
                                 **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",

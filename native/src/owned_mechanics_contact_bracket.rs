@@ -224,6 +224,8 @@ pub(in super::super::super) fn observe(program:&Value,inputs:&Value,b:&mut Budge
         // permitted side of its own anchor plane at this root. Convexity
         // then bounds the distance of all triangle pairs by the actual
         // source radii; no unseen nearest vertex or edge can be closer.
+        let zero_clock=(BigInt::from(0u8),BigInt::from(1u8));
+        let mut no_prior_penetration=true;
         for point in &first{
             let relative=difference(point,&a,b,c)?;
             let beyond=dot(&normal,&relative,plan.2,b,c)?;
@@ -231,12 +233,21 @@ pub(in super::super::super) fn observe(program:&Value,inputs:&Value,b:&mut Budge
                 !enclosure_sign_on_cell(&beyond.numerators,&low,&high,b,c)?{
                 return Err("E_UNIDENTIFIED: an actual first-face vertex may cross the independently proved finite support plane".into());
             }
+            // The root isolator already proved the original anchor gap
+            // nonnegative before this bracket. Only a separate swept
+            // supporting-plane proof extends that to the complete pair.
+            // Neither fact says that another pair or an earlier graze
+            // was absent in the original scene.
+            if order(&zero_clock,&low).is_lt(){
+                no_prior_penetration&=enclosure_sign_on_cell(&beyond.numerators,&zero_clock,&low,b,c)?;
+            }
         }
         Ok(json!({"schema":"asterion.native-original-finite-contact-bracket/1","state":"qualified-original-finite-contact-in-open-clock-bracket",
             "sourceWindow":inputs["clock"],"constraint":constraint["id"],"first":binding["first"],"second":binding["second"],
             "physicalRootLowerAbsolute":wire(&lower),"physicalRootUpperAbsolute":wire(&upper),"physicalRootPolynomialDegree":degree(&root),
             "completeIsolatingDepth":depth,"visitedIsolationCells":cells,"earlierInwardRootsExcludedInSignedRelation":true,
             "originalFaceAreaStrictlyPositive":true,"originalMaterialAnchorsAndFiniteSupportingPlaneProvedAtIsolatedRoot":true,
+            "sameSignedFacePairPreBracketPenetrationExcluded":no_prior_penetration,"wholeSceneClearanceClaimed":false,
             "eventKey":null,"pointClockEqualityClaimed":false,"impulseProved":false,"trajectoryModified":false}))
     })
 }
@@ -244,11 +255,13 @@ pub(in super::super::super) fn observe(program:&Value,inputs:&Value,b:&mut Budge
 #[cfg(test)]
 mod authored_fixture{
     use super::*;
-    fn source(far:[f64;3])->(Value,Value){
+    fn source(far:[f64;3],early_tip_shift:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let k=|v:f64|json!({"op":"constant","value":v});
         let coord=json!({"op":"coordinate","index":0});
-        let first=[[k(0.),k(0.),coord.clone()],[k(1.),k(0.),coord.clone()],[k(0.),k(1.),coord]];
+        let tip=if early_tip_shift{e("add",vec![coord.clone(),e("sub",vec![json!({"op":"time"}),k(0.625)])])}
+            else{coord.clone()};
+        let first=[[k(0.),k(0.),coord.clone()],[k(1.),k(0.),coord],[k(0.),k(1.),tip]];
         // One original support triangle continuously stretches in Y;
         // the loaded triangle has a genuinely nonrepresentable contact time.
         let second=[[k(0.),k(0.),k(0.)],[k(1.),k(0.),k(0.)],
@@ -291,11 +304,11 @@ mod authored_fixture{
     #[test]
     fn original_stretching_face_has_a_qualified_open_contact_bracket_not_an_impulse(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
-        let (program,input)=source([1.,0.,0.]);
+        let (program,input)=source([1.,0.,0.],false);
         let witness=crate::owned_mechanics::execute(&program,&input,&mut b,&c).unwrap();
         assert_eq!(witness["state"],"qualified-original-finite-contact-in-open-clock-bracket");
         assert!(witness["eventKey"].is_null());
-        for key in ["pointClockEqualityClaimed","impulseProved","trajectoryModified"]{assert_eq!(witness[key],false);}
+        for key in ["pointClockEqualityClaimed","impulseProved","trajectoryModified","wholeSceneClearanceClaimed"]{assert_eq!(witness[key],false);}
         let endpoint=|field:&str|->f64{
             witness[field]["numerator"].as_str().unwrap().parse::<f64>().unwrap() /
                 witness[field]["denominator"].as_str().unwrap().parse::<f64>().unwrap()
@@ -303,7 +316,11 @@ mod authored_fixture{
         let lower=endpoint("physicalRootLowerAbsolute");
         let upper=endpoint("physicalRootUpperAbsolute");
         assert!(lower<libm::sqrt(0.5)&&upper>libm::sqrt(0.5)&&upper-lower<1e-8);
-        let (_,inconsistent)=source([0.,1.,0.]);
+        assert_eq!(witness["sameSignedFacePairPreBracketPenetrationExcluded"],true);
+        let (_,tip)=source([1.,0.,0.],true);
+        let qualified=crate::owned_mechanics::execute(&program,&tip,&mut b,&c).unwrap();
+        assert_eq!(qualified["sameSignedFacePairPreBracketPenetrationExcluded"],false);
+        let (_,inconsistent)=source([0.,1.,0.],false);
         let error=crate::owned_mechanics::execute(&program,&inconsistent,&mut b,&c).unwrap_err();
         assert!(error.to_string().contains("does not prove coincidence of the actual finite material anchors"));
     }
