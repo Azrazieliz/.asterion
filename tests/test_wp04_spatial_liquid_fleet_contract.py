@@ -134,3 +134,7 @@ def test_ordinary_environment_pressure_keeps_the_native_fluid_dispatch_envelope(
     assert validate(pressure,channels)
     assert not validate({**pressure,"liquidDensityKgPerCubicMetre":1000},channels)
     assert not validate({**pressure,"dimensions":[2,1]},channels)
+    interior={**pressure,"diaphragms":[{**pressure["diaphragms"][0],"cell":0,"side":"interior"}],
+              "initialInteriorFaceVelocityMetresPerSecond":[]}
+    assert validate(interior,channels)
+    assert not validate({**interior,"absorbingExteriorFaces":[{"cell":0,"axis":0,"side":"interior"}]},channels)

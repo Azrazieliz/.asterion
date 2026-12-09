@@ -401,6 +401,7 @@ def mechanical_schema(limits):
     # Preserve the ordinary authored/staged fluid operation envelope
     # while allowing a distinct signed native environmental medium.
     env_side={"cell":integer_,"axis":{**integer_,"maximum":2},"side":{"enum":["lower","upper"]}}
+    env_panel_side={**env_side,"side":{"enum":["lower","upper","interior"]}}
     env_pressure=object_schema({
         "schema":{"const":"asterion.native-small-signal-environment-pressure/1"},
         "dimensions":arr({**integer_,"minimum":1},3,3),"originMetres":arr(number,3,3),"cellSizeMetres":arr(positive,3,3),
@@ -409,7 +410,7 @@ def mechanical_schema(limits):
         "blockedInteriorFaces":arr(object_schema({"lowerCell":integer_,"axis":{**integer_,"maximum":2}}),3*limits["coordinates"]),
         "absorbingExteriorFaces":arr(object_schema(env_side),6*limits["coordinates"]),
         "volumeFlowSources":arr(object_schema({"cell":integer_,"cubicMetresPerSecondByInterval":arr(number,limits["steps"],1)}),limits["coordinates"]),
-        "diaphragms":arr(object_schema({**env_side,"component":label,"massKg":positive,"stiffnessNewtonsPerMetre":positive,
+        "diaphragms":arr(object_schema({**env_panel_side,"component":label,"massKg":positive,"stiffnessNewtonsPerMetre":positive,
             "dampingNewtonSecondsPerMetre":nonnegative,"maximumTravelMetres":positive}),limits.get("surface_components",limits["coordinates"]),1),
         "initialInteriorFaceVelocityMetresPerSecond":arr(number,3*limits["coordinates"]),
         "maximumSubstepSeconds":positive,"maximumLocalEnergyResidualJoules":positive,
