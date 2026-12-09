@@ -489,6 +489,69 @@ mod tests{
         assert_eq!(result["continuousEquippedMotionVerified"],false);
         let p=&result["independentlyPlacedEquipment"]["heldout"]["vertices"][0];
         assert!((p[1].as_f64().unwrap()-3.).abs()<1e-9);
+        // Exercise the real general hierarchy instead of replacing its
+        // motion with an affine interpolation of the two placed meshes.
+        let first_pose=json!({"joints":[root(0.25),rest_hand]});
+        let last_pose=json!({"joints":[root(0.5),hand([0.,0.,q,q])]});
+        let path=crate::owned_skin::RetainedJointPath::read(&rig,&first_pose,&last_pose,&skin,&mut b,&c).unwrap();
+        let body=ArticulatedBody{path,points:local_points.into_iter().enumerate().map(|(i,p)|
+            super::super::SkinPoint::read(p.map(Range::exact),&rig["components"][0]["joint_indices"][i],
+                &rig["components"][0]["weights"][i],2,1e-8,2,&mut b,&c).unwrap()).collect()};
+        let body_capture=json!({"schema":"asterion.character-observed-combined-body-rig-segment/1",
+            "partition":"heldout","epistemic":"measured-registered-time-series","clockUnit":"microseconds",
+            "startPoseSha256":start_pose,"endPoseSha256":end_pose,"startMicroseconds":0,"endMicroseconds":100,
+            "pathLaw":"retained-articulated-local-trs","evidenceRoot":"independent-body-segment",
+            "sourceWork":"independent-body-film","captureLineage":["independent-body-film"],
+            "sourceMediaSha256":"8".repeat(64),"observations":[{"timeMicroseconds":50,"maximumTimeErrorMicroseconds":0}]});
+        let policy=json!({"maximumObservationSamples":4,"maximumRequestedSamples":3,"maximumSubdivisionDepth":14,
+            "maximumCells":8192,"maximumPairs":8192,"maximumSampleGapMicroseconds":100});
+        let sample_times=json!([25,75]);
+        let sweep=Sweep::read(&body_capture,&sample_times,&policy,&Value::Null,&body_fit["observedFitPose"],
+            &body_heldout["observedHeldoutPose"],&mut b,&c).unwrap();
+        let mut timed=base(3,"equipment-film");
+        timed["schema"]=json!("asterion.character-observed-carried-element-motion/1");
+        timed["partition"]=json!("heldout");timed["epistemic"]=json!("measured-registered-equipment-time-series");
+        timed["elementIdentity"]=json!("satchel");timed["elementKind"]=json!("equipment");
+        timed["originalElementGeometryDigest"]=json!(model);timed["retainedMountDigest"]=heldout["retainedMountDigest"].clone();
+        for key in ["clockUnit","startPoseSha256","endPoseSha256","startMicroseconds","endMicroseconds","pathLaw"]{
+            timed[key]=body_capture[key].clone();
+        }
+        let analytic=|u:f64,p:Point|->Point{
+            let a=std::f64::consts::FRAC_PI_2*u;
+            let (s,c)=(libm::sin(a),libm::cos(a));
+            [c*(p[0]+3.)-s*p[1],s*(p[0]+3.)+c*p[1],p[2]+0.25+0.25*u]
+        };
+        timed["observations"]=json!([{"timeMicroseconds":50,"maximumTimeErrorMicroseconds":0,
+            "observedElementPose":{"triangles":tri,"vertices":local_points.map(|p|obs(analytic(0.5,p)))}}]);
+        let mut timed_req=req.clone();let mut timed_grant=grant.clone();
+        timed_req["verifyAttachedBodyEquipmentSweep"]=json!(true);
+        timed_req["retainedBodyAttachment"]["rigPoseReadback"]["sweep"]=body_capture.clone();
+        timed_req["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipment"]["sweep"]=timed.clone();
+        timed_grant["rigPoseReadback"]["equipmentSweep"]=pin("K01-independent-carried-equipment-time-series/v1",&timed,&mut b);
+        timed_grant["rigPoseReadback"]["carriedEquipment"]["maximumPairs"]=json!(8192);
+        let result=verify(&timed_req,&timed_grant,&rig,&poses,&rest_geo,&rest_source,&body_a,&body_z,&tri,
+            Some(&sweep),Some(&body),&mut b,&c).unwrap();
+        assert_eq!(result["continuousEquippedMotionVerified"],true);
+        let receipt=&result["continuousEquippedMotionVerification"];
+        assert_eq!(receipt["independentlyObservedEquipmentVertexChecks"],3);
+        assert!(receipt["samples"][0]["components"].as_array().is_some_and(|v|v.len()==1&&v[0]["id"]=="satchel"));
+        for (index,u) in [0.25,0.75].into_iter().enumerate(){
+            let observed=&receipt["samples"][index]["components"][0]["vertexCentreLowerUpperMetres"];
+            for (i,p) in local_points.into_iter().enumerate(){
+                for (k,want) in analytic(u,p).into_iter().enumerate(){
+                    assert!(observed[i][k][1].as_f64().unwrap()<=want+1e-10&&
+                        observed[i][k][2].as_f64().unwrap()>=want-1e-10);
+                }
+            }
+        }
+        timed["observations"][0]["observedElementPose"]["vertices"][0]["position"][0]=json!(1.5);
+        timed_grant["rigPoseReadback"]["equipmentSweep"]=pin("K01-independent-carried-equipment-time-series/v1",&timed,&mut b);
+        timed_req["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipment"]["sweep"]=timed;
+        let result=verify(&timed_req,&timed_grant,&rig,&poses,&rest_geo,&rest_source,&body_a,&body_z,&tri,
+            Some(&sweep),Some(&body),&mut b,&c).unwrap();
+        assert_eq!(result["continuousEquippedMotionVerified"],false);
+        assert_eq!(result["continuousEquippedMotionVerification"]["state"],"unresolved-carried-equipment-timed-original-disagrees");
+
         let mut contradicted=heldout.clone();
         contradicted["observedElementPose"]["vertices"][0]["position"][1]=json!(2.9);
         grant["rigPoseReadback"]["equipmentHeldout"]=pin("K01-independent-carried-equipment-posed-original/v1",&contradicted,&mut b);
