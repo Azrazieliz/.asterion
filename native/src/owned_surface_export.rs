@@ -612,8 +612,21 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if trim_pending&&component["id"]==trim["component"]{
                 crate::owned_surface_edit::verify_decoded_cut_attachments(trim,component,positions,&si,&sw,joints,b,c)?;
             }
-            let (diagonal_field_observation,domain_count)=b.with_live_scope(|b|diagonal_fields::observe(
-                diagonal_fields_envelope,component,part,requirements,&si,&sw,b,c))?;
+            let (diagonal_field_observation,domain_count)=b.with_live_scope(|b|{
+                use crate::owned_surface_edit::topology_edit::morph_path;
+                let mut owns_diagonal=false;
+                if !diagonal_fields_envelope.is_null(){
+                    for domain in array(&diagonal_fields_envelope["domains"])?{
+                        b.charge(8,c)?;
+                        if domain["component"]==component["id"]{owns_diagonal=true;break;}
+                    }
+                }
+                let actual=if owns_diagonal{
+                    let native=morph_path::native_track(&expected["timeline"],component,b,c)?;
+                    morph_path::reopened_track(decoded,index,part,native.as_ref(),b,c)?
+                }else{None};
+                diagonal_fields::observe(diagonal_fields_envelope,component,part,requirements,actual.as_ref(),&si,&sw,b,c)
+            })?;
             b.reserve(crate::native_program::value_bytes(&diagonal_field_observation,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             observed_diagonal_fields=observed_diagonal_fields.checked_add(domain_count).ok_or("E_LIMIT: actual verified diagonal field domain count")?;
             let exact_split=b.with_live_scope(|b|split_attribute_refinement::observe(component,part,&si,&sw,b,c))?;

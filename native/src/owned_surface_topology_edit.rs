@@ -6,6 +6,7 @@ use crate::native_geometry::{orientation_2d,orientation_3d};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_diagonal_morph_pose.rs"]pub(crate) mod morph_pose;
+#[path="owned_surface_diagonal_morph_path.rs"]pub(crate) mod morph_path;
 
 fn exact_ids(entries:&Value,n:usize)->Result<[usize;2]>{
     let edge=entries.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual diagonal endpoints")?;
@@ -281,6 +282,8 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         triangle_fields(part,quad,planar,b,c)?;
         let posed_authority=morph_pose::authority(requirements,&part["id"],b,c)?;
         let certified_poses=morph_pose::certify(part,quad,posed_authority,b,c)?;
+        let track=morph_path::native_track(&source["timeline"],part,b,c)?;
+        let (curve_spans,step_holds,morph_cells)=morph_path::certify(part,quad,track.as_ref(),b,c)?;
         let a=[one,start,two];let z=[two,end,one];
         let origins=quad.map(|v|part["sourceVertexWeights"][v].clone());
         let mut record=json!({"component":name,"quadRenderVertices":quad,"originalPointsMetres":geometry,
@@ -358,6 +361,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         receipts.push(json!({"component":name,"operation":"replace-exact-interior-diagonal",
             "previous":[start,end],"replacement":[one,two],"orientedFaceSlots":[f,g],"sourceFaces":parents,
             "finiteNondegenerateBindSpaceMorphPoses":certified_poses,
+            "continuousBindSpaceMorphSpans":curve_spans,"protectedStepMorphHolds":step_holds,"directedBindSpaceMorphSubdivisionCells":morph_cells,
             "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral","semanticCorrespondence":semantic}));
     }
     for (component,labels) in selected{
@@ -459,6 +463,14 @@ mod tests{
             authorized["components"][0]["diagonalMorphPoseChecks"]);
         authorized["components"][0]["diagonalMorphPoseChecks"]["poses"][1]["weights"][0]=json!(1.);
         assert!(flip(&collapse,&scope,&authorized,&mut b,&c).is_err());
+        collapse["timeline"]=json!({"times":[0.,1.],"channels":[{"target":{"kind":"component","id":"surface"},
+            "path":"weights","interpolation":"CUBICSPLINE","samples":[[[0.],[0.],[4.]],[[-4.],[0.],[0.]]]}]});
+        assert!(flip(&collapse,&scope,&requirements,&mut b,&c).is_err());
+        collapse["timeline"]["channels"][0]["samples"][0][2][0]=json!(2.);
+        collapse["timeline"]["channels"][0]["samples"][1][0][0]=json!(-2.);
+        let animated=flip(&collapse,&scope,&requirements,&mut b,&c).unwrap();
+        assert_eq!(animated["topologyChanges"][0]["continuousBindSpaceMorphSpans"],1);
+        assert_eq!(animated["asset"]["timeline"],collapse["timeline"]);
         morphed["components"][0]["morphTargets"][0]["positions"][3][2]=json!(0.375);
         assert!(flip(&morphed,&scope,&requirements,&mut b,&c).is_err());
         let mut ownership=source.clone();
