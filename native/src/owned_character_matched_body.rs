@@ -159,8 +159,26 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
         let geometry=super::body_rig::body_geometry_digest(body,b,c)?;
         if geometry!=digest_pin(&rig["bindingGeometryDigest"])?{return Err("E_BINDING: actual retained metric rig geometry digest".into());}
         let catalog=digest_pin(&rig["actualRigCatalogDigest"])?;
+        let Some(Painted{scene,supported,detailed,faces})=paint_metric_body(body,&rig["scope"],&geometry,appearance,direct,true,b,c)?
+            else{return Ok(unresolved("unresolved-no-supported-metric-body-material"));};
+        Ok(json!({"schema":"asterion.character-measured-metric-rig-and-diffuse/1",
+            "state":"native-measured-rig-and-diffuse-operate-on-the-same-metric-surface",
+            "nativeRiggedAppearanceBody":scene,"scope":rig["scope"],"geometrySource":source,
+            "bindingGeometryDigest":geometry,"actualRigCatalogDigest":catalog,
+            "supportedNativeFaces":supported,"unresolvedNativeFaces":faces-supported,"chartFaces":detailed,
+            "unknownAppearanceUsesNeutralDiagnosticOnly":true,"nativeGeometryAndSkinWeightsAltered":false,
+            "wholeCharacterCoverageCertified":false,"canonicalMutation":false}))
+    })?;
+    let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;
+    Ok(result)
+}
+
+struct Painted{scene:Value,supported:usize,detailed:usize,faces:usize}
+fn paint_metric_body(body:&Value,scope:&Value,geometry:&str,appearance:&Value,direct:bool,skin:bool,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<Painted>>{
         let parts=array(&body["components"])?;
-        if parts.len()!=1||parts[0]["id"]!=rig["scope"]["component"]||body["frame"]!=rig["scope"]["frame"]||body["units"]!="m"{
+        if parts.len()!=1||parts[0]["id"]!=scope["component"]||body["frame"]!=scope["frame"]||body["units"]!="m"{
             return Err("E_BINDING: original exact metric rig component and frame".into());
         }
         let part=&parts[0];let field=&appearance["appearance"];
@@ -170,8 +188,8 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
             if retained["schema"]!="asterion.character-retained-body-diffuse-field/1"||
                 appearance["bindingGeometryDigest"]!=geometry||retained["bodyGeometryDigest"]!=geometry||
                 retained["geometry"]["vertices"]!=part["vertices"]||retained["geometry"]["triangles"]!=part["triangles"]||
-                retained["characterForm"]!=rig["scope"]["canonicalForm"]||retained["registeredStateSha256"]!=rig["scope"]["registeredPose"]||
-                retained["bareConfigurationSha256"]!=rig["scope"]["registeredConfigurationSha256"]||
+                retained["characterForm"]!=scope["canonicalForm"]||retained["registeredStateSha256"]!=scope["registeredPose"]||
+                retained["bareConfigurationSha256"]!=scope["registeredConfigurationSha256"]||
                 super::independent_body_appearance::field_digest(retained,b,c)?!=digest_pin(&retained["retainedFieldDigest"])?{
                 return Err("E_BINDING: exact independently fitted Creator material does not bind the measured rig rest geometry and original material domain".into());
             }
@@ -184,7 +202,7 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
             }
             (&field["texture"],Some(flat),Some(observed))
         };
-        if array(&part["weights"])?.len()!=positions.len()||array(&part["joint_indices"])?.len()!=positions.len(){
+        if skin&&(array(&part["weights"])?.len()!=positions.len()||array(&part["joint_indices"])?.len()!=positions.len()){
             return Err("E_BINDING: ordered actual measured rig skin assignment".into());
         }
         let charts=if texture.is_null(){None}else{
@@ -195,12 +213,27 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
             }
             Some((degree,charts))
         };
+        let original_mappings=if direct&&!skin{
+            let field=&appearance["material"]["retainedFieldCandidate"]["payload"];
+            let mut seen=BTreeSet::new();
+            for binding in array(&field["bindings"])?{
+                b.charge(64,c)?;b.reserve(96)?;
+                let triangle=count(&binding["targetTriangle"])?;
+                if binding["targetComponent"]!=scope["component"]||triangle>=faces.len()||
+                    count(&binding["sourceTriangle"])?!=triangle||!seen.insert(triangle){
+                    return Err("E_BINDING: frozen diffuse maps only to its exact original oriented face".into());
+                }
+            }
+            Some(seen)
+        }else{None};
         let bytes=crate::native_program::value_bytes(body,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(bytes.checked_add(u64::try_from(faces.len())?.checked_mul(256).ok_or("E_LIMIT: metric appearance incidence")?)
             .ok_or("E_LIMIT: metric rig material overlay")?)?;
         b.charge(bytes.div_ceil(16)+1,c)?;
         let mut scene=body.clone();
-        let mut materials=vec![json!({"baseColor":[0.5,0.5,0.5,1.]})];
+        let diffuse=|rgb:[f64;3]|if skin{json!({"baseColor":[rgb[0],rgb[1],rgb[2],1.]})}
+            else{json!({"nativeDiffuseReflectance":{"schema":"asterion.native-lambertian-reflectance/1","linearRGB":rgb}})};
+        let mut materials=vec![diffuse([0.5;3])];
         let mut indices=Vec::new();indices.try_reserve_exact(faces.len())?;
         let mut supported=0usize;let mut detailed=0usize;
         for i in 0..faces.len(){
@@ -209,9 +242,15 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
             let chart=charts.and_then(|(degree,rows)|{
                 (rows[i]["state"]=="independently-supported-nonuniform-diffuse-chart").then_some((degree,&rows[i]))
             });
+            if original_mappings.as_ref().is_some_and(|m|m.contains(&i)!=chart.is_some()){
+                return Err("E_BINDING: frozen diffuse face map does not match independently accepted chart incidence".into());
+            }
             let material=if let Some((degree,chart))=chart{
                 if count(&chart["face"])?!=i||array(&chart["controls"])?.len()!=(degree+1)*(degree+2)/2{
                     return Err("E_BINDING: exact original triangular image coordinates and coefficients".into());
+                }
+                if !skin&&(chart["fitIndependentViews"].as_u64().unwrap_or(0)<2||chart["heldoutIndependentViews"].as_u64().unwrap_or(0)==0){
+                    return Err("E_EVIDENCE: frozen measured material needs actual fit and withheld original support".into());
                 }
                 for color in array(&chart["controls"])?{
                     b.charge(32,c)?;
@@ -235,30 +274,131 @@ pub(super) fn bind_metric(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBo
                 let [r,g,b_]=tuple::<3>(&row["linearRgb"])?;
                 if [r,g,b_].iter().any(|v|!(0. ..=1.).contains(v)){return Err("E_RANGE: normalized flat metric diffuse color".into());}
                 b.reserve(1024)?;
-                Some(json!({"baseColor":[r,g,b_,1.]}))
+                Some(diffuse([r,g,b_]))
             }else{None};
             if let Some(material)=material{indices.push(materials.len());materials.push(material);supported+=1;}
             else{indices.push(0);}
         }
-        if supported==0{return Ok(unresolved("unresolved-no-supported-metric-body-material"));}
+        if supported==0{return Ok(None);}
         scene["materials"]=Value::Array(materials);
         scene["components"][0]["faceMaterials"]=json!(indices);
-        Ok(json!({"schema":"asterion.character-measured-metric-rig-and-diffuse/1",
-            "state":"native-measured-rig-and-diffuse-operate-on-the-same-metric-surface",
-            "nativeRiggedAppearanceBody":scene,"scope":rig["scope"],"geometrySource":source,
-            "bindingGeometryDigest":geometry,"actualRigCatalogDigest":catalog,
-            "supportedNativeFaces":supported,"unresolvedNativeFaces":faces.len()-supported,"chartFaces":detailed,
-            "unknownAppearanceUsesNeutralDiagnosticOnly":true,"nativeGeometryAndSkinWeightsAltered":false,
-            "wholeCharacterCoverageCertified":false,"canonicalMutation":false}))
+        Ok(Some(Painted{scene,supported,detailed,faces:faces.len()}))
+}
+pub(super) fn bind_frozen_metric(candidate:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let scope=&candidate["scope"];let surface=&candidate["representation"];
+    let key=key(&scope["component"])?;
+    let input=digest_pin(&candidate["candidateDigest"])?;
+    let geom=digest_pin(&candidate["rigBindingGeometryDigest"])?;
+    if candidate["schema"]!="asterion.character-measured-metric-surface/1"||
+        candidate["state"]!="supported-inferred-metric-surface"||candidate["canonicalMutation"]!=false||
+        surface["frame"]!=scope["frame"]||surface["units"]!="m"||appearance["scope"]!=*scope||
+        appearance["geometrySource"]["candidateDigest"]!=input||appearance["bindingGeometryDigest"]!=geom||
+        appearance["canonicalMutation"]!=false||appearance["schema"]!="asterion.creator-character-metric-material/1"{
+        return Err("E_BINDING: independent original diffuse belongs to one exact frozen metric Character geometry".into());
+    }
+    let unavailable=||json!({"state":"unresolved-no-independently-supported-frozen-metric-diffuse","asset":null,"canonicalMutation":false});
+    if appearance["material"]["state"]!="directly-acquired-independent-bare-body-diffuse"{return Ok(unavailable());}
+    let output=b.with_live_scope(|b|{
+        let size=crate::native_program::value_bytes(surface,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(size.checked_mul(3).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: same frozen metric owner geometry and diffuse workspace")?)?;
+        let vertex_count=array(&surface["vertices"])?.len();
+        b.reserve(u64::try_from(vertex_count)?.checked_mul(144).ok_or("E_LIMIT: frozen source UV absence and vertex identity extent")?)?;
+        let body=json!({"units":"m","lengthUnit":"m","space":"world","deformation":"final","frame":scope["frame"],
+            "joints":[],"components":[{"id":key,"vertices":surface["vertices"],"triangles":surface["triangles"],
+                "normals":surface["normals"],"uv":vec![[0.;2];vertex_count],"topologyVertices":(0..vertex_count).collect::<Vec<_>>(),
+                "material":0,"joint_indices":[],"weights":[]}],
+            "geometryProvenance":{"sourceMeasuredMetricCandidate":input,"signedActualOriginalAppearance":true,
+                "noRigAcquired":true,"wholeCharacterCoverageCertified":false}});
+        let actual=super::body_rig::body_geometry_digest(&body,b,c)?;
+        if actual!=geom{return Err("E_BINDING: original retained metric rest geometry digest differs from its display lanes".into());}
+        let Some(painted)=paint_metric_body(&body,scope,&actual,appearance,true,false,b,c)?else{return Ok(unavailable());};
+        let Painted{scene,supported,detailed,faces}=painted;
+        let attachment=super::body_rig::digest("K01-frozen-metric-diffuse-no-attachment/v1",&json!({
+            "bindingGeometryDigest":geom,"metricCandidateDigest":input,"rigOrAttachmentAuthority":false}),b,c)?;
+        let landmark=super::body_rig::digest("K01-retained-frozen-measured-scope/v1",scope,b,c)?;
+        let mut scene=scene;
+        let target=if let Some(edge)=candidate["diagnostics"]["frozenSurfacePreparationTargetEdgeMetres"].as_f64().filter(|x|x.is_finite()&&*x>0.){
+            edge
+        }else{return Err("E_BINDING: actual enrolled native metric surface target edge length".into());};
+        b.reserve(u64::try_from(faces)?.checked_mul(176).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: signed frozen metric material coverage and native topology profile")?)?;
+        scene["surfaceConstruction"]=json!({"components":[{"component":key,"connectedComponents":surface["topology"]["connectedComponents"],
+            "boundaryLoops":surface["topology"]["boundaryLoops"],"genusSum":surface["topology"]["genusSum"],
+            "targetEdgeLength":target,"protectedVertices":[],"featureEdges":[],"uvMode":"recover",
+            "faceLabels":vec!["retained-source-surface";faces]}]});
+        let materials=array(&scene["components"][0]["faceMaterials"])?;
+        let evidence=materials.iter().enumerate().map(|(i,v)|json!({"face":i,
+            "diffuseAuthority":if *v==0{"unresolved"}else{"independently-supported-original-metric-diffuse"},
+            "unknownSurfaceColorIsNotAClaim":*v==0,"anatomyAuthority":"retained-original-bound-metric-inferred-geometry"})).collect::<Vec<_>>();
+        let field=&appearance["material"]["retainedFieldCandidate"]["payload"];
+        Ok(json!({"schema":"asterion.character-measured-frozen-metric-and-diffuse/1",
+            "state":"native-independent-diffuse-on-exact-frozen-metric-geometry","asset":scene,
+            "scope":scope,"metricScopeDigest":landmark,"metricCandidateDigest":input,"bindingGeometryDigest":geom,
+            "attachmentCorrespondenceDigest":attachment,"faceEvidence":[{"component":key,"faces":evidence}],
+            "retainedFieldDigest":field["retainedFieldDigest"],"materialOriginals":field["captureProvenance"],
+            "supportedNativeFaces":supported,"unresolvedNativeFaces":faces-supported,"nativeChartFaces":detailed,
+            "unknownAppearanceUsesNeutralDiagnosticOnly":true,"rigAcquired":false,"wholeCharacterCoverageCertified":false,
+            "receiverTrainingRequired":false,"canonicalMutation":false}))
     })?;
-    let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-    b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;
-    Ok(result)
+    let extent=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.charge(extent.div_ceil(16)+1,c)?;b.reserve(extent)?;
+    Ok(output)
 }
 
 #[cfg(test)]
 mod future_source_fixtures{
     use super::*;
+    #[test]
+    fn independently_verified_original_diffuse_survives_without_an_articulated_body()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<28);
+        let scope=json!({"component":"metric-body","frame":"original-frame","canonicalForm":"actual-form",
+            "registeredPose":"0".repeat(64),"registeredConfigurationSha256":"a".repeat(64)});
+        let geometry=json!({"frame":"original-frame","units":"m","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            "triangles":[[0,1,2],[0,2,3]],"normals":vec![[0.,0.,1.];4],"topology":{"connectedComponents":1,"boundaryLoops":1,"genusSum":0}});
+        let body=json!({"frame":"original-frame","units":"m","components":[{"id":"metric-body",
+            "vertices":geometry["vertices"],"triangles":geometry["triangles"]}]});
+        let digest=super::super::body_rig::body_geometry_digest(&body,&mut b,&c)?;
+        let candidate=json!({"schema":"asterion.character-measured-metric-surface/1","state":"supported-inferred-metric-surface",
+            "canonicalMutation":false,"scope":scope,"candidateDigest":"1".repeat(64),"rigBindingGeometryDigest":digest,
+            "representation":geometry,"diagnostics":{"frozenSurfacePreparationTargetEdgeMetres":0.05}});
+        let controls=[[0.2,0.3,0.4],[0.1,0.5,0.7],[0.6,0.1,0.25]];
+        let mut field=json!({"schema":"asterion.character-retained-body-diffuse-field/1","bodyGeometryDigest":digest,
+            "geometry":{"vertices":geometry["vertices"],"triangles":geometry["triangles"]},
+            "characterForm":scope["canonicalForm"],"registeredStateSha256":scope["registeredPose"],
+            "bareConfigurationSha256":scope["registeredConfigurationSha256"],"captureProvenance":{
+                "fitOriginals":["original-fit-a","original-fit-b"],"heldoutOriginals":["original-withheld"]},
+            "bindings":[{"targetComponent":"metric-body","targetTriangle":0,"sourceTriangle":0}],
+            "texture":{"degree":1,"colorSpace":"linear-srgb","charts":[
+                {"face":0,"state":"independently-supported-nonuniform-diffuse-chart","controls":controls,
+                    "fitIndependentViews":2,"heldoutIndependentViews":1},
+                {"face":1,"state":"unresolved","controls":null}]}});
+        field["retainedFieldDigest"]=json!(super::super::independent_body_appearance::field_digest(&field,&mut b,&c)?);
+        let mut appearance=json!({"schema":"asterion.creator-character-metric-material/1","canonicalMutation":false,
+            "geometrySource":{"candidateDigest":"1".repeat(64)},"bindingGeometryDigest":digest,"scope":scope,
+            "material":{"state":"directly-acquired-independent-bare-body-diffuse","retainedFieldCandidate":{"payload":field}}});
+        let received=bind_frozen_metric(&candidate,&appearance,&mut b,&c)?;
+        assert_eq!(received["asset"]["joints"],json!([]));
+        assert_eq!(received["asset"]["components"][0]["vertices"],geometry["vertices"]);
+        assert_eq!(received["asset"]["components"][0]["faceMaterials"],json!([1,0]));
+        assert_eq!(received["asset"]["materials"][1]["nativeDiffuseReflectance"]["controlsLinearRGB"],json!(controls));
+        assert_eq!(received["asset"]["surfaceConstruction"]["components"][0]["uvMode"],"recover");
+        assert_eq!(received["faceEvidence"][0]["faces"][1]["diffuseAuthority"],"unresolved");
+        assert_eq!(received["wholeCharacterCoverageCertified"],false);
+        let pin=super::super::body_rig::digest("K01-retained-metric-frozen-diffuse/v1",&received,&mut b,&c)?;
+        let artifact=crate::owned_character_hull::export_editable_reconstruction(&json!({
+            "schema":"asterion.character-export-frozen-metric-diffuse/1","candidate":received}),&json!({
+            "candidateDigest":pin,"view":{"schema":"asterion.character-conventional-diffuse-view-policy/1",
+                "maximumSubdivisions":4,"maximumVertices":128,"maximumTriangles":128,"maximumEncodedBytes":32768,
+                "maximumReopenedIntersectionPairs":4096,"maximumLinearChannelError":0.0001,"maximumCoordinateErrorMetres":0.0001}}),&mut b,&c)?;
+        assert_eq!(artifact["state"],"conventional-diffuse-view-independently-reopened");
+        assert_eq!(artifact["verification"]["originalDiffuseGeometryAndDisplayAuthority"],json!([1,0,1]));
+        assert_eq!(artifact["source"]["candidateDigest"],pin);
+        appearance["material"]["retainedFieldCandidate"]["payload"]["texture"]["charts"][0]["heldoutIndependentViews"]=json!(0);
+        let field=&mut appearance["material"]["retainedFieldCandidate"]["payload"];
+        field["retainedFieldDigest"]=json!(super::super::independent_body_appearance::field_digest(field,&mut b,&c)?);
+        assert!(bind_frozen_metric(&candidate,&appearance,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn measured_metric_material_binds_exact_rig_shape_and_does_not_color_unknown_faces()->Result<()>{
         let c=AtomicBool::new(false);let mut budget=Budget::new(1<<25,1<<26);

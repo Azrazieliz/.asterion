@@ -163,6 +163,27 @@ fn unlit_document(actual:&Value,expected_parts:usize,b:&mut Budget,c:&AtomicBool
 
 pub(super) fn export(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
+    if request["schema"]=="asterion.character-export-frozen-metric-diffuse/1"{
+        let source=&request["candidate"];
+        let digest=super::super::super::body_rig::digest;
+        if request.as_object().is_none_or(|v|v.len()!=2)||
+            source["schema"]!="asterion.character-measured-frozen-metric-and-diffuse/1"||
+            source["state"]!="native-independent-diffuse-on-exact-frozen-metric-geometry"||
+            source["rigAcquired"]!=false||source["canonicalMutation"]!=false||source["receiverTrainingRequired"]!=false||
+            source["unknownAppearanceUsesNeutralDiagnosticOnly"]!=true||
+            digest("K01-retained-metric-frozen-diffuse/v1",source,b,c)?
+                !=policy["candidateDigest"].as_str().ok_or("E_BINDING: exact retained unrigged metric diffuse candidate")?||
+            super::super::super::body_rig::body_geometry_digest(&source["asset"],b,c)?
+                !=source["bindingGeometryDigest"].as_str().ok_or("E_BINDING: exact original metric appearance surface geometry")?{
+            return Err("E_BINDING: selected signed measured rest shape and diffuse with no rig or hidden appearance claim".into());
+        }
+        let settings=Settings::read(&policy["view"])?;
+        return b.with_live_scope(|b|project_and_reopen(&source["asset"],&source["faceEvidence"],json!({
+            "bindingGeometryDigest":source["bindingGeometryDigest"],"attachmentCorrespondenceDigest":source["attachmentCorrespondenceDigest"],
+            "candidateDigest":policy["candidateDigest"],"originalMetricCandidateDigest":source["metricCandidateDigest"],
+            "wholeCharacterCoverageCertified":false,"noRigAcquired":true,
+        }),&settings,b,c));
+    }
     if request["schema"]=="asterion.character-export-adjusted-reconstruction/1"{
         let signed=&request["publishedAdjustment"];let body=&signed["body"];
         let original=&body["original"];let edit=&body["adjustment"];let asset=&edit["asset"];

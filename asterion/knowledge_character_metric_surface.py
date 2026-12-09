@@ -588,10 +588,11 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
                 genusSum=G(V("result"),"/components/0/surface/genusSum"),
                 scope=C("observed topology of the inferred closed candidate; not a canonical anatomy claim")),
             reconstructionEvidence=G(V("surface"),"/reconstructionEvidence"),appearance=C(None),rig=C(None)),C(None))),
-        ("diagnostics",T(Q("eq",V("hidden"),C(None)),G(V("result"),"/components/0"),
+        ("diagnostics",Merge(T(Q("eq",V("hidden"),C(None)),G(V("result"),"/components/0"),
             Merge(G(V("result"),"/components/0"),R(hiddenCompletion=V("hidden"),
                 hiddenIdentityState=T(V("resolved"),C("bounded-hypothesis-distinguished-by-originals"),
-                    C("unresolved-no-portable-hidden-geometry")))))),
+                    C("unresolved-no-portable-hidden-geometry"))))),
+            R(frozenSurfacePreparationTargetEdgeMetres=G(V("registered"),"/request/components/0/targetEdgeLength")))),
         ("digest",metric_candidate_digest(V("scope"),V("representation"),V("diagnostics"))),
         *([("studyWindow",G(I("/request"),"/fitFaceStudyWindow",C(None))),
            ("page",T(Q("eq",V("studyWindow"),C(None)),C(None),
@@ -761,8 +762,24 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                             "minimumDepth":finite(raw.get("minimumDepth")),"retainedAppearance":material})})])
             else:
                 bindings.append(("material",C(None)))
+            view=enrolled.get("frozenDiffuseView")
+            if view is not None:
+                view_counts={"maximumSubdivisions":128,"maximumVertices":1048576,"maximumTriangles":1048576,
+                    "maximumEncodedBytes":64<<20,"maximumReopenedIntersectionPairs":16777216}
+                view_errors={"maximumLinearChannelError":1.,"maximumCoordinateErrorMetres":.01}
+                if (material is None or not isinstance(view,dict) or set(view)!={"schema",*view_counts,*view_errors}
+                        or view["schema"]!="asterion.character-conventional-diffuse-view-policy/1"
+                        or any(type(view[k]) is not int or not 1<=view[k]<=upper for k,upper in view_counts.items())
+                        or any(not 0<finite(view[k])<=upper for k,upper in view_errors.items())):
+                    fail("invalid_character_metric_surface","A frozen diffuse projection needs independently acquired RGB-D and signed conventional error/resource bounds")
             scene=T(Both(Q("ne",V("rig"),C(None)),Q("ne",V("material"),C(None))),
                 {"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("material")},C(None))
+            bindings.append(("riggedScene",scene))
+            frozen_paint=T(Both(Q("eq",G(V("riggedScene"),"/nativeRiggedAppearanceBody",C(None)),C(None)),
+                Q("ne",V("material"),C(None))),
+                {"op":"geometry.combine-character-metric-body",
+                 "rig":R(schema=C("asterion.character-frozen-metric-material-binding-input/1"),candidate=V("metric")),
+                 "appearance":V("material")},C(None))
             from .owned.creator_character_elements import (prepare_elements, element_acquisition_function, acquire_measured_elements,
                 prepare_element_skin, measured_element_skin_function)
             elements=prepare_elements(enrolled.get("independentElements"),scope,authorized,occupied,register,
@@ -780,8 +797,8 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             if skin:
                 program["functions"]["creator.metric.articulated-element"]=measured_element_skin_function(skin)
                 measured=Map(measured,Call("creator.metric.articulated-element",V("item"),V("rig")))
-            result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=scene,
-                independentElements=measured))
+            result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=V("riggedScene"),
+                frozenDiffuseScene=frozen_paint,frozenDiffuseViewPolicy=C(view),independentElements=measured))
             name=prefix+f"K01-measured-scope-{index}-{scope_index}"
             # Every candidate path is bound to the exact admitted construction
             # identity and to real source records supplied to this Creator run.
@@ -789,14 +806,15 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
             actual=creator_metric_port_rows(C(roster),I("/evidence"))
             evidence_check=All(actual,Q("eq",Len(V("item")),C(1)))
             unresolved=Merge(V("metric"),R(independentMaterial=C(None),independentRig=C(None),
-                riggedAppearanceScene=C(None),independentElements=C([])))
+                riggedAppearanceScene=C(None),frozenDiffuseScene=C(None),frozenDiffuseViewPolicy=C(None),independentElements=C([])))
             body=Require(Both(Q("eq",I("/identity"),C(identity)),Q("eq",I("/request/scope"),C(key)),evidence_check),
                 L([("metric",program["body"])],T(Q("eq",G(V("metric"),"/state"),C(METRIC_READY)),
                     L(bindings,result),unresolved)),"exact-Creator-K01-target-and-original-capture-roster")
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
                     "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial","independentRig",
-                    "riggedAppearanceScene","independentElements"],nullable=["independentMaterial","independentRig","riggedAppearanceScene"]),
+                    "riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements"],
+                nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy"]),
                 dependencies=[{"table":"mechanisms","id":assembly.operation(decode)}])
             catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"roster":roster}
     return catalog

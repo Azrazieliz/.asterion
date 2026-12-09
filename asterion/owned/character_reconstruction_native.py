@@ -23,8 +23,8 @@ METRIC_OPERATION="character.surface.read-reconstruction"
 def metric_reconstruction_contract():
     return ordinary_contract("character","surface-read-reconstruction",["request"],
         ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","independentElements","reusablePose"],
-        nullable=["independentMaterial","independentRig","riggedAppearanceScene","reusablePose"])
+         "canonicalMutation","empiricalAcceptance","independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","independentElements","reusablePose"],
+        nullable=["independentMaterial","independentRig","riggedAppearanceScene","frozenDiffuseScene","frozenDiffuseViewPolicy","reusablePose"])
 
 
 METRIC_SCENE_OPERATION="character.surface.read-measured-metric-scene"
@@ -86,6 +86,11 @@ def portable_metric_scene_program():
 METRIC_FROZEN_OPERATION="character.surface.read-measured-frozen-geometry"
 METRIC_FROZEN_SCHEMA="asterion.character-measured-geometry-frozen-spatial-source/1"
 METRIC_FROZEN_PATH="/payload/data/character/measuredMetricAcquisition/frozenGeometry"
+METRIC_FROZEN_DIFFUSE_SCHEMA="asterion.character-measured-frozen-diffuse-spatial-source/1"
+METRIC_FROZEN_DIFFUSE_RECORD="asterion.character-measured-frozen-metric-and-diffuse/1"
+METRIC_FROZEN_DIFFUSE_STATE="native-independent-diffuse-on-exact-frozen-metric-geometry"
+METRIC_FROZEN_DIFFUSE_DOMAIN="K01-retained-metric-frozen-diffuse/v1"
+METRIC_FROZEN_DIFFUSE_EXPORT="character.surface.export-measured-frozen-diffuse"
 
 
 def portable_metric_frozen_program():
@@ -93,6 +98,9 @@ def portable_metric_frozen_program():
     profile=C({"nativeRef":"$profile"})
     page=V("page");enrollment=V("enrollment");candidate=V("candidate")
     geometry=V("geometry");scope=G(candidate,"/scope")
+    frozen_paint=V("frozenPaint");painted_mesh=G(frozen_paint,"/asset")
+    paint_digest={"op":"digest","domain":METRIC_FROZEN_DIFFUSE_DOMAIN,"value":frozen_paint}
+    supported=V("usePaint")
     scope_digest={"op":"digest","domain":"K01-retained-frozen-measured-scope/v1","value":scope}
     no_attachments={"op":"digest","domain":"K01-retained-frozen-metric-no-attachment/v1","value":R(
         scope=scope_digest,geometry=G(candidate,"/rigBindingGeometryDigest"),attachmentAuthority=C(False))}
@@ -101,7 +109,13 @@ def portable_metric_frozen_program():
             base_color=C([.6,.6,.6,1.]),roughness=C(1.),metallic=C(0.))),
         components=List(R(id=G(scope,"/component"),vertices=G(geometry,"/vertices"),
             triangles=G(geometry,"/triangles"),normals=G(geometry,"/normals"),material=C(0),
-            weights=C([]),joint_indices=C([]))),
+            uv=Map(G(geometry,"/vertices"),C([0.,0.])),
+            topologyVertices=Range(C(0),Len(G(geometry,"/vertices"))),weights=C([]),joint_indices=C([]))),
+        surfaceConstruction=R(components=List(R(component=G(scope,"/component"),
+            connectedComponents=G(geometry,"/topology/connectedComponents"),boundaryLoops=G(geometry,"/topology/boundaryLoops"),
+            genusSum=G(geometry,"/topology/genusSum"),targetEdgeLength=G(candidate,"/diagnostics/frozenSurfacePreparationTargetEdgeMetres",C(1.)),
+            uvMode=C("recover"),protectedVertices=C([]),featureEdges=C([]),
+            faceLabels=Map(G(geometry,"/triangles"),C("retained-source-surface"))))),
         geometryProvenance=R(epistemic=C("source-backed-inferred-geometry"),measurementCandidate=G(candidate,"/candidateDigest"),
             rigAcquired=C(False),appearanceAcquired=C(False),claimsCanonicalTruth=C(False)))
     frozen=R(characterForm=G(scope,"/canonicalForm"),metricScopeDigest=scope_digest,frame=G(scope,"/frame"),
@@ -111,10 +125,11 @@ def portable_metric_frozen_program():
             id=profile,pointer=C(METRIC_FROZEN_PATH))}),
         ("enrollment",G(At(Require(Both(Q("eq",G(page,"/complete"),C(True)),Q("eq",Len(G(page,"/records")),C(1))),
             G(page,"/records"),"exact retained original-observed Character geometry enrollment"),C(0)),"/value")),
-        ("exact",Require(Both(Q("eq",G(enrollment,"/schema"),C(METRIC_FROZEN_SCHEMA)),
+        ("exact",Require(Both(Q("in",G(enrollment,"/schema"),C([METRIC_FROZEN_SCHEMA,METRIC_FROZEN_DIFFUSE_SCHEMA])),
             Q("eq",G(enrollment,"/requiresExactClippedRevision"),C(True)),
-            Q("eq",G(I("/request"),"/candidateDigest",G(enrollment,"/candidateDigest")),
-                G(enrollment,"/candidateDigest"))),C(True),"one immutable original-observed Character geometry candidate")),
+            Q("in",G(I("/request"),"/candidateDigest",G(enrollment,"/candidateDigest")),
+                List(G(enrollment,"/candidateDigest"),G(enrollment,"/appearanceCandidateDigest",G(enrollment,"/candidateDigest"))))),
+            C(True),"one immutable original-observed Character geometry candidate")),
         ("candidate",G({"op":"native.invoke","request":R(operation=C(METRIC_OPERATION),revision=C("self"),
             inputs=R(request=R(candidateDigest=G(enrollment,"/candidateDigest"))))},"/result")),
         ("geometry",Require(Both(Q("eq",G(candidate,"/schema"),C(RESULT_SCHEMA)),Q("eq",G(candidate,"/state"),C(METRIC_READY)),
@@ -125,19 +140,67 @@ def portable_metric_frozen_program():
             Q("eq",G(candidate,"/representation/units"),C("m")),
             Q("gt",Len(G(candidate,"/representation/triangles")),C(0))),
             G(candidate,"/representation"),"actual retained exact geometry, not an asserted rig or measured texture")),
+        ("frozenPaint",G(candidate,"/frozenDiffuseScene",None)),
+        ("usePaint",Q("eq",G(enrollment,"/schema"),C(METRIC_FROZEN_DIFFUSE_SCHEMA))),
+        ("exactPaint",T(supported,Require(Both(
+            Q("eq",G(frozen_paint,"/schema"),C(METRIC_FROZEN_DIFFUSE_RECORD)),
+            Q("eq",G(frozen_paint,"/state"),C(METRIC_FROZEN_DIFFUSE_STATE)),
+            Q("eq",G(frozen_paint,"/scope"),scope),Q("eq",G(frozen_paint,"/metricScopeDigest"),scope_digest),
+            Q("eq",G(enrollment,"/permitsRigClaims"),C(False)),
+            Q("eq",G(enrollment,"/permitsIndependentlySupportedNativeDiffuse"),C(True)),
+            Q("eq",G(frozen_paint,"/metricCandidateDigest"),G(candidate,"/candidateDigest")),
+            Q("eq",G(enrollment,"/appearanceCandidateDigest"),paint_digest),
+            Q("eq",G(frozen_paint,"/bindingGeometryDigest"),G(candidate,"/rigBindingGeometryDigest")),
+            Q("eq",G(frozen_paint,"/receiverTrainingRequired"),C(False)),
+            Q("eq",G(frozen_paint,"/canonicalMutation"),C(False)),Q("eq",G(frozen_paint,"/rigAcquired"),C(False)),
+            Q("eq",Len(G(painted_mesh,"/components")),C(1)),Q("eq",G(painted_mesh,"/joints"),C([])),
+            Q("eq",metric_rig_geometry_digest(scope,Merge(At(G(painted_mesh,"/components"),C(0)),R(units=G(painted_mesh,"/units")))),
+                G(candidate,"/rigBindingGeometryDigest")),
+            Q("gt",G(frozen_paint,"/supportedNativeFaces"),C(0)),
+            Q("eq",Z("add",G(frozen_paint,"/supportedNativeFaces"),G(frozen_paint,"/unresolvedNativeFaces")),Len(G(geometry,"/triangles"))),
+            Q("eq",G(frozen_paint,"/unknownAppearanceUsesNeutralDiagnosticOnly"),C(True))),
+            painted_mesh,"actual independently retained metric diffuse on this exact frozen original"),body)),
+        ("bodyDigest",T(supported,paint_digest,G(candidate,"/candidateDigest"))),
+        ("attachment",T(supported,G(frozen_paint,"/attachmentCorrespondenceDigest"),no_attachments)),
         ("handle",R(namespace=G(page,"/namespace"),revision=G(page,"/revision"),object=profile)),
-    ],R(state=C("measured-original-fit-frozen-geometry-no-rig-authority"),asset=body,
-        bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),attachmentCorrespondenceDigest=no_attachments,
-        inferenceAndEvidence=R(originals=G(candidate,"/diagnostics/sources"),canonical=C(False),
-            rigUsed=C(False),diagnosticColorOnly=C(True)),inferredEditRegions=C([]),
-        appearanceCoverage=R(independentlySupportedFaces=C(0),unresolvedFaces=Len(G(geometry,"/triangles")),
+    ],R(state=T(supported,C(METRIC_FROZEN_DIFFUSE_STATE),C("measured-original-fit-frozen-geometry-no-rig-authority")),asset=V("exactPaint"),
+        bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),attachmentCorrespondenceDigest=V("attachment"),
+        inferenceAndEvidence=Merge(R(originals=G(candidate,"/diagnostics/sources"),canonical=C(False),
+            rigUsed=C(False),diagnosticColorOnly=Not(supported)),T(supported,R(
+                exactNativeFaceAuthority=G(frozen_paint,"/faceEvidence"),materialOriginals=G(frozen_paint,"/materialOriginals")),C({}))),
+        inferredEditRegions=C([]),
+        appearanceCoverage=R(independentlySupportedFaces=T(supported,G(frozen_paint,"/supportedNativeFaces"),C(0)),
+            unresolvedFaces=T(supported,G(frozen_paint,"/unresolvedNativeFaces"),Len(G(geometry,"/triangles"))),
             unresolvedFacesUseDiagnosticAppearanceOnly=C(True),wholeCharacterAppearanceCertified=C(False)),
         reconstructionIdentity=frozen,
-        spatialSceneSource=Merge(frozen,R(schema=C(METRIC_FROZEN_SCHEMA),handle=V("handle"),
-            candidateDigest=G(candidate,"/candidateDigest"),bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),
-            attachmentCorrespondenceDigest=no_attachments)),
-        source=Merge(V("handle"),R(candidateDigest=G(candidate,"/candidateDigest"))),
+        spatialSceneSource=Merge(frozen,R(schema=G(enrollment,"/schema"),handle=V("handle"),
+            candidateDigest=V("bodyDigest"),bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),
+            attachmentCorrespondenceDigest=V("attachment")),T(Both(supported,
+                Q("eq",G(enrollment,"/conventionalDiffuseOperation",None),C(METRIC_FROZEN_DIFFUSE_EXPORT))),
+                R(conventionalDiffuseOperation=C(METRIC_FROZEN_DIFFUSE_EXPORT)),C({}))),
+        source=Merge(V("handle"),R(candidateDigest=V("bodyDigest"))),
         receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+
+
+def portable_metric_diffuse_export_program():
+    profile=C({"nativeRef":"$profile"})
+    release=V("release");frozen=V("frozen");actual=G(frozen,"/frozenDiffuseScene")
+    return Program(L([
+        ("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
+            id=profile,pointer=C(METRIC_FROZEN_PATH))}),
+        ("release",G(At(Require(Both(Q("eq",G(V("page"),"/complete"),C(True)),Q("eq",Len(G(V("page"),"/records")),C(1))),
+            G(V("page"),"/records"),"exact-signed-frozen-metric-diffuse-view-registration"),C(0)),"/value")),
+        ("frozen",G({"op":"native.invoke","request":R(operation=C(METRIC_OPERATION),revision=C("self"),
+            inputs=R(request=R(candidateDigest=G(release,"/candidateDigest"))))},"/result")),
+        ("pin",Require(Both(Q("eq",G(release,"/schema"),C(METRIC_FROZEN_DIFFUSE_SCHEMA)),
+            Q("eq",G(release,"/conventionalDiffuseOperation"),C(METRIC_FROZEN_DIFFUSE_EXPORT)),
+            Q("eq",G(I("/request"),"/candidateDigest"),G(release,"/appearanceCandidateDigest")),
+            Q("eq",G(release,"/appearanceCandidateDigest"),{"op":"digest","domain":METRIC_FROZEN_DIFFUSE_DOMAIN,"value":actual}),
+            Q("eq",G(release,"/viewPolicyDigest"),{"op":"digest","domain":"K01-metric-diffuse-view-policy/v1",
+                "value":G(frozen,"/frozenDiffuseViewPolicy")})),G(release,"/appearanceCandidateDigest"),
+            "exact owner-selected measured frozen diffuse view, not new material or rig")),
+    ],{"op":"geometry.complete-character-surface","request":R(schema=C("asterion.character-export-frozen-metric-diffuse/1"),candidate=actual),
+        "policy":R(candidateDigest=V("pin"),view=G(frozen,"/frozenDiffuseViewPolicy"))}))
 
 
 def metric_frozen_contract():
@@ -213,7 +276,9 @@ def metric_fit_program():
             Q("eq",G(candidate,"/candidateDigest"),metric_candidate_digest(G(candidate,"/scope"),
                 G(candidate,"/representation"),G(candidate,"/diagnostics"))),
             Q("eq",G(I("/request"),"/candidateDigest",G(candidate,"/candidateDigest")),G(candidate,"/candidateDigest"))),
-            Merge(candidate,R(reusablePose=selected)),"exact-owned-K01-metric-candidate-and-actual-retained-geometry")))
+            Merge(candidate,R(reusablePose=selected,frozenDiffuseScene=G(candidate,"/frozenDiffuseScene",None),
+                frozenDiffuseViewPolicy=G(candidate,"/frozenDiffuseViewPolicy",None))),
+            "exact-owned-K01-metric-candidate-and-actual-retained-geometry")))
 
 
 def metric_reconstruction_operation(namespace,plan,operations):

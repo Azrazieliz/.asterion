@@ -27,7 +27,11 @@ pub(super) fn fit_creator_metric_appearance(candidate:&Value,request:&Value,poli
     independent_body_appearance::fit_creator_metric_appearance(candidate,request,policy,b,c)
 }
 pub(super) fn combine_metric_body(rig:&Value,appearance:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    matched_body::bind_metric(rig,appearance,b,c)
+    if rig["schema"]=="asterion.character-frozen-metric-material-binding-input/1"{
+        matched_body::bind_frozen_metric(&rig["candidate"],appearance,b,c)
+    }else{
+        matched_body::bind_metric(rig,appearance,b,c)
+    }
 }
 
 pub(super) fn acquire_element_skin(element:&Value,body:&Value,records:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{

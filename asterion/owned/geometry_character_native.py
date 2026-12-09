@@ -30,18 +30,21 @@ def inherited_character_geometry_program(namespace,plan,operations):
     def invoke(ident, **inputs):
         return G(native_invocation(namespace,entries[ident],R(**inputs)),"/result")
     rigged=I("/nativeCharacterScene");frozen=I("/nativeEditableCharacterScene");elements=I("/nativeCharacterElements")
-    offered=G(I(""),"/nativeCharacterPortableView",C(None))
-    projection=Q("ne",offered,C(None))
+    requested=G(I(""),"/nativeCharacterPortableView",C(None))
     chosen=V("character")
     source=G(chosen,"/nativeCharacterSource")
+    signed_default=G(source,"/defaultConventionalDiffuseView",C(None))
+    offered=T(Q("ne",requested,C(None)),requested,T(Q("eq",elements,C(None)),signed_default,C(None)))
+    projection=Q("ne",offered,C(None))
     # The projected GLB is intentionally not an authoritative replacement
     # for E03's exact editable native mesh. Only the K01 owner's same signed
     # candidate may supply the separately verified conventional view.
     portable=V("portable")
     view=G(portable,"/result")
     signed=G(view,"/source")
-    validator=T(Q("eq",G(source,"/ownerAdjustedFrozenGeometry"),C(True)),
-        C("character.surface.export-adjusted-reconstruction"),C("character.surface.export-editable-reconstruction"))
+    validator=T(Q("ne",signed_default,C(None)),C("character.surface.export-measured-frozen-diffuse"),
+        T(Q("eq",G(source,"/ownerAdjustedFrozenGeometry"),C(True)),
+        C("character.surface.export-adjusted-reconstruction"),C("character.surface.export-editable-reconstruction")))
     portable_view=L([
         ("projectionScope",Require(Both(Q("eq",rigged,C(None)),Q("eq",elements,C(None)),
             Q("eq",G(offered,"/namespace"),G(source,"/namespace")),Q("eq",G(offered,"/revision"),G(source,"/revision")),
@@ -70,7 +73,9 @@ def inherited_character_geometry_program(namespace,plan,operations):
                 conventionalPurpose=C("bounded-unlit-diffuse-preview" if preview else "editable-interchange"),
                 reconstructionStatus=C("direct-editable-Character-source"),independentGeometryVerification=C("pending-qualification"))),
             construction=R(asset=V("asset"),surfaceSourceAsset=V("original"),surfaceProducer=C(plan["operation"]),
-                surfacePreparation=G(V("prepared"),"/observations"),surfaceRequirements=V("requirements"),exportVerification=V("observed"),
+                surfacePreparation=R(state=C("native-source-retained-without-conventional-UV-reparameterization"))
+                    if preview else G(V("prepared"),"/observations"),
+                surfaceRequirements=V("requirements"),exportVerification=V("observed"),
                 rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),nativeCharacterSource=source,
                 nativeCharacterSupplements=G(chosen,"/nativeCharacterSupplements",C([])),depthSources=C([]),
                 receiverTrainingRequired=C(False),canonicalMutation=C(False),learnedProposalUsed=C(False),
@@ -91,11 +96,11 @@ def inherited_character_geometry_program(namespace,plan,operations):
             Q("le",Len(G(chosen,"/materials")),C(limits["materials"]))),C(True),
             "actual immutable K01 native geometry, surface appearance and articulation are directly consumable by E03")),
         ("original",Merge(chosen,R(lengthUnit=C("m")))),
-        ("prepared",{"op":"geometry.prepare-retained-surface","asset":V("original"),"policy":policy}),
-        ("asset",Require(Both(Q("eq",G(V("prepared"),"/state"),C("prepared")),
+        ("prepared",T(projection,C(None),{"op":"geometry.prepare-retained-surface","asset":V("original"),"policy":policy})),
+        ("asset",T(projection,V("original"),Require(Both(Q("eq",G(V("prepared"),"/state"),C("prepared")),
             Q("eq",G(V("prepared"),"/ownedGeometryRefitted"),C(False))),G(V("prepared"),"/asset"),
-            "actual Character geometry must reopen without remeshing, skin replacement or receiver fitting")),
-        ("requirements",G(V("prepared"),"/requirements")),
+            "actual Character geometry must reopen without remeshing, skin replacement or receiver fitting"))),
+        ("requirements",T(projection,G(V("original"),"/surfaceConstruction",C(None)),G(V("prepared"),"/requirements"))),
         ("projection",T(projection,portable_view,C(None))),
         ("encoded",T(projection,G(V("projection"),"/encoded"),invoke("export",media=V("asset")))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),

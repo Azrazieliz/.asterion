@@ -792,3 +792,25 @@ def test_distinct_reconstructed_camera_plates_join_the_ordinary_editable_charact
     reused["nativeStudies"]["models"]["oblique"]["boundAnchors"][0]["evidence"]=["front-authoring"]
     with pytest.raises(OwnedFault):
         prepare_reconstructed_study_views(raw,reused,witness,roots,"character")
+
+
+
+def test_frozen_metric_diffuse_port_keeps_actual_material_without_rig_and_offers_exact_independent_export():
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.character_reconstruction_native import (
+        METRIC_FROZEN_DIFFUSE_EXPORT, METRIC_FROZEN_DIFFUSE_SCHEMA, portable_metric_diffuse_export_program,
+        portable_metric_frozen_program)
+    from asterion.owned.character_scene_cooperation import invoke_character_cooperation
+
+    reopen=portable_metric_frozen_program()
+    export=portable_metric_diffuse_export_program()
+    _validate_program(reopen,set())
+    _validate_program(export,set())
+    assert METRIC_FROZEN_DIFFUSE_SCHEMA in list(walk(reopen))
+    assert "/faceEvidence" in list(walk(reopen))
+    assert "geometry.combine-character-metric-body" not in list(walk(reopen))
+    assert "asterion.character-export-frozen-metric-diffuse/1" in list(walk(export))
+    assert "/appearanceCandidateDigest" in list(walk(export))
+    cooperation=list(walk(invoke_character_cooperation(frozen=True)))
+    assert METRIC_FROZEN_DIFFUSE_EXPORT in cooperation
+    assert "/appearanceCoverage/independentlySupportedFaces" in cooperation

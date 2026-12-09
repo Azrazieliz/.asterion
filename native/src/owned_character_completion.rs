@@ -278,7 +278,7 @@ fn shape_prior<'a>(request:&'a Value,policy:&Value,vertices:&[Value],faces:&[Val
 pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if matches!(request["schema"].as_str(),Some("asterion.character-export-editable-reconstruction/1"|
-        "asterion.character-export-adjusted-reconstruction/1")){
+        "asterion.character-export-adjusted-reconstruction/1"|"asterion.character-export-frozen-metric-diffuse/1")){
         return crate::owned_character_hull::export_editable_reconstruction(request,policy,b,c);
     }
     if request["schema"]=="asterion.character-edit-inferred-reconstruction/1"{
