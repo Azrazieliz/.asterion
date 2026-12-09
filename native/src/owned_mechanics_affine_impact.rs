@@ -795,7 +795,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                     receipt["terminalFlightBoundary"]=json!(true);
                     Ok(receipt)
                 })?;
-                b.reserve(super::held(&contact,b,c)?)?;
+                let retained=super::held(&contact,b,c)?;b.reserve(retained)?;
                 result["integration"]["terminalContactImpact"]=contact;
                 return Ok((result,None));
             }

@@ -24,6 +24,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_impact_friction.rs"]mod impact_friction;
 #[path="owned_mechanics_affine_impact.rs"]mod affine_impact;
 #[path="owned_mechanics_affine_time.rs"]mod affine_time;
+#[path="owned_mechanics_artwork_contact.rs"]mod artwork_contact;
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;
     if value.as_i64().is_some_and(|i|number as i128!=i as i128)||value.as_u64().is_some_and(|i|number as i128!=i as i128){return Err("E_NUMERIC: mechanical integer is not exactly representable in binary64".into());}Ok(number)}
@@ -132,6 +133,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
         Some("periodic-cycle-stage")=>cycle::stage(program,inputs,budget,cancel),
         Some("observe-spatial-events")=>spatial_events::observe(program,inputs,budget,cancel),
         Some("schedule-spatial-actions")=>spatial_events::schedule(program,inputs,budget,cancel),
+        Some("observe-planar-static-contacts")=>artwork_contact::verify(program,inputs,budget,cancel),
         Some("observe-planar-force-window")=>force_window::observe(program,inputs,budget,cancel),
         Some("observe-planar-feedback-curve")=>force_window::observe_feedback(program,inputs,budget,cancel),
         Some("observe-path")=>{

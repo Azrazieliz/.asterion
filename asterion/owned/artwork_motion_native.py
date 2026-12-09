@@ -255,6 +255,20 @@ def artwork_functions(namespace, plan, entries):
                 call("dynamic-solve",G(prepared,"/artwork"),G(prepared,"/sampled"),G(prepared,"/receiver")))),
         call("solve-with-targets",G(prepared,"/artwork"),G(prepared,"/sampled"),
             active_controls,G(prepared,"/edit"),earlier_controls)))
+    if "artwork_static_contact" in entries:
+        # Only the invariant original static rows cross the native boundary.
+        # A frame-specific hard Motion field is not silently turned into a
+        # static contact: its between-frame law has its own source observer.
+        static_rows = lambda frame: Filter(G(frame, "/constraints"), Either(
+            Q("ne", G(V("item"), "/source/contact", C(None)), C(None)),
+            Q("ne", G(V("item"), "/source/anchor", C(None)), C(None))))
+        define("continuous-contacts", ["frames", "times"], L([
+            ("rows", static_rows(At(V("frames"), C(0)))),
+            ("bound", Require(_all(V("frames"), Q("eq", static_rows(V("frame")), V("rows")), "frame"),
+                C(True), "invariant-actual-planar-contact-row-across-each-solved-frame")),
+            ("phase", Map(V("frames"), R(coordinates=G(V("item"),"/coordinates"), velocity=G(V("item"),"/velocity"))))],
+            G(native_invocation(namespace,entries["artwork_static_contact"],
+                R(times=V("times"),frames=V("phase"),constraints=V("rows"))),"/result")))
     if "artwork_observe" in entries:
         # The QP path has already produced real positions and velocities. Its
         # source-owned flux/event equations are measured on those exact paths,

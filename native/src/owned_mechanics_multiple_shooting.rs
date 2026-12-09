@@ -350,7 +350,7 @@ pub(super) fn run(schedule:&Schedule<'_>,settings:&Value,start:&[f64],resume:Opt
     match result.as_ref(){
         Ok(Progress::Seed(seed,receipt))=>b.reserve(bytes(seed.capacity(),8)?.checked_add(super::held(receipt,b,c)?)
             .ok_or("E_LIMIT: actual periodic boundary accepted seed and receipt")?)?,
-        Ok(Progress::Yielded(frontier))=>b.reserve(super::held(frontier,b,c)?)?,
+        Ok(Progress::Yielded(frontier))=>{let retained=super::held(frontier,b,c)?;b.reserve(retained)?;},
         _=>{},
     }
     result

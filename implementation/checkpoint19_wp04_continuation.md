@@ -3727,3 +3727,16 @@ cannot impersonate joint geometry. The full actual indexed incidence
 drives both the moving normal and its derivative. This certifies the
 ideal geometric law when its interval resolves, not decoded glTF or
 shading-normal equivalence.
+
+### Independent continuous contact in artwork-native playback
+
+The authored E04 planar package now binds invariant original attachment
+and halfspace rows across the complete solved frame track, and obtains
+its continuous-contact gate from a native directed Hermite observer.
+The observer forms independent Bernstein bounds from actual retained
+coordinates, velocities and exact source clocks. It can reject definite
+interior penetration despite passing frame samples; incomplete effort
+cannot yield a passing proof. The compact native call carries one
+authoritative row identity with only the required phase state per frame.
+Time-varying Motion contact remains a separate source-law observation.
+Old already-issued packages retain their existing signed implementation.

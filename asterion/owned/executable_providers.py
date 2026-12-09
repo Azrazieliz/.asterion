@@ -590,6 +590,14 @@ class ExecutableNativeConstructor:
                                 "kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries["artwork_cycle_stage"],["initial","stateScale","fixed","steps","frontier"],
                                     ["state","frontier","solution"],nullable=["frontier","solution"])})
+                        native_entries["artwork_static_contact"]=prefix+"verify-planar-static-contact"
+                        codecs.append({"operation":native_entries["artwork_static_contact"],
+                            "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-static-contacts",
+                                       "artworkContactTolerancePixels":artwork["numerics"]["contactTolerance"]},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_static_contact"],
+                                ["times","frames","constraints"],["intervals","passed","tolerance","comparison","scope",
+                                "sampledPredicateSubstitution","physicalModelValidity"])})
                         native_entries["artwork_force_window"]=prefix+"observe-planar-force-window"
                         codecs.append({"operation":native_entries["artwork_force_window"],
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-force-window"},
