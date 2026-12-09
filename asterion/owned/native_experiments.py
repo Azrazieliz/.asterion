@@ -626,6 +626,14 @@ class NativeExperimentSession:
                                 result,observation=run_durable(self,role,request,step["controller"],deadline,owner)
                             else:
                                 result,observation=bind_edited_plate(self,role,request,deadline,owner)
+                    elif kind == "g13LearnedClosure":
+                        from .wp04_g13_learned_closure import observe_owned_learned
+                        if (set(step)!={"id","kind","file","operation","bindings","source","maximumInputBytes"}
+                                or role!=self.primary or self.files[role].profile not in ("E03","E04")
+                                or expected_error is not None or not fixed==self.files.keys()):
+                            fail("invalid_experiment", "G13 learned production audit must retain all authorized immutable files")
+                        result=observe_owned_learned(self,role,step["operation"],step["bindings"],step["source"],step["maximumInputBytes"])
+                        observation={"operation":"independent_owned_learned_read","implementation":"asterion.independent-python-reader/1"}
                     elif kind == "reopen":
                         if set(step) - {"id", "kind", "file"}:
                             fail("invalid_experiment", "Reopen cannot replace a captured source or its policy")
