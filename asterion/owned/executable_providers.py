@@ -1086,6 +1086,9 @@ class ExecutableNativeConstructor:
                             "contract":contract(spatial_operation,["seed","revision",*spatial_direct_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_direct_defaults)})
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                             "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
+                        spatial_slots.append({"id":"meteredLighting","label":"Calibrated changing light originals",
+                            "acceptedMimeTypes":["application/json"],"extensions":[".json"],"required":False,
+                            "multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["meteredLighting"]})
                         from .geometry_character_native import character_geometry_slots
                         spatial_cooperation=[retained_3d_slot(allow_native_optical=True),*character_geometry_slots(),
                             {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,

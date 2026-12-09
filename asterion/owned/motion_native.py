@@ -1254,6 +1254,18 @@ def spatial_motion_program(namespace,plan,operations):
         **equation_functions(namespace,plan,entries),**realization_functions(namespace,plan,entries),**surface_functions(),**cooperation_functions(namespace,plan),**verification_functions()}
     from .animation_exports import playback_functions
     functions.update(playback_functions())
+    light_raw=var("lightOriginal")
+    functions["spatial.calibrated-light-view"]=function(["baseView","sceneFrame","duration","lightHandles"],
+        branch(compare("eq",length(var("lightHandles")),const(0)),var("baseView"),bind([
+            ("sources",map_(require(and_(compare("ge",length(var("lightHandles")),const(3)),
+                compare("le",length(var("lightHandles")),const(64))),var("lightHandles"),
+                "bounded-original-clip-lighting-captures"),"lightOriginal",bind([
+                    ("raw",call("read_bounded_animation_original",light_raw,const(plan["maximum_original_geometry_bytes"]))),
+                ],record(resourcePin=get(var("raw"),"/resourcePin"),sha256=get(var("raw"),"/resourcePin/sha256"),
+                    bytes=get(var("raw"),"/bytes"))))),
+        ],{"op":"geometry.prepare-metered-clip-lighting","view":var("baseView"),"frame":var("sceneFrame"),
+            "duration":var("duration"),"sources":var("sources")})))
+
     from .spatial_animation_correction_native import spatial_correction_functions
     functions.update(spatial_correction_functions(namespace,plan["operation"]))
     from .spatial_events_native import event_functions
@@ -1438,6 +1450,8 @@ def spatial_motion_program(namespace,plan,operations):
     edit_view=branch(compare("eq",get(inputs,"/view",None),const(None)),
         branch(compare("eq",var("prior_spatial"),const(None)),get(var("motion"),"/view"),get(var("prior_spatial"),"/view")),
         get(inputs,"/view"))
+    edit_view=call("spatial.calibrated-light-view",edit_view,get(var("scene"),"/frame"),
+        get(var("motion"),"/duration"),get(inputs,"/nativeInputs/meteredLighting",[]))
     verified_edit=branch(compare("eq",var("prior_spatial"),const(None)),const(None),
         call("spatial.edit.verify",var("spatial_edit"),var("prior_spatial"),var("solved"),var("motion"),var("observations"),var("view")))
     if plan.get("kind")=="native-spatial-render-task":

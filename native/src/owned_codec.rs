@@ -701,6 +701,14 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     glb_with_material_policy(mesh,&Value::Null,b,c)
 }
 fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    // Ordinary KHR punctual lights have no measured ambient field. Do not
+    // emit a different GLB scene as an equivalent of this captured appearance.
+    let measured_lights=&mesh["explicitNativeViewLighting"];
+    if measured_lights["measuredLightObservation"]["schema"]=="asterion.e04-measured-clip-light/1"&&
+        (measured_lights.get("ambientTrack").is_some()||measured_lights["ambient"].as_array().into_iter().flatten().any(|v|v.as_f64()!=Some(0.))){
+        return Err(mechanical_glb::Unavailable("measured ambient field has no equivalent standard GLB light channel; retained native and video remain actual").into());
+    }
+
     if !mesh["extras"]["asterionMeasuredAbsorption"].is_null(){
         return Err(mechanical_glb::Unavailable("measured native optical paths have no exact ordinary GLB alternate; preserve the native absorbing material").into());
     }

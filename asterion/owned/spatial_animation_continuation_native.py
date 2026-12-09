@@ -275,7 +275,9 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         T(G(state,"/liquidPeriodic",C(False)),call("advance-periodic-liquid",state),call("advance-liquid",state)),call("advance-mechanics",state)))
     define("prepared-spatial",["state","captured","solved"],L([
         ("setup",G(state,"/setup")),("motion",G(state,"/planned/motion")),
-        ("view",T(Q("ne",G(V("captured"),"/view",C(None)),C(None)),G(V("captured"),"/view"),T(Q("ne",G(V("setup"),"/prior"),C(None)),G(V("setup"),"/prior/view"),G(V("motion"),"/view")))),
+        ("baseView",T(Q("ne",G(V("captured"),"/view",C(None)),C(None)),G(V("captured"),"/view"),T(Q("ne",G(V("setup"),"/prior"),C(None)),G(V("setup"),"/prior/view"),G(V("motion"),"/view")))),
+        ("view",Call("spatial.calibrated-light-view",V("baseView"),G(V("setup"),"/scene/frame"),
+            G(V("motion"),"/duration"),G(V("captured"),"/nativeInputs/meteredLighting",C([])))),
         ("edit",T(Q("eq",G(V("setup"),"/prior"),C(None)),C(None),
             Call("spatial.edit.verify",G(V("setup"),"/edit"),G(V("setup"),"/prior"),V("solved"),V("motion"),G(V("setup"),"/observations"),V("view")))),
     ],R(scene=G(V("setup"),"/scene"),observations=G(V("setup"),"/observations"),motion=V("motion"),solved=V("solved"),

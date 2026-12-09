@@ -2288,6 +2288,7 @@ fn bind_rendered_joint_authority(native:&Value,geometry:&Value,b:&mut crate::own
     Ok(())
 }
 #[path="scene_light_timeline.rs"]pub(crate) mod light_timeline;
+#[path="scene_light_calibration.rs"]pub(crate) mod light_calibration;
 pub(crate) fn rasterize_native_scene_normal_control(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,slot:usize)->Result<SceneRaster>{
     rasterize_native_scene_observation(native,settings,width,height,budget,resolve,cancel,observed,None,Some(slot))
@@ -2352,12 +2353,13 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
     let light_work=u64::try_from(light_keys)?.checked_mul(128).ok_or("E_LIMIT: native timed light sampling work")?;
     if light_keys>0{
         let prior=camera_work.checked_add(light_work).ok_or("E_LIMIT: concurrent native camera and light sampling work")?;
-        light_bytes=view.lighting.directional.len().checked_mul(1024).ok_or("E_LIMIT: retained light observation memory")?;
+        light_bytes=view.lighting.directional.len().checked_mul(1024).and_then(|n|n.checked_add(2048))
+            .ok_or("E_LIMIT: retained light and ambient observation memory")?;
         if view.animation!=Some(0)||view.loop_animation{return Err("E_SCOPE: timed lights need actual nonlooping explicit clip playback".into());}
         if prior>budget.fragment_work||light_bytes>budget.decoded_bytes{return Err("E_RESOURCE_EXHAUSTED: timed light observation".into());}
         *observed=prior;
         light_observation=light_timeline::sample(&settings["lighting"],&native["timeline"],&settings["cameraSourceTime"],
-            view.time,&mut view.lighting.directional,cancel)?;
+            view.time,&mut view.lighting.directional,&mut view.lighting.ambient,cancel)?;
     }
     if collision.is_some()&&(view.animation!=Some(0)||view.loop_animation||!native["timeline"]["coordinatePath"].is_object()){
         return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());
