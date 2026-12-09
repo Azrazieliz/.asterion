@@ -8,6 +8,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet},cmp::Ordering,sync::atomic
 
 #[path="owned_codec_surface_render_parity.rs"]mod surface;
 #[path="owned_codec_production_camera_observation.rs"]mod camera_observation;
+#[path="owned_codec_appearance_compositing.rs"]mod appearance;
 pub(crate) use surface::observe_surface;
 
 struct Limits{
@@ -295,6 +296,25 @@ fn compare(first:&SceneRaster,rgba:&[u8],depth:&[f32],ids:&[u32],opacity:&[u8],p
         "maximumFrontFragmentOpacityError8Bit":front_opacity_error,"maximumRgbaChannelError8Bit":color,"maximumForegroundDepthDisplacementMetres":metric,"firstDisagreeingPixel":first_disagreement}))
 }
 
+fn pair_frames(reference:&SceneRaster,reopened:&crate::scene_asset::NativeRendered,profile:&Limits,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let mut owners=None;
+        if profile.require_component{
+            let original=reference.metadata["faces"].as_array().ok_or("E_BINDING: actual native raster face catalog")?;
+            let first=SurfaceOwners::read(original.len(),|i|{
+                let row=&original[i];
+                let integer=|key:&str|row[key].as_u64().ok_or("E_BINDING: actual native raster face range");
+                Ok((u32::try_from(integer("first")?)?,usize::try_from(integer("count")?)?,
+                    usize::try_from(integer("node")?)?,row["component"].as_str().ok_or("E_BINDING: actual rendered native component name")?))
+            },b,c)?;
+            let second=SurfaceOwners::read(reopened.rendered_surface_count(),|i|reopened.rendered_surface(i)
+                .ok_or_else(||"E_BINDING: actual reopened raster face range".into()),b,c)?;
+            owners=Some((first,second));
+        }
+        compare(reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),reopened.front_fragment_opacity(),profile,
+            owners.as_ref().map(|(a,z)|(a,z)),b,c)
+    })
+}
 pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let profile=Limits::from(policy)?;
     let cameras=&native["explicitNativeViewCamera"];
@@ -331,13 +351,16 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
         if camera_check.is_some()&&cameras["dolly"].is_null(){
             return Err("E_EVIDENCE: signed moving production camera check needs the actual authored camera track".into());
         }
-        let receipt_bytes=if camera_check.is_some(){8192}else{1024};
+        let compositing=policy.get("appearanceCompositingObservation").map(|raw|appearance::Observation::read(raw,&profile)).transpose()?;
+        let receipt_bytes=match (camera_check.is_some(),compositing.is_some()){(true,true)=>12288,(true,false)=>8192,(false,true)=>6144,(false,false)=>1024};
         b.reserve(u64::try_from(samples.len())?.checked_mul(receipt_bytes).ok_or("E_LIMIT: retained parity comparison receipts")?)?;
         let raw=u64::try_from(bytes.len())?;
         b.reserve(raw)?;
         let pool=u64::try_from(profile.budget.decoded_bytes)?.min(b.max_bytes.saturating_sub(b.live_bytes));
         let area=u64::from(profile.width)*u64::from(profile.height);
-        let scratch=area.checked_mul(16).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: held native comparison raster and receipt scratch")?;
+        let appearance_bytes=if compositing.is_some(){appearance::Observation::scratch(&profile)?}else{0};
+        let scratch=area.checked_mul(16).and_then(|n|n.checked_add(16384)).and_then(|n|n.checked_add(appearance_bytes))
+            .ok_or("E_LIMIT: held native comparison raster and receipt scratch")?;
         let half=pool.checked_sub(scratch).ok_or("E_RESOURCE_EXHAUSTED: simultaneous parity surfaces and receipts")?/2;
         if half==0{return Err("E_RESOURCE_EXHAUSTED: both main and reopened scene workspace".into());}
         b.reserve(pool)?;
@@ -370,38 +393,25 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 return Ok(json!({"state":"conventional-clock-exceeds-signed-comparison-bound","exactSourceSample":clock,
                     "actualClockDisplacementUpperSeconds":displacement,"requiredForAlternate":profile.require_all}));
             }
-            let view=json!({"camera":cameras["camera"],"cameraDolly":cameras["dolly"],
-                "cameraSourceTime":clock,"lighting":light,"background":cameras["background"],"animation":0,"loopAnimation":false,"time":seconds});
-            let mut work=0;
-            let reference=crate::scene_asset::rasterize_native_scene_observed(native,&view,profile.width,profile.height,&refined(b)?,
-                &|_,_,_|Err("E_DEPENDENCY: scene parity needs already admitted inline original texture bytes".into()),c,&mut work);
-            b.charge(work,c)?;let reference=reference?;
-            let conventional_settings=NativeView::from_value(&json!({"time":projected,"animation":0,"loopAnimation":false,"background":cameras["background"]}))?;
-            let mut work=0;
-            let reopened=asset.render_observed(profile.width,profile.height,&conventional_settings,&refined(b)?,c,512,&mut work);
-            b.charge(work,c)?;let reopened=reopened?;
+            let render_pose=|background:&Value,b:&mut Budget|->Result<(SceneRaster,crate::scene_asset::NativeRendered)>{
+                let view=json!({"camera":cameras["camera"],"cameraDolly":cameras["dolly"],
+                    "cameraSourceTime":clock,"lighting":light,"background":background,"animation":0,"loopAnimation":false,"time":seconds});
+                let mut work=0;
+                let reference=crate::scene_asset::rasterize_native_scene_observed(native,&view,profile.width,profile.height,&refined(b)?,
+                    &|_,_,_|Err("E_DEPENDENCY: scene parity needs already admitted inline original texture bytes".into()),c,&mut work);
+                b.charge(work,c)?;let reference=reference?;
+                let conventional_settings=NativeView::from_value(&json!({"time":projected,"animation":0,"loopAnimation":false,"background":background}))?;
+                let mut work=0;
+                let reopened=asset.render_observed(profile.width,profile.height,&conventional_settings,&refined(b)?,c,512,&mut work);
+                b.charge(work,c)?;Ok((reference,reopened?))
+            };
+            let (reference,reopened)=render_pose(&cameras["background"],b)?;
             let actual_view=reopened.view();
             if !actual_view["camera"].is_object()||actual_view["lightingAuthority"]!="viewer-override"
                 ||actual_view["lighting"]["directional"].as_array().is_none_or(Vec::is_empty){
                 return Err("E_BINDING: reopened raster did not actually select its portable authored camera and lights".into());
             }
-            let mut receipt=b.with_live_scope(|b|{
-                let mut owners=None;
-                if profile.require_component{
-                    let original=reference.metadata["faces"].as_array().ok_or("E_BINDING: actual native raster face catalog")?;
-                    let first=SurfaceOwners::read(original.len(),|i|{
-                        let row=&original[i];
-                        let integer=|key:&str|row[key].as_u64().ok_or("E_BINDING: actual native raster face range");
-                        Ok((u32::try_from(integer("first")?)?,usize::try_from(integer("count")?)?,
-                            usize::try_from(integer("node")?)?,row["component"].as_str().ok_or("E_BINDING: actual rendered native component name")?))
-                    },b,c)?;
-                    let second=SurfaceOwners::read(reopened.rendered_surface_count(),|i|reopened.rendered_surface(i)
-                        .ok_or_else(||"E_BINDING: actual reopened raster face range".into()),b,c)?;
-                    owners=Some((first,second));
-                }
-                compare(&reference,reopened.rgba(),reopened.depth(),reopened.face_ids(),reopened.front_fragment_opacity(),&profile,
-                    owners.as_ref().map(|(a,z)|(a,z)),b,c)
-            })?;
+            let mut receipt=pair_frames(&reference,&reopened,&profile,b,c)?;
             if let Some(observer)=&mut camera_check{
                 if reference.metadata["cameraDollyObservation"]["state"]!="exact-authored-clock-camera-transform-sampled"||
                     asset.describe()["portableProductionCamera"]["cameraDolly"].is_null(){
@@ -410,6 +420,15 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 let camera=observer.compare(&reference.metadata["view"]["camera"],&actual_view["camera"],&profile,b,c)?;
                 receipt["matched"]=json!(receipt["matched"]==true&&camera["matched"]==true);
                 receipt["productionCameraObservation"]=camera;
+            }
+            if compositing.is_some(){
+                receipt["actualOriginalRasterSourceDigest"]=reference.metadata["source"].clone();
+            }
+            drop(reference);drop(reopened);
+            if let Some(observer)=&compositing{
+                let appearance=observer.observe(&profile,|backdrop,b|render_pose(&json!(backdrop),b),b,c)?;
+                receipt["matched"]=json!(receipt["matched"]==true&&appearance["matched"]==true);
+                receipt["appearanceCompositingObservation"]=appearance;
             }
             all&=receipt["matched"]==true;
             receipt["sourceClock"]=clock.clone();receipt["reopenedClockSecondsBinary32"]=json!(projected);
@@ -433,6 +452,11 @@ pub(super) fn observe(native:&Value,bytes:&[u8],policy:&Value,b:&mut Budget,c:&A
                 "scope":"independent metric calibration of the effective production cameras at the signed sample clocks"});
         }
         if !camera_span.is_null(){report["productionCameraContinuousProjection"]=camera_span;}
+        if compositing.is_some(){
+            report["actualBackdropCompositingObserved"]=json!(true);
+            report["continuousCompositingEquivalence"]=json!(false);
+            report["actualPortableSha256"]=asset.describe()["binary"]["sha256"].clone();
+        }
         Ok(report)
     });
     let comparison=match comparison{
@@ -637,6 +661,42 @@ mod future_raster_parity_source{
         let planar=observe(&moving,&moved_bytes,&camera_policy,&mut b,&c).unwrap();
         assert_eq!(planar["state"],"observed-conventional-raster-disagreement");
         assert_eq!(planar["samples"][0]["productionCameraObservation"]["containsNoncoplanarJointVisibleCalibrationPoints"],false);
+        let mut translucent=moving.clone();
+        let mut rear=translucent["components"][0].clone();
+        rear["id"]=json!("rear-pane");rear["material"]=json!(1);
+        rear["vertices"]=json!([[-0.6,-0.5,-0.4],[0.6,-0.5,-0.4],[0.,0.6,-0.4]]);
+        translucent["components"].as_array_mut().unwrap().push(rear);
+        translucent["materials"][0]["gltf"]=json!({"alphaMode":"BLEND"});
+        let mut rear_material=translucent["materials"][0].clone();
+        rear_material["id"]=json!("rear-glass");
+        translucent["materials"].as_array_mut().unwrap().push(rear_material);
+        translucent["timeline"]["materialChannels"]=json!({"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
+            {"component":"panel","material":0,"property":"blend-opacity","interpolation":"linear","values":[[0.35],[0.65]]},
+            {"component":"rear-pane","material":1,"property":"blend-opacity","interpolation":"linear","values":[[0.4],[0.6]]}]});
+        let mut appearance_policy=policy.clone();
+        appearance_policy["appearanceCompositingObservation"]=json!({"schema":"asterion.native-conventional-compositing-observation/1",
+            "minimumJointTransmittingForegroundPixels":12,"minimumBackdropTransmission":0.04,"maximumBackdropTransmissionError":0.001});
+        let (actual_blended,_)=super::super::glb(&translucent,&mut b,&c).unwrap();
+        let report=observe(&translucent,&actual_blended,&appearance_policy,&mut b,&c).unwrap();
+        assert_eq!(report["state"],"sampled-native-and-reopened-conventional-raster-parity");
+        assert_eq!(report["actualBackdropCompositingObserved"],true);
+        let receipt=&report["samples"][1]["appearanceCompositingObservation"];
+        assert!(receipt["jointTransmittingForegroundPixels"].as_u64().unwrap()>=12);
+        assert!(receipt["originalTwinBackdropSha256"].is_string());
+        assert_ne!(receipt["originalTwinBackdropSha256"],receipt["reopenedTwinBackdropSha256"]);
+
+        // Alter only a real rear-pane opacity key. At the overlap the
+        // visible component and front-fragment opacity still belong to
+        // the untouched pane, but the accumulated backdrop response changes.
+        let mut altered_rear=translucent.clone();
+        altered_rear["timeline"]["materialChannels"]["channels"][1]["values"][1][0]=json!(0.7);
+        let (other_blend,_)=super::super::glb(&altered_rear,&mut b,&c).unwrap();
+        let mismatched_rear=observe(&translucent,&other_blend,&appearance_policy,&mut b,&c).unwrap();
+        assert_eq!(mismatched_rear["state"],"observed-conventional-raster-disagreement");
+        assert_eq!(mismatched_rear["samples"][2]["foregroundComponentMismatchPixels"],0);
+        assert!(mismatched_rear["samples"][2]["appearanceCompositingObservation"]["maximumObservedBackdropTransmissionMismatch"]
+            .as_f64().unwrap()>0.001);
+        assert_eq!(mismatched_rear["samples"][2]["appearanceCompositingObservation"]["matched"],false);
         let mut mismatched=source;
         mismatched["materials"][0]["base_color"]=json!([1.,0.,0.,1.]);
         let report=observe(&mismatched,&portable,&policy,&mut b,&c).unwrap();
