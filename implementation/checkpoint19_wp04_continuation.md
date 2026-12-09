@@ -5151,3 +5151,13 @@ face. Authored future instruments compare the .014m/.012m bore cases
 and reject a face whose interior crosses the axis. This predicate
 does not infer the original hidden hinge axis or prove motion over
 a joint envelope.
+
+E03 radial verification can now derive the common world axis from
+two distinct native rims rather than using a supplied direction as
+geometry. Actual paired labeled face edges define closed, unbranched
+rings. The third ring is excluded from fitting and independently
+checks the recovered axis within the enrolled bounds. E03 uses the
+fitted axis for actual clearance and repeats derivation from decoded
+portable geometry. The author-supplied direction chooses orientation
+only. This does not claim independent original-camera acquisition
+or automatically rewrite joint rest states.

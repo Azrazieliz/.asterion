@@ -35,8 +35,150 @@ fn minimum_support(triangle:[[Range;3];3],axis:[Range;3],axis_square:Range,b:&mu
     Ok(lower.max(0.))
 }
 
+pub(super) type TriangleSource<'a> = dyn FnMut([Point;3],&str,&mut Budget)->Result<()> + 'a;
+type WorldKey=[u64;3];
+fn key(p:Point)->WorldKey{p.map(|v|if v==0.{0}else{v.to_bits()})}
+fn point(k:WorldKey)->Point{k.map(f64::from_bits)}
+
+fn circle(points:&[Point],tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<(Point,Point,f64,f64)>{
+    if points.len()<3{return Err("E_EVIDENCE: independently observed native ring needs three noncollinear points".into());}
+    let start=points[0];
+    let mut along=[0.;3];let mut extent=0f64;
+    for &p in points{
+        b.charge(32,c)?;
+        let d=sub(p,start);let square=dot(d,d);
+        if square>extent{extent=square;along=d;}
+    }
+    let mut across=[0.;3];let mut area=[0.;3];let mut best=0f64;
+    for &p in points{
+        b.charge(48,c)?;
+        let d=sub(p,start);let v=cross(along,d);let square=dot(v,v);
+        if square>best{best=square;across=d;area=v;}
+    }
+    if !best.is_finite()||best<=0.{return Err("E_EVIDENCE: actual observed ring spans no plane".into());}
+    let center=add(start,scale(add(scale(cross(across,area),extent),scale(cross(area,along),dot(across,across))),0.5/best));
+    let normal=scale(area,1./libm::sqrt(best));
+    let radius=length(sub(start,center));
+    if center.into_iter().any(|v|!v.is_finite())||!radius.is_finite()||radius<=0.{
+        return Err("E_NUMERIC: finite measured ring circle".into());
+    }
+    let normal=normal.map(Range::exact);
+    let square=sum_dot(normal,normal);
+    let normal_length=interval::sqrt_range(square,b,c)?;
+    if !normal_length.defined||normal_length.low<=0.{return Err("E_NUMERIC: directed measured rim normal".into());}
+    let mut worst=0f64;
+    for &p in points{
+        b.charge(96,c)?;
+        let offset=std::array::from_fn(|k|Range::exact(p[k]).sub(Range::exact(center[k])));
+        let height=sum_dot(offset,normal).div(normal_length);
+        let radial=project(offset,normal,square);
+        let distance=interval::sqrt_range((0..3).fold(Range::exact(0.),|sum,k|sum.add(radial[k].square())),b,c)?;
+        let delta=distance.sub(Range::exact(radius));
+        if !delta.defined||!height.defined{return Err("E_NUMERIC: directed measured ring support".into());}
+        worst=worst.max(height.low.abs().max(height.high.abs()).max(delta.low.abs()).max(delta.high.abs()));
+        if worst>tolerance{return Err("E_EVIDENCE: actual whole native ring does not fit its signed circle bound".into());}
+    }
+    Ok((center,normal.map(representative),radius,worst))
+}
+
+fn rings(scope:&Value,gauge:Point,mut triangles:impl FnMut(&mut TriangleSource<'_>,&mut Budget)->Result<()>,
+    maximum:usize,used:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<(Point,Point,Value)>{
+    let pairs=array(&scope["rings"])?;
+    if pairs.len()!=3{return Err("E_SCOPE: two original ring fits and one excluded ring observation".into());}
+    let mut requested=BTreeMap::<[&str;2],usize>::new();
+    let mut labels=BTreeSet::<&str>::new();
+    for (i,row) in pairs.iter().enumerate(){
+        let a=row["firstFaceLabel"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact measured ring label")?;
+        let z=row["secondFaceLabel"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact measured peer ring label")?;
+        if a==z||requested.insert([a.min(z),a.max(z)],i).is_some(){
+            return Err("E_BINDING: distinct native measured ring boundaries".into());
+        }
+        labels.insert(a);labels.insert(z);
+    }
+    let tolerance=positive(&scope["maximumRingResidualMetres"])?;
+    let min_axis=positive(&scope["minimumCentreSeparationMetres"])?;
+    let sine=positive(&scope["maximumAxisNormalSine"])?;
+    if sine>=1.{return Err("E_SCOPE: meaningful native ring alignment bound".into());}
+    let mut paired=BTreeMap::<[WorldKey;2],Vec<(&str,bool)>>::new();
+    let mut boundary=BTreeSet::<[WorldKey;2]>::new();
+    triangles(&mut |points,role,b|{
+        b.charge(96,c)?;
+        if *used>=maximum{return Err("E_LIMIT: actual radial ring topology grant".into());}
+        *used+=1;
+        let role=labels.get(role).copied();
+        for j in 0..3{
+            let a=key(points[j]);let z=key(points[(j+1)%3]);
+            if a==z{return Err("E_EVIDENCE: degenerate actual ring edge".into());}
+            let edge=[a.min(z),a.max(z)];
+            let Some(label)=role else{
+                // Retain foreign incidences too: a material alias or third
+                // incident face must not masquerade as an enrolled seam.
+                b.reserve(128)?;boundary.insert(edge);continue;
+            };
+            b.reserve(160)?;paired.entry(edge).or_default().push((label,a<z));
+        }
+        Ok(())
+    },b)?;
+    let mut graphs:[BTreeMap<WorldKey,Vec<WorldKey>>;3]=std::array::from_fn(|_|BTreeMap::new());
+    for (edge,rows) in paired{
+        b.charge(48,c)?;
+        let [(a,direction),(z,reverse)]=rows.as_slice()else{continue;};
+        let Some(&which)=requested.get(&[(*a).min(*z),(*a).max(*z)])else{continue;};
+        if direction==reverse||boundary.contains(&edge){return Err("E_EVIDENCE: ring must be an opposed two-face native boundary".into());}
+        b.reserve(384)?;
+        graphs[which].entry(edge[0]).or_default().push(edge[1]);
+        graphs[which].entry(edge[1]).or_default().push(edge[0]);
+    }
+    let mut used_points=BTreeSet::new();
+    let mut fitted=Vec::new();
+    for graph in graphs{
+        let seed=*graph.keys().next().ok_or("E_EVIDENCE: independently observed ring is missing")?;
+        if graph.len()<3||graph.values().any(|n|n.len()!=2||n[0]==n[1]){
+            return Err("E_EVIDENCE: a real bound ring must be one closed unbranched edge cycle".into());
+        }
+        b.reserve(bytes(graph.len(),176)?)?;
+        let mut positions=Vec::new();
+        let(mut previous,mut node)=(None,seed);
+        loop{
+            b.charge(64,c)?;
+            if !used_points.insert(node){return Err("E_BINDING: actual fit and excluded ring vertices must be disjoint".into());}
+            positions.push(point(node));
+            let incident=&graph[&node];
+            let next=if previous==Some(incident[0]){incident[1]}else{incident[0]};
+            previous=Some(node);node=next;
+            if node==seed{break;}
+        }
+        if positions.len()!=graph.len(){return Err("E_EVIDENCE: a labeled ring contains disconnected incidence".into());}
+        fitted.push(circle(&positions,tolerance,b,c)?);
+    }
+    let begin=fitted[0].0;let delta=sub(fitted[1].0,begin);
+    let extent=length(delta);
+    if !extent.is_finite()||extent<min_axis{return Err("E_EVIDENCE: two measured ring centers do not identify a usable axis".into());}
+    let mut axis=scale(delta,1./extent);
+    let orientation=dot(axis,gauge);
+    if !orientation.is_finite()||orientation==0.{return Err("E_EVIDENCE: measured ring axis lacks its authored orientation gauge".into());}
+    if orientation<0.{axis=scale(axis,-1.);}
+    let exact_axis=axis.map(Range::exact);let square=sum_dot(exact_axis,exact_axis);
+    for (_,normal,_,_) in &fitted{
+        b.charge(96,c)?;
+        let n=normal.map(Range::exact);
+        let p=project(n,exact_axis,square);
+        let perpendicular=(0..3).fold(Range::exact(0.),|sum,k|sum.add(p[k].square()));
+        let observed=interval::sqrt_range(perpendicular.div(sum_dot(n,n)),b,c)?;
+        if !observed.defined||observed.high>sine{return Err("E_EVIDENCE: actual rim normals contradict the measured component axis".into());}
+    }
+    let excluded=project(std::array::from_fn(|k|Range::exact(fitted[2].0[k]).sub(Range::exact(begin[k]))),exact_axis,square);
+    let distance=interval::sqrt_range(excluded.into_iter().fold(Range::exact(0.),|sum,x|sum.add(x.square())),b,c)?;
+    if !distance.defined||distance.high>tolerance{return Err("E_EVIDENCE: excluded measured ring does not align with the fitted axis".into());}
+    Ok((begin,axis,json!({"fitCentresMetres":[fitted[0].0,fitted[1].0],"excludedCentreMetres":fitted[2].0,
+        "ringRadiiMetres":fitted.iter().map(|r|r.2).collect::<Vec<_>>(),
+        "maximumMeasuredRingResidualsMetres":fitted.iter().map(|r|r.3).collect::<Vec<_>>(),
+        "excludedAxisResidualUpperMetres":distance.high,"source":"retained labelled native edge incidence",
+        "independentOriginalCaptureQualification":false})))
+}
+
 pub(super) fn observe(interfaces:&Value,components:&[Value],maximum:usize,
-    mut triangles:impl FnMut(usize,&mut dyn FnMut([Point;3],&mut Budget)->Result<()>,&mut Budget)->Result<()>,
+    mut triangles:impl FnMut(usize,&mut TriangleSource<'_>,&mut Budget)->Result<()>,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if interfaces.is_null(){return Ok(Value::Null);}
     let rows=array(interfaces)?;
@@ -60,8 +202,15 @@ pub(super) fn observe(interfaces:&Value,components:&[Value],maximum:usize,
         };
         let bore=find("outerComponent",b)?;let shaft=find("innerComponent",b)?;
         if shaft==bore{return Err("E_BINDING: separately authored inner and outer radial interfaces".into());}
-        let origin=vector::<3>(&row["axisOriginMetres"])?.map(Range::exact);
-        let axis=vector::<3>(&row["axisDirection"])?.map(Range::exact);
+        let origin=vector::<3>(&row["axisOriginMetres"])?;
+        let gauge=vector::<3>(&row["axisDirection"])?;
+        let (origin,direction,axis_observation)=if row["axisFromSeamRings"].is_null(){(origin,gauge,Value::Null)}else{
+            let fit=b.with_live_scope(|b|rings(&row["axisFromSeamRings"],gauge,
+                |visit,b|triangles(bore,visit,b),maximum,&mut used,b,c))?;
+            b.reserve(crate::native_program::value_bytes(&fit.2,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            fit
+        };
+        let axis=direction.map(Range::exact);let exact_origin=origin.map(Range::exact);
         let axis_square=(0..3).fold(Range::exact(0.),|sum,k|sum.add(axis[k].square()));
         if !axis_square.defined||axis_square.low<=0.{return Err("E_EVIDENCE: independently nondegenerate radial interface axis".into());}
         let minimum=positive(&row["minimumRadialClearanceMetres"])?;
@@ -69,18 +218,18 @@ pub(super) fn observe(interfaces:&Value,components:&[Value],maximum:usize,
             b.charge(256,c)?;
             if used>=maximum{return Err("E_LIMIT: complete radial interface triangle observation grant".into());}
             used+=1;
-            let coords=point.map(|x|project(std::array::from_fn(|k|Range::exact(x[k]).sub(origin[k])),axis,axis_square));
+            let coords=point.map(|x|project(std::array::from_fn(|k|Range::exact(x[k]).sub(exact_origin[k])),axis,axis_square));
             if coords.iter().flatten().any(|v|!v.defined){return Err("E_NUMERIC: directed original radial interface positions".into());}
             Ok(coords)
         };
         let mut outer=f64::INFINITY;let mut inner=0f64;let mut counts=[0usize;2];
-        triangles(bore,&mut |points,b|{
+        triangles(bore,&mut |points,_,b|{
             let projected=radial(points,b)?;
             outer=outer.min(minimum_support(projected,axis,axis_square,b,c)?);
             counts[0]+=1;
             Ok(())
         },b)?;
-        triangles(shaft,&mut |points,b|{
+        triangles(shaft,&mut |points,_,b|{
             for point in radial(points,b)?{
                 let s=(0..3).fold(Range::exact(0.),|sum,k|sum.add(point[k].square()));
                 let r=interval::sqrt_range(s,b,c)?;
@@ -98,7 +247,7 @@ pub(super) fn observe(interfaces:&Value,components:&[Value],maximum:usize,
         for label in labels{b.reserve(u64::try_from(label.as_str().unwrap_or("").len())?)?;}
         reports.push(json!({"outerComponent":row["outerComponent"],"innerComponent":row["innerComponent"],"triangleCounts":counts,
             "outerRadiusLowerMetres":outer,"innerRadiusUpperMetres":inner,"radialClearanceLowerMetres":gap.low,
-            "requiredMinimumMetres":minimum,"scope":"static radial separation of every triangle about the same enrolled axis"}));
+            "requiredMinimumMetres":minimum,"axisOriginMetres":origin,"axisDirection":direction,"axisObservation":axis_observation,"scope":"static radial separation of every triangle about the same enrolled axis"}));
     }
     Ok(json!({"schema":"asterion.native-static-radial-interface-observation/1",
         "interfaces":reports,"triangleObservations":used,"continuousArticulationVerified":false}))
@@ -113,12 +262,15 @@ pub(super) fn native(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budge
         if !part["transform"].is_null(){return Err("E_SCOPE: radial interface requires materialized world positions".into());}
         let vertices=array(&part["vertices"])?;let faces=array(&part["triangles"])?;
         if vertices.len()>p.output_vertices||faces.len()>p.faces{return Err("E_LIMIT: actual radial interface surface extent".into());}
-        for face in faces{
+        let labels=array(&part["faceLabels"])?;
+        if labels.len()!=faces.len(){return Err("E_BINDING: actual geometric ring face role count".into());}
+        for (face,label) in faces.iter().zip(labels){
             let face=array(face)?;
             if face.len()!=3{return Err("E_BINDING: complete radial interface triangle".into());}
             let ids=[count(&face[0])?,count(&face[1])?,count(&face[2])?];
             if ids.iter().any(|i|*i>=vertices.len()){return Err("E_BINDING: complete radial interface triangle".into());}
-            consume([vector(&vertices[ids[0]])?,vector(&vertices[ids[1]])?,vector(&vertices[ids[2]])?],b)?;
+            consume([vector(&vertices[ids[0]])?,vector(&vertices[ids[1]])?,vector(&vertices[ids[2]])?],
+                label.as_str().ok_or("E_BINDING: actual geometric ring face role")?,b)?;
         }
         Ok(())
     },b,c)
@@ -128,14 +280,42 @@ pub(super) fn native(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budge
 mod future_radial_interface_fixtures{
     use super::*;
     #[test]
+    fn observed_axis_comes_from_two_rims_and_must_match_an_excluded_rim(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let scope=json!({"rings":[{"firstFaceLabel":"f0","secondFaceLabel":"z0"},
+            {"firstFaceLabel":"f1","secondFaceLabel":"z1"},{"firstFaceLabel":"f2","secondFaceLabel":"z2"}],
+            "maximumRingResidualMetres":1e-7,"minimumCentreSeparationMetres":0.1,"maximumAxisNormalSine":1e-5});
+        let read=|offset:f64,b:&mut Budget|{
+            let mut used=0;
+            rings(&scope,[0.,0.,1.],|visit,b|{
+                for (i,z) in [0.,0.24,0.12].into_iter().enumerate(){
+                    let x=0.001+if i==2{offset}else{0.};let y= -0.002;
+                    let p=[[x+0.02,y,z],[x,y+0.02,z],[x-0.02,y,z],[x,y-0.02,z]];
+                    for j in 0..4{
+                        let next=(j+1)%4;
+                        visit([p[j],p[next],[x,y,z+0.01]],&format!("f{i}"),b)?;
+                        visit([p[next],p[j],[x,y,z-0.01]],&format!("z{i}"),b)?;
+                    }
+                }
+                Ok(())
+            },96,&mut used,b,&c)
+        };
+        let (origin,dir,observation)=read(0.,&mut b).unwrap();
+        assert!(length(sub(origin,[0.001,-0.002,0.]))<1e-12);
+        assert!(length(sub(dir,[0.,0.,1.]))<1e-12);
+        assert_eq!(observation["fitCentresMetres"].as_array().unwrap().len(),2);
+        assert!(read(0.005,&mut b).unwrap_err().to_string().contains("excluded measured ring"));
+    }
+
+    #[test]
     fn actual_bore_mid_edge_clearance_is_not_the_corner_radius(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let scope=json!([{"outerComponent":"bore","innerComponent":"pin","axisOriginMetres":[0.,0.,0.],
             "axisDirection":[0.,0.,2.],"minimumRadialClearanceMetres":0.003}]);
         let parts=[json!({"id":"bore"}),json!({"id":"pin"})];
         let observe_at=|bore:f64,b:&mut Budget|observe(&scope,&parts,2,
-            |i,visit,b|if i==0{visit([[bore,-0.01,0.],[bore,0.01,0.],[bore,0.01,0.24]],b)}
-            else{visit([[0.01,0.,0.],[0.006,0.006,0.],[0.01,0.,0.24]],b)},b,&c);
+            |i,visit,b|if i==0{visit([[bore,-0.01,0.],[bore,0.01,0.],[bore,0.01,0.24]],"fixture",b)}
+            else{visit([[0.01,0.,0.],[0.006,0.006,0.],[0.01,0.,0.24]],"fixture",b)},b,&c);
         let accepted=observe_at(0.014,&mut b).unwrap();
         let lower=number(&accepted["interfaces"][0]["radialClearanceLowerMetres"]).unwrap();
         assert!((0.0039..=0.004001).contains(&lower));
@@ -144,8 +324,8 @@ mod future_radial_interface_fixtures{
         let false_positive=observe(&scope,&parts,2,|i,visit,b|if i==0{
             // The projected triangle contains the signed axis, despite all
             // three corners being outside the pin.
-            visit([[0.02,0.02,0.],[-0.02,0.02,0.],[0.,-0.02,0.24]],b)
-        }else{visit([[0.01,0.,0.],[0.006,0.006,0.],[0.01,0.,0.24]],b)},&mut b,&c);
+            visit([[0.02,0.02,0.],[-0.02,0.02,0.],[0.,-0.02,0.24]],"fixture",b)
+        }else{visit([[0.01,0.,0.],[0.006,0.006,0.],[0.01,0.,0.24]],"fixture",b)},&mut b,&c);
         assert!(false_positive.unwrap_err().to_string().contains("radial clearance"));
     }
 }

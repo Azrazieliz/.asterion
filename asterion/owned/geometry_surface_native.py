@@ -57,6 +57,11 @@ def surface_schema(base,policy,limits):
     scalar={"type":"number","maxDigits":24}
     radial=object_schema({"outerComponent":label,"innerComponent":label,"axisOriginMetres":array(scalar,3,3),
         "axisDirection":array(scalar,3,3),"minimumRadialClearanceMetres":{**scalar,"exclusiveMinimum":0}})
+    loop=object_schema({"firstFaceLabel":label,"secondFaceLabel":label})
+    positive_scalar={**scalar,"exclusiveMinimum":0}
+    radial["properties"]["axisFromSeamRings"]=object_schema({
+        "rings":array(loop,3,3),"maximumRingResidualMetres":positive_scalar,
+        "minimumCentreSeparationMetres":positive_scalar,"maximumAxisNormalSine":{**positive_scalar,"exclusiveMaximum":1}})
     result["properties"]["surfaceConstruction"]["properties"]["radialInterfaces"]=array(radial,p["maximumPairChecks"])
     result["required"]=sorted([*result["required"],"surfaceConstruction"])
     return result

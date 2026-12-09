@@ -670,7 +670,9 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 let rows=scene_triangles.get(domain.first..domain.end).ok_or("E_EXPORT: actual decoded radial interface triangles")?;
                 for row in rows{
                     if row.2!=component{return Err("E_EXPORT: exact component identity of decoded radial interface".into());}
-                    observe(row.0,b)?;
+                    let label=components[component]["faceLabels"].as_array().and_then(|labels|labels.get(row.3)).and_then(Value::as_str)
+                        .ok_or("E_EXPORT: exact independently decoded radial interface face role")?;
+                    observe(row.0,label,b)?;
                 }
                 Ok(())
             },b,c)?;
