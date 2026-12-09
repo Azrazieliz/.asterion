@@ -487,6 +487,9 @@ class ExecutableNativeConstructor:
                                 budget.release(sum(registered_paint_occupancy(row) for row in registrations.values()))
                                 raise
                             pin_learned_layers(window_policy,actual,evidence["evidence"])
+                            stable_material=window_policy.get("learnedLayerCompletion")
+                            if stable_material is not None and stable_material["schema"]=="asterion.native-planar-learned-layer-policy/2":
+                                plan.update(short_planar_layer_completion=stable_material,short_planar_layer_factor=factor)
                             if "committedFeatureTracking" in window_policy:
                                 from .animation_feature_tracking_native import pin_feature_tracks
                                 pin_feature_tracks(window_policy["committedFeatureTracking"],actual,evidence["evidence"],spec.input_channels)

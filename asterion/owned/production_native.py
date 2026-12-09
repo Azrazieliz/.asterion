@@ -357,6 +357,11 @@ def visual_program(profile, namespace, plan, operations):
         functions.update(animation_correction_functions(namespace,plan))
         from .animation_exports import playback_functions
         functions.update(playback_functions())
+    short_material=(profile=="E04" and plan.get("kind")!="native-planar-animation-task"
+        and plan.get("short_planar_layer_completion") is not None)
+    if short_material:
+        from .animation_layer_completion_native import short_layer_functions
+        functions.update(short_layer_functions(namespace,plan,entries))
     from .construction_native import range_,and_,or_
     from .identification_native import all_
     height,width=plan["extent"][-2:]
@@ -497,9 +502,19 @@ def visual_program(profile, namespace, plan, operations):
         ("media",branch(or_(compare("eq",presentation_source,const(None)),
             compare("ne",var("original_recomposition"),const(None)) if profile=="E04" else const(False)),
             var("media"),call("visual.preserve",var("media"),presentation_source))),
+        *([("short_prior_material",get(var("prior_animation"),"/learnedLayerCompletionSource",None)),
+           ("short_material",branch(and_(compare("ne",var("artwork_motion"),const(None)),
+                compare("eq",var("original_recomposition"),const(None)),
+                or_(compare("eq",var("time_edit"),const(None)),compare("ne",var("short_prior_material"),const(None)))),
+                call("planarLayer.short",get(var("artwork_motion"),"/artwork"),var("source_state"),
+                    var("seed"),get(inputs,"/revision"),var("original_encoded"),
+                    {"op":"rational","value":get(inputs,"/duration"),"scale":const({"numerator":1,"denominator":frames})},
+                    var("short_prior_material")),const(None)))] if short_material else []),
         *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
-                    get(var("artwork_motion"), "/solved"), var("artwork_source"), var("media")))),
+                    get(var("artwork_motion"), "/solved"), var("artwork_source"),
+                    branch(compare("eq",var("short_material"),const(None)),var("media"),
+                        merge(var("media"),record(layerBank=get(var("short_material"),"/bank")))) if short_material else var("media")))),
            ("verified_original_recomposition",branch(compare("ne",var("original_recomposition"),const(None)),
                 require(and_(compare("eq",length(get(var("artwork_render"),"/frameProvenance")),const(frames)),
                     all_(get(var("artwork_render"),"/frameProvenance"),"frame",
@@ -588,6 +603,7 @@ def visual_program(profile, namespace, plan, operations):
                 media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
                 motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),sourceBinding=var("short_source_binding"),
                 originalRecomposition=var("verified_original_recomposition"),
+                **({"learnedLayerCompletionSource":get(var("short_material"),"/source",None)} if short_material else {}),
                 ownerPlanarActions=var("free_actions"),motionOverlapMode=get(inputs,"/motionOverlapMode","source"),
                 motionOverlapFirstWeight=get(inputs,"/motionOverlapFirstWeight",.5),
                 kinematicControls=get(var("artwork_motion"),"/kinematicControls",[]),

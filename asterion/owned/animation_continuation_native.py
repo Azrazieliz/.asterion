@@ -1294,38 +1294,10 @@ def window_program(namespace, plan, entries, functions):
           regions=Map(G(initial_bank,"/regions"),
               Merge(V("slot"),R(media=first_frame_of(G(V("slot"),"/media")))),"slot"))))))
     if learned_layer_policy is not None:
-        scope=V("layerState")
-        region=V("region")
-        region_context=R(region=G(region,"/id"),role=G(region,"/role"),layer=G(region,"/layer"),
-            originalPlanarBasis=G(region,"/localFrame"),sourceSha256=G(scope,"/sourceSha256"),
-            materialIntent=C("task-local-reference-conditioned-original-rest-material-anchor" if material_anchor else
-                "task-local-temporal-original-rest-pigment" if temporal_material else "independent-task-local-region-appearance-not-composite"),
-            **chart_authority,
-            frameDelay=G(state,"/delay"),totalFrames=G(state,"/total"))
-        layer_calls=L([
-            ("regionContext",region_context),
-            ("context",Call("construction.context",V("regionContext"),G(scope,"/context"),G(scope,"/mask"))),
-            ("fieldSeed",{"op":"digest","domain":"owned-planar-global-learned-layer-seed/v1",
-                "value":R(taskSeed=G(scope,"/seed"),context=V("regionContext"),ownerRevision=G(scope,"/ownerRevision"))}),
-            ("noise",{"op":"random","seed":V("fieldSeed"),"stream":"owned-global-planar-layer-latent","distribution":"normal","shape":C(latent),
-                "origin":List(C(0),C(0),Z("div",V("origin"),C(factor)),C(0),C(0)),
-                "globalShape":C([*latent[:2],math.ceil((policy["maximumFrames"]+frames)/factor),*latent[3:]])}),
-            ("layerLatent",G(invoke("flow_source",R(state=V("noise"),native=G(V("context"),"/context"),
-                native_mask=G(V("context"),"/mask"),time=C({"shape":[1],"values":[0.]}),source=V("sourceLatent"))),"/outputs/state")),
-            ("layerMedia",G(invoke("codec",R(latent=V("layerLatent"))),"/outputs/media")),
-        ],R(region=G(region,"/id"),layer=G(region,"/layer"),conditionDigest=V("fieldSeed"),
-            media=first_frame_of(V("layerMedia")) if material_anchor else V("layerMedia")))
-        first_bank=L([
-            ("layerState",G(state,"/learnedLayerCompletion")),
-            ("originalRegions",G(G(state,"/motion"),"/artwork/regions")),
-            ("regions",Require(Both(Q("gt",Len(V("originalRegions")),C(0)),
-                Q("le",Len(V("originalRegions")),C(learned_layer_policy["maximumRegions"])),
-                Q("eq",G(scope,"/sourceSha256"),G(state,"/artwork/sourceSha256")),
-                Q("eq",G(scope,"/policy"),C(learned_layer_policy))),V("originalRegions"),
-                "exact-authorized-original-layer-population-and-learned-context")),
-            ("sourceLatent",G(invoke("source_codec",R(media=G(state,"/artwork/pixels"))),"/outputs/latent")),
-        ],R(schema=layer_bank_schema,regions=Map(V("regions"),layer_calls,"region"),
-            **chart_authority))
+        from .animation_layer_completion_native import layer_bank_functions
+        functions.update(layer_bank_functions(namespace,plan,entries,learned_layer_policy,policy["maximumFrames"],factor))
+        first_bank=Call("planarLayer.bank",G(state,"/motion/artwork"),G(state,"/artwork"),G(state,"/learnedLayerCompletion"),
+            V("origin"),G(state,"/delay"),G(state,"/total"),C(None))
         retained_bank=G(state,"/initialCompletion/layerBank",C(None))
         define("complete-layer-window",["state","origin"],T(Q("eq",G(state,"/offset"),C(0)),
             first_bank,Require(Both(Q("eq",G(retained_bank,"/schema",C(None)),layer_bank_schema),
