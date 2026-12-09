@@ -17,8 +17,10 @@ def stereo_enrollment(value, max_source_bytes, surface):
     scalar=("minimumTextureVariance","minimumCorrelation","minimumDistinctCorrelationMargin","maximumReciprocalPixels",
             "maximumReciprocalMetres","maximumSurfaceEdgeMetres","maximumNeighbourDepthRatio","minimumBaselineMetres",
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
+    mandatory=set(integer)|set(scalar)
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or not set(integer)|set(scalar)<=set(value["policy"])<=(set(integer)|set(scalar)|{"slantedPatch"}) or not isinstance(value["collections"],dict) or not value["collections"]):
+            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView"}
+            or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
     if (any(type(p[k]) is not int or p[k]<=0 for k in integer)
@@ -37,6 +39,14 @@ def stereo_enrollment(value, max_source_bytes, surface):
                 or type(opt["maximumRelativeInverseDepthSlope"]) not in (int,float)
                 or not 0<opt["maximumRelativeInverseDepthSlope"]<.5):
             raise OwnedFault("invalid_stereo_enrollment","Actual bounded slanted-patch search requires usable inverse-depth slope and refinement limits")
+    if "multiView" in p:
+        opt=p["multiView"]
+        if (not isinstance(opt,dict) or set(opt)!={"maximumSupportViews","minimumCoherentSources","maximumViewAgreementMetres"}
+                or type(opt["maximumSupportViews"]) is not int or type(opt["minimumCoherentSources"]) is not int
+                or not 2<=opt["minimumCoherentSources"]<=opt["maximumSupportViews"]<=8
+                or type(opt["maximumViewAgreementMetres"]) not in (int,float)
+                or not 0<opt["maximumViewAgreementMetres"]<=p["maximumSurfaceEdgeMetres"]):
+            raise OwnedFault("invalid_stereo_enrollment","Multi-view reconstruction requires resolved metric agreement among independently calibrated original views")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
@@ -96,6 +106,18 @@ def stereo_program(namespace, plan, operations):
         R(extras=R(appearanceProvenance=T(captured,C("sampled original sRGB appearance, not relightable reflectance"),
             C("UVs are actual original reference coordinates; diagnostic material is not recovered reflectance")))))
     source_hashes=G(scope,"/schemaData/sourceSha256")
+    view=V("view")
+    support=G(scope,"/supportViews",C([]))
+    cap=policy.get("multiView",{"maximumSupportViews":1,"minimumCoherentSources":1})
+    support_read=L([
+        ("view_pin",G(view,"/original")),
+        ("lineage",Require(Both(Q("gt",Len(G(view,"/captureLineage")),C(0)),
+            Q("eq",Len(Filter(G(view,"/captureLineage"),Q("in",V("item"),G(scope,"/captureLineage")))),Len(G(view,"/captureLineage")))),
+            C(True),"each calibrated support view must share the signed collection's declared original lineage scope")),
+        ("actual",Call("stereo.read-original",V("view_pin"),G(view,"/sha256"),C(["image/png","image/jpeg","image/webp"]))),
+    ],R(bytes=G(V("actual"),"/bytes"),sha256=G(view,"/sha256"),original=G(V("actual"),"/resourcePin"),
+        projection=G(view,"/projection"),extent=G(view,"/extent"),depthRangeMetres=G(view,"/depthRangeMetres")))
+
     body=L([
         ("setting",At(C(collections),Require(Q("in",I("/capture"),C(list(collections))),I("/capture"),
             "selected calibrated stereo collection belongs to this E03 file"))),
@@ -110,9 +132,14 @@ def stereo_program(namespace, plan, operations):
             G(V("row"),"/value"),"stereo originals, calibration, and source lineage belong to the same signed collection")),
         ("left",resource("left",At(source_hashes,C(0)),["image/png","image/jpeg","image/webp"])),
         ("right",resource("right",At(source_hashes,C(1)),["image/png","image/jpeg","image/webp"])),
+        ("support",Require(Both(Q("le",Len(support),C(cap["maximumSupportViews"]-1)),
+            Q("ge",Len(support),C(cap["minimumCoherentSources"]-1))),support,"actual bounded signed calibrated support-view census")),
+        ("support_reads",Map(V("support"),support_read,"view")),
         ("holdout",T(Q("eq",heldout,C(None)),R(depth=C(None),pin=C(None)),observed_holdout)),
         ("fit",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
-            calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"))),
+            calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"),
+            supportViews=Map(V("support_reads"),R(bytes=G(V("item"),"/bytes"),sha256=G(V("item"),"/sha256"),
+                projection=G(V("item"),"/projection"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
         ("requirements",R(components=Map(G(fitted,"/components"),R(component=G(V("item"),"/id"),
             protectedVertices=C([]),featureEdges=C([]))))),
         ("initial",asset),
@@ -123,9 +150,9 @@ def stereo_program(namespace, plan, operations):
         ("encoded",invoke("export",media=V("asset"))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),
         ("pins",R(calibration=archived(settings),left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
-            heldout=G(V("holdout"),"/pin"),captureLineage=G(scope,"/captureLineage"))),
+            heldout=G(V("holdout"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")),captureLineage=G(scope,"/captureLineage"))),
         ("binding",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),
-            Q("eq",G(fitted,"/sourceSha256"),source_hashes)),C(True),"actual original pair and independently reopened conventional stereo")),
+            Q("eq",G(fitted,"/sourceSha256"),source_hashes),Q("eq",G(fitted,"/supportSourceSha256"),Map(V("support_reads"),G(V("item"),"/sha256")))),C(True),"actual original pair and independently reopened conventional stereo")),
         ("proof",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":requirement,
             "policy":preparation,"openDepthEvidence":C(None),"closedDepthEvidence":C(None),"trimPlane":C(None)}),
         ("observed",Require(Q("eq",G(V("proof"),"/state"),C("verified-structure")),V("proof"),

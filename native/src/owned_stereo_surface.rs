@@ -160,8 +160,45 @@ fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mu
     }
     Ok(Some(optimum))
 }
+const MAX_STEREO_VIEWS:usize=8;
 #[derive(Clone,Copy)]
-struct Sample{position:V3,uv:[f64;2],metric_depth:f64,correlation:f64,left_pixel:[i32;2],right_pixel:[f64;2],slopes:[[f64;2];2]}
+struct Pair{ordinal:usize,match_:[Match;2],pixel:[f64;2]}
+#[derive(Clone,Copy)]
+struct Sample{position:V3,uv:[f64;2],metric_depth:f64,correlation:f64,left_pixel:[i32;2],
+              support:[Option<Pair>;MAX_STEREO_VIEWS],span_metres:f64}
+fn observe_pair(a:View<'_>,other:View<'_>,ordinal:usize,xy:[f64;2],range:[f64;2],reverse_range:[f64;2],
+                p:Numerics,scores:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Pair>>{
+    let Some(forward)=best(a,other,xy,range,p,scores,b,c)?else{return Ok(None);};
+    let point=a.camera.unproject(xy[0],xy[1],forward.depth);
+    let Some(pixel)=other.camera.project(point)else{return Ok(None);};
+    if pixel[0]<0.||pixel[1]<0.||pixel[0]>=f64::from(other.image.width())||pixel[1]>=f64::from(other.image.height()){
+        return Ok(None);
+    }
+    let Some(reverse)=best(other,a,pixel,reverse_range,p,scores,b,c)?else{return Ok(None);};
+    let back=other.camera.unproject(pixel[0],pixel[1],reverse.depth);
+    let Some(forth)=a.camera.project(back)else{return Ok(None);};
+    if (forth[0]-xy[0]).hypot(forth[1]-xy[1])>p.reciprocal_pixels||length(sub(back,point))>p.reciprocal_metres{
+        return Ok(None);
+    }
+    Ok(Some(Pair{ordinal,match_:[forward,reverse],pixel}))
+}
+// The relation is complete-link in metric ray position, not chaining near
+// neighbours across distinct surfaces. Tied competing supported windows leave
+// a missing observation instead of silently adopting the first projection.
+fn coherent_cluster(candidates:&mut [Pair],minimum:usize,span_metres:f64,ray_scale:f64)->Option<(Pair,usize,usize,f64)>{
+    candidates.sort_by(|a,b|a.match_[0].depth.total_cmp(&b.match_[0].depth).then(a.ordinal.cmp(&b.ordinal)));
+    let (mut biggest,mut chosen,mut tied)=(0,None,false);
+    for lo in 0..candidates.len(){
+        let mut hi=lo+1;
+        while hi<candidates.len()&&(candidates[hi].match_[0].depth-candidates[lo].match_[0].depth)*ray_scale<=span_metres{hi+=1;}
+        if hi-lo>biggest{biggest=hi-lo;chosen=Some((lo,hi));tied=false;}
+        else if hi-lo==biggest{tied=true;}
+    }
+    if tied||biggest<minimum{return None;}
+    let (lo,hi)=chosen?;
+    let span=(candidates[hi-1].match_[0].depth-candidates[lo].match_[0].depth)*ray_scale;
+    Some((candidates[lo+(hi-lo-1)/2],lo,hi,span))
+}
 fn first_hit(origin:V3,ray:V3,a:V3,b:V3,d:V3)->Option<f64>{
     let ab=sub(b,a);let ad=sub(d,a);let normal=cross(ab,ad);let denom=dot(normal,ray);
     if denom.abs()<=1.e-12*length(normal)*length(ray){return None;}
@@ -252,6 +289,45 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         let original_left=image(&left,maximum,b,c)?;let original_right=image(&right,maximum,b,c)?;
         let storage=u64::try_from(left.capacity()+right.capacity())?;drop((left,right));b.release(storage);
         let a=View{image:&original_left,camera:ca};let z=View{image:&original_right,camera:cb};
+        let multiview=&settings["multiView"];
+        let maximum_support=if multiview.is_null(){1}else{cap(multiview,"maximumSupportViews")?};
+        let minimum_support=if multiview.is_null(){1}else{cap(multiview,"minimumCoherentSources")?};
+        let maximum_span=if multiview.is_null(){0.}else{real(&multiview["maximumViewAgreementMetres"])?};
+        if maximum_support>MAX_STEREO_VIEWS||minimum_support>maximum_support||
+            !multiview.is_null()&&(minimum_support<2||maximum_span<=0.||maximum_span>p.edge){
+            return Err("E_TYPE: finite independent original-view stereo consensus bounds".into());
+        }
+        let additional=inputs.get("supportViews").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+        if (!inputs["supportViews"].is_null()&&inputs["supportViews"].as_array().is_none())||
+            additional.len()+1>maximum_support||additional.len()+1<minimum_support{
+            return Err("E_SCOPE: actual calibrated support views do not meet the signed ordinal grant".into());
+        }
+        let mut seen:std::collections::BTreeSet<String>=hashes.iter().cloned().collect();
+        let mut support_images=Vec::with_capacity(additional.len());
+        let mut capture_hashes=Vec::with_capacity(additional.len());
+        b.reserve(u64::try_from(additional.len())?.checked_mul(4096).ok_or("E_LIMIT: stereo camera states")?)?;
+        for entry in additional{
+            b.charge(192,c)?;
+            let raw=encoded(&entry["bytes"],bytes,b,c)?;
+            let sha=hash(&raw,b,c)?;
+            if entry["sha256"]!=sha||!seen.insert(sha.clone()){
+                return Err("E_EVIDENCE: support-view occurrence must use distinct exact original bytes".into());
+            }
+            let camera=Camera::new(&entry["projection"])?;
+            if length(sub(ca.origin,camera.origin))<required_baseline||length(sub(cb.origin,camera.origin))<required_baseline||
+                support_images.iter().any(|(_,earlier,_):&(RgbaImage,Camera,[f64;2])|length(sub(earlier.origin,camera.origin))<required_baseline){
+                return Err("E_EVIDENCE: original support captures must add a separate resolved metric camera baseline".into());
+            }
+            let range=finite_row::<2>(&entry["depthRangeMetres"])?;
+            if range[0]<=0.||range[0]>=range[1]||!range[0].recip().is_finite(){
+                return Err("E_EVIDENCE: actual calibrated support capture depth interval".into());
+            }
+            let decoded=image(&raw,maximum,b,c)?;
+            if entry["extent"]!=json!([decoded.width(),decoded.height()]){return Err("E_EVIDENCE: actual calibrated support original raster extent".into());}
+            let compressed=u64::try_from(raw.capacity())?;drop(raw);b.release(compressed);
+            support_images.push((decoded,camera,range));capture_hashes.push(sha);
+        }
+
         if scope["leftExtent"]!=json!([a.image.width(),a.image.height()])||
             scope["rightExtent"]!=json!([z.image.width(),z.image.height()]){
             return Err("E_EVIDENCE: calibrated original presentation raster extent".into());
@@ -261,31 +337,33 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         let columns=w.saturating_sub(2*margin).div_ceil(spacing);
         let rows=h.saturating_sub(2*margin).div_ceil(spacing);
         let count=columns.checked_mul(rows).filter(|n|columns>=2&&rows>=2&&*n<=maximum_vertices).ok_or("E_LIMIT: actual bounded stereo sampling grid")?;
-        b.reserve(u64::try_from(count)?.checked_mul(384).and_then(|n|n.checked_add((p.width as u64)*8))
+        b.reserve(u64::try_from(count)?.checked_mul(1280).and_then(|n|n.checked_add((p.width as u64)*8))
             .ok_or("E_LIMIT: live stereo reconstruction samples and incidence")?)?;
         let mut matches=Vec::with_capacity(count);let mut scores=vec![0.;p.width];
+        let mut candidates=Vec::with_capacity(1+support_images.len());
         for row in 0..rows{for column in 0..columns{
-            b.charge(1,c)?;
+            b.charge(128,c)?;
             let x=i32::try_from(margin+column*spacing)?;let y=i32::try_from(margin+row*spacing)?;
-            let found=(||->Result<Option<Sample>>{
-                let Some(forward)=best(a,z,[f64::from(x),f64::from(y)],ra,p,&mut scores,b,c)?else{return Ok(None);};
-                let point=ca.unproject(x as f64,y as f64,forward.depth);
-                let Some(other)=cb.project(point)else{return Ok(None);};
-                if other[0]<0.||other[1]<0.||other[0]>=f64::from(z.image.width())||other[1]>=f64::from(z.image.height()){
-                    return Ok(None);
+            let xy=[f64::from(x),f64::from(y)];
+            candidates.clear();
+            if let Some(pair)=observe_pair(a,z,0,xy,ra,rb,p,&mut scores,b,c)?{candidates.push(pair);}
+            for (i,(image,camera,range)) in support_images.iter().enumerate(){
+                if let Some(pair)=observe_pair(a,View{image,camera:*camera},i+1,xy,ra,*range,p,&mut scores,b,c)?{
+                    candidates.push(pair);
                 }
-                let Some(reverse)=best(z,a,other,rb,p,&mut scores,b,c)?else{return Ok(None);};
-                let back=cb.unproject(other[0],other[1],reverse.depth);
-                let Some(xy)=ca.project(back)else{return Ok(None);};
-                if (xy[0]-x as f64).hypot(xy[1]-y as f64)>p.reciprocal_pixels||length(sub(back,point))>p.reciprocal_metres{
-                    return Ok(None);
+            }
+            let cluster=coherent_cluster(&mut candidates,minimum_support,maximum_span,length(ca.ray(xy[0],xy[1])));
+            matches.push(cluster.map(|(pick,lo,hi,span_metres)|{
+                let point=ca.unproject(xy[0],xy[1],pick.match_[0].depth);
+                let mut support=[None;MAX_STEREO_VIEWS];let mut correlation:f64=1.;
+                for pair in &candidates[lo..hi]{
+                    correlation=correlation.min(pair.match_[0].correlation).min(pair.match_[1].correlation);
+                    support[pair.ordinal]=Some(*pair);
                 }
                 let v=(y as f64+.5)/h as f64;
-                Ok(Some(Sample{position:point,metric_depth:forward.depth,
-                    uv:[(x as f64+.5)/w as f64,if ca.flip_chart_v{1.-v}else{v}],correlation:forward.correlation.min(reverse.correlation),
-                    left_pixel:[x,y],right_pixel:other,slopes:[forward.slopes,reverse.slopes]}))
-            })()?;
-            matches.push(found);
+                Sample{position:point,metric_depth:pick.match_[0].depth,
+                    uv:[(x as f64+.5)/w as f64,if ca.flip_chart_v{1.-v}else{v}],correlation,left_pixel:[x,y],support,span_metres}
+            }));
         }}
         let mut faces=Vec::new();
         let mut normals=vec![[0.;3];count];let mut used=vec![false;count];
@@ -312,7 +390,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             _=>return Err("E_EVIDENCE: actual enrolled stereo presentation transfer".into()),
         };
         let used_count=used.iter().filter(|v|**v).count();
-        let output=used_count.checked_mul(2048).and_then(|n|n.checked_add(faces.len().checked_mul(256)?))
+        let output=used_count.checked_mul(2048+maximum_support*768).and_then(|n|n.checked_add(faces.len().checked_mul(256)?))
             .and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: stereo editable candidate tree")?;
         b.reserve(u64::try_from(output)?)?;
         let mut remap=vec![usize::MAX;count];
@@ -331,9 +409,12 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                     if v<=0.04045{v/12.92}else{libm::pow((v+0.055)/1.055,2.4)}};
                 colors.push([linear(r),linear(g),linear(z),1.]);
             }
-            correspondences.push(json!({"leftPixel":hit.left_pixel,"rightPixel":hit.right_pixel,"correlation":hit.correlation,
-                "opticalMetricDepthMetres":hit.metric_depth,
-                "relativeInverseDepthSlopesInLeftAndRightPatches":hit.slopes}));
+            let observed=hit.support.iter().flatten().map(|pair|json!({
+                "viewOrdinal":pair.ordinal,"originalPixel":pair.pixel,
+                "relativeInverseDepthSlopes":pair.match_.map(|m|m.slopes)})).collect::<Vec<_>>();
+            correspondences.push(json!({"leftPixel":hit.left_pixel,"rightPixel":hit.support[0].map(|p|p.pixel),
+                "correlation":hit.correlation,"opticalMetricDepthMetres":hit.metric_depth,
+                "actualReciprocalSupportViews":observed,"metricRayPositionSpreadMetres":hit.span_metres}));
         }
         for face in &mut faces{for index in face{*index=remap[*index];}}
         let held=&inputs["heldout"];
@@ -354,7 +435,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                     else{"actual-frontoparallel-plane-and-subpixel-reciprocal"}}});
         if appearance{component["colors"]=json!(colors);}
         Ok(json!({"components":[component],
-            "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"independentDepthObservation":check,
+            "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"supportSourceSha256":capture_hashes,"independentDepthObservation":check,
             "displayAppearance":appearance.then_some("original-srgb-sampled-display-only"),
             "rasterSampleSites":count,"supportedMeshVertices":used_count,"missesLeftOpen":true}))
     })?;
@@ -500,6 +581,43 @@ mod future_calibrated_fixture{
             score(a,z,point,flat,p,&mut b,&c).unwrap().unwrap()+0.003);
         let fit=best(a,z,point,[1.4,2.8],p,&mut vec![0.;p.width],&mut b,&c).unwrap().unwrap();
         assert!((fit.depth-2.).abs()<0.13&&fit.correlation>0.97);
+    }
+
+    #[test]
+    fn original_three_view_surface_excludes_incoherent_instead_of_averaging_depth(){
+        let (w,h)=(14,14);
+        let a=encoded_png(&RgbaImage::from_fn(w,h,texture));
+        let z=encoded_png(&RgbaImage::from_fn(w,h,|x,y|texture(x+3,y)));
+        let v=encoded_png(&RgbaImage::from_fn(w,h,|x,y|texture(x+6,y)));
+        let p=[[30.,0.,6.,0.],[0.,30.,6.,0.],[0.,0.,1.,0.]];
+        let q=[[30.,0.,6.,-6.],[0.,30.,6.,0.],[0.,0.,1.,0.]];
+        let r=[[30.,0.,6.,-12.],[0.,30.,6.,0.],[0.,0.,1.,0.]];
+        let mut request=json!({"bytes":a,"rightBytes":z,"heldout":null,
+            "supportViews":[{"bytes":v,"sha256":format!("{:x}",Sha256::digest(&v)),"projection":r,
+                "depthRangeMetres":[1.,3.],"extent":[w,h]}],
+            "calibration":{"schema":"asterion.calibrated-original-stereo-pair/1",
+                "imageOrigin":"top-left-pixel-centers","lengthUnit":"m","frame":"metric-source","component":"observable-patch",
+                "leftProjection":p,"rightProjection":q,"leftExtent":[w,h],"rightExtent":[w,h],
+                "leftDepthRangeMetres":[1.,3.],"rightDepthRangeMetres":[1.,3.],
+                "sourceSha256":[format!("{:x}",Sha256::digest(&a)),format!("{:x}",Sha256::digest(&z))]}});
+        let mut policy=settings();policy["multiView"]=json!({"maximumSupportViews":2,
+            "minimumCoherentSources":2,"maximumViewAgreementMetres":0.04});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let result=reconstruct(&request,&policy,&mut b,&c).unwrap();
+        let hits=result["components"][0]["reconstructionEvidence"]["stereoCorrespondences"].as_array().unwrap();
+        assert!(hits.len()>6&&hits.iter().all(|row| row["actualReciprocalSupportViews"].as_array().unwrap().len()==2));
+        request["supportViews"][0]["projection"]=json!(q);
+        assert!(reconstruct(&request,&policy,&mut b,&c).unwrap_err().to_string().contains("camera baseline"));
+    }
+    #[test]
+    fn coherent_original_support_is_bounded_and_does_not_chain_ambiguous_surfaces(){
+        let pair=|ordinal,depth|Pair{ordinal,pixel:[1.,1.],match_:[Match{depth,correlation:1.,slopes:[0.;2]};2]};
+        let mut samples=[pair(1,1.0),pair(2,1.06),pair(3,1.12)];
+        assert!(coherent_cluster(&mut samples,2,0.07,1.).is_none());
+        let mut supported=[pair(1,1.0),pair(2,1.015),pair(3,1.6),pair(4,1.010)];
+        let (_,start,end,span)=coherent_cluster(&mut supported,2,0.05,1.).unwrap();
+        assert_eq!(end-start,3);assert!(span<0.02);
+        assert!(!supported[start..end].iter().any(|p|p.ordinal==3));
     }
 
     #[test]
