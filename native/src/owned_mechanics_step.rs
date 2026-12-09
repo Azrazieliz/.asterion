@@ -11,6 +11,7 @@ use super::deformable_surface::terminal_friction;
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool,
     material_normal_gap:Option<super::cartesian_face_slide::FixedNormalGap<'a>>,
     deforming_edge:Option<super::deforming_edge_transport::EdgeMaterial<'a>>,
+    rotating_bearing:bool,
     finite_transition:Option<super::cartesian_face_slide::Transition>}
 impl Constraint<'_>{
     fn actual_gap(&self,state:expression::State<'_>,velocity_scale:f64,gradient:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
@@ -174,7 +175,8 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         for(index,constraint)in constraints.iter().enumerate(){
             if !constraint.projection_active{b.charge(1,c)?;continue;}
             let Some(law)=super::optional(constraint.source,"friction")else{continue;};
-            if super::edge_impact_binding::normal_only(constraint.source,program)||terminal_friction::uses(constraint.source){
+            if super::edge_impact_binding::normal_only(constraint.source,program)||terminal_friction::uses(constraint.source)||
+                constraint.rotating_bearing{
                 if friction[index]!=[0.;2]{return Err("E_BINDING: position sweeps cannot retain an unowned or terminal-only tangent impulse".into());}
                 continue;
             }
@@ -194,10 +196,11 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
             let tangent=super::optional(constraint.source,"friction")
                 .filter(|_|!super::edge_impact_binding::normal_only(constraint.source,program)&&!terminal_friction::uses(constraint.source)).map(|law|->Result<_>{
+                if constraint.rotating_bearing{return Ok(None);}
                 let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
                 let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
-                super::friction::residual(law,constraint.source,normal,friction[index],state,start,constraint.deforming_edge,dt,program,b,c)
-            }).transpose()?;
+                super::friction::residual(law,constraint.source,normal,friction[index],state,start,constraint.deforming_edge,dt,program,b,c).map(Some)
+            }).transpose()?.flatten();
             if let Some(tangent)=tangent{maximum=maximum.max(tangent.maximum);}
             residuals.push(Residual{value,compliant,scaled,satisfied:if constraint.unilateral{value>=0.}else{value==0.},friction:tangent});
         }
@@ -386,6 +389,7 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         if compliance<0.||scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual compliance and residual units".into());}
         let mut material_normal_gap=None;
         let mut finite_transition=None;
+        let mut rotating_bearing=false;
         if let Some(law)=super::optional(constraint,"friction"){
             super::friction::admit_incremental_transport(constraint,law,&inputs["collisionGeometry"],program,b,c)?;
             if let Some(feature)=super::cartesian_face_slide::Feature::read(law)?{
@@ -399,6 +403,15 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
                     }
                     material_normal_gap=feature.prepare_normal_gap(program,b,c)?;
                 }
+            }
+            if let Some(chart)=super::cartesian_face_slide::bearing_chart(law)?{
+                if !verify_continuous||finite.is_none()||declared!=0.||compliance!=0.||
+                    program["warmStart"]==true{
+                    return Err("E_SCOPE: rotating bearing needs a hard signed directly verified finite clock and no warm-started tangent state".into());
+                }
+                material_normal_gap=Some(super::collision::prepare_rotating_deforming_bearing(
+                    constraint,&inputs["collisionGeometry"],chart,program,b,c)?);
+                rotating_bearing=true;
             }
             if let Some(chart)=super::cartesian_face_slide::impact_chart(law)?{
                 if !verify_continuous||finite.is_some()||declared!=0.||compliance!=0.||
@@ -428,7 +441,7 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         let deforming_edge=super::deforming_edge_transport::EdgeMaterial::read(
             &constraint["friction"],&inputs["collisionGeometry"],b,c)?;
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral,
-            projection_active:finite.unwrap_or(true),material_normal_gap,deforming_edge,finite_window:finite.is_some(),finite_transition});
+            projection_active:finite.unwrap_or(true),material_normal_gap,deforming_edge,rotating_bearing,finite_window:finite.is_some(),finite_transition});
     }
     if timed.as_ref().is_some_and(|windows|windows.keys().any(|id|!identities.contains(id))){
         return Err("E_SCOPE: timed XPBD clock references no actual source constraint".into());

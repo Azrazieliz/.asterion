@@ -1334,7 +1334,9 @@ pub(in crate::owned_mechanics) mod tests{
         }
         let rotation_frame=if rotation!=0{
             let time=json!({"op":"time"});
-            let angle=expr("mul",vec![constant(0.25),time]);
+            let angle=if rotation==4{
+                expr("mul",vec![constant(0.5),time.clone(),expr("sub",vec![constant(1.),time.clone()])])
+            }else{expr("mul",vec![constant(0.25),time.clone()])};
             let make_matrix=|angle:Value|{
                 let cosine=expr("cos",vec![angle.clone()]);let sine=expr("sin",vec![angle]);
                 [[cosine.clone(),constant(0.),sine.clone()],[constant(0.),constant(1.),constant(0.)],
@@ -1342,9 +1344,15 @@ pub(in crate::owned_mechanics) mod tests{
             };
             let matrix=make_matrix(angle.clone());
             let rocking_matrix=make_matrix(expr("add",vec![angle,q(0)]));
-            for (translated,face) in [(true,&mut a),(false,&mut z)]{for p in face{
+            for (translated,face) in [(true,&mut a),(false,&mut z)]{for (index,p) in face.iter_mut().enumerate(){
                 let face_matrix=if translated&&rotation==2{&rocking_matrix}else{&matrix};
-                let local=[p[0].clone(),p[1].clone(),constant(0.)];
+                let local=if rotation==4{
+                    let expand=expr("mul",vec![constant(0.125),time.clone()]);
+                    let x=if translated{expr("add",vec![p[0].clone(),q(1),if index==2{expand.clone()}else{constant(0.)}])}
+                        else{p[0].clone()};
+                    let y=if !translated&&index==2{expr("add",vec![p[1].clone(),expand])}else{p[1].clone()};
+                    [x,y,if translated{q(0)}else{constant(0.)}]
+                }else{[p[0].clone(),p[1].clone(),constant(0.)]};
                 *p=std::array::from_fn(|axis|{
                     let mut terms=(0..3).map(|k|expr("mul",vec![face_matrix[axis][k].clone(),local[k].clone()])).collect::<Vec<_>>();
                     let offset=if rotation==3{
@@ -1352,7 +1360,7 @@ pub(in crate::owned_mechanics) mod tests{
                             if translated&&k==0{q(1)}else if translated&&k==2{q(0)}else{constant(0.)}])).collect::<Vec<_>>();
                         local_shift.push(constant(0.));
                         expr("add",local_shift)
-                    }else if translated&&axis==2{q(0)}else{constant(0.)};
+                    }else if translated&&axis==2&&rotation!=4{q(0)}else{constant(0.)};
                     terms.push(offset);
                     expr("add",terms)
                 });
@@ -2130,6 +2138,63 @@ pub(in crate::owned_mechanics) mod tests{
         // Same posed plane at q=0, but its source orientation now depends
         // on a generalized coordinate and the pressure point can matter.
         assert_ne!(run(&program,&unproved,&[0.],&mut b)["state"],"proved");
+    }
+
+    #[test]
+    fn proper_reversing_rotating_deforming_bearing_transfers_normal_work_across_real_open_area()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<33);
+        let (mut program,mut inputs)=finite_patch_fixture(false,false,false,false,4);
+        let key=|n|json!({"numerator":n,"denominator":1});
+        program["schema"]=json!("asterion.mechanics/1");program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("constrained-step");program["warmStart"]=json!(false);
+        program["residualTolerance"]=json!(1e-8);program["maximumIterations"]=json!(8);
+        program["continuous"]["forceBalance"]["allowCoRotatingDeformingBearing"]=json!(true);
+        program["collision"]["contactLawWindows"]=json!([{"constraint":"early-contact","startClock":key(0),"endClock":key(1)}]);
+        program["collision"]["maximumIntervals"]=json!(128);program["collision"]["maximumDepth"]=json!(10);
+        program["continuous"]["maximumIntervals"]=json!(128);program["continuous"]["maximumDepth"]=json!(10);
+        inputs["clock"]=json!({"start":key(0),"end":key(1),"units":"s"});
+        inputs["state"]=json!({"coordinates":[0.,0.125],"velocity":[0.,0.125]});
+        inputs["inverseMass"]=json!({"diagonal":[1.,1.]});inputs["coordinateUnits"]=json!(["m","m"]);
+        inputs["forceUnits"]=json!(["N","N"]);inputs["forces"]=json!([-2.,0.]);
+        let mut law=inputs["constraints"][0].clone();
+        law["friction"]["frame"]=json!({"schema":"asterion.native-co-rotating-deforming-bearing/1",
+            "id":"actual-original-pair", "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":1,
+            "parameterEvidence":["independent authorized rotating deforming bearing fixture"]});
+        inputs["constraints"]=json!([law]);
+        let direct=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        assert_eq!(direct["state"]["coordinates"],json!([0.,0.25]));
+        let proof=&direct["continuousVerification"];
+        let force=&proof["continuousManifoldForceBalance"];
+        assert_eq!(force["solverMultipliersUsed"],false);
+        let cells=force["intervals"].as_array().unwrap();
+        assert!(!cells.is_empty());
+        for cell in cells{
+            let support=&cell["actualFiniteLoadSupport"][0];
+            assert_eq!(support["kind"],"exact-co-rotating-deforming-finite-bearing-with-uniform-normal-work");
+            let load=&support["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+            assert!(support["certifiedGeometricOverlapAreaSquareMetres"][0].as_f64().unwrap()>0.);
+            assert_eq!(support["pressureDistributionIdentified"],false);
+        }
+        let observed=proof["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
+        assert!(observed.iter().any(|row|{
+            let patch=&row["coplanarContactWitness"]["actualRotatingDeformingBearing"];
+            let x=&patch["signedWorldNormalBounds"][0];let rate=&patch["prescribedRotationRateRadiansPerSecond"];
+            x[1].as_f64().is_some_and(|v|v>=libm::sin(0.125))&&
+                rate[0].as_f64().is_some_and(|v|v<=0.)&&rate[1].as_f64().is_some_and(|v|v>=0.)
+        }));
+        program["operation"]=json!("constrained-step-stage");
+        let stage=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(stage["state"],"completed");
+        assert_eq!(stage["solution"]["continuousVerification"],*proof);
+        program["operation"]=json!("constrained-step");
+        inputs["state"]["coordinates"][1]=json!(3.);
+        let separate=super::super::super::execute(&program,&inputs,&mut b,&cancel);
+        assert!(!separate.is_ok_and(|value|value["converged"]==true));
+        program["continuous"]["forceBalance"]["allowCoRotatingDeformingBearing"]=json!(false);
+        assert!(super::super::super::execute(&program,&inputs,&mut b,&cancel).is_err());
+        Ok(())
     }
 
     #[test]

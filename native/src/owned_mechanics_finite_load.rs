@@ -90,6 +90,10 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 !super::super::super::collision::articulated_patch_receipt_matches_cell(proof,cell,pair,b,c)?{
                 return Err("E_INVARIANT: articulated distributed load must consume its actual signed material nesting".into());
             }
+            if kind==super::super::super::collision::FINITE_ROTATING_DEFORMING_BEARING_KIND&&
+                !super::super::super::collision::rotating_bearing_receipt_matches_cell(proof,cell,b,c)?{
+                return Err("E_INVARIANT: rotating distributed load must consume its actual finite metric footprint and uniform work".into());
+            }
             let cartesian_face_weights=if matches!(kind,super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|
                 super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
                 super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
@@ -120,6 +124,7 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
             }else{None};
             let covector_world=super::super::super::collision::finite_edge_receipt_covector(proof,b,c)?;
             let focal_normal_gradient=if matches!(kind,super::super::super::collision::FINITE_CLOCK_FOCAL_KIND|
+                super::super::super::collision::FINITE_ROTATING_DEFORMING_BEARING_KIND|
                 super::super::super::collision::FINITE_CLOCK_PATCH_KIND|super::super::super::collision::FINITE_CLOCK_CLIPPED_PATCH_KIND|
                 super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
                 super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){

@@ -73,6 +73,20 @@ pub(super) fn impact_chart(source:&Value)->Result<Option<Chart>>{
     }
     Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,reference_axis:None}))
 }
+/// A whole original smooth bearing region, not a labelled focal seat.
+pub(super) fn bearing_chart(source:&Value)->Result<Option<Chart>>{
+    let frame=&source["frame"];
+    if frame["schema"]!="asterion.native-co-rotating-deforming-bearing/1"{return Ok(None);}
+    let axis=size(&frame["localNormalAxis"])?;let sign=real(&frame["localNormalSign"])?;
+    let rotation=size(&frame["worldRotationAxis"])?;
+    if axis>2||rotation>2||axis==rotation||!matches!(sign,1.|-1.)||real(&source["coefficient"])?!=0.||
+        frame["id"].as_str().is_none_or(str::is_empty)||frame["parameterEvidence"].as_array().is_none_or(|e|e.is_empty()||
+            e.iter().any(|v|v.as_str().is_none_or(str::is_empty))){
+        return Err("E_BINDING: signed frictionless original deforming bearing and varying proper world normal".into());
+    }
+    Ok(Some(Chart{axis,sign,direction:None,rotation_axis:Some(rotation),body_rotation_axis:None,body_local_rotor_axis:None,reference_axis:None}))
+}
+
 impl Chart{
     pub(super) fn independent_axial_impact(self)->bool{self.rotation_axis==Some(self.axis)}
     pub(super) fn impact_metric_reference(self)->&'static str{

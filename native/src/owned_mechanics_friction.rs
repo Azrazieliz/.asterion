@@ -628,6 +628,14 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
                     "tangentFrameRequired":false,"scope":"measured tangent evaluated at exact terminal geometry, not applied over incoming path"}));
                 continue;
             }
+            if let Some(chart)=super::cartesian_face_slide::bearing_chart(law)?{
+                b.with_live_scope(|b|super::collision::prepare_rotating_deforming_bearing(
+                    normal,&inputs["collisionGeometry"],chart,program,b,c))?;
+                b.reserve(1024)?;
+                originals.push(json!({"index":index,"id":normal["id"],"independentlyBoundToTriangleGeometry":true,
+                    "tangentFrameRequired":false,"scope":"frictionless actual proper rotating finite original area"}));
+                continue;
+            }
             if super::edge_impact_binding::normal_only(normal,program){
                 if !independently_admits_boundary(normal,&inputs["collisionGeometry"],b,c)?{
                     return Err("E_BINDING: original moving edge normal is not independently rebound".into());

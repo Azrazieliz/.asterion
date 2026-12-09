@@ -71,6 +71,21 @@ impl<'a> Source<'a>{
         Ok(true)
     }
 
+    /// Independent normal-coordinate uniformity in BOTH actual source
+    /// sheets, before any trajectory is substituted for the source terms.
+    /// This proves virtual work is identical at every point of each face.
+    pub(super) fn parallel_normal_layers(&self,axis:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        b.charge(16,c)?;
+        if axis>=3{return Ok(false);}
+        for row in std::iter::once(&self.constant).chain(self.terms.iter().map(|(_,row,_)|row)){
+            b.charge(16,c)?;
+            if [0,3].into_iter().any(|i|row[i][axis]!=row[i+1][axis]||row[i][axis]!=row[i+2][axis]){
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Source-reduced normal projection for the discrete solver only.
     /// Eliminate jointly tangent source terms before numerical evaluation
     /// so a tangential correction cannot leave a spurious normal gap.

@@ -219,6 +219,20 @@ impl<'a> Carrier<'a>{
         }
         Ok(())
     }
+    /// A proper prescribed rotation may reverse or stop on the bearing
+    /// clock. Unlike a signed slip-branch proof, geometric area and normal
+    /// work do not require monotone angular motion.
+    pub(super) fn bearing_axes(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)
+        ->Result<Option<([Range;3],Range)>>{
+        let (angle,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
+        if !angle.defined||!rate.defined{return Ok(None);}
+        let mut normal=[Range::exact(0.);3];
+        for (i,row) in self.matrix.iter().enumerate(){
+            normal[i]=interval::evaluate(row[chart.axis],state,program,b,c)?.mul(Range::exact(chart.sign));
+            if !normal[i].defined{return Ok(None);}
+        }
+        Ok(Some((normal,rate)))
+    }
     pub fn observe(&self,chart:Chart,state:&State<'_>,b:&mut Budget,c:&AtomicBool,program:&Value)->Result<Option<MotionBounds>>{
         let changes=|rate:Range|rate.defined&&(rate.low>0.||rate.high<0.);
         let (_,rate)=interval::evaluate_with_rate(self.angle,state,&|_|Ok(Range::exact(0.)),program,b,c)?;
