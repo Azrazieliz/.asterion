@@ -32,9 +32,9 @@ fn lerp(a:f64,z:f64,u:Range)->Range{
     Range::exact(a).add(Range::exact(z).sub(Range::exact(a)).mul(u))
 }
 /// Directed rotation law shared by the independent path and acquired drivers.
-pub(super) struct RotationArc{q0:Q,q1:Q,axis:Option<(V3,Range)>}
+pub(crate) struct RotationArc{q0:Q,q1:Q,axis:Option<(V3,Range)>}
 impl RotationArc{
-    pub(super) fn read(first:&Value,last:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    pub(crate) fn read(first:&Value,last:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         b.charge(1024,c)?;
         let raw0=vector::<4>(&first["rotation"])?;
         let mut raw1=vector::<4>(&last["rotation"])?;
@@ -72,7 +72,7 @@ impl RotationArc{
         };
         Ok(Self{q0,q1,axis})
     }
-    pub(super) fn matrix(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<[[Range;3];3]>{
+    pub(crate) fn matrix(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<[[Range;3];3]>{
         b.charge(192,c)?;
         let [x,y,z,w]=if u.high==0.{self.q0}else if u.low==1.{self.q1}else if let Some((axis,phase))=self.axis{
             let half=phase.mul(u);
