@@ -150,6 +150,11 @@ fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&Atomic
     b.reserve(8192)?;
     let top=atoms(bytes,0,bytes.len(),b,c)?;let moov=top.iter().find(|value|&value.kind==b"moov").copied().ok_or("E_TYPE: actual movie metadata")?;
     if top.iter().any(|value|&value.kind==b"moof"){return Err("E_CAPABILITY: fragmented movie sample indexing is not available in this decoder".into());}
+    movie_packet_table(bytes,moov,&top,bytes.len(),inputs,maximum,b,c)
+}
+/// The sample table is local to the authenticated moov payload. Sample
+/// locations and media-data extents remain absolute original byte offsets.
+fn movie_packet_table(bytes:&[u8],moov:Atom,top:&[Atom],source_len:usize,inputs:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
     let mut tracks=Vec::new();
     for track in atoms(bytes,moov.start,moov.end,b,c)?.into_iter().filter(|value|&value.kind==b"trak"){
         let mdia=child(bytes,track,b"mdia",b,c)?;let h=full(bytes,child(bytes,mdia,b"hdlr",b,c)?)?;
@@ -212,7 +217,7 @@ fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&Atomic
     }
     let mut packets=vector(count,b)?;let(mut sample,mut mapping,mut clock)=(0usize,0usize,0u64);
     for (index,position)in positions.iter().enumerate(){while mapping+1<mappings.len()&&mappings[mapping+1].0<=index+1{mapping+=1;}let mut at=*position;
-        for _ in 0..mappings[mapping].1{b.charge(1,c)?;if sample>=count{return Err("E_TYPE: excess movie samples".into());}let size=sizes[sample];span(bytes,at,size)?;
+        for _ in 0..mappings[mapping].1{b.charge(1,c)?;if sample>=count{return Err("E_TYPE: excess movie samples".into());}let size=sizes[sample];if size==0||at.checked_add(size).is_none_or(|end|end>source_len){return Err("E_TRUNCATED: original movie sample extent".into());}
             if !top.iter().any(|atom|&atom.kind==b"mdat"&&at>=atom.start&&at.checked_add(size).is_some_and(|end|end<=atom.end)){return Err("E_SCOPE: movie sample leaves actual media data".into());}
             packets.push(Packet{start:at,size,time:Time::new(i128::from(clock)+i128::from(presentation[sample]),u128::from(scale))?,duration:Some(Time::new(i128::from(durations[sample]),u128::from(scale))?)});
             at=at.checked_add(size).ok_or("E_LIMIT: movie offset")?;clock=clock.checked_add(u64::from(durations[sample])).ok_or("E_LIMIT: movie clock")?;sample+=1;}}
@@ -473,6 +478,9 @@ pub(crate) use bmp_conditioning::{decode_bmp_managed_projection,decode_bmp_exact
 #[path="owned_tiff_conditioning.rs"]
 pub(crate) mod tiff_conditioning;
 pub(crate) use tiff_conditioning::{decode_tiff_projection,decode_tiff_exact_tile};
+#[path="owned_video_packet_window.rs"]
+mod packet_window;
+pub(crate) use packet_window::decode_packet_window;
 
 fn schedule_json(raw:&[u8],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     use serde::Deserialize;
@@ -1006,24 +1014,17 @@ fn packet_index(bytes:&[u8],inputs:&Value,program:&Value,maximum:usize,b:&mut Bu
     b.reserve(retained)?;Ok((packets,metadata))
 }
 
-fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if bytes.starts_with(b"GIF87a")||bytes.starts_with(b"GIF89a"){
-        let(images,clocks,metadata,total)=gif(bytes,program,b,c)?;
-        return finish(images,clocks,metadata,total,bytes,b,c);
-    }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
-        let(images,clocks,metadata,total)=apng(bytes,program,b,c)?;
-        return finish(images,clocks,metadata,total,bytes,b,c);
-    }
-    if bytes.starts_with(b"PK\x03\x04"){
-        let(images,clocks,metadata,total)=ugoira(bytes,inputs,program,b,c)?;
-        return finish(images,clocks,metadata,total,bytes,b,c);
-    }
-    let maximum=required(program,"maximumFrames")?;
+/// Decode each actual selected packet, retaining codec reference state but
+/// transferring the displayed raster immediately to its caller. The sink
+/// decides whether the frame survives; no complete timeline is required.
+fn visit_packet_frames(
+    program:&Value,source:&mut impl ImageByteSource,packets:Vec<Packet>,metadata:&Value,
+    b:&mut Budget,c:&AtomicBool,
+    mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>,
+)->Result<(Vec<(Time,Option<Time>)>,usize,(u32,u32))>{
     let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
     let encoded_limit=required(program,"maximumEncodedFrameBytes")?;
-    let(packets,metadata)=packet_index(bytes,inputs,program,maximum,b,c)?;
     let declared_width=u32::try_from(metadata["sampleExtent"][0].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual container picture width")?)?;
     let declared_height=u32::try_from(metadata["sampleExtent"][1].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual container picture height")?)?;
     let declared_pixels=usize::try_from(u64::from(declared_width)*u64::from(declared_height))?;
@@ -1032,12 +1033,14 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     b.reserve(8192)?;
     let mut decoder=vp8_decoder::Decoder::new();
     decoder.set_max_pixels(maximum_frame.try_into()?);
-    let mut images=vector::<RgbaImage>(packets.len(),b)?;
     let mut clocks=vector(packets.len(),b)?;
+    let mut dimensions=None;
     let(mut total,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0u64);
     for packet in &packets{
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
-        let raw=span(bytes,packet.start,packet.size)?;
+        b.reserve(packet.size as u64)?;
+        let mut raw=vec![0u8;packet.size];
+        source.read_at(packet.start,&mut raw)?;
         b.charge(raw.len()as u64,c)?;
         let image=if vp8{
             if raw.len()<3{return Err("E_TRUNCATED: actual VP8 frame tag".into());}
@@ -1057,11 +1060,12 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
             if decoder_pixels==0{return Err("E_MEDIA: VP8 source has no actual initial keyframe".into());}
             if shown&&total.checked_add(decoder_pixels).is_none_or(|n|n>maximum_pixels){return Err("E_BUDGET: complete actual displayed VP8 pixels".into());}
             b.charge((decoder_pixels as u64).checked_mul(512).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(16)?)).ok_or("E_LIMIT: VP8 work")?,c)?;
-            let picture=decoder.decode(raw).map_err(|error|format!("E_MEDIA: actual VP8 decoding {error:?}"))?;
+            let picture=decoder.decode(&raw).map_err(|error|format!("E_MEDIA: actual VP8 decoding {error:?}"))?;
             b.charge(0,c)?;
             if let Some(old)=replacing_storage{b.release(old);}
             let Some(pic)=picture else{
                 if shown{return Err("E_INTEGRITY: actual displayed VP8 packet returned no picture".into());}
+                drop(raw);b.release(packet.size as u64);
                 continue
             };
             if !shown||pic.width!=declared_width||pic.height!=declared_height{return Err("E_INTEGRITY: actual VP8 displayed picture declaration".into());}
@@ -1088,14 +1092,18 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
             }
             RgbaImage::from_raw(pic.width,pic.height,rgba).ok_or("E_MEDIA: VP8 actual picture extent")?
         }else{
-            decode_image(raw,image::ImageFormat::Png,maximum_frame,maximum_pixels.saturating_sub(total),Some((declared_width,declared_height)),b,c)?
+            decode_image(&raw,image::ImageFormat::Png,maximum_frame,maximum_pixels.saturating_sub(total),Some((declared_width,declared_height)),b,c)?
         };
         let count=usize::try_from(u64::from(image.width())*u64::from(image.height()))?;
         total=total.checked_add(count).filter(|n|*n<=maximum_pixels).ok_or("E_BUDGET: complete source video pixels")?;
-        if images.first().is_some_and(|first|first.dimensions()!=image.dimensions()){
+        if dimensions.is_some_and(|first|first!=image.dimensions()){
             return Err("E_CAPABILITY: changing video display extent requires independent native segments".into());
         }
-        images.push(image);clocks.push((packet.time,packet.duration));
+        dimensions=Some(image.dimensions());
+        let index=clocks.len();
+        observe(image,index,b,c)?;
+        clocks.push((packet.time,packet.duration));
+        drop(raw);b.release(packet.size as u64);
     }
     // Invisible VP8 reference packets still carry an actual source clock. A
     // held final displayed frame extends to the source end, not a guessed FPS.
@@ -1106,6 +1114,27 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     }
     drop(decoder);b.release(decoder_storage+8192);
     let packet_memory=held(&packets)?;drop(packets);b.release(packet_memory);
+    Ok((clocks,total,dimensions.ok_or("E_MEDIA: actual selected video has no displayed frames")?))
+}
+
+fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if bytes.starts_with(b"GIF87a")||bytes.starts_with(b"GIF89a"){
+        let(images,clocks,metadata,total)=gif(bytes,program,b,c)?;
+        return finish(images,clocks,metadata,total,bytes,b,c);
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
+        let(images,clocks,metadata,total)=apng(bytes,program,b,c)?;
+        return finish(images,clocks,metadata,total,bytes,b,c);
+    }
+    if bytes.starts_with(b"PK\x03\x04"){
+        let(images,clocks,metadata,total)=ugoira(bytes,inputs,program,b,c)?;
+        return finish(images,clocks,metadata,total,bytes,b,c);
+    }
+    let maximum=required(program,"maximumFrames")?;
+    let(packets,metadata)=packet_index(bytes,inputs,program,maximum,b,c)?;
+    let mut images=vector::<RgbaImage>(packets.len(),b)?;
+    let (clocks,total,_)=visit_packet_frames(program,&mut SliceSource(bytes),packets,&metadata,b,c,
+        |image,_,_,_|{images.push(image);Ok(())})?;
     finish(images,clocks,metadata,total,bytes,b,c)
 }
 

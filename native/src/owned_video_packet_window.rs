@@ -1,0 +1,287 @@
+//! Range-backed presentation windows for the admitted PNG movie and VP8
+//! packet containers. Metadata and one encoded/decoded picture are bounded
+//! independently. Original bytes are authenticated by the calling resource
+//! reader, not supplied by an observation or an inferred frame schedule.
+use super::*;
+
+fn exact<const N:usize>(source:&mut impl ImageByteSource,at:usize,b:&mut Budget,c:&AtomicBool)->Result<[u8;N]>{
+    if at.checked_add(N).is_none_or(|end|end>source.len()){return Err("E_TRUNCATED: original video header range".into());}
+    b.charge((N as u64).div_ceil(16)+1,c)?;
+    let mut out=[0u8;N];source.read_at(at,&mut out)?;Ok(out)
+}
+fn source_atoms(source:&mut impl ImageByteSource,b:&mut Budget,c:&AtomicBool)->Result<Vec<Atom>>{
+    let end=source.len();let mut at=0usize;let mut result=Vec::new();
+    while at<end{
+        let raw=exact::<8>(source,at,b,c)?;
+        let size=u32::from_be_bytes(raw[..4].try_into()?);let kind=raw[4..].try_into()?;
+        let(header,length)=if size==1{(16,usize::try_from(u64::from_be_bytes(exact::<8>(source,at+8,b,c)?))?)}
+            else if size==0{(8,end-at)}else{(8,size as usize)};
+        if length<header||at.checked_add(length).is_none_or(|z|z>end){return Err("E_TRUNCATED: original movie atom extent".into());}
+        reserve_items(&mut result,1,b)?;result.push(Atom{kind,start:at+header,end:at+length});at+=length;
+    }Ok(result)
+}
+fn movie(source:&mut impl ImageByteSource,inputs:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
+    b.reserve(8192)?;
+    let top=source_atoms(source,b,c)?;
+    let mut moov=top.iter().filter(|a|&a.kind==b"moov");
+    let metadata=*moov.next().ok_or("E_TYPE: actual original movie metadata")?;
+    if moov.next().is_some()||top.iter().any(|a|&a.kind==b"moof"){return Err("E_CAPABILITY: unique nonfragmented original movie metadata".into());}
+    let length=metadata.end-metadata.start;b.reserve(length as u64)?;
+    let mut bytes=vec![0u8;length];source.read_at(metadata.start,&mut bytes)?;
+    let result=movie_packet_table(&bytes,Atom{kind:*b"moov",start:0,end:length},&top,source.len(),inputs,maximum,b,c);
+    drop(bytes);b.release(length as u64);result
+}
+fn ivf(source:&mut impl ImageByteSource,inputs:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
+    b.reserve(4096)?;
+    if inputs.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){return Err("E_NOT_FOUND: IVF has one actual video track".into());}
+    let raw=exact::<32>(source,0,b,c)?;
+    if &raw[..4]!=b"DKIF"||&raw[8..12]!=b"VP80"||le16(&raw,4)?!=0{return Err("E_CAPABILITY: actual IVF VP8 header/version".into());}
+    let header=usize::from(le16(&raw,6)?);
+    let rate=le32(&raw,16)?;let scale=le32(&raw,20)?;let declared=le32(&raw,24)? as usize;
+    if header<32||header>source.len()||rate==0||scale==0||declared==0||declared>maximum{return Err("E_CLOCK: IVF source header/clock/frame extent".into());}
+    let mut at=header;let mut packets=vector(declared,b)?;
+    while at<source.len(){
+        let raw=exact::<12>(source,at,b,c)?;let size=le32(&raw,0)? as usize;let tick=le64(&raw,4)?;
+        at=at.checked_add(12).ok_or("E_LIMIT: IVF packet start")?;
+        if size==0||at.checked_add(size).is_none_or(|end|end>source.len())||packets.len()>=declared{return Err("E_TRUNCATED: IVF original packet coverage".into());}
+        packets.push(Packet{start:at,size,time:Time::new(i128::from(tick)*i128::from(scale),u128::from(rate))?,duration:Some(Time::new(i128::from(scale),u128::from(rate))?)});
+        at+=size;
+    }
+    if packets.len()!=declared{return Err("E_TRUNCATED: IVF declared source frame count differs".into());}
+    Ok((packets,json!({"container":"ivf","codec":"vp8","track":0,"rate":rate,"scale":scale,"sampleExtent":[le16(&raw,12)?,le16(&raw,14)?],"pixelSpace":"coded-square-pixel-raster"})))
+}
+fn range_vint(source:&mut impl ImageByteSource,start:usize,end:usize,id:bool,b:&mut Budget,c:&AtomicBool)->Result<(u64,usize,bool)>{
+    if start>=end||end>source.len(){return Err("E_TRUNCATED: bounded original EBML integer".into());}
+    let first=exact::<1>(source,start,b,c)?[0];let length=first.leading_zeros()as usize+1;
+    if length>8||id&&length>4||start.checked_add(length).is_none_or(|z|z>end){return Err("E_TYPE: original EBML integer width".into());}
+    let mut raw=[0u8;8];source.read_at(start,&mut raw[..length])?;b.charge(length as u64,c)?;
+    vint(&raw[..length],0,id)
+}
+fn range_element(source:&mut impl ImageByteSource,at:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<Element>{
+    let(id,il,_)=range_vint(source,at,end,true,b,c)?;
+    let(size,sl,unknown)=range_vint(source,at.checked_add(il).ok_or("E_LIMIT: EBML header")?,end,false,b,c)?;
+    let start=at.checked_add(il).and_then(|v|v.checked_add(sl)).filter(|n|*n<=end).ok_or("E_TRUNCATED: original EBML header")?;
+    let stop=if unknown{end}else{start.checked_add(usize::try_from(size)?).filter(|n|*n<=end).ok_or("E_TRUNCATED: original EBML extent")?};
+    Ok(Element{id,start,end:stop,unknown})
+}
+fn range_children(source:&mut impl ImageByteSource,parent:Element,b:&mut Budget,c:&AtomicBool)->Result<Vec<Element>>{
+    if parent.start>parent.end||parent.end>source.len(){return Err("E_TRUNCATED: original EBML parent".into());}
+    let mut at=parent.start;let mut result=Vec::new();
+    while at<parent.end{b.charge(1,c)?;let item=range_element(source,at,parent.end,b,c)?;
+        if item.unknown{return Err("E_CAPABILITY: unknown-sized nested EBML element".into());}
+        reserve_items(&mut result,1,b)?;result.push(item);at=item.end;
+    }Ok(result)
+}
+fn range_small(source:&mut impl ImageByteSource,item:Element,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let n=item.end.checked_sub(item.start).filter(|n|*n>0&&*n<=8).ok_or("E_TYPE: bounded original EBML scalar")?;
+    // Only numeric scalars, document type, and VP8 codec identity use this
+    // helper. Their individual allocation is at most eight bytes.
+    b.charge(n as u64,c)?;let mut data=vec![0u8;n];source.read_at(item.start,&mut data)?;Ok(data)
+}
+fn range_uint(source:&mut impl ImageByteSource,item:Element,b:&mut Budget,c:&AtomicBool)->Result<u64>{
+    Ok(range_small(source,item,b,c)?.iter().fold(0u64,|value,byte|(value<<8)|u64::from(*byte)))
+}
+
+fn range_block(source:&mut impl ImageByteSource,item:Element,cluster:u64,scale:u64,track:u64,duration:Option<Time>,duration_is_block:bool,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Packet>>{
+    let(raw_track,length,unknown)=range_vint(source,item.start,item.end,false,b,c)?;if unknown||raw_track==0{return Err("E_TYPE: actual WebM block track".into());}if raw_track!=track{return Ok(Vec::new());}
+    if maximum==0{return Err("E_BUDGET: actual selected WebM packet frontier".into());}
+    let header_start=item.start.checked_add(length).ok_or("E_LIMIT: WebM block header")?;
+    if header_start.checked_add(3).is_none_or(|value|value>item.end){return Err("E_TRUNCATED: WebM block header within element".into());}
+    let header=exact::<3>(source,header_start,b,c)?;let relative=i16::from_be_bytes(header[..2].try_into()?);let clock=i128::from(cluster)+i128::from(relative);
+    let time=Time::new(clock.checked_mul(i128::from(scale)).ok_or("E_LIMIT: WebM clock")?,1_000_000_000)?;
+    let lace=(header[2]>>1)&3;let mut at=header_start+3;
+    let mut sizes=Vec::new();
+    if lace==0{reserve_items(&mut sizes,1,b)?;sizes.push(item.end-at);}else{let count=usize::from(if at<item.end{exact::<1>(source,at,b,c)?[0]}else{return Err("E_TRUNCATED: WebM lacing".into());})+1;at+=1;if count>maximum{return Err("E_BUDGET: WebM lace extent".into());}reserve_items(&mut sizes,count,b)?;
+        match lace{
+            1=>{for _ in 0..count-1{let mut size=0usize;loop{b.charge(1,c)?;let byte=if at<item.end{exact::<1>(source,at,b,c)?[0]}else{return Err("E_TRUNCATED: Xiph lace".into());};at+=1;size=size.checked_add(byte as usize).ok_or("E_LIMIT: lace extent")?;if byte!=255{break;}}sizes.push(size);}},
+            2=>{let remaining=item.end-at;if remaining%count!=0{return Err("E_TYPE: fixed WebM lace extent".into());}sizes.resize(count,remaining/count);},
+            3=>{if count>1{let(first,length,unknown)=range_vint(source,at,item.end,false,b,c)?;if unknown{return Err("E_TYPE: WebM lace size".into());}at+=length;sizes.push(usize::try_from(first)?);}
+                for _ in 1..count-1{b.charge(1,c)?;let(value,length,unknown)=range_vint(source,at,item.end,false,b,c)?;if unknown{return Err("E_TYPE: WebM signed lace".into());}at+=length;let bias=(1i128<<(7*length-1))-1;let size=i128::try_from(*sizes.last().ok_or("E_TYPE: WebM lace predecessor")?)?+i128::from(value)-bias;sizes.push(usize::try_from(size)?);}},_=>unreachable!(),}
+        if lace!=2{let used=sizes.iter().try_fold(0usize,|sum,value|sum.checked_add(*value).ok_or("E_LIMIT: lace sum"))?;sizes.push((item.end-at).checked_sub(used).ok_or("E_TRUNCATED: final lace size")?);}
+    }
+    let count=sizes.len();let duration=if count>1{let duration=duration.ok_or("E_CLOCK: laced video needs its actual block/default duration")?;
+        Some(if duration_is_block{Time::new(duration.n,duration.d.checked_mul(count as u128).ok_or("E_LIMIT: lace clock")?)?}else{duration})}else{duration};
+    let mut packets=vector(count,b)?;let mut position=time;
+    for size in sizes{b.charge(1,c)?;if size==0||at.checked_add(size).is_none_or(|value|value>item.end){return Err("E_TRUNCATED: VP8 video packet exceeds actual block".into());}packets.push(Packet{start:at,size,time:position,duration});at+=size;if let Some(delta)=duration{position=position.add(delta)?;}}
+    if at!=item.end{return Err("E_TYPE: complete WebM lace coverage".into());}Ok(packets)
+}
+
+fn webm(source:&mut impl ImageByteSource,inputs:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
+    b.reserve(8192)?;
+    let length=source.len();let first=range_element(source,0,length,b,c)?;if first.id!=0x1a45dfa3||first.unknown{return Err("E_TYPE: actual WebM EBML header".into());}
+    let header=range_children(source,first,b,c)?;let document_type=header.iter().find(|value|value.id==0x4282).copied().ok_or("E_TYPE: actual EBML document type")?;
+    let document_type=range_small(source,document_type,b,c)?;if document_type!=b"webm"&&document_type!=b"matroska"{return Err("E_TYPE: actual Matroska/WebM document type".into());}
+    let segment=range_element(source,first.end,length,b,c)?;if segment.id!=0x18538067{return Err("E_TYPE: actual WebM segment".into());}
+    let mut top=Vec::new();let mut at=segment.start;
+    while at<segment.end{b.charge(1,c)?;let mut item=range_element(source,at,segment.end,b,c)?;
+        if item.unknown{if item.id!=0x1f43b675{return Err("E_CAPABILITY: unknown-sized non-cluster WebM element".into());}let mut child=item.start;
+            while child<segment.end{b.charge(1,c)?;let selected=range_element(source,child,segment.end,b,c)?;if matches!(selected.id,0x1f43b675|0x1549a966|0x1654ae6b|0x1c53bb6b|0x114d9b74|0x1254c367|0x1941a469|0x1043a770){break;}if selected.unknown{return Err("E_TYPE: unknown-sized WebM cluster child".into());}child=selected.end;}item.end=child;}
+        reserve_items(&mut top,1,b)?;top.push(item);at=item.end;}
+    let info=top.iter().find(|value|value.id==0x1549a966).copied().ok_or("E_CLOCK: actual WebM segment information")?;
+    let info=range_children(source,info,b,c)?;let scale=info.iter().find(|value|value.id==0x2ad7b1).map(|value|range_uint(source,*value,b,c)).transpose()?.unwrap_or(1_000_000);
+    if scale==0{return Err("E_CLOCK: zero WebM time scale".into());}
+    let declared_end=info.iter().find(|value|value.id==0x4489).map(|value|->Result<Time>{let raw=range_small(source,*value,b,c)?;let duration=match raw.len(){4=>f32::from_be_bytes(raw.try_into()?)as f64,8=>f64::from_be_bytes(raw.try_into()?),_=>return Err("E_TYPE: actual WebM duration float".into())};
+        let exact=float_time(duration)?;Time::new(exact.n.checked_mul(i128::from(scale)).ok_or("E_LIMIT: exact WebM duration")?,exact.d.checked_mul(1_000_000_000).ok_or("E_LIMIT: exact WebM duration")?)}).transpose()?;
+    let tracks=top.iter().find(|value|value.id==0x1654ae6b).copied().ok_or("E_TYPE: actual WebM tracks")?;let mut video=Vec::new();
+    for track in range_children(source,tracks,b,c)?.into_iter().filter(|value|value.id==0xae){let fields=range_children(source,track,b,c)?;
+        let kind=fields.iter().find(|value|value.id==0x83).map(|value|range_uint(source,*value,b,c)).transpose()?.ok_or("E_TYPE: WebM track type")?;if kind!=1{continue;}
+        let number=fields.iter().find(|value|value.id==0xd7).map(|value|range_uint(source,*value,b,c)).transpose()?.ok_or("E_TYPE: WebM track number")?;
+        if let Some(selected)=inputs.get("track").filter(|value|!value.is_null()){if number!=selected.as_u64().ok_or("E_TYPE: actual WebM selected track")?{continue;}}
+        let codec=fields.iter().find(|value|value.id==0x86).ok_or("E_TYPE: WebM codec identity")?;let codec=range_small(source,*codec,b,c)?;
+        let default=fields.iter().find(|value|value.id==0x23e383).map(|value|range_uint(source,*value,b,c)).transpose()?;
+        if fields.iter().any(|value|matches!(value.id,0x6d80|0x23314f)){return Err("E_CAPABILITY: compressed/encrypted or scaled track needs its actual WebM transform".into());}
+        let picture=fields.iter().find(|value|value.id==0xe0).copied().ok_or("E_TYPE: actual WebM video metadata")?;
+        let picture_fields=range_children(source,picture,b,c)?;
+        let pixel_width=picture_fields.iter().find(|field|field.id==0xb0).map(|field|range_uint(source,*field,b,c)).transpose()?.filter(|value|*value>0).ok_or("E_TYPE: actual WebM coded width")?;
+        let pixel_height=picture_fields.iter().find(|field|field.id==0xba).map(|field|range_uint(source,*field,b,c)).transpose()?.filter(|value|*value>0).ok_or("E_TYPE: actual WebM coded height")?;
+        let mut presentation=serde_json::Map::new();b.reserve(4096)?;
+        for field in picture_fields{
+            if matches!(field.id,0x7670|0x2eb524|0x2fb523){return Err("E_CAPABILITY: declared WebM projection or color-space transform needs its actual decoder".into());}
+            if matches!(field.id,0x54aa|0x54bb|0x54cc|0x54dd|0x54b2|0x53b8|0x53b9)&&range_uint(source,field,b,c)?!=0{return Err("E_CAPABILITY: WebM crop, display units or stereoscopic presentation needs its exact transform".into());}
+            if field.id==0x54b0&&range_uint(source,field,b,c)?!=pixel_width||field.id==0x54ba&&range_uint(source,field,b,c)?!=pixel_height{return Err("E_CAPABILITY: authored WebM display scaling needs its exact transform".into());}
+            if field.id==0x9a&&!matches!(range_uint(source,field,b,c)?,0|2)||field.id==0x9d&&range_uint(source,field,b,c)?!=0{return Err("E_CAPABILITY: interlaced WebM fields require actual deinterlacing".into());}
+            if field.id==0x53c0&&range_uint(source,field,b,c)?!=0{return Err("E_CAPABILITY: WebM alpha plane needs its actual alpha decoder".into());}
+            if field.id==0x55b0{for color in range_children(source,field,b,c)?{let value=range_uint(source,color,b,c)?;
+                if color.id==0x55b1&&!matches!(value,2|5|6)||color.id==0x55b9&&!matches!(value,0|1)||color.id==0x55b2&&value!=8||matches!(color.id,0x55ba|0x55bb)&&value!=2{
+                    return Err("E_CAPABILITY: declared WebM matrix, range, precision, primaries or transfer needs its exact color conversion".into());}
+                b.reserve(192)?;presentation.insert(format!("colour:{:x}",color.id),json!(value));
+            }}else if matches!(field.id,0xb0|0xba|0x54aa|0x54bb|0x54cc|0x54dd|0x54b0|0x54ba|0x54b2|0x54b3|0x9a|0x9d|0x53b8|0x53b9|0x53c0){b.reserve(192)?;presentation.insert(format!("video:{:x}",field.id),json!(range_uint(source,field,b,c)?));}
+        }
+        reserve_items(&mut video,1,b)?;b.reserve(u64::try_from(codec.len())?)?;video.push((number,codec.to_vec(),default,pixel_width,pixel_height,Value::Object(presentation)));}
+    let(number,codec,default,pixel_width,pixel_height,presentation)=if let Some(id)=inputs.get("track").filter(|value|!value.is_null()){let id=id.as_u64().ok_or("E_TYPE: WebM selected track")?;video.into_iter().find(|value|value.0==id).ok_or("E_NOT_FOUND: actual WebM selected track")?}
+        else{if video.len()!=1{return Err("E_AMBIGUOUS: select actual WebM video track".into());}video.remove(0)};
+    if codec!=b"V_VP8"{return Err("E_CAPABILITY: actual WebM codec is not the admitted VP8 decoder".into());}
+    let mut packets=Vec::new();
+    for cluster in top.into_iter().filter(|value|value.id==0x1f43b675){let children=range_children(source,cluster,b,c)?;let clock=children.iter().find(|value|value.id==0xe7).map(|value|range_uint(source,*value,b,c)).transpose()?.ok_or("E_CLOCK: WebM cluster timestamp")?;
+        for item in children{let selected=if item.id==0xa3{Some((item,None))}else if item.id==0xa0{let group=range_children(source,item,b,c)?;let selected=group.iter().find(|value|value.id==0xa1).copied().ok_or("E_TYPE: WebM BlockGroup data")?;
+            let duration=group.iter().find(|value|value.id==0x9b).map(|value|range_uint(source,*value,b,c)).transpose()?.map(|ticks|->Result<Time>{Time::new(i128::from(ticks).checked_mul(i128::from(scale)).ok_or("E_LIMIT: WebM block duration")?,1_000_000_000)}).transpose()?;Some((selected,duration))}else{None};
+            if let Some((selected,duration))=selected{let default=default.map(|value|Time::new(i128::from(value),1_000_000_000)).transpose()?;
+                let new=range_block(source,selected,clock,scale,number,duration.or(default),duration.is_some(),maximum.saturating_sub(packets.len()),b,c)?;
+                if packets.len().checked_add(new.len()).is_none_or(|n|n>maximum){return Err("E_BUDGET: complete WebM frame extent".into());}reserve_items(&mut packets,new.len(),b)?;let allocation=held(&new)?;packets.extend(new);b.release(allocation);}}
+    }
+    if packets.is_empty(){return Err("E_TYPE: WebM has no actual selected video packets".into());}
+    if let Some(last)=packets.last_mut(){if last.duration.is_none(){if let Some(end)=declared_end{last.duration=Some(end.sub(last.time)?);}}}
+    Ok((packets,json!({"container":std::str::from_utf8(&document_type)?,"codec":"vp8","track":number,"timestampScaleNanoseconds":scale,"defaultDurationNanoseconds":default,
+        "declaredEnd":declared_end.map(|value|value.value()).transpose()?,"sampleExtent":[pixel_width,pixel_height],"presentation":presentation,
+        "presentationTransforms":"validated-identity","pixelSpace":"source-coded-square-pixel-raster-with-explicit-BT601-limited-conditioning"})))
+}
+
+
+fn index(source:&mut impl ImageByteSource,program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
+    let maximum=required(program,"maximumFrames")?;
+    let cap=(required(program,"maximumMetadataBytes")?as u64).min(b.max_bytes.saturating_sub(b.live_bytes));
+    let before=b.live_bytes;let mut local=Budget::new(cap,b.max_work.saturating_sub(b.work));
+    let magic=exact::<4>(source,0,&mut local,c)?;
+    let parsed=if &magic==b"DKIF"{ivf(source,inputs,maximum,&mut local,c)}
+        else if magic==[0x1a,0x45,0xdf,0xa3]{webm(source,inputs,maximum,&mut local,c)}
+        else{movie(source,inputs,maximum,&mut local,c)};
+    b.peak_bytes=b.peak_bytes.max(before.checked_add(local.peak_bytes).ok_or("E_LIMIT: original video indexing peak")?);
+    b.charge(local.work,c)?;
+    let(packets,metadata)=parsed?;
+    let retained=held(&packets)?.checked_add(crate::native_program::value_bytes(&metadata,cap,0)?).ok_or("E_LIMIT: original video packet index")?;
+    if retained>cap{return Err("E_BUDGET: original video retained metadata".into());}
+    b.reserve(retained)?;Ok((packets,metadata))
+}
+fn coordinate(v:&Value)->Result<[usize;4]>{
+    let row=v.as_array().filter(|r|r.len()==4).ok_or("E_TYPE: video channel/frame/row/column coordinate")?;
+    let mut result=[0usize;4];for(i,x)in row.iter().enumerate(){result[i]=usize::try_from(x.as_u64().ok_or("E_TYPE: integer video coordinate")?)?;}Ok(result)
+}
+/// Describe or project an exact padded window. Every actual packet is
+/// decoded (including invisible VP8 references), so an omitted/corrupt frame
+/// cannot be hidden behind the selected window or the declared clock.
+pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSource,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let window=match program["mode"].as_str(){
+        Some("describe")=>None,
+        Some("window")=>{
+            let origin=coordinate(&program["origin"])?;let extent=coordinate(&program["conditioningExtent"])?;
+            if extent.contains(&0)||extent[0]>4||origin[0]>=4||extent[1]>required(program,"maximumFrames")?{return Err("E_SCOPE: original video window extent".into());}
+            for i in 0..4{origin[i].checked_add(extent[i]).ok_or("E_LIMIT: video window end")?;}
+            Some((origin,extent))
+        },_=>return Err("E_TYPE: original video projection mode".into())
+    };
+    let(packets,metadata)=index(source,program,program,b,c)?;
+    let mut values=Vec::<f32>::new();
+    if let Some((_,extent))=window{
+        let count=extent.iter().try_fold(1usize,|n,v|amount(n,*v))?;
+        // Simultaneous compact projection and resulting native JSON values.
+        b.reserve(u64::try_from(amount(count,96)?)?)?;
+        values.try_reserve_exact(count)?;values.resize(count,0.0);
+    }
+    let (clocks,total,(width,height))=visit_packet_frames(program,source,packets,&metadata,b,c,
+        |image,frame,b,c|{
+            let(w,h)=(image.width()as usize,image.height()as usize);
+            if let Some((origin,extent))=window{
+                if frame>=origin[1]&&frame-origin[1]<extent[1]{
+                    let channels=extent[0].min(4-origin[0]);
+                    let rows=extent[2].min(h.saturating_sub(origin[2]));
+                    let columns=extent[3].min(w.saturating_sub(origin[3]));
+                    for ch in 0..channels{for y in 0..rows{
+                        b.charge(columns as u64+1,c)?;
+                        for x in 0..columns{
+                            let idx=((ch*extent[1]+frame-origin[1])*extent[2]+y)*extent[3]+x;
+                            let sample=image.get_pixel((origin[3]+x)as u32,(origin[2]+y)as u32)[origin[0]+ch];
+                            values[idx]=f32::from(sample)/127.5-1.0;
+                        }
+                    }}
+                }
+            }
+            let bytes=amount(amount(w,h)?,4)?;drop(image);b.release(bytes as u64);Ok(())
+        })?;
+    let frame_count=clocks.len();let shape=[4,frame_count,height as usize,width as usize];
+    if total!=amount(amount(width as usize,height as usize)?,frame_count)?{return Err("E_INTEGRITY: original displayed video extent".into());}
+    b.reserve(u64::try_from(amount(frame_count,8192)?)?.checked_add(32768).ok_or("E_LIMIT: original video clocks")?)?;
+    let mut positions=Vec::with_capacity(frame_count);let mut durations=Vec::with_capacity(frame_count);let mut declared=Vec::with_capacity(frame_count);
+    let mut clock=Sha256::new();clock.update(b"asterion.original-video-clock/1\0");
+    for(i,(time,duration))in clocks.iter().copied().enumerate(){
+        b.charge(1,c)?;
+        let actual=if i+1<frame_count{clocks[i+1].0.sub(time)?}else{duration.ok_or("E_CLOCK: final source frame has no duration")?};
+        if actual.n<=0{return Err("E_CLOCK: positive original packet display duration".into());}
+        for v in [time,actual]{clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());}
+        if let Some(v)=duration{clock.update([1]);clock.update(v.n.to_le_bytes());clock.update(v.d.to_le_bytes());}else{clock.update([0]);}
+        positions.push(time.value()?);durations.push(actual.value()?);declared.push(duration.map(|v|v.value()).transpose()?.unwrap_or(Value::Null));
+    }
+    let clock_digest=format!("{:x}",clock.finalize());
+    let source_shape=json!([1,4,frame_count,height,width]);
+    let mut native=json!({"source":metadata,"width":width,"height":height,"frameCount":frame_count,"declaredDurations":declared,
+        "pixelRepresentation":"straight-alpha-rgba8-derived-from-actual-codec",
+        "conversion":if metadata["codec"]=="vp8"{"codec-yuv420-bt601-limited-to-rgba8"}else{"source-codec-raster-with-explicit-orientation"},
+        "originalResourcePreserved":true,"canonicalRepresentationReplaced":false,"sourceShape":source_shape,
+        "frameClockDigest":clock_digest,"implementation":"authenticated-range-packet-decoding"});
+    let frames=if let Some((origin,extent))=window{
+        if (0..4).any(|i|origin[i]>=shape[i]){return Err("E_SCOPE: video window outside actual source".into());}
+        let mut valid=[0usize;4];for i in 0..4{valid[i]=extent[i].min(shape[i]-origin[i]);}
+        native["conditioning"]=json!({"origin":origin,"validExtent":valid,"viewExtent":extent,"paddingIsObserved":false,
+            "coordinateSystem":"original-presented-frame-rgba-index"});
+        json!({"shape":[1,extent[0],extent[1],extent[2],extent[3]],"dtype":"f32","values":values})
+    }else{json!({"shape":source_shape,"dtype":"f32"})};
+    Ok(json!({"frames":frames,"positions":positions,"durations":durations,"sourceSha256":sha,"native":native}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    struct HeadersOnly{size:usize,headers:Vec<(usize,Vec<u8>)>}
+    impl ImageByteSource for HeadersOnly{
+        fn len(&self)->usize{self.size}
+        fn read_at(&mut self,offset:usize,out:&mut[u8])->Result<()>{
+            for(start,bytes)in &self.headers{
+                if let Some(local)=offset.checked_sub(*start){if local.checked_add(out.len()).is_some_and(|end|end<=bytes.len()){
+                    out.copy_from_slice(&bytes[local..local+out.len()]);return Ok(());
+                }}
+            }Err("E_TEST: packet index must not read encoded payload".into())
+        }
+    }
+    #[test]
+    fn large_ivf_index_reads_only_original_packet_headers(){
+        let mut header=vec![0u8;32];header[..4].copy_from_slice(b"DKIF");header[6..8].copy_from_slice(&32u16.to_le_bytes());header[8..12].copy_from_slice(b"VP80");
+        header[12..14].copy_from_slice(&2u16.to_le_bytes());header[14..16].copy_from_slice(&2u16.to_le_bytes());
+        header[16..20].copy_from_slice(&30u32.to_le_bytes());header[20..24].copy_from_slice(&1u32.to_le_bytes());header[24..28].copy_from_slice(&2u32.to_le_bytes());
+        let size=8_000_000u32;let mut first=size.to_le_bytes().to_vec();first.extend(0u64.to_le_bytes());let mut second=size.to_le_bytes().to_vec();second.extend(3u64.to_le_bytes());
+        let mut source=HeadersOnly{size:56+2*size as usize,headers:vec![(0,header),(32,first),(44+size as usize,second)]};
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(65536,65536);
+        let(packets,meta)=ivf(&mut source,&json!({}),2,&mut budget,&cancel).unwrap();
+        assert_eq!(packets.len(),2);assert_eq!(packets[1].start,56+size as usize);assert_eq!(packets[1].time.value().unwrap(),json!({"numerator":1,"denominator":10}));
+        assert_eq!(meta["sampleExtent"],json!([2,2]));
+        source.size-=1;assert!(ivf(&mut source,&json!({}),2,&mut budget,&cancel).is_err());
+    }
+}
