@@ -185,17 +185,36 @@ fn bounded_correspondence(row:&Value,policy:&Value,target:[Point;3],original:[Po
     if limit>0.1||!roots.iter().any(|r|r.as_str()==Some(root)){
         return Err("E_SCOPE: material edit cannot bind an unauthorized or unbounded original correspondence".into());
     }
-    let raw=row["sourceBarycentricAtTargetCorners"].as_array().filter(|v|v.len()==3)
-        .ok_or("E_BINDING: exact source barycentric coordinates for all target corners")?;
-    let weights=[tuple::<3>(&raw[0])?,tuple::<3>(&raw[1])?,tuple::<3>(&raw[2])?];
-    for weight in weights{
-        if weight.iter().any(|v|!(0. ..=1.).contains(v))||
-            crate::native_geometry::exact_affine_enclosure(&weight,&[1.;3],-1.,b,c)?!=[0.;2]{
-            return Err("E_BINDING: signed oriented material correspondence leaves the original simplex".into());
+    let mut weights=[[[0.;2];3];3];
+    let mut chart=[[0.;2];3];
+    let direct=row.get("sourceBarycentricAtTargetCorners");
+    let reduced=row.get("sourceBarycentricUVAtTargetCorners");
+    let selected=match (direct,reduced){
+        (Some(input),None)=>input,(None,Some(input))=>input,
+        _=>return Err("E_BINDING: exact source barycentric coordinates for all target corners, in one representation".into()),
+    };
+    let raw=selected.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: complete material correspondence corners")?;
+    for (i,corner) in raw.iter().enumerate(){
+        if direct.is_some(){
+            let w=tuple::<3>(corner)?;
+            if w.iter().any(|v|!(0. ..=1.).contains(v))||
+                crate::native_geometry::exact_affine_enclosure(&w,&[1.;3],-1.,b,c)?!=[0.;2]{
+                return Err("E_BINDING: signed oriented material correspondence leaves the original simplex".into());
+            }
+            weights[i]=w.map(|a|[a;2]);chart[i]=[w[1],w[2]];
+        }else{
+            // Two actual independent coordinates name a unique affine point
+            // even when one minus their sum has no binary64 representation.
+            let uv=tuple::<2>(corner)?;
+            let w=crate::native_geometry::exact_affine_enclosure(&[-1.;2],&uv,1.,b,c)?;
+            if uv.iter().any(|v|!(0. ..=1.).contains(v))||w[0]<0.{
+                return Err("E_BINDING: signed oriented material correspondence leaves the original simplex".into());
+            }
+            weights[i]=[w,[uv[0];2],[uv[1];2]];chart[i]=uv;
         }
     }
     use std::cmp::Ordering;
-    if crate::native_geometry::orientation_2d(weights.map(|w|[w[1],w[2]]),b,c)?!=Ordering::Greater{
+    if crate::native_geometry::orientation_2d(chart,b,c)?!=Ordering::Greater{
         return Ok(None);
     }
     let mut same_front=false;
@@ -208,10 +227,11 @@ fn bounded_correspondence(row:&Value,policy:&Value,target:[Point;3],original:[Po
     }
     if !same_front{return Ok(None);}
     let mut maximum_distance=0f64;
-    for (point,weight) in target.into_iter().zip(weights){
+    for (point,[u,v]) in target.into_iter().zip(chart){
         let mut squared=Range::exact(0.);
         for axis in 0..3{
-            let [lo,hi]=crate::native_geometry::exact_affine_enclosure(&original.map(|p|p[axis]),&weight,-point[axis],b,c)?;
+            let [p,q,r]=original.map(|p|p[axis]);
+            let [lo,hi]=crate::native_geometry::exact_affine_enclosure(&[-p,-p,q,r,-1.],&[u,v,u,v,point[axis]],p,b,c)?;
             squared=squared.add(Range::interval(lo,hi).square());
         }
         let distance=crate::owned_mechanics::interval::sqrt_range(squared,b,c)?;
@@ -220,7 +240,7 @@ fn bounded_correspondence(row:&Value,policy:&Value,target:[Point;3],original:[Po
     }
     // Both maps are affine on the same triangle; convexity bounds every
     // interior displacement by the largest directed corner distance.
-    Ok(Some(ChartDomain::Bounded{weights:weights.map(|w|w.map(|a|[a;2])),maximum_distance}))
+    Ok(Some(ChartDomain::Bounded{weights,maximum_distance}))
 }
 
 fn restrict_controls(parent:&[Point],degree:usize,weights:[[[f64;2];3];3],b:&mut Budget,c:&AtomicBool)
@@ -1711,6 +1731,21 @@ mod tests{
         assert_eq!(qualified["refitPerformed"],false);
     }
 
+    #[test]
+    fn material_coordinates_enclose_the_unrounded_complement_of_two_independent_components(){
+        let original=[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]];
+        let target=[[0.1,0.2,1.0001],[0.59,0.2,1.0001],[0.1,0.69,1.0001]];
+        let policy=json!({"orientedMaterialCorrespondenceEvidence":["distinct-enrolled-metric-map"],
+            "maximumOrientedMaterialCorrespondenceMetres":0.001});
+        let mut row=json!({"correspondenceEvidenceRoot":"distinct-enrolled-metric-map",
+            "sourceBarycentricUVAtTargetCorners":[[0.1,0.2],[0.59,0.2],[0.1,0.69]]});
+        let mut b=Budget::new(1<<24,1<<24);let c=AtomicBool::new(false);
+        let Some(ChartDomain::Bounded{weights,maximum_distance})=bounded_correspondence(&row,&policy,target,original,&mut b,&c).unwrap()else{panic!("actual oriented relative metric map");};
+        assert!(weights[0][0][0]<=0.7&&weights[0][0][1]>=0.7);
+        assert!(maximum_distance>=0.0000999&&maximum_distance<0.000101);
+        row["sourceBarycentricUVAtTargetCorners"][1]=json!([0.91,0.2]);
+        assert!(bounded_correspondence(&row,&policy,target,original,&mut b,&c).is_err());
+    }
     #[test]
     fn bounded_noncoincident_material_map_needs_authorized_orientation_and_new_rgbd(){
         let (mut body,mut request,mut policy,membership)=fixture(false,false,false);
