@@ -2,20 +2,20 @@
 import copy
 import unittest
 
-from asterion.owned.contracts import OwnedFault
-from asterion.owned.full_product_validation import validate_recovered_trial
+from asterion.owned.contracts import Budget, OwnedFault
+from asterion.owned.full_product_validation import reobserve_measurement, validate_recovered_trial
 
 
 class RecoveredTrialTests(unittest.TestCase):
     def setUp(self):
-        binding = {"owner": "independent-owner", "revision": "independent-revision", "kind": "exact"}
+        binding = {"identity": "integrity", "owner": "independent-owner", "revision": "independent-revision", "kind": "exact"}
         self.frozen = {"identity": "trial", "gate": "G01", "profile": "K01", "stratum": "original",
                        "evidence": "original-evidence", "independent_group": "held-out",
                        "instruments": {"integrity": binding}}
         self.experiments = {"candidate": {}, "baseline": {}}
         observation = {"receipt": "retained-receipt", "inputDigest": "1" * 64,
                        "instrumentOwner": binding["owner"], "instrumentRevision": binding["revision"],
-                       "kind": "exact", "verdict": "true", "evidence": self.frozen["evidence"],
+                       "kind": "exact", "metric": "integrity", "stratum": self.frozen["stratum"], "verdict": "true", "evidence": self.frozen["evidence"],
                        "independent_group": self.frozen["independent_group"]}
         self.row = {k: self.frozen[k] for k in ("gate", "profile", "stratum", "evidence", "independent_group")}
         self.row.update(task="trial", complete=True, finalFailure=False,
@@ -52,3 +52,13 @@ class RecoveredTrialTests(unittest.TestCase):
         changed["actualOutputs"]["baseline"] = "3" * 64
         with self.assertRaises(OwnedFault):
             validate_recovered_trial(changed, self.frozen, self.experiments)
+
+    def test_retained_measurement_must_match_fresh_pure_instrument(self):
+        actual = self.row["observations"]["integrity"]
+        budget = Budget(1 << 20, 1 << 20, 1 << 20)
+        reobserve_measurement(actual, {**actual, "receipt": "fresh-receipt"}, budget)
+        for changes in ({"verdict": "false"}, {"inputDigest": "4" * 64},
+                        {"measurementDetail": {"invented": True}}, {"metric": "other"}):
+            with self.subTest(changes=changes):
+                with self.assertRaises(OwnedFault):
+                    reobserve_measurement({**actual, **changes}, actual, budget)

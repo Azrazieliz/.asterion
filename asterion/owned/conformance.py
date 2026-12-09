@@ -1047,18 +1047,19 @@ def validate_observation_binding(actual, task, binding):
         return "actual_independent_input_digest_invalid"
     if (actual.get("instrumentOwner") != binding["owner"]
             or actual.get("instrumentRevision") != binding["revision"]
+            or actual.get("metric") != binding["identity"]
             or actual.get("kind") != binding["kind"]):
         return "actual_instrument_does_not_match_frozen_binding"
     if (actual.get("evidence") != task["evidence"]
             or actual.get("independent_group") != task["independent_group"]
             or actual.get("source_role") == "candidate_generated_truth"):
         return "actual_independent_evidence_scope_changed"
+    if actual.get("stratum") != task["stratum"]:
+        return "actual_independent_stratum_changed"
     if actual["kind"] == "exact":
         if actual.get("verdict") not in ("true", "false", "unknown"):
             return "invalid_exact_verdict"
     elif actual["kind"] == "empirical":
-        if actual.get("stratum") != task["stratum"]:
-            return "actual_independent_stratum_changed"
         for name in ("baseline_loss", "candidate_loss"):
             value = actual.get(name)
             if type(value) not in (int, float):
@@ -1175,13 +1176,31 @@ class CompleteProductPlan:
             observations = row.get("observations", {})
             if not isinstance(observations, dict) or not set(observations) <= set(task["instruments"]):
                 fail("invalid_evaluation", "Observed result contains an unallocated instrument", task=identity)
+            required_sides = {"candidate"}
+            if any(binding["kind"] == "empirical" for binding in task["instruments"].values()):
+                required_sides.add("baseline")
+            output_digests, execution = row.get("actualOutputs"), row.get("executionEvidence")
+            complete = (row.get("complete") is True and row.get("finalFailure") is False
+                        and row.get("failure") is None
+                        and isinstance(output_digests, dict) and isinstance(execution, dict)
+                        and required_sides <= set(output_digests) == set(execution) <= {"candidate", "baseline"}
+                        and all(isinstance(value, str) and len(value) == 64
+                                and all(ch in "0123456789abcdef" for ch in value) for value in output_digests.values())
+                        and all(isinstance(value, dict) and value for value in execution.values()))
+            if not complete:
+                failures.append({"task": identity, "reason": "actual_trial_incomplete_or_failed"})
+            admissible = {}
             for observable in task["instruments"]:
                 actual = observations.get(observable)
                 binding = task["instruments"][observable]
                 invalid = validate_observation_binding(actual, task, binding)
                 if invalid is not None:
                     failures.append({"task": identity, "observable": observable, "reason": invalid})
-                elif actual.get("kind") == "exact" and actual.get("verdict") != "true":
+                    continue
+                if not complete:
+                    continue
+                admissible[observable] = actual
+                if actual.get("kind") == "exact" and actual.get("verdict") != "true":
                     failures.append({"task": identity, "observable": observable, "reason": actual.get("verdict", "unknown")})
                 elif actual.get("kind") == "empirical":
                     empirical_pending.append({"task": identity, "observable": observable, "observation": actual})
@@ -1189,11 +1208,15 @@ class CompleteProductPlan:
                     failures.append({"task": identity, "observable": observable, "reason": "unclassified_independent_observation"})
             for fixture,mapping in task.get("workedObservations",{}).items():
                 for obligation,observable in mapping.items():
-                    actual=observations.get(observable)
+                    actual=admissible.get(observable)
                     allocations[fixture].setdefault(obligation,[]).append({"task":identity,"observable":observable})
                     previous=worked[fixture].get(obligation)
-                    if previous is None or not isinstance(actual,dict) or actual.get("kind")=="exact" and actual.get("verdict")!="true":
+                    # No later success can erase an allocated missing/rejected observation.
+                    if obligation not in worked[fixture]:
                         worked[fixture][obligation]=actual
+                    elif isinstance(previous,dict) and not (previous.get("kind")=="exact" and previous.get("verdict")!="true"):
+                        if not isinstance(actual,dict) or actual.get("kind")=="exact" and actual.get("verdict")!="true":
+                            worked[fixture][obligation]=actual
         failures.extend({"task": identity, "reason": "frozen_task_not_executed"} for identity in sorted(set(expected) - seen))
         worked_review={fixture:{**require_complete_worked_observations(fixture,observations),"allocations":allocations[fixture]}
             for fixture,observations in sorted(worked.items())}

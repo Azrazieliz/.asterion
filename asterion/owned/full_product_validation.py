@@ -70,6 +70,14 @@ def require_observation_binding(observation, frozen, binding):
         fail("invalid_verifier", "Independent observation differs from its frozen allocation", reason=reason)
 
 
+def reobserve_measurement(previous, actual, budget):
+    """Only transport receipts may differ when a pure instrument is replayed."""
+    retained = {key: value for key, value in previous.items() if key != "receipt"}
+    measured = {key: value for key, value in actual.items() if key != "receipt"}
+    if observed_fingerprint(retained, budget) != observed_fingerprint(measured, budget):
+        fail("replay_changed", "Retained independent measurement differs from the actual pinned re-observation")
+
+
 def validate_recovered_trial(row, frozen, experiments):
     """Reject incomplete or substituted resume records before reusing evidence."""
     if not isinstance(row, dict) or row.get("task") != frozen["identity"]:
@@ -86,6 +94,9 @@ def validate_recovered_trial(row, frozen, experiments):
         fail("stale_receipt", "Decoded output has no retained execution evidence")
     if row["observations"] and set(row["actualOutputs"]) != set(experiments):
         fail("unavailable_observation", "Independent results precede complete conventional observation")
+    original = row.get("originalObservationReceipts", {})
+    if not isinstance(original, dict) or not set(original) <= set(row["observations"]) or not all(original.values()):
+        fail("stale_receipt", "Original independent receipts do not match retained observations")
     for observable, observation in row["observations"].items():
         require_observation_binding(observation, frozen, instruments[observable])
     if row["complete"]:
@@ -279,15 +290,21 @@ class FullProductValidation:
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)
                         for observable, binding in frozen["instruments"].items():
-                            if observable in row["observations"]:
-                                if observable in process_observables and row["observations"][observable].get("measurement") != "process-observation":
-                                    fail("invalid_verifier", "Retained offline/resource acceptance must be a concrete independent process measurement")
-                                continue
+                            previous = row["observations"].get(observable)
+                            # Re-measure only the pure pinned instrument, against restored
+                            # actual outputs. Never trust a journal verdict or re-run a
+                            # completed creative, mutating or process experiment.
                             instrument = self.instruments[binding["identity"]]
                             observation = instrument.measure(task, outputs.get("baseline"), outputs["candidate"], budget)
                             require_observation_binding(observation, frozen, binding)
                             if observable in process_observables and observation.get("measurement") != "process-observation":
                                 fail("invalid_verifier", "Offline/resource acceptance must measure the actual protected process, not candidate flags")
+                            if previous is not None:
+                                reobserve_measurement(previous, observation, budget)
+                                # Preserve the first invocation and use a fresh actual
+                                # receipt as the current evidence, not a copied verdict.
+                                original = row.setdefault("originalObservationReceipts", {})
+                                original.setdefault(observable, previous["receipt"])
                             row["observations"][observable] = observation
                             retained.claim(state)
                             save_evaluation_record(self.journal, state, budget)
