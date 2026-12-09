@@ -7,9 +7,20 @@ const SCHEMA:&str="asterion.native-shallow-liquid-energy-policy/1";
 const RECEIPT:&str="asterion.native-shallow-liquid-energy-observation/2";
 
 #[derive(Clone,Copy)]
-pub(super) struct Policy{increment:f64,total:f64,gravity:Range,area:Range,datum:f64}
-pub(super) struct Ledger{policy:Policy,numerical:Range,drag:Range,drive:Range,positive:Range,max_increase:f64,observed:usize}
-pub(super) struct Step{before:Range,advected:Range,damped:Range,after:Range}
+pub(super) struct Policy{increment:f64,total:f64,gravity:Range,area:Range,datum:f64,switching_patches:usize}
+pub(super) struct Ledger{policy:Policy,numerical:Range,drag:Range,drive:Range,positive:Range,max_increase:f64,observed:usize,subarea_observed:usize}
+pub(super) struct Step{before:Range,advected:Range,damped:Range,after:Range,subarea_observed:usize}
+const SUBAREA_LAW:&str="independent two-subarea gravitational potential at prepared advection, drag and drive states";
+fn enrolled_wetting_patches(config:&Value)->Result<usize>{
+    let coupling=&config["movingBottomCoupling"];
+    if coupling.is_null(){return Ok(0);}
+    let bodies=super::array(&coupling["bodies"])?;
+    bodies.iter().try_fold(0usize,|sum,body|{
+        let scope=&body["partialFootprint"];
+        if scope["allowSubareaWettingAndDrying"]!=true{return Ok(sum);}
+        sum.checked_add(super::array(&scope["patches"])?.len()).ok_or_else(||"E_LIMIT: independent subarea-energy observation population".into())
+    })
+}
 impl Policy{
     pub(super) fn read(config:&Value,bed:&[f64],gravity:f64,area:f64)->Result<Option<Self>>{
         let Some(value)=config.get("energyVerification")else{return Ok(None)};
@@ -22,11 +33,11 @@ impl Policy{
             return Err("E_SCOPE: explicit positive liquid numerical-energy tolerances and finite bed datum".into());
         }
         let datum=bed.iter().copied().fold(f64::INFINITY,f64::min);
-        Ok(Some(Self{increment,total,gravity:Range::exact(gravity),area:Range::exact(area),datum}))
+        Ok(Some(Self{increment,total,gravity:Range::exact(gravity),area:Range::exact(area),datum,switching_patches:enrolled_wetting_patches(config)?}))
     }
     pub(super) fn ledger(self)->Ledger{
         Ledger{policy:self,numerical:Range::exact(0.),drag:Range::exact(0.),drive:Range::exact(0.),positive:Range::exact(0.),
-            max_increase:0.,observed:0}
+            max_increase:0.,observed:0,subarea_observed:0}
     }
     fn kinetic<const N:usize>(q:[f64;N])->Result<Range>{
         let depth=Range::exact(q[0]);
@@ -55,7 +66,7 @@ impl Policy{
     }
 }
 impl Step{
-    pub(super) fn empty()->Self{Self{before:Range::exact(0.),advected:Range::exact(0.),damped:Range::exact(0.),after:Range::exact(0.)}}
+    pub(super) fn empty()->Self{Self{before:Range::exact(0.),advected:Range::exact(0.),damped:Range::exact(0.),after:Range::exact(0.),subarea_observed:0}}
     pub(super) fn cell<const N:usize>(&mut self,ledger:&Ledger,states:[[f64;N];4],bed:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
         b.charge(256,c)?;
         self.before=self.before.add(ledger.policy.energy(states[0],bed)?);
@@ -70,11 +81,15 @@ impl Step{
         self.advected=self.advected.add(ledger.policy.partially_wet(states[1],geometry)?);
         self.damped=self.damped.add(ledger.policy.partially_wet(states[2],geometry)?);
         self.after=self.after.add(ledger.policy.partially_wet(states[3],geometry)?);
+        self.subarea_observed=self.subarea_observed.checked_add(1).ok_or("E_LIMIT: actual subarea-energy observations in this step")?;
         Ok(())
     }
 }
 impl Ledger{
     pub(super) fn submit(&mut self,step:Step)->Result<()>{
+        if step.subarea_observed!=self.policy.switching_patches{
+            return Err("E_EVIDENCE: actual liquid energy omitted or duplicated a switching patch".into());
+        }
         let loss=step.advected.sub(step.before);
         let drag=step.damped.sub(step.advected);let drive=step.after.sub(step.damped);
         if !loss.defined||!drag.defined||!drive.defined||loss.high>self.policy.increment||drag.low>0.{
@@ -84,6 +99,7 @@ impl Ledger{
         self.numerical=self.numerical.add(loss);self.drag=self.drag.add(drag);self.drive=self.drive.add(drive);
         self.max_increase=self.max_increase.max(loss.high);
         self.observed=self.observed.checked_add(1).ok_or("E_LIMIT: liquid energy step extent")?;
+        self.subarea_observed=self.subarea_observed.checked_add(step.subarea_observed).ok_or("E_LIMIT: aggregate subarea-energy observations")?;
         if !self.positive.defined||self.positive.high>self.policy.total||!self.numerical.defined||!self.drag.defined||!self.drive.defined{
             return Err("E_EVIDENCE: source cumulative native liquid numerical energy tolerance exceeded".into());
         }
@@ -91,12 +107,17 @@ impl Ledger{
     }
     pub(super) fn receipt(self)->Value{
         let interval=|v:Range|[v.low,v.high];
-        json!({"schema":RECEIPT,"units":"m5/s2 per liquid density","observedSubsteps":self.observed,
+        let mut receipt=json!({"schema":RECEIPT,"units":"m5/s2 per liquid density","observedSubsteps":self.observed,
             "datumMetres":self.policy.datum,"allowedCumulativePositiveGainPerDensity":self.policy.total,
             "allowedPositiveAdvectionGainPerDensityPerSubstep":self.policy.increment,
             "maximumObservedPositiveAdvectionGainPerDensity":self.max_increase,
             "positiveAdvectionGainPerDensity":interval(self.positive),"advectionEnergyChangePerDensity":interval(self.numerical),
-            "dragEnergyChangePerDensity":interval(self.drag),"driveEnergyChangePerDensity":interval(self.drive)})
+            "dragEnergyChangePerDensity":interval(self.drag),"driveEnergyChangePerDensity":interval(self.drive)});
+        if self.policy.switching_patches>0{
+            receipt["subareaEnergy"]=json!({"law":SUBAREA_LAW,"patchesPerSubstep":self.policy.switching_patches,
+                "observedPatchSubsteps":self.subarea_observed});
+        }
+        receipt
     }
 }
 
@@ -129,6 +150,17 @@ pub(super) fn bind_receipt(receipt:&Value,config:&Value,bed:&Value,steps:usize,b
             return Err("E_BINDING: actual original liquid energy policy and substep frontier".into());
         }
         let greatest=real(&receipt["maximumObservedPositiveAdvectionGainPerDensity"])?;
+        let patches=enrolled_wetting_patches(config)?;
+        let eligible=&receipt["subareaEnergy"];
+        if patches>0{
+            let count=steps.checked_mul(patches).ok_or("E_LIMIT: expected retained subarea-energy observations")?;
+            if eligible["law"]!=SUBAREA_LAW||super::size(&eligible["patchesPerSubstep"])?!=patches||
+                super::size(&eligible["observedPatchSubsteps"])?!=count{
+                return Err("E_BINDING: independent partially wet energy receipt differs from the original patch and substep population".into());
+            }
+        }else if !eligible.is_null(){
+            return Err("E_BINDING: the original ledger has no partially wet energy observations".into());
+        }
         if greatest<0.||greatest>per{return Err("E_EVIDENCE: retained actual liquid energy gain exceeds its per-substep allowance".into());}
         for key in ["positiveAdvectionGainPerDensity","advectionEnergyChangePerDensity","dragEnergyChangePerDensity","driveEnergyChangePerDensity"]{
             b.charge(40,c)?;
@@ -151,6 +183,15 @@ pub(super) fn merge(first:&mut Value,last:&Value)->Result<()>{
     }
     let count=|v:&Value|->Result<u64>{v["observedSubsteps"].as_u64().ok_or_else(||"E_BINDING: exact independent energy step count".into())};
     let observed=count(first)?.checked_add(count(last)?).ok_or("E_LIMIT: aggregate observed energy steps")?;
+    let later=&last["subareaEnergy"];
+    if !first["subareaEnergy"].is_null()||!later.is_null(){
+        let earlier=first.get_mut("subareaEnergy").ok_or("E_BINDING: original staged partially wet energy receipt is missing")?;
+        if earlier["law"]!=SUBAREA_LAW||later["law"]!=SUBAREA_LAW||earlier["patchesPerSubstep"]!=later["patchesPerSubstep"]{
+            return Err("E_BINDING: staged partially wet energy authorities differ".into());
+        }
+        earlier["observedPatchSubsteps"]=json!(super::size(&earlier["observedPatchSubsteps"])?.checked_add(super::size(&later["observedPatchSubsteps"])?)
+            .ok_or("E_LIMIT: aggregate independently observed subarea-energy population")?);
+    }
     first["observedSubsteps"]=json!(observed);
     let maximum=real(&first["maximumObservedPositiveAdvectionGainPerDensity"])?.max(real(&last["maximumObservedPositiveAdvectionGainPerDensity"])?);
     first["maximumObservedPositiveAdvectionGainPerDensity"]=json!(maximum);

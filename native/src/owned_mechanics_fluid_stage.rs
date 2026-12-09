@@ -480,6 +480,11 @@ mod future_source_window_fixtures{
         let first=stage(&program,&json!({"source":switching,"frontier":null}),&mut budget(),&c).unwrap();
         let last=stage(&program,&json!({"source":switching,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(last["conservation"]["movingBottomExchange"]["partialHydrostaticExchange"]["subareaTransitions"]["observedSwitchingPatchHalfUpdates"],4);
+        assert_eq!(last["conservation"]["mechanicalEnergy"]["subareaEnergy"]["observedPatchSubsteps"],
+            last["conservation"]["verifiedSubsteps"]);
+        let mut baseline_ledger=first["frontier"].clone();
+        baseline_ledger["conservation"]["mechanicalEnergy"].as_object_mut().unwrap().remove("subareaEnergy");
+        assert!(stage(&program,&json!({"source":switching,"frontier":baseline_ledger}),&mut budget(),&c).is_err());
         let mut forged=first["frontier"].clone();
         forged["conservation"]["movingBottomExchange"]["partialHydrostaticExchange"]["subareaTransitions"]["observedSwitchingPatchHalfUpdates"]=json!(0);
         assert!(stage(&program,&json!({"source":switching,"frontier":forged}),&mut budget(),&c).is_err());
