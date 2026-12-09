@@ -1215,10 +1215,56 @@ impl NativeSession {
         self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.revoke(id,issuer)?;
         Ok(json!({"revoked":id,"issuer":issuer}))
     }
+    fn conversation_scope(&self)->(BTreeMap<String,String>,BTreeMap<String,BTreeSet<String>>,BTreeMap<String,String>){
+        let mut revisions=BTreeMap::from([(self.source.namespace().to_owned(),self.source.revision().to_owned())]);
+        for(namespace,source)in &self.dependencies{revisions.insert(namespace.clone(),source.revision().to_string());}
+        let mut revision_pins:BTreeMap<String,BTreeSet<String>>=revisions.iter().map(|(namespace,revision)|(namespace.clone(),BTreeSet::from([revision.clone()]))).collect();
+        for(namespace,revision)in self.pinned_sources.keys(){revision_pins.entry(namespace.clone()).or_default().insert(revision.clone());}
+        let versions=self.source.reader.manifest().manifest.exports.iter().map(|(name,export)|(name.clone(),export.contract.to_string())).collect();
+        (revisions,revision_pins,versions)
+    }
+    fn validate_conversation_scope(&self,context:&operative::conversation::Context,pin:&str,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<()>{
+        // A replay's captured time is semantic input, not a way to revive a
+        // revoked lease. All actual dependencies and contract pins must still
+        // be available under the current host capability.
+        lease.check(self.source.namespace(),self.source.revision(),"query",self.now)?;
+        let(revisions,pins,contracts)=self.conversation_scope();
+        b.charge((pins.values().map(BTreeSet::len).sum::<usize>()+contracts.len()+revisions.len())as u64+1,0)?;
+        if context.revisions!=revisions||context.revision_pins!=pins||context.contract_versions!=contracts||
+            context.resolver_revision!=pin||context.renderer_revision!="asterion.typed-answer/1"||
+            context.lease!=lease.id||context.lease_epoch!=lease.epoch{
+            return Err("E_STALE: complete captured conversation revision, contract or authority scope changed".into());
+        }
+        if let Some(selected)=&context.selection{
+            let generation=self.leases.lock().map_err(|_|"E_INTERNAL: captured conversation lease book")?.generation();
+            if selected.generation!=generation||selected.namespace!=self.source.namespace()||
+                selected.revision!=self.source.revision()||selected.lease!=lease.id||selected.lease_epoch!=lease.epoch{
+                return Err("E_STALE: actual captured selection is no longer admitted".into());
+            }
+            lease.select(&selected.object,&selected.selector)?;
+            let record=self.source.record("objects",&selected.object,b)?.or_else(||self.generated.get(&selected.object).cloned())
+                .ok_or("E_REFERENT: actual captured selected object")?;
+            if record["type"]!=selected.native_type||record.pointer(&selected.selector).is_none()||
+                context.referents.get("selection")!=Some(&vec![selected.object.clone()]){
+                return Err("E_CONTEXT: captured selected identity, field or referent differs from actual native object".into());
+            }
+        }else if context.referents.contains_key("selection"){
+            return Err("E_CONTEXT: cleared selection cannot retain the previous selected referent".into());
+        }
+        let mut actions=self.creator_conversation_actions(&context.utterance,b)?;
+        for(id,descriptor)in self.writing_conversation_actions(&context.utterance,context.selection.as_ref(),b)?{
+            if actions.insert(id,descriptor).is_some(){return Err("E_IDENTITY: captured conversational action identity".into());}
+        }
+        if actions!=context.construction_actions{return Err("E_STALE: captured construction action scope changed".into());}
+        Ok(())
+    }
     fn capture_context(&self,q:&Value,pin:&str,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<operative::conversation::Context>{
         use unicode_normalization::UnicodeNormalization;
         let utterance=q["utterance"].as_str().or_else(||q["text"].as_str()).ok_or("E_CONTEXT: request text")?.nfc().collect::<String>();
-        let selected=q.get("selection").filter(|v|!v.is_null()).unwrap_or(&self.view_state["selected"]);
+        // An explicitly cleared selection is not an omitted selection.
+        // Never silently fall back to the prior selected item when the caller
+        // captured a context with no antecedent.
+        let selected=q.get("selection").unwrap_or(&self.view_state["selected"]);
         let selected_id=selected.as_str().or_else(||selected["object"].as_str());
         let mut referents=BTreeMap::new();
         let text_selection=selected.get("textRange").filter(|value|!value.is_null())
@@ -1243,12 +1289,8 @@ impl NativeSession {
                 generation:self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation(),
                 selector})
         }else{None};
-        let mut revisions=BTreeMap::from([(self.source.namespace().to_owned(),self.source.revision().to_owned())]);
-        for(namespace,source)in &self.dependencies{revisions.insert(namespace.clone(),source.revision().to_string());}
-        let mut revision_pins:BTreeMap<String,BTreeSet<String>>=revisions.iter().map(|(namespace,revision)|(namespace.clone(),BTreeSet::from([revision.clone()]))).collect();
-        for(namespace,revision)in self.pinned_sources.keys(){revision_pins.entry(namespace.clone()).or_default().insert(revision.clone());}
+        let (revisions,revision_pins,versions)=self.conversation_scope();
         let units=if q["context"]["units"].is_object(){serde_json::from_value(q["context"]["units"].clone())?}else{BTreeMap::new()};
-        let mut versions=BTreeMap::new();for(name,export)in &self.source.reader.manifest().manifest.exports{versions.insert(name.clone(),export.contract.to_string());}
         let mut construction_actions=self.creator_conversation_actions(&utterance,b)?;
         for(id,descriptor)in self.writing_conversation_actions(&utterance,selection.as_ref(),b)?{
             if construction_actions.insert(id,descriptor).is_some(){return Err("E_IDENTITY: captured conversational action identity".into());}
@@ -1399,7 +1441,7 @@ impl NativeSession {
             else{self.capture_context(q,&pin,&lease,budget)?};
         context=context.capture()?;
         self.verify_text_context(&context,budget,cancel.clone())?;
-        if context.resolver_revision!=pin{return Err("E_STALE: exact owned resolver revision".into());}
+        self.validate_conversation_scope(&context,&pin,&lease,budget)?;
         let transient=TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()};
         let actual=RuntimeSnapshot{source:&self.source,transient:Some(&transient)};
         let mut confirmed=None;
@@ -1432,14 +1474,19 @@ impl NativeSession {
             confirmed=Some(json!({"status":"resolved","context":context,"contextId":context.fingerprint()?,
                 "operationId":operative::digest("resolved-operation",&selected)?,"confirmedOperationId":choice,"operation":selected}));
         }
+        let live_now=self.now;
         let mut callback=|input:&Value,call_budget:&mut Budget<'_>|{
             let result=self.invoke_metered(&json!({"operation":resolver,"inputs":input}),call_budget,cancel.clone())?;
             Ok(result["result"].clone())
         };
         let mut language=operative::conversation::NativeResolver{pin,invoke:&mut callback};
-        let result=match confirmed{Some(result)=>result,None=>operative::conversation::resolve(context.clone(),&mut language,&actual,&lease,budget)?};
+        let result=match confirmed{Some(result)=>result,None=>operative::conversation::resolve_at(context.clone(),&mut language,&actual,&lease,live_now,budget)?};
         drop(language);drop(callback);drop(actual);
-        let id=operative::field(&result,"contextId")?.to_owned();self.resolved.insert(id.clone(),result.clone());
+        let id=operative::field(&result,"contextId")?.to_owned();
+        if self.resolved.get(&id).is_some_and(|previous|previous!=&result){
+            return Err("E_CONFLICT: strict captured conversation replay changed its typed interpretation; no alternative authorized".into());
+        }
+        self.resolved.insert(id.clone(),result.clone());
         if result["status"]=="resolved" {
             let operation:operative::conversation::Interpretation=serde_json::from_value(result["operation"].clone())?;
             if let operative::conversation::Interpretation::Query{query,..}=operation {

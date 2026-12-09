@@ -170,10 +170,16 @@ pub(crate) fn ground(i:&Interpretation,c:&Context,s:&dyn Snapshot,l:&Lease,b:&mu
 }
 pub fn resolve(context:Context,resolver:&mut dyn Resolver,source:&dyn Snapshot,lease:&Lease,
                budget:&mut Budget<'_>)->Result<Value> {
+    let now=context.explicit_time.unwrap_or(lease.not_before);
+    resolve_at(context,resolver,source,lease,now,budget)
+}
+/// The live authority clock is independent of the retained semantic input.
+/// Replaying a captured question must not revive an expired read grant.
+pub fn resolve_at(context:Context,resolver:&mut dyn Resolver,source:&dyn Snapshot,lease:&Lease,
+               live_now:u64,budget:&mut Budget<'_>)->Result<Value> {
     let context=context.capture()?;
     if resolver.revision()!=context.resolver_revision {return Err("E_CONTEXT: resolver changed".into());}
-    let now=context.explicit_time.unwrap_or(lease.not_before);
-    lease.check(source.namespace(),source.revision(),"query",now)?;
+    lease.check(source.namespace(),source.revision(),"query",live_now)?;
     if context.lease!=lease.id||context.lease_epoch!=lease.epoch {return Err("E_CONTEXT: lease epoch".into());}
     let candidates=resolver.interpretations(&context,budget)?;
     let mut alternatives=BTreeMap::new();let mut rejected=Vec::new();
