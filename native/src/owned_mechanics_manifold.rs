@@ -399,9 +399,9 @@ fn gram(laws:&[ForceLaw<'_>],active:&[Axis],b:&mut Budget,c:&AtomicBool)->Result
 struct CombinedNormal{rows:Vec<usize>,pairs:Vec<[usize;2]>}
 struct Local{state:Status,gaps:Vec<Range>,loads:Option<Vec<Range>>,tangent:Option<Vec<Option<[Range;2]>>>,
     combined:Vec<CombinedNormal>,
-    friction_state:Option<Vec<Option<&'static str>>>,residuals:Option<Vec<Range>>,dashpot_power:Option<Vec<Option<Range>>>,actuator_power:Option<Vec<Option<Range>>>}
+    friction_state:Option<Vec<Option<&'static str>>>,friction_rates:Option<Vec<Option<[Range;2]>>>,residuals:Option<Vec<Range>>,dashpot_power:Option<Vec<Option<Range>>>,actuator_power:Option<Vec<Option<Range>>>}
 impl Local{
-    fn early(state:Status,gaps:Vec<Range>)->Self{Self{state,gaps,loads:None,tangent:None,combined:Vec::new(),friction_state:None,residuals:None,dashpot_power:None,actuator_power:None}}
+    fn early(state:Status,gaps:Vec<Range>)->Self{Self{state,gaps,loads:None,tangent:None,combined:Vec::new(),friction_state:None,friction_rates:None,residuals:None,dashpot_power:None,actuator_power:None}}
 }
 struct Problem<'a,'p>{
     path:&'a Path<'p>,time:f64,metric:Kinetic<'a>,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
@@ -449,7 +449,7 @@ fn verify_coulomb(tangent:&Tangent,normal:Range,reaction:[Range;2],u:Range,toler
     }else{Ok((Status::Unknown,"unresolved"))}
 }
 enum MovingReaction{
-    Slip{per_newton:[Range;2],columns:[Vec<Range>;2],regime:&'static str},
+    Slip{per_newton:[Range;2],columns:[Vec<Range>;2],velocities:[Range;2],regime:&'static str},
     Stick([Vec<Range>;2]),
 }
 fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
@@ -512,7 +512,7 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
         (velocities.map(|s|s.div(norm)),false)
     };
     let per_newton=unit.map(|s|exact(model.frame.coefficient).mul(s).neg());
-    Ok(Some(MovingReaction::Slip{per_newton,columns,regime:if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
+    Ok(Some(MovingReaction::Slip{per_newton,columns,velocities,regime:if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
         else if model.frame.world_anchor_increment.is_some(){"slide-in-prescribed-world-anchor-transport"}
         else if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
         else{"slide-in-prescribed-moving-material-frame"}}))
@@ -683,6 +683,9 @@ impl Problem<'_,'_>{
             .collect::<Vec<_>>();
         let mut friction_state=self.laws.iter().map(|v|(v.tangent.is_some()||v.moving_tangent.is_some()).then_some("zero-reaction"))
             .collect::<Vec<_>>();
+        b.reserve(bytes(self.laws.len(),std::mem::size_of::<Option<[Range;2]>>())?)?;
+        let mut friction_rates=self.laws.iter().map(|law|law.tangent.as_ref().map(|tangent|
+            tangent.path.each_ref().map(|curve|curve.speed(u)))).collect::<Vec<_>>();
         let mut moving_stick=Vec::new();
         let mut moving_rigid_slip=BTreeMap::new();
         let mut nonlinear_rigid=BTreeMap::new();
@@ -710,7 +713,8 @@ impl Problem<'_,'_>{
                     return Ok(Local::early(Status::Unknown,gaps));
                 };
                 match observation{
-                    MovingReaction::Slip{per_newton,columns,regime}=>{
+                    MovingReaction::Slip{per_newton,columns,velocities,regime}=>{
+                        friction_rates[i]=Some(velocities);
                         if active_rigid{
                             // A sliding rigid contact has one unknown normal
                             // load, not independent unconstrained tangential
@@ -732,7 +736,7 @@ impl Problem<'_,'_>{
                             tangent[i]=Some(reaction);friction_state[i]=Some(regime);
                         }
                     },
-                    MovingReaction::Stick(columns)=>{b.reserve(128)?;moving_stick.push((i,columns));friction_state[i]=Some("zero-slip-zero-tangential-load");}
+                    MovingReaction::Stick(columns)=>{friction_rates[i]=Some([exact(0.);2]);b.reserve(128)?;moving_stick.push((i,columns));friction_state[i]=Some("zero-slip-zero-tangential-load");}
                 }
             }
         }
@@ -745,7 +749,7 @@ impl Problem<'_,'_>{
                 }
             }
             if admissible{return Ok(Local{state:Status::Bound,gaps,loads:Some(loads),tangent:Some(tangent),combined,
-                friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power,actuator_power});}
+                friction_state:Some(friction_state),friction_rates:Some(friction_rates),residuals:Some(remaining),dashpot_power,actuator_power});}
         }
         if !self.directions.is_empty()||!moving_stick.is_empty()||!nonlinear_rigid.is_empty(){
             let capacity=self.directions.len().checked_add(moving_stick.len().checked_mul(2).ok_or("E_LIMIT: moving friction dual axes")?)
@@ -856,7 +860,7 @@ impl Problem<'_,'_>{
                 friction_state[*i]=Some(if admitted==Status::Bound{"stick-in-moving-material-frame"}else{"unresolved-moving-static-cone"});
             }
             return Ok(Local{state:balance.merge(nonnegative).merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),combined,
-                friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power,actuator_power});
+                friction_state:Some(friction_state),friction_rates:Some(friction_rates),residuals:Some(remaining),dashpot_power,actuator_power});
         }
         let balance=remaining.iter().fold(Status::Bound,|old,&r|old.merge(residual(r,self.tolerance)));
         let mut friction=Status::Bound;
@@ -866,7 +870,7 @@ impl Problem<'_,'_>{
                 friction=friction.merge(status);friction_state[i]=Some(name);
             }
         }
-        Ok(Local{state:balance.merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),combined,friction_state:Some(friction_state),residuals:Some(remaining),dashpot_power,actuator_power})
+        Ok(Local{state:balance.merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),combined,friction_state:Some(friction_state),friction_rates:Some(friction_rates),residuals:Some(remaining),dashpot_power,actuator_power})
     }
 }
 #[cfg(test)]
@@ -1048,11 +1052,14 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
         let prescribed_frames=moving_frames(false);let holonomic_frames=moving_frames(true);
         let has_dashpot=problem.laws.iter().any(|law|law.normal_damping>0.);
         let has_actuator=problem.laws.iter().any(|law|law.prescribed_compliance.is_some());
+        let has_friction=!(frames.is_empty()&&prescribed_frames.is_empty()&&holonomic_frames.is_empty());
+        let mut friction_work=exact(0.);
+        let mut friction_work_complete=has_friction;
         let mut relative_dissipation=exact(0.);
         let mut stiffness_actuator_work=exact(0.);
         let mut actuator_coverage=has_actuator;
         let mut loaded_finite_coulomb=false;
-        let duration=if (has_dashpot||has_actuator)&&!inputs["clock"].is_null(){
+        let duration=if (has_dashpot||has_actuator||has_friction)&&!inputs["clock"].is_null(){
             let time=|endpoint|->Result<Range>{Ok(super::super::interval::rational_clock_key(
                 super::super::cycle::rational(&inputs["clock"][endpoint])?))};
             let duration=time("end")?.sub(time("start")?);
@@ -1074,8 +1081,30 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             }
             if edge!=left||left>=right{return Err("E_INVARIANT: actual manifold interval partition coverage".into());}
             edge=right;overall=overall.merge(evidence.state);
+            let mut relative_friction_power=Vec::new();
+            if has_friction&&evidence.state==Status::Bound{
+                b.reserve(bytes(problem.laws.len(),96)?)?;
+                relative_friction_power.try_reserve_exact(problem.laws.len())?;
+            }
             if evidence.state==Status::Bound{
                 let duration=exact(right).sub(exact(left)).mul(duration);
+                if has_friction{
+                    let traction=evidence.tangent.as_ref().ok_or("E_INVARIANT: actual bounded friction traction roster")?;
+                    let rates=evidence.friction_rates.as_ref().ok_or("E_INVARIANT: actual bounded material slip roster")?;
+                    for (coefficients,rates) in traction.iter().zip(rates){
+                        b.charge(32,c)?;
+                        let power=(*coefficients).and_then(|traction|{
+                            if traction.into_iter().all(zero){return Some(exact(0.));}
+                            (*rates).map(|rates|traction[0].mul(rates[0]).add(traction[1].mul(rates[1])))
+                                .filter(|value|value.defined)
+                        });
+                        if let Some(value)=power{
+                            friction_work=friction_work.add(value.mul(duration));
+                            friction_work_complete&=friction_work.defined;
+                        }else if coefficients.is_some(){friction_work_complete=false;}
+                        relative_friction_power.push(power.and_then(bounds));
+                    }
+                }
                 if let Some(power)=&evidence.actuator_power{
                     for (law,measurement) in problem.laws.iter().zip(power){
                         if law.prescribed_compliance.is_none(){continue;}
@@ -1137,6 +1166,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                 "combinedFiniteNormalReaction":combined_receipts,
                 "tangentCoefficientsNewtons":if evidence.state==Status::Bound{evidence.tangent.as_ref().map(|r|r.iter().map(|v|v.map(|p|p.map(bounds))).collect::<Vec<_>>())}else{None},
                 "frictionState":evidence.friction_state,"actualFiniteLoadSupport":finite_cells,
+                "relativeTangentialFrictionPowerWatts":if has_friction&&evidence.state==Status::Bound{Some(relative_friction_power)}else{None},
                 "stiffnessActuatorPowerWatts":if evidence.state==Status::Bound{evidence.actuator_power.as_ref()
                     .map(|rows|rows.iter().map(|v|(*v).and_then(bounds)).collect::<Vec<_>>())}else{None},
                 "relativeDashpotPowerWatts":if evidence.state==Status::Bound{evidence.dashpot_power.as_ref()
@@ -1166,6 +1196,8 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             "relativeDashpotDissipationJoules":(overall==Status::Bound&&has_dashpot).then(||
                 [relative_dissipation.low.max(0.),relative_dissipation.high]),
             "dashpotEnergyScope":"relative dissipated work only; external work by a moving support is distinct",
+            "relativeTangentialFrictionWorkJoules":if overall==Status::Bound&&friction_work_complete{bounds(friction_work)}else{None},
+            "tangentialFrictionWorkScope":"signed traction dot actual material slip; distinct from work delivered by prescribed support motion",
             "stiffnessActuatorWorkJoules":if overall==Status::Bound&&actuator_coverage{bounds(stiffness_actuator_work)}else{None},
             "stiffnessActuatorWorkScope":"partial time derivative of stored elastic energy at the actual gap, distinct from body work"})))
     })();
@@ -1571,6 +1603,9 @@ pub(in crate::owned_mechanics) mod tests{
         let witnessed=&certificate["continuousManifoldForceBalance"];
         let rows=witnessed["intervals"].as_array().unwrap();
         assert!(!rows.is_empty());
+        let work=&witnessed["relativeTangentialFrictionWorkJoules"];
+        assert!(work[0].as_f64().unwrap()<= -0.1875&&work[1].as_f64().unwrap()>= -0.1875);
+        assert!(work[1].as_f64().unwrap()<0.);
         for row in rows{
             let seat=&row["actualFiniteLoadSupport"][0];
             let normal=&seat["normalLoadNewtons"];let tangent=&seat["tangentLoadNewtons"][0];
