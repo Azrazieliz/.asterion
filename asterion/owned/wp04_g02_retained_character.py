@@ -141,7 +141,7 @@ def _recipe(binding):
     for i,row in enumerate(sightings):
         fields={"object","resource","sha256","evidenceRoot","originalFace","renderFrame","probe","originalPixel","maximumBytes","maximumPixels","pointMetres"}
         if (not isinstance(row,dict) or set(row)!=fields or not all(_own(row[k],sources["original"]) for k in ("object","resource"))
-                or not all(_sha(row[k]) for k in ("sha256","evidenceRoot")) or row["sha256"] in used
+                or not _sha(row["sha256"]) or not isinstance(row["evidenceRoot"],str) or not 0<len(row["evidenceRoot"])<=4096 or row["sha256"] in used
                 or row["sha256"] in char["constructionMediaSha256"] or row["renderFrame"] in frames
                 or any(type(row[k]) is not int or row[k]<0 for k in ("originalFace","renderFrame")) or row["renderFrame"]>=policy["apng"]["maximumFrames"]
                 or not isinstance(row["probe"],str) or not row["probe"] or not all(_bound(row[k]) for k in ("maximumBytes","maximumPixels"))
@@ -276,10 +276,14 @@ def observe_retained_character(native,records,binding,budget):
     fit_sources=proof["originalElementPoseEvidence"]
     if (not isinstance(fit_sources,list) or not fit_sources or
             not {entry["partition"] for entry in fit_sources}>={"fit","heldout"} or
-            any(not _sha(entry["sourceMediaSha256"]) or not _sha(entry["evidenceRoot"]) for entry in fit_sources)):
+            any(not _sha(entry["sourceMediaSha256"]) or not isinstance(entry["evidenceRoot"],str) or not entry["evidenceRoot"] or
+                not isinstance(entry["captureLineage"],list) or not entry["captureLineage"] or
+                not isinstance(entry["sourceWork"],str) or not entry["sourceWork"] for entry in fit_sources)):
         fail("Sparse articulation did not retain actual original pose evidence for both of its acquisition partitions")
     acquired_media={r["sourceMediaSha256"] for r in fit_sources}
     acquired_roots={r["evidenceRoot"] for r in fit_sources}
+    acquired_ancestry={line for r in fit_sources for line in r["captureLineage"]}
+    acquired_works={r["sourceWork"] for r in fit_sources}
     if (not acquired_media<=set(char["constructionMediaSha256"]) or
             any(row["sha256"] in acquired_media or row["evidenceRoot"] in acquired_roots for row in policy["captures"])):
         fail("Independent receiving pose evaluation reused actual native garment acquisition captures")
@@ -362,7 +366,10 @@ def observe_retained_character(native,records,binding,budget):
             if (rec["id"]!=w["object"] or payload["resource"]!=w["resource"] or raw["sha256"]!=w["sha256"]
                     or any(raw[k]!=sources["original"][k] for k in PINS[:2]) or capture["partition"]!="heldout"
                     or capture["mediaSha256"]!=w["sha256"] or capture["evidenceRoot"]!=w["evidenceRoot"]
-                    or capture["measurementState"]!="source-asserted-measured" or not isinstance(capture["calibration"],dict)
+                    or capture["measurementState"]!="source-asserted-measured" or not isinstance(capture["sourceWork"],str)
+                    or not capture["sourceWork"] or capture["sourceWork"] in acquired_works or
+                    not isinstance(capture["captureLineage"],list) or not capture["captureLineage"]
+                    or acquired_ancestry.intersection(capture["captureLineage"]) or not isinstance(capture["calibration"],dict)
                     or capture["calibration"]["frame"]!=garment["frame"] or capture["calibration"]["lengthUnit"]!="m"):
                 fail("Actual withheld garment observation did not independently reopen the exact separately signed raw source and metric space")
             observations=[p for p in payload["observedSurfacePoints"] if p["originalFace"]==w["originalFace"] and p["pixel"]==w["originalPixel"]]
