@@ -33,6 +33,136 @@ fn sample(action:&Action,t:usize)->Pose{
         between(t,action.release,action.end,action.target,action.terminal)
     }else{action.terminal}
 }
+
+#[derive(Clone,Copy)]
+struct Influence{origin:[f64;2],direction:[f64;2],base:f64,slope:f64}
+const UNIFORM:Influence=Influence{origin:[0.,0.],direction:[0.,0.],base:1.,slope:0.};
+impl Influence{
+    fn coordinate(self,[x,y]:[f64;2])->f64{
+        (x-self.origin[0])*self.direction[0]+(y-self.origin[1])*self.direction[1]
+    }
+    fn extent(self)->f64{self.base.abs().max((self.base+self.slope).abs())}
+}
+struct Motion{layer:usize, opacity:bool, composable:bool, samples:Vec<[f64;2]>,
+    influence:Influence, closed:bool}
+fn chart_influence(layer:&Value,knots:&Value,b:&mut Budget,c:&AtomicBool)->Result<Influence>{
+    if knots.is_null(){return Ok(UNIFORM);}
+    let law=knots.as_array().filter(|k|k.len()>=2).ok_or("E_TYPE: actual Motion spatial weight law")?;
+    let first=pair(&law[0])?;let last=pair(&law[law.len()-1])?;
+    if first[0]!=0.||last[0]!=1.||!(0. ..=1.).contains(&first[1])||!(0. ..=1.).contains(&last[1]){
+        return Err("E_SCOPE: affine vector weights must explicitly cover normalized source attachment to distal anchor".into());}
+    let slope=last[1]-first[1];let mut before=-1.;
+    for knot in law{
+        b.charge(1,c)?;
+        let [x,y]=pair(knot)?;
+        if x<=before||!(0. ..=1.).contains(&x)||!(0. ..=1.).contains(&y)||
+            (y-(first[1]+x*slope)).abs()>8.*f64::EPSILON{
+            return Err("E_SCOPE: subdivide or fit a non-affine weighted field before it can be applied to one intact editable curve".into());
+        }before=x;
+    }
+    if slope==0.{return Ok(Influence{base:first[1],..UNIFORM});}
+    let geometry=layer["regions"].get(0).or_else(||layer["paths"].get(0)).ok_or("E_EVIDENCE: original editable layer anatomy")?;
+    let anchors=&layer["motionAnchors"];
+    let point=|name:&str|->Result<[f64;2]>{
+        let locator=&anchors[name];let index=usize_value(&locator["command"])?;
+        let field=locator["coordinate"].as_str().filter(|name|matches!(*name,"point"|"control1"|"control2"))
+            .ok_or("E_EVIDENCE: original editable attachment or distal command coordinate")?;
+        pair(&geometry["commands"].get(index).ok_or("E_EVIDENCE: actual signed original vector anchor command")?[field])
+    };
+    let origin=point("attachment")?;let end=point("distal")?;
+    let delta=[end[0]-origin[0],end[1]-origin[1]];let length=delta[0]*delta[0]+delta[1]*delta[1];
+    if !length.is_finite()||length<=f64::EPSILON{return Err("E_EVIDENCE: distinct original signed vector attachment and distal anchors".into());}
+    let result=Influence{origin,direction:[delta[0]/length,delta[1]/length],base:first[1],slope};
+    for field in ["regions","paths"]{
+        for curve in layer[field].as_array().into_iter().flatten(){
+            for row in curve["commands"].as_array().into_iter().flatten(){
+                b.charge(1,c)?;
+                for key in ["point","control","control1","control2"]{
+                    if let Some(p)=row.get(key){
+                        let x=result.coordinate(pair(p)?);
+                        if !(-1e-12 ..=1.+1e-12).contains(&x){
+                            return Err("E_SCOPE: a signed vector anchor span does not cover its actual Bézier control hull".into());}
+                    }
+                }
+            }
+            for key in ["points","polygon"]{for p in curve[key].as_array().into_iter().flatten(){
+                b.charge(1,c)?;
+                if !(-1e-12 ..=1.+1e-12).contains(&result.coordinate(pair(p)?)){
+                    return Err("E_SCOPE: original editable polygon lies outside its signed attachment span".into());}
+            }}
+        }
+    }
+    Ok(result)
+}
+fn clip_motion(input:&Value,layers:&[Value],frames:usize,max_actions:usize,max_shift:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<Motion>> {
+    if input.is_null(){return Ok(Vec::new());}
+    let rows=input.as_array().filter(|a|a.len()<=max_actions).ok_or("E_LIMIT: native vector Motion track population")?;
+    let tracked=frames.checked_add(1).and_then(|v|v.checked_mul(16)).and_then(|v|v.checked_add(128))
+        .and_then(|v|v.checked_mul(rows.len())).ok_or("E_LIMIT: retained native vector Motion samples")?;
+    b.reserve(tracked as u64)?;
+    let mut motions=Vec::with_capacity(rows.len());
+    for row in rows{
+        b.charge(layers.len()as u64+1,c)?;
+        let target=row["layer"].as_str().ok_or("E_TYPE: K06 vector layer identity")?;
+        let layer=layers.iter().position(|layer|layer["id"]==target).ok_or("E_REFERENT: K06 vector layer incidence")?;
+        if layers[layer]["independentPlanar"]!=true||layers[layer].get("transform").is_some_and(|x|!x.is_null())
+            ||layers[layer]["layers"].as_array().is_some_and(|x|!x.is_empty()){
+            return Err("E_SCOPE: K06 vector requires actual directly editable independent paint".into());
+        }
+        let opacity=match row["effect"].as_str(){Some("opacity")=>true,Some("displacement")=>false,
+            _=>return Err("E_SCOPE: unsupported direct K06 vector effect".into())};
+        let composable=match (opacity,row["composition"].as_str()){
+            (_,Some("exclusive"))=>false,(true,Some("multiplicative"))|(false,Some("additive"))=>true,
+            _=>return Err("E_SCOPE: incompatible K06 vector overlap binding".into())};
+        let influence=if opacity{UNIFORM}else{chart_influence(&layers[layer],&row["weightKnots"],b,c)?};
+        let samples=row["samples"].as_array().filter(|a|a.len()==frames+1).ok_or("E_BINDING: actual complete K06 vector clock")?;
+        let mut values=Vec::with_capacity(samples.len());
+        for item in samples{
+            b.charge(1,c)?;
+            let p=if opacity{
+                let width=|key:&str|item[key].as_array().is_some_and(|a|a.len()==1);
+                if !width("value")||!width("derivative"){return Err("E_TYPE: scalar multiplicative opacity".into());}
+                let p=number(&item["value"][0])?;number(&item["derivative"][0])?;
+                if !(0. ..=1.).contains(&p){return Err("E_RANGE: actual vector opacity law".into());}
+                [p,0.]
+            }else{
+                let p=pair(&item["value"])?;pair(&item["derivative"])?;
+                if p[0].hypot(p[1])*influence.extent()>max_shift{return Err("E_SCOPE: actual vector Motion exceeds its displacement envelope".into());}
+                p
+            };values.push(p);
+        }
+        let last=&samples[frames];let first=&samples[0];
+        let closed=row["periodChoice"]["valid"]==true&&first["value"]==last["value"]&&first["derivative"]==last["derivative"];
+        motions.push(Motion{layer,opacity,composable,samples:values,influence,closed});
+    }
+    Ok(motions)
+}
+
+#[derive(Clone,Copy)]
+struct Affine{matrix:[[f64;2];2],shift:[f64;2],opacity:f64}
+impl Affine{
+    fn authored(action:Option<&Action>,frame:usize)->Self{
+        let p=action.map_or(REST,|a|sample(a,frame));
+        let [x,y]=action.map_or([0.,0.],|a|a.pivot);
+        let(s,k)=p.angle.rem_euclid(360.).to_radians().sin_cos();
+        Self{matrix:[[k,-s],[s,k]],shift:[p.x+x-k*x+s*y,p.y+y-s*x-k*y],opacity:p.opacity}
+    }
+    fn overlay(&mut self,motion:&Motion,frame:usize){
+        let value=motion.samples[frame];
+        if motion.opacity{self.opacity*=value[0];return;}
+        let q=motion.influence;let offset=q.base-q.slope*(q.origin[0]*q.direction[0]+q.origin[1]*q.direction[1]);
+        for (axis,delta) in value.into_iter().enumerate(){
+            self.shift[axis]+=delta*offset;
+            for d in 0..2{self.matrix[axis][d]+=delta*q.direction[d]*q.slope;}
+        }
+    }
+    fn point(self,[x,y]:[f64;2])->[f64;2]{
+        [self.matrix[0][0]*x+self.matrix[0][1]*y+self.shift[0],self.matrix[1][0]*x+self.matrix[1][1]*y+self.shift[1]]
+    }
+    fn det(self)->f64{self.matrix[0][0]*self.matrix[1][1]-self.matrix[0][1]*self.matrix[1][0]}
+}
+
 fn immutable_or_selected(frame:usize, previous:&[Action], candidate:&[Action], edited:&BTreeSet<usize>)->bool{
     for next in candidate.iter().filter(|action|edited.contains(&action.layer)){
         let before=previous.iter().find(|action|action.layer==next.layer);
@@ -51,9 +181,9 @@ fn static_vector(value:&Value,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<(
     }
     Ok(())
 }
-fn transform(element:&mut Value,apply:&dyn Fn([f64;2])->[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
-    fn point(value:&mut Value,apply:&dyn Fn([f64;2])->[f64;2])->Result<()>{
-        let p=apply(pair(value)?);
+fn transform(element:&mut Value,apply:&dyn Fn([f64;2])->Result<[f64;2]>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    fn point(value:&mut Value,apply:&dyn Fn([f64;2])->Result<[f64;2]>)->Result<()>{
+        let p=apply(pair(value)?)?;
         if p.iter().any(|x|!x.is_finite()||x.abs()>1e8){return Err("E_RANGE: animated vector path coordinate".into());}
         *value=json!(p);Ok(())
     }
@@ -66,21 +196,38 @@ fn transform(element:&mut Value,apply:&dyn Fn([f64;2])->[f64;2],b:&mut Budget,c:
     }}
     Ok(())
 }
-fn materialize(source:&Value,actions:&[Action],frame:usize,selection:Option<&BTreeSet<usize>>,
-    b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
+fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selection:Option<&BTreeSet<usize>>,
+    max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
     let source_bytes=crate::native_program::value_bytes(source,b.max_bytes,0)?;
     b.reserve(source_bytes.checked_mul(2).ok_or("E_LIMIT: editable frame scratch")?)?;
     b.charge(source_bytes.div_ceil(16),c)?;
     let mut value=source.clone();
-    for action in actions{
-        b.charge(1,c)?;
-        let p=sample(action,frame);if p==REST{continue;}
-        let layer=&mut value["layers"][action.layer];
-        let alpha=layer.get("opacity").map(number).transpose()?.unwrap_or(1.);
-        layer["opacity"]=json!(alpha*p.opacity);
-        if (p.x,p.y,p.angle)==(0.,0.,0.){continue;}
-        let (s,co)=p.angle.rem_euclid(360.).to_radians().sin_cos();let [cx,cy]=action.pivot;
-        let apply=|[x,y]:[f64;2]|[co*(x-cx)-s*(y-cy)+cx+p.x,s*(x-cx)+co*(y-cy)+cy+p.y];
+    b.reserve((actions.len()as u64+motions.len()as u64).checked_mul(192).ok_or("E_LIMIT: vector channel groups")?)?;
+    let mut layers=BTreeMap::<usize,(Option<&Action>,Vec<&Motion>)>::new();
+    for action in actions{b.charge(1,c)?;layers.entry(action.layer).or_default().0=Some(action);}
+    for motion in motions{b.charge(1,c)?;layers.entry(motion.layer).or_default().1.push(motion);}
+    for (index,(action,drivers)) in layers{
+        b.charge(drivers.len()as u64+1,c)?;
+        let mut affine=Affine::authored(action,frame);
+        let mut displacement_bound=action.map_or(0.,|a|{let p=sample(a,frame);p.x.hypot(p.y)});
+        for motion in drivers{
+            if !motion.opacity{let [x,y]=motion.samples[frame];displacement_bound+=x.hypot(y)*motion.influence.extent();}
+            affine.overlay(motion,frame);
+        }
+        if displacement_bound>max_shift||!affine.det().is_finite()||affine.det()<=1e-10{
+            return Err("E_SCOPE: composed K06 vector displacement or actual painted-patch orientation exceeded its admitted domain".into());}
+        let layer=&mut value["layers"][index];
+        if affine.opacity!=1.{
+            let alpha=layer.get("opacity").map(number).transpose()?.unwrap_or(1.);
+            layer["opacity"]=json!(alpha*affine.opacity);
+        }
+        if affine.matrix==[[1.,0.],[0.,1.]]&&affine.shift==[0.,0.]{continue;}
+        let apply=|point:[f64;2]|->Result<[f64;2]>{
+            let result=affine.point(point);
+            if (result[0]-point[0]).hypot(result[1]-point[1])>max_shift*(1.+8.*f64::EPSILON){
+                return Err("E_SCOPE: actual editable control motion exceeds the signed pixel envelope".into());
+            }Ok(result)
+        };
         for field in ["regions","paths"]{if let Some(parts)=layer.get_mut(field){
             for part in parts.as_array_mut().ok_or("E_TYPE: animated vector elements")?{transform(part,&apply,b,c)?;}
         }}
@@ -104,21 +251,21 @@ fn materialize(source:&Value,actions:&[Action],frame:usize,selection:Option<&BTr
     Ok(pixels)
 }
 
-fn render(source:&Value,actions:&[Action],frame:usize,selection:Option<&BTreeSet<usize>>,
-    b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
-    let image=b.with_live_scope(|b|materialize(source,actions,frame,selection,b,c))?;
+fn render(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selection:Option<&BTreeSet<usize>>,
+    max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
+    let image=b.with_live_scope(|b|materialize(source,actions,motions,frame,selection,max_shift,b,c))?;
     b.reserve((image.as_raw().capacity()as u64).checked_add(128).ok_or("E_LIMIT: retained vector sample")?)?;
     Ok(image)
 }
 
-fn verify_unaffected(source:&Value,old:&[Action],current:&[Action],edited:&BTreeSet<usize>,frame:usize,
-    observed:&image::RgbaImage,reference:&str,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+fn verify_unaffected(source:&Value,old:&[Action],current:&[Action],motions:&[Motion],edited:&BTreeSet<usize>,
+    frame:usize,observed:&image::RgbaImage,reference:&str,max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     // Reopen the saved laws on the exact same original. Independently observe
     // paint support by masking out all other source vector paths before
     // compositing. Old and new silhouettes separately retain antialiasing.
-    let previous=render(source,old,frame,None,b,c)?;
-    let left=render(source,old,frame,Some(edited),b,c)?;
-    let right=render(source,current,frame,Some(edited),b,c)?;
+    let previous=render(source,old,motions,frame,None,max_shift,b,c)?;
+    let left=render(source,old,motions,frame,Some(edited),max_shift,b,c)?;
+    let right=render(source,current,motions,frame,Some(edited),max_shift,b,c)?;
     let mut sha=Sha256::new();let mut unselected=0;
     for (index,bytes) in previous.as_raw().chunks(16*1024).enumerate(){
         b.charge((bytes.len()as u64).checked_mul(4).ok_or("E_LIMIT: vector protected observation work")?,c)?;
@@ -158,10 +305,11 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         if !ids.insert(id){return Err("E_IDENTITY: duplicate editable E01 layer".into());}
     }
     let max_actions=usize_value(&program["maximumActions"])?;
-    let steps=input["actions"].as_array().filter(|a|!a.is_empty()&&a.len()<=max_actions)
-        .ok_or("E_LIMIT: vector action population")?;
+    let motions=clip_motion(&input["motion"],layers,frames,max_actions,max_shift,b,c)?;
+    let steps=input["actions"].as_array().filter(|a|a.len()<=max_actions&&(!a.is_empty()||!motions.is_empty()))
+        .ok_or("E_LIMIT: vector action or compatible clipped Motion population")?;
     let prior=if input["previous"].is_null(){None}else{
-        Some(input["previous"]["timeline"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=max_actions)
+        Some(input["previous"]["timeline"].as_array().filter(|rows|rows.len()<=max_actions)
             .ok_or("E_LIMIT: exact saved vector action population")?)
     };
     b.reserve((steps.len() as u64+prior.map_or(0,|p|p.len()as u64)).checked_mul(4096).ok_or("E_LIMIT: vector action memory")?)?;
@@ -185,7 +333,12 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         if !(start<reach&&reach<=release&&release<end&&end<=frames)||target==REST&&terminal==REST{
             return Err("E_SCOPE: ordered nonempty authored reach, release and return interval".into());
         }
-        let pivot=if let Some(value)=row.get(if previous {"pivotPx"} else {"pivot"}){pair(value)?}else if target.angle==0.&&terminal.angle==0.{[0.,0.]}else{
+        let pivot=if let Some(value)=row.get(if previous {"pivotPx"} else {"pivot"}){pair(value)?}else if target.angle==0.&&terminal.angle==0.{[0.,0.]}else
+        if !layer["motionAnchors"].is_null(){
+            // Reuse the same actual signed editable coordinate as the weighted
+            // K06 chart; typed attachment and inferred start may not diverge.
+            chart_influence(layer,&json!([[0.,0.],[1.,1.]]),b,c)?.origin
+        }else{
             let anchor=["regions","paths"].into_iter().flat_map(|field|layer[field].as_array().into_iter().flatten())
                 .find_map(|part|part["commands"].as_array().and_then(|rows|rows.first())
                     .filter(|command|command["op"]=="move").map(|command|&command["point"]))
@@ -200,12 +353,23 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         output.insert(index,(action,normalized));
     }Ok(output)};
     let proposed=parse(steps,false,b)?;
+    if prior.is_some()&&proposed.is_empty(){return Err("E_SCOPE: a saved vector revision requires an actual selected layer change".into());}
     let edited=proposed.keys().copied().collect::<BTreeSet<_>>();
     let mut combined=if let Some(rows)=prior{parse(rows,true,b)?}else{BTreeMap::new()};
     let old=combined.values().map(|(action,_)|*action).collect::<Vec<_>>();
     combined.extend(proposed);
     if combined.len()>max_actions{return Err("E_LIMIT: combined editable vector actions".into());}
     let (actions,timeline):(Vec<_>,Vec<_>)=combined.into_values().unzip();
+    if motions.len().checked_add(actions.len()).is_none_or(|n|n>max_actions){
+        return Err("E_LIMIT: aggregate clipped and authored vector law incidence".into());}
+    for field in &motions{
+        b.charge(motions.len()as u64+actions.len()as u64,c)?;
+        let overlap=motions.iter().filter(|m|m.layer==field.layer&&m.opacity==field.opacity).count()>1||
+            actions.iter().chain(old.iter()).any(|a|a.layer==field.layer&&if field.opacity{
+                a.target.opacity!=1.||a.terminal.opacity!=1.
+            }else{(a.target.x,a.target.y,a.target.angle)!=(0.,0.,0.)||(a.terminal.x,a.terminal.y,a.terminal.angle)!=(0.,0.,0.)});
+        if overlap&&!field.composable{return Err("E_CONFLICT: an exclusive clipped vector law overlaps another authored or clipped law".into());}
+    }
     let old_render=&input["previous"]["render"];
     if prior.is_some()&&(old_render["digestCodec"]!="raw-straight-rgba8-row-major-sha256"||
         old_render["nativeRasterDigests"].as_array().is_none_or(|rows|rows.len()!=frames)||
@@ -220,7 +384,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     let mut hashes=Vec::<String>::new();let mut protected_frames=0;let mut protected_pixels=0_u64;
     for k in 0..=frames{
         let observed=b.with_live_scope(|b|{
-            let image=render(source,&actions,k,None,b,c)?;
+            let image=render(source,&actions,&motions,k,None,max_shift,b,c)?;
             let nbytes=image.as_raw().len();
             if nbytes!=area*4{return Err("E_INTEGRITY: actual vector renderer extent".into());}
             let mut sha=Sha256::new();
@@ -241,7 +405,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                 if expected!=hash{return Err("E_INTEGRITY: selective vector revision changed unaffected native pixels".into());}
                 Ok((hash,true,area))
             }else{
-                let count=verify_unaffected(source,&old,&actions,&edited,k,&image,expected,b,c)?;
+                let count=verify_unaffected(source,&old,&actions,&motions,&edited,k,&image,expected,max_shift,b,c)?;
                 Ok((hash,false,count))
             }
         })?;
@@ -250,13 +414,15 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         hashes.push(observed.0);
     }
     let terminal=hashes.pop().ok_or("E_INVARIANT: vector terminal observation")?;
-    let closed=hashes[0]==terminal&&actions.iter().all(|a|a.terminal==REST);
+    let motion_closed=motions.iter().all(|motion|motion.closed);
+    let closed=hashes[0]==terminal&&actions.iter().all(|a|a.terminal==REST)&&motion_closed;
     b.charge(samples as u64,c)?;
     let media=Value::Array(media);
     let mut result=json!({"media":{"shape":[1,4,frames,h,w]},"timeline":timeline,
         "observation":{"closed":closed,"nativeRasterDigests":hashes,"terminalRasterDigest":terminal,
             "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending","width":w,"height":h,
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
+            "actualK06ClippedFields":motions.len(),"exactClippedValueAndDerivativeSeam":motion_closed,
             "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
             "protectedPixelSamplesExactlyRechecked":protected_pixels}});
     result["media"]["values"]=media;Ok(result)
@@ -296,6 +462,29 @@ mod future {
         assert_eq!(image["observation"]["closed"],true);
         assert_eq!(image["observation"]["terminalRasterDigest"],image["observation"]["nativeRasterDigests"][0]);
         assert_eq!(u["source"]["layers"][0]["regions"][0]["commands"][2]["control2"],json!([6,7]));
+        Ok(())
+    }
+
+    #[test]
+    fn clipped_weighted_vector_field_moves_the_distal_curve_and_keeps_the_exact_attachment() -> Result<()> {
+        let (mut source,program)=vector_fixture();
+        source["layers"][0]["motionAnchors"]=json!({
+            "attachment":{"command":0,"coordinate":"point"},
+            "distal":{"command":1,"coordinate":"point"}});
+        let field=json!({"layer":"moving-ink","effect":"displacement","composition":"additive",
+            "weightKnots":[[0.,0.],[1.,1.]],"periodChoice":{"valid":true},
+            "samples":[{"value":[0.,0.],"derivative":[4.,0.]},{"value":[5.,0.],"derivative":[0.,0.]},
+                {"value":[0.,0.],"derivative":[-4.,0.]},{"value":[-1.,0.],"derivative":[0.,0.]},
+                {"value":[0.,0.],"derivative":[4.,0.]}]});
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(16<<20,16<<20);
+        let motions=clip_motion(&json!([field]),source["layers"].as_array().ok_or("source layers")?,4,2,20.,&mut budget,&cancel)?;
+        let mut matrix=Affine::authored(None,1);matrix.overlay(&motions[0],1);
+        assert_eq!(matrix.point([1.,3.]),[1.,3.]);
+        assert_eq!(matrix.point([6.,3.]),[11.,3.]);
+        let output=run(&program,&json!({"source":source,"motion":[field],"actions":[]}),&mut budget,&cancel)?;
+        assert_eq!(output["observation"]["actualK06ClippedFields"],1);
+        assert_eq!(output["observation"]["closed"],true);
+        assert_ne!(output["observation"]["nativeRasterDigests"][0],output["observation"]["nativeRasterDigests"][1]);
         Ok(())
     }
 

@@ -78,10 +78,12 @@ def vector_controls(duration,maximum_shift):
 def vector_defaults(controls):
     return {row["id"]:row["default"] for row in controls} | {
         "instruction":"","drawingSource":None,"drawingObject":"","previousVectorAnimation":"","vectorLayer":1,
-        "vectorActions":[],"task":{},"selection":None,"nativeInputs":{}}
+        "vectorActions":[],"motionSources":[],"task":{},"selection":None,"nativeInputs":{}}
 
 
 def vector_program(namespace,plan,operations):
+    from .animation_vector_motion import vector_motion_functions
+    from ..knowledge_motion import _rational
     entries={role:operations[name] for role,name in plan["entries"].items()}
     handle=V("handle"); source=V("source")
     count=plan["extent"][0]
@@ -91,7 +93,6 @@ def vector_program(namespace,plan,operations):
     control=R(layer=G(I(),"/vectorLayer"),start=C(0),reach=C(max(1,count//4)),
         release=C(min(count-1,max(1,3*count//4))),end=C(count),target=fields,
         terminal=T(Q("eq",G(I(),"/vectorEnd"),C("hold")),fields,rest))
-    actions=G(I(),"/vectorActions")
     exact=G(I(),"/drawingObject",C(None))
     previous_id=G(I(),"/previousVectorAnimation")
     previous=V("previous")
@@ -103,6 +104,12 @@ def vector_program(namespace,plan,operations):
             G(previous_reply,"/records"),"exact-saved-vector-animation-construction-is-required"),C(0)),"/value"))
     prior_source=G(previous,"/sourcePin/object",C(None))
     wanted=T(Q("eq",exact,C("")),prior_source,exact)
+    clips=G(I(),"/motionSources")
+    drafted=G(I(),"/vectorActions")
+    no_authored_change=Both(*(c for name,value in (("vectorReachX",0),("vectorReachY",0),("vectorAngle",0),("vectorOpacity",100))
+        for c in (Q("ge",G(I(),"/"+name),C(value)),Q("le",G(I(),"/"+name),C(value)))))
+    motion_digest={"op":"digest","domain":"owned-E04-live-vector-Motion-set/1","value":V("motions")}
+    unbound_digest={"op":"digest","domain":"owned-E04-live-vector-Motion-set/1","value":C([])}
     source_reply=Call("vector.read",handle,wanted)
     body=L([
         ("handle",G(I(),"/drawingSource")),
@@ -115,20 +122,28 @@ def vector_program(namespace,plan,operations):
             G(V("result"),"/pin"),"direct-planar-read-must-return-the-exact-selected-retained-original-state")),
         ("delay",{"op":"rational","value":G(I(),"/duration"),"scale":C({"numerator":1,"denominator":count})}),
         ("durations",Map(Range(C(0),C(count)),V("delay"))),
+        ("times",Map(Range(C(0),C(count+1)),_rational(V("delay"),scale=V("item")))),
+        ("motions",Call("vector.motion.fields",clips,source,V("times"),_rational(G(I(),"/duration")))),
+        ("motionBinding",motion_digest),
         ("priorGeometry",T(Q("eq",previous,C(None)),C(None),Require(Both(
             Q("eq",G(previous,"/schema"),C("asterion.native-vector-animation-state/1")),
             Q("eq",G(previous,"/producer"),C(plan["operation"])),
-            Q("eq",G(previous,"/durations"),V("durations")),Q("eq",G(previous,"/sourcePin"),V("pin"))),
+            Q("eq",G(previous,"/durations"),V("durations")),Q("eq",G(previous,"/sourcePin"),V("pin")),
+            Q("eq",G(previous,"/motionBinding",unbound_digest),V("motionBinding"))),
             R(timeline=G(previous,"/vectorTimeline"),render=G(previous,"/rendererObservation")),
             "a-selective-vector-revision-must-retain-the-saved-source-geometry-and-frame-clock"))),
-        ("actions",T(Q("eq",Len(actions),C(0)),{"op":"array","items":[control]},actions)),
+        ("actions",T(Q("eq",Len(drafted),C(0)),T(Both(Q("gt",Len(clips),C(0)),no_authored_change),C([]),
+            {"op":"array","items":[control]}),drafted)),
         ("raster",G(native_invocation(namespace,entries["vector_raster"],R(source=source,actions=V("actions"),
-            previous=V("priorGeometry"))),"/result")),
+            previous=V("priorGeometry"),motion=V("motions"))),"/result")),
         ("playback",Call("animation.loop",G(I(),"/playback"),G(V("raster"),"/observation/closed"))),
         ("encoded",selected_export(namespace,entries,I(),G(V("raster"),"/media"),V("durations"),periodic=G(V("playback"),"/repeat"))),
         ("construction",R(schema=C("asterion.native-vector-animation-state/1"),sourcePin=V("pin"),
             sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),producer=C(plan["operation"]),
             revisedConstruction=T(Q("eq",previous,C(None)),C(None),previous_id),
+            motionBinding=V("motionBinding"),motionClips=Map(V("motions"),R(source=G(V("item"),"/source"),
+                driver=G(V("item"),"/driver"),layer=G(V("item"),"/layer"),period=G(V("item"),"/period"),
+                nativeLawDigest=G(V("item"),"/nativeLawDigest"))),
             vectorTimeline=G(V("raster"),"/timeline"),durations=V("durations"),playback=V("playback"),
             rendererObservation=G(V("raster"),"/observation"),empiricalAcceptance=C("pending"))),
     ],native_result("E04",namespace,plan,payload=R(native2D=C(True),vectorAnimation=C(True),vectorProducer=C(plan["operation"]),frameCount=C(count),
@@ -137,4 +152,4 @@ def vector_program(namespace,plan,operations):
         construction=V("construction"),encoded=V("encoded"),format_=G(V("encoded"),"/format"),medium="media:animation",
         acquisition_state=C("direct-native-construction")))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
-        "functions":{**uuid_functions(),**playback_functions(),**read_functions()},"body":body}
+        "functions":{**uuid_functions(),**playback_functions(),**read_functions(),**vector_motion_functions(plan["vector_motion_policy"])},"body":body}

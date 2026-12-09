@@ -429,11 +429,13 @@ class ExecutableNativeConstructor:
                                 "format":"png","frames":extent[0],"maximumPixels":math.prod(extent[1:]),
                                 "maximumActions":artwork["limits"]["drivers"],"maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
-                                "contract":contract(vector_kernel,["source","actions","previous"],["media","timeline","observation"],nullable=["previous"])})
+                                "contract":contract(vector_kernel,["source","actions","previous","motion"],["media","timeline","observation"],nullable=["previous"])})
                             plans.append({**plan,"operation":vector_operation,"kind":"native-vector-animation","entries":vector_entries,
-                                "input_defaults":vector_input_defaults,
+                                "input_defaults":vector_input_defaults,"vector_motion_policy":{
+                                    "limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
                                 "contract":contract(vector_operation,["seed","revision",*vector_input_defaults],vector_outputs,
                                     nullable=set(vector_input_defaults)-{"drawingSource"})})
+                            from ..knowledge_motion_samples import sample_contract as vector_motion_contract
                             assembly.object("production/planar-vector/"+label,"owned:production-interface",{
                                 "title":"Animate editable artwork","description":"Move chosen vector layers of an authorized saved drawing without flattening the original paths.",
                                 "actions":{"produce":{"operation":vector_operation,"mode":"creative"}},
@@ -441,7 +443,9 @@ class ExecutableNativeConstructor:
                                 "nativeVectorPrevious":True,
                                 "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
                                     "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True,
-                                    "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])}],
+                                    "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
+                                    {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                                    "requiredContract":vector_motion_contract(),"multiple":True,"required":False}],
                                 "parameterControls":vector_parameters,"inputDefaults":vector_input_defaults,
                                 "nativeStateRetained":True},role="executable.production")
                         phase_long=None
