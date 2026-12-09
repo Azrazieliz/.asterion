@@ -452,7 +452,7 @@ enum MovingReaction{
     Slip{per_newton:[Range;2],columns:[Vec<Range>;2],velocities:[Range;2],regime:&'static str},
     Stick([Vec<Range>;2]),
 }
-fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
+fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,cartesian_face_weights:Option<[Range;3]>,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingReaction>>{
     let mut basis=[[exact(0.);3];3];
     for (i,row) in model.frame.basis.iter().enumerate(){for (j,e) in row.iter().enumerate(){
@@ -472,7 +472,13 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
     let mut velocities=[exact(0.);2];
     b.reserve(bytes(n,2*std::mem::size_of::<Range>())?)?;
     let mut columns=[vec![exact(0.);n],vec![exact(0.);n]];
-    if let Some(displacement)=model.frame.world_anchor_increment{
+    if let Some(face)=model.frame.cartesian_face{
+        let Some(weights)=cartesian_face_weights else{return Ok(None);};
+        let Some((speeds,directions))=face.continuous(weights,state,n,program,b,c)?else{return Ok(None);};
+        velocities=speeds;
+        b.release(bytes(n,2*std::mem::size_of::<Range>())?);
+        columns=directions;
+    }else if let Some(displacement)=model.frame.world_anchor_increment{
         // The signed step law projects differences of world anchors. Its
         // continuous limit is T(t)·dr/dt, not d(T(t)·r(t))/dt. Test the same
         // virtual work, T(t)·∂r/∂q, without a fictitious frame-motion term.
@@ -513,6 +519,7 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,
     };
     let per_newton=unit.map(|s|exact(model.frame.coefficient).mul(s).neg());
     Ok(Some(MovingReaction::Slip{per_newton,columns,velocities,regime:if touches_zero{"moving-slide-or-boundary-stick-without-reversal"}
+        else if model.frame.cartesian_face.is_some(){"slide-on-current-original-finite-body-material-point"}
         else if model.frame.world_anchor_increment.is_some(){"slide-in-prescribed-world-anchor-transport"}
         else if model.frame.configuration_dependent{"slide-in-signed-holonomic-material-chart"}
         else{"slide-in-prescribed-moving-material-frame"}}))
@@ -711,7 +718,7 @@ impl Problem<'_,'_>{
             if let Some(moving)=&law.moving_tangent{
                 let active_rigid=law.compliance==0.&&(self.active.contains(&i)||nonlinear_rigid.contains_key(&i));
                 if (!active_rigid&&zero(loads[i]))||moving.frame.coefficient==0.{continue;}
-                let Some(observation)=moving_coulomb_chart(moving,&state,n,program,b,c)?else{
+                let Some(observation)=moving_coulomb_chart(moving,&state,n,seat.and_then(|s|s.cartesian_face_weights),program,b,c)?else{
                     return Ok(Local::early(Status::Unknown,gaps));
                 };
                 match observation{
@@ -1050,7 +1057,8 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
         let moving_frames=|configuration|problem.laws.iter().filter_map(|r|r.moving_tangent.as_ref()
             .filter(|model|model.frame.configuration_dependent==configuration).map(|model|
             json!({"constraint":r.id,"coefficient":model.frame.coefficient,"basisTolerance":model.frame.basis_tolerance,
-                "slipAndVirtualWork":if model.frame.world_anchor_increment.is_some(){"project-directed-world-anchor-velocity-and-coordinate-derivatives"}
+                 "slipAndVirtualWork":if model.frame.cartesian_face.is_some(){"current-original-finite-barycentric-point-without-chart-rate"}
+                    else if model.frame.world_anchor_increment.is_some(){"project-directed-world-anchor-velocity-and-coordinate-derivatives"}
                     else{"differentiate-signed-material-coordinates"}})))
             .collect::<Vec<_>>();
         let prescribed_frames=moving_frames(false);let holonomic_frames=moving_frames(true);
@@ -1169,6 +1177,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                         b.reserve(1536)?;
                         finite_cells.push(json!({"constraint":law.id,"actualTriangles":seat.pair,
                             "sourceParameter":seat.range,"kind":seat.kind,
+                            "actualReopenedFaceMaterialWeights":seat.cartesian_face_weights.map(|row|row.map(|v|[v.low,v.high])),
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,
@@ -2034,13 +2043,13 @@ pub(in crate::owned_mechanics) mod tests{
         let mut model=MovingTangent{frame,support:[vec![0],vec![]]};
         let state=State{coordinate:&|_|Ok(exact(2.)),velocity:&|_|Ok(exact(0.)),time:Some(exact(0.))};
         let policy=json!({"maximumExpressionNodes":128,"maximumExpressionDepth":32});
-        let Some(MovingReaction::Stick(columns))=moving_coulomb_chart(&model,&state,1,&policy,&mut b,&c).unwrap() else{
+        let Some(MovingReaction::Stick(columns))=moving_coulomb_chart(&model,&state,1,None,&policy,&mut b,&c).unwrap() else{
             panic!("a rotating basis is not a moving world anchor");
         };
         assert_eq!(columns[0][0].low,1.);
         assert!(zero(columns[1][0]));
         model.frame.world_anchor_increment=None;model.support[1]=vec![0];
-        let Some(MovingReaction::Slip{per_newton,..})=moving_coulomb_chart(&model,&state,1,&policy,&mut b,&c).unwrap() else{
+        let Some(MovingReaction::Slip{per_newton,..})=moving_coulomb_chart(&model,&state,1,None,&policy,&mut b,&c).unwrap() else{
             panic!("the distinct signed chart law differentiates its scalar");
         };
         assert!(per_newton[1].low>0.);

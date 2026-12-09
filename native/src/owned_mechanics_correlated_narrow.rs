@@ -129,6 +129,45 @@ impl<'a> Source<'a>{
         Ok(None)
     }
 
+    /// The supporting face uses one exact world-normal coordinate in
+    /// every source state. On the actual retained clock the focal corner
+    /// shares only that coordinate, not a fictitious fixed material point.
+    pub(super) fn cartesian_focal(&self,side:usize,vertex:usize,axis:usize,sign:f64,coordinates:usize,
+        state:&interval::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
+        use crate::native_geometry::exact_affine_enclosure;
+        let side0=side*3;
+        let face=(1-side)*3;
+        let point=side0+vertex;
+        let flat=|p:Values|p[face][axis]==p[face+1][axis]&&p[face][axis]==p[face+2][axis];
+        if !flat(self.constant)||self.terms.iter().any(|(_,p,_)|!flat(*p)){return Ok(None);}
+        let n=self.terms.len().checked_add(2).ok_or("E_LIMIT: exact moving focal sheet basis")?;
+        b.reserve(super::super::bytes(n,16)?.checked_add(super::super::bytes(coordinates,std::mem::size_of::<Range>())?)
+            .ok_or("E_LIMIT: exact focal sheet and native covector storage")?)?;
+        let mut k=vec![1.,-1.];let mut v=vec![self.constant[point][axis],self.constant[face][axis]];
+        k.try_reserve_exact(n-2)?;v.try_reserve_exact(n-2)?;
+        let mut gradient=vec![Range::exact(0.);coordinates];
+        for (term,basis,_) in &self.terms{
+            b.charge(24,c)?;
+            let [lo,hi]=exact_affine_enclosure(&[1.,-1.],&[basis[point][axis],basis[face][axis]],0.,b,c)?;
+            if lo==0.&&hi==0.{continue;}
+            let value=interval::evaluate(term,state,program,b,c)?;
+            if !value.defined||value.low!=value.high{return Ok(None);}
+            if value.low!=0.{
+                if lo!=hi{return Ok(None);}
+                k.push(lo);v.push(value.low);
+            }
+            let coefficient=Range::interval(lo,hi).mul(Range::exact(sign));
+            for (i,component) in gradient.iter_mut().enumerate(){
+                b.charge(6,c)?;
+                let (_,partial)=interval::evaluate_with_coordinate_partial(term,state,i,program,b,c)?;
+                *component=component.add(coefficient.mul(partial));
+                if !component.defined{return Ok(None);}
+            }
+        }
+        if exact_affine_enclosure(&k,&v,0.,b,c)?!=[0.,0.]{return Ok(None);}
+        Ok(Some(gradient))
+    }
+
     /// At an exact focal coincidence n·(p−q)=0 and its generalized
     /// derivative is n·(∂p−∂q). The term containing ∂n vanishes exactly.
     /// Differentiate the original shared subexpressions after cancelling
@@ -377,6 +416,19 @@ impl Cell{
         let bound=dot(normal,d).div(norm);
         if !bound.defined||bound.high<0.{return Ok(None);}
         Ok(Some(([0.,bound.high],minimum)))
+    }
+
+    pub(super) fn sliding_cartesian_barycentric(&self,side:usize,vertex:usize,axis:usize,sign:f64,b:&mut Budget,c:&AtomicBool)
+        ->Result<Option<[Range;3]>>{
+        b.charge(96,c)?;
+        let face=(1-side)*3;let point=side*3+vertex;
+        let a=self.delta[face][face+1];let z=self.delta[face][face+2];let p=self.delta[face][point];
+        let area=cross(a,z)[axis];
+        let oriented=area.mul(Range::exact(sign));
+        if !oriented.defined||oriented.low<=0.{return Ok(None);}
+        let beta=cross(p,z)[axis].div(area);let gamma=cross(a,p)[axis].div(area);
+        let row=[Range::exact(1.).sub(beta).sub(gamma),beta,gamma];
+        Ok(row.iter().all(|v|v.defined&&v.low>0.&&v.high<1.).then_some(row))
     }
 
     /// The touching vertex itself is tied to the exact authored point.

@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_continuous.rs"]mod continuous;
 #[path="owned_mechanics_collision.rs"]mod collision;
 #[path="owned_mechanics_friction.rs"]mod friction;
+#[path="owned_mechanics_cartesian_face_slide.rs"]mod cartesian_face_slide;
 #[path="owned_mechanics_reactions.rs"]mod reactions;
 #[path="owned_mechanics_centroidal_support.rs"]mod centroidal_support;
 #[path="owned_mechanics_rotation.rs"]pub(crate) mod rotation;

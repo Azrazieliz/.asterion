@@ -556,7 +556,9 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         "projectionActive":constraint.projection_active,
         "retainedGapInterpreted":constraint.projection_active,
         "friction":residual.friction.map(|value|json!({"multipliers":value.multiplier,"coneRadius":value.radius,"stationarity":value.stationarity,"complementarity":value.complementarity,"coneViolation":value.cone_violation,"maximumScaledResidual":value.maximum,"basisResidual":value.basis_residual,
-            "basisScope":if super::friction::uses_incremental_transport(&constraint.source["friction"]){
+             "basisScope":if super::cartesian_face_slide::uses(&constraint.source["friction"]){
+                "actual-current-face-point-weighted-material-increment-without-barycentric-gauge-motion"
+            }else if super::friction::uses_incremental_transport(&constraint.source["friction"]){
                 "actual-world-anchor-increment-projected-into-prescribed-end-tangent"}else{"actual-corrected-state"}}))})).collect::<Vec<_>>();
     let mut result=json!({"state":{"coordinates":selected.coordinates,"velocity":selected.velocity,"multipliers":selected.multipliers,"frictionMultipliers":selected.friction},"coordinateUnits":units,
         "converged":selected.converged&&force_converged&&continuous_converged&&mixed_continuous_converged,"residuals":residuals,"trace":selected.trace.iter().enumerate().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledResidual":maximum})).collect::<Vec<_>>(),

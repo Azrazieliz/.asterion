@@ -59,7 +59,11 @@ def mechanical_schema(limits):
         object_schema({"schema":{"const":"asterion.native-material-virtual-work-frame/1"},
             "transport":{"const":"differentiate-signed-material-coordinates"},"id":label}),
         object_schema({"schema":{"const":"asterion.native-prescribed-incremental-friction-frame/1"},
-            "transport":{"const":"project-actual-world-anchor-increment-into-prescribed-tangent"},"id":label})]}
+            "transport":{"const":"project-actual-world-anchor-increment-into-prescribed-tangent"},"id":label}),
+        object_schema({"schema":{"const":"asterion.native-moving-cartesian-face-material-coulomb/1"},
+            "transport":{"const":"reopen-actual-support-material-point"},"id":label,
+            "worldNormalAxis":{"enum":[0,1,2]},"worldNormalSign":{"enum":[-1,1]},
+            "parameterEvidence":arr(label,limits["evidence"],1)})]}
     friction=object_schema({"basis":{"const":"orthonormal-material-displacement"},"unit":label,"frame":friction_frame,
         "basisRoots":arr(arr(node,3,3),2,2),"normalRoots":arr(node,3,3),"displacementRoots":arr(node,3,3),"normalOffsetRoot":node,
         "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive,

@@ -252,7 +252,7 @@ fn point_of(support:&Support<'_>,state:&State<'_>,program:&Value,b:&mut Budget,c
 }
 fn check_finite_point(support:&Support<'_>,seat:&Value,pairs:&[Value],phase:Range,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     if seat["constraint"]!=support.id||!seat["combinedNormalReactionGroup"].is_null()||
-        !matches!(seat["kind"].as_str(),Some("exact-vertex-on-open-face"|"exact-vertex-on-open-face-reduced-over-retained-source-clock"|"exact-isolated-material-corner")){
+        !matches!(seat["kind"].as_str(),Some("exact-vertex-on-open-face"|"exact-vertex-on-open-face-reduced-over-retained-source-clock"|"exact-isolated-material-corner"|"exact-sliding-vertex-on-moving-cartesian-material-face")){
         return Ok(false);
     }
     let pair_key=[support.first.array_index.min(support.second.array_index),support.first.array_index.max(support.second.array_index)];

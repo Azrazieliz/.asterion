@@ -63,6 +63,16 @@ fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Bu
 }
 
 pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geometry:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if super::cartesian_face_slide::uses(source){
+        if program["frictionSolve"]["allowMovingCartesianFaceTransport"]!=true||program["warmStart"]==true||
+            program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]!=true||
+            !independently_admits_boundary(constraint,geometry,b,c)?{
+            return Err("E_SCOPE: changing finite Cartesian body point requires signed support clocks and no warm-started tangent state".into());
+        }
+        let feature=super::cartesian_face_slide::Feature::read(source)?;
+        if feature.is_none(){return Err("E_BINDING: actual signed moving body-face transport".into());}
+        return Ok(());
+    }
     if !uses_incremental_transport(source){return Ok(());}
     let frame=&source["frame"];
     let actual_binding=if uses_edge_cross_binding(constraint){
@@ -152,7 +162,11 @@ fn data<'a>(source:&'a Value,normal:&Value,dt:f64)->Result<(&'a[Value],f64,f64,f
 pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64;2],state:expression::State<'_>,start:expression::State<'_>,mass:&metric::Metric,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Update>{
     let(expressions,coefficient,alpha,_,_)=data(source,normal,dt)?;basis(source,normal,state,program,b,c)?;let radius=coefficient*normal_multiplier;
     if radius<0.||!radius.is_finite()||old.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual Coulomb cone radius or retained multiplier".into());}
-    let row=|i,b:&mut Budget|if uses_incremental_transport(source){
+    let feature=super::cartesian_face_slide::Feature::read(source)?;
+    let row=|i,b:&mut Budget|if let Some(feature)=feature{
+        if radius==0.&&old==[0.;2]{Ok((0.,Vec::new()))}
+        else{feature.incremental(i,state,start,true,program,b,c)}
+    }else if uses_incremental_transport(source){
         incremental_row(source,i,state,start,true,program,b,c)
     }else{expression::position_gradient(&expressions[i],state,1./dt,program,b,c)};
     let (a,g0)=row(0,b)?;let(z,g1)=row(1,b)?;
@@ -191,7 +205,11 @@ pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64
 pub(super) fn residual(source:&Value,normal:&Value,normal_multiplier:f64,multiplier:[f64;2],state:expression::State<'_>,start:expression::State<'_>,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Residual>{
     let(expressions,coefficient,alpha,scale,multiplier_scale)=data(source,normal,dt)?;let basis_residual=basis(source,normal,state,program,b,c)?;let radius=coefficient*normal_multiplier;let magnitude=norm(multiplier);
     if !radius.is_finite()||!magnitude.is_finite()||radius<0.{return Err("E_NUMERIC: actual friction verification extent".into());}
-    let row=|i,b:&mut Budget|if uses_incremental_transport(source){
+    let feature=super::cartesian_face_slide::Feature::read(source)?;
+    let row=|i,b:&mut Budget|if let Some(feature)=feature{
+        if radius==0.&&multiplier==[0.;2]{Ok(0.)}
+        else{Ok(feature.incremental(i,state,start,false,program,b,c)?.0)}
+    }else if uses_incremental_transport(source){
         Ok(incremental_row(source,i,state,start,false,program,b,c)?.0)
     }else{expression::scalar(&expressions[i],state,program,b,c)};
     let actual=[row(0,b)?+alpha*multiplier[0],row(1,b)?+alpha*multiplier[1]];
@@ -322,7 +340,7 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
 pub(super) fn fixed_affine_friction_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([&'a Value;2],f64,f64)>>{
     use super::interval::Range;
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
-    if uses_incremental_transport(law){return Ok(None);}
+    if uses_incremental_transport(law)||super::cartesian_face_slide::uses(law){return Ok(None);}
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
         ||law.get("frame").is_none_or(|v|v.as_str().is_none_or(str::is_empty)&&v.as_object().is_none_or(serde_json::Map::is_empty)){
@@ -371,11 +389,13 @@ pub(super) struct MovingMaterialFrame<'a>{
     pub basis:[&'a [Value];3],pub displacement:[&'a Value;2],pub coefficient:f64,pub basis_tolerance:f64,
     pub configuration_dependent:bool,
     pub world_anchor_increment:Option<&'a [Value]>,
+    pub cartesian_face:Option<super::cartesian_face_slide::Feature<'a>>,
 }
 pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geometry:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingMaterialFrame<'a>>>{
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
     let projected_increment=uses_incremental_transport(law);
-    if projected_increment{
+    let cartesian_face=super::cartesian_face_slide::Feature::read(law)?;
+    if projected_increment||cartesian_face.is_some(){
         let Some(geometry)=geometry else{return Ok(None);};
         admit_incremental_transport(constraint,law,geometry,program,b,c)?;
     }
@@ -416,9 +436,9 @@ pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geome
         let Some(term)=walk(entry,limits,0,&mut nodes,b,c)?else{return Ok(None);};
         dependencies|=term;
     }
-    if dependencies==0&&!projected_increment{return Ok(None);}
+    if dependencies==0&&!projected_increment&&cartesian_face.is_none(){return Ok(None);}
     let configuration_dependent=dependencies&2!=0;
-    if configuration_dependent{
+    if configuration_dependent&&cartesian_face.is_none(){
         let frame=&law["frame"];
         if frame["schema"]!="asterion.native-material-virtual-work-frame/1"||
             frame["transport"]!="differentiate-signed-material-coordinates"||
@@ -436,7 +456,8 @@ pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geome
     if coefficient<0.||basis_tolerance<0.||basis_tolerance>=1.{
         return Err("E_TYPE: actual prescribed material friction units and basis tolerance".into());
     }
-    Ok(Some(MovingMaterialFrame{basis,displacement:[&equations[0],&equations[1]],coefficient,basis_tolerance,configuration_dependent,world_anchor_increment:projected_increment.then_some(displacement.as_slice())}))
+    Ok(Some(MovingMaterialFrame{basis,displacement:[&equations[0],&equations[1]],coefficient,basis_tolerance,configuration_dependent:configuration_dependent||cartesian_face.is_some(),
+        world_anchor_increment:projected_increment.then_some(displacement.as_slice()),cartesian_face}))
 }
 
 pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
