@@ -166,9 +166,11 @@ impl RayWitness{
 }
 struct Votes{
     counts:[usize;4],seen_cells:[usize;2],cells:Vec<[usize;2]>,example:[Option<RayWitness>;2],
+    possible_cells:Option<Vec<[bool;2]>>,unlocalized:[bool;2],
 }
 impl Votes{
-    fn new(total:usize)->Self{Self{counts:[0;4],seen_cells:[0;2],cells:vec![[0;2];2*total],example:[None,None]}}
+    fn new(total:usize,track_partial:bool)->Self{Self{counts:[0;4],seen_cells:[0;2],cells:vec![[0;2];2*total],example:[None,None],
+        possible_cells:track_partial.then(||vec![[false;2];2*total]),unlocalized:[false;2]}}
 }
 #[derive(Clone,Copy)]
 struct BareRay{source_face:usize,bare:PointInterval}
@@ -213,7 +215,9 @@ impl FaceDecision{
                 b.charge(32,c)?;
                 for role in [BODY,EQUIPMENT]{
                     let seen=vote.cells[cell][role];
-                    if seen!=0{ledger[cell].observed[role]|=source;}
+                    if seen!=0||vote.unlocalized[role]||vote.possible_cells.as_ref().is_some_and(|p|p[cell][role]){
+                        ledger[cell].observed[role]|=source;
+                    }
                     if seen>=s.floor{ledger[cell].qualified[role][usize::from(heldout)]|=source;}
                 }
             }
@@ -288,15 +292,17 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                     b.reserve(u64::try_from(cells)?.checked_mul(48).and_then(|v|v.checked_add(512))
                         .ok_or("E_LIMIT: actual per-facet coverage and differentiation evidence")?)?;
                 }
-                let vote=votes.entry(hit.face).or_insert_with(||Votes::new(cells));
+                let vote=votes.entry(hit.face).or_insert_with(||Votes::new(cells,s.partial_subfacets.is_some()));
                 vote.counts[hypothesis]+=1;
                 if hypothesis==BODY||hypothesis==EQUIPMENT{
-                    let Some((weights,localization))=barycentric_localization(hit)else{continue;};
+                    let Some((weights,localization))=barycentric_localization(hit)else{vote.unlocalized[hypothesis]=true;continue;};
                     if let Some(cell)=coverage_cell(weights,localization,s.cells){
                         if vote.cells[cell][hypothesis]<s.floor{
                             vote.cells[cell][hypothesis]+=1;
                             if vote.cells[cell][hypothesis]==s.floor{vote.seen_cells[hypothesis]+=1;}
                         }
+                    }else if let Some(possible)=&mut vote.possible_cells{
+                        subfacets::guard_possible_opposite_cells(weights,localization,s.cells,hypothesis,possible,b,c)?;
                     }
                     if vote.example[hypothesis].is_none(){
                         vote.example[hypothesis]=Some(RayWitness{pixel:[ray.x,y],barycentric:weights,localization,
@@ -569,7 +575,7 @@ mod tests{
         let cells=all_subcells(s.cells).collect::<Vec<_>>();
         assert_eq!(cells.len(),4);
         for heldout in [false,true]{for batch in 0..2{
-            let mut vote=Votes::new(4);vote.counts[EQUIPMENT]=4;
+            let mut vote=Votes::new(4,false);vote.counts[EQUIPMENT]=4;
             for cell in cells.iter().skip(batch*2).take(2){vote.cells[*cell][EQUIPMENT]=s.floor;}
             vote.seen_cells[EQUIPMENT]=2;
             actual.accumulate(&vote,&s,heldout,0,&mut b,&c).unwrap();

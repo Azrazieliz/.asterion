@@ -14,6 +14,33 @@ impl CellWitness{
             self.qualified[role][0].count_ones()as usize>=s.min_fit&&self.qualified[role][1].count_ones()as usize>=s.min_check)
     }
 }
+// An observation that straddles a child boundary is never positive
+// evidence for either child. It can, however, contradict a role
+// assignment to any child it could have hit. Use a conservative
+// enclosing prism in the parent chart rather than choose a side.
+pub(super) fn guard_possible_opposite_cells(weights:Point,uncertainty:f64,n:usize,role:usize,cells:&mut [[bool;2]],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let scale=n as f64;
+    let [u,v,_]=weights.map(|w|w*scale);
+    let error=uncertainty*scale+scale*64.*f64::EPSILON;
+    let sum=u+v;
+    if !u.is_finite()||!v.is_finite()||!error.is_finite()||error<0.{return Err("E_EVIDENCE: finite original subfacet localization".into());}
+    let span=|x:f64|{
+        let lo=x-error;let hi=x+error;
+        if lo>scale||hi<0.{None}else{
+            Some(((lo.ceil()-1.).clamp(0.,scale-1.)as usize)..=(hi.floor().clamp(0.,scale-1.)as usize))
+        }
+    };
+    let (Some(x),Some(y))=(span(u),span(v))else{return Ok(());};
+    for i in x{for j in y.clone(){
+        b.charge(48,c)?;
+        if i+j>=n{continue;}
+        let at=2*(i*n+j);let diagonal=(i+j+1)as f64;
+        if sum-2.*error<=diagonal{cells[at][role]=true;}
+        if i+j+1<n&&sum+2.*error>=diagonal{cells[at+1][role]=true;}
+    }}
+    Ok(())
+}
 fn corners(id:usize,n:usize)->[Point;3]{
     let i=(id/2)/n;let j=(id/2)%n;
     let lattice=if id%2==0{[[i,j],[i+1,j],[i,j+1]]}
@@ -102,4 +129,13 @@ mod future_subfacet_fixtures{
         assert_eq!(measured_child(original,corners(1,2),&mut b,&c).unwrap(),
             Some([[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]]));
     }
+    #[test]
+    fn shared_diagonal_uncertainty_vetoes_both_incident_claims_but_never_adds_support(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        let mut cells=[[false;2];8];
+        guard_possible_opposite_cells([0.25,0.25,0.5],0.001,2,EQUIPMENT,&mut cells,&mut b,&c).unwrap();
+        assert!(cells[0][EQUIPMENT]&&cells[1][EQUIPMENT]);
+        assert!(!cells[2][EQUIPMENT]&&!cells[4][EQUIPMENT]);
+    }
+
 }

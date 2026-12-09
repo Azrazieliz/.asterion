@@ -3451,3 +3451,10 @@ unknowns side by side. No parent label, hidden shape, canonical
 mutation or compulsory joining of unsupported boundaries is claimed.
 Future source includes independent original fit/heldout depth
 captures with both roles in the actual same parent facet.
+
+Boundary-straddling first hits now veto any overlapping opposite
+membership claim without counting as positive support. The conservative
+parent-chart interval finds only intersecting local cells, not a
+whole-raster scan. A classed first hit with no reliably identifiable
+barycentric location cannot silently rule out that class elsewhere on
+its original mixed face. Future source covers a shared-diagonal veto.
