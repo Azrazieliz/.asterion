@@ -177,6 +177,13 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
         return Err("E_SCOPE: automatic finite features require the original signed distinct zero-offset face pair".into());
     }
     let material=corners(geometry,binding,b,c)?;
+    let rotating=super::super::cartesian_face_slide::impact_chart(law)?;
+    let original_world=std::array::from_fn(|i|std::array::from_fn(|axis|&material[i/3][i%3][axis]));
+    let proper=if let Some(chart)=rotating{
+        if also_edges{return Err("E_SCOPE: signed proper-carrier vertex-face impact uses its finite point proof; automatic edge impact is separately enrolled".into());}
+        Some(super::super::collision::admit_native_impact_carrier(original_world,chart,program,b,c)?)
+    }else{None};
+
     let mut selected:Option<Feature<'a>>=None;
     for corner in 0..3{
         let prefix=selected.as_ref().map_or(clock[1],|one|&one.clock);
@@ -185,11 +192,22 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
         // searching, then rebind exact finite barycentrics only after hit.
         let candidate=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
             b.reserve(98304)?;
-            let shift=displacement(material,corner,[1.,0.,0.],b,c)?;
-            let equation=gap(law,&shift,b,c)?;
             let origin=cycle::rational(clock[0])?;
-            let original=normalized_contact_polynomial(&equation,preview,acceleration,jerk,[clock[0],prefix],
-                origin,limits,plan,b,c)?;
+            let original=if let (Some(chart),Some(carrier))=(rotating,proper){
+                let focal=copy(carrier.locals[corner][chart.axis],b,c)?;
+                let sheet=copy(carrier.locals[3][chart.axis],b,c)?;
+                let equation=arithmetic("sub",if chart.sign>0.{vec![focal,sheet]}else{vec![sheet,focal]},b)?;
+                // Local projected gap is polynomial in the actual
+                // force-driven native trajectory even when its world
+                // normal and finite vertices carry transcendental rotation.
+                let mut nodes=0;
+                along_jets(&equation,preview,acceleration,jerk,[2,6],Some(origin),limits,plan.2,0,&mut nodes,b,c)?
+            }else{
+                let shift=displacement(material,corner,[1.,0.,0.],b,c)?;
+                let equation=gap(law,&shift,b,c)?;
+                normalized_contact_polynomial(&equation,preview,acceleration,jerk,[clock[0],prefix],origin,limits,plan,b,c)?
+            };
+            if degree(&original)>plan.2{return Err("E_SCOPE: actual proper-carrier source exceeds the granted exact local impact degree".into());}
             let mut search=original.clone();
             let start_order=search.iter().position(|v|v.sign()!=Sign::NoSign);
             let Some(start_order)=start_order else{return Ok(None);};
@@ -217,8 +235,9 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                     let (q,time)=native_exact_pose(preview,acceleration,jerk,clock[0],&at,b,c)?;
                     let zeros=vec![0.;q.len()];b.reserve(bytes(q.len(),8)?)?;
                     let state=super::super::expression::State{coordinates:&q,velocity:&zeros,time:Some(time)};
-                    let a=source_triangle(material[0],state,program,b,c)?;
-                    let z=source_triangle(material[1],state,program,b,c)?;
+                    let [a,z]=if let Some(chart)=rotating{
+                        super::super::rotating_face::exact_local_impact_pose(original_world,chart,state,program,b,c)?
+                    }else{[source_triangle(material[0],state,program,b,c)?,source_triangle(material[1],state,program,b,c)?]};
                     if let Some(bounds)=crate::native_geometry::exact_triangle_weights(a[corner],z,b,c)?
                         .filter(|weights|!also_edges||weights.iter().all(|w|w[1]>0.)){
                         if bounds.iter().any(|v|v[0]<=0.||v[0]!=v[1]){
@@ -231,7 +250,9 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                         let actual=rebound(source,geometry,material,corner,weights,b,c)?;
                         let witness=json!({"constraint":request["constraint"],"clock":at,"first":binding["first"],"second":binding["second"],
                             "actualFirstVertexCorner":corner,"actualSecondFaceWeights":weights,"strictFiniteFaceInterior":true,
-                            "frame":"original-world","sourceVerticesReopenedExactly":true,"earlierUnsupportedPlanePassesExcluded":true});
+                            "frame":if rotating.is_some(){"independently-proved-original-proper-carrier-reference"}else{"original-world"},
+                            "actualProperCarrierPreservesWorldMetric":rotating.is_some(),
+                            "sourceVerticesReopenedExactly":true,"earlierUnsupportedPlanePassesExcluded":true});
                         return Ok(Some(Feature{clock:at,request,constraint:actual,witness}));
                     }
                     // Lack of an interior point is not absence of all
@@ -371,6 +392,108 @@ pub(super) fn install(interval:&mut Value,incoming:&[Value],outgoing:&[Feature<'
 #[cfg(test)]
 mod future_owned_workflow {
     use super::*;
+
+    fn proper_carrier_impact_fixture(mismatched:bool)->(Value,Value){
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let c=|x:f64|json!({"op":"constant","value":x});
+        let time=json!({"op":"time"});
+        let q=json!({"op":"coordinate","index":0});
+        let angle=e("mul",vec![c(0.125),time.clone()]);
+        let sin=e("sin",vec![angle.clone()]);let cos=e("cos",vec![angle]);
+        let r=[[cos.clone(),c(0.),sin.clone()],[c(0.),c(1.),c(0.)],[e("neg",vec![sin]),c(0.),cos]];
+        let shift=[e("mul",vec![c(0.25),time.clone()]),c(0.),e("mul",vec![c(-0.125),time.clone()])];
+        let world=|local:[Value;3],other:bool|{
+            std::array::from_fn::<_,3,_>(|i|{
+                let mut row=(0..3).map(|j|e("mul",vec![r[i][j].clone(),local[j].clone()])).collect::<Vec<_>>();
+                row.push(if other&&i==0{e("add",vec![shift[i].clone(),c(0.125)])}else{shift[i].clone()});
+                e("add",row)
+            })
+        };
+        let a=[[c(0.53125),c(0.5),q.clone()],
+            [c(0.78125),c(0.5),e("add",vec![q.clone(),c(0.25)])],
+            [c(0.53125),c(0.75),e("add",vec![q,c(0.25)])]].map(|local|world(local,false));
+        let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(0.125),time])]),c(0.),c(0.)],
+            [c(0.),c(2.),c(0.)]].map(|local|world(local,mismatched));
+        let source=[json!({"component":"rigid-carried-body","triangle":0}),json!({"component":"deforming-carried-support","triangle":0})];
+        let positions=a.iter().chain(&z).enumerate().map(|(i,p)|json!({"id":i,"position":p,
+            "source":{"component":source[i/3]["component"],"vertex":i%3}})).collect::<Vec<_>>();
+        let anchor=[1.,0.,0.];
+        let average=|f:&[[Value;3];3],k:usize|e("add",(0..3).map(|i|e("mul",vec![c(anchor[i]),f[i][k].clone()])).collect());
+        let displacement=(0..3).map(|k|e("sub",vec![average(&a,k),average(&z,k)])).collect::<Vec<_>>();
+        let edge=|corner:usize,k:usize|e("sub",vec![z[corner][k].clone(),z[0][k].clone()]);
+        let crosses=(0..3).map(|i|{
+            let j=(i+1)%3;let k=(i+2)%3;
+            e("sub",vec![e("mul",vec![edge(1,j),edge(2,k)]),e("mul",vec![edge(1,k),edge(2,j)])])
+        }).collect::<Vec<_>>();
+        let norm=e("sqrt",vec![e("add",crosses.iter().map(|entry|e("mul",vec![entry.clone(),entry.clone()])).collect())]);
+        let normal=crosses.into_iter().map(|entry|e("div",vec![entry,norm.clone()])).collect::<Vec<_>>();
+        let basis=(0..2).map(|j|(0..3).map(|i|r[i][j].clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let dot=|axis:&[Value]|e("add",(0..3).map(|k|e("mul",vec![axis[k].clone(),displacement[k].clone()])).collect());
+        let law=json!({"id":"signed-rotating-surface","kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+            "expression":e("add",vec![dot(&normal),c(0.)]),"friction":{"coefficient":0.,"unit":"m",
+                "basis":"orthonormal-material-displacement","compliance":0.,"residualScale":1.,"multiplierScale":1.,
+                "normalVector":normal,"relativeDisplacement":displacement,"basisVectors":basis,
+                "normalOffset":c(0.),"expressions":[dot(&basis[0]),dot(&basis[1])],
+                "frame":{"schema":"asterion.native-proper-carrier-finite-impact/1","id":"signed-original-rotating-support",
+                    "localNormalAxis":2,"localNormalSign":1,"worldRotationAxis":1,"parameterEvidence":["signed original support pose and material"]},
+                "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":source[0],"second":source[1],
+                    "anchors":{"first":{"component":source[0]["component"],"triangle":0,"barycentric":anchor},
+                        "second":{"component":source[1]["component"],"triangle":0,"barycentric":anchor}}}}});
+        let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"constrained-step",
+            "maximumExpressionDepth":48,"maximumExpressionNodes":16384,"maximumIterations":8,"residualTolerance":1e-8,"warmStart":false,
+            "frictionSolve":{"basisTolerance":1e-7,"pivotTolerance":1e-9,"maximumIterations":32,"multiplierTolerance":1e-9},
+            "continuous":{"maximumIntervals":128,"maximumDepth":14,"minimumParameterWidth":0.00001,"scaledTolerance":1e-8,
+                "allowConstantForceBallisticDiscovery":true,"allowProperCarrierFiniteImpacts":true,"allowVariableContactNormalization":true,
+                "allowPolynomialContactDiscovery":true,"maximumImpactWorkResidualJoules":1e-7,
+                "automaticFiniteFaceFeatures":{"maximumPointFeatures":3,"maximumPlaneRoots":32},
+                "maximumContactIsolationCells":512,"maximumContactIsolationDepth":40,"maximumContactPolynomialDegree":6},
+            "collision":{"maximumVertices":6,"maximumTriangles":2,"maximumPairs":1,"maximumCoverageCells":4,
+                "leafTriangles":2,"maximumIntervals":128,"maximumDepth":14,"minimumParameterWidth":0.00001,"allowBoundSurfaceContact":true}});
+        let inputs=json!({"time":0.,"dt":1.25,"damping":0.,"trajectory":{"interpolation":"cubic-hermite"},
+            "clock":{"start":{"numerator":0,"denominator":1},"end":{"numerator":5,"denominator":4},"units":"s"},
+            "coordinateUnits":["m"],"forceUnits":["N"],"inverseMass":{"diagonal":[1.]},"forces":[-2.],
+            "state":{"coordinates":[1.],"velocity":[0.]},"constraints":[law],
+            "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+                "vertices":positions,"triangles":[{"id":0,"source":source[0],"vertices":[0,1,2],"thickness":0.},
+                    {"id":1,"source":source[1],"vertices":[3,4,5],"thickness":0.}],
+                "surfacePhysics":{"rigid-carried-body":{"domain":"surface"},"deforming-carried-support":{"domain":"surface"}}},
+            "discoverContactImpact":{"schema":"asterion.native-initial-frictionless-contact-impact/1",
+                "constraint":"signed-rotating-surface","restitution":1.,"maximumMomentumResidualNewtonSeconds":1e-7,
+                "maximumNormalSpeedResidualMetresPerSecond":1e-7}});
+        (program,inputs)
+    }
+
+    #[test]
+    fn actual_rotating_deforming_original_face_is_hit_under_force_at_an_unscheduled_key()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<32);
+        let (mut program,mut input)=proper_carrier_impact_fixture(false);
+        let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(direct["converged"],true);
+        let flights=direct["segmentFrames"].as_array().unwrap();
+        assert_eq!(flights.len(),2);
+        assert_eq!(flights[0]["integration"]["sourceClock"]["end"],json!({"numerator":1,"denominator":1}));
+        let nomination=&flights[0]["integration"]["independentlyReboundFiniteContactFeatures"][0];
+        assert_eq!(nomination["actualSecondFaceWeights"],json!([0.5,0.25,0.25]));
+        assert_eq!(nomination["actualProperCarrierPreservesWorldMetric"],true);
+        assert_eq!(flights[0]["state"]["velocity"],json!([-2.]));
+        let impact=&flights[1]["integration"]["initialContactImpact"];
+        assert_eq!(impact["finiteImpactMetricReference"],"exact-original-proper-carrier-local-metric");
+        assert_eq!(impact["exactOriginalFiniteSheetContact"],true);
+        assert!((impact["actualPostImpactVelocity"][0].as_f64().unwrap()-2.).abs()<1e-7);
+        assert_eq!(impact["workBalance"]["state"],"proved-to-signed-joule-tolerance");
+        assert!(flights.iter().all(|row|row["continuousVerification"]["geometry"]["state"]=="proved"));
+        assert!((direct["state"]["coordinates"][0].as_f64().unwrap()-0.4375).abs()<1e-7);
+        program["operation"]=json!("constrained-step-stage");
+        let stage=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(stage["state"],"yielded");
+        input["frontier"]=stage["frontier"].clone();
+        let done=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(done["state"],"completed");
+        assert_eq!(done["solution"]["segmentFrames"],direct["segmentFrames"]);
+        let (unshared,actual)=proper_carrier_impact_fixture(true);
+        assert!(super::super::super::execute(&unshared,&actual,&mut b,&c).is_err());
+        Ok(())
+    }
 
     fn source_fixture()->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});

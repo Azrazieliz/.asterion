@@ -250,3 +250,38 @@ impl<'a> Carrier<'a>{
         Ok(Some((normal,rate,independent,rotor)))
     }
 }
+
+// Caller supplies an exact authored key and a proved source state. Reopen
+// the mathematical original triangle pair from its actual proper pose
+// without approximating transcendental world positions to binary64
+// "exact" points. Proper rotation preserves incidence and metres.
+pub(super) fn exact_local_impact_pose(points:[[&Value;3];6],chart:Chart,phase:super::expression::State<'_>,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<[[[f64;3];3];2]>{
+    let binding=super::collision::admit_native_impact_carrier(points,chart,program,b,c)?;
+    let clock=phase.time.ok_or("E_CLOCK: actual located proper-carrier impact key")?;
+    let position=|i:usize|phase.coordinates.get(i).copied().map(Range::exact)
+        .ok_or_else(||"E_BINDING: actual exact rotating impact position".into());
+    let velocity=|i:usize|phase.velocity.get(i).copied().map(Range::exact)
+        .ok_or_else(||"E_BINDING: actual exact rotating impact velocity".into());
+    let state=State{coordinate:&position,velocity:&velocity,time:Some(Range::exact(clock))};
+    if binding.observe(chart,&state,b,c,program)?.is_none(){
+        return Err("E_UNIDENTIFIED: actual signed proper-carrier rotation rate unresolved at located finite impact".into());
+    }
+    let mut output=[[[0.;3];3];2];
+    for (i,world) in points.into_iter().enumerate(){
+        for axis in 0..3{
+            if !interval::evaluate(world[axis],&state,program,b,c)?.defined{
+                return Err("E_UNIDENTIFIED: original world contact position is undefined at the located finite carrier impact".into());
+            }
+            output[i/3][i%3][axis]=super::initial_impact::rest_position(binding.locals[i][axis],phase,true,program,b,c)?;
+        }
+    }
+    let [a,z,w]=output[1];
+    let i=(chart.axis+1)%3;let j=(chart.axis+2)%3;
+    let diff=|x:[f64;3],y:[f64;3],k:usize|Range::exact(x[k]).sub(Range::exact(y[k]));
+    let normal=diff(z,a,i).mul(diff(w,a,j)).sub(diff(z,a,j).mul(diff(w,a,i))).mul(Range::exact(chart.sign));
+    if !normal.defined||normal.low<=0.{
+        return Err("E_EVIDENCE: actual rotating triangle lost its signed proper local face orientation at impact".into());
+    }
+    Ok(output)
+}

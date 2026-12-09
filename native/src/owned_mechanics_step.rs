@@ -399,6 +399,26 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
                     material_normal_gap=feature.prepare_normal_gap(program,b,c)?;
                 }
             }
+            if let Some(chart)=super::cartesian_face_slide::impact_chart(law)?{
+                if !verify_continuous||finite.is_some()||declared!=0.||compliance!=0.||
+                    !super::friction::independently_admits_boundary(constraint,&inputs["collisionGeometry"],b,c)?{
+                    return Err("E_SCOPE: actual signed proper-carrier impact projection only on its independent verified flight".into());
+                }
+                let geometry=&inputs["collisionGeometry"];
+                let binding=&law["geometryBinding"];
+                let signed=binding["anchors"]["first"]["barycentric"].as_array().filter(|v|v.len()==3)
+                    .ok_or("E_BINDING: original proper-carrier focal weights")?;
+                let weights=[real(&signed[0])?,real(&signed[1])?,real(&signed[2])?];
+                let Some(corner)=weights.iter().position(|v|*v==1.)else{return Err("E_SCOPE: actual proper-carrier finite impact vertex".into());};
+                if weights.iter().enumerate().any(|(i,w)|i!=corner&&*w!=0.){
+                    return Err("E_SCOPE: actual proper-carrier finite impact focal incidence".into());
+                }
+                let original=super::affine_impact::original_signed_finite_corners(geometry,binding,b,c)?;
+                let world=std::array::from_fn(|i|std::array::from_fn(|axis|&original[i/3][i%3][axis]));
+                let carrier=super::collision::admit_native_impact_carrier(world,chart,program,b,c)?;
+                material_normal_gap=super::collision::prepare_fixed_normal_gap(carrier.locals[corner],
+                    [carrier.locals[3],carrier.locals[4],carrier.locals[5]],chart.direction(),program,b,c)?;
+            }
             terminal_friction::admits(constraint,inputs,program,b,c)?;
             if terminal_friction::uses(constraint)&&!verify_continuous{
                 return Err("E_SCOPE: measured terminal Coulomb cannot execute as an unverified periodic trial".into());

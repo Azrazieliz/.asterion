@@ -140,8 +140,17 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
         if binding["first"]["component"]==binding["second"]["component"]{
             return Err("E_SCOPE: initial impulse must bind distinct actual material components".into());
         }
-        let (first,radius_a)=impact_surface(&binding["first"],geometry,original,exact_clock,program,b,c)?;
-        let (second,radius_z)=impact_surface(&binding["second"],geometry,original,exact_clock,program,b,c)?;
+        let (first,second,radius_a,radius_z)=if let Some(chart)=super::cartesian_face_slide::impact_chart(&constraint["friction"])?{
+            if !exact_clock{return Err("E_CLOCK: actual proper-carrier finite impact needs a located exact source-clock key".into());}
+            let corners=super::affine_impact::original_signed_finite_corners(geometry,binding,b,c)?;
+            let points=std::array::from_fn(|i|std::array::from_fn(|axis|&corners[i/3][i%3][axis]));
+            let [first,second]=super::rotating_face::exact_local_impact_pose(points,chart,original,program,b,c)?;
+            (first,second,0.,0.)
+        }else{
+            let (first,radius_a)=impact_surface(&binding["first"],geometry,original,exact_clock,program,b,c)?;
+            let (second,radius_z)=impact_surface(&binding["second"],geometry,original,exact_clock,program,b,c)?;
+            (first,second,radius_a,radius_z)
+        };
         let anchors=[anchor(&binding["anchors"]["first"])?,anchor(&binding["anchors"]["second"])?];
         let exact_surface=exact_triangle_envelopes(first,second,[radius_a,radius_z],None,Some(anchors),b,c)?;
         let oriented=if let Some(edge)=super::edge_impact_binding::EdgeBinding::from_source(binding)?{
@@ -383,7 +392,10 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             }
             closing_proved|=approach.high<0.;
             dissipated=dissipated.add(approach.add(separation).mul(exact(0.5)).mul(exact(lambda)));
-            observations.push(json!({"signedConstraint":row.id,"restitution":row.restitution,"effectiveInverseMass":row.inverse_mass,
+            let metric_reference=if super::cartesian_face_slide::impact_chart(&row.constraint["friction"])?.is_some(){
+                "exact-original-proper-carrier-local-metric"
+            }else{"original-world"};
+            observations.push(json!({"signedConstraint":row.id,"finiteImpactMetricReference":metric_reference,"restitution":row.restitution,"effectiveInverseMass":row.inverse_mass,
                 "tangentLaw":if row.coulomb{"coulomb"}else{"frictionless"},
                 "impulseNewtonSeconds":lambda,"approachSpeed":[approach.low,approach.high],"separationSpeed":[separation.low,separation.high],
                 "normalSpeedResidual":[velocity_residual.low,velocity_residual.high],
