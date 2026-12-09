@@ -570,8 +570,12 @@ fn fuse_competing_charts(primary:&Value,charts:&[Value],supplemental:&Value,pair
                 let patch=surface_fusion::fuse_bank(&selected,&originals,&fit_ids,pairs,clouds,mapping,s,limits,near,band,frame,b,c)?;
                 let patch=if patch.is_some(){patch}else{
                     let (depth,cells)=limits.folded_qualification();
-                    folded::retain(&selected,&originals,&fit_ids,pairs,clouds,mapping,s,limits.worst_local_motion()*0.5,
-                        depth,cells,near,band,b,c)?
+                    let stripped=folded::extend(&selected,&originals,&fit_ids,pairs,clouds,mapping,s,limits.worst_local_motion()*0.5,
+                        depth,cells,near,band,b,c)?;
+                    if stripped.is_some(){stripped}else{
+                        folded::retain(&selected,&originals,&fit_ids,pairs,clouds,mapping,s,limits.worst_local_motion()*0.5,
+                            depth,cells,near,band,b,c)?
+                    }
                 };
                 Ok(patch.map(|mut p|{
                     p["checkedSurfaceFusion"]["originalFitLocators"]=Value::Array(locators);p
@@ -589,6 +593,10 @@ fn fuse_competing_charts(primary:&Value,charts:&[Value],supplemental:&Value,pair
         b.reserve(crate::native_program::value_bytes(patch,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
     }
     Ok(candidates)
+}
+
+pub(super) fn reopen_partial_fold(patch:&Value,originals:&[&Value],pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    folded::reopen_partial(patch,originals,pairs,b,c)
 }
 
 fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usize,mapping:&RegionMap,near:f64,band:usize,frame:&Value,

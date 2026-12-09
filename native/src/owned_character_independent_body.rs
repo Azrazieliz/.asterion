@@ -682,7 +682,7 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                     .ok_or("E_BINDING: every enrolled competing measured chart remains retained")?;
                 let locators=fusion["originalFitLocators"].as_array().filter(|v|v.len()==fits.len())
                     .ok_or("E_BINDING: exact local original chart locators for fused body piece")?;
-                let mut used=BTreeSet::new();
+                let mut used=BTreeSet::new();let mut resolved_originals=Vec::new();
                 for (i,(fit,locator)) in fits.iter().zip(locators).enumerate(){
                     b.charge(64,c)?;b.reserve(96)?;
                     let original=if i==0{
@@ -710,6 +710,7 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                             !=patch.get("priorEquippedRegionKey").unwrap_or(&patch["priorEquippedRegionSeedFace"]){
                         return Err("E_BINDING: reopened fusion proof does not identify the exact original regional charts in order".into());
                     }
+                    resolved_originals.push(original);
                 }
                 if bare["multiViewSupplement"]["state"]!="independently-checked-nonmatching-surface-fusion"
                     ||fusion["coobservedFitBankConnected"]!=true||fusion["unobservedFilled"]!=false||fusion["heldoutUsedForProposals"]!=false{
@@ -729,6 +730,9 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                                 .is_none_or(|r|r.len()!=fits.len()*(fits.len()-1)){
                             return Err("E_BINDING: actual original fold selection needs separate complete orientation and reciprocal evidence".into());
                         }
+                    }
+                    Some("asterion.character-checked-partial-folded-composition/1")=>{
+                        super::bare_counterpart::reopen_partial_fold(patch,&resolved_originals,s.pairs,b,c)?;
                     }
                     _=>return Err("E_BINDING: recognized independently checked source surface reconciliation".into()),
                 }
