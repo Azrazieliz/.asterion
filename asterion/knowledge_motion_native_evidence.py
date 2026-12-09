@@ -23,6 +23,10 @@ def motion_source_functions(namespace,plan,operations):
     if not {"geometry_decode","video_decode","json_decode","motion_observe"}<=entries.keys():
         fail("unavailable_motion_source_decoder","Native Motion acquisition needs its actual geometry, animation and prepared-measurement decoders")
     f=resource_functions()
+    angular=policy.get("angularSource")
+    if angular is not None:
+        from .knowledge_motion_native_angles import angle_source_functions
+        f.update(angle_source_functions(policy))
     define=lambda name,args,body:f.update({"motion.source."+name:{"parameters":args,"body":body}})
     call=lambda name,*args:Call("motion.source."+name,*args)
     define("root",["row"],L([("pin",G(V("row"),"/originalMotion")),
@@ -80,14 +84,40 @@ def motion_source_functions(namespace,plan,operations):
         incoming=T(cubic,At(G(V("channel"),"/samples"),tangent_index),C(None)),
         outgoing=T(cubic,At(G(V("channel"),"/samples"),Z("add",tangent_index,C(2))),C(None)),
         visible=Map(Range(C(0),G(V("channel"),"/sampleWidth")),C(True)),sigma=G(V("row"),"/measurementSigma"))
+    angles=G(V("pin"),"/angularChart",None)
+    fitted=V("curveSource")
+    angular_body=C(None)
+    if angular is not None:
+        angular_body=L([
+            ("selectedNode",At(G(V("decoded"),"/nodes"),G(V("channel"),"/target/node"))),
+            ("axis",Require(Both(Q("eq",Len(G(angles,"/axis")),C(3)),
+                Q("le",A("abs",A("sub",Call("style.dot",G(angles,"/axis"),G(angles,"/axis")),C(1.))),
+                    C(angular["maximumQuaternionNormError"]))),
+                Call("style.unit",G(angles,"/axis")),"actual angular Motion axis and original coordinate frame")),
+            ("rest",Call("motion.angle.source-quaternion",G(V("selectedNode"),"/rotation"))),
+            ("restInverse",List(*(A("neg",At(V("rest"),C(i))) for i in range(3)),At(V("rest"),C(3)))),
+            ("state",Require(Both(Q("eq",G(angles,"/schema"),C("asterion.native-original-hinge-angle-chart/1")),
+                Q("eq",G(V("channel"),"/target/path"),C("rotation")),Q("eq",G(V("channel"),"/sampleWidth"),C(4)),
+                Q("eq",G(angles,"/frame"),G(V("row"),"/frame")),
+                Q("eq",G(V("selectedNode"),"/index"),G(V("channel"),"/target/node")),
+                Q("in",G(V("row"),"/units"),C(["rad",["rad"]]))),
+                Fold(G(fitted,"/samples"),R(samples=C([]),last=C(None)),L([
+                    ("entry",Call("motion.angle.measure",V("axis"),V("restInverse"),V("sample"),V("acc")))],
+                    R(samples=Concat(G(V("acc"),"/samples"),List(G(V("entry"),"/sample"))),last=G(V("entry"),"/last"))),"sample"),
+                "only actual original quaternion rotation in the selected native radian chart is admissible")),
+        ],Merge(fitted,R(samples=G(V("state"),"/samples"),extraction=Merge(G(fitted,"/extraction"),R(
+            angularChart=angles,actualOriginalRestRotation=G(V("selectedNode"),"/rotation"),coordinateUnits=C("rad"),
+            originalQuaternionTangentsRebound=C(True))))))
     define("animation",["row","decoded"],L([("pin",G(V("row"),"/originalMotion")),("channel",channel)],
         Require(Both(Q("eq",G(V("channel"),"/target"),G(V("pin"),"/target")),
             Q("le",Len(G(V("channel"),"/times")),C(policy["maximumObservations"])),Q("gt",G(V("row"),"/measurementSigma"),C(0.0))),
-            Merge(V("row"),R(samples=Map(Range(C(0),Len(G(V("channel"),"/times"))),animation_sample,"index"),
+            L([("curveSource",Merge(V("row"),R(samples=Map(Range(C(0),Len(G(V("channel"),"/times"))),animation_sample,"index"),
                 representation=C("native-3d"),originalInterpolation=G(V("channel"),"/interpolation"),
                 sourceChannelPath=G(V("channel"),"/target/path"),
                 extraction=R(kind=C("actual-original-native-animation-accessors"),sourceRoot=G(V("pin"),"/sourceRoot"),
-                    sourceSha256=G(V("decoded"),"/sourceSha256"),target=G(V("channel"),"/target"),sourceValuesRecomputed=C(True)))),
+                    sourceSha256=G(V("decoded"),"/sourceSha256"),target=G(V("channel"),"/target"),sourceValuesRecomputed=C(True)))))],
+                T(Q("eq",angles,C(None)),fitted,Require(C(angular is not None),angular_body,
+                    "actual original hinge chart is outside this signed Motion reconstruction policy"))),
             "actual-native-animation-target-clock-and-measurement-resolution")))
 
     # Group all semantic selections on one admitted source and real track.

@@ -59,6 +59,13 @@ def reconstruction_policy(value, derivative):
         for field in ("maximumExpressionNodes","maximumExpressionDepth"):
             if type(numerics.get(field)) is not int or numerics[field]<=0:
                 fail("invalid_motion_acquisition","Source observer expression bounds must be positive",field=field)
+        angular=policy.get("angularSource")
+        if angular is not None:
+            names={"maximumQuaternionNormError","maximumPerpendicularQuaternion","maximumPerpendicularTangent","maximumUnaliasedAnglePerKnot"}
+            if (not isinstance(angular,dict) or set(angular)!=names or any(finite(angular[k])<=0 for k in names)
+                    or angular["maximumQuaternionNormError"]>=1. or angular["maximumPerpendicularQuaternion"]>=1.
+                    or angular["maximumUnaliasedAnglePerKnot"]>=3.141592653589793):
+                fail("invalid_motion_acquisition","Original angular Motion sources require bounded observable hinge charts")
         continuous=numerics["continuous"]
         if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"]<=0
                 or type(continuous.get("maximumDepth")) is not int or not 1<=continuous["maximumDepth"]<=53
