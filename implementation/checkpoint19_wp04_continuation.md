@@ -4082,3 +4082,14 @@ must be placed exactly once as an unskinned identity world root.
 The inspector releases parsed per-part buffers and drops the decoded
 catalog before constructing its separately retained triangle hierarchy.
 Future negative cases keep the mesh catalog but break scene bindings.
+
+### Retained body material reopens against the same exact geometry authority
+
+Direct fitting, original-chart transfer and retained material reopening
+now share the rig/body geometry digest. A chart prepared on a native
+rational domain binds the retained rational coordinates and proof,
+not just its binary64 display mesh. Existing non-rational body digests
+keep their original domain. The future fixture checks exact authority
+reopening and rejects altered rational evidence with unchanged
+display coordinates; pixel residuals still measure the presented
+geometry under the existing original-registration policy.

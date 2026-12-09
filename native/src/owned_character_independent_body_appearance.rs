@@ -178,14 +178,6 @@ fn compare(view:&View<'_>,native:&Geometry,eligible:&[bool],charts:&[Option<Char
     Ok(result)
 }
 
-fn body_shape(body:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let parts=body["components"].as_array().ok_or("E_INTEGRITY: independent body source geometry components")?;
-    let bytes=crate::native_program::value_bytes(&body["components"],b.max_bytes.saturating_sub(b.live_bytes),0)?;
-    b.reserve(bytes)?;
-    b.charge(bytes.div_ceil(16)+1,c)?;
-    Ok(json!({"frame":body["frame"],"units":body["units"],"components":parts.iter().map(|part|
-        json!({"id":part["id"],"vertices":part["vertices"],"triangles":part["triangles"]})).collect::<Vec<_>>()}))
-}
 fn field_digest(field:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     b.with_live_scope(|b|{
         let bytes=crate::native_program::value_bytes(field,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -281,10 +273,7 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
             ||retained_field["surfaceScope"]!="exact-registered-bare-body-diffuse"{
             return Err("E_SCOPE: retained K01 body material must bind exact Character form, bare configuration, registered pose and compatible diffuse calibration".into());
         }
-        let body_digest=b.with_live_scope(|b|{
-            let shape=body_shape(body,b,c)?;
-            digest("K01-measured-body-bind-geometry/v1",&shape,b,c)
-        })?;
+        let body_digest=super::body_rig::body_geometry_digest(body,b,c)?;
         if body_digest!=digest_pin(wanted_geometry)?||field_digest(retained_field,b,c)?!=digest_pin(wanted_field)?{
             return Err("E_INTEGRITY: exact retained field, matching incidence and assembled native body bytes must agree with their pins".into());
         }
@@ -511,10 +500,7 @@ pub(super) fn produce<'a>(composition:&Value,request:&'a Value,policy:&Value,mem
         field["bareConfigurationSha256"]=membership["bareConfigurationSha256"].clone();
         field["surfaceScope"]=json!("exact-registered-bare-body-diffuse");
         field["calibrationSha256"]=policy["calibrationSha256"].clone();
-        field["bodyGeometryDigest"]=json!(b.with_live_scope(|b|{
-            let shape=body_shape(body,b,c)?;
-            digest("K01-measured-body-bind-geometry/v1",&shape,b,c)
-        })?);
+        field["bodyGeometryDigest"]=json!(super::body_rig::body_geometry_digest(body,b,c)?);
         field["retainedFieldDigest"]=json!(field_digest(&field,b,c)?);
         let mut checked=transfer_exact(body,request,&field,policy,membership,occupied,near,b,c)?;
         if checked["supportedBodyFaces"].as_u64().unwrap_or(0)==0{
@@ -798,6 +784,25 @@ mod tests{
         let unresolved=invoke(&composition).unwrap();
         assert_eq!(unresolved["state"],"unresolved-no-independently-verified-exact-seam-for-appearance");
         assert_eq!(unresolved["unstitchedFallbackAutomaticallySubstituted"],false);
+    }
+
+    #[test]
+    fn retained_material_reopens_with_exact_rational_body_authority_not_only_display_vertices(){
+        let (mut body,mut request,mut policy,membership)=fixture(false,false,false);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<28);
+        let part=&mut body["components"][0];
+        let exact=part["vertices"].as_array().unwrap().iter().map(|raw|{
+            crate::native_geometry::RationalVertex::from_binary64(tuple::<3>(raw).unwrap(),&mut b,&c)
+                .unwrap().wire(&mut b,&c).unwrap()
+        }).collect::<Vec<_>>();
+        part["sourceAuthority"]=json!({"rationalRefinement":{"schema":"asterion.character-exact-rational-chart-refinement/1",
+            "exactVertices":exact,"maximumPortableProjectionErrorMetres":0.,"completeDirectedShellProof":true}});
+        let digest=super::super::body_rig::body_geometry_digest(&body,&mut b,&c).unwrap();
+        policy["bodyGeometryDigest"]=json!(digest);
+        request["bodyAppearanceBinding"]["retainedField"]["bodyGeometryDigest"]=json!(digest);
+        assert_eq!(run(&body,&request,&policy,&membership).unwrap()["supportedBodyFaces"],1);
+        body["components"][0]["sourceAuthority"]["rationalRefinement"]["exactVertices"][0]["denominator"]=json!("3");
+        assert!(run(&body,&request,&policy,&membership).unwrap_err().to_string().contains("assembled native body bytes"));
     }
 
     #[test]
