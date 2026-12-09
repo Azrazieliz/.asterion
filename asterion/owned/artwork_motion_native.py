@@ -927,11 +927,11 @@ def _raster_functions(functions, define, call, plan, policy):
                 Q("ge",G(V("stack"),"/coverage"),C(1.0)) if channels==3 else C(True)),
                 R(values=stack_values, layers=G(V("stack"),"/layers")), C(None))))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
-    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9"))
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9","/10"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
-    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith(("/8","/9"))
+    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith(("/8","/9","/10"))
     if isolated_backings:
-        subpixel_backing=material_policy["schema"].endswith(("/7","/8","/9"))
+        subpixel_backing=material_policy["schema"].endswith(("/7","/8","/9","/10"))
         # The lower layer is the immediately underlying actual moved region.
         # An independently measured patch is not a new guess from the flattened
         # completion, and its unsupported neighbouring pixels stay unresolved.
