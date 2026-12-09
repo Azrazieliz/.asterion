@@ -26,6 +26,10 @@ def _semantic_study_digest(value):
     return {"op":"digest","domain":"K01-retained-observed-semantic-surface-studies/v1","value":value}
 
 
+def _matched_body_digest(value):
+    return {"op":"digest","domain":"K01-retained-matched-rig-diffuse-attachment/v1","value":value}
+
+
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None, membership_rig=None, membership_appearance=None, namespace=None, population=False):
     request = I("/request")
     item = V("source")
@@ -284,6 +288,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             ("mixedSubregionDigest",T(Q("eq",V("mixedSubregions"),C(None)),C(None),_mixed_subregion_digest(V("mixedSubregions")))),
             ("attachedBody",G(V("hull"),"/representation/bodyEquipmentMembership/independentBodyRepresentation/actualLocallyAttachedMeasuredSurfaces",C(None))),
             ("attachedBodyDigest",T(Q("eq",V("attachedBody"),C(None)),C(None),_attached_body_digest(V("attachedBody")))),
+            ("matchedBody",G(V("hull"),"/representation/bodyEquipmentMembership/independentMatchedRigAndAppearanceBody",C(None))),
+            ("matchedBodyDigest",T(Q("eq",G(V("matchedBody"),"/state",C(None)),
+                C("native-measured-rig-and-diffuse-operate-on-the-same-attached-body")), _matched_body_digest(V("matchedBody")),C(None))),
             ("material",G(V("hull"),"/representation/regionalReflectance",C(None))),
             ("reflectanceCandidateDigest",T(Q("gt",G(V("material"),"/supportedRegions",C(0)),C(0)),
                 _reflectance_candidate_digest(G(V("hull"),"/representation")),C(None))),
@@ -291,7 +298,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),semanticBoundaries=V("semanticBoundaries"),
                 textureSamples=V("textureSamples"),studyBindings=V("studyBindings"),reflectanceCandidateDigest=V("reflectanceCandidateDigest"),
                 mixedSubregionCandidateDigest=V("mixedSubregionDigest"),measuredBodyAttachmentCandidateDigest=V("attachedBodyDigest"),
-                semanticSurfaceStudyCandidateDigest=V("semanticStudyDigest"))),
+                semanticSurfaceStudyCandidateDigest=V("semanticStudyDigest"),matchedRigAppearanceCandidateDigest=V("matchedBodyDigest"))),
             canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
@@ -464,6 +471,54 @@ def install_retained_semantic_studies(assembly, grant, semantic, maximum_faces, 
     assembly.program("character.surface.read-semantic-studies",program,
         ordinary_contract("character","surface-read-semantic-studies",["request"],
             ["state","regions","scope","source","receiverTrainingRequired","canonicalMutation"]))
+
+
+def install_retained_matched_body(assembly, grant, membership, authorized):
+    if grant is None:
+        return
+    if not isinstance(grant,dict) or grant.get("schema")!="asterion.character-retained-matched-rig-appearance/1":
+        fail("unscoped_character_matched_body","An independently acquired native rig and material needs its own exact retained grant")
+    body=(membership or {}).get("independentBody",{})
+    rig,appearance=body.get("rigBinding",{}),body.get("retainedAppearance",{})
+    if ("measuredAttachmentRegion" not in rig or rig.get("measuredAttachmentRegion")!=appearance.get("measuredAttachmentRegion")
+            or rig.get("bindingGeometryDigest")!=appearance.get("measuredAttachmentGeometrySha256")
+            or appearance.get("bodySurface")!="local-measured-attachment"):
+        fail("unscoped_character_matched_body","Retain the same separately enrolled body geometry, original rig and independently fitted material")
+    source=grant.get("candidate")
+    root,witness=grant.get("evidenceRoot"),grant.get("candidateDigest")
+    required=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    if (not isinstance(source,dict) or not isinstance(root,str) or root not in authorized
+            or not isinstance(witness,str) or len(witness)!=64 or any(c not in "0123456789abcdef" for c in witness)
+            or any(not isinstance(source.get(k),str) or not source[k] for k in required)
+            or source["revision"]=="self" or not source["object"].startswith(source["namespace"]+":")):
+        fail("unscoped_character_matched_body","Need an exact immutable authorized Character body candidate and native payload digest")
+    pin={k:source[k] for k in required+optional if source.get(k) is not None}
+    query={"op":"native.query","request":scoped_request(C(pin),operation=const("get"),kind=const("objects"),
+        id=C(pin["object"]),pointer=C("/payload/representation/bodyEquipmentMembership/independentMatchedRigAndAppearanceBody"))}
+    program=Program(L([
+        ("query",query),
+        ("candidate",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"actual-pinned-matched-native-Character-body"),C(0)),"/value")),
+        ("body",Require(Both(
+            Q("eq",G(V("candidate"),"/schema"),C("asterion.character-measured-native-rig-and-diffuse-binding/1")),
+            Q("eq",G(V("candidate"),"/state"),C("native-measured-rig-and-diffuse-operate-on-the-same-attached-body")),
+            Q("eq",G(V("candidate"),"/canonicalMutation"),C(False)),
+            Q("eq",G(V("candidate"),"/bindingGeometryDigest"),C(rig["bindingGeometryDigest"])),
+            Q("eq",G(V("candidate"),"/actualRigCatalogDigest"),C(rig["rigCatalogDigest"])),
+            Q("eq",G(V("candidate"),"/nativeRiggedAppearanceBody/characterForm"),C(membership["characterForm"])),
+            Q("eq",G(V("candidate"),"/nativeRiggedAppearanceBody/restPoseSha256"),C(membership["registeredPoseSha256"])),
+            Q("eq",_matched_body_digest(V("candidate")),C(witness))),
+            G(V("candidate"),"/nativeRiggedAppearanceBody"),"reopen-exact-observed-native-geometry-pose-and-diffuse-coefficients")),
+    ],R(state=C("retained-native-rig-and-diffuse-body"),nativeMesh=V("body"),
+        bindingGeometryDigest=G(V("candidate"),"/bindingGeometryDigest"),rigCatalogDigest=G(V("candidate"),"/actualRigCatalogDigest"),
+        supportedNativeFaces=G(V("candidate"),"/supportedNativeFaces"),unresolvedNativeFaces=G(V("candidate"),"/unresolvedNativeFaces"),
+        source=R(namespace=C(pin["namespace"]),revision=C(pin["revision"]),object=C(pin["object"]),
+            evidenceRoot=C(root),candidateDigest=C(witness)),receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+    assembly.program("character.surface.read-matched-rig-appearance",program,
+        ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
+            ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
+                "unresolvedNativeFaces","source","receiverTrainingRequired","canonicalMutation"]))
 
 
 def install_silhouette_hull(assembly, character, authorized):
@@ -783,6 +838,7 @@ def install_silhouette_hull(assembly, character, authorized):
     install_retained_mixed_subregions(assembly,source.get("retainedMeasuredBodyAttachments"),membership,authorized,body_attachment=True)
     install_retained_semantic_studies(assembly,source.get("retainedSemanticSurfaceStudies"),
         policy.get("appearance",{}).get("semanticRegions"),policy["maximumFaces"],authorized)
+    install_retained_matched_body(assembly,source.get("retainedMatchedRigAppearanceBody"),membership,authorized)
     enrolled_view=policy.get("appearance",{}).get("reflectance",{}).get("view")
     install_retained_reflectance_view(assembly,source.get("retainedReflectanceView"),
         {**enrolled_view,"maximumShellFaces":policy["maximumFaces"]} if enrolled_view is not None else None,authorized)

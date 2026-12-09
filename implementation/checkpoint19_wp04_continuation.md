@@ -4565,3 +4565,9 @@ oriented chart corners are rechecked before the compatible coefficients
 are assigned to actual triangles. Existing weights and joints are
 preserved. Unverified faces remain explicitly unresolved rather than
 being painted by inference.
+
+An immutable exact read operation now makes the combined native
+Character body directly reusable without replaying rig or appearance
+acquisition. It pins the original Character form, pose, geometry,
+joint catalog and full content digest rather than treating the
+rendered result or a material name as identity authority.

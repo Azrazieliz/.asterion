@@ -79,3 +79,25 @@ def test_retained_semantic_study_uses_original_mesh_payload_and_exact_layer_not_
     grant["layer"] = "other"
     with pytest.raises(OwnedFault, match="observed layer"):
         install_retained_semantic_studies(operations, grant, scope, 10, {"study-root"})
+
+
+def test_matched_body_reopens_exact_owned_rig_and_actual_diffuse_without_refitting():
+    from asterion.knowledge_character_hull import install_retained_matched_body
+    operations = InstalledCharacterOperations()
+    geometry = "b"*64
+    grant = {"schema": "asterion.character-retained-matched-rig-appearance/1",
+             "candidate": {"namespace": "scope", "revision": "immutable", "object": "scope:body"},
+             "evidenceRoot": "matched-root", "candidateDigest": "a"*64}
+    membership = {"characterForm": "actual-form", "registeredPoseSha256": "c"*64, "independentBody": {
+        "rigBinding": {"measuredAttachmentRegion": 0, "bindingGeometryDigest": geometry, "rigCatalogDigest": "d"*64},
+        "retainedAppearance": {"bodySurface": "local-measured-attachment", "measuredAttachmentRegion": 0,
+                               "measuredAttachmentGeometrySha256": geometry}}}
+    install_retained_matched_body(operations, grant, membership, {"matched-root"})
+    program, _ = operations.operations["character.surface.read-matched-rig-appearance"]
+    expressions = [x for x in nodes(program) if isinstance(x, dict)]
+    assert sum(x.get("op") == "native.query" for x in expressions) == 1
+    assert not any(x.get("op") == "geometry.infer-character-hull" for x in expressions)
+    assert any(x.get("domain") == "K01-retained-matched-rig-diffuse-attachment/v1" for x in expressions)
+    membership["independentBody"]["retainedAppearance"]["measuredAttachmentRegion"] = 1
+    with pytest.raises(OwnedFault, match="same separately enrolled"):
+        install_retained_matched_body(operations, grant, membership, {"matched-root"})
