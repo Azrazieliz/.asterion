@@ -3672,3 +3672,10 @@ after exact reconstruction of all original coefficients and a
 positive sign check. Changed-shape laws outside this profile,
 unresolved mixed repeated factors and nonrepresentable event clocks
 remain separate.
+
+A genuine single rational double factor can now be removed from the
+new degree-five or degree-six gap only after two exact whole-polynomial
+reconstruction checks. The remaining equation must be nonzero at the
+removed root before the normal contact search may proceed. This
+distinguishes a prior non-dyadic graze from a later actual entry without
+authorizing a crossing at a higher-multiplicity or unresolved zero.

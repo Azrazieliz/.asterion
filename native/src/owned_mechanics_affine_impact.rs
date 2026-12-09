@@ -201,24 +201,13 @@ fn primitive_contact_polynomial(p:&mut Polynomial,b:&mut Budget,c:&AtomicBool)->
     }
     Ok(true)
 }
-fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<QuarticGrazing>>{
-    let [_,linear,quadratic,cubic,quartic,..]=p;
-    // Recover a possible complete square first. Both distinct even
-    // roots can be irrational: they still cannot authorize an impulse.
-    b.charge(8192,c)?;
-    let q=[(quartic*quadratic)*4u8-(cubic*cubic),(quartic*cubic)*4u8,(quartic*quartic)*8u8];
-    let test=[&q[0]*&q[0],(&q[0]*&q[1])*2u8,(&q[0]*&q[2])*2u8+&q[1]*&q[1],
-        (&q[1]*&q[2])*2u8,&q[2]*&q[2]];
-    let square_scale=&q[2]*&q[2];
-    if test.into_iter().zip(p).all(|(found,original)|found*quartic==original*&square_scale){
-        if quartic.sign()==Sign::Minus{return Err("E_EVIDENCE: signed quartic gap is negative except at its grazing roots".into());}
-        return Ok(Some(QuarticGrazing::OnlyEven));
-    }
-    // Exact primitive pseudo-Euclid finds an actual rational repeated
-    // factor. We trust no pseudo-division result until reconstructing
-    // the original quartic coefficients below.
+fn candidate_rational_repeated_factor(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<(BigInt,BigInt)>>{
+    // This algebra only proposes a factor. Every caller independently
+    // reconstructs its complete original signed polynomial before use.
+    let n=degree(p);
     let mut a=p.clone();
-    let mut z=[linear.clone(),quadratic*2u8,cubic*3u8,quartic*4u8,BigInt::from(0),BigInt::from(0),BigInt::from(0)];
+    let mut z:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    for k in 1..=n{z[k-1]=&p[k]*BigInt::from(k);}
     if !primitive_contact_polynomial(&mut a,b,c)?||!primitive_contact_polynomial(&mut z,b,c)?{return Ok(None);}
     while degree(&z)>0{
         let dz=degree(&z);
@@ -235,6 +224,46 @@ fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<Qua
     if z[0].sign()!=Sign::NoSign||degree(&a)!=1{return Ok(None);}
     let mut denominator=a[1].clone();let mut numerator=-&a[0];
     if denominator.sign()==Sign::Minus{denominator=-denominator;numerator=-numerator;}
+    Ok(Some((numerator,denominator)))
+}
+
+/// Return q only when (D t - N) q = D^degree p on every coefficient.
+fn remove_exact_linear(p:&Polynomial,numerator:&BigInt,denominator:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    let n=degree(p);
+    if n==0||denominator.sign()!=Sign::Plus{return Ok(None);}
+    let mut q:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+    let mut carries=p[n].clone();
+    q[n-1]=&carries*denominator.pow((n-1)as u32);
+    let mut power=BigInt::from(1);
+    for i in (1..n).rev(){
+        b.charge(4096,c)?;
+        power*=denominator;
+        carries=&p[i]*&power+numerator*&carries;
+        q[i-1]=&carries*denominator.pow((i-1)as u32);
+    }
+    let scale=denominator.pow(n as u32);
+    for i in 0..=n{
+        b.charge(4096,c)?;
+        let coeff=if i>0{denominator*&q[i-1]}else{BigInt::from(0)}-numerator*&q[i];
+        if coeff!=&p[i]*&scale{return Ok(None);}
+    }
+    if !primitive_contact_polynomial(&mut q,b,c)?{return Ok(None);}
+    Ok(Some(q))
+}
+fn quartic_grazing(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<QuarticGrazing>>{
+    let [_,linear,quadratic,cubic,quartic,..]=p;
+    // Recover a possible complete square first. Both distinct even
+    // roots can be irrational: they still cannot authorize an impulse.
+    b.charge(8192,c)?;
+    let q=[(quartic*quadratic)*4u8-(cubic*cubic),(quartic*cubic)*4u8,(quartic*quartic)*8u8];
+    let test=[&q[0]*&q[0],(&q[0]*&q[1])*2u8,(&q[0]*&q[2])*2u8+&q[1]*&q[1],
+        (&q[1]*&q[2])*2u8,&q[2]*&q[2]];
+    let square_scale=&q[2]*&q[2];
+    if test.into_iter().zip(p).all(|(found,original)|found*quartic==original*&square_scale){
+        if quartic.sign()==Sign::Minus{return Err("E_EVIDENCE: signed quartic gap is negative except at its grazing roots".into());}
+        return Ok(Some(QuarticGrazing::OnlyEven));
+    }
+    let Some((numerator,denominator))=candidate_rational_repeated_factor(p,b,c)?else{return Ok(None);};
     let dd=&denominator*&denominator;let nn=&numerator*&numerator;let dn=&denominator*&numerator;
     let aa=quartic*&dd;
     let bb=cubic*&dd+(quartic*&dn)*2u8;
@@ -338,8 +367,26 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
                     QuarticGrazing::Remaining(equation)=>Ok(Some(quadratic_clock(start,end,equation,b,c)?)),
                 };
             }
-        }else if n==6&&sextic_square(&p,b,c)?{
-            return Ok(Some(None));
+        }else{
+            if n==6&&sextic_square(&p,b,c)?{return Ok(Some(None));}
+            if let Some((numerator,denominator))=candidate_rational_repeated_factor(&p,b,c)?{
+                if let Some(once)=remove_exact_linear(&p,&numerator,&denominator,b,c)?{
+                    if let Some(rest)=remove_exact_linear(&once,&numerator,&denominator,b,c)?{
+                        // A linear gcd only proposes exact multiplicity two.
+                        // Never label an unverified higher-order crossing as a graze.
+                        let order=degree(&rest);
+                        let mut at=rest[order].clone();let mut power=BigInt::from(1);
+                        for i in (0..order).rev(){
+                            b.charge(4096,c)?;
+                            power*=&denominator;
+                            at=at*&numerator+&rest[i]*&power;
+                        }
+                        if at.sign()!=Sign::NoSign{
+                            return Ok(Some(polynomial_clock(start,end,rest,maximum_cells,maximum_depth,b,c)?));
+                        }
+                    }
+                }
+            }
         }
         Ok(None)
     })?;
@@ -861,6 +908,10 @@ mod source_fixtures{
         assert!(along(&equation,&state,&[0.],&[1.],[16,128],4,0,&mut visited,&mut b,&c).is_err());
         let irrational=[0.5,0.,0.,0.,0.,0.,-1.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,irrational,128,24,&mut b,&c).is_err());
+        // (3t-1)^2 (3-4t)(1+t^3) has an earlier rational non-dyadic graze.
+        let two_events=[3.,-22.,51.,-33.,-22.,51.,-36.].map(dyadic_scaled);
+        assert_eq!(polynomial_clock(&start,&end,two_events,128,28,&mut b,&c).unwrap(),
+            Some(json!({"numerator":3,"denominator":4})));
         let square=[1.,2.,1.,-4.,-4.,0.,4.].map(dyadic_scaled); // (1+t-2t^3)^2
         assert_eq!(polynomial_clock(&start,&end,square,128,24,&mut b,&c).unwrap(),None);
         let negative=[-1.,-2.,-1.,4.,4.,0.,-4.].map(dyadic_scaled);
