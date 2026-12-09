@@ -76,15 +76,15 @@ fn construction_groups(row:&Value,protected:&Value,b:&mut Budget<'_>)->Result<Va
     if !declared(&row["groups"]){return Err("E_EVIDENCE: actual source/identity/work evidence groups required".into());}
     let protected=protected.as_array().ok_or("E_PERMISSION: explicit independent source-group exclusion required")?;
     let sources=row["sources"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: real original media or native source observations required")?;
-    let mut groups=BTreeSet::<String>::new();let mut retained=0u64;
+    let mut groups=BTreeSet::<String>::new();let mut ordered=Vec::new();let mut retained=0u64;
     let mut add=|value:&Value,b:&mut Budget<'_>|->Result<()>{
         let cohort=value.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact nonempty original acquisition cohort")?;
         b.charge(u64::try_from(cohort.len())?.div_ceil(16)+1,0)?;
         for withheld in protected { b.charge(1,0)?;if withheld==value{return Err("E_EVIDENCE: acquisition cannot consume a protected original source group".into());} }
         if !groups.contains(cohort){
-            retained=retained.checked_add(u64::try_from(cohort.len())?.checked_mul(2).and_then(|n|n.checked_add(160)).ok_or("E_LIMIT: actual acquisition cohort")?)
+            retained=retained.checked_add(u64::try_from(cohort.len())?.checked_mul(3).and_then(|n|n.checked_add(160)).ok_or("E_LIMIT: actual acquisition cohort")?)
                 .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact original acquisition cohorts")?;
-            groups.insert(cohort.to_owned());
+            groups.insert(cohort.to_owned()); ordered.push(cohort.to_owned());
         } Ok(())
     };
     for group in row["groups"].as_array().into_iter().flatten(){add(group,b)?;}
@@ -102,7 +102,30 @@ fn construction_groups(row:&Value,protected:&Value,b:&mut Budget<'_>)->Result<Va
             }
         }
     }
-    Ok(json!(groups))
+    Ok(json!(ordered))
+}
+
+fn match_original_selection(expected:Option<&Value>,sample_digest:&Value,sources:&serde_json::Map<String,Value>,b:&mut Budget<'_>)->Result<()>{
+    // Older explicitly host-granted jobs may bind source by their immutable
+    // index alone. Work-item authorizations preserve their additional roots.
+    let Some(value)=expected else{return Ok(());};
+    let expected=value.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact nonempty selected original roots")?;
+    let mut seen=BTreeSet::new();
+    for digest in expected{
+        b.branch()?;let key=digest.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: exact chosen original root")?;
+        if !seen.insert(key){return Err("E_EVIDENCE: repeated selected original root".into());}
+        let mut matched=digest==sample_digest;
+        for source in sources.values(){
+            b.charge(1,0)?;
+            match source["kind"].as_str(){
+                Some("original-media")=>matched|=source["sha256"]==*digest,
+                Some("native-record")=>matched|=source["digest"]==*digest,
+                _=>(),
+            }
+        }
+        if !matched{return Err("E_STALE: original corpus ordinal no longer matches the authorized evidence roots".into());}
+    }
+    Ok(())
 }
 
 impl NativeSession{
@@ -128,7 +151,7 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,expected:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         let result=if declaration["kind"]=="nexus-snapshot"{nexus::sample(self,configuration,corpus,ordinal,b)?}else{
             let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);self.query_metered(&query,b,cancel.clone())?};
@@ -145,6 +168,7 @@ impl NativeSession{
         };
         let _cohorts=self.reserve_external(crate::native_program::value_bytes(&groups,b.limits.memory_bytes,0)?)?;
         let sources=row["sources"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: real original media or native source observations required")?;
+        match_original_selection(expected,&result["sampleDigest"],sources,b)?;
         let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
         let maximum=configuration["graphAcquisition"]["maximumSampleBytes"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE: actual prepared sample byte grant")?;
         let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut evidence=BTreeSet::from([operative::field(&result,"sampleDigest")?.to_owned()]);
@@ -297,7 +321,7 @@ impl NativeSession{
                 for reference in references{
                     let corpus=operative::field(reference,"corpus")?;let ordinal=reference["ordinal"].as_u64().ok_or("E_TYPE: actual initial evidence ordinal")?;
                     if !observed.contains_key(corpus){observed.insert(corpus.to_owned(),self.corpus_info(configuration,corpus,b,&cancel)?);}
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,reference.get("evidenceRoots"),b,&cancel)?;
                     for(name,value)in sample["mediaAssets"].as_object().ok_or("E_TYPE: actual original input resources")?{
                         if media.insert(name.clone(),value.clone()).is_some_and(|prior|prior!=*value){return Err("E_CONFLICT: original media byte identity has conflicting native authority or provenance".into());}
                     }
@@ -347,7 +371,7 @@ impl NativeSession{
                 let checkpoint=&state["acquisitionCheckpoint"];let requested=expected_window(&checked.recipe,checkpoint,&counts)?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
                 for(name,ordinal)in requested{
-                    let mut sample=self.corpus_sample(configuration,&profile,&stage_corpora[&name],ordinal,b,&cancel)?;sample["stage"]=json!(name);
+                    let mut sample=self.corpus_sample(configuration,&profile,&stage_corpora[&name],ordinal,None,b,&cancel)?;sample["stage"]=json!(name);
                     let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                     if sample_bytes>state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: actual owned sample extent")?{
                         return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -412,10 +436,24 @@ impl NativeSession{
                 "pin":{"sourceGroups":["source-frame-group"],"provenance":{"sourceWork":"rgbd-original-work"}}},
             "native-pose":{"groups":["independent-pose-group"],"provenance":{"work_group":"trajectory-work"}}}});
         let groups=construction_groups(&row,&json!([]),&mut b).unwrap();
-        assert_eq!(groups,json!(["camera-group","capture-group","construction-row","independent-pose-group",
-            "rgbd-original-work","source-frame-group","trajectory-work"]));
+        assert_eq!(groups,json!(["construction-row","independent-pose-group","trajectory-work","camera-group",
+            "source-frame-group","capture-group","rgbd-original-work"]));
         for group in ["source-frame-group","rgbd-original-work","trajectory-work"]{
             assert!(construction_groups(&row,&json!([group]),&mut b).unwrap_err().to_string().contains("protected original"));
+        }
+    }
+
+    #[test]fn observed_input_selection_rejects_retargeting_an_original_ordinal(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let captured=json!({"depth":{"kind":"original-media","sha256":"rgbd-source"},
+            "pose":{"kind":"native-record","digest":"pose-evidence"},
+            "untrusted":{"kind":"other","digest":"unsupported-root"}});
+        let sources=captured.as_object().unwrap();
+        let sample=json!("sample-revision");
+        assert!(match_original_selection(Some(&json!(["rgbd-source","pose-evidence","sample-revision"])),&sample,sources,&mut b).is_ok());
+        for selection in [json!(["wrong-source"]),json!(["unsupported-root"]),json!(["pose-evidence","pose-evidence"]),json!([])]{
+            assert!(match_original_selection(Some(&selection),&sample,sources,&mut b).is_err());
         }
     }
 

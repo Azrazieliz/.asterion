@@ -78,11 +78,19 @@ class NativeCorpusResolver:
         selected = self.selections.get(item.identity)
         if not isinstance(selected, list) or not 1 <= len(selected) <= 64:
             raise OwnedFault("unavailable_evidence", "Owned native architecture construction needs its actual bounded source selections")
-        result = []
+        result, seen = [], set()
         for value in selected:
-            if set(value) != {"corpus", "ordinal", "evidenceRoots"} or not value["corpus"] or type(value["ordinal"]) is not int or value["ordinal"] < 0 or not set(value["evidenceRoots"]) <= set(item.evidence_roots):
+            if not isinstance(value, dict) or set(value) != {"corpus", "ordinal", "evidenceRoots"}:
+                raise OwnedFault("permission_denied", "Actual source selection must retain exact corpus, ordinal and evidence authority")
+            corpus, ordinal, roots = value["corpus"], value["ordinal"], value["evidenceRoots"]
+            if (not isinstance(corpus,str) or not corpus or type(ordinal) is not int or ordinal < 0
+                    or not isinstance(roots,list) or not roots
+                    or any(not isinstance(root,str) or not root for root in roots)
+                    or len(set(roots)) != len(roots) or not set(roots) <= set(item.evidence_roots)
+                    or (corpus,ordinal) in seen):
                 raise OwnedFault("permission_denied", "Actual selected corpus evidence is outside this Creator item's frozen source authority")
-            result.append({"corpus": value["corpus"], "ordinal": value["ordinal"]})
+            seen.add((corpus,ordinal))
+            result.append({"corpus":corpus,"ordinal":ordinal,"evidenceRoots":sorted(roots)})
         return result
 
 
