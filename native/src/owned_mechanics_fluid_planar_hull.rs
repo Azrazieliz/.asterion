@@ -14,6 +14,7 @@ use interval::Range;
 #[path="owned_mechanics_fluid_planar_vertical.rs"]mod buoyancy;
 #[path="owned_mechanics_fluid_planar_float.rs"]mod floating;
 #[path="owned_mechanics_fluid_planar_bearing.rs"]mod bearing;
+#[path="owned_mechanics_fluid_planar_rigid.rs"]mod rigid;
 fn inside(r:Range,eps:f64)->bool{r.defined&&r.low>= -eps&&r.high<=eps}
 fn magnitude(r:Range)->f64{r.low.abs().max(r.high.abs())}
 fn row(v:Range)->[f64;2]{[v.low,v.high]}
@@ -30,36 +31,39 @@ fn pair(v:&Value)->Result<[f64;2]>{
     Ok([real(&x[0])?,real(&x[1])?])
 }
 #[derive(Clone,Copy,Debug,PartialEq)]
-pub(super) struct State{position:[f64;2],velocity:[f64;2],vertical:Option<buoyancy::Phase>,yaw:Option<bearing::Phase>}
+pub(super) struct State{position:[f64;2],velocity:[f64;2],vertical:Option<buoyancy::Phase>,yaw:Option<bearing::Phase>,rigid:Option<rigid::Phase>}
 impl State{
     pub(super) fn wire(self)->Value{
         let mut v=json!({"horizontalDisplacementMetres":self.position,"horizontalVelocityMetresPerSecond":self.velocity});
         if let Some(phase)=self.vertical{v["verticalPhase"]=phase.wire();}
         if let Some(yaw)=self.yaw{v["fixedBearingPhase"]=yaw.wire();}
+        if let Some(rigid)=self.rigid{v["spatialRigidPhase"]=rigid.wire();}
         v
     }
     pub(super) fn read(record:&Value)->Result<Self>{
         let vertical=record.get("verticalPhase").map(buoyancy::Phase::read).transpose()?;
         let yaw=record.get("fixedBearingPhase").map(bearing::Phase::read).transpose()?;
-        if record.as_object().is_none_or(|x|x.len()!=2+usize::from(vertical.is_some())+usize::from(yaw.is_some())){
+        let rigid=record.get("spatialRigidPhase").map(rigid::Phase::read).transpose()?;
+        if record.as_object().is_none_or(|x|x.len()!=2+usize::from(vertical.is_some())+usize::from(yaw.is_some())+usize::from(rigid.is_some())){
 
             return Err("E_BINDING: exact authenticated planar hull phase".into());
         }
-        Ok(Self{position:pair(&record["horizontalDisplacementMetres"])?,velocity:pair(&record["horizontalVelocityMetresPerSecond"])?,vertical,yaw})
+        Ok(Self{position:pair(&record["horizontalDisplacementMetres"])?,velocity:pair(&record["horizontalVelocityMetresPerSecond"])?,vertical,yaw,rigid})
     }
-    fn height(self)->f64{self.vertical.map_or(0.,|p|p.displacement)}
-    fn vertical_speed(self)->f64{self.vertical.map_or(0.,|p|p.speed)}
+    fn height(self)->f64{self.rigid.map_or_else(||self.vertical.map_or(0.,|p|p.displacement),|p|p.vertical)}
+    fn vertical_speed(self)->f64{self.rigid.map_or_else(||self.vertical.map_or(0.,|p|p.speed),|p|p.vertical_speed)}
 }
 pub(super) struct Resume<'a>{pub state:&'a Value,pub originals:&'a [Value]}
 #[derive(Clone,Copy)]
 struct Spec{mass:f64,density:f64,drag:f64,minimum:f64,speed:f64,volume_error:f64,work:f64,
-    pressure:cross::pressure::Policy,drag_momentum:f64,drag_energy:f64,position_error:f64,vertical:Option<buoyancy::Policy>,yaw:Option<bearing::Policy>}
+    pressure:cross::pressure::Policy,drag_momentum:f64,drag_energy:f64,position_error:f64,vertical:Option<buoyancy::Policy>,yaw:Option<bearing::Policy>,rigid:Option<rigid::Policy>}
 impl Spec{
     fn read(value:&Value,program:&Value)->Result<Self>{
         let p=&program["fluid"]["immersedParticlePolicy"];
         let vertical=buoyancy::Policy::read(&value["verticalResponse"],p)?;
         let yaw=bearing::Policy::read(&value["angularResponse"],p)?;
-        if value["schema"]!=SCHEMA||value.as_object().is_none_or(|v|v.len()!=12+usize::from(vertical.is_some())+usize::from(yaw.is_some()))||
+        let rigid=rigid::Policy::read(&value["spatialRigidResponse"],p)?;
+        if value["schema"]!=SCHEMA||value.as_object().is_none_or(|v|v.len()!=12+usize::from(vertical.is_some())+usize::from(yaw.is_some())+usize::from(rigid.is_some()))||
             p["allowReciprocalPlanarSolid"]!=true||p["allowReciprocalCrossColumn"]!=true{
             return Err("E_SCOPE: signed genuine planar submerged-solid computation grant".into());
         }
@@ -71,7 +75,10 @@ impl Spec{
                 .ok_or("E_SCOPE: actual finite-mass planar hydrostatic recoil authority")?,
             drag_momentum:real(&p["maximumExchangeMomentumResidualNewtonSeconds"])?,
             drag_energy:real(&p["maximumExchangeEnergyResidualJoules"])?,
-            position_error:real(&p["maximumExchangePositionResidualMetres"])?,vertical,yaw};
+            position_error:real(&p["maximumExchangePositionResidualMetres"])?,vertical,yaw,rigid};
+        if rigid.is_some()&&(vertical.is_some()||yaw.is_some()||s.drag!=0.){
+            return Err("E_SCOPE: fully free isotropic rigid response cannot combine separate vertical, bearing or drag authority".into());
+        }
         if yaw.is_some()&&(vertical.is_some()||s.drag!=0.){
             return Err("E_SCOPE: fixed bearing admits inviscid fully submerged pressure, not conflicting drag or body translation authority".into());
         }
@@ -88,7 +95,7 @@ struct Face{lane:usize,a:usize,z:usize,level:f64,strip:[f64;2]}
 pub(super) struct Hull<'a>{
     pub name:&'a str,pub entry:State,axes:[usize;2],vertical:usize,cells:Vec<usize>,columns:Vec<Column>,faces:Vec<Face>,
     geometry:displacement::Proof,bindings:Vec<(usize,usize,f64)>,extent:[[f64;2];3],limits:[[f64;2];2],
-    area:f64,spec:Spec,spacing:[f64;2],bearing:Option<bearing::Binding>,
+    area:f64,spec:Spec,spacing:[f64;2],bearing:Option<bearing::Binding>,rigid:Option<rigid::Binding>,
 }
 impl<'a> Hull<'a>{
     pub(super) fn read(input:&'a Value,program:&Value,vertical:usize,bindings:&[Value],positions:&[f64],velocity:&[f64],
@@ -135,8 +142,8 @@ impl<'a> Hull<'a>{
             if row.originals.len()!=positions.len(){return Err("E_BINDING: exact original planar hull source extent".into());}
             State::read(row.state)?
         }else{State{position:[0.;2],velocity:[0.;2],vertical:spec.vertical.map(|_|buoyancy::Phase{displacement:0.,speed:0.}),
-            yaw:spec.yaw.map(|_|bearing::Phase{angle:0.,omega:0.})}};
-        if entry.vertical.is_some()!=spec.vertical.is_some()||entry.yaw.is_some()!=spec.yaw.is_some(){return Err("E_BINDING: actual third hull translation degree changed in staged phase".into());}
+            yaw:spec.yaw.map(|_|bearing::Phase{angle:0.,omega:0.}),rigid:spec.rigid.map(|_|rigid::Phase::initial())}};
+        if entry.vertical.is_some()!=spec.vertical.is_some()||entry.yaw.is_some()!=spec.yaw.is_some()||entry.rigid.is_some()!=spec.rigid.is_some(){return Err("E_BINDING: actual third hull translation degree changed in staged phase".into());}
         let solid=&raw["residentDisplacedSolid"];
         if solid.as_object().is_none_or(|v|v.len()!=2){
             return Err("E_BINDING: original planar shell cannot declare an independent pressure, yaw or support authority".into());
@@ -156,7 +163,7 @@ impl<'a> Hull<'a>{
             extent[world][0]=extent[world][0].min(old);extent[world][1]=extent[world][1].max(old);
             if let Some(lane)=axes.iter().position(|&a|a==world){
                 b.reserve(64)?;
-                if spec.yaw.is_none()&&old+entry.position[lane]!=positions[i]{return Err("E_BINDING: actual source planar pose was changed or restored with the wrong coordinates".into());}
+                if spec.yaw.is_none()&&spec.rigid.is_none()&&old+entry.position[lane]!=positions[i]{return Err("E_BINDING: actual source planar pose was changed or restored with the wrong coordinates".into());}
                 if baseline.is_none()&&speeds[lane].replace(velocity[i]).is_some_and(|v|v!=velocity[i]){
                     return Err("E_BINDING: original planar velocity must translate the complete rigid hull".into());
                 }
@@ -168,7 +175,7 @@ impl<'a> Hull<'a>{
                     return Err("E_BINDING: original vertical hull pose or starting rigid velocity was substituted".into());
                 }
                 route.push((i,2,old));
-            }else if positions[i]!=old||velocity[i]!=0.{
+            }else if spec.rigid.is_none()&&(positions[i]!=old||velocity[i]!=0.){
                 return Err("E_SCOPE: planar hull without vertical authority maintains its original height".into());
             }
         }
@@ -182,8 +189,12 @@ impl<'a> Hull<'a>{
         let bearing=if let (Some(p),Some(angle))=(spec.yaw,entry.yaw){
             Some(bearing::Binding::read(p,name,vertical,bindings,positions,baseline,velocity,angle,b,c)?)
         }else{None};
+        let rigid=if let Some(p)=spec.rigid{
+            Some(rigid::Binding::read(p,name,bindings,positions,baseline,velocity,axes,vertical,entry,
+                geometry.cross_column_authority().0,spec.mass,b,c)?)
+        }else{None};
         Ok(Some(Self{name,entry,axes,vertical,cells,columns:Vec::new(),faces:Vec::new(),geometry,bindings:route,
-            extent,limits:[[0.;2];2],area:0.,spec,spacing:[0.;2],bearing}))
+            extent,limits:[[0.;2];2],area:0.,spec,spacing:[0.;2],bearing,rigid}))
     }
     pub(super) fn locate(&mut self,grid:&Value,origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
         let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
@@ -233,6 +244,8 @@ impl<'a> Hull<'a>{
             policy.check(yaw)?;
             self.bearing.as_ref().ok_or("E_BINDING: original fixed bearing render proof is missing")?.check_rim_speed(yaw,self.spec.speed)?;
         }
+        if state.rigid.is_some()!=self.spec.rigid.is_some(){return Err("E_BINDING: original spatial rigid phase identity changed".into());}
+        if let (Some(p),Some(part))=(self.spec.rigid,state.rigid){p.check(part)?;}
         let squared=e(state.velocity[0]).square().add(e(state.velocity[1]).square()).add(e(state.vertical_speed()).square());
         let signed=e(self.spec.speed).square();
         if state.position.iter().zip(self.limits).any(|(v,r)|!v.is_finite()||*v<=r[0]||*v>=r[1])||
@@ -244,6 +257,7 @@ impl<'a> Hull<'a>{
     }
     pub(super) fn cells(&self)->&[usize]{&self.cells}
     pub(super) fn has_fixed_bearing(&self)->bool{self.bearing.is_some()}
+    pub(super) fn has_spatial_rigid(&self)->bool{self.rigid.is_some()}
     pub(super) fn can_cross_surface(&self)->bool{self.spec.vertical.is_some_and(|p|p.floating.is_some())}
     pub(super) fn free_surface_wave_factor(&self,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         if self.can_cross_surface(){floating::wave_factor(self,b,c)}else{Ok(1.)}
@@ -309,6 +323,7 @@ impl<'a> Hull<'a>{
     pub(super) fn project(&self,state:State,out:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
         self.check(state)?;
         if let (Some(route),Some(yaw))=(&self.bearing,state.yaw){return route.project(yaw,out,self.vertical,b,c);}
+        if let Some(route)=&self.rigid{return route.project(self,state,out,b,c);}
         for &(i,axis,point) in &self.bindings{
             b.charge(16,c)?;
             let q=point+if axis==2{state.height()}else{state.position[axis]};
@@ -365,6 +380,7 @@ impl<'a> Hull<'a>{
     pub(super) fn beds(&self,state:State,water:&[[f64;4]],bed:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         self.check(state)?;
         if let (Some(route),Some(yaw))=(&self.bearing,state.yaw){return bearing::beds(self,route,yaw,water,bed,b,c);}
+        if let Some(route)=&self.rigid{return rigid::beds(self,route,state,water,bed,b,c);}
         self.clearance(state.position.map(e),e(state.height()),water,bed,b,c)?;
         if let Some(policy)=self.spec.vertical.and_then(|v|v.floating){
             return floating::beds(self,state,water,bed,policy,b,c);
@@ -463,6 +479,7 @@ impl<'a> Hull<'a>{
         self.check(before)?;
         let s=self.spec;let policy=s.pressure;
         if let Some(route)=&self.bearing{return bearing::pressure(self,route,before,water,bed,gravity,dt,reconstruct,ledger,b,c);}
+        if let Some(route)=&self.rigid{return rigid::pressure(self,route,before,water,bed,gravity,dt,reconstruct,ledger,b,c);}
         if let Some(authority)=s.vertical{
             if let Some(floating)=authority.floating{
                 return floating::pressure(self,before,water,bed,gravity,dt,reconstruct,ledger,authority,floating,b,c);
@@ -477,13 +494,13 @@ impl<'a> Hull<'a>{
             b.charge(192,c)?;
             let average:[f64;2]=std::array::from_fn(|k|0.5*before.velocity[k]+0.5*velocity[k]);
             let middle=std::array::from_fn(|k|before.position[k]+0.5*dt*average[k]);
-            self.check(State{position:middle,velocity:average,vertical:midpoint_vertical,yaw:None})?;
+            self.check(State{position:middle,velocity:average,vertical:midpoint_vertical,yaw:None,rigid:None})?;
             let force=self.force(source,volume,middle,water,bed,gravity,b,c)?;
             let impulse:[Range;2]=std::array::from_fn(|k|e(s.mass).mul(e(velocity[k]).sub(e(before.velocity[k]))));
             let residual:[Range;2]=std::array::from_fn(|k|impulse[k].sub(force[k].mul(e(dt))));
             if residual.iter().all(|r|inside(*r,policy.impulse_error)){
                 let next=State{position:std::array::from_fn(|k|before.position[k]+dt*average[k]),velocity,
-                    vertical:vertical.as_ref().map(|plan|plan.next),yaw:None};
+                    vertical:vertical.as_ref().map(|plan|plan.next),yaw:None,rigid:None};
                 self.check(next)?;
                 for k in 0..2{
                     b.charge(96,c)?;
@@ -550,14 +567,15 @@ impl<'a> Hull<'a>{
             "absolutePressureResidualWorkJoules":row(ledger.absolute),
             "maximumImplicitImpulseResidualNewtonSeconds":ledger.maximum_implicit,
             "maximumIndependentExteriorResidualNewtonSeconds":ledger.maximum_exterior,
-            "wholeFluidHullHydrostaticMomentumClosed":false,"verticalOrAngularResponseApplied":self.spec.vertical.is_some()||self.spec.yaw.is_some(),
-            "verticalResponseApplied":self.spec.vertical.is_some(),"angularResponseApplied":self.spec.yaw.is_some(),"freeSurfaceCrossingAllowed":self.spec.vertical.and_then(|v|v.floating).is_some()});
+            "wholeFluidHullHydrostaticMomentumClosed":false,"verticalOrAngularResponseApplied":self.spec.vertical.is_some()||self.spec.yaw.is_some()||self.spec.rigid.is_some(),
+            "verticalResponseApplied":self.spec.vertical.is_some()||self.spec.rigid.is_some(),"angularResponseApplied":self.spec.yaw.is_some()||self.spec.rigid.is_some(),"freeSurfaceCrossingAllowed":self.spec.vertical.and_then(|v|v.floating).is_some()});
 
         if let Some(plan)=self.spec.vertical{
             value["verticalResponse"]=if let Some(policy)=plan.floating{ledger.float.receipt(plan,policy,self.cells.len()>1)}
                 else{ledger.vertical.receipt(plan)};
         }
         if let Some(policy)=self.spec.yaw{value["angularResponse"]=ledger.yaw.receipt(policy,self.vertical);}
+        if let Some(policy)=self.spec.rigid{value["spatialRigidResponse"]=ledger.rigid.receipt(policy);}
         Ok(value)
     }
 }
@@ -566,10 +584,10 @@ const RECEIPT:&str="asterion.independent-planar-immersed-pressure-and-drag/1";
 const SCOPE:&str="full original two-axis wet rectangle; native pressure/transport/pressure; actual exterior wrench, pressure work and passive drag independently verified";
 #[derive(Clone,Copy)]
 pub(super) struct Ledger{steps:usize,impulse:[Range;2],wrench:Wrench,buoyancy:Range,work:[Range;3],absolute:Range,
-    maximum_implicit:[f64;2],maximum_exterior:[f64;3],drag:[cross::Ledger;2],vertical:buoyancy::Ledger,float:floating::Ledger,yaw:bearing::Ledger}
+    maximum_implicit:[f64;2],maximum_exterior:[f64;3],drag:[cross::Ledger;2],vertical:buoyancy::Ledger,float:floating::Ledger,yaw:bearing::Ledger,rigid:rigid::Ledger}
 impl Ledger{
     pub(super) fn new()->Self{Self{steps:0,impulse:[e(0.);2],wrench:Wrench::zero(),buoyancy:e(0.),work:[e(0.);3],absolute:e(0.),
-        maximum_implicit:[0.;2],maximum_exterior:[0.;3],drag:[cross::Ledger::new();2],vertical:buoyancy::Ledger::new(),float:floating::Ledger::new(),yaw:bearing::Ledger::new()}}
+        maximum_implicit:[0.;2],maximum_exterior:[0.;3],drag:[cross::Ledger::new();2],vertical:buoyancy::Ledger::new(),float:floating::Ledger::new(),yaw:bearing::Ledger::new(),rigid:rigid::Ledger::new()}}
     fn observe(&mut self,impulse:[Range;2],wrench:Wrench,buoyancy:Range,work:[Range;3],residual:[Range;2],exterior:[Range;3],limit:f64)->Result<()>{
         self.steps=self.steps.checked_add(1).ok_or("E_LIMIT: verified planar pressure substeps")?;
         self.wrench=self.wrench.add(wrench);
@@ -612,6 +630,8 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     }
     bearing::merge(&mut before["angularResponse"],&after["angularResponse"])?;
     if before["angularResponse"].is_null(){before.as_object_mut().ok_or("E_BINDING: native planar exchange receipt shape")?.remove("angularResponse");}
+    rigid::merge(&mut before["spatialRigidResponse"],&after["spatialRigidResponse"])?;
+    if before["spatialRigidResponse"].is_null(){before.as_object_mut().ok_or("E_BINDING: native planar exchange receipt shape")?.remove("spatialRigidResponse");}
     for k in ["sharedTransportSubsteps","pressureHalfSteps"]{before[k]=json!(add_count(&before[k],&after[k])?);}
     for k in ["dragHalfStepsPerAxis","occupiedDragPairsPerAxis"]{
         for i in 0..2{before[k][i]=json!(add_count(&before[k][i],&after[k][i])?);}
@@ -646,8 +666,8 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
         proof["originalCoveredCells"]!=source["cells"]||proof["horizontalWorldAxes"]!=json!(axes)||
         size(&proof["verticalWorldAxis"])?!=vertical||size(&proof["sharedTransportSubsteps"])?!=steps||
         size(&proof["pressureHalfSteps"])?!=count||proof["wholeFluidHullHydrostaticMomentumClosed"]!=false||
-        proof["verticalOrAngularResponseApplied"]!=(s.vertical.is_some()||s.yaw.is_some())||
-        proof["verticalResponseApplied"]!=s.vertical.is_some()||proof["angularResponseApplied"]!=s.yaw.is_some(){
+        proof["verticalOrAngularResponseApplied"]!=(s.vertical.is_some()||s.yaw.is_some()||s.rigid.is_some())||
+        proof["verticalResponseApplied"]!=(s.vertical.is_some()||s.rigid.is_some())||proof["angularResponseApplied"]!=(s.yaw.is_some()||s.rigid.is_some()){
         return Err("E_BINDING: actual full planar pressure half-step source schedule".into());
     }
     let floating=s.vertical.and_then(|v|v.floating);
@@ -713,6 +733,11 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
     let (_,seconds)=cycle::clock_projection(clock.first().ok_or("E_CLOCK: original planar interval start")?,
         clock.last().ok_or("E_CLOCK: actual planar interval terminal key")?)?;
     let gravity=real(&config["gravityMetresPerSecondSquared"])?;
+    if let Some(policy)=s.rigid{
+        rigid::bind(&proof["spatialRigidResponse"],policy,s,start,terminal,axes,vertical,exterior,torque,gravity,seconds,count)?;
+    }else if !proof["spatialRigidResponse"].is_null()||start.rigid.is_some()||terminal.rigid.is_some(){
+        return Err("E_BINDING: unauthorised spatial rigid hull response on original planar source".into());
+    }
     if let (Some(authority),Some(policy))=(s.vertical,floating){
         floating::bind(&proof["verticalResponse"],s,authority,policy,start.vertical,terminal.vertical,solid,gravity,seconds,
             directed(&exterior[vertical])?,area,count,cells.len())?;
@@ -735,7 +760,7 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
             let bed_wire=beds;
             let beds=array(beds)?;
             if beds.len()!=base.len()||phase.velocity[0].hypot(phase.velocity[1]).hypot(phase.vertical_speed())>s.speed||
-                phase.vertical.is_some()!=s.vertical.is_some()||phase.yaw.is_some()!=s.yaw.is_some(){
+                phase.vertical.is_some()!=s.vertical.is_some()||phase.yaw.is_some()!=s.yaw.is_some()||phase.rigid.is_some()!=s.rigid.is_some(){
                 return Err("E_BINDING: exact actually solved planar hydraulic presentation".into());
             }
             if let (Some(policy),Some(yaw))=(s.yaw,phase.yaw){
@@ -744,6 +769,7 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
                     return Err("E_BINDING: original staged fixed bearing cannot translate".into());
                 }
             }
+            if let (Some(policy),Some(rigid))=(s.rigid,phase.rigid){policy.check(rigid)?;}
             let mut total=e(0.);
             for (i,(a,z)) in base.iter().zip(beds).enumerate(){
                 b.charge(26,c)?;

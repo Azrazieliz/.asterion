@@ -27,9 +27,16 @@ impl Column {
 }
 #[derive(Clone,Copy)]
 pub(in super::super::super) struct Yaw{pub pivot:[f64;3],pub axis:usize,pub parameter:f64}
-fn original_vertex(p:[f64;3],yaw:Option<Yaw>,b:&mut Budget,c:&AtomicBool)->Result<RationalVertex>{
-    if let Some(y)=yaw{RationalVertex::yaw_binary64(p,y.pivot,y.axis,y.parameter,b,c)}
-    else{RationalVertex::from_binary64(p,b,c)}
+#[derive(Clone,Copy)]
+pub(in super::super::super) struct RigidPose{pub centre:[f64;3],pub chart:[f64;3],pub shift:[f64;3]}
+#[derive(Clone,Copy)]
+enum Orient{Yaw(Yaw),Rigid(RigidPose)}
+fn original_vertex(p:[f64;3],rotation:Option<Orient>,b:&mut Budget,c:&AtomicBool)->Result<RationalVertex>{
+    match rotation{
+        Some(Orient::Yaw(y))=>RationalVertex::yaw_binary64(p,y.pivot,y.axis,y.parameter,b,c),
+        Some(Orient::Rigid(r))=>RationalVertex::rigid_chart_binary64(p,r.centre,r.chart,b,c),
+        None=>RationalVertex::from_binary64(p,b,c),
+    }
 }
 pub(in super::super::super) fn yaw_volume(triangles:&[Triangle],column:Column,yaw:Yaw,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     column.check()?;
@@ -39,7 +46,7 @@ pub(in super::super::super) fn yaw_volume(triangles:&[Triangle],column:Column,ya
         let mut shell=Vec::new();shell.try_reserve_exact(triangles.len())?;
         for t in triangles{
             let mut face=Vec::new();
-            for p in t{append(&mut face,&original_vertex(*p,Some(yaw),b,c)?,b,c)?;}
+            for p in t{append(&mut face,&original_vertex(*p,Some(Orient::Yaw(yaw)),b,c)?,b,c)?;}
             shell.push(face);
         }
         for (i,&axis) in column.axes.iter().enumerate(){
@@ -50,6 +57,34 @@ pub(in super::super::super) fn yaw_volume(triangles:&[Triangle],column:Column,ya
             if shell.is_empty(){return Ok(Range::exact(0.));}
         }
         observed_volume(&shell,b,c)
+    })
+}
+/// Independent rotated-solid volume and its vertical first moment
+/// about the original physical column floor. The entire shape must be
+/// submerged; the caller checks continuously valid spherical clearance.
+pub(in super::super::super) fn rigid_column(triangles:&[Triangle],column:Column,pose:RigidPose,vertical:usize,floor:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<[Range;2]>{
+    column.check()?;
+    if triangles.len()<4||vertical>=3||column.axes.contains(&vertical)||!floor.is_finite()||
+        pose.shift.iter().any(|v|!v.is_finite()){
+        return Err("E_BINDING: actual original spatial rigid hull and directed water-column moment".into());
+    }
+    b.with_live_scope(|b|{
+        b.reserve(bytes(triangles.len(),128)?)?;
+        let mut shell=Vec::new();shell.try_reserve_exact(triangles.len())?;
+        for t in triangles{
+            let mut face=Vec::new();
+            for p in t{append(&mut face,&original_vertex(*p,Some(Orient::Rigid(pose)),b,c)?,b,c)?;}
+            shell.push(face);
+        }
+        for (i,&axis) in column.axes.iter().enumerate(){
+            let [lo,hi]=column.extents[i];
+            shell=clip(shell,axis,lo,pose.shift[axis],Ordering::Greater,b,c)?;
+            if shell.is_empty(){return Ok([Range::exact(0.);2]);}
+            shell=clip(shell,axis,hi,pose.shift[axis],Ordering::Less,b,c)?;
+            if shell.is_empty(){return Ok([Range::exact(0.);2]);}
+        }
+        observed_moments(&shell,Some((vertical,pose.shift[vertical],floor)),b,c)
     })
 }
 fn append(poly:&mut Polygon,point:&RationalVertex,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -379,10 +414,20 @@ pub(in super::super::super) fn yaw_section_arm(triangles:&[Triangle],axis:usize,
     if axis>=3||axis==yaw.axis||strip.0==axis||strip.0==yaw.axis||strip.0>=3{
         return Err("E_BINDING: original surface strip force normal and bearing lever axes".into());
     }
-    section_measure(triangles,axis,level,0.,Some(strip),None,Some(yaw),Some((strip.0,yaw.pivot[strip.0])),b,c)
+    section_measure(triangles,axis,level,0.,Some(strip),None,Some(Orient::Yaw(yaw)),Some((strip.0,yaw.pivot[strip.0])),b,c)
+}
+pub(in super::super::super) fn rigid_section(triangles:&[Triangle],axis:usize,level:f64,strip:(usize,[f64;2]),pose:RigidPose,
+    arm:Option<usize>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if axis>=3||strip.0>=3||axis==strip.0||arm.is_some_and(|k|k>=3||k==axis){
+        return Err("E_BINDING: original spatial section and two transverse torque coordinates".into());
+    }
+    // Before translation, the lever is measured about the mounted
+    // mass centre; the common shift cancels exactly.
+    section_measure(triangles,axis,level,pose.shift[axis],Some((strip.0,strip.1,pose.shift[strip.0])),
+        None,Some(Orient::Rigid(pose)),arm.map(|k|(k,pose.centre[k])),b,c)
 }
 fn section_measure(triangles:&[Triangle],axis:usize,level:f64,offset:f64,strip:Option<(usize,[f64;2],f64)>,
-    wet:Option<(usize,f64,f64)>,yaw:Option<Yaw>,arm:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    wet:Option<(usize,f64,f64)>,yaw:Option<Orient>,arm:Option<(usize,f64)>,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.with_live_scope(|b|{
         let plane=RationalPlane::axis_pullback(axis,level,offset,b,c)?;
         b.reserve(plane.resident_bytes()?)?;
@@ -539,10 +584,14 @@ pub(in super::super::super) fn wet_exterior_wrench(triangles:&[Triangle],column:
 }
 pub(in super::super::super) fn yaw_exterior(triangles:&[Triangle],column:Column,
     yaw:Yaw,head:Range,datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
-    exterior_clipped_wrench(triangles,column,yaw.axis,[0.;3],head,datum,minimum_clearance,None,Some(yaw),b,c)
+    exterior_clipped_wrench(triangles,column,yaw.axis,[0.;3],head,datum,minimum_clearance,None,Some(Orient::Yaw(yaw)),b,c)
+}
+pub(in super::super::super) fn rigid_exterior(triangles:&[Triangle],column:Column,pose:RigidPose,vertical:usize,head:Range,
+    datum:f64,minimum_clearance:f64,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    exterior_clipped_wrench(triangles,column,vertical,pose.shift,head,datum,minimum_clearance,None,Some(Orient::Rigid(pose)),b,c)
 }
 fn exterior_clipped_wrench(triangles:&[Triangle],column:Column,vertical:usize,
-    shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,surface:Option<f64>,yaw:Option<Yaw>,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
+    shift:[f64;3],head_above_datum:Range,datum:f64,minimum_clearance:f64,surface:Option<f64>,yaw:Option<Orient>,b:&mut Budget,c:&AtomicBool)->Result<Wrench>{
     column.check()?;
     if vertical>=3||column.axes.contains(&vertical)||!head_above_datum.defined||shift.iter().any(|v|!v.is_finite()){
         return Err("E_BINDING: original independently observed wet exterior projected axes".into());
@@ -839,6 +888,26 @@ mod planar_strip_fixtures{
 #[cfg(test)]
 mod free_surface_moment_fixtures{
     use super::*;
+    #[test]
+    fn exact_general_rotation_keeps_closed_original_volume_and_rotated_first_moment(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,2.,0.],[0.,0.,3.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let pose=RigidPose{centre:[0.;3],chart:[1.;3],shift:[0.,0.5,0.]};
+        // The proper 120-degree diagonal rotation cycles x->y->z->x.
+        let expected=[[0.,1.,0.],[0.,0.,2.],[3.,0.,0.]];
+        for (point,out) in [x,y,z].into_iter().zip(expected){
+            let face=RationalVertex::rigid_chart_binary64(point,pose.centre,pose.chart,&mut b,&c).unwrap();
+            assert_eq!(face.presentation(&mut b,&c).unwrap().0,out);
+        }
+        let left=Column{axes:[0,2],extents:[[-1.,1.5],[-1.,3.]]};
+        let right=Column{axes:[0,2],extents:[[1.5,4.],[-1.,3.]]};
+        let low=rigid_column(&original,left,pose,1,0.,&mut b,&c).unwrap();
+        let high=rigid_column(&original,right,pose,1,0.,&mut b,&c).unwrap();
+        let encloses=|a:Range,z:f64|a.low<=z&&z<=a.high;
+        assert!(encloses(low[0],7./8.)&&encloses(high[0],1./8.));
+        assert!(encloses(low[1].add(high[1]),0.75));
+    }
     #[test]
     fn exact_original_bearing_cap_first_moment_matches_separately_integrated_outer_torque(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);

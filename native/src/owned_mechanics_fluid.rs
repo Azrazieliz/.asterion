@@ -933,7 +933,9 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                 if !frame["floatingHullWetState"].is_null(){
                     row["integration"]["floatingHullWetState"]=super::copy(&frame["floatingHullWetState"],b,c)?;
                 }
-                row["integration"]["immersedPlanarSolidVisualPath"]=if hull.has_fixed_bearing(){
+                row["integration"]["immersedPlanarSolidVisualPath"]=if hull.has_spatial_rigid(){
+                    json!("original pressure force and torque drive six-axis rigid source keys; full rotational/translated clearance independently bounded; display between source keys is a chord, not exact rigid replay")
+                }else if hull.has_fixed_bearing(){
                     json!("original pressure torque drives exact rigid source keys; full bearing sweep bounded independently; display between source keys is a chord, not exact rigid replay")
                 }else{json!("physical two-axis native pressure substeps checked separately; bound source-key chord in original rigid geometry playback")};
             }
@@ -1485,6 +1487,49 @@ mod future_liquid_source_fixtures{
         let mut concurrent_drag=angular.clone();
         concurrent_drag["channel"]["immersedPlanarSolid"]["dragKgPerSecond"]=json!(0.1);
         assert!(animate(&angular_program,&concurrent_drag,&mut budget(),&c).is_err());
+        // A distinct free body: unequal X and Z heads act above and
+        // beside its true mass centre. The original source itself is at
+        // rest; capture three world translation and angular responses.
+        let mut free=angular.clone();
+        let body=&mut free["channel"]["immersedPlanarSolid"];
+        body.as_object_mut().unwrap().remove("angularResponse");
+        body["massKg"]=json!(0.003);
+        body["spatialRigidResponse"]=json!({"schema":"asterion.native-spatial-hydrostatic-rigid-body/1",
+            "centreOfMassMetres":[0.4921875,0.265625,0.4921875],"isotropicMomentOfInertiaKgMetresSquared":1e-6,
+            "maximumAngularSpeedRadiansPerSecond":4.,"maximumRigidProjectionErrorMetres":1e-9,
+            "maximumOrientationChartResidual":1e-11,"maximumAngularImpulseErrorNewtonMetreSeconds":1e-11,
+            "maximumCoupledWorkResidualJoules":1e-7});
+        for (i,(level,share)) in [(1.,0.75),(1.125,0.125),(1.0625,0.125),(1.1875,0.)].into_iter().enumerate(){
+            free["channel"]["initialState"][i][0]=json!(level-share*expected);
+            for j in 0..3{free["initial"]["coordinates"][9*i+3*j+1]=json!(level);}
+        }
+        let mut free_program=angular_program.clone();
+        free_program["fluid"]["immersedParticlePolicy"]["spatialHydrostaticRigidBody"]=json!({
+            "schema":"asterion.native-spatial-hydrostatic-rigid-body/1","minimumIsotropicMomentOfInertiaKgMetresSquared":1e-8,
+            "maximumIsotropicMomentOfInertiaKgMetresSquared":1.,"maximumAngularSpeedRadiansPerSecond":8.,
+            "maximumRigidProjectionErrorMetres":1e-8,"maximumOrientationChartResidual":1e-10,
+            "maximumAngularImpulseErrorNewtonMetreSeconds":1e-10,"maximumCoupledWorkResidualJoules":1e-6});
+        let native=animate(&free_program,&free,&mut budget(),&c).unwrap();
+        let liquid=&native["conservation"];
+        let moving=&liquid["frames"][1]["immersedPlanarSolid"];
+        let phase=&moving["spatialRigidPhase"];
+        let check=&liquid["immersedPlanarSolidExchange"]["spatialRigidResponse"];
+        for i in 0..2{assert!(real(&moving["horizontalVelocityMetresPerSecond"][i]).unwrap()<0.);}
+        assert!(real(&phase["verticalVelocityMetresPerSecond"]).unwrap()<0.);
+        for i in 0..3{assert!(real(&phase["angularVelocityWorldRadiansPerSecond"][i]).unwrap().abs()>1e-8);}
+        assert!(real(&check["angularKineticWorkJoules"][0]).unwrap()>0.);
+        assert!(real(&check["bodyWeightImpulseNewtonSeconds"][1]).unwrap()<0.);
+        assert!(real(&check["absoluteCoupledWorkResidualJoules"][1]).unwrap()<=1e-7);
+        let first=stage(&free_program,&json!({"source":free,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&free_program,&json!({"source":free,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],native["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],liquid["frames"]);
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["observedWorldCentreCrossExteriorImpulse"][0]=json!([1.,1.]);
+        assert!(stage(&free_program,&json!({"source":free,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut impossible=free.clone();
+        impossible["channel"]["immersedPlanarSolid"]["spatialRigidResponse"]["isotropicMomentOfInertiaKgMetresSquared"]=json!(0.1);
+        assert!(animate(&free_program,&impossible,&mut budget(),&c).unwrap_err().to_string().contains("exceeds what any"));
         let mut translating=diagonal.clone();
         translating["channel"]["immersedPlanarSolid"]["verticalResponse"]=json!({
             "schema":"asterion.native-fully-submerged-vertical-buoyancy/1","maximumVerticalWorkResidualJoules":1e-8});

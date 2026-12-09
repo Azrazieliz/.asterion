@@ -100,6 +100,38 @@ impl RationalVertex{
             Self::with(result,denominator,m)
         })
     }
+    /// Full rigid proper rotation, using an exact rational quaternion
+    /// proportional to (1,u). The denominator is 1+dot(u,u), so
+    /// orthogonality is exact even when the displayed mesh is rounded.
+    pub(crate) fn rigid_chart_binary64(point:Point,pivot:Point,u:Point,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if point.iter().chain(&pivot).chain(&u).any(|x|!x.is_finite()){
+            return Err("E_TYPE: finite original rigid chart point, centre and rotation".into());
+        }
+        if u==[0.;3]{return Self::from_binary64(point,b,c);}
+        work(b,c,|m|{
+            let pe=exponent(point.into_iter().chain(pivot).chain([1.]));
+            let ue=exponent(u.into_iter().chain([1.]));
+            let p=m.vector(point,pe)?;let o=m.vector(pivot,pe)?;
+            let q=m.vector(u,ue)?;let one=m.scaled(1.,ue)?;
+            let q2=m.dot(&q,&q)?;let one2=m.mul(&one,&one)?;
+            let denominator=m.add(&one2,&q2)?;let co=m.sub(&one2,&q2)?;
+            let d=[m.sub(&p[0],&o[0])?,m.sub(&p[1],&o[1])?,m.sub(&p[2],&o[2])?];
+            let dot=m.dot(&q,&d)?;
+            let mut result=std::array::from_fn(|_|BigInt::from(0u8));
+            for i in 0..3{
+                let (j,k)=((i+1)%3,(i+2)%3);
+                let a=m.mul(&q[j],&d[k])?;let z=m.mul(&q[k],&d[j])?;
+                let cross=m.sub(&a,&z)?;
+                let a=m.mul(&co,&d[i])?;let t=m.mul(&q[i],&dot)?;let w=m.mul(&one,&cross)?;
+                let tmp=m.add(&t,&w)?;let plus=m.add(&tmp,&tmp)?;
+                let off=m.mul(&denominator,&o[i])?;
+                let sum=m.add(&off,&a)?;
+                result[i]=m.add(&sum,&plus)?;
+            }
+            let denominator=m.shift(&denominator,pe.unsigned_abs()as usize)?;
+            Self::with(result,denominator,m)
+        })
+    }
     /// Evaluate an exact material point without rounding its world coordinates.
     pub(crate) fn from_binary64_barycentric(triangle:Triangle,weights:Point,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         if triangle.iter().flatten().any(|v|!v.is_finite())||

@@ -132,7 +132,7 @@ pub(super) fn pressure(h:&Hull<'_>,before:State,water:&[[f64;4]],bed:&[f64],grav
             return Err("E_EVIDENCE: independently observed native multi-column pressure drift exceeds signed tolerance".into());
         }
         let state=State{position:[x[0],x[1]],velocity:std::array::from_fn(|k|v0[k]+fraction*(speed[k]-v0[k])),
-            vertical:Some(buoyancy::Phase{displacement:x[2],speed:v0[2]+fraction*(speed[2]-v0[2])}),yaw:None};
+            vertical:Some(buoyancy::Phase{displacement:x[2],speed:v0[2]+fraction*(speed[2]-v0[2])}),yaw:None,rigid:None};
         // At endpoint retain the solved velocity bits, not a numerically
         // different re-evaluation of v0+(v1-v0).
         let state=if fraction==1.{State{velocity:[speed[0],speed[1]],vertical:Some(buoyancy::Phase{displacement:x[2],speed:speed[2]}),..state}}else{state};

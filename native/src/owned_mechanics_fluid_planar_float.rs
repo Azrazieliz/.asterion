@@ -37,7 +37,7 @@ fn footprint(h:&Hull<'_>,limit:[f64;2])->Range{
     })
 }
 fn wet(h:&Hull<'_>,rise:f64,p:WaterColumn,surface:Policy,b:&mut Budget,c:&AtomicBool)->Result<Wet>{
-    wet_at(h,State{position:[0.;2],velocity:[0.;2],vertical:Some(buoyancy::Phase{displacement:rise,speed:0.}),yaw:None},0,p,surface,b,c)
+    wet_at(h,State{position:[0.;2],velocity:[0.;2],vertical:Some(buoyancy::Phase{displacement:rise,speed:0.}),yaw:None,rigid:None},0,p,surface,b,c)
 }
 fn wet_at(h:&Hull<'_>,state:State,index:usize,p:WaterColumn,surface:Policy,b:&mut Budget,c:&AtomicBool)->Result<Wet>{
     let rise=state.height();
@@ -293,7 +293,7 @@ pub(super) fn pressure(h:&Hull<'_>,before:State,water:&[[f64;4]],bed:&[f64],grav
         let position=|t:f64|e(original.displacement).add(e(t).mul(e(original.speed).add(e(0.5).mul(e(t)).mul(acceleration))));
         let midpoint=representative(position(0.5*dt));
         let middle=State{position:std::array::from_fn(|k|before.position[k]+0.5*dt*before.velocity[k]),
-            velocity:before.velocity,vertical:Some(buoyancy::Phase{displacement:midpoint,speed:0.5*(speed+original.speed)}),yaw:None};
+            velocity:before.velocity,vertical:Some(buoyancy::Phase{displacement:midpoint,speed:0.5*(speed+original.speed)}),yaw:None,rigid:None};
         h.check(middle)?;
         let at=wet(h,midpoint,support,policy,b,c)?;
         let impulse=e(s.mass).mul(e(speed).sub(e(original.speed)));
@@ -320,7 +320,7 @@ pub(super) fn pressure(h:&Hull<'_>,before:State,water:&[[f64;4]],bed:&[f64],grav
             return Err("E_EVIDENCE: independently observed free-surface hull midpoint or terminal heave disagrees with actual acceleration".into());
         }
         let next=State{position:std::array::from_fn(|k|before.position[k]+dt*before.velocity[k]),velocity:before.velocity,
-            vertical:Some(buoyancy::Phase{displacement,speed}),yaw:None};
+            vertical:Some(buoyancy::Phase{displacement,speed}),yaw:None,rigid:None};
         h.check(next)?;
         for k in 0..2{
             if !inside(e(next.position[k]).sub(e(before.position[k]).add(e(dt).mul(e(before.velocity[k])))),s.position_error){
