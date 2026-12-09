@@ -145,10 +145,22 @@ def _verify_export(raw,asset,policy,budget):
     """Reopen conventional positions/incidence, not E03's own verification summary."""
     parts=_parts(asset)
     expected=Counter()
+    nonconstant=0
     for label,row in parts.items():
-        for a,b,c in row["triangles"]:
-            budget.charge(work=32)
-            expected[label,_oriented(*map(_wire,(row["vertices"][a],row["vertices"][b],row["vertices"][c])))]+=1
+        for face,(a,b,c) in enumerate(row["triangles"]):
+            budget.charge(work=64)
+            material=row["faceMaterials"][face]
+            law=asset["materials"][material]["nativeDiffuseReflectance"]
+            if law["schema"]=="asterion.native-lambertian-reflectance/1":
+                expected_colors=[_wire(law["linearRGB"])]*3
+            else:
+                require(law["schema"]=="asterion.native-triangular-bernstein-diffuse/1" and law["degree"]==1
+                    and len(law["controlsLinearRGB"])==3,"Exact conventional case needs enrolled constant/affine native material")
+                expected_colors=[_wire(v) for v in reversed(law["controlsLinearRGB"])]
+                nonconstant+=int(len(set(expected_colors))>1)
+            points=list(map(_wire,(row["vertices"][a],row["vertices"][b],row["vertices"][c])))
+            expected[label,material,_oriented(*zip(points,expected_colors,strict=True))]+=1
+    require(nonconstant>0,"The real qualification scene needs actual nonuniform independently retained diffuse")
     observed=Counter()
     with IndependentGLB(raw,budget,**policy["glbReaderLimits"]) as reader:
         decoded=reader.pose(include_geometry=True)
@@ -157,11 +169,18 @@ def _verify_export(raw,asset,policy,budget):
             name=reader.document["nodes"][primitive["node"]]["name"]
             points=primitive["actualPositions"]
             ids=primitive["actualIndices"]
-            require(name in parts and primitive["mode"]==4 and bool(primitive["actualTextureCoordinates"]),
-                "Conventional output needs actual editable named native triangles and usable UVs")
+            node=reader.document["nodes"][primitive["node"]]
+            material=primitive["material"]
+            wire=reader.document["meshes"][node["mesh"]]["primitives"][primitive["primitive"]]
+            require(name in parts and primitive["mode"]==4 and bool(primitive["actualTextureCoordinates"])
+                and "COLOR_0" in wire["attributes"],"Conventional output needs actual editable named native triangles, UVs and colors")
+            colors=reader.accessor(wire["attributes"]["COLOR_0"])
+            require(len(colors)==len(points) and all(len(color)==4 and color[3]==1 for color in colors)
+                and reader.document["materials"][material]["pbrMetallicRoughness"]["baseColorFactor"]==[1.,1.,1.,1.],
+                "Actual conventional linear albedo incorrectly changes range, opacity or base modulation")
             for i in range(0,len(ids),3):
-                budget.charge(work=32)
-                observed[name,_oriented(*(tuple(points[index]) for index in ids[i:i+3]))]+=1
+                budget.charge(work=48)
+                observed[name,material,_oriented(*((tuple(points[index]),colors[index][:3]) for index in ids[i:i+3]))]+=1
     require(observed==expected and bool(observed),"Edited native geometry differs from independently reopened GLB oriented world surface")
     return sum(observed.values())
 
