@@ -146,6 +146,14 @@ def mechanical_schema(limits):
         "attachments":arr(object_schema({"vertex":{**integer_,"maximum":limits["vertices"]-1},
             "support":anchor,"normalClearanceMetres":positive}),limits["vertices"],1),
     }),limits["surface_components"],1)
+    schema["properties"]["deformableSurfaces"]["items"]["properties"]["contactInduction"]=object_schema({
+        "schema":{"const":"asterion.native-rest-enrolled-body-contact/1"},
+        "bodyComponents":arr(label,limits["surface_components"],1),
+        "maximumExaminedPairs":{**integer_,"minimum":1},
+        "maximumContacts":{**integer_,"minimum":1,"maximum":limits["constraints"]},
+        "searchDistanceMetres":positive,"maximumProjectionMismatchMetres":positive,
+        "continuousGapToleranceMetres":nonnegative,
+    })
     schema["properties"]["viscousMetric"]={"oneOf":[{"type":"null"},object_schema({
         "schema":{"const":"asterion.native-mixed-inertial-viscous-metric/1"},
         "diagonalMassKg":arr(nonnegative,limits["coordinates"],1),
@@ -515,8 +523,14 @@ def realization_functions(namespace,plan,entries):
         fixed=get(motion,"/fixed"),steps=var("definitions"))),"/result")
     mechanics=plan["spatial_profile"]["mechanics"]
     material_limits=("maximumExpressionDepth","maximumExpressionNodes")
+    collision_config=mechanics.get("collision") or {}
+    continuous_config=mechanics.get("continuous") or {}
     material_policy={**{key:mechanics.get(key) for key in material_limits},
-        "maximumConstraints":plan["spatial_profile"]["mechanical_limits"]["constraints"]}
+        "maximumConstraints":plan["spatial_profile"]["mechanical_limits"]["constraints"],
+        "allowNativeBodyContactInduction":collision_config.get("allowBoundSurfaceContact") is True
+            and not collision_config.get("contactLawWindows")
+            and isinstance(mechanics.get("frictionSolve"),dict)
+            and not (continuous_config.get("forceBalance") or {}).get("requireFiniteLoadSupportWindows")}
     material_plan={"op":"geometry.assemble-attached-material","scene":var("scene"),"geometry":var("geometry"),
         "unboundRestGeometry":call("surface.geometry",var("scene"),merge(motion,record(bindings=const([])))),
         "profiles":var("material_profiles"),"policy":const(material_policy)}

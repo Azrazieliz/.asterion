@@ -112,6 +112,20 @@ impl Compile<'_>{
         for k in 0..3{let x=self.copy(&v[k])?;let d=self.copy(&norm)?;output[k]=self.term("div",vec![x,d])?;}
         Ok(output)
     }
+    fn contact_anchor(&mut self,vertices:[&[Value];3],weights:Vector)->Result<Terms>{
+        let mut result=Terms::default();
+        for (axis,row) in result.iter_mut().enumerate(){
+            let mut terms=Vec::new();terms.try_reserve_exact(3)?;
+            for k in 0..3{
+                // Retain every original weighted corner, including zero
+                // weights, for the independent signed triangle rebinder.
+                let w=self.scalar(weights[k])?;let q=self.copy(&vertices[k][axis])?;
+                terms.push(self.term("mul",vec![w,q])?);
+            }
+            *row=self.term("add",terms)?;
+        }
+        Ok(result)
+    }
     fn target(&mut self,expression:Value,target:f64)->Result<Value>{let target=self.scalar(target)?;self.term("sub",vec![expression,target])}
 }
 
@@ -155,6 +169,151 @@ fn hinge(p:[Vector;4])->Result<(f64,f64)>{
     let extent=norm(e);let y=dot(cross(l,r),scale(e,1./extent));let x=dot(l,r);let n=libm::hypot(x,y);
     if extent<=0.||!extent.is_finite()||!(n>0.&&n.is_finite()){return Err("E_GEOMETRY: nondegenerate measured oriented bending hinge".into());}
     Ok((x/n,y/n))
+}
+
+#[derive(Clone,Copy)]
+struct SurfaceBounds{lo:Vector,hi:Vector}
+impl SurfaceBounds{
+    fn triangle(p:[Vector;3])->Self{Self{lo:std::array::from_fn(|i|p.iter().map(|q|q[i]).fold(f64::INFINITY,f64::min)),
+        hi:std::array::from_fn(|i|p.iter().map(|q|q[i]).fold(f64::NEG_INFINITY,f64::max))}}
+    fn overlaps(self,z:Self,reach:f64)->bool{(0..3).all(|i|
+        super::interval::Range::exact(self.lo[i]).sub(super::interval::Range::exact(reach)).low<=z.hi[i]&&
+        super::interval::Range::exact(self.hi[i]).add(super::interval::Range::exact(reach)).high>=z.lo[i])}
+}
+fn rest_contact_seat(point:Vector,body:[Vector;3],max_distance:f64,thickness:f64,projection_tolerance:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,Vector)>>{
+    b.charge(96,c)?;
+    let u=sub(body[1],body[0]);let v=sub(body[2],body[0]);let rel=sub(point,body[0]);
+    let normal=cross(u,v);let length=norm(normal);
+    let extent=dot(normal,normal);
+    if length<=0.||!length.is_finite()||extent<=0.||!extent.is_finite(){return Ok(None);}
+    let distance=dot(rel,normal)/length;
+    if !(thickness<=distance&&distance<=max_distance){return Ok(None);}
+    let uv=dot(u,v);let alpha=(dot(rel,u)*dot(v,v)-dot(rel,v)*uv)/extent;
+    let beta=(dot(rel,v)*dot(u,u)-dot(rel,u)*uv)/extent;
+    if !alpha.is_finite()||!beta.is_finite()||alpha<=0.||beta<=0.||alpha+beta>=1.{return Ok(None);}
+    // The projected foot is only a calibrated candidate. Retain a true
+    // dyadic interior material point with exact partition of unity, and
+    // check its independent measured discrepancy from that projected foot.
+    let scale_factor=(1u64<<40) as f64;
+    let a=(alpha*scale_factor).round()/scale_factor;
+    let z=(beta*scale_factor).round()/scale_factor;
+    let row=[(scale_factor-(a*scale_factor+z*scale_factor))/scale_factor,a,z];
+    if row.iter().any(|w|!(0.<*w&&*w<1.))||
+        crate::native_geometry::exact_affine_enclosure(&[1.;3],&row,-1.,b,c)?!=[0.,0.]{
+        return Ok(None);
+    }
+    let metric_residual=norm(add(scale(u,a-alpha),scale(v,z-beta)));
+    let reopened=add(add(scale(body[0],row[0]),scale(body[1],row[1])),scale(body[2],row[2]));
+    let foot=sub(point,scale(normal,distance/length));
+    if metric_residual>projection_tolerance||!(norm(sub(reopened,foot))<=projection_tolerance){return Ok(None);}
+    Ok(Some((distance,row)))
+}
+#[allow(clippy::too_many_arguments)]
+fn induced_contacts<'a>(active:&Value,live:&Geometry<'a>,rest:&Geometry<'a>,measured:&[Vector],material:&'a Value,
+    profile:usize,id:&'a str,policy:&Value,maximum:usize,all:&mut Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let Some(source)=super::optional(material,"contactInduction")else{return Ok(0);};
+    if source["schema"]!="asterion.native-rest-enrolled-body-contact/1"||policy["allowNativeBodyContactInduction"]!=true{
+        return Err("E_SCOPE: original independently admitted garment/body contact induction is not enabled".into());
+    }
+    let bodies=rows(&source["bodyComponents"],"E_TYPE: actual reviewed physical body component scopes")?;
+    let mut nominated=BTreeSet::new();
+    let max_pairs=size(&source["maximumExaminedPairs"])?;
+    let max_rows=size(&source["maximumContacts"])?;
+    let reach=real(&source["searchDistanceMetres"])?;
+    let tolerance=real(&source["maximumProjectionMismatchMetres"])?;
+    let residual=nonnegative(source,"continuousGapToleranceMetres")?;
+    if bodies.is_empty()||max_pairs==0||max_rows==0||max_rows>maximum||reach<=0.||tolerance<=0.||tolerance>=reach{
+        return Err("E_SCOPE: bounded physical candidate distances, surface pairs and normal laws".into());
+    }
+    let mut result=0usize;let mut examined=0usize;
+    let empty=expression::State{coordinates:&[],velocity:&[],time:None};
+    let cloth_radius=real(&active["surfacePhysics"][id]["thickness"])?;
+    if cloth_radius<0.{return Err("E_TYPE: actual cloth physical radius".into());}
+    for actual in bodies{
+        b.charge(16,c)?;b.reserve(128)?;
+        let body=actual.as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual specifically authorized body component")?;
+        if body==id||!nominated.insert(body){return Err("E_SCOPE: unique body component outside the clothing's own surface".into());}
+        let radius=real(&active["surfacePhysics"][body]["thickness"])?;
+        let offset=cloth_radius+radius;
+        if radius<0.||!offset.is_finite(){return Err("E_NUMERIC: valid combined original physical contact radii".into());}
+        let maximum_distance=offset+reach;
+        if !maximum_distance.is_finite(){return Err("E_NUMERIC: valid cloth-body enclosure reach".into());}
+        let start=live.faces.range((body,0)..=(body,usize::MAX));
+        if start.clone().next().is_none(){return Err("E_BINDING: actual original scoped body does not contain faces".into());}
+        for (&(_,body_face),&support_indices) in start{
+            b.charge(64,c)?;
+            if rest.faces.get(&(body,body_face))!=Some(&support_indices){return Err("E_BINDING: actual body rest contact incidence differs from live source".into());}
+            let mut original=[[0.;3];3];
+            for (p,index) in original.iter_mut().zip(support_indices){
+                let row=rest.point(body,index)?;
+                for k in 0..3{p[k]=expression::scalar(&row[k],empty,policy,b,c)?;}
+            }
+            let support=SurfaceBounds::triangle(original);
+            let terms=[live.point(body,support_indices[0])?,live.point(body,support_indices[1])?,live.point(body,support_indices[2])?];
+            for (&(_,cloth_face),&garment_indices) in live.faces.range((id,0)..=(id,usize::MAX)){
+                b.charge(192,c)?;
+                examined+=1;
+                if examined>max_pairs{return Err("E_LIMIT: exhaustively nominated actual garment/body face roster exceeds signed bound".into());}
+                let garment=garment_indices.map(|i|measured[i]);
+                if !support.overlaps(SurfaceBounds::triangle(garment),maximum_distance){continue;}
+                let mut lowest=None;
+                for (vertex,x) in garment.into_iter().enumerate(){
+                    if let Some((distance,weights))=rest_contact_seat(x,original,maximum_distance,offset,tolerance,b,c)?{
+                        if lowest.is_none_or(|(best,_,_)|distance<best){lowest=Some((distance,vertex,weights));}
+                    }
+                }
+                let Some((distance,corner,weights))=lowest else{continue;};
+                // One normal constraint per original pair; no individual
+                // pressure allocation is inferred from this rest nomination.
+                if result>=max_rows||all.len()>=maximum{
+                    return Err("E_LIMIT: actual induced normal-law roster exceeds signed solver grant".into());
+                }
+                let cloth=[live.point(id,garment_indices[0])?,live.point(id,garment_indices[1])?,live.point(id,garment_indices[2])?];
+                let key=format!("native-deformable:{profile}:body-contact:{result}");
+                let row=b.with_live_scope(|b|{
+                    b.reserve(8192)?;
+                    let mut build=Compile{b,c};
+                    let mut first_weights=[0.;3];first_weights[corner]=1.;
+                    let x=build.contact_anchor(cloth,first_weights)?;let z=build.contact_anchor(terms,weights)?;
+                    let delta=build.diff(&x,&z)?;
+                    let e=build.diff(terms[1],terms[0])?;let f=build.diff(terms[2],terms[0])?;
+                    let area=build.cross(&e,&f)?;let normal=build.normalize(&area)?;
+                    let u=build.normalize(&e)?;let v=build.cross(&normal,&u)?;
+                    let tangent_a=build.dot(&u,&delta)?;let tangent_z=build.dot(&v,&delta)?;
+                    let plane=build.dot(&normal,&delta)?;let constant=build.scalar(-offset)?;
+                    let normal_offset=build.copy(&constant)?;
+                    let expression=build.term("add",vec![plane,constant])?;
+                    let geometry_binding=json!({"frame":"world","units":"m","normal":"oriented-second-face",
+                        "first":{"component":id,"triangle":cloth_face},"second":{"component":body,"triangle":body_face},
+                        "anchors":{"first":{"component":id,"triangle":cloth_face,"barycentric":first_weights},
+                            "second":{"component":body,"triangle":body_face,"barycentric":weights}}});
+                    let mut friction=json!({"coefficient":0.,"unit":"m","basis":"orthonormal-material-displacement",
+                        "compliance":0.,"residualScale":1.,"multiplierScale":1.,"frame":"native-rest-enrolled-body-material",
+                        "geometryBinding":geometry_binding});
+                    let f=friction.as_object_mut().ok_or("E_INVARIANT: actual induced material frame record")?;
+                    f.insert("normalOffset".into(),normal_offset);
+                    f.insert("normalVector".into(),Value::Array(Vec::from(normal)));
+                    f.insert("relativeDisplacement".into(),Value::Array(Vec::from(delta)));
+                    f.insert("basisVectors".into(),Value::Array(vec![Value::Array(Vec::from(u)),Value::Array(Vec::from(v))]));
+                    f.insert("expressions".into(),Value::Array(vec![tangent_a,tangent_z]));
+                    let mut row=json!({"id":key,"kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+                        "continuousTolerance":residual,"nativeMaterialComponent":id,
+                        "nativeBodyContactNomination":{"restFrontDistanceMetres":distance,"independentSweptVerificationRequired":true,
+                            "dynamicFirstImpactOrLoadedPressureAsserted":false}});
+                    let r=row.as_object_mut().ok_or("E_INVARIANT: actual induced contact row")?;
+                    r.insert("friction".into(),friction);r.insert("expression".into(),expression);
+                    if !super::friction::independently_admits_boundary(&row,active,build.b,c)?{
+                        return Err("E_BINDING: native induced row did not rebind exact original collision geometry".into());
+                    }
+                    Ok(row)
+                })?;
+                let retained=held(&row,b,c)?;b.reserve(retained.checked_add(64).ok_or("E_LIMIT: actual induced garment contact retention")?)?;
+                all.try_reserve(1)?;all.push(row);result+=1;
+            }
+        }
+    }
+    b.release(bytes(nominated.len(),128)?);Ok(result)
 }
 
 pub(crate) fn assemble<'a>(scene:&'a Value,active:&'a Value,rest:&'a Value,profiles:&'a Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -324,9 +483,10 @@ pub(crate) fn assemble<'a>(scene:&'a Value,active:&'a Value,rest:&'a Value,profi
                     },b,c)?;
                 }
             }
+            let induced=induced_contacts(active,&live,&rest,&measured,material,profile,id,policy,maximum,&mut result,b,c)?;
             let evidence=copy(&material["parameterEvidence"],b,c)?;
             let mut observation=json!({"component":id,"materialKind":material["materialKind"],"originalFaces":faces.len(),
-                "orientedBendingHinges":bend_count,"bodyAttachments":pins.len(),"actualConstraints":result.len()-start,
+                "orientedBendingHinges":bend_count,"bodyAttachments":pins.len(),"inducedOriginalBodyContactLaws":induced,"actualConstraints":result.len()-start,
                 "usesActualRenderedWorldVertices":true,"collisionExemption":false,"independentCollisionCoverageRequired":true});
             observation.as_object_mut().ok_or("E_INVARIANT: actual material observation object")?.insert("parameterEvidence".into(),evidence);
             observations.push(observation);
@@ -433,4 +593,54 @@ mod future_workflow {
         assert!(assemble(&scene,&geometry,&rest,&unresolved,&program,&mut b,&cancel).is_err());
         Ok(())
     }
+    #[test]
+    fn original_body_contact_induction_binds_real_finite_faces_and_enters_the_shared_verified_solver()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (scene,geometry,rest,mut materials,mut program,mut inputs)=fixture();
+        materials[0]["contactInduction"]=json!({"schema":"asterion.native-rest-enrolled-body-contact/1",
+            "bodyComponents":["torso"],"maximumExaminedPairs":2,"maximumContacts":2,"searchDistanceMetres":0.2,
+            "maximumProjectionMismatchMetres":1e-8,"continuousGapToleranceMetres":1e-7});
+        program["allowNativeBodyContactInduction"]=json!(true);
+        program["collision"]["allowBoundSurfaceContact"]=json!(true);
+        program["frictionSolve"]=json!({"basisTolerance":0.08,"pivotTolerance":1e-10,"maximumIterations":32,"multiplierTolerance":1e-9});
+        let compiled=assemble(&scene,&geometry,&rest,&materials,&program,&mut b,&cancel)?;
+        assert_eq!(compiled["components"][0]["inducedOriginalBodyContactLaws"],2);
+        let rows=compiled["constraints"].as_array().unwrap();
+        let contacts=&rows[rows.len()-2..];
+        for (i,law) in contacts.iter().enumerate(){
+            assert_eq!(law["kind"],"nonnegative");
+            assert_eq!(law["friction"]["geometryBinding"]["first"]["triangle"],i);
+            assert_eq!(law["friction"]["geometryBinding"]["second"]["component"],"torso");
+            assert_eq!(law["friction"]["normalOffset"]["value"],-0.02);
+            assert!(super::super::friction::independently_admits_boundary(law,&geometry,&mut b,&cancel)?);
+            let mut damaged=law.clone();
+            damaged["friction"]["geometryBinding"]["anchors"]["second"]["barycentric"]=json!([1.,0.,0.]);
+            assert!(super::super::friction::independently_admits_boundary(&damaged,&geometry,&mut b,&cancel).is_err());
+        }
+        let mut budget_cut=materials.clone();budget_cut[0]["contactInduction"]["maximumExaminedPairs"]=json!(1);
+        assert!(assemble(&scene,&geometry,&rest,&budget_cut,&program,&mut b,&cancel).is_err());
+        inputs["constraints"]=compiled["constraints"].clone();
+        let direct=super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        let retained=&direct["continuousVerification"];
+        assert_eq!(retained["geometry"]["state"],"proved");
+        assert!(retained["constraints"].as_array().unwrap().iter().filter(|row|
+            contacts.iter().any(|constraint|constraint["id"]==row["id"])).all(|row|row["state"]=="proved"));
+        program["operation"]=json!("constrained-step-stage");
+        let staged=super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(staged["state"],"completed");
+        assert_eq!(staged["solution"]["continuousVerification"],*retained);
+        let mut crossings=inputs.clone();
+        // A body penetrated before the step cannot be accepted just because
+        // XPBD later pushes its nominated corner to the allowed side.
+        crossings["state"]["coordinates"][11]=json!(-0.03125);
+        crossings["state"]["velocity"][11]=json!(0.125);
+        let coordinates=super::super::vector(&crossings["state"]["coordinates"],13,&mut b)?;
+        let velocities=super::super::vector(&crossings["state"]["velocity"],13,&mut b)?;
+        let target=super::super::vector(&direct["state"]["coordinates"],13,&mut b)?;
+        let actual=super::super::continuous::verify(&program,&crossings,&coordinates,&velocities,&target,&velocities,&mut b,&cancel)?;
+        assert_ne!(actual["geometry"]["state"],"proved");
+        Ok(())
+    }
+
 }
