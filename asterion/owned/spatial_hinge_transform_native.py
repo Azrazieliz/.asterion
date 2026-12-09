@@ -68,6 +68,14 @@ def hinge_contract(policy, *, batch=False):
         BATCH_INPUTS if batch else SINGLE_INPUTS,BATCH_OUTPUTS if batch else SINGLE_OUTPUTS)
     value["fidelity"]={field:{"lower":_exact(0),"upper":_exact(policy[key])}
         for field,key in (("position_error_m","positionToleranceMetres"),("velocity_error_m_per_s","velocityToleranceMetresPerSecond"))}
+    # These are part of the signed stable offer, not just branches in its
+    # implementation. Dropping an admitted role frame changes the offer.
+    from urllib.parse import quote
+    coverage=policy["roleFrames"]
+    value["reference_checks"]=["hinge-exact-k06-position-and-velocity"]+(
+        ["hinge-all-signed-compatible-role-frames"] if coverage is None else
+        ["hinge-role-frame/"+quote(role,safe="")+"/"+quote(frame,safe="")
+         for role in sorted(coverage) for frame in sorted(coverage[role])])
     return value
 
 
