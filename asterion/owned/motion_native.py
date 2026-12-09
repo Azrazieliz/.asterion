@@ -810,7 +810,7 @@ def spatial_motion_program(namespace,plan,operations):
             branch(call("motion.event-schedule",var("motion"),var("eventRequirements")),
                 bind([
                     ("eventView",branch(compare("eq",var("viewOverride"),const(None)),get(var("motion"),"/view"),var("viewOverride"))),
-                    ("trajectory",call("motion.timeline",var("scene"),var("motion"),var("solved"),const([]),const(None))),
+                    ("trajectory",call("motion.timeline",var("scene"),var("motion"),var("solved"),const([]),var("materialChannels"))),
                     ("observed",call("spatial.events.observe",var("eventRequirements"),var("trajectory"),var("solved"),var("eventView"),const([width,height]))),
                 ],record(complete=call("spatial.events.complete",var("observed")),certificate=var("observed"),
                     state=const("independent-candidate-event-observation"))),
@@ -821,7 +821,7 @@ def spatial_motion_program(namespace,plan,operations):
     functions["motion.schedule-events"]=function(["motion","eventRequirements"],branch(
         compare("eq",var("eventRequirements"),const(None)),const(None),get(native_invocation(namespace,
             entries["spatial_action_schedule"],record(requirements=var("eventRequirements"),times=candidate_times)),"/result/requirements")))
-    functions["motion.assess"] = function(["scene","motion","sources","eventRequirements","viewOverride"],bind([
+    functions["motion.assess"] = function(["scene","motion","sources","eventRequirements","viewOverride","materialChannels"],bind([
         ("eventRequirements",call("motion.schedule-events",var("motion"),var("eventRequirements"))),
         ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),
             call("spatial.action.bind-plan",var("motion"),var("eventRequirements")))}),
@@ -880,7 +880,7 @@ def spatial_motion_program(namespace,plan,operations):
         ("motion",branch(compare("eq",get(inputs,"/nativeDynamics",None),const(None)),bind([
             ("decoded",get(native_invocation(namespace,entries["spatial_plan"],record(context_tensor=get(var("scene_context"),"/context"),context_mask=get(var("scene_context"),"/mask"))),"/result")),
         ],get(call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")),get(inputs,"/nativeDynamics"))),
-        ("first",call("motion.assess",var("scene"),var("motion"),var("observations"),var("event_requirements"),view_override)),
+        ("first",call("motion.assess",var("scene"),var("motion"),var("observations"),var("event_requirements"),view_override,var("material_channels"))),
     ]
     # The long-task entry uses the same admitted native proposal, but a
     # nonperiodic solve no longer has to complete before its first checkpoint.
@@ -898,7 +898,7 @@ def spatial_motion_program(namespace,plan,operations):
     ],record(motion=var("proposal"),seed=var("seed"))))
     correction=bind([
         ("choice",call("motion.correction-proposal",var("scene"),var("base_encoded"),var("observations"),var("search"),var("iteration"),var("event_requirements"))),
-        ("assessment",call("motion.assess",var("scene"),get(var("choice"),"/motion"),var("observations"),var("event_requirements"),view_override)),
+        ("assessment",call("motion.assess",var("scene"),get(var("choice"),"/motion"),var("observations"),var("event_requirements"),view_override,var("material_channels"))),
     ],record(current=var("assessment"),trace=concat(get(var("search"),"/trace"),array(record(iteration=var("iteration"),
         seed=get(var("choice"),"/seed"),previous=get(var("search"),"/current"))))))
     search={"op":"iterate","stateName":"search","indexName":"iteration","maximum":const(profile["correction_steps"]),

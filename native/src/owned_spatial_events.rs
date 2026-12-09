@@ -288,6 +288,43 @@ fn threshold(near:&Value,far:&Value,max_depth:u32,min_width:f64,max_nodes:usize)
     Ok(Bounds{near,far,max_depth,min_width,max_nodes})
 }
 fn distance_json(value:Range)->Value{if value.defined{json!([value.low,value.high])}else{Value::Null}}
+const PERSISTENT_VISIBILITY:&str="asterion.spatial-semantic-point-visibility-intervals/1";
+fn visibility_windows<'a>(request:&'a Value,maximum:usize)->Result<&'a [Value]>{
+    if !shape(request,&["schema","id","probeId","anchor","windows","minimumScreenMarginPixels","maximumTriangles"]){
+        return Err("E_TYPE: exact material point and continuous visibility windows".into());
+    }
+    request["windows"].as_array().filter(|v|!v.is_empty()&&v.len()<=maximum)
+        .map(Vec::as_slice).ok_or_else(||"E_LIMIT: bounded actual semantic visibility windows".into())
+}
+fn bind_sampled_probe<'a>(request:&Value,view:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<&'a Value>{
+    let probe_id=request["probeId"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: exact name of the sampled material point")?;
+    let mut matched=None;
+    for row in view["nativeSurfacePointProbes"].as_array().ok_or("E_BINDING: continuous observation must share the actual posed probe roster")?{
+        b.charge(32,c)?;
+        if row["id"]==probe_id&&matched.replace(row).is_some(){
+            return Err("E_BINDING: repeated probed material-point identity".into());
+        }
+    }
+    let probe=matched.ok_or("E_BINDING: actual continuous material point is not bound to the corresponding renderer sample")?;
+    let anchor=&request["anchor"];
+    let weights=anchor["weights"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: exact original continuous barycentric point")?;
+    let denominator=size(&anchor["denominator"])?;
+    if denominator==0||probe["schema"]!="asterion.native-semantic-surface-raster-probe/1"
+        ||probe["component"]!=anchor["component"]||probe["triangle"]!=anchor["triangle"]
+        ||probe["role"].as_str().is_none_or(str::is_empty){
+        return Err("E_BINDING: sampled and continuous claims must use the same semantic material triangle".into());
+    }
+    let probe_weights=probe["barycentric"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: sampled material weights")?;
+    for (n,w) in weights.iter().zip(probe_weights){
+        b.charge(16,c)?;
+        if size(n)? as f64/denominator as f64!=real(w)?{
+            return Err("E_BINDING: sampled and continuous claims refer to different material points".into());
+        }
+    }
+    Ok(probe)
+}
+
+
 pub(super) fn schedule(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let times=input["times"].as_array().ok_or("E_CLOCK: exact active native motion clock")?;
     action_program::schedule(&input["requirements"],times,size(&program["continuous"]["maximumIntervals"])?,b,c)
@@ -310,14 +347,18 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             return Err("E_CLOCK: exact event path clocks must be strictly sorted".into());
         }
     }
-    let masks=visibility::MaskTimeline::read(timeline,&inputs["appearance"],geometry,times,b,c)?;
+    let max_intervals=size(&program["continuous"]["maximumIntervals"])?;
+    let persistent=requests.iter().any(|request|request["schema"]==PERSISTENT_VISIBILITY);
+    let masks=visibility::MaskTimeline::read(timeline,&inputs["appearance"],geometry,times,persistent,b,c)?;
     let mut first_step=times.len();let mut end_step=0;
     for request in requests{
         if request["schema"]=="asterion.spatial-anchor-action-program/1"{
             let (start,end)=action_program::extent(request,times,size(&program["continuous"]["maximumIntervals"])?,b,c)?;
             first_step=first_step.min(start);end_step=end_step.max(end);
         }else{
-            let windows=request["windows"].as_array().filter(|w|w.len()==PHASES.len()).ok_or("E_CLOCK: exact ordered event windows")?;
+            let windows=if request["schema"]==PERSISTENT_VISIBILITY{visibility_windows(request,max_intervals)?}else{
+                request["windows"].as_array().filter(|w|w.len()==PHASES.len()).map(Vec::as_slice).ok_or("E_CLOCK: exact ordered event windows")?
+            };
             for window in windows{
                 first_step=first_step.min(boundary(times,&window["start"],b,c)?);
                 end_step=end_step.max(boundary(times,&window["end"],b,c)?);
@@ -347,6 +388,41 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
             results.push(action_program::observe_with_mask(request,geometry,times,states,cubic,depth,minimum,nodes,program,
                 &inputs["view"],&inputs["viewport"],masks.as_ref(),
                 inputs["certified"].as_array().map(Vec::as_slice).ok_or("E_BINDING: actual certified mechanical action frames")?,b,c)?);
+            continue;
+        }
+        if request["schema"]==PERSISTENT_VISIBILITY{
+            let original_probe=bind_sampled_probe(request,&inputs["view"],b,c)?;
+            let bound=anchor(&request["anchor"],geometry,program,b,c)?;
+            let scope=visibility::Scope::read_persistent(request,&bound,geometry,&inputs["view"],&inputs["viewport"],b,c)?;
+            let windows=visibility_windows(request,max_intervals)?;
+            let mut observed=Vec::new();
+            let mut complete=true;
+            let mut prior_end=None;
+            for window in windows{
+                b.charge(96,c)?;
+                if !shape(window,&["start","end","state"]){return Err("E_TYPE: exact declared continuous semantic visibility window".into());}
+                let start=boundary(times,&window["start"],b,c)?;
+                let end=boundary(times,&window["end"],b,c)?;
+                if start>=end||prior_end.is_some_and(|prior|start<prior){
+                    return Err("E_CLOCK: chronological, nonoverlapping exact material visibility windows".into());
+                }
+                prior_end=Some(end);
+                let occluded=match window["state"].as_str(){
+                    Some("visible")=>false,Some("opaque-foreground-occlusion")=>true,
+                    _=>return Err("E_SCOPE: signed continuous visible or opaque foreground state".into()),
+                };
+                let proof=visibility::observe_state(&scope,geometry,times,states,start,end,cubic,program,depth,minimum,nodes,
+                    masks.as_ref(),occluded,b,c)?;
+                complete&=proof["complete"]==true;
+                // The observer retained proof itself already; admit the
+                // surrounding clock and typed publication record separately.
+                b.reserve(1024)?;
+                observed.push(json!({"clock":{"start":times[start],"end":times[end],"units":"s"},
+                    "expectedState":window["state"],"continuousGeometricAndMaterialObservation":proof}));
+            }
+            results.push(json!({"id":request_id,"complete":complete,"observed":observed,
+                "sourceAnchor":request["anchor"],"sourceProbeId":original_probe["id"],"semanticRole":original_probe["role"],
+                "unrequestedIntervalsRemainUnresolved":true}));
             continue;
         }
         let event_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"];
@@ -547,4 +623,17 @@ mod tests{
         bad["timeline"]["coordinatePath"]["states"][3]["velocity"]=json!([19.]);
         assert!(check(&bad).is_err());
     }
+    #[test]
+    fn actual_raster_probe_and_continuous_event_must_bind_the_same_material_point()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let requirement=json!({"probeId":"tracked-highlight","anchor":{"component":"garment",
+            "triangle":7,"weights":[1,2,1],"denominator":4}});
+        let mut view=json!({"nativeSurfacePointProbes":[{"schema":"asterion.native-semantic-surface-raster-probe/1",
+            "id":"tracked-highlight","component":"garment","triangle":7,"barycentric":[0.25,0.5,0.25],"role":"paint-highlight"}]});
+        assert_eq!(bind_sampled_probe(&requirement,&view,&mut b,&c)?["role"],"paint-highlight");
+        view["nativeSurfacePointProbes"][0]["barycentric"]=json!([0.5,0.25,0.25]);
+        assert!(bind_sampled_probe(&requirement,&view,&mut b,&c).is_err());
+        Ok(())
+    }
+
 }

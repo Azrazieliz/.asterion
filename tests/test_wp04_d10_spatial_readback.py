@@ -134,6 +134,22 @@ def _load(library, pin, artifact, case, observe_endpoint):
         assert observations["complete"] and observations["coherent"]
         highlight = _signature(scene, solved, case["truth"], case["maximumNativeExtent"])
         probes=_semantic_probe_rows(session,pin,case)
+        event=_value(session,pin,"/payload/spatialEvents/observation")
+        scope=case["truth"]["trackedSurfaceProbe"]
+        (continuous,)=tuple(row for row in event["sequences"] if row["id"]==scope["visibilityEvent"])
+        assert continuous["complete"] is True
+        assert continuous["sourceProbeId"]==scope["id"] and continuous["semanticRole"]==scope["role"]
+        assert [(qtime(row["clock"]["start"]),qtime(row["clock"]["end"]),row["expectedState"])
+                for row in continuous["observed"]]==[(Fraction(start),Fraction(end),state)
+                    for start,end,state in scope["independentContinuousIntervals"]]
+        for row in continuous["observed"]:
+            proof=row["continuousGeometricAndMaterialObservation"]
+            assert proof["complete"] and proof["rasterPixelVisibilityProved"] is False
+            lo,hi=(qtime(row["clock"][key]) for key in ("start","end"))
+            samples=[point for t,point in zip(KEYS[:-1],probes,strict=True) if lo<=t<=hi]
+            assert samples
+            expected="observed-target-raster-fragment" if row["expectedState"]=="visible" else "observed-opaque-foreground-raster-occlusion"
+            assert all(point["state"]==expected for point in samples)
         if not observe_endpoint:
             return scene["timeline"], encoding, highlight, None, probes
         view = _value(session, pin, "/payload/view")

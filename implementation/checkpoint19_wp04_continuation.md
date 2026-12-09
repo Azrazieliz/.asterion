@@ -5748,3 +5748,16 @@ Chart gaps, overlapping donors, and remeshing across an unverified source
 fold remain unresolved. The future fixture exercises a genuinely new
 refinement vertex and a contradictory crossing. No product or fixture
 has been executed, and the result remains inferred target geometry.
+
+E04 now additionally accepts dedicated exact continuous visible/opaque
+windows for the same author-bound material-point probe, without requiring
+an unrelated reach/grasp sequence. It first rebinds the signed probe to
+the same actual native triangle and barycentric point; continuous source
+geometry, material alpha, camera optics and exact timestamps must prove
+each declared window. The actual material timeline is now retained during
+the short production candidate assessment. Translucent or physically
+transmissive faces cannot certify opaque obstruction, and provably culled
+single-sided backfaces cannot masquerade as blockers. The D10 future
+case cross-checks this continuous certificate against actual separate
+conventional pixels inside independently frozen windows. Transition gaps
+are not asserted; all fixture source remains unexecuted.
