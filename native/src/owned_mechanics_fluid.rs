@@ -1518,6 +1518,25 @@ mod future_liquid_source_fixtures{
         let mut bad_water=one["frontier"].clone();
         bad_water["conservation"]["frames"][0]["floatingHullWetState"]["actualWaterOnlyDepthMetres"]=json!(0.5);
         assert!(stage(&float_program,&json!({"source":floater,"frontier":bad_water}),&mut budget(),&c).is_err());
+        // A genuine partially immersed equilibrium, not the earlier
+        // full-volume force law. At H=5/16 the tetra's upper dry part
+        // is exactly half its height and 1/8 its volume.
+        let mut equilibrium=floater.clone();
+        equilibrium["channel"]["immersedPlanarSolid"]["massKg"]=json!(7.*expected/8.);
+        let head=0.3125;
+        for i in 0..4{
+            equilibrium["channel"]["initialState"][i][0]=json!(head-if i==0{7.*expected/8.}else{0.});
+            for j in 0..3{equilibrium["initial"]["coordinates"][9*i+3*j+1]=json!(head);}
+        }
+        for i in (base-8..base+2).step_by(3){equilibrium["initial"]["velocity"][i]=json!(0.);}
+        let balanced=animate(&float_program,&equilibrium,&mut budget(),&c).unwrap();
+        let balanced=&balanced["conservation"];
+        let last=&balanced["frames"][1];
+        let phase=&last["immersedPlanarSolid"]["verticalPhase"];
+        assert!(real(&phase["signedDisplacementMetres"]).unwrap().abs()<1e-7);
+        assert!(real(&phase["velocityMetresPerSecond"]).unwrap().abs()<2e-6);
+        let wet=&last["floatingHullWetState"]["wetOriginalVolumeCubicMetres"];
+        assert!((real(&wet[0]).unwrap()-7.*expected/8.).abs()<1e-8);
         let mut pretend=floater.clone();
         pretend["floatingHullInterface"]=json!({"liquid":"water","hull":"tracer"});
         // An external request field cannot manufacture an internal generic
