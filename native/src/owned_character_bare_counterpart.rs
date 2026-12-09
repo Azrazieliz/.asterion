@@ -1099,6 +1099,39 @@ mod tests{
     }
 
     #[test]
+    fn exact_originals_can_reuse_a_real_midpoint_at_a_t_junction_without_welding_near_points(){
+        let mut a=verified_patch(0.,2,"one",'a',false);
+        a["geometry"]["vertices"]=json!([[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]]);
+        let mut z=verified_patch(0.,2,"two",'b',false);
+        z["geometry"]["vertices"]=json!([[1.,0.,1.],[0.5,0.,1.],[0.,0.,1.],[1.,-1.,1.25]]);
+        z["geometry"]["triangles"]=json!([[0,1,3],[1,2,3]]);
+        z["actualSourceVertexRays"]=json!(vec![json!({"worldCoordinateL1UncertaintyMetres":0.001});4]);
+        z["actualFaceEvidence"]=json!([
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":20},
+            {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":21}]);
+        let primary=json!([a]);let alternatives=[json!({"sourceFitPair":"two","sourceFitBareSha256":"b".repeat(64),"patches":[z]})];
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let run=|alternative:&[Value],b:&mut Budget|select_supplement(&primary,alternative,128,512,0.001,None,true,0,0.,b,&c);
+        let support=run(&alternatives,&mut b).unwrap();
+        let evidence=&support["partialExactSupportMerges"][0]["evidence"];
+        assert_eq!(evidence["exactJoinedBoundaryEdges"],2);
+        assert_eq!(evidence["originalBoundaryFacesRetessellated"],1);
+        assert_eq!(evidence["inventedFaces"],0);
+        let retained=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
+            "alternateFitCharts":alternatives,"multiViewSupplement":support});
+        let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":32,"maximumSourceFaces":32,"maximumOutputParts":8,"maximumCrossIntersectionPairs":128,
+            "maximumConflictPairs":16});
+        let body=super::super::super::independent_body::compose(&json!([]),&retained,&json!({"frame":"body"}),
+            &json!({"characterForm":"observed"}),&policy,&mut b,&c).unwrap();
+        assert_eq!(body["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),4);
+        let mut wrong=alternatives;
+        wrong[0]["patches"][0]["geometry"]["vertices"][1][1]=json!(0.0001);
+        let rejected=run(&wrong,&mut b).unwrap();
+        assert_eq!(rejected["partialExactSupportMerges"],json!([]));
+    }
+
+    #[test]
     fn exact_partial_bare_chart_extends_actual_native_body_and_retains_each_original_face(){
         let mut a=verified_patch(0.,2,"primary",'a',false);
         a["actualFaceEvidence"][0]["sourceCandidateFace"]=json!(7);

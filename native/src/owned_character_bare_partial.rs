@@ -71,6 +71,110 @@ fn shell_support(faces:&[[usize;3]],vertices:usize,allow_closed:bool,b:&mut Budg
     }
     Ok(Some(boundaries))
 }
+type FaceSource=(usize,usize,bool);
+
+#[derive(Clone,Copy)]
+struct MeasuredEdge{face:usize,edge:usize,points:[MetricPosition;2]}
+
+fn original_boundary(proof:&ExactPatch<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<MeasuredEdge>>>{
+    let mut edges=BTreeMap::<[MetricPosition;2],(MeasuredEdge,bool)>::new();
+    for (face,&tri) in proof.oriented.iter().enumerate(){for edge in 0..3{
+        b.charge(32,c)?;
+        let a=tri[edge];let z=tri[(edge+1)%3];let key=[a.min(z),a.max(z)];
+        if let Some((prior,paired))=edges.get_mut(&key){
+            if *paired||prior.points!=[z,a]{return Ok(None);}
+            *paired=true;
+        }else{b.reserve(192)?;edges.insert(key,(MeasuredEdge{face,edge,points:[a,z]},false));}
+    }}
+    let mut result=Vec::new();
+    for (edge,paired) in edges.into_values(){if !paired{b.reserve(112)?;result.push(edge);}}
+    Ok(Some(result))
+}
+
+fn boundary_refinement(first:&ExactPatch<'_>,second:&ExactPatch<'_>,grant:usize,spent:&mut usize,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<(Vec<[MetricPosition;3]>,Vec<Vec<FaceSource>>,usize)>>{
+    if grant==0{return Ok(None);}
+    let result=b.with_live_scope(|b|->Result<_>{
+        let Some(left)=original_boundary(first,b,c)?else{return Ok(None);};
+        let Some(right)=original_boundary(second,b,c)?else{return Ok(None);};
+        let mut cuts=BTreeMap::<(usize,usize,usize),BTreeSet<MetricPosition>>::new();
+        for a in left{for &z in &right{
+            if *spent==grant{return Ok(None);}
+            *spent+=1;b.charge(112,c)?;
+            let [p,q]=a.points.map(exact_point);let [u,v]=z.points.map(exact_point);
+            // Reject disjoint oriented spans before spending exact predicates.
+            if (0..3).any(|k|p[k].max(q[k])<u[k].min(v[k])||u[k].max(v[k])<p[k].min(q[k])){continue;}
+            let Some(axis)=(0..3).find(|&k|p[k]!=q[k])else{return Ok(None);};
+            let opposite=p[axis]<q[axis]&&u[axis]>v[axis]||p[axis]>q[axis]&&u[axis]<v[axis];
+            if !opposite||p[axis].max(q[axis]).min(u[axis].max(v[axis]))<=p[axis].min(q[axis]).max(u[axis].min(v[axis])){
+                continue;
+            }
+            let mut collinear=true;
+            for k in 0..3{
+                let project=|x:[f64;3]|[x[k],x[(k+1)%3]];
+                for point in [u,v]{
+                    if crate::native_geometry::orientation_2d([project(p),project(q),project(point)],b,c)?!=std::cmp::Ordering::Equal{
+                        collinear=false;break;
+                    }
+                }
+                if !collinear{break;}
+            }
+            if !collinear{continue;}
+            for (chart,edge,other,lo,hi) in [(0,a,z,p[axis].min(q[axis]),p[axis].max(q[axis])),
+                (1,z,a,u[axis].min(v[axis]),u[axis].max(v[axis]))]{
+                for original in other.points{
+                    let x=exact_point(original)[axis];
+                    if lo<x&&x<hi{b.reserve(192)?;cuts.entry((chart,edge.face,edge.edge)).or_default().insert(original);}
+                }
+            }
+        }}
+        if cuts.is_empty(){return Ok(None);}
+        let mut triangles=Vec::new();let mut source_map=Vec::new();let mut refined=0usize;
+        for (chart,proof) in [first,second].into_iter().enumerate(){for (face,&original) in proof.oriented.iter().enumerate(){
+            let mut children=vec![original];
+            for edge in 0..3{
+                let Some(points)=cuts.remove(&(chart,face,edge))else{continue;};
+                let start=original[edge];let end=original[(edge+1)%3];
+                let axis=(0..3).find(|&k|exact_point(start)[k]!=exact_point(end)[k]).ok_or("E_EVIDENCE: exact nondegenerate source seam")?;
+                let forward=exact_point(start)[axis]<exact_point(end)[axis];
+                let mut ordered=points.into_iter().collect::<Vec<_>>();
+                let n=u64::try_from(ordered.len())?;
+                b.charge(n.checked_mul(u64::from(u64::BITS-n.leading_zeros())+1).ok_or("E_LIMIT: actual boundary ordering")?,c)?;
+                ordered.sort_by(|x,y|{
+                    let order=exact_point(*x)[axis].total_cmp(&exact_point(*y)[axis]);
+                    if forward{order}else{order.reverse()}
+                });
+                let mut from=start;
+                for mid in ordered{
+                    b.charge(u64::try_from(children.len())?.checked_mul(48).ok_or("E_LIMIT: actual split-edge incidence search")?,c)?;
+                    let (current,side)=children.iter().enumerate().find_map(|(i,tri)|
+                        (0..3).find(|&j|tri[j]==from&&tri[(j+1)%3]==end).map(|j|(i,j)))
+                        .ok_or("E_EVIDENCE: complete original oriented seam splitter")?;
+                    let interior=children[current][(side+2)%3];
+                    children[current]=[from,mid,interior];
+                    b.reserve(144)?;children.push([mid,end,interior]);from=mid;
+                }
+            }
+            let split=children.len()!=1;
+            if split{
+                let output=children.iter().map(|tri|tri.map(exact_point)).collect::<Vec<_>>();
+                b.reserve(u64::try_from(output.len())?.checked_mul(96).ok_or("E_LIMIT: native seam source partition")?)?;
+                if !crate::native_geometry::exact_planar_partition(original.map(exact_point),&output,b,c)?{return Ok(None);}
+                refined+=1;
+            }
+            for child in children{
+                b.reserve(224)?;triangles.push(child);source_map.push(vec![(chart,face,split)]);
+            }
+        }}
+        if !cuts.is_empty(){return Err("E_INTEGRITY: unsupported exact seam edit locator".into());}
+        Ok(Some((triangles,source_map,refined)))
+    })?;
+    if let Some((triangles,_,_))=&result{
+        b.reserve(u64::try_from(triangles.len())?.checked_mul(224).ok_or("E_LIMIT: retained original-only seam subdivision")?)?;
+    }
+    Ok(result)
+}
+
 pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
     threshold:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if threshold==0||first.root==second.root||first.media==second.media||first.frame!=second.frame||first.region!=second.region{
@@ -142,6 +246,18 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
                 oriented.push(second.oriented[z]);origins.push(vec![(1,z,false)]);
             }
         }
+        let mut original_seam_refinements=0;
+        if complete==0{
+            // The optional seam refinement cannot consume the whole
+            // original proof budget. If it cannot finish, the unchanged
+            // raw charts may still supply a conventional exact seam.
+            let mut spent=0;
+            let grant=threshold.saturating_sub(probes)/2;
+            if let Some((split,source_map,refinements))=boundary_refinement(first,second,grant,&mut spent,b,c)?{
+                oriented=split;origins=source_map;original_seam_refinements=refinements;
+            }
+            probes=probes.checked_add(spent).ok_or("E_LIMIT: measured seam proof population")?;
+        }
         let mut indices=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();
         for tri in &oriented{
             let mut face=[0;3];
@@ -192,6 +308,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             "frame":first.frame,"units":"m","closed":boundary==0},"originalRegionSeed":first.region,"actualIndependentFaceSources":face_provenance,
             "exactSharedOrientedFaces":exact_shared,"independentlyRetessellatedPrimaryFaces":refinements,
             "exactJoinedBoundaryEdges":seam_count,
+            "originalBoundaryFacesRetessellated":original_seam_refinements,
             "actualUniqueExtensionFaces":extensions,"boundaryEdges":boundary,
             "actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
             "allOrientedSupportCandidatesSpatiallyEnumerated":true,

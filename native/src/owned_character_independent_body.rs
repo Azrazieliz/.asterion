@@ -180,6 +180,22 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     let mut rational_partitions=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();
     let mut links=ChartLinks::new(stages.len(),b,c)?;
     let verify_seams=evidence.get("exactJoinedBoundaryEdges").map(count).transpose()?.unwrap_or(0);
+    let boundary_refinements=evidence.get("originalBoundaryFacesRetessellated").map(count).transpose()?.unwrap_or(0);
+    if boundary_refinements>0&&(verify_seams==0||stages.len()!=2){
+        return Err("E_BINDING: original-only seam subdivision requires two registered paired original charts".into());
+    }
+    let mut original_positions=[BTreeSet::new(),BTreeSet::new()];let mut actual_refinements=BTreeSet::new();
+    if boundary_refinements>0{
+        for (i,stage) in stages.iter().enumerate(){
+            let points=stage["geometry"]["vertices"].as_array().ok_or("E_BINDING: original measured source vertices")?;
+            b.reserve(u64::try_from(points.len())?.checked_mul(112).ok_or("E_LIMIT: actual independently reopened vertices")?)?;
+            for raw in points{
+                b.charge(32,c)?;
+                let position=tuple::<3>(raw)?;
+                original_positions[i].insert(position.map(|v|if v==0.{0}else{v.to_bits()}));
+            }
+        }
+    }
     let mut seam_faces=Vec::new();let mut seam_sources=Vec::new();
     if verify_seams>0{
         if !evidence["commonRefinement"].is_null()||!evidence["reciprocalPartialMatch"].is_null(){
@@ -297,7 +313,8 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
         }else{None};
         if !refs.iter().any(|r|r["relation"]=="exact-original-triangle")&&
             !(refs.len()==1&&!rebinding.is_null()&&refs[0]["relation"]=="reciprocal-registered-seam-rebound-triangle")
-            &&!(exact_common_refinement&&refs.iter().all(|row|row["relation"]=="exact-oriented-partition-of-original")){
+            &&!(exact_common_refinement&&refs.iter().all(|row|row["relation"]=="exact-oriented-partition-of-original"))
+            &&!(boundary_refinements>0&&refs.len()==1&&refs[0]["relation"]=="exact-oriented-partition-of-original"){
             return Err("E_BINDING: each refined material face must have at least one original registered direct witness".into());
         }
         let mut sides=BTreeSet::new();
@@ -388,6 +405,18 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
                     if !supported{return Err("E_BINDING: observed rebound donor orientation is unresolved".into());}
                 },
                 Some("exact-oriented-partition-of-original")=>{
+                    if boundary_refinements>0{
+                        b.charge(144,c)?;b.reserve(96)?;actual_refinements.insert((side,old));
+                        for p in actual{
+                            if expected.contains(&p){continue;}
+                            let k=p.map(|v|if v==0.{0}else{v.to_bits()});
+                            if !original_positions[1-side].contains(&k)||
+                                !crate::native_geometry::exact_triangle_weights(p,expected,b,c)?
+                                    .is_some_and(|weights|weights.contains(&[0.,0.])){
+                                return Err("E_BINDING: retessellated seam must use an existing independent original vertex on the exact edge".into());
+                            }
+                        }
+                    }
                     if seen.contains(&(side,old)){return Err("E_BINDING: an original chart cannot carry both a complete face and its subdivided copies".into());}
                     b.reserve(192)?;
                     if let Some(indices)=actual_rational_ids{
@@ -443,6 +472,9 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     if !observed_near.is_empty()||!changed_faces.is_empty()||used_moves.len()!=seam_moves.len()||
         used_moves.iter().any(|key|!alternate_changed.contains(key))||alternate_retained.iter().any(|key|alternate_changed.contains(key)){
         return Err("E_BINDING: reciprocal partial joining changed an exact extension seam or dropped a near witness".into());
+    }
+    if actual_refinements.len()!=boundary_refinements{
+        return Err("E_BINDING: actual original-only seam partition count changed".into());
     }
     if verify_seams>0{
         let observed=links.link_exact_boundaries(&seam_faces,&seam_sources,b,c)?;

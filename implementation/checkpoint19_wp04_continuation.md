@@ -5248,3 +5248,12 @@ distance observation through changing nearest features. It cannot
 assert contact equality, tangential traction, or load transfer.
 The future fixture contrasts an expanding and compressing metric
 under the same large world translation.
+
+Complementary measured bare-body charts can also join at an exact
+collinear T-junction. The longer original edge is subdivided only
+at actual vertices on an oppositely oriented independent source
+boundary. Complete exact triangle partitions are checked again
+after reopening, followed by the ordinary manifold and intersection
+proofs; a nearby but noncollinear point is never welded. Source
+pair queries spend the explicit bound and cannot replace missing
+measurement support.
