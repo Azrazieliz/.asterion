@@ -1099,6 +1099,27 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
 
 /// A codec program is immutable owned content: schema, exact format profile,
 /// input port names, tensor layouts, time units and quantization policy.
+fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let material_rows=input["materials"].as_array().into_iter().flatten();
+    let named_components=input["components"].as_array().into_iter().flatten().map(|p|&p["material"]);
+    let parts=input["parts"].as_array().into_iter().flatten().map(|p|&p["material"]);
+    let mut transmits=false;let mut reflects=false;
+    for material in material_rows.chain(named_components).chain(parts).chain(std::iter::once(&input["material"])){
+        b.charge(48,c)?;
+        transmits|=!material["nativeRayTransmission"].is_null();
+        reflects|=!material["nativeDiffuseReflectance"].is_null();
+    }
+    let view=&input["explicitNativeViewLighting"]["directionalShadow"];
+    let sampled_environment=!view["diffuseEnvironment"].is_null();
+    let area=view["includeEmissiveSurfaces"]==true;
+    let bounce=view["diffuseReflectionSamples"].as_u64().is_some_and(|v|v>0);
+    if !transmits&&!reflects&&view.is_null(){return Ok(Value::Null);}
+    b.reserve(2048)?;
+    Ok(json!({"nativeRGBInterfaceLawDeclared":transmits,"nativeDiffuseReflectorDeclared":reflects,
+        "nativeDirectionalVisibilityRequested":!view.is_null(),"nativeDiffuseEnvironmentRequested":sampled_environment,
+        "nativeAreaEmissionTransportRequested":area,"nativeReflectedLightRequested":bounce,
+        "representedByOrdinaryGlb":false,"scope":"native light-transport declarations only; conventional geometry can remain independently editable"}))
+}
 pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     let format=program["format"].as_str().ok_or("E_TYPE: codec format")?;let port=program["input"].as_str().ok_or("E_TYPE: codec input port")?;
@@ -1145,8 +1166,9 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 b.charge(u64::try_from(bytes.len())?,c)?;
                 let hash=format!("{:x}",Sha256::digest(&bytes));
                 let clock=mechanical_glb::clock_observation(input,b,c)?;
+                let native_optics=native_optical_export_limit(input,b,c)?;
                 Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock,
-                    "morphShading":shading,"sampledRasterParity":parity},
+                    "morphShading":shading,"sampledRasterParity":parity,"unrepresentedNativeOpticalLaws":native_optics},
                     "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
             }
             Err(error)=>{
@@ -1386,6 +1408,18 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 #[cfg(test)]
 mod wp04_glb_source_tests {
     use super::*;
+    #[test]
+    fn optional_conventional_geometry_cannot_masquerade_as_native_reflected_lighting(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let scene=json!({"components":[{"material":{"nativeDiffuseReflectance":{
+            "schema":"asterion.native-lambertian-reflectance/1","linearRGB":[0.5,0.5,0.5]}}}],
+            "explicitNativeViewLighting":{"directionalShadow":{"includeEmissiveSurfaces":true,"diffuseReflectionSamples":4}}});
+        let scope=native_optical_export_limit(&scene,&mut b,&c).unwrap();
+        assert_eq!(scope["nativeDiffuseReflectorDeclared"],true);
+        assert_eq!(scope["nativeReflectedLightRequested"],true);
+        assert_eq!(scope["representedByOrdinaryGlb"],false);
+        assert!(native_optical_export_limit(&json!({"components":[{"material":0}]}),&mut b,&c).unwrap().is_null());
+    }
     #[test]
     fn phase_decoder_projects_only_selected_original_movie_pixels_but_observes_later_exact_keys(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<26);

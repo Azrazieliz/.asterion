@@ -3629,3 +3629,10 @@ do not fabricate a zero-work receipt; a signed profile may require
 proof. This work is distinct from body work or passive viscous loss.
 Future source encloses the analytical loss of 0.25 J for its
 time-prescribed equilibrium.
+
+Optional conventional animation now explicitly labels unsupported
+native light laws when the actual scene declares them. A valid
+editable GLB path may remain available without being presented as an
+optically equivalent substitute for the native image or video.
+A signed conventional parity gate still rejects the alternate when
+that equivalence is required.
