@@ -6,6 +6,60 @@ use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
 pub(super) struct Viscous{mass:Vec<f64>,drag:Vec<f64>,massless:usize}
+#[derive(Clone,Copy)]
+struct Reaction<'a>{constraint:&'a Value,pivot:usize,maximum:f64,gap:f64,pivot_floor:f64,unilateral:bool}
+
+/// Continuous load is admitted only on two independently observed finite
+/// surfaces with an exact active boundary covering the whole source cell.
+/// A geometric separation, admitted endpoint impact or "possibly touching"
+/// normal envelope can never supply unilateral load authority.
+fn complete_active_contact(geometry:&Value,inputs:&Value,source:&Value,id:&str,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if geometry["state"]!="proved"||geometry["coverageComplete"]!=true{return Ok(false);}
+    let facets=inputs["collisionGeometry"]["triangles"].as_array().ok_or("E_BINDING: active mixed reaction actual triangle incidence")?;
+    let pins=source.as_array().filter(|v|v.len()==2&&v[0]!=v[1]).ok_or("E_BINDING: two actual finite mixed contact source triangles")?;
+    let mut resolved=[None;2];
+    for (i,facet) in facets.iter().enumerate(){for j in 0..2{
+        b.charge(32,c)?;
+        if facet["source"]==pins[j]&&resolved[j].replace(i).is_some(){
+            return Err("E_BINDING: ambiguous original finite mixed reaction triangle".into());
+        }
+    }}
+    let [Some(a),Some(z)]=resolved else{return Ok(false);};
+    let pair=json!([a.min(z),a.max(z)]);
+    let rows=geometry["pairs"].as_array().ok_or("E_BINDING: actual finite mixed contact pair output")?;
+    let mut found=None;
+    for row in rows{
+        b.charge(32,c)?;
+        if row["triangles"]==pair&&found.replace(row).is_some(){
+            return Err("E_BINDING: duplicate independently observed mixed contact pair".into());
+        }
+    }
+    let Some(row)=found else{return Ok(false);};
+    if row["coverageComplete"]!=true||row["state"]!="proved"{return Ok(false);}
+    let mut cursor=0.;
+    let records=row["intervals"].as_array().ok_or("E_BINDING: actual complete signed active contact partition")?;
+    for entry in records{
+        b.charge(64,c)?;
+        let condition=match entry["classification"].as_str(){
+            Some("proved-admitted-opposed-zero-thickness-contact")=>entry["coplanarContactWitness"]["admittedConstraint"]==id,
+            Some("proved-admitted-unique-moving-edge-crossing-contact")=>entry["movingAnchoredEdgeContact"]["admittedConstraint"]==id,
+            Some("proved-admitted-normal-only-finite-sliding-edge-contact")=>entry["normalOnlySlidingEdgeContact"]["admittedConstraint"]==id,
+            Some("proved-admitted-moving-vertex-open-face-contact")=>entry["movingVertexFaceContact"]["admittedConstraint"]==id,
+            Some("proved-admitted-moving-edge-contact")=>entry["movingBoundaryContact"]["admittedConstraint"]==id,
+            Some("proved-admitted-isolated-point-contact")=>entry["isolatedPointContact"]["admittedConstraint"]==id,
+            Some("proved-admitted-thickness-boundary-contact")=>[
+                "exactFiniteEnvelope","exactMovingAnchorEnvelope","exactNormalizedAnchorEnvelope","exactRotatingAnchorEnvelope",
+                "parallelThicknessEnvelope"
+            ].into_iter().any(|key|entry[key]["admittedConstraint"]==id
+                &&entry[key]["gapVersusExactThicknessSum"]=="equal"),
+            _=>false,
+        };
+        let lo=real(&entry["parameter"][0])?;let hi=real(&entry["parameter"][1])?;
+        if !condition||lo!=cursor||hi<=lo||hi>1.{return Ok(false);}
+        cursor=hi;
+    }
+    Ok(cursor==1.)
+}
 impl Viscous{
     pub(super) fn read(inputs:&Value,program:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let Some(row)=optional(inputs,"viscousMetric")else{return Ok(None);};
@@ -87,7 +141,7 @@ impl Viscous{
         Ok((actual,residual,maximum))
     }
 
-    pub(super) fn observe_continuous(&self,inputs:&Value,program:&Value,path:&super::continuous::Path<'_>,
+    pub(super) fn observe_continuous(&self,inputs:&Value,program:&Value,path:&super::continuous::Path<'_>,geometry:&Value,
         b:&mut Budget,c:&AtomicBool)->Result<Value>{
         use super::{interval,size};
         let Some(policy)=optional(&program["forceSolve"],"independentViscousContinuousBalance")else{return Ok(Value::Null);};
@@ -113,22 +167,32 @@ impl Viscous{
         let force=optional(inputs,"forces").map(|v|v.as_array().filter(|v|v.len()==self.mass.len())
             .ok_or("E_BINDING: actual continuous mixed force extent")).transpose()?;
         let potential=optional(inputs,"potentialExpression");
-        let prescribed=if let Some(spec)=optional(policy,"activeEqualityReaction"){
+        let equality=optional(policy,"activeEqualityReaction");
+        let unilateral=optional(policy,"activeUnilateralReaction");
+        if equality.is_some()&&unilateral.is_some(){return Err("E_SCOPE: choose one physically isolated continuous mixed reaction".into());}
+        let mut active_proof=true;
+        let prescribed=if let Some(spec)=equality.or(unilateral){
             let id=spec["constraint"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: signed actual mixed reaction identity")?;
             let pivot=size(&spec["pivotCoordinate"])?;
             let maximum_force=real(&spec["maximumAbsoluteReactionNewtons"])?;
             let maximum_gap=real(&spec["maximumConstraintResidualMetres"])?;
             let minimum_pivot=real(&spec["minimumAbsolutePivotGradient"])?;
             let mut rows=constraints.iter().filter(|row|row["id"]==id);
-            let row=rows.next().ok_or("E_BINDING: signed mixed equality reaction missing from actual constraints")?;
-            if spec["schema"]!="asterion.native-independent-mixed-equality-reaction/1"
+            let row=rows.next().ok_or("E_BINDING: signed mixed reaction missing from actual constraints")?;
+            let single=unilateral.is_some();
+            let schema=if single{"asterion.native-independent-mixed-unilateral-normal-reaction/1"}
+                else{"asterion.native-independent-mixed-equality-reaction/1"};
+            if spec["schema"]!=schema
                 ||rows.next().is_some()||pivot>=self.mass.len()||!axes.iter().any(|node|node.as_u64()==Some(pivot as u64))
-                ||maximum_force<=0.||maximum_gap<0.||minimum_pivot<=0.||row["kind"]!="equal"||row["unit"]!="m"
-                ||real(&row["compliance"])?!=0.||optional(row,"friction").is_some()
+                ||maximum_force<=0.||maximum_gap<0.||minimum_pivot<=0.||row["kind"]!=(if single{"nonnegative"}else{"equal"})||row["unit"]!="m"
+                ||real(&row["compliance"])?!=0.
+                ||(if single{!optional(row,"friction").is_some_and(|law|law["coefficient"].as_f64()==Some(0.))}
+                    else{optional(row,"friction").is_some()})
                 ||optional(row,"normalDampingNewtonSecondsPerMetre").is_some()||optional(row,"prescribedCompliance").is_some(){
-                return Err("E_SCOPE: one explicit hard frictionless equality and a separately measured mixed pivot are required".into());
+                return Err("E_SCOPE: one explicit hard frictionless equation and a separately measured mixed pivot are required".into());
             }
-            Some((row,pivot,maximum_force,maximum_gap,minimum_pivot))
+            if single{active_proof=complete_active_contact(geometry,inputs,&spec["sourceTriangles"],id,b,c)?;}
+            Some(Reaction{constraint:row,pivot,maximum:maximum_force,gap:maximum_gap,pivot_floor:minimum_pivot,unilateral:single})
         }else{None};
         b.reserve(bytes(depth_limit+2,86)?.checked_add(bytes(axes.len(),2048)?)
             .ok_or("E_LIMIT: actual mixed continuous proof workspace")?)?;
@@ -149,7 +213,7 @@ impl Viscous{
                 let unaffected=|degree:usize,b:&mut Budget|->Result<bool>{
                     for constraint in constraints{
                         b.charge(48,c)?;
-                        if prescribed.is_some_and(|(active,_,_,_,_)|active["id"]==constraint["id"]){continue;}
+                        if prescribed.is_some_and(|active|active.constraint["id"]==constraint["id"]){continue;}
                         let (gap,partial)=interval::evaluate_with_coordinate_partial(&constraint["expression"],&state,degree,program,b,c)?;
                         if constraint["kind"]=="nonnegative"&&gap.defined&&gap.low>0.{
                             // A strictly open unilateral gap carries neither
@@ -181,15 +245,16 @@ impl Viscous{
                 let mut reason="not-proved-uncoupled-from-continuous-constraint-load";
                 let mut definitely_outside=false;
                 let candidate=if !unaffected(index,b)?{None}
-                    else if let Some((active,pivot,max_reaction,max_gap,min_pivot))=prescribed{
-                        reason="unproved-actual-hard-equality-or-conditioned-reaction";
-                        let constraint=&active["expression"];
+                    else if let Some(active)=prescribed{
+                        reason="unproved-actual-hard-boundary-or-conditioned-reaction";
+                        let pivot=active.pivot;
+                        let constraint=&active.constraint["expression"];
                         let (gap,axis)=interval::evaluate_with_coordinate_partial(constraint,&state,pivot,program,b,c)?;
-                        if gap.defined&&gap.low>= -max_gap&&gap.high<=max_gap&&axis.defined
-                            &&(axis.low>=min_pivot||axis.high<= -min_pivot)&&
+                        if active_proof&&gap.defined&&gap.low>= -active.gap&&gap.high<=active.gap&&axis.defined
+                            &&(axis.low>=active.pivot_floor||axis.high<= -active.pivot_floor)&&
                             (pivot==index||unaffected(pivot,b)?){
                             let load=original_residual(pivot,b)?.div(axis);
-                            if load.defined&&load.low>= -max_reaction&&load.high<=max_reaction{
+                            if load.defined&&load.low>=(if active.unilateral{0.}else{-active.maximum})&&load.high<=active.maximum{
                                 let residual=if pivot==index{Range::exact(0.)}else{
                                     let (_,gradient)=interval::evaluate_with_coordinate_partial(constraint,&state,index,program,b,c)?;
                                     original_residual(index,b)?.sub(gradient.mul(load))
@@ -215,14 +280,19 @@ impl Viscous{
             }
             complete&=unresolved.is_none();
             reports.push(json!({"coordinate":index,"provedCells":verified,"maximumObservedAbsoluteResidualNewtons":maximum_error,
-                "completePartition":unresolved.is_none(),"maximumObservedAbsoluteEqualityReactionNewtons":prescribed.is_some().then_some(maximum_reaction),
+                 "completePartition":unresolved.is_none(),"maximumObservedAbsoluteEqualityReactionNewtons":prescribed.filter(|v|!v.unilateral).is_some().then_some(maximum_reaction),
+                "maximumObservedAbsoluteUnilateralReactionNewtons":prescribed.filter(|v|v.unilateral).is_some().then_some(maximum_reaction),
                 "firstUnprovedCell":unresolved.map(|(cell,reason)|json!({"parameter":cell,"reason":reason}))}));
         }
         Ok(json!({"schema":"asterion.native-mixed-viscous-continuous-observation/1",
             "state":if complete{"proved"}else{"unresolved"},"wholeIntervalCovered":complete,"actualObservedCells":checked,
             "maximumAbsoluteResidualNewtons":threshold.low,"actualCoordinateReports":reports,
-            "independentlyReconstructedEquality":prescribed.map(|(row,pivot,_,_,_)|json!({"constraint":row["id"],
-                "forcePivotCoordinate":pivot,"source":"retained-pivot-trajectory-and-original-SI-forces-not-producer-multipliers"})),
+             "independentlyReconstructedEquality":prescribed.filter(|v|!v.unilateral).map(|row|json!({"constraint":row.constraint["id"],
+                "forcePivotCoordinate":row.pivot,"source":"retained-pivot-trajectory-and-original-SI-forces-not-producer-multipliers"})),
+            "independentlyReconstructedUnilateralNormal":prescribed.filter(|v|v.unilateral).map(|row|json!({
+                "constraint":row.constraint["id"],"forcePivotCoordinate":row.pivot,"exactFiniteBoundaryThroughout":active_proof,
+                "loadNonnegativeThroughout":complete&&active_proof,"frictionInferred":false,
+                "source":"retained-pivot-trajectory-and-original-SI-forces-not-producer-multipliers"})),
             "unobservedConstraintLoadsInferred":false,"exactForceIdentityOrTruncationErrorClaimed":false}))
     }
 
@@ -323,6 +393,24 @@ mod future_mixed_motion_fixtures{
         assert_eq!(refused["converged"],false);
     }
 
+    #[test]
+    fn actual_unilateral_mixed_load_requires_the_complete_named_active_surface_partition(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let triangles=json!([{"component":"body","triangle":8},{"component":"garment","triangle":2}]);
+        let inputs=json!({"collisionGeometry":{"triangles":[{"source":triangles[0]},{"source":triangles[1]}]}});
+        let mut geometry=json!({"state":"proved","coverageComplete":true,"pairs":[{"state":"proved",
+            "coverageComplete":true,"triangles":[0,1],"intervals":[
+                {"parameter":[0.,0.5],"classification":"proved-admitted-normal-only-finite-sliding-edge-contact",
+                    "normalOnlySlidingEdgeContact":{"admittedConstraint":"contact"}},
+                {"parameter":[0.5,1.],"classification":"proved-admitted-thickness-boundary-contact",
+                    "exactFiniteEnvelope":{"admittedConstraint":"contact","gapVersusExactThicknessSum":"equal"}}]}]});
+        assert!(complete_active_contact(&geometry,&inputs,&triangles,"contact",&mut b,&c).unwrap());
+        assert!(!complete_active_contact(&geometry,&inputs,&triangles,"other-law",&mut b,&c).unwrap());
+        geometry["pairs"][0]["intervals"][1]["exactFiniteEnvelope"]["gapVersusExactThicknessSum"]=json!("at-least");
+        assert!(!complete_active_contact(&geometry,&inputs,&triangles,"contact",&mut b,&c).unwrap());
+        geometry["pairs"][0]["intervals"][1]["classification"]=json!("proved-separated");
+        assert!(!complete_active_contact(&geometry,&inputs,&triangles,"contact",&mut b,&c).unwrap());
+    }
     #[test]
     fn resumed_actual_state_dependent_overdamped_step_matches_direct_solve(){
         let mut q=input();

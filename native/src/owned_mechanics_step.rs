@@ -416,7 +416,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         if verify_continuous{
             let path=super::continuous::Path{previous:&previous,previous_velocity:&old_velocity,current:&selected.coordinates,
                 current_velocity:&selected.velocity,dt,cubic:inputs["trajectory"]["interpolation"]=="cubic-hermite"};
-            row.observe_continuous(inputs,program,&path,b,c)?
+            row.observe_continuous(inputs,program,&path,&continuous["geometry"],b,c)?
         }else{Value::Null}
     }else{Value::Null};
     let mixed_continuous_converged=viscous_continuous.is_null()||viscous_continuous["wholeIntervalCovered"]==true;

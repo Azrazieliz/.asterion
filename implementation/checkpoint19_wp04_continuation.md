@@ -5517,3 +5517,14 @@ component/material/work limits and carries every independent source
 receipt. Existing body indices stay unchanged through multiple
 local catalog offsets; duplicates, stale bindings and asset-shape
 ambiguity are rejected before publishing anything.
+
+A selected mixed continuous proof can now independently reconstruct
+one frictionless unilateral normal load. It requires the exact named
+finite surface pair, signed normal law and actual active contact
+coverage throughout the original interval, plus a conditioned pivot
+and nonnegative reconstructed load explaining all selected DOFs.
+Open, grazing-only, merely nonpenetrating or unobserved segments
+cannot carry an inferred load. The existing discrete constraint
+solver remains the producer; multi-contact friction and transient
+impact are separate scopes. Future partition and authority fixtures
+were authored, not run.
