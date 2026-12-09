@@ -254,15 +254,6 @@ fn triangle_contact(face:[usize;3],observed:&[Option<Sample>],a:View<'_>,z:View<
     if dot(normal,sub(a.camera.origin,x.position))<0.{exact.swap(1,2);normal=scale(normal,-1.);}
     Ok(Some(SurfaceCandidate{face:exact,normal,captured,confidence,extent}))
 }
-fn first_hit(origin:V3,ray:V3,a:V3,b:V3,d:V3)->Option<f64>{
-    let ab=sub(b,a);let ad=sub(d,a);let normal=cross(ab,ad);let denom=dot(normal,ray);
-    if denom.abs()<=1.0e-12*length(normal)*length(ray){return None;}
-    let t=dot(normal,sub(a,origin))/denom;
-    if t<=0.||!t.is_finite(){return None;}
-    let p=add(origin,scale(ray,t));
-    let sides=[dot(cross(ab,sub(p,a)),normal),dot(cross(sub(d,b),sub(p,b)),normal),dot(cross(sub(a,d),sub(p,d)),normal)];
-    sides.into_iter().all(|n|n>=-1.0e-10*dot(normal,normal)).then_some(t)
-}
 fn observe_independent(asset:&[V3],faces:&[[usize;3]],held:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let camera=Camera::new(&held["projection"])?;
     let width=cap(held,"width")?;let height=cap(held,"height")?;let pixels=width.checked_mul(height).ok_or("E_LIMIT: independent stereo original extent")?;
@@ -275,26 +266,40 @@ fn observe_independent(asset:&[V3],faces:&[[usize;3]],held:&Value,limits:&Value,
     let required=cap(limits,"minimumIndependentSamples")?;
     let fraction=real(&limits["minimumIndependentCoverage"])?;
     if error<=0.||fraction<=0.||fraction>1.{return Err("E_TYPE: independent metric stereo tolerances".into());}
-    let mut evidence=0usize;let mut observed=0usize;let mut maximum_error=0f64;
-    for i in 0..pixels{
-        b.charge(1,c)?;
-        if !mask[i].as_bool().ok_or("E_EVIDENCE: original held-out validity")?{continue;}
-        let z=real(&depth[i])?;let uncertainty=real(&sigma[i])?;
-        if z<=0.||uncertainty<=0.{return Err("E_EVIDENCE: original held-out positive metric range and uncertainty".into());}
-        evidence+=1;
-        let ray=camera.ray((i%width)as f64,(i/width)as f64);
-        let mut nearest=f64::INFINITY;
-        for face in faces{
-            b.charge(64,c)?;
-            if let Some(hit)=first_hit(camera.origin,ray,asset[face[0]],asset[face[1]],asset[face[2]]){nearest=nearest.min(hit);}
+    b.with_live_scope(|b|{
+        use crate::native_geometry::{Bvh,Interval,Ray};
+        let index=Bvh::build(faces.len(),8,|i|{
+            let [a,z,q]=faces[i].map(|j|asset.get(j).copied());
+            Ok([a.ok_or("E_GEOMETRY: independent stereo face incidence")?,
+                z.ok_or("E_GEOMETRY: independent stereo face incidence")?,
+                q.ok_or("E_GEOMETRY: independent stereo face incidence")?])
+        },b,c)?;
+        let mut evidence=0usize;let mut observed=0usize;let mut maximum_error=0f64;
+        for i in 0..pixels{
+            b.charge(1,c)?;
+            if !mask[i].as_bool().ok_or("E_EVIDENCE: original held-out validity")?{continue;}
+            let z=real(&depth[i])?;let uncertainty=real(&sigma[i])?;
+            if z<=0.||uncertainty<=0.{return Err("E_EVIDENCE: original held-out positive metric range and uncertainty".into());}
+            evidence+=1;
+            let ray=Ray{origin:camera.origin,direction:camera.ray((i%width)as f64,(i/width)as f64)};
+            if let Some(hit)=index.closest(ray,Interval::open(0.,f64::INFINITY),&[],b,c)?{
+                observed+=1;
+                // Receipt uses the conservative directed end of the exact
+                // nearest radial interval, not a centered float approximation.
+                let difference=hit.parameter_bounds.into_iter().map(|t|(t-z).abs()).fold(0.,f64::max);
+                let upper=|v:f64|if v.is_finite(){f64::from_bits(v.to_bits()+1)}else{v};
+                let bound=if difference==0.{0.}else{upper(upper(difference)/uncertainty)};
+                if !bound.is_finite(){return Err("E_VERIFICATION: nonfinite independent stereo depth error bound".into());}
+                maximum_error=maximum_error.max(bound);
+            }
         }
-        if nearest.is_finite(){observed+=1;maximum_error=maximum_error.max((nearest-z).abs()/uncertainty);}
-    }
-    if observed<required||(observed as f64)<(evidence as f64)*fraction||maximum_error>error{
-        return Err("E_VERIFICATION: original held-out stereo first-hit coverage or metric residual".into());
-    }
-    Ok(json!({"state":"independent-original-depth-first-hits","actualVisibleDepthCount":evidence,
-        "hitCount":observed,"maximumErrorSigma":maximum_error,"heldoutUsedForFitting":false}))
+        if observed<required||(observed as f64)<(evidence as f64)*fraction||maximum_error>error{
+            return Err("E_VERIFICATION: original held-out stereo first-hit coverage or metric residual".into());
+        }
+        Ok(json!({"state":"independent-original-depth-first-hits","actualVisibleDepthCount":evidence,
+            "hitCount":observed,"maximumErrorSigma":maximum_error,"heldoutUsedForFitting":false,
+            "triangleOrder":"exact-nearest-original-depth-bvh","usedOutwardMetricBounds":true}))
+    })
 }
 fn image(raw:&[u8],pixels:usize,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
     let file=image::guess_format(raw)?;
@@ -1184,6 +1189,21 @@ mod future_calibrated_fixture{
         let (_,start,end,span)=coherent_cluster(&mut supported,2,0.05,1.).unwrap();
         assert_eq!(end-start,3);assert!(span<0.02);
         assert!(!supported[start..end].iter().any(|p|p.ordinal==3));
+    }
+
+    #[test]
+    fn exact_independent_stereo_depth_prefers_the_actual_nearer_occluding_surface(){
+        let c=AtomicBool::new(false);
+        let xyz=[[-1.,-1.,2.],[1.,-1.,2.],[0.,1.,2.],[-1.,-1.,3.],[1.,-1.,3.],[0.,1.,3.]];
+        let mut original=json!({"projection":[[10.,0.,0.,0.],[0.,10.,0.,0.],[0.,0.,1.,0.]],
+            "width":1,"height":1,"depth":[2.0],"sigma":[0.05],"valid":[true]});
+        let run=|faces:&[[usize;3]],held:&Value|observe_independent(&xyz,faces,held,&settings(),&mut Budget::new(1<<24,1<<29),&c);
+        let proof=run(&[[3,4,5],[0,1,2]],&original).unwrap();
+        assert_eq!(proof["usedOutwardMetricBounds"],true);
+        assert!(proof["maximumErrorSigma"].as_f64().unwrap()<1.0e-12);
+        original["depth"][0]=json!(3.);
+        assert!(run(&[[0,1,2],[3,4,5]],&original).is_err());
+        assert!(run(&[[3,4,5]],&original).is_ok());
     }
 
     #[test]
