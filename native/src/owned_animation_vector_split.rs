@@ -6,6 +6,18 @@ use std::sync::atomic::AtomicBool;
 
 type P=[f64;2];
 pub(super) type Map<'a>=dyn Fn(f64,P)->Result<P>+'a;
+type PaintMap<'a>=dyn Fn(P,P,&mut Budget)->Result<P>+'a;
+type SplitTimes<'a>=dyn Fn(Curve,&mut Budget,&AtomicBool)->Result<Vec<f64>>+'a;
+
+pub(super) struct MaterialCuts<'a>{pub origin:P,pub gradient:P,pub knots:&'a [[f64;2]]}
+impl MaterialCuts<'_>{
+    fn coordinate(&self,[x,y]:P)->f64{
+        (x-self.origin[0])*self.gradient[0]+(y-self.origin[1])*self.gradient[1]
+    }
+    fn interior(&self)->impl ExactSizeIterator<Item=f64>+'_{
+        self.knots[1..self.knots.len()-1].iter().map(|k|k[0])
+    }
+}
 fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite editable path coordinate".into())}
 fn point(v:&Value)->Result<P>{
     let a=v.as_array().filter(|p|p.len()==2).ok_or("E_TYPE: native Bézier coordinate pair")?;
@@ -48,14 +60,14 @@ impl Curve{
         }
         critical[..count].sort_by(f64::total_cmp);(critical,count)
     }
-    fn roots(self,chart:&dyn Fn(P)->f64,knots:&[f64],budget:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    fn roots(self,chart:&dyn Fn(P)->f64,knots:impl ExactSizeIterator<Item=f64>,budget:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         budget.charge(16,c)?;
         let (critical,count)=self.extrema(chart);let cuts=&critical[..count];
         let n=knots.len().checked_mul(self.degree).ok_or("E_LIMIT: actual editable split extent")?;
         let extent=n.checked_mul(std::mem::size_of::<f64>()).ok_or("E_LIMIT: editable split times")?;
         budget.reserve(extent as u64)?;
         let mut times=Vec::new();times.try_reserve_exact(n)?;
-        for &knot in knots{
+        for knot in knots{
             for pair in cuts.windows(2){
                 budget.charge(4,c)?;
                 let (mut start,mut end)=(pair[0],pair[1]);
@@ -63,8 +75,8 @@ impl Curve{
                 let z=chart(self.eval(end))-knot;
                 // At a tangent the adjacent pieces need the same coordinate;
                 // duplicate endpoints are removed after all knots are checked.
-                if a==0.&&start>0.&&start<1.{times.push(start);continue;}
-                if z==0.&&end>0.&&end<1.{times.push(end);continue;}
+                if a==0.&&start>0.&&start<1.&&z!=0.{times.push(start);continue;}
+                if z==0.&&end>0.&&end<1.{continue;}
                 if (a<0.)==(z<0.)||a==0.||z==0.{continue;}
                 for _ in 0..56{
                     budget.charge(1,c)?;
@@ -83,12 +95,12 @@ impl Curve{
     }
 }
 
-fn pieces(curve:Curve,chart:&dyn Fn(P)->f64,knots:&[f64],budget:&mut Budget,c:&AtomicBool,
-    mut consume:impl FnMut(Curve,f64,f64,&mut Budget)->Result<()>)->Result<()>{
-    // Roots are measured in the original parameter domain, then each exact
-    // De Casteljau cut subdivides the remaining right-hand control polygon.
+fn pieces(curve:Curve,crossings:&SplitTimes<'_>,budget:&mut Budget,c:&AtomicBool,
+    mut consume:impl FnMut(Curve,P,f64,&mut Budget)->Result<()>)->Result<()>{
+    // Roots are measured in the common original parameter domain, then
+    // each cut subdivides the remaining right-hand control polygon.
     let before=budget.live_bytes;
-    let knots=curve.roots(chart,knots,budget,c)?;
+    let knots=crossings(curve,budget,c)?;
     let queried=budget.live_bytes.saturating_sub(before);
     let mut previous=0.;let mut remaining=curve;
     let result=(||->Result<()>{
@@ -97,12 +109,13 @@ fn pieces(curve:Curve,chart:&dyn Fn(P)->f64,knots:&[f64],budget:&mut Budget,c:&A
             budget.charge(8,c)?;
             let (left,right)=if end==1.{(remaining,remaining)}
                 else{remaining.split((end-previous)/(1.-previous))};
-            consume(left,chart(left.eval(0.5)),end,budget)?;
+            consume(left,left.eval(0.5),end,budget)?;
             previous=end;remaining=right;
         }Ok(())
     })();
     drop(knots);budget.release(queried);result
 }
+
 fn point_value(value:P)->Result<Value>{
     if value.iter().any(|x|!x.is_finite()||x.abs()>1e8){return Err("E_NUMERIC: split editable vector point".into());}
     Ok(json!(value))
@@ -141,23 +154,23 @@ pub(super) fn complete_chart(element:&Value,chart:&dyn Fn(P)->f64,b:&mut Budget,
     Ok(())
 }
 fn reserve_entry(b:&mut Budget,extra:u64)->Result<()>{b.reserve(1024+extra)}
-fn command(curve:Curve,u:f64,map:&Map<'_>,b:&mut Budget)->Result<Value>{
+fn command(curve:Curve,u:P,map:&PaintMap<'_>,b:&mut Budget)->Result<Value>{
     reserve_entry(b,3072)?;
-    let point=point_value(map(u,curve.p[curve.degree])?)?;
+    let point=point_value(map(u,curve.p[curve.degree],b)?)?;
     Ok(match curve.degree{
         1=>json!({"op":"line","point":point}),
-        2=>json!({"op":"quadratic","control":point_value(map(u,curve.p[1])?)?,"point":point}),
-        3=>json!({"op":"cubic","control1":point_value(map(u,curve.p[1])?)?,
-            "control2":point_value(map(u,curve.p[2])?)?,"point":point}),
+        2=>json!({"op":"quadratic","control":point_value(map(u,curve.p[1],b)?)?,"point":point}),
+        3=>json!({"op":"cubic","control1":point_value(map(u,curve.p[1],b)?)?,
+            "control2":point_value(map(u,curve.p[2],b)?)?,"point":point}),
         _=>return Err("E_INVARIANT: original editable curve degree".into()),
     })
 }
 
-fn close_implicit(needed:bool,can_close:bool,cursor:Option<P>,root:Option<P>,chart:&dyn Fn(P)->f64,
-    knots:&[f64],map:&Map<'_>,b:&mut Budget,c:&AtomicBool,updated:&mut Vec<Value>)->Result<()>{
+fn close_implicit(needed:bool,can_close:bool,cursor:Option<P>,root:Option<P>,crossings:&SplitTimes<'_>,
+    map:&PaintMap<'_>,b:&mut Budget,c:&AtomicBool,updated:&mut Vec<Value>)->Result<()>{
     let (Some(cursor),Some(root))=(cursor,root)else{return Ok(());};
     if !needed||cursor==root{return Ok(());}
-    pieces(Curve::line(cursor,root),chart,knots,b,c,|piece,middle,t,b|{
+    pieces(Curve::line(cursor,root),crossings,b,c,|piece,middle,t,b|{
         if t!=1.{
             if !can_close{return Err("E_CAPABILITY: a mixed open fill/stroke has different material closing edges".into());}
             updated.push(command(piece,middle,map,b)?);
@@ -165,6 +178,33 @@ fn close_implicit(needed:bool,can_close:bool,cursor:Option<P>,root:Option<P>,cha
     })
 }
 pub(super) fn partition(element:&mut Value,region:bool,chart:&dyn Fn(P)->f64,knots:&[f64],map:&Map<'_>,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    partition_by(element,region,&|curve,b,c|curve.roots(chart,knots.iter().copied(),b,c),
+        &|witness,point,_|map(chart(witness),point),b,c)
+}
+
+pub(super) fn transport(element:&mut Value,region:bool,charts:&[MaterialCuts<'_>],map:&PaintMap<'_>,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let crossings=|curve:Curve,b:&mut Budget,c:&AtomicBool|->Result<Vec<f64>>{
+        let maximum=charts.iter().try_fold(0usize,|sum,chart|sum.checked_add(chart.interior().len())
+            .ok_or("E_LIMIT: overlapping native material cuts"))?.checked_mul(curve.degree)
+            .ok_or("E_LIMIT: overlapping native material roots")?;
+        b.reserve((maximum as u64).checked_mul(8).ok_or("E_LIMIT: overlapping native material root bytes")?)?;
+        let mut merged=Vec::new();merged.try_reserve_exact(maximum)?;
+        for chart in charts{
+            let before=b.live_bytes;
+            let source=curve.roots(&|p|chart.coordinate(p),chart.interior(),b,c)?;
+            merged.extend_from_slice(&source);drop(source);
+            b.release(b.live_bytes.saturating_sub(before));
+        }
+        b.charge((merged.len()as u64).saturating_mul(u64::from(merged.len().max(1).ilog2())+1),c)?;
+        merged.sort_by(f64::total_cmp);merged.dedup_by(|a,z|a==z);
+        Ok(merged)
+    };
+    partition_by(element,region,&crossings,map,b,c)
+}
+
+fn partition_by(element:&mut Value,region:bool,crossings:&SplitTimes<'_>,map:&PaintMap<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<()>{
     let visible=|v:&Value|!v.is_null()&&v.as_str()!=Some("none")
         &&v.as_array().and_then(|a|a.get(3)).and_then(Value::as_f64)!=Some(0.)
@@ -181,22 +221,22 @@ pub(super) fn partition(element:&mut Value,region:bool,chart:&dyn Fn(P)->f64,kno
             b.charge(1,c)?;
             let op=row["op"].as_str().ok_or("E_TYPE: source curve command")?;
             if matches!(op,"move"|"M"){
-                close_implicit(filled,!ink,cursor,root,chart,knots,map,b,c,&mut updated)?;
+                close_implicit(filled,!ink,cursor,root,crossings,map,b,c,&mut updated)?;
                 let start=point(&row["point"])?;
-                reserve_entry(b,1024)?;updated.push(json!({"op":"move","point":point_value(map(chart(start),start)?)?}));
+                reserve_entry(b,1024)?;updated.push(json!({"op":"move","point":point_value(map(start,start,b)?)?}));
                 cursor=Some(start);root=Some(start);continue;
             }
             let origin=cursor.ok_or("E_SHAPE: first editable command must establish its own subpath")?;
             let closed=matches!(op,"close"|"Z");
             let end=if closed{root.ok_or("E_SHAPE: no editable subpath to close")?}else{point(&row["point"])?};
             let curve=native_segment(row,origin,end)?;
-            pieces(curve,chart,knots,b,c,|segment,middle,t,b|{
+            pieces(curve,crossings,b,c,|segment,middle,t,b|{
                 if !(closed&&t==1.){updated.push(command(segment,middle,map,b)?);}Ok(())
             })?;
             if closed{reserve_entry(b,128)?;updated.push(json!({"op":"close"}));}
             cursor=Some(end);
         }
-        close_implicit(filled||explicit_close,!ink||explicit_close,cursor,root,chart,knots,map,b,c,&mut updated)?;
+        close_implicit(filled||explicit_close,!ink||explicit_close,cursor,root,crossings,map,b,c,&mut updated)?;
         element["commands"]=Value::Array(updated);
         return Ok(());
     }
@@ -209,18 +249,18 @@ pub(super) fn partition(element:&mut Value,region:bool,chart:&dyn Fn(P)->f64,kno
         let closed=explicit_close||filled;
         let n=points.len();let edges=n-1+usize::from(closed);
         reserve_entry(b,1024)?;
-        let mut output=vec![point_value(map(chart(first),first)?)?];
+        let mut output=vec![point_value(map(first,first,b)?)?];
         let mut paint_width=Vec::new();if let Some(widths)=widths{paint_width.push(json!(scalar(&widths[0])?));}
         for i in 0..edges{
             let at=i%n;let next=(i+1)%n;
             let law=widths.map(|values|->Result<_>{Ok((scalar(&values[at])?,scalar(&values[next])?))}).transpose()?;
-            pieces(Curve::line(point(&points[at])?,point(&points[next])?),chart,knots,b,c,
+            pieces(Curve::line(point(&points[at])?,point(&points[next])?),crossings,b,c,
                 |segment,middle,t,b|{
                     if !(closed&&i==edges-1&&t==1.){
                         if closed&&i==edges-1&&t!=1.&&ink&&!explicit_close{
                             return Err("E_CAPABILITY: mixed open vector polygon has independently unsupported fill/stroke material closure".into());
                         }
-                        reserve_entry(b,384)?;output.push(point_value(map(middle,segment.p[1])?)?);
+                        reserve_entry(b,384)?;output.push(point_value(map(middle,segment.p[1],b)?)?);
                         if let Some((a,z))=law{paint_width.push(json!(a+(z-a)*t));}
                     }Ok(())
                 })?;
@@ -257,7 +297,7 @@ mod future{
     fn nonmonotone_editable_curve_binds_all_crossings_and_interpolates_real_line_widths()->Result<()>{
         let curve=Curve{degree:3,p:[[0.1,0.],[1.,1.],[0.,2.],[0.9,3.]]};
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
-        let times=curve.roots(&|p|p[0],&[0.5],&mut b,&cancel)?;
+        let times=curve.roots(&|p|p[0],[0.5].into_iter(),&mut b,&cancel)?;
         assert_eq!(times.len(),3);
         assert!(times.iter().all(|t|(curve.eval(*t)[0]-0.5).abs()<1e-13));
         let mut line=json!({"points":[[0.,0.],[6.,0.]],"widths":[2.,8.],"strokeColor":"#010203","closed":false});

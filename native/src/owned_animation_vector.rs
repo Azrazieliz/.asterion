@@ -1,5 +1,5 @@
 //! Materialize editable image-native paths without a source raster or 3D.
-use crate::{owned_artwork_raster::Pigment,owned_inference::Budget,Result};
+use crate::{owned_artwork_raster::Pigment,owned_inference::Budget,owned_mechanics::interval::{Range,sqrt_range},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
@@ -83,12 +83,15 @@ fn curves(layer:&Value)->impl Iterator<Item=(CurveKey,&Value)>+'_{
 
 fn scope(layer:&Value,role:&Value,appearance:bool,b:&mut Budget,c:&AtomicBool)->Result<Scope>{
     if role.is_null()&&!appearance{return Ok(Scope::Layer);}
-    let role=role.as_str().filter(|r|!r.is_empty()&&r.len()<=256).ok_or("E_BINDING: exact original vector target")?;
+    let role=role.as_str().filter(|r|!r.is_empty()).ok_or("E_BINDING: exact original vector target")?;
+    let comparison=u64::try_from(role.len())?.checked_mul(3).and_then(|n|n.checked_add(6))
+        .ok_or("E_LIMIT: exact vector role comparison work")?;
+    b.charge(comparison,c)?;
     let entire=layer["id"]==role||layer["role"]==role;
     if entire&&!appearance{return Ok(Scope::Layer);}
     let mut matched=BTreeSet::new();
     for (key,part) in curves(layer){
-        b.charge(6,c)?;
+        b.charge(comparison,c)?;
         if (entire||painted_feature(part,role))&&(!appearance||inks(part,key.region).next().is_some()){
             if entire{return Ok(Scope::Layer);}
             b.reserve(64)?;
@@ -355,36 +358,45 @@ fn transform(element:&mut Value,apply:&dyn Fn([f64;2])->Result<[f64;2]>,b:&mut B
     }}
     Ok(())
 }
-struct GeometryFrame<'a>{cuts:Vec<f64>,transforms:Vec<Affine>,chart:Option<&'a Influence>,scratch:u64}
+enum GeometryFrame<'a>{
+    Shared{cuts:Vec<f64>,transforms:Vec<Affine>,chart:Option<&'a Influence>,scratch:u64},
+    Independent{charts:Vec<split::MaterialCuts<'a>>,drives:Vec<([f64;2],&'a Influence)>,
+        base:Affine,lookup_work:u64,scratch:u64},
+}
 impl<'a> GeometryFrame<'a>{
     fn compose(action:Option<&Action>,drivers:&[&'a Motion<'_>],frame:usize,max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let seed=Affine::authored(action,frame);
         let mut displacement_bound=action.map_or(0.,|a|{let p=sample(a,frame);p.x.hypot(p.y)});
-        let knot_count=drivers.iter().filter(|motion|motion.effect==Effect::Displacement).try_fold(0usize,|n,m|
-            n.checked_add(m.influence.knots.len()).ok_or("E_LIMIT: overlapping material boundaries"))?;
-        let scratch=(knot_count as u64).checked_mul(128).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: piecewise chart operators")?;
-        b.reserve(scratch)?;
-        let mut cuts=Vec::<f64>::new();cuts.try_reserve_exact(knot_count)?;
+        let mut knot_count=0usize;
         let mut chart:Option<&Influence>=None;
+        let mut separate_charts=false;
         b.charge(drivers.len()as u64+1,c)?;
         for &motion in drivers{
             if motion.effect!=Effect::Displacement{continue;}
-            let [x,y,_]=motion.samples[frame];displacement_bound+=x.hypot(y)*motion.influence.extent();
+            let [x,y,_]=motion.samples[frame];
+            displacement_bound+=x.hypot(y)*motion.influence.extent();
             if !motion.influence.knots.is_empty()&&[x,y]!=[0.,0.]{
                 let map=&motion.influence;
-                // Affine/constant contributions can be evaluated directly
-                // in their own coordinate. Piecewise contributions need
-                // one common chart to partition the same editable segment.
-                if chart.is_some_and(|earlier|earlier.origin!=map.origin||earlier.direction!=map.direction){
-                    return Err("E_CONFLICT: overlapping piecewise vector Motion needs a common signed material chart".into());
-                }
+                separate_charts|=chart.is_some_and(|earlier|earlier.origin!=map.origin||earlier.direction!=map.direction);
                 chart=Some(map);
-                cuts.extend(map.knots.iter().skip(1).take(map.knots.len()-2).map(|row|row[0]));
+                knot_count=knot_count.checked_add(map.knots.len()).ok_or("E_LIMIT: overlapping material boundaries")?;
+            }
+        }
+        if displacement_bound>max_shift{return Err("E_SCOPE: composed K06 vector displacement exceeded its admitted domain".into());}
+        if separate_charts{
+            return Self::independent(seed,drivers,frame,b,c);
+        }
+        let scratch=(knot_count as u64).checked_mul(128).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: piecewise chart operators")?;
+        b.reserve(scratch)?;
+        let mut cuts=Vec::<f64>::new();cuts.try_reserve_exact(knot_count)?;
+        for &motion in drivers{
+            if motion.effect==Effect::Displacement&&motion.samples[frame][..2]!=[0.,0.]&&!motion.influence.knots.is_empty(){
+                let knots=&motion.influence.knots;
+                cuts.extend(knots[1..knots.len()-1].iter().map(|row|row[0]));
             }
         }
         b.charge((cuts.len()as u64).saturating_mul(u64::from(cuts.len().max(1).ilog2())+1),c)?;
         cuts.sort_by(f64::total_cmp);cuts.dedup_by(|a,z|a==z);
-        if displacement_bound>max_shift{return Err("E_SCOPE: composed K06 vector displacement exceeded its admitted domain".into());}
         let mut transforms=Vec::new();transforms.try_reserve_exact(cuts.len()+1)?;
         for i in 0..=cuts.len(){
             b.charge(drivers.len()as u64+1,c)?;
@@ -404,32 +416,105 @@ impl<'a> GeometryFrame<'a>{
             }
             transforms.push(affine);
         }
-        Ok(Self{cuts,transforms,chart,scratch})
+        Ok(Self::Shared{cuts,transforms,chart,scratch})
+    }
+    fn independent(mut base:Affine,drivers:&[&'a Motion<'_>],frame:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let scratch=(drivers.len()as u64).checked_mul(160).ok_or("E_LIMIT: overlapping material chart residency")?;
+        b.reserve(scratch)?;
+        let mut charts=Vec::new();charts.try_reserve_exact(drivers.len())?;
+        let mut drives=Vec::new();drives.try_reserve_exact(drivers.len())?;
+        let mut lookup_work=4u64;
+        let mut derivative_bound=Range::exact(0.);
+        let exact=Range::exact;
+        let abs_upper=|value:Range|value.low.abs().max(value.high.abs());
+        let dot=|[x,y]:[f64;2],[u,v]:[f64;2]|exact(x).mul(exact(u)).add(exact(y).mul(exact(v)));
+        // Admit the spatial displacement only below the least stretch of
+        // the represented rigid base, with directed arithmetic. This is
+        // a whole-paint bound, not a few checked contour Jacobians.
+        for &motion in drivers{
+            b.charge(motion.influence.knots.len()as u64+16,c)?;
+            if motion.effect==Effect::ObservedHinge{base.overlay(motion,frame,0.);continue;}
+            if motion.effect!=Effect::Displacement{continue;}
+            let [x,y,_]=motion.samples[frame];if [x,y]==[0.,0.]{continue;}
+            let map=&motion.influence;
+            let mut slope=map.slope.abs();
+            for rows in map.knots.windows(2){
+                b.charge(20,c)?;
+                let width=exact(rows[1][0]).sub(exact(rows[0][0]));
+                let height=exact(rows[1][1]).sub(exact(rows[0][1]));
+                let enclosed=height.div(width);
+                let computed=((rows[1][1]-rows[0][1])/(rows[1][0]-rows[0][0])).abs();
+                if !enclosed.defined||!computed.is_finite(){
+                    return Err("E_NUMERIC: unresolved slope on original native vector chart".into());
+                }
+                slope=slope.max(computed).max(abs_upper(enclosed));
+            }
+            derivative_bound=derivative_bound.add(sqrt_range(dot([x,y],[x,y]),b,c)?
+                .mul(sqrt_range(dot(map.direction,map.direction),b,c)?).mul(exact(slope)));
+            lookup_work=lookup_work.checked_add(u64::from(map.knots.len().max(1).ilog2())+16)
+                .ok_or("E_LIMIT: independent vector chart coordinate evaluations")?;
+            if !map.knots.is_empty(){
+                charts.push(split::MaterialCuts{origin:map.origin,gradient:map.direction,knots:&map.knots});
+            }
+            drives.push(([x,y],map));
+        }
+        let [[a,z],[d,e]]=base.matrix;
+        let column0=[a,d];let column1=[z,e];
+        let diagonal0=dot(column0,column0);let diagonal1=dot(column1,column1);
+        let off_diagonal=dot(column0,column1);
+        let least_stretch_square=exact(diagonal0.low.min(diagonal1.low)).sub(exact(abs_upper(off_diagonal)));
+        let orientation=exact(a).mul(exact(e)).sub(exact(z).mul(exact(d)));
+        let claimed=derivative_bound.square();
+        if [diagonal0,diagonal1,off_diagonal,least_stretch_square,orientation,claimed].iter().any(|v|!v.defined)
+            ||orientation.low<=0.||claimed.high>=least_stretch_square.low{
+            return Err("E_UNIDENTIFIED: overlapping source-chart deformation lacks a whole-paint nonfolding bound".into());
+        }
+        Ok(Self::Independent{charts,drives,base,lookup_work,scratch})
     }
     fn apply(&self,part:&mut Value,region:bool,max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
-        let first=self.transforms[0];
-        let apply=|affine:Affine,point:[f64;2]|->Result<[f64;2]>{
-            let result=affine.point(point);
+        let checked=|result:[f64;2],point:[f64;2]|->Result<[f64;2]>{
             if (result[0]-point[0]).hypot(result[1]-point[1])>max_shift*(1.+8.*f64::EPSILON){
                 return Err("E_SCOPE: actual editable control motion exceeds the signed pixel envelope".into());
             }Ok(result)
         };
-        if let Some(chart)=self.chart.filter(|_|!self.cuts.is_empty()){
-            // Use one piecewise affine map per subdivided Bézier polygon.
-            // Mapping individual controls by their own bands distorts it.
-            split::partition(part,region,&|point|chart.coordinate(point),&self.cuts,
-                &|coordinate,point|apply(self.transforms[self.cuts.partition_point(|bound|*bound<=coordinate)],point),b,c)
-        }else if first.matrix!=[[1.,0.],[0.,1.]]||first.shift!=[0.,0.]{
-            transform(part,&|point|apply(first,point),b,c)
-        }else{Ok(())}
+        match self{
+            Self::Shared{chart,cuts,transforms,..}=>{
+                let first=transforms[0];
+                if let Some(chart)=chart.filter(|_|!cuts.is_empty()){
+                    split::partition(part,region,&|point|chart.coordinate(point),cuts,
+                        &|coordinate,point|checked(transforms[cuts.partition_point(|bound|*bound<=coordinate)].point(point),point),b,c)
+                }else if first.matrix!=[[1.,0.],[0.,1.]]||first.shift!=[0.,0.]{
+                    transform(part,&|point|checked(first.point(point),point),b,c)
+                }else{Ok(())}
+            },
+            Self::Independent{charts,drives,base,lookup_work,..}=>{
+                split::transport(part,region,charts,&|witness,control,b|{
+                    b.charge(*lookup_work,c)?;
+                    let mut transformed=base.point(control);
+                    for &(delta,map) in drives{
+                        let (offset,slope)=map.at(map.coordinate(witness));
+                        // All controls in one subdivided Bézier piece use
+                        // that piece's active bands, even when a particular
+                        // control point is outside the actual traced band.
+                        let weight=offset+slope*map.coordinate(control);
+                        for d in 0..2{transformed[d]+=delta[d]*weight;}
+                    }
+                    checked(transformed,control)
+                },b,c)
+            },
+        }
     }
-    fn release(self,b:&mut Budget){let bytes=self.scratch;drop(self);b.release(bytes);}
+    fn release(self,b:&mut Budget){
+        let bytes=match &self{Self::Shared{scratch,..}|Self::Independent{scratch,..}=>*scratch};
+        drop(self);b.release(bytes);
+    }
 }
 
-fn multiply_opacity(element:&mut Value,coverage:f64)->Result<()>{
+fn multiply_opacity(element:&mut Value,coverage:f64,b:&mut Budget)->Result<()>{
     if coverage!=1.{
         let alpha=element.get("opacity").map(number).transpose()?.unwrap_or(1.);
         if !(0. ..=1.).contains(&alpha){return Err("E_RANGE: original editable vector opacity".into());}
+        if element.get("opacity").is_none(){b.reserve(128)?;}
         element["opacity"]=json!(alpha*coverage);
     }
     Ok(())
@@ -450,7 +535,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
         let alpha=|opacity:f64,m:&Motion<'_>|if m.effect==Effect::Opacity{opacity*m.samples[frame][0]}else{opacity};
         let layer_opacity=drivers.iter().filter(|m|m.scope.is_layer()).fold(Affine::authored(action,frame).opacity,|v,m|alpha(v,m));
         let layer=&mut value["layers"][index];
-        multiply_opacity(layer,layer_opacity)?;
+        multiply_opacity(layer,layer_opacity,b)?;
         let shared_scratch=(drivers.len()as u64).checked_mul(32).ok_or("E_LIMIT: checked vector part incidence scratch")?;
         b.reserve(shared_scratch)?;
         let mut universal=Vec::new();universal.try_reserve_exact(drivers.len())?;
@@ -473,7 +558,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
                         local_geometry|=motion.effect==Effect::Displacement;
                     }
                 }
-                multiply_opacity(part,local_opacity)?;
+                multiply_opacity(part,local_opacity,b)?;
                 if paint_enabled&&matched.iter().any(|m|m.effect==Effect::Pigment){paint_frame(part,key.region,&matched,frame,b,c)?;}
                 if local_geometry{
                     let actual=GeometryFrame::compose(action,&matched,frame,max_shift,b,c)?;
@@ -945,6 +1030,48 @@ mod future {
         bad=input.clone();bad["source"]["layers"][0]["regions"][1]["motionAnchors"]=Value::Null;
         bad["source"]["layers"][0]["motionAnchors"]=source["layers"][0]["regions"][0]["motionAnchors"].clone();
         assert!(observe(&staged,&bad).expect_err("cannot inherit wrong curve chart").to_string().contains("signed material anchors"));
+        Ok(())
+    }
+
+    #[test]
+    fn overlapping_nonparallel_material_charts_keep_all_real_bezier_pieces_and_no_folds()->Result<()>{
+        let chart=|distal:usize|json!({"attachment":{"command":0,"coordinate":"point"},
+            "distal":{"command":distal,"coordinate":"point"}});
+        let curve=json!({"id":"crossing","feature":"second-axis","strokeColor":"#fff000",
+            "motionAnchors":chart(2),"commands":[{"op":"move","point":[0.,0.]},
+            {"op":"cubic","control1":[2.,0.],"control2":[6.,8.],"point":[8.,8.]},
+            {"op":"move","point":[0.,8.]},{"op":"line","point":[8.,8.]}]});
+        let layer=json!({"id":"material","independentPlanar":true,"motionAnchors":chart(1),
+            "paths":[{"id":"first-chart","strokeColor":"#ff0022","commands":[{"op":"move","point":[0.,0.]},
+                {"op":"line","point":[8.,0.]}]},curve]});
+        let action=|target:&str,weights:Value,x:f64,y:f64|json!({"layer":"material","targetRole":target,
+            "effect":"displacement","composition":"additive","weightKnots":weights,"periodChoice":{"valid":true},
+            "samples":[{"value":[0.,0.],"derivative":[0.,0.]},{"value":[x,y],"derivative":[0.,0.]},
+                {"value":[0.,0.],"derivative":[0.,0.]},{"value":[0.,0.],"derivative":[0.,0.]},{"value":[0.,0.],"derivative":[0.,0.]}]});
+        let mut source=json!([action("material",json!([[0.,0.],[0.5,0.25],[1.,1.]]),0.,1.),
+            action("second-axis",json!([[0.,0.],[0.84375,0.5],[1.,1.]]),1.,0.)]);
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(32<<20,32<<20);
+        let layers=[layer];
+        let laws=clip_motion(&source,&layers,4,2,20.,&mut b,&cancel)?;
+        let frame=GeometryFrame::compose(None,&[&laws[0],&laws[1]],1,20.,&mut b,&cancel)?;
+        assert!(matches!(&frame,GeometryFrame::Independent{..}));
+        let mut moved=curve.clone();
+        frame.apply(&mut moved,false,20.,&mut b,&cancel)?;
+        let out=moved["commands"].as_array().ok_or("actual retargeted commands")?;
+        assert_eq!(out.iter().filter(|v|v["op"]=="cubic").count(),3);
+        for (command,predicted) in out[1..4].iter().zip([[4.+8./27.,4.25],[6.6875,7.41015625],[9.,9.]]){
+            let found=pair(&command["point"])?;
+            assert!((found[0]-predicted[0]).abs()<1e-12&&(found[1]-predicted[1]).abs()<1e-12);
+        }
+        assert_eq!(moved["strokeColor"],curve["strokeColor"]);
+        frame.release(&mut b);drop(laws);
+        source[1]["samples"][1]["value"][0]=json!(-9.);
+        let folds=clip_motion(&source,&layers,4,2,20.,&mut b,&cancel)?;
+        let error=match GeometryFrame::compose(None,&[&folds[0],&folds[1]],1,20.,&mut b,&cancel){
+            Ok(_) => return Err("unadmitted derivative bound incorrectly produced a painted surface".into()),
+            Err(e) => e,
+        };
+        assert!(error.to_string().contains("nonfolding bound"));
         Ok(())
     }
 
