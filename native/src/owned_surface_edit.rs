@@ -97,6 +97,41 @@ fn build(asset:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<
     Ok(domains)
 }
 
+// A material correction changes the operative normal/occlusion field on a
+// new material instance. Indexed imported maps keep their original binding;
+// authored maps keep the exact sample bank and UV transformation. A UV scale
+// pair must never be overwritten by a normal-map gain.
+fn edit_attached_map_factor(material:&mut Value,key:&str,value:&Value)->Result<()>{
+    let (slot,gltf_field)=match key{
+        "normalMapScale"=>("normalTexture","scale"),
+        "occlusionMapStrength"=>("occlusionTexture","strength"),
+        _=>return Err("E_TYPE: actual attached map correction property".into()),
+    };
+    let gain=value.as_f64().filter(|v|v.is_finite()&&v.abs()<=f64::from(f32::MAX))
+        .ok_or("E_TYPE: finite actual attached map factor")?;
+    if key=="occlusionMapStrength"&&!(0. ..=1.).contains(&gain){
+        return Err("E_RANGE: actual attached occlusion factor".into());
+    }
+    let imported=material.get("gltf").is_some();
+    let map=if imported{material.get_mut("gltf").and_then(|v|v.get_mut(slot))}else{material.get_mut(slot)}
+        .and_then(Value::as_object_mut).ok_or("E_SCOPE: selected material has no actual attached map for this correction")?;
+    if imported{
+        if map.get("index").and_then(Value::as_u64).is_none(){
+            return Err("E_SCOPE: material correction needs the exact retained conventional map index".into());
+        }
+        let prior=map.get(gltf_field).and_then(Value::as_f64).unwrap_or(1.);
+        if gain!=prior{map.insert(gltf_field.to_owned(),value.clone());}
+    }else{
+        if !map.get("shape").is_some_and(Value::is_array)||!map.get("values").is_some_and(Value::is_array)||map.contains_key("index"){
+            return Err("E_SCOPE: material correction needs actual resident authored map samples".into());
+        }
+        let prior=map.get("strength").and_then(Value::as_f64)
+            .or_else(||if key=="normalMapScale"{map.get("scale").and_then(Value::as_f64)}else{None}).unwrap_or(1.);
+        if gain!=prior{map.insert("strength".to_owned(),value.clone());}
+    }
+    Ok(())
+}
+
 fn material_edits(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let regions=rows(scope,"regions")?;
     let edits=rows(scope,"materialEdits")?;
@@ -168,9 +203,13 @@ fn material_edits(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             for (key,value) in edit_fields{
                 let native=match key.as_str(){
                     "component"=>continue,
+                    "normalMapScale"|"occlusionMapStrength"=>{
+                        edit_attached_map_factor(&mut copied,key,value)?;
+                        continue;
+                    }
                     "baseColor" if value.as_array().is_some_and(|v|v.len()==4&&v.iter().all(unit))=>"base_color",
                     "metallic"|"roughness" if unit(value)=>key.as_str(),
-                    _=>return Err("E_TYPE: only explicitly admitted finite base color, metallic and roughness may change".into()),
+                    _=>return Err("E_TYPE: unsupported scoped material correction property".into()),
                 };
                 copied[native]=value.clone();
             }
@@ -398,6 +437,40 @@ mod tests{
         assert!(apply(&request,&mut b,&c).is_err());
     }
 
+
+    #[test]
+    fn scoped_map_gain_correction_preserves_the_original_sampling_and_unselected_users(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let source=json!({"components":[{
+            "id":"cloth","material":0,"triangles":[[0,1,2],[0,2,3]],"faceLabels":["hem","panel"]},
+            {"id":"strap","material":0}],
+            "materials":[{"normalTexture":{"shape":[1,1,4],"values":[128,120,255,255],
+                "scale":[0.5,2.0],"uvSet":1,"sampler":{"min":"nearest"}},
+                "occlusionTexture":{"shape":[1,1,1],"values":[144],"strength":0.8}}]});
+        let mut request=json!({"source":source,"scope":{"schema":"asterion.surface-correction/1","mode":"material",
+            "regions":[{"component":"cloth","faceLabels":["hem"]}],
+            "materialEdits":[{"component":"cloth","normalMapScale":0.25,"occlusionMapStrength":0.4}]}});
+        let output=apply(&request,&mut b,&c).unwrap();
+        assert_eq!(output["asset"]["materials"][0],source["materials"][0]);
+        assert_eq!(output["asset"]["materials"][1]["normalTexture"]["scale"],json!([0.5,2.0]));
+        assert_eq!(output["asset"]["materials"][1]["normalTexture"]["uvSet"],json!(1));
+        assert_eq!(output["asset"]["materials"][1]["normalTexture"]["sampler"],source["materials"][0]["normalTexture"]["sampler"]);
+        assert_eq!(output["asset"]["materials"][1]["normalTexture"]["values"],source["materials"][0]["normalTexture"]["values"]);
+        assert_eq!(output["asset"]["materials"][1]["normalTexture"]["strength"],json!(0.25));
+        assert_eq!(output["asset"]["materials"][1]["occlusionTexture"]["strength"],json!(0.4));
+        assert_eq!(output["asset"]["components"][0]["faceMaterials"],json!([1,0]));
+        assert_eq!(output["asset"]["components"][1],source["components"][1]);
+        request["scope"]["materialEdits"][0]["occlusionMapStrength"]=json!(2.0);
+        assert!(apply(&request,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn retained_imported_gain_edit_requires_a_real_map_and_preserves_its_reference(){
+        let mut original=json!({"gltf":{"normalTexture":{"index":2,"scale":1.0,"texCoord":1}}});
+        edit_attached_map_factor(&mut original,"normalMapScale",&json!(0.5)).unwrap();
+        assert_eq!(original["gltf"]["normalTexture"],json!({"index":2,"scale":0.5,"texCoord":1}));
+        assert!(edit_attached_map_factor(&mut original,"occlusionMapStrength",&json!(0.5)).is_err());
+    }
 
     #[test]
     fn scoped_refinement_splits_only_the_exact_native_face_and_retains_its_seams_and_source(){
