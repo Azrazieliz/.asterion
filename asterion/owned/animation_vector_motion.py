@@ -80,8 +80,11 @@ def vector_motion_functions(policy):
             "value":G(field,"/transfer")},C(None))),
         T(pigment,R(units=G(field,"/units"),appearanceOperator=G(driver,"/appearanceOperator"),
                     appearanceBoundary=G(driver,"/appearanceBoundary")),R()))
-    collect=Require(compatible,L([("rows",G(field,"/samples")),("layers",Call("vector.motion.layers",source,field))],
-        Map(V("layers"),target_track,"layer")),"vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law")
+    collect=Require(compatible,Map(V("resolvedLayers"),target_track,"layer"),
+        "vector-layer-Motion-must-be-an-owned-displacement-opacity-or-typed-pigment-law")
+    collect=L([("rows",G(field,"/samples")),("matched",Call("vector.motion.layers",source,field)),
+        ("resolvedLayers",T(Q("eq",V("targetLayers"),C(None)),V("matched"),
+            Filter(V("matched"),Q("in",G(V("item"),"/id"),V("targetLayers")))))],collect)
     initial=V("initial")
     ids=lambda rows:Map(rows,G(V("item"),"/id"))
     dependencies=lambda value:G(value,"/nativeDriver/dependencies",C([]))
@@ -130,6 +133,27 @@ def vector_motion_functions(policy):
     define("sample-partition",["clip","duration","times","pin","selection","periodMap","mapping"],partition)
     sample_partition=lambda selected,binding:Call("vector.motion.sample-partition",src,V("duration"),samples,V("pin"),selected,V("periodMap"),binding)
     transfer_ids=V("transferIDs")
+    # Disjoint original layers may intentionally have different signed
+    # local charts. An independent offset field can use each chart's real
+    # frame/scale; a dependent field cannot guess which layers pair up.
+    dependents=Filter(population,Q("in",G(field,"/id"),dependencies(V("item"))))
+    candidate_variants=Filter(population,Both(
+        Q("in",G(field,"/id"),transfer_ids),Q("eq",G(field,"/effect"),C("displacement")),
+        Q("eq",Len(dependencies(field)),C(0)),Q("eq",Len(dependents),C(0))),"field")
+    chart_key=lambda row:List(G(row,"/root"),G(row,"/tip"))
+    scope_by_chart=R(field=field,layers=Map(Filter(V("charts"),
+        Q("eq",chart_key(V("item")),V("chartKey"))),G(V("item"),"/layer")))
+    grouped_charts=L([("charts",Map(V("layers"),Call("vector.motion.retarget-shape",V("item"),field))),
+        ("keys",{"op":"unique","value":Map(V("charts"),chart_key(V("item")))})],
+        T(Q("le",Len(V("keys")),C(1)),C([]),Map(V("keys"),scope_by_chart,"chartKey")))
+    alternatives=L([("layers",Call("vector.motion.layers",source,field))],
+        T(Q("le",Len(V("layers")),C(1)),C([]),grouped_charts))
+    variants=Fold(Map(candidate_variants,alternatives,"field"),C([]),Concat(V("acc"),V("item")))
+    original=G(V("variant"),"/field")
+    scoped_layers=G(V("variant"),"/layers")
+    mapped_variant=L([("mapping",Call("vector.motion.retarget",source,V("sourcePin"),src,V("pin"),List(original),scoped_layers)),
+        ("field",At(sample_partition(List(G(original,"/id")),mapping),C(0))),
+        ("targetLayers",scoped_layers)],collect)
     define("clip",["clip","source","sourcePin","times","duration"],L([
         ("initial",invoke(first_last,C(None),C(None),C(None),G(src,"/drivers",C(None)))),
         ("pin",G(initial,"/result/source")),
@@ -141,13 +165,22 @@ def vector_motion_functions(policy):
         ("choices",chosen),("periodMap",period_map),
         ("transferIDs",Call("vector.motion.transfer-selection",source,population)),
         ("directIDs",Filter(ids(population),{"op":"not","value":Q("in",V("item"),transfer_ids)})),
-        ("mapping",T(Q("eq",Len(transfer_ids),C(0)),C(None),
+        ("chartVariants",variants),
+        ("variants",Require(Q("le",Len(V("chartVariants")),C(policy["limits"]["drivers"])),V("chartVariants"),
+            "bounded-independent-native-layer-chart-variant-incidence")),
+        ("varyingIDs",{"op":"unique","value":Map(V("variants"),G(V("item"),"/field/id"))}),
+        ("commonIDs",Filter(transfer_ids,{"op":"not","value":Q("in",V("item"),V("varyingIDs"))})),
+        ("mapping",T(Q("eq",Len(V("commonIDs")),C(0)),C(None),
             Call("vector.motion.retarget",source,V("sourcePin"),src,V("pin"),
-                Filter(population,Q("in",G(V("item"),"/id"),transfer_ids))))),
-        ("sampled",Concat(sample_partition(transfer_ids,mapping),sample_partition(V("directIDs"),C(None)))),
+                Filter(population,Q("in",G(V("item"),"/id"),V("commonIDs"))),C(None)))),
+        ("sampled",Concat(sample_partition(V("commonIDs"),mapping),sample_partition(V("directIDs"),C(None)))),
         ("byID",Obj(Map(sampled,List(G(V("item"),"/id"),V("item"))))),
-        ("admitted",Map(ids(population),At(V("byID"),V("item")))),
-    ],Fold(Map(V("admitted"),collect,"field"),C([]),Concat(V("acc"),V("item")))))
+        ("layerVariants",Map(V("variants"),R(id=G(V("variant"),"/field/id"),tracks=mapped_variant),"variant")),
+        ("targetLayers",C(None)),
+    ],Fold(Map(ids(population),T(Q("in",V("item"),V("varyingIDs")),
+        L([("identity",V("item"))],Fold(Filter(V("layerVariants"),Q("eq",G(V("item"),"/id"),V("identity"))),
+            C([]),Concat(V("acc"),G(V("item"),"/tracks")))),
+        L([("field",At(V("byID"),V("item")))],collect))),C([]),Concat(V("acc"),V("item")))))
     clips=V("clips")
     all_fields=Fold(Map(clips,Call("vector.motion.clip",V("item"),source,V("sourcePin"),samples,V("duration"))),
         C([]),Concat(V("acc"),V("item")))

@@ -104,7 +104,7 @@ class VectorMotionCorrespondence(unittest.TestCase):
         mosaic=deepcopy(packed)
         second_ribbon=deepcopy(selected)
         second_ribbon["id"]="ribbon-other-paint"
-        second_ribbon["commands"][2]["point"]=[0.,8.]
+        second_ribbon["commands"][2]["point"]=[2.,7.]
         more_mark={"id":"extra-lettered-mark","feature":"untouched-mark",
             "commands":[{"op":"move","point":[18.,3.]},{"op":"line","point":[21.,3.]},
                 {"op":"line","point":[21.,5.]},{"op":"close"}]}
@@ -116,10 +116,14 @@ class VectorMotionCorrespondence(unittest.TestCase):
                 for layer_id in ("two-curve-layer","complementary-ink")}
         assert all(row["samples"]==by_id[row["driver"]]["samples"] for row in shared)
         assert len({row["correspondenceDigest"] for row in shared if row["driver"]=="ribbon-swing"})==1
-        bad=deepcopy(mosaic)
-        bad["layers"][1]["regions"][0]["commands"][0]["point"]=[3.,2.]
-        with self.assertRaisesRegex(Exception,"one-actual-shared-signed-material-chart"):
-            self.invoke(p,{"drawing":bad},["fields"],setup=setup,data={"motion":motion})
+        divergent=deepcopy(mosaic)
+        divergent["layers"][1]["regions"][0]["commands"][0]["point"]=[3.,2.]
+        moved=self.invoke(p,{"drawing":divergent},["fields"],setup=setup,data={"motion":motion})["fields"]
+        ribbon={row["layer"]:row for row in moved if row["driver"]=="ribbon-swing"}
+        assert len({row["correspondenceDigest"] for row in ribbon.values()})==2
+        assert ribbon["two-curve-layer"]["samples"]==by_id["ribbon-swing"]["samples"]
+        second_value=ribbon["complementary-ink"]["samples"][1]["value"]
+        assert abs(second_value[0]+1.)<1e-10 and abs(second_value[1]-6.)<1e-10
 
         # Do not silently drop a source-owned dependency by partitioning.
         # The next archive cannot bind the same-frame field as part of the

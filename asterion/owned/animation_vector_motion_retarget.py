@@ -78,8 +78,13 @@ def vector_retarget_functions():
         source=V("sourcePin"),driver=G(field,"/id"))),role=role,prototype=V("prototypeID"),
         units=G(field,"/units"),scalar=scalar,points=T(scalar,List(V("root")),List(V("root"),V("tip"))),
         anchors=V("anchors"),basis=List(V("axis"),List(A("neg",leaf("axis",1)),leaf("axis",0))),nativeEvidence=evidence)
+    candidates=Call("vector.motion.layers",source,field)
+    restriction=V("selectedLayers")
+    restricted=T(Q("eq",restriction,C(None)),candidates,Require(
+        Q("eq",Len(Filter(candidates,Q("in",G(V("item"),"/id"),restriction))),Len(restriction)),
+        Filter(candidates,Q("in",G(V("item"),"/id"),restriction)),"exact-layer-subset-of-original-signed-Motion-target"))
     row=L([
-        ("supports",Map(Call("vector.motion.layers",source,field),Call("vector.motion.retarget-shape",V("item"),field))),
+        ("supports",Map(restricted,Call("vector.motion.retarget-shape",V("item"),field))),
         ("claim",Require(T(scalar,C(True),same_chart),C(True),
             "one-actual-shared-signed-material-chart-across-the-receiving-layers")),
         ("prototypeID",At(V("prototypes"),G(field,"/id"))),
@@ -91,7 +96,7 @@ def vector_retarget_functions():
         ("size",A("sqrt",A("add",A("mul",leaf("delta",0),leaf("delta",0)),A("mul",leaf("delta",1),leaf("delta",1))))),
         ("axis",T(scalar,C([1.,0.]),measured_axis)),("anchors",T(scalar,C([]),source_anchors)),
     ],Require(compatible,mapped,"typed-planar-source-geometry-and-actual-K06-role-frame-prototype-correspondence"))
-    define("retarget-row",["source","sourcePin","clip","pin","field","prototypes"],row)
+    define("retarget-row",["source","sourcePin","clip","pin","field","prototypes","selectedLayers"],row)
     rows=V("rows")
     keyed=lambda fields:Obj(Map(rows,List(G(V("row"),"/key"),fields),"row"))
     coordinates=Fold(Map(rows,G(V("item"),"/points")),C([]),Concat(V("acc"),
@@ -112,9 +117,9 @@ def vector_retarget_functions():
         sourceLengthAnchors=point_refs,receiverLengthAnchors=T(is_scalar,C([]),List(pos(C(0)),pos(C(1)))),
         evidence=List(G(item,"/nativeEvidence")))
     profile=read(G(pin,"/object"))
-    define("retarget",["source","sourcePin","clip","pin","fields"],L([
+    define("retarget",["source","sourcePin","clip","pin","fields","selectedLayers"],L([
         ("profile",profile),("prototypes",G(one(V("profile")),"/payload/data/motion/retargeting/prototypes")),
-        ("rows",Map(V("fields"),Call("vector.motion.retarget-row",source,V("sourcePin"),clip,pin,V("item"),V("prototypes")))),
+        ("rows",Map(V("fields"),Call("vector.motion.retarget-row",source,V("sourcePin"),clip,pin,V("item"),V("prototypes"),V("selectedLayers")))),
         ("coordinates",coordinates),("receiver",receiver),
         ("identity",R(kind=C("supplied-native-state"),digest=digest("motion-receiver-state/v1",V("receiver")))),
         ("correspondence",R(schema=C("asterion.motion-correspondence/1"),source=pin,receiver=V("identity"),
