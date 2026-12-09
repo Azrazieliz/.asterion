@@ -10,7 +10,7 @@ use crate::native_geometry::{Point,RationalPlane,RationalVertex};
 pub(super) struct Children{pub first:usize,pub count:usize,pub edge_offset:Option<usize>,
     pub fraction:Option<crate::native_geometry::EdgeFraction>}
 
-fn carry_location(location:&Value,old:usize,range:Children,b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
+fn carry_location(location:&Value,old:usize,range:Children,interior:Option<Point>,b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
     if location["kind"]!="triangle-barycentric"||location["triangle"].as_u64()!=Some(u64::try_from(old)?)||
         location.as_object().is_none_or(|keys|keys.keys().any(|k|!matches!(k.as_str(),
             "kind"|"triangle"|"barycentric"|"sumTolerance"|"frame"|"component"|"node"|"mesh"|"primitive"|"topology"))){
@@ -37,6 +37,29 @@ fn carry_location(location:&Value,old:usize,range:Children,b:&mut Budget,c:&Atom
             let child=range.first.checked_add(if on_first{0}else{1}).ok_or("E_LIMIT: semantic child face")?;
             (child,local)
         },
+        (3,None,None)=>{
+            let inserted=interior.ok_or("E_BINDING: actual original face interior coordinates")?;
+            let identity=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+            if inserted.iter().any(|w|*w<=0.)||!crate::native_geometry::exact_barycentric_point(inserted,identity,inserted,b,c)?{
+                return Err("E_BINDING: strictly interior exact source partition".into());
+            }
+            let point=RationalVertex::from_binary64_barycentric(identity,weights,b,c)?;
+            let mut candidates=Vec::new();
+            for side in 0..3{
+                let domain=[identity[side],identity[(side+1)%3],inserted];
+                let plane=RationalPlane::from_triangle(domain,b,c)?;
+                let vertices=domain.map(|v|RationalVertex::from_binary64(v,b,c)).into_iter().collect::<Result<Vec<_>>>()?;
+                let Some(interval)=point.barycentric([&vertices[0],&vertices[1],&vertices[2]],&plane,b,c)?else{continue;};
+                if interval.iter().any(|r|r[0]!=r[1]){continue;}
+                let exact=interval.map(|r|r[0]);
+                if RationalVertex::from_binary64_barycentric(domain,exact,b,c)?!=point{
+                    return Err("E_INVARIANT: interior refinement did not preserve the exact material point".into());
+                }
+                candidates.push((range.first.checked_add(side).ok_or("E_LIMIT: interior child ordinal")?,exact));
+            }
+            candidates.into_iter().min_by_key(|r|r.0)
+                .ok_or("E_UNIDENTIFIED: refined interior material location cannot be represented in the existing exact locator dialect")?
+        },
         _=>return Err("E_BINDING: actual child incidence for retained point locator".into()),
     };
     let mut result=location.clone();result["triangle"]=json!(child);result["barycentric"]=json!(resolved);
@@ -44,6 +67,10 @@ fn carry_location(location:&Value,old:usize,range:Children,b:&mut Budget,c:&Atom
 }
 
 pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[Children],b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    triangle_bindings_with_interiors(source,component,children,&BTreeMap::new(),b,c)
+}
+pub(super) fn triangle_bindings_with_interiors(source:&Value,component:usize,children:&[Children],
+    interiors:&BTreeMap<usize,Point>,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let Some(bindings)=source.get("semanticBindings")else{return Ok((Value::Null,Value::Null))};
     if bindings.is_null(){return Ok((Value::Null,Value::Null));}
     let parts=source["components"].as_array().ok_or("E_BINDING: actual native semantic components")?;
@@ -78,6 +105,12 @@ pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[Childre
         let matched=if binding["node"].is_null(){binding["component"]==component_id}
             else{binding["node"].as_u64()==Some(u64::try_from(selected_node)?)&&
                 (binding["primitive"].is_null()||binding["primitive"].as_u64()==Some(selected_primitive))};
+        if matched&&!binding["component"].is_null()&&binding["component"]!=component_id{
+            return Err("E_BINDING: conflicting native semantic selector component".into());
+        }
+        if !matched&&binding["component"]==component_id&&!binding["node"].is_null(){
+            return Err("E_BINDING: conflicting native semantic selector identities".into());
+        }
         if !matched||binding["triangle"].is_null(){
             retain(binding,b)?;output.push(binding.clone());continue;
         }
@@ -107,7 +140,7 @@ pub(super) fn triangle_bindings(source:&Value,component:usize,children:&[Childre
                 return Err("E_BINDING: nested point locator does not refer to the same native triangle domain".into());
             }
             retain(binding,b)?;b.reserve(768)?;
-            let (child,locator)=carry_location(locator,old,range,b,c)?;
+            let (child,locator)=carry_location(locator,old,range,interiors.get(&old).copied(),b,c)?;
             let mut bound=binding.clone();bound["triangle"]=json!(child);bound["locator"]=locator;output.push(bound);
             point_remaps+=1;copies+=1;
         }else{
