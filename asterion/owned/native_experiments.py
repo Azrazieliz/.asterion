@@ -615,6 +615,14 @@ class NativeExperimentSession:
                     elif kind == "closure":
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
+                    elif kind == "d19SignedReplacement":
+                        if set(step)!={"id","kind","file","operation"} or role!="animation" or self.primary!=role:
+                            fail("invalid_experiment", "D19 signed read cannot substitute another host file or authority")
+                        from .wp04_d19_signed_replacement import observe_signed_replacement
+                        result=observe_signed_replacement(self.paths,self.revisions,self.files,step["operation"],
+                            self.budget,self.grant.read_bytes,deadline)
+                        observation={"operation":"independent_signed_export_replacement",
+                                     "implementation":"asterion.independent-python-reader/1"}
                     elif kind == "threeReaders":
                         if self.reader_configuration is None:
                             fail("unavailable_independent_reader", "The host did not grant the three actual reader implementations")

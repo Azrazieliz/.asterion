@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=()):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -188,6 +188,12 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
     if _PRIMARY[fixture] in fixed and fixture == "D08":
         fail("The edited Character must have an independently authorized owner publication")
     steps, available, origin = [], set(), {}
+    if replacement_export is not None:
+        from .wp04_d19_signed_replacement import valid_export
+        if fixture!="D19" or not valid_export(replacement_export):
+            fail("Signed replacement scope must select a valid D19 stable native export")
+        steps.append({"id":"d19-signed-replacement","kind":"d19SignedReplacement","file":"animation",
+                      "operation":replacement_export})
     for stage, role, methods, dependencies in recipe:
         rows = stages[stage]
         if not isinstance(rows, list) or not rows:
@@ -220,6 +226,9 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                     fail("Only the designated negative probe can expect rejection", stage=stage)
                 if not isinstance(row["expectedError"], str) or not row["expectedError"]:
                     fail("Negative rejection must bind an actual error code", stage=stage)
+            if replacement_export is not None and stage in {"before","after","unfamiliar","history"} and index==len(rows)-1:
+                if request.get("method")!="nativeInvoke" or request.get("operation")!=replacement_export:
+                    fail("Signed D19 replacement must actually invoke the enrolled unchanged export name",stage=stage)
             if stage == "mirror" and index == len(rows)-1 and "expectedError" not in row:
                 fail("D08 needs the actual native rejection of the staged mirrored correction")
             if fixture == "D09" and stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
@@ -294,7 +303,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
     }
 
 
-def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None):
+def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
+                        replacement_export=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -302,6 +312,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
     """
     binding = {"fixture": fixture, "stages": deepcopy(stages), "exports": deepcopy(exports),
                "readers": deepcopy(readers), "immutable_receivers": sorted(set(immutable_receivers))}
+    if replacement_export is not None:
+        binding["replacement_export"]=replacement_export
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -319,7 +331,8 @@ def validate_worked_request(request, frozen):
     binding = request.get("wp04Scenario")
     if binding is None:
         return None
-    if not isinstance(binding, dict) or set(binding) != {"fixture", "stages", "exports", "readers", "immutable_receivers"}:
+    required={"fixture","stages","exports","readers","immutable_receivers"}
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]

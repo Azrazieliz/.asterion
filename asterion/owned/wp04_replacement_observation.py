@@ -104,6 +104,10 @@ def observe_motion_replacement(native,reference,budget):
             or result.get("actualError")!=observation.get("actualCode")
             or not any(word in result.get("message","").casefold() for word in ("role","incompatib","tolerance","contract","binding"))):
         fail("D19 purported rejection did not exercise the actual incompatible native operation")
-    return {"actualCompatibleReceivers":2,"actualUnfamiliarMotionExercised":True,
+    report={"actualCompatibleReceivers":2,"actualUnfamiliarMotionExercised":True,
             "actualPredecessorReplayUnchanged":True,"positionError":vec_error(before[1],after[1]),
             "velocityError":vec_error(before[2],after[2]),"actualAdverseRejection":result["actualError"]}
+    if "d19-signed-replacement" in steps:
+        from .wp04_d19_signed_replacement import observe_dispatched_replacement
+        report["actualSignedMechanismReplacement"]=observe_dispatched_replacement(native,recorded,budget)
+    return report

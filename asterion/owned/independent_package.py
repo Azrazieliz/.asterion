@@ -1034,11 +1034,13 @@ class IndependentPackageReader:
                 for role, root in info["roots"].items()}
 
     @contextmanager
-    def semantic_record(self, table, identity):
+    def semantic_record(self, table, identity, *, with_payload_digest=False):
         """Read one actual typed record through its authenticated AVL path.
 
         The returned CBOR ``Node`` remains borrowed until this context closes.
-        No JSON projection, native runtime or domain mechanism is involved.
+        With a payload digest request, a present record yields its borrowed
+        node and the actual canonical CBOR payload SHA-256. No JSON projection,
+        native runtime or domain mechanism is involved.
         Each visited node and its immediate child summaries are read from their
         real hashed chunks; ordering, height, count and namespace are checked.
         This is a selective path observation. A claim about the consistency of
@@ -1112,7 +1114,12 @@ class IndependentPackageReader:
                         with CborDocument(payload.data, self.budget, self.limits, borrowed=True) as document:
                             if semantic(document.root.field("id")) != key or expect(document.root.field("kind"), "text") != expected_name:
                                 fail("invalid_merkle", "Selective semantic record identity or four-kind declaration differs")
-                            yield document.root
+                            if with_payload_digest:
+                                body = document.span(document.root.field("payload"))
+                                self.budget.charge(work=len(body)+64)
+                                yield document.root, sha256(body).hexdigest()
+                            else:
+                                yield document.root
                     return
                 if key < node["key"]:
                     current, upper = node["left"], node["key"]
