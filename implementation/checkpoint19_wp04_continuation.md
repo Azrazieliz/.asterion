@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote parent before clipped native visibility correction:
-`c12b1e1d7a6ba3558a4e690cff75417d60dedb2c`.
+WP04 remains source-open. Latest verified remote parent before scoped fit-original indexing:
+`e6ace0d2609b019ce4da82846de16feb46b26b0b`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -29,6 +29,12 @@ do not integrate WP04 before genuine closure.
   still need their own independent feature, contact, shading and
   correspondence maps. See `owned_surface_topology_edit.rs`,
   `owned_surface_plane_boolean.rs` and `owned_skin_cap_direct.rs`.
+  `owned_surface_cap_fit.rs` indexes each original fit capture once
+  by exact landmark identity and keeps only one landmark's numerical
+  scratch live. Provenance and all published pins remain charged;
+  cancellation releases scratch without refunding work. Held-outs
+  remain excluded from original fit lookup and fitting.
+
 - K06/E04: exact cubic/quartic grazing passes, direct/inverse fixed
   kinetic paths, posed area lighting and authorized fixed shallow crests
   are connected. Moving bodies, independent dry-side fluid mesh

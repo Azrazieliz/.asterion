@@ -156,6 +156,23 @@ fn solve(rows:&[Datapoint],dimension:usize,b:&mut Budget,c:&AtomicBool)->Result<
 #[path="owned_surface_cap_fit_many.rs"]mod many;
 pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,rig_policy:&Value,attachment:&CapSkin<'_>,
     b:&mut Budget,c:&AtomicBool)->Result<Vec<Pin>>{
+    let (pins,bytes)=b.with_live_scope(|b|fit_scoped(config,cap,component,source,rig,rig_policy,attachment,b,c))?;
+    b.reserve(bytes)?;
+    Ok(pins)
+}
+
+fn index_observations<'a>(rows:&'a [Value],b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<&'a str,&'a Value>>{
+    let mut index=BTreeMap::new();
+    for row in rows{
+        b.charge(u64::from(rows.len().ilog2()+1)*128,c)?;b.reserve(128)?;
+        let id=row["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: exact registered fit-original anchor identity")?;
+        if index.insert(id,row).is_some(){return Err("E_EVIDENCE: ambiguous registered material point in fit original".into());}
+    }
+    Ok(index)
+}
+
+fn fit_scoped(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,rig_policy:&Value,attachment:&CapSkin<'_>,
+    b:&mut Budget,c:&AtomicBool)->Result<(Vec<Pin>,u64)>{
     if config["schema"]!="asterion.native-trim-cap-interior-deformation-fit/1"||cap["requireHeldOutInteriorMeasurements"]!=true
         ||!matches!(attachment,CapSkin::Weighted{..}){
         return Err("E_EVIDENCE: fitted cap needs signed articulated palette and a mandatory independent interior hold-out gate".into());
@@ -181,6 +198,10 @@ pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Val
             }
         }
     }
+    let index_bytes=u64::try_from(fit_poses.len())?.checked_mul(64).ok_or("E_LIMIT: fitted pose lookup index")?;
+    b.reserve(index_bytes)?;
+    let mut observation_index=Vec::new();
+    observation_index.try_reserve_exact(fit_poses.len())?;
     for pose in fit_poses{
         b.charge(64,c)?;b.reserve(512)?;
         let id=pose["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_BINDING: exact independent fit capture identity")?;
@@ -191,6 +212,7 @@ pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Val
             ||rows(pose,"observations")?.len()!=specs.len(){
             return Err("E_EVIDENCE: exact fit-original partition, scope and coverage must be distinct from held-outs".into());
         }
+        observation_index.push(index_observations(rows(pose,"observations")?,b,c)?);
     }
     let mut rig_size=1024u64;
     for key in ["joints","inverse_bind_matrices"]{
@@ -202,75 +224,91 @@ pub(super) fn fit(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Val
     let matrices=crate::owned_skin::retained_skin_transform_bank(&rig_record,fit_poses,rig_policy,b,c)?;
     let policy_shares=count(&rig_policy["maximumInfluences"])?;
     let mut names=BTreeSet::new();let mut points=BTreeSet::new();let mut pins=Vec::new();
+    let mut retained_bytes=u64::try_from(specs.len())?.checked_mul(u64::try_from(std::mem::size_of::<Pin>())?)
+        .ok_or("E_LIMIT: retained measured cap pin array")?;
+    b.reserve(retained_bytes)?;pins.try_reserve_exact(specs.len())?;
     for spec in specs{
-        b.charge(128,c)?;b.reserve(u64::try_from(fit_poses.len())?*256+4096)?;
-        let id=spec["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256&&names.insert(*s)).ok_or("E_SCOPE: unique native interior deformation anchor")?;
-        let point=vector::<3>(&spec["bindPointMeters"])?;
-        if point.iter().any(|v|f64::from(*v as f32)!=*v)||!points.insert(point.map(|v|if v==0.{0}else{v.to_bits()})){
-            return Err("E_UNIDENTIFIED: unique exact conventionally representable interior fit anchor".into());
-        }
-        let allowed=rows(spec,"jointIndices")?;
-        if allowed.len()<2||allowed.len()>policy_shares{return Err("E_SCOPE: bounded fit joint influence incidence".into());}
-        let mut indices=Vec::new();
-        for row in allowed{
-            let at=count(row)?;
-            if indices.last().is_some_and(|i|*i>=at){return Err("E_SCOPE: sorted unique interior fit joint incidence".into());}
-            indices.push(at);
-        }
-        let scope=indices.iter().map(|j|(*j as u64,1.)).collect::<BTreeMap<_,_>>();
-        if !attachment.admit(&scope){return Err("E_SCOPE: fit cannot introduce an unauthorized cap joint".into());}
-        let mut data=Vec::new();
-        let mut measured=Vec::new();
-        let expanded=indices.len()>4;
-        if expanded{
-            b.reserve(u64::try_from(indices.len())?.checked_mul(u64::try_from(fit_poses.len())?)
-                .and_then(|v|v.checked_mul(144)).ok_or("E_LIMIT: actual multi-influence cap observation bank")?)?;
-            measured.try_reserve_exact(fit_poses.len())?;
-        }
-        for (pose,bank) in fit_poses.iter().zip(&matrices){
-            b.charge(u64::try_from(specs.len())?.checked_mul(16).ok_or("E_LIMIT: exact fit-original anchor lookup work")?,c)?;
-            let mut matching=rows(pose,"observations")?.iter().filter(|entry|entry["id"]==id);
-            let observed=matching.next().ok_or("E_EVIDENCE: missing measured fit-original interior anchor")?;
-            if matching.next().is_some()||vector::<3>(&observed["bindPointMeters"])?!=point{
-                return Err("E_EVIDENCE: ambiguous registered material point in fit original".into());
+        b.charge(128,c)?;b.reserve(256)?;
+        let (pin,bytes)=b.with_live_scope(|b|->Result<(Pin,u64)>{
+            b.reserve(u64::try_from(fit_poses.len())?.checked_mul(256).and_then(|v|v.checked_add(4096))
+                .ok_or("E_LIMIT: actual current measured cap landmark scratch")?)?;
+            let id=spec["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256&&names.insert(*s)).ok_or("E_SCOPE: unique native interior deformation anchor")?;
+            let point=vector::<3>(&spec["bindPointMeters"])?;
+            if point.iter().any(|v|f64::from(*v as f32)!=*v)||!points.insert(point.map(|v|if v==0.{0}else{v.to_bits()})){
+                return Err("E_UNIDENTIFIED: unique exact conventionally representable interior fit anchor".into());
             }
-            let target=vector::<3>(&observed["measuredPointMeters"])?;
-            let radius=finite(&observed["registrationRadiusMeters"])?;
-            let limit=finite(&spec["maximumTotalFitErrorMeters"])?;
-            if radius<0.||radius>=limit{return Err("E_EVIDENCE: interior registration exceeds admitted fit residual".into());}
+            let allowed=rows(spec,"jointIndices")?;
+            if allowed.len()<2||allowed.len()>policy_shares{return Err("E_SCOPE: bounded fit joint influence incidence".into());}
+            let mut indices=Vec::new();
+            b.reserve(u64::try_from(allowed.len())?.checked_mul(224).ok_or("E_LIMIT: actual authorized fit palette")?)?;
+            indices.try_reserve_exact(allowed.len())?;
+            for row in allowed{
+                b.charge(16,c)?;
+                let at=count(row)?;
+                if indices.last().is_some_and(|i|*i>=at){return Err("E_SCOPE: sorted unique interior fit joint incidence".into());}
+                indices.push(at);
+            }
+            let scope=indices.iter().map(|j|(*j as u64,1.)).collect::<BTreeMap<_,_>>();
+            if !attachment.admit(&scope){return Err("E_SCOPE: fit cannot introduce an unauthorized cap joint".into());}
+            let mut data=Vec::new();
+            let mut measured=Vec::new();
+            let expanded=indices.len()>4;
             if expanded{
-                let mut columns=Vec::new();columns.try_reserve_exact(indices.len())?;
-                for &at in &indices{
-                    b.charge(128,c)?;
-                    let m=bank.get(at).ok_or("E_BINDING: exact fit pose joint matrix")?;
-                    columns.push(many::direction(m,point));
+                b.reserve(u64::try_from(indices.len())?.checked_mul(u64::try_from(fit_poses.len())?)
+                    .and_then(|v|v.checked_mul(144)).ok_or("E_LIMIT: actual multi-influence cap observation bank")?)?;
+                measured.try_reserve_exact(fit_poses.len())?;
+            }else{data.try_reserve_exact(fit_poses.len())?;}
+            for (index,bank) in observation_index.iter().zip(&matrices){
+                b.charge(u64::from(specs.len().ilog2()+1)*128,c)?;
+                let observed=*index.get(id).ok_or("E_EVIDENCE: missing measured fit-original interior anchor")?;
+                if vector::<3>(&observed["bindPointMeters"])?!=point{
+                    return Err("E_EVIDENCE: ambiguous registered material point in fit original".into());
                 }
-                measured.push(many::Measurement{columns,target,radius,limit});
-            }else{
-                let mut columns=[[0.;3];4];
-                for (local,&at) in indices.iter().enumerate(){
-                    b.charge(64,c)?;
-                    let m=bank.get(at).ok_or("E_BINDING: exact fit pose joint matrix")?;
-                    columns[local]=std::array::from_fn(|k|m[k][3]+(0..3).map(|j|m[k][j]*point[j]).sum::<f64>());
+                let target=vector::<3>(&observed["measuredPointMeters"])?;
+                let radius=finite(&observed["registrationRadiusMeters"])?;
+                let limit=finite(&spec["maximumTotalFitErrorMeters"])?;
+                if radius<0.||radius>=limit{return Err("E_EVIDENCE: interior registration exceeds admitted fit residual".into());}
+                if expanded{
+                    let mut columns=Vec::new();columns.try_reserve_exact(indices.len())?;
+                    for &at in &indices{
+                        b.charge(128,c)?;
+                        let m=bank.get(at).ok_or("E_BINDING: exact fit pose joint matrix")?;
+                        columns.push(many::direction(m,point));
+                    }
+                    measured.push(many::Measurement{columns,target,radius,limit});
+                }else{
+                    let mut columns=[[0.;3];4];
+                    for (local,&at) in indices.iter().enumerate(){
+                        b.charge(64,c)?;
+                        let m=bank.get(at).ok_or("E_BINDING: exact fit pose joint matrix")?;
+                        columns[local]=std::array::from_fn(|k|m[k][3]+(0..3).map(|j|m[k][j]*point[j]).sum::<f64>());
+                    }
+                    data.push((columns,target,radius,limit));
                 }
-                data.push((columns,target,radius,limit));
             }
-        }
-        let (weights,error)=if expanded{
-            many::solve(&measured,indices.len(),count(&rig_policy["maximumIterations"])?,b,c)?
-        }else{
-            let (w,error)=solve(&data,indices.len(),b,c)?;
-            (w[..indices.len()].to_vec(),error)
-        };
-        let admitted=indices.len();
-        let joints:BTreeMap<u64,f64>=indices.into_iter().zip(weights).filter(|(_,w)|*w>0.).map(|(i,w)|(i as u64,w)).collect();
-        let influence_count=joints.len();
-        pins.push(Pin{id:id.to_owned(),point,joints,fit_observation:json!({"id":id,
-            "actualOriginalFitCaptures":used,"maximumFittedCaptureResidualIncludingRegistrationMeters":error,
-            "heldOutUsedForFitting":false,"actualInfluenceCount":influence_count,
-            "enrolledInfluenceCount":admitted,"directedFullInfluenceRankObserved":expanded})});
+            let (weights,error)=if expanded{
+                many::solve(&measured,indices.len(),count(&rig_policy["maximumIterations"])?,b,c)?
+            }else{
+                let (w,error)=solve(&data,indices.len(),b,c)?;
+                (w[..indices.len()].to_vec(),error)
+            };
+            let admitted=indices.len();
+            let joints:BTreeMap<u64,f64>=indices.into_iter().zip(weights).filter(|(_,w)|*w>0.).map(|(i,w)|(i as u64,w)).collect();
+            let influence_count=joints.len();
+            let bytes=u64::try_from(used.len())?.checked_mul(256)
+                .and_then(|v|v.checked_add(u64::try_from(influence_count).ok()?.checked_mul(128)?))
+                .and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: actual retained cap pin and provenance")?;
+            b.charge(bytes,c)?;b.reserve(bytes)?;
+            Ok((Pin{id:id.to_owned(),point,joints,fit_observation:json!({"id":id,
+                "actualOriginalFitCaptures":used,"maximumFittedCaptureResidualIncludingRegistrationMeters":error,
+                "heldOutUsedForFitting":false,"actualInfluenceCount":influence_count,
+                "enrolledInfluenceCount":admitted,"directedFullInfluenceRankObserved":expanded})},bytes))
+        })?;
+        b.reserve(bytes)?;
+        retained_bytes=retained_bytes.checked_add(bytes).ok_or("E_LIMIT: retained measured cap pin population")?;
+        pins.push(pin);
     }
-    Ok(pins)
+    Ok((pins,retained_bytes))
 }
 pub(super) fn coordinates(pin:&Pin,parent:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;3]>>{
     let Some(interval)=exact_triangle_weights(pin.point,parent,b,c)?else{return Ok(None);};
@@ -285,6 +323,18 @@ pub(super) fn coordinates(pin:&Pin,parent:[Point;3],b:&mut Budget,c:&AtomicBool)
 #[cfg(test)]
 mod fixtures{
     use super::*;
+    #[test]
+    fn fit_original_index_binds_actual_identity_and_rejects_repeated_observations(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let mut rows=[json!({"id":"b","measuredPointMeters":[1,2,3]}),json!({"id":"a","measuredPointMeters":[4,5,6]})];
+        {
+            let actual=index_observations(&rows,&mut b,&c).unwrap();
+            assert_eq!(actual["a"]["measuredPointMeters"],json!([4,5,6]));
+            assert_eq!(actual["b"]["measuredPointMeters"],json!([1,2,3]));
+        }
+        rows[1]["id"]=json!("b");
+        assert!(index_observations(&rows,&mut b,&c).is_err());
+    }
     #[test]
     fn actual_fit_can_learn_independent_interior_translation_and_abstain_on_rank_loss(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
