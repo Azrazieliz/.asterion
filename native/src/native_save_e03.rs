@@ -16,6 +16,22 @@ fn record(owner:&str,id:&str,kind:&str,payload:Value)->Value{
     json!({"id":id,"kind":"Object","type":kind,"authority":owner,"payload":payload})
 }
 
+fn append_laboratory_result(content:&mut Value,id:&str,b:&mut Budget<'_>)->Result<()>{
+    let map=content.as_object_mut().ok_or("E_TYPE: actual staged E03 Laboratory content")?;
+    let results=map.entry("executable.results").or_insert(Value::Array(Vec::new()));
+    if results.is_string(){let prior=results.take();*results=Value::Array(vec![prior]);}
+    if results.is_null(){*results=Value::Array(Vec::new());}
+    let list=results.as_array_mut().ok_or("E_TYPE: actual staged E03 Laboratory result list")?;
+    if list.len()>=100_000{return Err("E_LIMIT: signed E03 Laboratory result count".into());}
+    for prior in list.iter(){
+        b.charge(1,0)?;
+        if prior.as_str().or_else(||prior["id"].as_str())==Some(id){
+            return Err("E_CONFLICT: signed Laboratory already names this exact native result".into());
+        }
+    }
+    list.try_reserve(1)?;list.push(Value::String(id.to_owned()));Ok(())
+}
+
 impl NativeSession{
     /// Recognition is narrowed to this actual signed producer and the matching
     /// retained original observation. A general "unavailable" export flag
@@ -247,6 +263,20 @@ impl NativeSession{
         if asset.as_object().is_none_or(|fields|fields.iter().any(|(name,value)|source.get(name)!=Some(value))){
             return Err("E_INTEGRITY: exact native selectable mesh and measured construction differ".into());
         }
+        // The ordinary view expands semantic targets from this signed local
+        // package. A transient or foreign target must be preserved by an
+        // independently authorized mechanism, never lost during this Save.
+        let bindings=asset["semanticBindings"].as_array().into_iter().flatten();
+        for binding in bindings{
+            b.check()?;
+            let target=operative::field(binding,"target")?;
+            let scope=SemanticId::from_str(target)?;
+            let cap=self.available_memory()?.min(b.limits.memory_bytes.saturating_sub(admission))/2;
+            if scope.namespace!=self.source.reader.manifest().manifest.namespace||
+                b.with_memory_cap(cap,|b|self.source.record("objects",target,b))?.is_none(){
+                return Err("E_DEPENDENCY: measured native scene has no durable local semantic target".into());
+            }
+        }
         // Re-prepare the exact native representation without using a transient,
         // foreign or unrecorded texture source. A material whose surrounding
         // geometry needs such a dependency is not silently saved broken.
@@ -321,6 +351,16 @@ impl NativeSession{
                 return Err("E_CONFLICT: saved geometry identity already exists; inspect the current head before reattempting".into());
             }
             affected.insert(id);
+        }
+        if native_only.is_some(){
+            let root=self.source.reader.manifest().manifest.exports.get("asterion.profile")
+                .ok_or("E_INCOMPLETE: signed E03 profile root")?.object.to_string();
+            let content=objects.get_mut(&root).and_then(|record|record.pointer_mut("/payload/content"))
+                .ok_or("E_TYPE: actual staged E03 Laboratory content")?;
+            let saved=operative::field(&ids,"object")?;
+            append_laboratory_result(content,saved,b)?;
+            append_laboratory_result(&mut candidate["content"],saved,b)?;
+            affected.insert(root);
         }
         if let Some(media)=media{candidate["retainedE03Media"]=media;}
         let required=before["mandatoryReconciliation"].as_array().into_iter().flatten().map(|value|

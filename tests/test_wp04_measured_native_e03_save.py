@@ -1,12 +1,14 @@
 """Future fresh-session acceptance for owner-confirmed native optical closure."""
 from hashlib import sha256
 import json
+from io import BytesIO
 import os
 from pathlib import Path
 import shutil
 import tempfile
 
 import pytest
+from PIL import Image
 
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget, OwnedFault
@@ -41,6 +43,16 @@ def test_future_measured_native_absorption_owner_save_reopens_without_glb_or_sou
         # original-source grants and writable package session have all gone.
         view = {**case["captureFacingView"], "object": object_id, "revision": revision}
         image = session.frame(*case["viewport"], view)
+        # Independently prescribed image positions stop an unchanged blank or
+        # opaque frame from satisfying fresh-session parity by itself.
+        witnesses = case["independentRgbaIntervals"]
+        assert len(witnesses) >= 2
+        assert {w["role"] for w in witnesses} >= {"throughShell", "unobstructed"}
+        with Image.open(BytesIO(image)) as opened_image:
+            for witness in witnesses:
+                observed = opened_image.getpixel(tuple(witness["pixel"]))
+                assert len(observed) == len(witness["closedRanges"]) == 4
+                assert all(low <= sample <= high for sample, (low, high) in zip(observed, witness["closedRanges"]))
         return scene["measuredNativeVolumePreview"], sha256(image).hexdigest()
 
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"], prefix="private-native-optical-save-") as stage:
@@ -86,6 +98,10 @@ def test_future_measured_native_absorption_owner_save_reopens_without_glb_or_sou
                 with signed.semantic_record("objects", object_id) as actual:
                     assert actual is not None
         with library.open(private, **without_originals) as reopened:
+            laboratory = reopened.request({"method": "derivativeDescribe", "section": "laboratory"})
+            lab, = (section for section in laboratory["sections"] if section["id"] == "laboratory")
+            result_card, = (card for card in lab["cards"] if card["handle"]["object"] == ids["object"])
+            assert result_card["role"] == "executable.results"
             construction, = get(reopened, ids["construction"])
             assert construction["payload"]["asset"] == retained["payload"]["asset"]
             assert construction["payload"]["measuredNativeAbsorption"] == retained["payload"]["measuredNativeAbsorption"]
