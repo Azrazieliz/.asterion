@@ -49,8 +49,9 @@ def pinned_bytes_to_file(session, pin, path, maximum):
     assert digest.hexdigest()==pin["sha256"]
 
 
-def independent_apng_clock(file):
+def independent_apng_clock(file, *, size=SIZE, frame_count=PLAYBACK_COUNT, delay=FRAME_DURATION, plays=0):
     """Read the actual Portable Network Graphics chunk stream incrementally."""
+    expected_extent=size
     durations=[];seen_control=None;sequence=0;dimensions=None
     with file.open("rb") as stream:
         assert stream.read(8)==b"\x89PNG\r\n\x1a\n"
@@ -85,8 +86,8 @@ def independent_apng_clock(file):
             elif kind==b"IEND":
                 assert size==0 and not stream.read(1)
                 ended=True
-    assert dimensions==SIZE and seen_control==(PLAYBACK_COUNT,0)
-    assert durations==[FRAME_DURATION]*PLAYBACK_COUNT
+    assert dimensions==expected_extent and seen_control==(frame_count,plays)
+    assert durations==[delay]*frame_count
 
 
 def qtime(value):

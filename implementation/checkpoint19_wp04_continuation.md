@@ -5207,3 +5207,13 @@ observes both source and decoded continuous shading geometry.
 An authored future fixture checks a genuine between-key motion with
 identical visible positions at all keys, altered outgoing rate and
 unrepresentable portable cadence. No runtime or visual parity claim.
+
+Authored the D10 acquired-spatial-loop acceptance instrument for the
+actual native scene and APNG, Ugoira and PNG-in-MOV artifacts. It
+compares the retained steady-mode trajectory to the independent
+analytical reduced reference, verifies endpoint derivatives and
+tracked material samples, independently renders the true terminal
+state outside playback, then incrementally observes all three
+formats. Exact rational and balanced conventional millisecond
+boundaries are checked distinctly. The instrument needs its
+owner-authorized acquired E04 fixture and no gate was run.
