@@ -121,7 +121,8 @@ class PlanarRegisteredMaterialRoster(unittest.TestCase):
             "landmarks":[marker("a",[0,0],[1,0],"fit"),marker("b",[2,0],[1,2],"fit"),
                          marker("c",[0,1],[0,0],"fit"),marker("d",[2,1],[0,2],"check")]}
         auth=["raw","measurements","eval"]
-        self.records["measurements"]={"root":"measurements",**self.record("f",{"isolatedMaterialLatticeCalibration":registration})}
+        self.records["measurements"]={"root":"measurements","mime":"application/asterion-native+json",
+            **self.record("f",{"isolatedMaterialLatticeCalibration":registration})}
         with TemporaryDirectory() as path:
             original=Path(path)/"layer.png"
             original.write_bytes(png)

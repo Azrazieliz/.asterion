@@ -154,7 +154,8 @@ def _read_capture(record,maximum_bytes,maximum_pixels,budget):
 def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, maximum_pixels, maximum_samples, budget):
     native=calibration.get("native",{})
     witness=native.get("isolatedMaterialLatticeCalibration")
-    if (not isinstance(witness,dict) or set(witness)!={"schema","derivative","partition","observationKind","captureOriginal",
+    if (calibration.get("mime")!="application/asterion-native+json" or not isinstance(witness,dict)
+            or set(witness)!={"schema","derivative","partition","observationKind","captureOriginal",
                 "artworkSha256","backingId","region","frontRegion","originalOccluder","captureRect","sourceRect",
                 "landmarks","channels","sampling"}
             or witness["schema"]!="asterion.native-isolated-material-lattice-calibration/1" or witness["derivative"]!="E04"
