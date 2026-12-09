@@ -5548,3 +5548,15 @@ an original worked D09 capture and accepted export. Next D09 work: verify
 selective edit replay preserves this provenance and complete the genuine
 original reconstruction/export fixture without regressing measured-hinge
 and radial-clearance checks.
+
+E03 correction now reopens retained closed-depth evidence against the actual
+new conventional mesh by default, rather than dropping the evidence even for
+edits to unrelated components. Deliberate redesign can retire only the original
+depth claims of explicitly edited components, with a reason and the exact
+current witness digest. Remaining components must still independently pass
+reopened first-hit checks; prior evidence remains historical, not a second
+independent capture. The linked future D09 fixture exercises native unresolved
+and selected inputs, a pinned corrective edit, the actual GLB first-hit readback
+from independent frozen original rays, unchanged sibling geometry, and a
+contradictory/stale rejection. The required protected input case is not
+populated or run; no source or empirical closure is claimed.

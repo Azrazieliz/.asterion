@@ -138,3 +138,95 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
     # Full image fidelity, withheld pose banks, optical material recovery,
     # rig quality and owner-facing viewport acceptance are separate actual
     # instruments. Passing this structure/edit case cannot stand in for them.
+
+
+def _observe_calibrated_axis_depth(scene, ray):
+    """Separate planar barycentric readback over the actual GLB world scene."""
+    import numpy as np
+    # Analytic independent fixture uses a z-direction camera. Do not copy
+    # Asterion's arbitrary-ray BVH implementation or its expected hit result.
+    x,y,z=ray["originMetres"]
+    direction=ray["zDirection"]
+    assert direction in (-1,1)
+    hits=[]
+    for node in scene.graph.nodes_geometry:
+        transform, key=scene.graph[node]
+        if key!=ray["component"]:
+            continue
+        mesh=scene.geometry[key]
+        vertices=np.column_stack((mesh.vertices,np.ones(len(mesh.vertices))))@transform.T
+        assert np.allclose(vertices[:,3],1.)
+        for ids in mesh.faces:
+            a,b,c=vertices[ids,:3]
+            edges=np.column_stack((b[:2]-a[:2],c[:2]-a[:2]))
+            if abs(np.linalg.det(edges))<1e-14:
+                continue
+            u,v=np.linalg.solve(edges,np.asarray([x,y])-a[:2])
+            if min(u,v,1-u-v)<-1e-10:
+                continue
+            first=a[2]+u*(b[2]-a[2])+v*(c[2]-a[2])
+            signed=(first-z)*direction
+            if signed>0.:
+                hits.append(signed)
+    assert hits,"Actual decoded GLB misses the independently frozen original depth ray"
+    return min(hits)
+
+
+def test_d09_reconstructs_then_keeps_independent_closed_original_depth_through_scoped_edit(surface_case):
+    """No synthetic work substitution: authorized, frozen acquisitions remain required."""
+    import trimesh
+    case=surface_case
+    scenario=case.get("d09HiddenOriginalCorrection")
+    if scenario is None:
+        raise OwnedFault("unacquired_acceptance_case",
+            "D09 hidden-wall/closed edit requires the actual phased capture and correction case")
+    truth=case["truth"]["d09HiddenOriginalCorrection"]
+    assert truth["heldoutAxisRays"] and truth["protectedConventionalComponents"]
+    assert len(truth["initiallyCompatibleOffsetsMetres"])>=2
+
+    def execute(session,inputs):
+        return session.request({"method":"nativeInvoke","operation":case["operation"],"inputs":deepcopy(inputs),
+            "seed":case["seed"],"budget":case["budget"]})["result"]
+
+    def payload(result):
+        return next(o["payload"] for o in result["objects"] if o["id"]==result["construction"])
+
+    def decode(result):
+        assert len(result["artifacts"])==1
+        artifact=result["artifacts"][0]
+        raw=bytes(artifact["bytes"]["nativeBytes"])
+        assert sha256(raw).hexdigest()==artifact["sha256"]
+        return trimesh.load(BytesIO(raw),file_type="glb",force="scene",process=False)
+
+    with case["library"].open(case["owner"],**case["ownerOptions"]) as session:
+        revision=session.request({"method":"capabilities"})["revision"]
+        unresolved=execute(session,scenario["withoutSelectionInputs"])
+        assert unresolved["artifacts"]==[]
+        provisional=payload(unresolved)["solidReconstruction"]
+        assert provisional["state"]=="provisional-hidden-completion" and provisional["asset"] is None
+        study=next(o["study"] for o in provisional["hiddenCompletionStudies"] if o["component"]==truth["component"])
+        assert {r["offsetMetres"] for r in study["candidateOffsets"] if r["state"]=="compatible"}==set(truth["initiallyCompatibleOffsetsMetres"])
+        resolved=execute(session,scenario["withSelectionInputs"])
+        accepted=payload(resolved)
+        study=next(o["study"] for o in accepted["solidReconstruction"]["hiddenCompletionStudies"] if o["component"]==truth["component"])
+        assert study["selectionAuthority"]=="bounded-original-selection-comparison"
+        assert abs(study["selectedOffsetMetres"]-truth["resolvedOffsetMetres"])<=truth["maximumFinishedOffsetErrorMetres"]
+        resolved_scene=decode(resolved)
+        # Separate signed source handle is a fixture prerequisite. The
+        # exact historical constructed native state must agree with this run.
+        edited=execute(session,scenario["pinnedScopedCorrectionInputs"])
+        corrected=payload(edited)
+        assert corrected["surfaceCorrection"]["retainedClosedDepthEvidenceRecheckedForCurrentExport"] is True
+        assert corrected["closedDepthEvidence"]==accepted["closedDepthEvidence"]
+        assert corrected["surfaceCorrection"]["priorEvidenceUsedAsNewIndependentObservation"] is False
+        edited_scene=decode(edited)
+        for ray in truth["heldoutAxisRays"]:
+            for actual in (resolved_scene,edited_scene):
+                assert abs(_observe_calibrated_axis_depth(actual,ray)-ray["expectedDepthMetres"])<=ray["maximumDepthErrorMetres"]
+        import numpy as np
+        for key in truth["protectedConventionalComponents"]:
+            assert np.array_equal(resolved_scene.geometry[key].vertices,edited_scene.geometry[key].vertices)
+            assert np.array_equal(resolved_scene.geometry[key].faces,edited_scene.geometry[key].faces)
+        with pytest.raises(Exception,match=truth["contradictoryOrStaleCorrectionError"]):
+            execute(session,scenario["contradictoryOrStaleCorrectionInputs"])
+        assert session.request({"method":"capabilities"})["revision"]==revision
