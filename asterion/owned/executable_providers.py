@@ -395,7 +395,8 @@ class ExecutableNativeConstructor:
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
                         phase_long=None
                         if "long_animation" in profile:
-                            from .animation_continuation_native import animation_window_policy, pin_material_charts, pin_learned_layers
+                            from .animation_continuation_native import (animation_window_policy, pin_material_charts,
+                                pin_learned_layers, registered_paint_occupancy)
                             factor=2**len(spec.codec_widths)
                             evidence=assets.get("animation_continuation_acquisition",{})
                             if not evidence.get("revision") or not evidence.get("evidence") or not set(evidence["evidence"])<=actual.keys():
@@ -406,7 +407,7 @@ class ExecutableNativeConstructor:
                             try:
                                 pin_material_charts(window_policy,actual,evidence["evidence"],registrations=registrations)
                             except BaseException:
-                                budget.release(sum(len(row["samples"])*40 for row in registrations.values()))
+                                budget.release(sum(registered_paint_occupancy(row) for row in registrations.values()))
                                 raise
                             pin_learned_layers(window_policy,actual,evidence["evidence"])
                             if "committedFeatureTracking" in window_policy:
@@ -414,9 +415,10 @@ class ExecutableNativeConstructor:
                                 pin_feature_tracks(window_policy["committedFeatureTracking"],actual,evidence["evidence"],spec.input_channels)
                             window_operation=prefix+"retain-animation-window"
                             native_entries["retain_animation_window"]=window_operation
+                            retention_policy={k:v for k,v in window_policy.items() if k!="registeredInferredPaint"}
                             window_codec={"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
                                 "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],
-                                "latentShape":profile["latent_shape"],"codecFactor":factor,**window_policy},
+                                "latentShape":profile["latent_shape"],"codecFactor":factor,**retention_policy},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
                                 "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow","correctionObservation"],
                                     nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])}

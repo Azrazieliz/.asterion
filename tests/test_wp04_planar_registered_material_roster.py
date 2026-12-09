@@ -261,3 +261,65 @@ class PlanarRegisteredMaterialRoster(unittest.TestCase):
             registration["landmarks"][-1]["capture"]=[6,5]
             with self.assertRaises(OwnedFault):
                 enroll()
+
+    def test_fractional_view_paint_uses_qualified_support_not_the_color_holdout(self):
+        from hashlib import sha256
+        from pathlib import Path
+        import struct
+        from tempfile import TemporaryDirectory
+        import zlib
+
+        from asterion.owned.contracts import Budget
+
+        def png(rows):
+            def chunk(name,body):
+                return struct.pack(">I",len(body))+name+body+struct.pack(">I",zlib.crc32(name+body))
+            lines=b"".join(b"\0"+bytes(v for color in row for v in color) for row in rows)
+            return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",len(rows[0]),len(rows),8,6,0,0,0))+
+                    chunk(b"IDAT",zlib.compress(lines))+chunk(b"IEND",b""))
+
+        raw=png([[(20,0,0,255),(40,0,0,255),(60,0,0,255),(80,0,0,255)]]*3)
+        validation=png([[(20,0,0,255),(51,0,0,255),(80,0,0,255)],
+                        [(20,0,0,255),(240,0,0,255),(80,0,0,255)],
+                        [(20,0,0,255),(51,0,0,255),(80,0,0,255)]])
+        with TemporaryDirectory() as path:
+            def original(name,content):
+                source=Path(path)/(name+".png")
+                source.write_bytes(content)
+                digest=sha256(content).hexdigest()
+                self.records[name]={"root":name,"mime":"image/png","sha256":digest,"bytes":len(content),
+                                    "source":{"revision":"exact-capture-revision"},"path":str(source)}
+                return {"evidenceRoot":name,"mediaSha256":digest,"revision":"exact-capture-revision"}
+            marker=lambda i,p,q,partition:{"id":i,"target":p,"capture":q,"partition":partition}
+            calibration={"schema":"asterion.native-inferred-material-view-calibration/1","derivative":"E04",
+                "partition":"protected-independent","observationKind":"separately-observed-isolated-srgb-views",
+                "captureOriginal":original("raw",raw),"heldOutOriginal":original("color-validation",validation),
+                "artworkSha256":self.target,"chartId":"view-inferred-rear","region":"rear","originalOccluder":"mask",
+                "captureRect":[0,0,4,3],"sourceRect":[0,0,3,3],"heldOutRect":[0,0,3,3],
+                "landmarks":[marker("a",[0,0],[0,0],"fit"),marker("b",[2,0],[3,0],"fit"),
+                             marker("c",[0,2],[0,2],"fit"),marker("d",[2,1],[3,1],"fit"),
+                             marker("e",[2,2],[3,2],"check")],
+                "channels":4,"maximumTapContrast":0.2,"maximumHeldOutDifference":0.02,"minimumCoverage":0.8}
+            self.records["measurements"]={"root":"measurements","mime":"application/asterion-native+json",
+                **self.record("f",{"inferredMaterialViewCalibration":calibration})}
+            auth=["raw","color-validation","measurements","eval"]
+            self.profile["registeredMaterialRoster"].update(schema="asterion.native-registered-material-roster/3",
+                maximumOriginalBytes=4096,maximumCapturePixels=64,maximumInferredViewSamples=45)
+            cache={}
+            budget=Budget(1<<20,1<<20,1<<20)
+            policy=animation_window_policy(self.profile,(2,3,4),1,actual=self.records,authorized=auth,
+                budget=budget,registrations=cache)
+            pin_material_charts(policy,self.records,auth,registrations=cache)
+            assert policy["revealedMaterialContinuity"]["isolatedBackings"]==[]
+            tile=policy["registeredInferredPaint"]["tiles"][0]
+            assert tile["support"]==[True,True,True,True,False,True,True,True,True]
+            assert tile["observedCoverage"]==8/9
+            assert tile["pins"]["heldOut"]["evidenceRoot"]=="color-validation"
+            self.assertAlmostEqual(tile["values"][1],50/127.5-1.)
+            self.assertNotEqual(tile["values"][1],51/127.5-1.)
+            assert budget.reservations==45*40
+            calibration["minimumCoverage"]=1.
+            with self.assertRaises(OwnedFault):
+                animation_window_policy(self.profile,(2,3,4),1,actual=self.records,authorized=auth,
+                    budget=budget,registrations={})
+            assert budget.reservations==45*40

@@ -105,3 +105,44 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         # A partial original cannot vouch for a neighbouring unseen texel.
         one_tap={**secondary,"sourceRect":[0,0,1,1],"samples":[0.125,0.,0.,1.]}
         assert read([primary,one_tap]) is None
+
+    def test_hidden_paint_uses_verified_fractional_chart_without_overwriting_protected_source(self):
+        functions=style_math()
+        define=lambda name,args,body: functions.update({"artwork."+name:{"parameters":args,"body":body}})
+        call=lambda name,*args:Call("artwork."+name,*args)
+        _appearance_functions(functions,define,call)
+        tile={"chartId":"registered-inference","region":"rear","originalOccluder":"mask",
+            "artworkSha256":"a"*64,"sourceRect":[0,0,3,3],"channels":4,
+            "values":[0.25]*9+[0.5]*9+[-0.5]*9+[1.]*9,
+            "support":[True,True,True,True,False,True,True,True,True],
+            "observedCoverage":8/9,"maximumHeldOutDifference":0.01}
+        _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+            "animation_windows":{"registeredInferredPaint":{"tiles":[tile]}}},{"minimumArea":0.01})
+        for name in ("cells","render-frame","render-window","render-terminal","render"):
+            del functions["artwork."+name]
+        program=Program(R(sample=call("sample-pixel",I("/cells"),I("/originalCells"),I("/source"),I("/completion"),
+            I("/sampleIndex"),I("/pixel"))),functions)
+        points=[[0.,0.],[4.,0.],[0.,3.]]
+        def cell(region,layer,flow):
+            return {"region":region,"role":region,"layer":layer,"points":points,"original":points,
+                "flow":flow,"pigment":[],"opacity":1.}
+        request={"cells":[cell("rear",0,[1.,0.])],"originalCells":[cell("rear",0,[0.,0.]),cell("mask",1,[0.,0.])],
+            "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":[-1.]*36+[1.]*12},
+                      "locality":{"editable":[True]*12}},
+            "completion":{"shape":[1,4,1,3,4],"values":[-0.25]*36+[1.]*12},
+            "sampleIndex":0,"pixel":0}
+        def sample():
+            return self.invoke(program,request,["sample"])["sample"]
+        output=sample()
+        assert output["values"]==[0.25,0.5,-0.5,1.]
+        assert output["inferred"]
+        assert output["inferredReason"]=="calibrated-view-fractional-material-inference"
+        assert output["registeredPaintProvenance"][0]["isOriginalObservation"] is False
+        request["pixel"]=4
+        assert sample()["values"]==[-0.25,-0.25,-0.25,1.]
+        assert sample()["registeredPaintProvenance"]==[]
+        request["pixel"]=0
+        request["source"]["locality"]["editable"][0]=False
+        protected=sample()
+        assert protected["values"]==[-1.,-1.,-1.,1.]
+        assert protected["registeredPaintProvenance"]==[]

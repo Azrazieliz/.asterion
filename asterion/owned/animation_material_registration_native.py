@@ -131,7 +131,7 @@ def _affine_capture_sampler(row,observed,target,budget):
     return sample,{"matrix":matrix,"offset":offset,"captureBounds":observed,"maximumResamplingError":0}
 
 
-def _projective_capture_sampler(row,observed,target,budget):
+def _projective_capture_sampler(row,observed,target,budget,*,fractional=False):
     """Fit a real, bounded perspective map but admit only measured pixels."""
     fit,checks=_landmark_pairs(row,observed,target,budget,inverse=True)
     if len(fit)<4:
@@ -166,7 +166,7 @@ def _projective_capture_sampler(row,observed,target,budget):
         a,b,u,c,d,v,f,g=(eq[-1] for eq in equations[:8])
     finally:
         budget.release(temporary)
-    if not (f or g):
+    if not fractional and not (f or g):
         _fail("An affine capture should use the existing affine evidence contract")
     u-=a*x0+b*y0;v-=c*x0+d*y0
     e=1-f*x0-g*y0
@@ -183,7 +183,10 @@ def _projective_capture_sampler(row,observed,target,budget):
         denominator=f*x+g*y+e
         if denominator<=0:
             _fail("A projective pole would cross the measured capture's support")
-        px,rx=divmod(a*x+b*y+u,denominator);py,ry=divmod(c*x+d*y+v,denominator)
+        numerators=(a*x+b*y+u,c*x+d*y+v)
+        if fractional:
+            return tuple(Fraction(n,denominator) for n in numerators)
+        (px,rx),(py,ry)=(divmod(n,denominator) for n in numerators)
         if rx or ry:
             _fail("Projective sample needs unmeasured fractional reconstruction")
         if not _inside((px,py),observed):
@@ -332,6 +335,122 @@ def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, ma
                                         "sourceRect","channels","sampling")},"samples":values,
                 "independentCalibration":{**cap,"partition":"protected-independent",
                                           "registrationCalibration":provenance}}
+    except BaseException:
+        if output:
+            budget.release(output)
+        raise
+    finally:
+        budget.release(retained)
+
+
+def calibrated_paint_pins(calibration, actual, authorized, evaluation_pins):
+    """Resolve the separate conditioning, evaluation and geometric authorities."""
+    witness=calibration.get("native",{}).get("inferredMaterialViewCalibration")
+    if (calibration.get("mime")!="application/asterion-native+json" or not isinstance(witness,dict)
+            or set(witness)!={"schema","derivative","partition","observationKind","captureOriginal","heldOutOriginal",
+                "artworkSha256","chartId","region","originalOccluder","captureRect","sourceRect","heldOutRect",
+                "landmarks","channels","maximumTapContrast","maximumHeldOutDifference","minimumCoverage"}
+            or witness["schema"]!="asterion.native-inferred-material-view-calibration/1" or witness["derivative"]!="E04"
+            or witness["partition"]!="protected-independent" or witness["observationKind"]!="separately-observed-isolated-srgb-views"
+            or not _digest(witness["artworkSha256"]) or any(not _rect(witness[k]) for k in ("captureRect","sourceRect","heldOutRect"))
+            or witness["heldOutRect"][2:]!=witness["sourceRect"][2:]
+            or type(witness["channels"]) is not int or witness["channels"] not in (3,4)
+            or any(not isinstance(witness[k],str) or not 0<len(witness[k].encode("utf-8"))<=256
+                   for k in ("chartId","region","originalOccluder")) or witness["region"]==witness["originalOccluder"]
+            or any(type(witness[k]) not in (int,float) or not 0<witness[k]<=maximum
+                   for k,maximum in (("maximumTapContrast",2.),("maximumHeldOutDifference",0.25),("minimumCoverage",1.)))):
+        _fail("Registered inferred paint needs separate original views, bounded acceptance and actual calibration")
+    permitted=set(authorized)
+    def admit(name):
+        pin=witness[name]
+        key=pin.get("evidenceRoot") if isinstance(pin,dict) else None
+        if not isinstance(key,str) or key not in permitted or key not in actual:
+            _fail("One of the registered color views lacks its actual current source grant")
+        record=actual[key]
+        if _pin(record)!=pin:
+            _fail("Registered color view differs from its calibrated original")
+        if any(pin["evidenceRoot"]==p["evidenceRoot"] or pin["mediaSha256"]==p["mediaSha256"] for p in evaluation_pins):
+            _fail("Solved-ray and learned evaluation originals cannot become color inputs")
+        return record,pin
+    capture,capture_pin=admit("captureOriginal")
+    check,check_pin=admit("heldOutOriginal")
+    calibration_pin=_pin(calibration)
+    if (len({capture_pin["evidenceRoot"],check_pin["evidenceRoot"],calibration_pin["evidenceRoot"]})!=3
+            or len({capture_pin["mediaSha256"],check_pin["mediaSha256"],calibration_pin["mediaSha256"],witness["artworkSha256"]})!=4):
+        _fail("Calibration, color holdout, active artwork and construction capture must not alias")
+    return witness,capture,check,{"capture":capture_pin,"heldOut":check_pin,"calibration":calibration_pin}
+
+
+def _premultiplied(byte,channels):
+    alpha=int(byte[3])/255.
+    if channels==3 and alpha!=1.:
+        return None
+    return tuple((int(byte[c])/127.5-1.)*alpha for c in range(3))+(alpha,)
+
+
+def _filtered_paint(pixels,p,crop,channels,contrast):
+    # The transform was recovered from measured landmarks using rational
+    # arithmetic. Zero-weight taps do not read nonexistent or unseen pixels.
+    x,y=p;x0,y0=x.numerator//x.denominator,y.numerator//y.denominator
+    x_fraction,y_fraction=x-x0,y-y0
+    taps=[]
+    for dx,wx in ((0,1-x_fraction),(1,x_fraction)):
+        for dy,wy in ((0,1-y_fraction),(1,y_fraction)):
+            weight=wx*wy
+            if weight:
+                if not _inside((x0+dx,y0+dy),crop):
+                    return None
+                color=_premultiplied(pixels[y0+dy,x0+dx],channels)
+                if color is None:
+                    return None
+                taps.append((float(weight),color))
+    if not taps or any(max(c[i] for _,c in taps)-min(c[i] for _,c in taps)>contrast for i in range(4)):
+        return None
+    return tuple(sum(w*c[i] for w,c in taps) for i in range(4))
+
+
+def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_samples,budget):
+    witness,capture,check,pins=admission
+    sx,sy,sw,sh=witness["sourceRect"]; cx,cy,cw,ch=witness["captureRect"]; hx,hy,hw,hh=witness["heldOutRect"]
+    channels=witness["channels"]; plane=sw*sh; count=plane*(channels+1)
+    if count>maximum_samples:
+        _fail("Inferred material chart exceeds its complete support and sample budget")
+    transform,lattice=_projective_capture_sampler(witness,witness["captureRect"],witness["sourceRect"],budget,fractional=True)
+    pixels,retained=_read_capture(capture,maximum_bytes,maximum_pixels,budget)
+    output=0
+    try:
+        targets,holdout_bytes=_read_capture(check,maximum_bytes,maximum_pixels,budget)
+        retained+=holdout_bytes
+        if cy+ch>pixels.shape[0] or cx+cw>pixels.shape[1] or hy+hh>targets.shape[0] or hx+hw>targets.shape[1]:
+            _fail("Registered color support extends outside an actually observed source")
+        budget.charge(reserve=count*40)
+        output=count*40
+        values=[0.]* (plane*channels)
+        support=[False]*plane
+        matched=0;worst=0.
+        for y in range(sh):
+            budget.charge(work=64*sw)
+            for x in range(sw):
+                inferred=_filtered_paint(pixels,transform((sx+x,sy+y)),witness["captureRect"],channels,witness["maximumTapContrast"])
+                reference=_premultiplied(targets[hy+y,hx+x],channels)
+                if inferred is None or reference is None or inferred[3]<=0. or reference[3]<=0.:
+                    continue
+                mismatch=max(abs(a-b) for a,b in zip(inferred,reference,strict=True))
+                if mismatch>witness["maximumHeldOutDifference"]:
+                    continue
+                i=y*sw+x
+                support[i]=True
+                matched+=1;worst=max(worst,mismatch)
+                for c in range(channels):
+                    value=2.*inferred[3]-1. if c==3 else inferred[c]/inferred[3]
+                    values[c*plane+i]=max(-1.,min(1.,value))
+        if not matched or matched<plane*witness["minimumCoverage"]:
+            _fail("Independently reopened color evidence does not support enough inferred source paint")
+        # A hold-out original's colors are never inserted into output; it
+        # only verifies the inferred proposal and limits where it applies.
+        return {**{k:witness[k] for k in ("chartId","region","originalOccluder","artworkSha256","sourceRect","channels")},
+                "values":values,"support":support,"pins":pins,"observedCoverage":matched/plane,
+                "maximumHeldOutDifference":worst,"sourceTransform":{k:v for k,v in lattice.items() if k!="maximumResamplingError"}}
     except BaseException:
         if output:
             budget.release(output)

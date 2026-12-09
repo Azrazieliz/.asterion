@@ -10,7 +10,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet}};
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
 struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
-struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>,heldout:bool,cross_occluder:bool,mixed_original:bool,backing_consensus:Option<BackingConsensus>}
+struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>,heldout:bool,cross_occluder:bool,mixed_original:bool,backing_consensus:Option<BackingConsensus>,inferred_paint:bool}
 #[derive(Clone,Copy)]
 struct BackingConsensus{minimum:usize,maximum:usize,disagreement:f64}
 #[derive(Clone,Copy)]
@@ -27,7 +27,12 @@ impl Limits{
             }
             Some(BackingConsensus{minimum,maximum,disagreement})
         }else{None};
-        let fields=value.as_object().map(|v|v.len()-usize::from(backing_consensus.is_some()));
+        let inferred_paint=value.get("inferredMaterialViewPins").is_some();
+        if inferred_paint&&(value["schema"]!="asterion.native-revealed-material-continuity-policy/11"
+            ||value["inferredMaterialViewPins"].as_array().is_none_or(|v|v.is_empty()||v.len()>3072)){
+            return Err("E_SCOPE: signed independent inferred-paint views".into());
+        }
+        let fields=value.as_object().map(|v|v.len()-usize::from(backing_consensus.is_some())-usize::from(inferred_paint));
         let composite=match (value["schema"].as_str(),fields){
             (Some("asterion.native-revealed-material-continuity-policy/1"),Some(4))=>None,
             (Some("asterion.native-revealed-material-continuity-policy/2"),Some(7))|
@@ -92,7 +97,7 @@ impl Limits{
                 "asterion.native-revealed-material-continuity-policy/10"|"asterion.native-revealed-material-continuity-policy/11")),
             cross_occluder:matches!(value["schema"].as_str(),Some("asterion.native-revealed-material-continuity-policy/10"|
                 "asterion.native-revealed-material-continuity-policy/11")),
-            mixed_original:value["schema"]=="asterion.native-revealed-material-continuity-policy/11",backing_consensus};
+            mixed_original:value["schema"]=="asterion.native-revealed-material-continuity-policy/11",backing_consensus,inferred_paint};
         if !(1..=1048576).contains(&out.atlas)||!(1..=1048576).contains(&out.window)||!(0. ..=2.).contains(&out.difference){
             return Err("E_SCOPE: bounded revealed material appearance and actual sample population".into());
         }Ok(out)
@@ -405,7 +410,8 @@ fn check_registered_source_lattice(value:&Value,rect:[usize;4],b:&mut Budget<'_>
 }
 fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpixel:bool,allow_registration:bool,
     consensus:Option<BackingConsensus>,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
-    let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
+    let rows=policy["isolatedBackings"].as_array().filter(|v|v.len()<=1024
+        &&(!v.is_empty()||policy.get("inferredMaterialViewPins").is_some()&&consensus.is_none()))
         .ok_or("E_SCOPE: signed separately observed layers")?;
     let mut total=0usize;let mut result=BTreeMap::new();
     let mut distinct_roots=BTreeSet::new();let mut distinct_media=BTreeSet::new();
@@ -863,6 +869,16 @@ impl<'a> HeldOutRays<'a>{
                 }
             }
         }
+        if let Some(pins)=policy.get("inferredMaterialViewPins"){
+            for pin in pins.as_array().ok_or("E_SCOPE: inferred material view provenance")?{
+                b.charge(96,0)?;
+                if pin.as_object().is_none_or(|row|row.len()!=3)||label(&pin["revision"])?=="self"
+                    ||label(&pin["evidenceRoot"])?=="self"{
+                    return Err("E_BINDING: exact independent raw paint validation or construction pin".into());
+                }
+                fitting.insert((label(&pin["evidenceRoot"])?,digest(&pin["mediaSha256"])?));
+            }
+        }
         let fitting_roots=fitting.iter().map(|r|r.0).collect::<BTreeSet<_>>();
         let fitting_media=fitting.iter().map(|r|r.1).collect::<BTreeSet<_>>();
         for row in rows{
@@ -1226,13 +1242,17 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
         if !prior.is_null(){return Err("E_BINDING: artwork material frontier cannot disappear mid-sequence".into());}
         return Ok(0);
     }
+    let inferred_pin_bytes=if limits.inferred_paint{
+        u64::try_from(policy["inferredMaterialViewPins"].as_array().ok_or("E_SCOPE: bounded inferred original view pins")?.len())?*512
+    }else{0};
     let chart_bytes=if limits.neighbours.is_some(){
         let charts=policy["coordinateCharts"].as_array().filter(|r|(limits.backing_samples.is_some()||!r.is_empty())&&r.len()<=1024)
             .ok_or("E_SCOPE: bounded signed material chart workspace")?;
         u64::try_from(charts.len())?.checked_mul(1536).ok_or("E_LIMIT: material chart workspace")?
     }else{0};
     let backing_bytes=if let Some(limit)=limits.backing_samples{
-        let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
+        let rows=policy["isolatedBackings"].as_array().filter(|v|v.len()<=1024
+            &&(!v.is_empty()||limits.inferred_paint&&limits.backing_consensus.is_none()))
             .ok_or("E_SCOPE: bounded independent backing workspace")?;
         let mut count=0usize;
         for row in rows{
@@ -1297,7 +1317,8 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
     }
     u64::try_from(previous.checked_add(samples).ok_or("E_LIMIT: material atlas workspace extent")?)?
         .checked_mul(4096).and_then(|n|n.checked_add(u64::try_from(pigment_laws).ok()?.checked_mul(768)?))
-        .and_then(|n|n.checked_add(chart_bytes)).and_then(|n|n.checked_add(backing_bytes)).and_then(|n|n.checked_add(heldout_bytes))
+        .and_then(|n|n.checked_add(chart_bytes)).and_then(|n|n.checked_add(backing_bytes))
+        .and_then(|n|n.checked_add(inferred_pin_bytes)).and_then(|n|n.checked_add(heldout_bytes))
         .and_then(|n|n.checked_add(u64::try_from(ray_count).ok()?.checked_mul(2048)?))
         .and_then(|n|n.checked_add(u64::try_from(stack_rows).ok()?.checked_mul(2048)?))
         .and_then(|n|n.checked_add(if ray_count>0{2<<20}else{0})).and_then(|n|n.checked_add(65536))
@@ -2194,6 +2215,29 @@ mod mixed_original_backing_source_fixtures{
         lattice["matrix"]=json!([[12,0],[0,12]]);
         lattice["denominator"]=json!([-1,0,2]);
         assert!(check_registered_source_lattice(&lattice,[0,0,3,3],&mut b).is_err());
+    }
+
+    #[test]
+    fn inferred_color_views_never_stand_in_for_original_backing_or_independent_ray_measurements(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let source="a".repeat(64);
+        let delay=json!({"numerator":1,"denominator":24});
+        let mut policy=json!({"coordinateCharts":[],"isolatedBackings":[],
+            "inferredMaterialViewPins":[{"evidenceRoot":"color-holdout","revision":"exact","mediaSha256":"b".repeat(64)}],
+            "heldOutRayTraces":[{"id":"geometry-holdout","artworkSha256":source,"totalFrames":2,
+                "frameDelay":delay,"frame":0,"pixel":[0,0],"requireVerifiedStack":false,
+                "layers":[{"layer":1,"region":"rear","materialCoordinate":[0.,0.],
+                           "maximumSourceCoordinateError":0.001,"opacityInterval":[0.9,1.]}],
+                "independentCalibration":{"evidenceRoot":"alias-of-color-holdout","revision":"exact",
+                    "mediaSha256":"b".repeat(64),"partition":"protected-independent"}}]});
+        let parameters=StackLimits{layers:4,cells:10};
+        let input=json!({"sequenceClock":{"totalFrames":2,"frameDelay":delay}});
+        assert!(load_backings(&policy,16,2,2,true,true,None,&mut b).unwrap().is_empty());
+        assert!(HeldOutRays::enrolled(&policy,&input,&source,2,2,parameters,&mut b).is_err());
+        policy["heldOutRayTraces"][0]["independentCalibration"]["mediaSha256"]=json!("c".repeat(64));
+        assert!(HeldOutRays::enrolled(&policy,&input,&source,2,2,parameters,&mut b).is_ok());
     }
 
     #[test]

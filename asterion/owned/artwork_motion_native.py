@@ -936,8 +936,9 @@ def _raster_functions(functions, define, call, plan, policy):
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
     composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7","/8","/9","/10","/11"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
-    stacked_backings=bool(isolated_backings) and material_policy["schema"].endswith(("/8","/9","/10","/11"))
-    mixed_original=bool(stacked_backings and material_policy["schema"].endswith("/11"))
+    stack_version=material_policy is not None and material_policy["schema"].endswith(("/8","/9","/10","/11"))
+    stacked_backings=bool(isolated_backings) and stack_version
+    mixed_original=bool(stack_version and material_policy["schema"].endswith("/11"))
     if isolated_backings:
         subpixel_backing=material_policy["schema"].endswith(("/7","/8","/9","/10","/11"))
         registered=material_policy.get("registeredBackingConsensus")
@@ -1134,6 +1135,71 @@ def _raster_functions(functions, define, call, plan, policy):
             define("isolated-backing",["front","cells","originalCells","source","point"],L([
                 ("lower",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(V("front"),"/cell/layer"))),V("point")))],
                 T(Q("ne",lower,C(None)),eligible,C(None))))
+    inference_tiles=plan.get("animation_windows",{}).get("registeredInferredPaint",{}).get("tiles",())
+    if inference_tiles:
+        metadata=[{k:v for k,v in row.items() if k not in ("values","support","sourceTransform","pins")}
+            for row in inference_tiles]
+        def tile_row(tile,y0,y1):
+            x0,start,w,h=tile["sourceRect"]
+            if y1-y0==1:
+                return C([([tile["values"][ch*w*h+y0*w+x] for ch in range(channels)]
+                    if tile["support"][y0*w+x] else None) for x in range(w)])
+            pivot=y0+(y1-y0)//2
+            return T(Q("lt",V("y"),C(start+pivot)),tile_row(tile,y0,pivot),tile_row(tile,pivot,y1))
+        def tile_switch(tiles):
+            if len(tiles)==1:
+                return tile_row(tiles[0],0,tiles[0]["sourceRect"][3])
+            pivot=len(tiles)//2
+            return T(Q("in",G(V("chart"),"/chartId"),C([r["chartId"] for r in tiles[:pivot]])),
+                tile_switch(tiles[:pivot]),tile_switch(tiles[pivot:]))
+        active=[tile for tile in inference_tiles if tile["channels"]==channels]
+        if active:
+            define("inferred-chart-texel",["chart","x","y"],
+                At(tile_switch(active),Z("sub",V("x"),At(G(V("chart"),"/sourceRect"),C(0)))))
+            rect=G(V("item"),"/sourceRect")
+            xy_tap=G(V("tap"),"/point")
+            tx,ty=At(xy_tap,C(0)),At(xy_tap,C(1))
+            same_cell=lambda witness,cell:Both(Q("eq",G(witness,"/cell/region",C(None)),G(cell,"/cell/region")),
+                Q("eq",G(witness,"/cell/layer",C(None)),G(cell,"/cell/layer")))
+            physics=L([("occlusion",call("hit",V("originalCells"),xy_tap)),
+                ("layerHit",call("hit",V("originalLayer"),xy_tap))],
+                Both(same_cell(V("occlusion"),V("cover")),same_cell(V("layerHit"),V("hit")),
+                    Q("ge",G(V("occlusion"),"/cell/opacity",C(0.)),C(1.))))
+            in_rect=Both(Q("ge",tx,At(rect,C(0))),Q("lt",tx,Z("add",At(rect,C(0)),At(rect,C(2)))),
+                Q("ge",ty,At(rect,C(1))),Q("lt",ty,Z("add",At(rect,C(1)),At(rect,C(3)))))
+            possible=Filter(C(metadata),Both(Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256")),
+                Q("eq",G(V("item"),"/channels"),C(channels)),
+                Q("eq",G(V("item"),"/region"),G(V("hit"),"/cell/region")),
+                Q("eq",G(V("item"),"/originalOccluder"),G(V("cover"),"/cell/region")),
+                _all(V("taps"),in_rect,"tap")))
+            row=R(weight=G(V("tap"),"/weight"),values=call("inferred-chart-texel",V("chart"),tx,ty))
+            samples=L([("rows",Map(V("taps"),row,"tap"))],
+                T(_all(V("rows"),Q("ne",G(V("item"),"/values",C(None)),C(None))),V("rows"),C(None)))
+            candidate=L([("rows",samples)],T(Q("ne",V("rows"),C(None)),R(chart=V("chart"),rows=V("rows")),C(None)))
+            row_alpha=lambda node:A("div",A("add",At(G(node,"/values"),C(3)),C(1.)),C(2.)) if channels==4 else C(1.)
+            w=A("mul",G(V("item"),"/weight"),row_alpha(V("item")))
+            coverage=_sum(Map(V("rows"),w))
+            weighted=_sum(Map(V("rows"),A("mul",w,At(G(V("item"),"/values"),V("channel")))))
+            pixels=Map(Range(C(0),C(channels)),T(Q("eq",V("channel"),C(3)),
+                A("sub",A("mul",C(2.),V("coverage")),C(1.)),A("div",weighted,V("coverage"))),"channel")
+            selected=L([("candidate",At(V("candidates"),C(0))),("chart",G(V("candidate"),"/chart")),
+                ("rows",G(V("candidate"),"/rows")),("coverage",coverage)],
+                T(Q("gt",V("coverage"),C(0.)),R(values=pixels,provenance=R(chartId=G(V("chart"),"/chartId"),
+                    sourceCoordinate=V("position"),heldOutCoverage=G(V("chart"),"/observedCoverage"),
+                    maximumHeldOutDifference=G(V("chart"),"/maximumHeldOutDifference"),isOriginalObservation=C(False))),C(None)))
+            define("registered-inferred-material",["hit","originalCells","source","point"],L([
+                ("position",source_position),
+                ("cover",T(inside,call("hit",V("originalCells"),V("position")),C(None))),
+                ("originalLayer",Filter(V("originalCells"),Q("eq",G(V("item"),"/region"),G(V("hit"),"/cell/region")))),
+                ("taps",T(inside,call("bilinear-taps",V("position")),C([]))),
+            ],T(Both(Q("ne",V("cover"),C(None)),Q("ge",G(V("cover"),"/cell/opacity",C(0.)),C(1.)),
+                Q("gt",G(V("cover"),"/cell/layer",C(-1)),G(V("hit"),"/cell/layer")),
+                Q("gt",Len(V("taps")),C(0)),_all(V("taps"),physics,"tap")),L([
+                    ("candidates",Filter(Map(possible,candidate,"chart"),Q("ne",V("item"),C(None))))],
+                    T(Q("eq",Len(V("candidates")),C(1)),selected,C(None))),C(None))))
+        else:
+            inference_tiles=()
+
     # Sample the separate decoded material inference for the actual ray
     # member, not the flattened scene completion. Independently measured
     # source/isolated backing samples still outrank a learned candidate.
@@ -1148,32 +1214,48 @@ def _raster_functions(functions, define, call, plan, policy):
                 "exact-separately-conditioned-learned-material-for-unresolved-layer"),C(0)),"/media"))],
             Map(Range(C(0),C(channels)),At(G(V("tensor"),"/values"),Z("add",Z("mul",
                 Z("add",Z("mul",V("channel"),At(G(V("tensor"),"/shape"),C(2))),V("completionIndex")),C(count)),V("pixel"))),"channel")))
+    if layer_policy is not None or inference_tiles:
         candidate=L([
-            ("raw",call("learned-material-pixel",V("item"),V("completion"),V("completionIndex"),V("pixel"))),
-            ("paint",call("pigment",V("raw"),G(V("item"),"/cell/pigment"))),
-            ("alpha",A("mul",G(V("item"),"/cell/opacity"),
-                A("div",A("add",At(V("paint"),C(3)),C(1.)),C(2.))) if channels==4 else G(V("item"),"/cell/opacity"))],
-            R(values=V("paint"),coverage=V("alpha")))
+            ("inferred",call("registered-inferred-material",V("item"),V("originalCells"),V("source"),V("point")) if inference_tiles else C(None)),
+            ("raw",T(Q("ne",V("inferred"),C(None)),G(V("inferred"),"/values"),
+                call("learned-material-pixel",V("item"),V("completion"),V("completionIndex"),V("pixel"))
+                    if layer_policy is not None else C(None)))],
+            T(Q("ne",V("raw"),C(None)),L([
+                ("paint",call("pigment",V("raw"),G(V("item"),"/cell/pigment"))),
+                ("alpha",A("mul",G(V("item"),"/cell/opacity"),
+                    A("div",A("add",At(V("paint"),C(3)),C(1.)),C(2.))) if channels==4 else G(V("item"),"/cell/opacity"))],
+                R(values=V("paint"),coverage=V("alpha"),registeredPaint=G(V("inferred"),"/provenance",C(None)))),C(None)))
+        initial=Merge(background_stack,R(known=C(True),registeredPaint=C([])))
+        unknown=R(coverage=C(0.),rgb=C([-1.,-1.,-1.]),known=C(False),registeredPaint=C([]))
+        def compound(use_lower):
+            return L([("under",A("mul",G(V("acc"),"/coverage"),A("sub",C(1.),V("alpha"))) if use_lower else C(0.)),
+                ("coverage",A("add",V("alpha"),V("under"))),
+                ("provenance",G(V("selected"),"/registeredPaint",C(None)))],
+                R(coverage=V("coverage"),known=C(True),registeredPaint=Concat(
+                    G(V("acc"),"/registeredPaint") if use_lower else C([]),
+                    T(Q("ne",V("provenance"),C(None)),List(V("provenance")),C([]))),
+                    rgb=Map(C([0,1,2]),A("div",A("add",
+                        A("mul",V("alpha"),At(G(V("selected"),"/values"),V("ch"))),
+                        A("mul",V("under"),At(G(V("acc"),"/rgb"),V("ch")))),V("coverage")),"ch")))
         backing_color=L([
             ("observed",call("observed-ray-layer",V("item"),V("point"),V("originalCells"),V("source"))),
             ("selected",T(Q("ne",V("observed"),C(None)),V("observed"),candidate)),
-            ("alpha",G(V("selected"),"/coverage")),
-            ("under",A("mul",G(V("acc"),"/coverage"),A("sub",C(1.),V("alpha")))),
-            ("coverage",A("add",V("alpha"),V("under"))),
-        ],R(coverage=V("coverage"),rgb=T(Q("le",V("coverage"),C(0.)),C([-1.,-1.,-1.]),
-            Map(C([0,1,2]),A("div",A("add",
-                A("mul",V("alpha"),At(G(V("selected"),"/values"),V("ch"))),
-                A("mul",V("under"),At(G(V("acc"),"/rgb"),V("ch")))),V("coverage")),"ch"))))
-        backdrop=Fold(V("lowerRay"),background_stack,backing_color)
+            ("alpha",G(V("selected"),"/coverage",C(0.))),
+        ],T(Q("eq",V("selected"),C(None)),unknown,
+            T(Q("le",V("alpha"),C(0.)),V("acc"),
+                T(Q("ge",V("alpha"),C(1.)),compound(False),
+                    T(G(V("acc"),"/known"),compound(True),unknown)))))
+        backdrop=Fold(V("lowerRay"),initial,backing_color)
         define("learned-composite-backing",["lowerRay","originalCells","source","point","background","completion","completionIndex","pixel"],
-            L([("stack",backdrop)],stack_values))
+            L([("stack",backdrop)],T(G(V("stack"),"/known"),
+                R(values=stack_values,registeredPaint=G(V("stack"),"/registeredPaint")),C(None))))
 
     material_payload=R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
         sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
         completionWasGenerated=C(True),completionSample=V("layerGenerated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
         pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),
         usesGeneratedBackground=Both(Q("eq",V("isolatedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))
-    if layer_policy is not None:
+    if layer_policy is not None or inference_tiles:
         material_payload=Merge(material_payload,R(unobservedLayeredBackground=Both(
             Q("eq",V("isolatedBacking"),C(None)),
             Either(Q("ne",V("learnedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))))
@@ -1204,9 +1286,11 @@ def _raster_functions(functions, define, call, plan, policy):
                 T(Q("lt",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),C("original-source-layer-mixture-not-isolated"),
                     C("occlusion-crosses-source-filter-footprint")),
                 C("no-observed-source-at-inverse-coordinate"))))),
-        ("layerGenerated",T(V("known"),V("generated"),
-            call("learned-material-pixel",V("hit"),V("completion"),V("completionIndex"),V("pixel")))
-            if layer_policy is not None else V("generated")),
+        ("registeredPaint",T(V("revealedMaterial"),call("registered-inferred-material",V("hit"),V("originalCells"),
+            V("source"),V("point")),C(None)) if inference_tiles else C(None)),
+        ("layerGenerated",T(Q("ne",V("registeredPaint"),C(None)),G(V("registeredPaint"),"/values"),
+            T(V("known"),V("generated"),call("learned-material-pixel",V("hit"),V("completion"),V("completionIndex"),V("pixel")))
+                 if layer_policy is not None else V("generated"))),
         ("sample", T(V("known"),T(V("stationary"),V("original"),call("bilinear-visible",V("source"),V("taps"))), V("layerGenerated"))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
         ("alpha", A("mul", G(V("hit"), "/cell/opacity"), A("div", A("add", At(V("sample"), C(3)), C(1.0)), C(2.0))) if channels == 4 else G(V("hit"), "/cell/opacity")),
@@ -1218,9 +1302,9 @@ def _raster_functions(functions, define, call, plan, policy):
             call("learned-composite-backing",Filter(V("currentRay"),Q("lt",G(V("item"),"/cell/layer"),V("layer"))),
                 V("originalCells"),V("source"),V("point"),
                 T(Q("eq",V("originalHit"),C(None)),V("original"),V("generated")),
-                V("completion"),V("completionIndex"),V("pixel")),C(None)) if layer_policy is not None else C(None)),
+                V("completion"),V("completionIndex"),V("pixel")),C(None)) if layer_policy is not None or inference_tiles else C(None)),
         ("background", T(Q("ne",V("isolatedBacking"),C(None)),G(V("isolatedBacking"),"/values"),
-            T(Q("ne",V("learnedBacking"),C(None)),V("learnedBacking"),
+            T(Q("ne",V("learnedBacking"),C(None)),G(V("learnedBacking"),"/values"),
                 T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated"))))),
         ("backgroundAlpha", A("div", A("add", At(V("background"), C(3)), C(1.0)), C(2.0)) if channels == 4 else C(1.0)),
         ("outputAlpha", A("add", V("alpha"), A("mul", A("sub", C(1.0), V("alpha")), V("backgroundAlpha"))))],
@@ -1230,9 +1314,14 @@ def _raster_functions(functions, define, call, plan, policy):
             inferred=Both({"op": "not", "value": V("unchanged")}, Either({"op": "not", "value": V("known")},
                 Both(Q("lt", V("alpha"), C(1.0)), Either(Q("ne", V("originalHit"), C(None)),
                     Q("ne", V("learnedBacking"), C(None)))))),
-            inferredReason=T(V("unchanged"),C(None),T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
-                T(Both(Q("lt",V("alpha"),C(1.)),Either(Q("ne",V("originalHit"),C(None)),
-                        Q("ne",V("learnedBacking"),C(None)))),C("underlying-layer-not-observed"),C(None)))),
+            inferredReason=T(V("unchanged"),C(None),T(Q("ne",V("registeredPaint"),C(None)),C("calibrated-view-fractional-material-inference"),
+                T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
+                    T(Both(Q("lt",V("alpha"),C(1.)),Either(Q("ne",V("originalHit"),C(None)),
+                            Q("ne",V("learnedBacking"),C(None)))),C("underlying-layer-not-observed"),C(None))))),
+            **({"registeredPaintProvenance":T(V("unchanged"),C([]),Concat(
+                T(Both(Q("gt",V("alpha"),C(0.)),Q("ne",V("registeredPaint"),C(None))),
+                    List(G(V("registeredPaint"),"/provenance")),C([])),
+                G(V("learnedBacking"),"/registeredPaint",C([]))))} if inference_tiles else {}),
             revealedMaterial=T(V("revealedMaterial"),material_payload,C(None)),
             sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
@@ -1260,6 +1349,8 @@ def _raster_functions(functions, define, call, plan, policy):
         Merge(V("sample"), R(values=T(V("editable"), G(V("sample"), "/values"), V("original")),
             inferred=Both(V("editable"),G(V("sample"),"/inferred")),
             inferredReason=T(V("editable"),G(V("sample"),"/inferredReason"),C(None)),
+            **({"registeredPaintProvenance":T(V("editable"),G(V("sample"),"/registeredPaintProvenance",C([])),C([]))}
+                if inference_tiles else {}),
             revealedMaterial=T(V("editable"),G(V("sample"),"/revealedMaterial",C(None)),C(None)),
             observedLayerComposition=T(V("editable"),G(V("sample"),"/observedLayerComposition",C(None)),C(None)),
             protectedConflict=V("conflict"), originalPixelRetained={"op": "not", "value": V("editable")}))))
@@ -1300,7 +1391,12 @@ def _raster_functions(functions, define, call, plan, policy):
         newlyUncoveredPixels=G(V("witnesses"),"/newlyUncoveredCount"),
         firstRevealedMaterial=G(V("witnesses"),"/firstRevealedMaterial"),
         revealedMaterialWitnesses=G(V("witnesses"),"/revealedPairs"),
-        newlyRevealedMaterialPixels=G(V("witnesses"),"/revealedMaterialCount"),completionIsCanonicalObservation=C(False))))
+        newlyRevealedMaterialPixels=G(V("witnesses"),"/revealedMaterialCount"),completionIsCanonicalObservation=C(False),
+        **({"registeredPaintPixels":Len(Filter(G(V("frame"),"/pixels"),Q("gt",
+             Len(G(V("item"),"/registeredPaintProvenance",C([]))),C(0)))),
+            "registeredPaintCharts":{"op":"unique","value":_flat(Map(G(V("frame"),"/pixels"),
+                Map(G(V("item"),"/registeredPaintProvenance",C([])),G(V("witness"),"/chartId"),"witness")))}}
+            if inference_tiles else {}))))
     frame_at = lambda index, local: call("render-frame", V("artwork"), V("sampled"), V("solved"),
         V("source"), V("completion"), V("originalCells"), index, local)
     protected = lambda rendered: Require(Q("eq", _sum(Map(rendered, G(V("item"), "/protectedConflicts"))), C(0)), C(True),
@@ -1332,7 +1428,7 @@ def _raster_functions(functions, define, call, plan, policy):
         Q("eq",G(V("item"),"/frame"),current_frame),
         Q("eq",G(V("item"),"/totalFrames"),G(V("source"),"/materialClock/totalFrames",C(None))),
         Q("eq",G(V("item"),"/frameDelay"),G(V("source"),"/materialClock/frameDelay",C(None)))))),C(0)) if heldout else C(False)
-    ray_geometry={"rayCells":T(Either(Q("gt",Len(stack_samples),C(0)),heldout_frame),ray_cells,C([]))} if stacked_backings else {}
+    ray_geometry={"rayCells":T(Either(Q("gt",Len(stack_samples),C(0)),heldout_frame),ray_cells,C([]))} if stack_version else {}
     material_samples=C(None)
     if material_policy is not None:
         material_samples=R(schema=C("asterion.native-artwork-revealed-material-samples/2" if composite_receipts

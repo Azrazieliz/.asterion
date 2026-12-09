@@ -218,12 +218,19 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
     charge(1)
     limits=value["registeredMaterialRoster"]
     material=value.get("revealedMaterialContinuity")
-    raw=isinstance(limits,dict) and limits.get("schema")=="asterion.native-registered-material-roster/2"
+    version=limits.get("schema") if isinstance(limits,dict) else None
+    inferred=version=="asterion.native-registered-material-roster/3"
+    raw=inferred or version=="asterion.native-registered-material-roster/2"
     fields={"schema","maximumEvidenceRoots","maximumCalibrationRows"}
     if raw:
         fields|={"maximumOriginalBytes","maximumCapturePixels"}
+    if inferred:
+        fields.add("maximumInferredViewSamples")
     if (not isinstance(limits,dict) or set(limits)!=fields
-            or limits["schema"] not in ("asterion.native-registered-material-roster/1","asterion.native-registered-material-roster/2")
+            or version not in ("asterion.native-registered-material-roster/1","asterion.native-registered-material-roster/2",
+                               "asterion.native-registered-material-roster/3")
+            or inferred and (type(limits["maximumInferredViewSamples"]) is not int
+                             or not 1<=limits["maximumInferredViewSamples"]<=1_048_576)
             or raw and (budget is None or registrations is None
                 or type(limits["maximumOriginalBytes"]) is not int or not 33<=limits["maximumOriginalBytes"]<=32<<20
                 or type(limits["maximumCapturePixels"]) is not int or not 4<=limits["maximumCapturePixels"]<=1_048_576)
@@ -267,6 +274,41 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
         raise OwnedFault("invalid_registered_material_roster","Discovery needs an admitted complete original sample budget")
     selected={"coordinateCharts":{},"isolatedBackings":{}}
     total=sample_work=0
+    inferred_tiles={}
+    if inferred:
+        from .animation_material_registration_native import calibrated_paint_pins, infer_material_paint
+        inference_work=0
+        evaluation_pins=tuple(pins)
+        available=[]
+        for root in sorted(authorized):
+            charge(1)
+            rec=actual[root]
+            native=rec.get("native") if isinstance(rec,dict) else None
+            if (not isinstance(native,dict) or "inferredMaterialViewCalibration" not in native
+                    or root in reserved_roots or (_material_digest(rec.get("sha256")) and rec["sha256"] in reserved_media)):
+                continue
+            total+=1
+            if total>limits["maximumCalibrationRows"]:
+                raise OwnedFault("invalid_registered_material_roster","Inferred view calibration exceeds its complete roster bound")
+            admission=calibrated_paint_pins(rec,actual,authorized,evaluation_pins)
+            independent=admission[3]["heldOut"]
+            reserved_roots.add(independent["evidenceRoot"])
+            reserved_media.add(independent["mediaSha256"])
+            available.append(admission)
+        for admission in available:
+            raw_pin=admission[3]["capture"]
+            calibration_pin=admission[3]["calibration"]
+            if any(pin["evidenceRoot"] in reserved_roots or pin["mediaSha256"] in reserved_media for pin in (raw_pin,calibration_pin)):
+                raise OwnedFault("invalid_registered_material_roster","Held-out color is also used as another chart's construction evidence")
+            name=admission[0]["chartId"]
+            if name in inferred_tiles:
+                raise OwnedFault("ambiguous_registered_material_roster","Inferred material chart identity collides")
+            tile=infer_material_paint(admission,maximum_bytes=limits["maximumOriginalBytes"],
+                maximum_pixels=limits["maximumCapturePixels"],
+                maximum_samples=limits["maximumInferredViewSamples"]-inference_work,budget=budget)
+            inferred_tiles[name]=tile
+            registrations[("inferred",name)]=tile
+            inference_work+=len(tile["values"])+len(tile["support"])
     for root in sorted(authorized):
         charge(1)
         record=actual[root]
@@ -349,6 +391,11 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
             sample_work+=len(backing["samples"])
     result={k:v for k,v in value.items() if k!="registeredMaterialRoster"}
     result["revealedMaterialContinuity"]={**material,**{key:[rows[id] for id in sorted(rows)] for key,rows in selected.items()}}
+    if inferred_tiles:
+        tiles=[inferred_tiles[id] for id in sorted(inferred_tiles)]
+        result["registeredInferredPaint"]={"schema":"asterion.native-registered-inferred-paint/1","tiles":tiles}
+        distinct={pin["evidenceRoot"]:pin for tile in tiles for pin in tile["pins"].values()}
+        result["revealedMaterialContinuity"]["inferredMaterialViewPins"]=[distinct[p] for p in sorted(distinct)]
     return result
 
 
@@ -404,10 +451,21 @@ def pin_material_charts(policy,actual,authorized, *, registrations=None):
 
 
     material=policy.get("revealedMaterialContinuity",{})
+    inferred=policy.get("registeredInferredPaint")
+    for row in inferred.get("tiles",()) if inferred is not None else ():
+        if registrations is None or registrations.get(("inferred",row["chartId"]))!=row:
+            raise OwnedFault("unacquired_layer_backings","Inferred paint must come from this construction's original readback")
+        for pin in row["pins"].values():
+            root=pin["evidenceRoot"]
+            record=actual.get(root)
+            if (root not in authorized or not isinstance(record,dict) or record.get("sha256")!=pin["mediaSha256"]
+                    or record.get("source",{}).get("revision")!=pin["revision"]):
+                raise OwnedFault("unacquired_layer_backings","Inferred paint source or holdout changed before construction")
     used_calibrations=[row["independentCalibration"] for key in ("isolatedBackings","coordinateCharts") for row in material.get(key,())]
     if "learnedLayerCompletion" in policy:
         used_calibrations.append(policy["learnedLayerCompletion"]["independentCalibration"])
     used_calibrations.extend([pin["registrationCalibration"] for pin in used_calibrations if "registrationCalibration" in pin])
+    used_calibrations.extend(material.get("inferredMaterialViewPins",()))
     roots={pin["evidenceRoot"] for pin in used_calibrations}
     media={pin["mediaSha256"] for pin in used_calibrations}
     for ray in material.get("heldOutRayTraces",()):
@@ -448,14 +506,20 @@ def pin_learned_layers(policy,actual,authorized):
 
 
 def animation_window_policy(value, extent, factor, *, actual=None, authorized=(), budget=None, registrations=None):
+    if isinstance(value,dict) and "registeredInferredPaint" in value:
+        raise OwnedFault("invalid_registered_material_roster","Inferred paint is derived from actual original views, not supplied as profile constants")
     state={} if registrations is None else registrations
     start=set(state)
     try:
         return _validated_window_policy(_discover_registered_material(value,actual,authorized,budget,registrations),extent,factor)
     except BaseException:
         for key in state.keys()-start:
-            budget.release(len(state.pop(key)["samples"])*40)
+            budget.release(registered_paint_occupancy(state.pop(key)))
         raise
+
+
+def registered_paint_occupancy(row):
+    return 40*(len(row["samples"]) if "samples" in row else len(row["values"])+len(row["support"]))
 
 
 def _validated_window_policy(value,extent,factor):
@@ -465,7 +529,7 @@ def _validated_window_policy(value,extent,factor):
     join=("maximumCommittedJoinRateChangeRmsPerSecond","maximumCommittedJoinRateChangeAbsolutePerSecond")
     sequence=("maximumCommittedSequenceRateChangeRmsPerSecond","maximumCommittedSequenceRateChangeAbsolutePerSecond")
     required=set(sizes+errors)
-    optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity","learnedLayerCompletion"))
+    optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity","learnedLayerCompletion","registeredInferredPaint"))
     if (not isinstance(value,dict) or not required<=set(value) or not set(value)<=(required|optional)
             or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join,sequence))
             or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
@@ -506,6 +570,14 @@ def _validated_window_policy(value,extent,factor):
             "asterion.native-revealed-material-continuity-policy/10":stacks|{"heldOutRayTraces"},
             "asterion.native-revealed-material-continuity-policy/11":stacks|{"heldOutRayTraces"}}
         registered=isinstance(material,dict) and "registeredBackingConsensus" in material
+        inferred=out.get("registeredInferredPaint")
+        if inferred is not None:
+            rows=inferred.get("tiles")
+            if (inferred.get("schema")!="asterion.native-registered-inferred-paint/1" or not isinstance(rows,list)
+                    or not 1<=len(rows)<=1024 or any(row["sourceRect"][0]+row["sourceRect"][2]>extent[2]
+                        or row["sourceRect"][1]+row["sourceRect"][3]>extent[1] for row in rows)):
+                raise OwnedFault("invalid_registered_material_roster","Inferred paint does not fit the active original artwork lattice")
+            schemas["asterion.native-revealed-material-continuity-policy/11"]|={"inferredMaterialViewPins"}
         if registered:
             schemas["asterion.native-revealed-material-continuity-policy/11"]|={"registeredBackingConsensus"}
         if (not isinstance(material,dict) or not isinstance(material.get("schema"),str)
@@ -531,7 +603,8 @@ def _validated_window_policy(value,extent,factor):
                 raise OwnedFault("invalid_material_charts","Noncoincident material checks need bounded neighbourhood search authority")
             if material["coordinateCharts"]!=[] or material["schema"].endswith("/5"):
                 _check_material_charts(material["coordinateCharts"],extent,cross_occluder=material["schema"].endswith("/10","/11"))
-        if material["schema"].endswith(("/6","/7","/8","/9","/10","/11")):
+        if (material["schema"].endswith(("/6","/7","/8","/9","/10","/11"))
+                and not (inferred is not None and not registered and material["isolatedBackings"]==[])):
             _check_isolated_backings(material["isolatedBackings"],extent,material["maximumIsolatedBackingSamples"],
                 subpixel=material["schema"].endswith(("/7","/8","/9","/10","/11")))
         if registered:
