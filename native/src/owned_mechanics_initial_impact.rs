@@ -895,6 +895,83 @@ mod fixtures{
     }
 
     #[test]
+    fn actual_nonrepresentable_simultaneous_finite_contacts_exchange_coupled_momentum()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
+        let(mut input,mut program)=restitution_fixture(false);
+        let scalar_law=input.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        let k=|v:f64|json!({"op":"constant","value":v});
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let coupled=e("add",vec![q(3),e("mul",vec![k(0.5),e("sub",vec![q(0),k(1.)])])]);
+        fn use_coupled_height(row:&mut Value,coupled:&Value){
+            if row["op"]=="coordinate"&&row["index"]==3{*row=coupled.clone();return;}
+            match row{
+                Value::Array(values)=>for v in values{use_coupled_height(v,coupled);},
+                Value::Object(values)=>for v in values.values_mut(){use_coupled_height(v,coupled);},
+                _=>(),
+            }
+        }
+        let(mut constraints,mut vertices,mut triangles)=(vec![],vec![],vec![]);
+        for i in 0..2{
+            let(mut block,_)=restitution_fixture_with_offset(false,k(0.),i as f64*6.);
+            rebind_fixture_graph(&mut block,i);
+            if i==1{use_coupled_height(&mut block,&coupled);}
+            block["constraints"][0]["id"]=json!(format!("nonrational:{i}"));
+            constraints.push(block["constraints"][0].clone());
+            for(j,row)in block["collisionGeometry"]["vertices"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("vertex:{i}:{j}"));vertices.push(row);
+            }
+            for(j,row)in block["collisionGeometry"]["triangles"].as_array().unwrap().iter().enumerate(){
+                let mut row=row.clone();row["id"]=json!(format!("triangle:{i}:{j}"));
+                row["vertices"]=json!((0..3).map(|k|6*i+3*j+k).collect::<Vec<_>>());triangles.push(row);
+            }
+        }
+        // The two visible finite contacts are spatially separate, but the
+        // actual second attached body's height depends on both inertial
+        // coordinates. At t=sqrt(1/2), G=[[1,0],[1/2,1]] and its Gram has a
+        // nonzero 1/4 off-diagonal. Sequential jumps cannot pass this.
+        input["collisionGeometry"]["vertices"]=Value::Array(vertices);
+        input["collisionGeometry"]["triangles"]=Value::Array(triangles);
+        input["constraints"]=Value::Array(constraints);
+        input["discoverContactImpact"]=json!({"schema":"asterion.native-initial-frictionless-impact-manifold/1",
+            "contacts":[{"constraint":"nonrational:0","restitution":0.5},{"constraint":"nonrational:1","restitution":0.5}],
+            "maximumMomentumResidualNewtonSeconds":scalar_law["maximumMomentumResidualNewtonSeconds"],
+            "maximumNormalSpeedResidualMetresPerSecond":scalar_law["maximumNormalSpeedResidualMetresPerSecond"]});
+        input["state"]=json!({"coordinates":[1.5,0.,0.,1.5,0.,0.],"velocity":vec![0.;6]});
+        input["coordinateUnits"]=json!(vec!["m";6]);input["forceUnits"]=json!(vec!["N";6]);
+        input["inverseMass"]["diagonal"]=json!(vec![0.5;6]);
+        input["trajectory"]=json!({"interpolation":"cubic-hermite"});input["dt"]=json!(1.);input["damping"]=json!(0.);
+        input["forces"]=json!([-4.,0.,0.,-4.,0.,0.]);
+        program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
+        program["continuous"]["allowPolynomialContactDiscovery"]=json!(true);
+        program["continuous"]["maximumContactIsolationDepth"]=json!(40);
+        program["continuous"]["maximumContactIsolationCells"]=json!(256);
+        program["continuous"]["maximumImpactWorkResidualJoules"]=json!(1e-8);
+        program["continuous"]["boundedInwardEventExecution"]=json!({
+            "schema":"asterion.native-bounded-inward-event-execution/1","maximumClockErrorSeconds":1e-10,
+            "maximumPositionErrorMetres":1e-10,"maximumVelocityErrorMetresPerSecond":1e-9,
+            "maximumFlightAccelerationErrorMetresPerSecondSquared":1e-8});
+        let result=super::super::execute(&program,&input,&mut b,&c)?;
+        let cells=result["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual two hybrid flight cells")?;
+        let event=&cells[0]["integration"]["boundedInwardEvent"];
+        assert_eq!(event["competingPhysicalRootOrder"]["simultaneousRelations"][0]["exactPolynomialCommonRootWithinBothBrackets"],true);
+        let physical=&event["physicalRoot"];
+        let cross=&physical["coupledEffectiveInverseMassEnclosures"][0][1];
+        assert!((real(&cross[0])?..=real(&cross[1])?).contains(&0.25));
+        let impulse=&cells[1]["integration"]["initialContactImpact"];
+        assert_eq!(event["representativeImpulse"],*impulse);
+        for(index,wanted)in [1.5*2f64.sqrt(),3.*2f64.sqrt()].into_iter().enumerate(){
+            let row=&physical["coupledPhysicalContactProofs"][index]["actualImpulseEnclosureNewtonSeconds"];
+            assert!((real(&row[0])?..=real(&row[1])?).contains(&wanted));
+            assert!((real(&impulse["coupledContacts"][index]["impulseNewtonSeconds"])?-wanted).abs()<1e-9);
+        }
+        assert!(cells.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
+        program["continuous"]["boundedInwardEventExecution"]["maximumClockErrorSeconds"]=json!(1e-16);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn elastic_ballistic_hybrid_cycle_replays_exact_internal_contact_and_phase_seam(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
         let (mut step,mut program)=restitution_fixture(false);

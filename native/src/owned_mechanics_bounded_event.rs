@@ -248,15 +248,51 @@ fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[
     Ok(actual)
 }
 
-/// Independently order the complete admitted contact roster in Cartesian
-/// configuration space. Each relation is reconstructed over the actual
-/// retained force flight. A root interval may be chosen only when its
-/// entire upper bound precedes the lower bound of every other inward
-/// root; a simultaneous or ambiguous manifold cannot become a single
-/// representative impulse by iteration order.
+// A common polynomial factor is only useful if its own real zero lies inside
+// both independently isolated first-inward brackets. Merely overlapping
+// brackets, matching their midpoint, or sharing another root is insufficient.
+fn same_physical_root(a:&Polynomial,z:&Polynomial,ab:&(Fraction,Fraction),zb:&(Fraction,Fraction),
+    origin:&Fraction,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let intersection_low=if order(&ab.0,&zb.0).is_lt(){&zb.0}else{&ab.0};
+    let intersection_high=if order(&ab.1,&zb.1).is_gt(){&zb.1}else{&ab.1};
+    if order(intersection_low,intersection_high).is_gt(){return Ok(false);}
+    b.with_live_scope(|b|{
+        b.reserve(262144)?;
+        let Some(g)=exact_polynomial_gcd(a.clone(),z.clone(),b,c)?else{return Ok(false);};
+        let n=degree(&g);
+        if n==0{return Ok(false);}
+        let sign_at=|absolute:&Fraction,b:&mut Budget|->Result<Sign>{
+            let (num,den)=subtract(absolute,origin);
+            let mut value=g[n].clone();
+            let mut factor=BigInt::from(1u8);
+            for k in (0..n).rev(){
+                b.charge(4096,c)?;
+                factor*=&den;
+                value=value*&num+&g[k]*&factor;
+                if value.bits()>32768{return Err("E_LIMIT: exact common algebraic contact clock".into());}
+            }
+            Ok(value.sign())
+        };
+        let left=sign_at(intersection_low,b)?;
+        let right=sign_at(intersection_high,b)?;
+        Ok(left==Sign::NoSign||right==Sign::NoSign||left!=right)
+    })
+}
+
+#[cfg(test)]
 pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,preview:&Value,
     acceleration:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),
     allow_normalized_face:bool,b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
+    let (active,proof)=competing_manifold(staged,interval,preview,acceleration,jerk,limits,grant,allow_normalized_face,b,c)?;
+    if active.len()!=1{return Err("E_SCOPE: simultaneous roots cannot authorize a scalar impulse".into());}
+    Ok((active[0],proof))
+}
+
+/// Independently order the original contact roster. Every earlier or
+/// ambiguous candidate is excluded or joined by an exact common-root proof.
+pub(super) fn competing_manifold(staged:&[(&Value,&Value)],interval:&Value,preview:&Value,
+    acceleration:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),
+    allow_normalized_face:bool,b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Value)>{
     let n=acceleration.len();
     if staged.len()<2||n==0||preview["coordinates"].as_array().is_none_or(|v|v.len()!=n)||
         preview["velocity"].as_array().is_none_or(|v|v.len()!=n)||
@@ -272,10 +308,10 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
     let start=cycle::rational(start_row)?;let end=cycle::rational(end_row)?;
     exact_source_accelerations(interval,start,&mass,&forces,acceleration,jerk,limits,b,c)?;
     b.reserve(bytes(staged.len(),8192)?.checked_add(bytes(n,16)?).ok_or("E_LIMIT: entire bounded contact root roster")?)?;
-    let mut roots=Vec::<Option<(Fraction,Fraction)>>::new();
+    let mut roots=Vec::<Option<((Fraction,Fraction),Polynomial)>>::new();
     roots.try_reserve_exact(staged.len())?;
     for (_,equation) in staged{
-        let root=b.with_live_scope(|b|->Result<Option<(Fraction,Fraction)>>{
+        let root=b.with_live_scope(|b|->Result<Option<((Fraction,Fraction),Polynomial)>>{
             let mut visited=0;
             // Each signed competitor, even one whose actual face deforms,
             // needs an independent inward time enclosure. This does not
@@ -287,11 +323,11 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
             };
             if degree(&p)>grant.2{return Err("E_SCOPE: competing contact gap exceeds its enrolled polynomial degree".into());}
             match polynomial_clock(start_row,end_row,p.clone(),grant.0,grant.1,b,c){
-                Ok(Some(key))=>{let exact=fraction(cycle::rational(&key)?);Ok(Some((exact.clone(),exact)))},
+                Ok(Some(key))=>{let exact=fraction(cycle::rational(&key)?);Ok(Some(((exact.clone(),exact),p)))},
                 Ok(None)=>Ok(None),
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                     let (low,high,_,_)=root_bracket(start,end,&p,grant,b,c)?;
-                    Ok(Some((low,high)))
+                    Ok(Some(((low,high),p)))
                 },
                 Err(error)=>Err(error),
             }
@@ -303,23 +339,34 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
     let mut first:Option<usize>=None;
     for (i,root) in roots.iter().enumerate(){
         b.charge(192,c)?;
-        if let Some((lo,_))=root{
+        if let Some(((lo,_),_))=root{
             let earlier=if let Some(j)=first{
-                let (previous,_)=roots[j].as_ref().ok_or("E_INTEGRITY: nominated root enclosure")?;
+                let ((previous,_),_)=roots[j].as_ref().ok_or("E_INTEGRITY: nominated root enclosure")?;
                 order(lo,previous).is_lt()
             }else{true};
             if earlier{first=Some(i);}
         }
     }
     let index=first.ok_or("E_EVIDENCE: no physical inward boundary in the complete competing flight")?;
-    let (low,high)=roots[index].as_ref().ok_or("E_INVARIANT: proved selected physical inward root")?;
+    let (chosen,p)=roots[index].as_ref().ok_or("E_INVARIANT: proved selected physical inward root")?;
+    let (low,high)=chosen;
+    let origin=fraction(start);
+    let mut active=Vec::new();active.try_reserve_exact(staged.len())?;
+    let mut joined=Vec::new();joined.try_reserve_exact(staged.len().saturating_sub(1))?;
     let mut exclusions=Vec::new();exclusions.try_reserve_exact(staged.len()-1)?;
     for (i,root) in roots.iter().enumerate(){
         b.charge(384,c)?;
-        if i==index{continue;}
-        let relation=if let Some((a,z))=root{
+        if i==index{active.push(i);continue;}
+        let relation=if let Some((bracket,q))=root{
+            let (a,z)=bracket;
             if !order(high,a).is_lt(){
-                return Err("E_SCOPE: simultaneous or unresolved competing finite contact order cannot authorize one bounded impulse".into());
+                if !same_physical_root(p,q,chosen,bracket,&origin,b,c)?{
+                    return Err("E_SCOPE: overlapping competing brackets lack a proved common finite contact root".into());
+                }
+                active.push(i);
+                joined.push(json!({"constraint":staged[i].0["constraint"],"lowerAbsolute":wire(a),"upperAbsolute":wire(z),
+                    "exactPolynomialCommonRootWithinBothBrackets":true}));
+                continue;
             }
             json!({"state":"independently-later-inward-root","lowerAbsolute":wire(a),"upperAbsolute":wire(z)})
         }else{json!({"state":"no-inward-crossing-in-full-source-window"})};
@@ -328,16 +375,16 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
     let mut evidence=json!({"schema":"asterion.native-competing-affine-flight-root-order/1",
         "selectedConstraint":staged[index].0["constraint"],
         "physicalRootLowerAbsolute":wire(low),"physicalRootUpperAbsolute":wire(high),"origin":start_row,
-        "excludedRelations":exclusions,"completeRelationCount":staged.len(),
+        "excludedRelations":exclusions,"simultaneousRelations":joined,"completeRelationCount":staged.len(),
         "actualMovingPolynomialRelationsChecked":true,"normalizedOrientedFaceNominationAdmitted":allow_normalized_face,
         "otherRelationExcludedAtAndBeforeSelectedRoot":true});
     // Preserve the existing two-wall replay contract. Larger rosters are
     // represented by the complete independently checked exclusions above.
-    if staged.len()==2{
+    if staged.len()==2&&active.len()==1{
         evidence["excludedConstraint"]=evidence["excludedRelations"][0]["constraint"].clone();
         evidence["otherRelation"]=evidence["excludedRelations"][0]["relation"].clone();
     }
-    Ok((index,evidence))
+    Ok((active,evidence))
 }
 
 pub(super) struct Event{
@@ -347,16 +394,22 @@ pub(super) struct Event{
     policy:Policy,
 }
 impl Event{
-    pub(super) fn prepare(program:&Value,interval:&Value,law:&Value,equation:&Value,preview:&Value,
+    pub(super) fn prepare(program:&Value,interval:&Value,law:&Value,equations:&[&Value],preview:&Value,
         accel:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let n=accel.len();
-        if law["schema"]!="asterion.native-initial-frictionless-contact-impact/1"||n==0||
+        let manifold=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+        let requests=if manifold{
+            law["contacts"].as_array().filter(|v|v.len()>=2).map(Vec::as_slice)
+                .ok_or("E_BINDING: bounded simultaneous source roster")?
+        }else{std::slice::from_ref(law)};
+        if (!manifold&&law["schema"]!="asterion.native-initial-frictionless-contact-impact/1")||
+            equations.len()!=requests.len()||n==0||
             ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
                 interval[*key].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|value|value!=unit)))||
             optional(interval,"massMatrix").is_some()||optional(interval,"viscousMetric").is_some()||
             (jerk.is_empty()&&optional(interval,"forceExpressions").is_some())||
             (!jerk.is_empty()&&(jerk.len()!=n||program["continuous"]["allowAffineTimeForceIntegration"]!=true)){
-            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and one stationary frictionless finite barrier".into());
+            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and stationary frictionless finite barriers".into());
         }
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
         let q0=vector(&preview["coordinates"],b)?;
@@ -367,12 +420,12 @@ impl Event{
         let mut dependent=vec![false;n];
         stationary_geometry(&interval["collisionGeometry"],&mut dependent,b,c)?;
         stationary_geometry(&interval["constraints"],&mut dependent,b,c)?;
-        stationary_geometry(equation,&mut dependent,b,c)?;
+        for equation in equations{stationary_geometry(equation,&mut dependent,b,c)?;}
         let start=cycle::rational(&interval["clock"]["start"])?;
         let end=cycle::rational(&interval["clock"]["end"])?;
         exact_source_accelerations(interval,start,&masses,&forces,accel,jerk,limits,b,c)?;
         let mut visited=0;
-        let p=along_jets(equation,preview,accel,jerk,[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
+        let p=along_jets(equations[0],preview,accel,jerk,[2,6],Some(start),limits,grant.2,0,&mut visited,b,c)?;
         let (lower,upper,depth,cells)=root_bracket(start,end,&p,grant,b,c)?;
         let (clock,time_error)=key(&lower,&upper,start,end,&policy,b,c)?;
         let absolute_start=fraction(start);
@@ -413,17 +466,13 @@ impl Event{
         // Every coordinate-dependent geometry expression now sees exactly
         // the same finite phase at the true root as the actual impulse. Any
         // non-geometric coordinates need not be rounded to the root.
-        let mut equation_scope=vec![false;n];
-        stationary_geometry(equation,&mut equation_scope,b,c)?;
-        let g=exact_gradient(program,equation,&terminal,&equation_scope,limits,b,c)?;
-        let mut true_rate=ex(0.);let mut effective_inverse=ex(0.);
-        for i in 0..n{
-            b.charge(48,c)?;
-            true_rate=true_rate.add(true_v[i].mul(ex(g[i])));
-            effective_inverse=effective_inverse.add(ex(masses[i]).mul(ex(g[i]).square()));
-        }
-        if !true_rate.defined||true_rate.high>=0.||!effective_inverse.defined||effective_inverse.low<=0.{
-            return Err("E_EVIDENCE: physical enclosed root lacks strictly inward speed or positive actual effective inertia".into());
+        let mut geometry_normals=Vec::new();
+        b.reserve(bytes(n.checked_mul(equations.len()).ok_or("E_LIMIT: actual finite contact normal extent")?,32)?)?;
+        geometry_normals.try_reserve_exact(equations.len())?;
+        for equation in equations{
+            let mut equation_scope=vec![false;n];
+            stationary_geometry(equation,&mut equation_scope,b,c)?;
+            geometry_normals.push(exact_gradient(program,equation,&terminal,&equation_scope,limits,b,c)?);
         }
         let actual_time=rational_clock_key(cycle::rational(&clock)?);
         let mut contact=copy(interval,b,c)?;
@@ -433,31 +482,17 @@ impl Event{
         contact["contactImpactBoundary"]=copy(&clock,b,c)?;
         let (after,impulse)=initial_impact::apply(&contact,program,&terminal,&incoming,b,c)?
             .ok_or("E_INVARIANT: bounded event lost actual finite-geometry impulse")?;
-        let e=real(&law["restitution"])?;
         let speed_tol=real(&law["maximumNormalSpeedResidualMetresPerSecond"])?;
         let momentum_tol=real(&law["maximumMomentumResidualNewtonSeconds"])?;
-        let lambda=real(&impulse["impulseNewtonSeconds"])?;
-        let ideal_lambda=ex(-1.).sub(ex(e)).mul(true_rate).div(effective_inverse);
-        if !ideal_lambda.defined||ideal_lambda.low<=0.{return Err("E_EVIDENCE: actual physical-root impulse is not positively enclosed".into());}
-        let mut after_rate=ex(0.);let mut energy=ex(0.);
-        let mut post_error=ex(0.);let mut momentum_error=ex(0.);
-        for i in 0..n{
-            b.charge(128,c)?;
-            let true_after=true_v[i].add(ex(masses[i]).mul(ex(g[i])).mul(ideal_lambda));
-            add_error(&mut post_error,ex(after[i]).sub(true_after),policy.velocity,"full-state postimpact velocity error")?;
-            let momentum=ex(after[i]).sub(true_v[i]).div(ex(masses[i])).sub(ex(lambda).mul(ex(g[i])));
-            add_error(&mut momentum_error,momentum,momentum_tol,"full-state physical-root momentum")?;
-            energy=energy.add(ex(after[i]).square().sub(true_v[i].square()).div(ex(2.).mul(ex(masses[i]))));
-            after_rate=after_rate.add(ex(after[i]).mul(ex(g[i])));
-        }
-        let normal_error=bound(after_rate.add(true_rate.mul(ex(e))),speed_tol,"physical-root restitution")?;
-        let root_work=if let Some(value)=optional(&program["continuous"],"maximumImpactWorkResidualJoules"){
-            let tolerance=real(value)?;
-            if tolerance<=0.{return Err("E_SCOPE: positive physical root work tolerance".into());}
-            let work=true_rate.add(after_rate).mul(ex(0.5)).mul(ex(lambda));
-            let residual=bound(energy.sub(work),tolerance,"physical-root work balance")?;
-            json!({"energyChangeJoules":[energy.low,energy.high],"relativeWorkJoules":[work.low,work.high],"residualUpperJoules":residual})
-        }else{Value::Null};
+        let observations=if manifold{
+            impulse["coupledContacts"].as_array().filter(|v|v.len()==requests.len()).map(Vec::as_slice)
+                .ok_or("E_BINDING: bounded simultaneous representative observations")?
+        }else{std::slice::from_ref(&impulse)};
+        let proof=physical_impulse::observe(&geometry_normals,&masses,&true_v,&after,requests,observations,
+            [speed_tol,momentum_tol,policy.velocity],&program["continuous"],b,c)?;
+        let g=if manifold{Value::Null}else{json!(geometry_normals[0])};
+        let effective_inverse=if manifold{Value::Null}else{proof.contacts[0]["effectiveInverseMassEnclosure"].clone()};
+        let ideal_lambda=if manifold{Value::Null}else{proof.contacts[0]["actualImpulseEnclosureNewtonSeconds"].clone()};
         let root_velocities=true_v.iter().map(|value|json!([value.low,value.high])).collect::<Vec<_>>();
         let scalar_velocity=if n==1{root_velocities[0].clone()}else{Value::Null};
         let scalar_position=if n==1{json!(true_geometry[0])}else{Value::Null};
@@ -468,20 +503,21 @@ impl Event{
                 "origin":interval["clock"]["start"],"partitionDepth":depth,"isolationCellsVisited":cells,
                 "earlierInwardRootsExcluded":true,"strictlyInward":true,"exactSpatialContactCoordinate":scalar_position,
                 "exactGeometryCoordinates":true_geometry,"actualPositionEnclosureEachCoordinate":positions,
-                "effectiveInverseMassEnclosure":[effective_inverse.low,effective_inverse.high],"exactNormalDerivative":g,
-                "actualImpulseEnclosureNewtonSeconds":[ideal_lambda.low,ideal_lambda.high]},
+                "effectiveInverseMassEnclosure":effective_inverse,"exactNormalDerivative":g,
+                "actualImpulseEnclosureNewtonSeconds":ideal_lambda,"coupledPhysicalContactProofs":proof.contacts,
+                "coupledEffectiveInverseMassEnclosures":proof.gram},
             "executionClock":clock,"executionClockIsPhysicalRoot":false,"actualTimeErrorUpperSeconds":time_error,
             "actualPositionCorrectionUpperMetres":position_error.high,"unconstrainedNumericalEndCoordinate":scalar_nominal,
             "unconstrainedNumericalEndCoordinates":nominal,"actualPhysicalRootPositionErrorUpperMetres":physical_position_error.high,
             "physicalRootVelocityEnclosure":scalar_velocity,"physicalRootVelocityEnclosureEachCoordinate":root_velocities,
             "actualIncomingVelocityErrorUpperMetresPerSecond":velocity_error.high,
-            "actualOutgoingVelocityErrorUpperMetresPerSecond":post_error.high,"physicalRootNormalRestitutionResidualUpperMetresPerSecond":normal_error,
-            "physicalRootMomentumResidualUpperNewtonSeconds":momentum_error.high,"physicalRootWorkBalance":root_work,
+            "actualOutgoingVelocityErrorUpperMetresPerSecond":proof.post_error,"physicalRootNormalRestitutionResidualUpperMetresPerSecond":proof.normal_error,
+            "physicalRootMomentumResidualUpperNewtonSeconds":proof.momentum_error,"physicalRootWorkBalance":proof.work,
             "fullStateErrorNorm":"directed-L1-bound-also-bounds-Euclidean-error",
             "physicalForceLaw":if jerk.is_empty(){"exact-constant-diagonal-force"}else{"exact-authored-affine-time-diagonal-force"},
             "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":true,
-            "scope":"multi-coordinate stationary finite frictionless contact; local full-state event errors, not a global accumulated trajectory bound",
+            "scope":"multi-coordinate stationary finite frictionless contact; exact coupled active support and local full-state event errors, not a global accumulated trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
     pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -1212,6 +1248,26 @@ mod deferred{
     }
 
     #[test]
+    fn exact_common_root_requires_location_not_just_gcd_or_bracket_overlap()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let x=|n:i32,d:i32|(BigInt::from(n),BigInt::from(d));
+        let p=[1,0,-2,0,0,0,0].map(BigInt::from);
+        // (1-2t²)(t+2) has the same positive algebraic root.
+        let q=[2,1,-4,-2,0,0,0].map(BigInt::from);
+        let a=(x(7,10),x(3,4));
+        let z=(x(69,100),x(71,100));
+        assert!(same_physical_root(&p,&q,&a,&z,&x(0,1),&mut b,&cancel)?);
+        // These brackets overlap but contain no common zero of the gcd.
+        let z=(x(71,100),x(4,5));
+        assert!(!same_physical_root(&p,&q,&z,&a,&x(0,1),&mut b,&cancel)?);
+        // This distinct inward zero is in the very same bracket.
+        let z=(x(69,100),x(73,100));
+        let other=[51,0,-100,0,0,0,0].map(BigInt::from);
+        assert!(!same_physical_root(&p,&other,&a,&z,&x(0,1),&mut b,&cancel)?);
+        Ok(())
+    }
+
+    #[test]
     fn competing_bounded_scalar_roster_selects_exact_earliest_relation_and_refuses_ties()->Result<()>{
         let req=[json!({"constraint":"upper"}),json!({"constraint":"lower"})];
         let q=json!({"op":"coordinate","index":0});
@@ -1308,4 +1364,5 @@ mod deferred{
 }
 
 #[path="owned_mechanics_contact_bracket.rs"]mod finite_bracket;
+#[path="owned_mechanics_bounded_impulse.rs"]mod physical_impulse;
 pub(in super::super) use finite_bracket::observe as observe_finite_bracket;

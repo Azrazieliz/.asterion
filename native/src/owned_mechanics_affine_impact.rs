@@ -1531,18 +1531,22 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                     let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
                     if coulomb_single||coulomb_manifold||mixed{return Err(error);}
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
-                    let (index,order)=if single{(0,None)}else{
+                    let (active,order)=if single{(vec![0],None)}else{
                         if law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"{return Err(error);}
-                        let (index,order)=bounded_event::competing_boundary(&staged,&interval,&preview,accel,jerk,limits,grant,allow_normalizer,b,c)?;
-                        (index,Some(order))
+                        let (active,order)=bounded_event::competing_manifold(&staged,&interval,&preview,accel,jerk,limits,grant,allow_normalizer,b,c)?;
+                        (active,Some(order))
                     };
-                    let selected=selected_law(law,&[staged[index].0],single,b,c)?;
-                    let mut actual=bounded_event::Event::prepare(program,&interval,&selected,staged[index].1,&preview,
+                    b.reserve(bytes(active.len(),1024)?)?;
+                    let requests:Vec<_>=active.iter().map(|&i|staged[i].0).collect();
+                    let equations:Vec<_>=active.iter().map(|&i|staged[i].1).collect();
+                    let selected=selected_law(law,&requests,single,b,c)?;
+                    let mut actual=bounded_event::Event::prepare(program,&interval,&selected,&equations,&preview,
                         accel,jerk,limits,grant,policy,b,c)?;
                     if let Some(order)=order{actual.receipt["competingPhysicalRootOrder"]=order;}
-                    let candidate=copy(&actual.clock,b,c)?;
+                    let mut candidates=Vec::new();candidates.try_reserve_exact(requests.len())?;
+                    for request in requests{candidates.push((copy(&actual.clock,b,c)?,request));}
                     bounded=Some(actual);
-                    (vec![(candidate,staged[index].0)],Vec::new())
+                    (candidates,Vec::new())
                 },
                 Err(error)=>return Err(error),
             };
