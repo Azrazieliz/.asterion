@@ -4,6 +4,7 @@
 use super::{position,Asset,NativeView,V3};
 use crate::{native_geometry::{exact_affine_enclosure,orientation_2d,Bvh,Interval,Ray},owned_inference::Budget,owned_mechanics::interval::{self,Range},Result};
 use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Debug)]
@@ -133,6 +134,28 @@ fn verify_closed(instance:&super::Instance,grant:usize,remaining:&mut usize,b:&m
     b.reserve(u64::try_from(mates.capacity())?.checked_mul(24).ok_or("E_LIMIT: retained exact volume adjacency")?)?;
     Ok(mates)
 }
+pub(super) fn boundary_digest(points:usize,triangles:usize,mut point:impl FnMut(usize)->Result<V3>,
+    mut triangle:impl FnMut(usize)->Result<[u32;3]>,c:&AtomicBool)->Result<String>{
+    let mut digest=Sha256::new();digest.update(b"asterion:measured-affine-world-boundary/v1");
+    digest.update(u64::try_from(points)?.to_le_bytes());digest.update(u64::try_from(triangles)?.to_le_bytes());
+    for i in 0..points{
+        if i%1024==0{crate::component::check(c)?;}
+        for coordinate in point(i)?{
+            let bits=if coordinate==0.{0}else{coordinate.to_bits()};
+            digest.update(bits.to_le_bytes());
+        }
+    }
+    for i in 0..triangles{
+        if i%1024==0{crate::component::check(c)?;}
+        for index in triangle(i)?{digest.update(index.to_le_bytes());}
+    }
+    Ok(format!("{:x}",digest.finalize()))
+}
+pub(super) fn posed_boundary_digest(instance:&super::Instance,c:&AtomicBool)->Result<String>{
+    let mesh=&instance.geometry;
+    boundary_digest(mesh.positions.len(),mesh.triangles.len(),|i|Ok(position(instance.world,mesh.positions[i])),|i|Ok(mesh.triangles[i]),c)
+}
+
 impl Volumes{
     pub(super) fn prepare(asset:&Asset,view:&NativeView,policy:Option<Policy>,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let mut active=Vec::new();let mut triangles=0usize;let mut scratch=0u64;
@@ -155,6 +178,21 @@ impl Volumes{
                 if found!=instance.geometry.triangles.len(){return Err("E_SCOPE: entire exact native boundary must use one enrolled homogeneous absorbing law".into());}
                 triangles=triangles.checked_add(found).ok_or("E_LIMIT: actual native absorbing triangle population")?;
                 b.reserve(192)?;scratch+=192;active.push((i,law));
+            }
+        }
+        if let Some(retained)=asset.description.get("measuredNativeAffineShell"){
+            let mut targets=active.iter().filter(|(index,_)|{
+                let item=&asset.instances[*index];
+                retained["node"].as_u64()==Some(item.node as u64)&&retained["primitive"].as_u64()==Some(item.primitive as u64)
+            });
+            let (index,(law,density))=targets.next().ok_or("E_SCOPE: selected native optical production must retain its actual calibrated affine shell")?;
+            let instance=&asset.instances[*index];let mesh=&instance.geometry;
+            b.charge(u64::try_from(mesh.positions.len())?.checked_add(u64::try_from(mesh.triangles.len())?)
+                .and_then(|n|n.checked_mul(64)).ok_or("E_LIMIT: original measured affine boundary observation")?,c)?;
+            let boundary=posed_boundary_digest(instance,c)?;
+            if targets.next().is_some()||*density!=1.||!matches!(law,Law::Affine{..})||
+                retained["boundarySha256"]!=boundary.as_str(){
+                return Err("E_SCOPE: world-calibrated affine material cannot silently follow an unmeasured moving shell or animated density".into());
             }
         }
         if active.is_empty(){return Ok(None);}

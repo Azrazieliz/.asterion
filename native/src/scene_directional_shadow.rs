@@ -269,6 +269,11 @@ impl Shadow{
         let allowance=limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: shadow preparation outer work extent")?;
         let mut meter=Budget::new(u64::try_from(available_bytes)?,allowance);
         let prepared=(||->Result<_>{
+        if let Some(measured)=asset.description.get("measuredNativeAffineShell"){
+            if policy.volume.is_none_or(|p|p.value()!=measured["nativeVolumePolicy"])||!policy.camera_background_absorption{
+                return Err("E_SCOPE: preserve the exact calibrated world-affine volume transport and camera attenuation in the retained scene".into());
+            }
+        }
         let extent=asset.instances.iter().filter(|i|view.includes(i)).try_fold(0usize,|sum,instance|{
             sum.checked_add(instance.geometry.triangles.len()).ok_or("E_LIMIT: all actual posed shadow triangles")
         })?;

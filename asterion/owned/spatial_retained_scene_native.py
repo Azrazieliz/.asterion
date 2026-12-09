@@ -76,6 +76,30 @@ def source_functions(*, allow_native_optical=False):
     closure=V("saveProof")
     absorption=V("absorptionProof")
     independently_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-optical-closure/1"))
+    affine=V("affineAbsorptionProof")
+    affine_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-affine-optical-closure/1"))
+    affine_unavailable=C("not-claimed-for-spatially-affine-world-chord-length")
+    affine_verification=L([
+        ("affineAbsorptionProof",field("/payload/measuredNativeAffineAbsorption")),
+        ("qualified",Require(Both(
+            Q("eq",G(closure,"/state"),C("reopened-native-affine-structure-and-original-paths")),
+            Q("eq",G(closure,"/mechanism"),C("isolated-reopened-native-world-moment-and-radiometry")),
+            Q("gt",G(closure,"/heldoutOriginalsReopened"),C(0)),
+            Q("eq",G(closure,"/worldAnchoredMeasuredField"),C(True)),
+            Q("eq",G(closure,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",G(closure,"/sealedReopenDigest"),G(affine,"/sealedReopenDigest")),
+            Q("eq",G(closure,"/actualWorldBoundarySha256"),G(affine,"/actualWorldBoundarySha256")),
+            Q("eq",G(affine,"/schema"),C("asterion.observed-native-affine-absorption/1")),
+            Q("eq",G(affine,"/worldChordMomentRank"),C(4)),
+            Q("eq",G(affine,"/worldAnchoredMeasuredField"),C(True)),
+            Q("eq",G(affine,"/exactGeometryPathUsedByRenderer"),C(True)),
+            Q("eq",G(affine,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",field("/payload/asset/extras/asterionMeasuredAffineAbsorption"),affine),
+            Q("eq",field("/payload/conventionalExport/state"),C("unavailable")),
+            Q("eq",field("/payload/conventionalExport/reason"),affine_unavailable)),
+            C(True),"actual separately replayed native world-affine material and immutable receiver scope")),
+    ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-affine-optical-scope/v1",
+        "value":R(save=closure,absorption=affine)}))
     native_verification=L([
         ("saveProof",Call("retained-scene.optional-field",handle,selected,C("/payload/nativeSaveVerification"))),
     ],T(independently_reopened,L([
@@ -93,7 +117,7 @@ def source_functions(*, allow_native_optical=False):
             C(True),"exact signed native-only optical/save verification is not conventional approval")),
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-optical-scope/v1",
         "value":R(save=closure,absorption=absorption)})),
-        Require(C(False),C(None),"exact native-only optical/save verification is missing")))
+        T(affine_reopened,affine_verification,Require(C(False),C(None),"exact native-only optical/save verification is missing"))))
     verified=L([
         ("conventionalState",Call("retained-scene.optional-field",handle,selected,C("/payload/exportVerification/state"))),
     ],T(Q("eq",V("conventionalState"),C("verified-structure")),

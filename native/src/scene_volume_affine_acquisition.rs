@@ -151,6 +151,8 @@ pub(crate) fn acquire(asset:&Value,sources:&Value,b:&mut Budget,c:&AtomicBool)->
         let base=coefficient.map(|p|p[0]);let gradient=coefficient.map(|p|[p[1],p[2],p[3]]);
         let law=material(origin,base,gradient);
         let mut held=Vec::new();
+        let mut witnesses=Vec::new();
+        b.reserve((heldout as u64).checked_mul(4096).ok_or("E_LIMIT: durable independent affine original witness set")?)?;
         b.with_live_scope(|b|{
             // Independently prepare actual decoded native material and
             // enforce passivity at all vertices of the actual posed volume.
@@ -170,6 +172,12 @@ pub(crate) fn acquire(asset:&Value,sources:&Value,b:&mut Budget,c:&AtomicBool)->
                                     (x.low-z.high).max(z.low-x.high)>=gap){distinct=false;break;}
                             }
                             independently_observed=distinct;
+                            if distinct{
+                                let extent=crate::native_program::value_bytes(raw,16384,0)?;
+                                b.charge(extent.div_ceil(8)+1,c)?;
+                                witnesses.push(json!({"resource":pin,"calibrationSha256":v["calibrationSha256"],
+                                    "originalRay":raw,"actualMomentEnclosures":moments.map(|v|[v.low,v.high])}));
+                            }
                         }
                         let observed=path.at(Some([measured.detector;2]),b,c)?;
                         for k in 0..3{
@@ -194,7 +202,10 @@ pub(crate) fn acquire(asset:&Value,sources:&Value,b:&mut Budget,c:&AtomicBool)->
         let materials=result["materials"].as_array_mut().ok_or("E_TYPE: actual affine native material palette")?;
         let next=materials.len();materials.push(law.clone());
         result["components"][slot]["material"]=json!(next);
-        let proof=json!({"schema":"asterion.observed-native-affine-absorption/1","component":target,
+        let actual_boundary=component_boundary(component,b,c)?;
+        let mut proof=json!({"schema":"asterion.observed-native-affine-absorption/1","component":target,
+            "actualWorldBoundarySha256":actual_boundary,"retainedHeldoutRayWitnesses":witnesses,"maximumMeasuredResidualSigma":sigma,
+            "worldAnchoredMeasuredField":true,
             "actualNativeVolumeAbsorption":law["nativeVolumeAbsorption"],"worldChordMomentRank":4,
             "fitCoefficientEnclosures":enclosures.map(|p|p.map(|v|[v.low,v.high])),
             "fitOriginals":fit_rows,"heldoutOriginals":held,"heldoutUsedForFitting":false,
@@ -204,10 +215,82 @@ pub(crate) fn acquire(asset:&Value,sources:&Value,b:&mut Budget,c:&AtomicBool)->
                     "maximumIntersectionsPerRay":1,"surfaceBiasMetres":0,
                     "volumeAbsorption":settings["nativeVolumePolicy"],"attenuateCameraBackground":true}},
             "conventionalReadback":"not-claimed-for-spatially-affine-world-chord-length"});
+        proof["sealedReopenDigest"]=json!(replay_digest(&proof,b,c)?);
         result["extras"]["asterionMeasuredAffineAbsorption"]=proof.clone();
         Ok(json!({"asset":result,"independentObservation":proof}))
     })?;
     b.reserve(crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(out)
+}
+
+fn component_boundary(component:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    let v=rows(&component["vertices"])?;
+    let t=rows(&component["triangles"])?;
+    if component.get("faces").is_some_and(|f|f!=&component["triangles"]){
+        return Err("E_BINDING: unambiguous actual measured affine shell triangle incidence".into());
+    }
+    b.charge((v.len() as u64+t.len() as u64).checked_mul(80).ok_or("E_LIMIT: exact native world boundary hash")?,c)?;
+    volume_absorption::boundary_digest(v.len(),t.len(),|i|Ok(point(&v[i])?.map(|v|v as f32)),
+        |i|Ok(serde_json::from_value::<[u32;3]>(t[i].clone())?),c)
+}
+fn replay_digest(proof:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    b.with_live_scope(|b|{
+        let extent=crate::native_program::value_bytes(proof,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(extent.checked_mul(4).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: exact sealed affine original evidence")?)?;
+        b.charge(extent.div_ceil(8)+1,c)?;
+        crate::operative::digest("e03-measured-affine-volume-replay/v1",&json!({"proof":proof["schema"],"component":proof["component"],
+            "boundary":proof["actualWorldBoundarySha256"],"law":proof["actualNativeVolumeAbsorption"],
+            "nativePolicy":proof["nativeVolumePolicy"],"fit":proof["fitOriginals"],"heldout":proof["heldoutOriginals"],
+            "witnesses":proof["retainedHeldoutRayWitnesses"],"sigma":proof["maximumMeasuredResidualSigma"]}))
+    })
+}
+pub(crate) fn verify_saved(asset:&Value,loaded:&super::NativeAsset,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let proof=&asset["extras"]["asterionMeasuredAffineAbsorption"];
+        let name=label(&proof["component"])?;
+        let shell=rows(&asset["components"])?.iter().find(|v|v["id"]==name).ok_or("E_BINDING: exact saved measured affine volume")?;
+        let boundary=component_boundary(shell,b,c)?;
+        let seal=replay_digest(proof,b,c)?;
+        if proof["schema"]!="asterion.observed-native-affine-absorption/1"||proof["worldChordMomentRank"]!=4||
+            proof["worldAnchoredMeasuredField"]!=true||proof["exactGeometryPathUsedByRenderer"]!=true||
+            proof["heldoutUsedForFitting"]!=false||proof["sealedReopenDigest"]!=seal.as_str()||
+            proof["actualWorldBoundarySha256"]!=boundary.as_str()||
+            loaded.describe()["measuredNativeAffineShell"]["boundarySha256"]!=boundary.as_str(){
+            return Err("E_EVIDENCE: exact world-bounded affine material and independent measurement link".into());
+        }
+        let origin=point(&proof["actualNativeVolumeAbsorption"]["originWorldMetres"])?;
+        let policy=volume_absorption::Policy::read(&proof["nativeVolumePolicy"])?;
+        let sigma=positive(&proof["maximumMeasuredResidualSigma"])?;
+        let witnessed=rows(&proof["retainedHeldoutRayWitnesses"])?;
+        let heldout=rows(&proof["heldoutOriginals"])?;
+        if witnessed.is_empty()||witnessed.len()!=heldout.len(){return Err("E_EVIDENCE: bounded independent affine witness from each distinct held-out original".into());}
+        let actual=volume_absorption::Volumes::prepare(&loaded.asset,&super::NativeView::default(),Some(policy),b,c)?
+            .ok_or("E_BINDING: actual reopened native affine shell")?;
+        let mut sources=BTreeSet::new();
+        for witness in witnessed{
+            b.charge(128,c)?;
+            let pin=&witness["resource"];let sha=digest(&pin["sha256"])?;
+            if !sources.insert(sha)||!heldout.iter().any(|h|h["resource"]==*pin&&
+                h["calibrationSha256"]==witness["calibrationSha256"]&&h["independentWorldMomentObservable"]==true){
+                return Err("E_EVIDENCE: actual independent held-out affine original correspondence changed".into());
+            }
+            let measurement=Measurement::read(&witness["originalRay"],sigma)?;
+            b.with_live_scope(|b|{
+                let path=actual.trace(measurement.ray,b,c)?;
+                let moments=path.measured_moments(measurement.detector,origin,b,c)?;
+                if witness["actualMomentEnclosures"]!=json!(moments.map(|v|[v.low,v.high])){
+                    return Err("E_BINDING: reopened native affine world chord moments do not match the metered source".into());
+                }
+                let native=path.at(Some([measurement.detector;2]),b,c)?;
+                if native.iter().zip(measurement.accepted).any(|(v,r)|f64::from(*v)<r.low||f64::from(*v)>r.high){
+                    return Err("E_UNACCEPTED: saved native affine material fails independent original optical replay".into());
+                }Ok(())
+            })?;
+        }
+        Ok(json!({"schema":"asterion.e03-native-saved-affine-optical-closure/1",
+            "state":"reopened-native-affine-structure-and-original-paths","mechanism":"isolated-reopened-native-world-moment-and-radiometry",
+            "sealedReopenDigest":seal,"actualWorldBoundarySha256":boundary,"heldoutOriginalsReopened":sources.len(),
+            "heldoutUsedForFitting":false,"worldAnchoredMeasuredField":true,"conventionalExportAvailable":false}))
+    })
 }
 
 #[cfg(test)]
@@ -265,6 +348,17 @@ mod fixtures{
         let renderer=super::super::RenderBudget::default();
         let scene=super::super::NativeAsset::from_mesh(&result["asset"],Value::Null,&renderer,&c)?;
         assert!(scene.describe()["measuredNativeVolumePreview"].is_object());
+        let mut replay=Budget::new(128<<20,200_000_000);
+        let receipt=verify_saved(&result["asset"],&scene,&mut replay,&c)?;
+        assert_eq!(receipt["schema"],"asterion.e03-native-saved-affine-optical-closure/1");
+        assert_eq!(receipt["heldoutOriginalsReopened"],1);
+        let mut altered=result["asset"].clone();
+        altered["extras"]["asterionMeasuredAffineAbsorption"]["retainedHeldoutRayWitnesses"][0]["originalRay"]["detectorDistanceMetres"]=json!(4);
+        assert!(verify_saved(&altered,&scene,&mut replay,&c).is_err());
+        let mut posed=(*scene.asset).clone();
+        posed.instances[0].world[3][0]+=0.01;
+        let policy=volume_absorption::Policy::read(&proof["nativeVolumePolicy"])?;
+        assert!(volume_absorption::Volumes::prepare(&posed,&super::super::NativeView::default(),Some(policy),&mut replay,&c).is_err());
         let mut b=Budget::new(128<<20,200_000_000);
         assert!(acquire(&mesh,&json!([a,z,original(3,"heldout",json!([first]))?]),&mut b,&c).is_err());
         Ok(())

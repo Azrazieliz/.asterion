@@ -2002,6 +2002,12 @@ impl NativeAsset{
             }
             description["measuredNativeVolumePreview"]=json!({"ambient":light["ambient"],"directional":light["directional"],
                 "exposure":light["exposure"],"toneMap":light["toneMap"],"directionalShadow":shadow.value()});
+            let actual=volume_absorption::posed_boundary_digest(shell,c)?;
+            if measured["actualWorldBoundarySha256"]!=actual.as_str(){
+                return Err("E_BINDING: actual measured affine boundary coordinates changed from the metered specimen".into());
+            }
+            description["measuredNativeAffineShell"]=json!({"component":id,"node":shell.node,"primitive":shell.primitive,
+                "boundarySha256":actual,"nativeVolumePolicy":measured["nativeVolumePolicy"]});
         }
         if let Some(measured)=value.pointer("/extras/asterionMeasuredDirectionalConductor"){
             let target=measured["component"].as_str().ok_or("E_BINDING: measured conductor component")?;

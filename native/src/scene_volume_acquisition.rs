@@ -5,7 +5,7 @@ use super::{check,hash,json,volume_absorption,NativeAsset,NativeView,RenderBudge
 use crate::{native_geometry::{Point,Ray},owned_inference::Budget,owned_mechanics::interval::{log_range,Range}};
 use std::{cell::Cell,collections::BTreeSet,sync::atomic::AtomicBool};
 #[path="scene_volume_affine_acquisition.rs"]mod affine;
-pub(crate) use affine::acquire as acquire_affine;
+pub(crate) use affine::{acquire as acquire_affine,verify_saved as verify_saved_affine};
 
 fn rows(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: complete measured optical source rows".into())}
 fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_EVIDENCE: finite measured optical scalar".into())}

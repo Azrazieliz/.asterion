@@ -5,7 +5,7 @@
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 const PAGE:u64=1<<20;
-enum MeasuredOptic{Absorption,DirectionalConductor}
+enum MeasuredOptic{Absorption,AffineAbsorption,DirectionalConductor}
 
 fn save_id(owner:NamespaceId,origin:&str,role:&str)->SemanticId{
     let hash=Digest::domain(b"ordinary-e03-saved-scene-id/v1",format!("{origin}\0{role}").as_bytes());
@@ -55,6 +55,18 @@ impl NativeSession{
             result["conventionalExportAvailable"]!=false||result.get("resource").is_some()||
             result.get("exports").is_some()||payload["conventionalExport"]["state"]!="unavailable"{
             return Err("E_EVIDENCE: exact independently observed native E03 optic construction and origin".into());
+        }
+        if producer.strip_prefix("produce/measured-varying-absorption/").is_some_and(|label|!label.is_empty()){
+            let proof=&payload["measuredNativeAffineAbsorption"];
+            if proof!=&asset["extras"]["asterionMeasuredAffineAbsorption"]||
+                proof["schema"]!="asterion.observed-native-affine-absorption/1"||proof["worldChordMomentRank"]!=4||
+                proof["worldAnchoredMeasuredField"]!=true||proof["heldoutUsedForFitting"]!=false||
+                proof["sealedReopenDigest"].as_str().is_none_or(|s|s.len()!=64)||
+                proof["retainedHeldoutRayWitnesses"].as_array().is_none_or(Vec::is_empty)||
+                payload["conventionalExport"]["reason"]!="not-claimed-for-spatially-affine-world-chord-length"{
+                return Err("E_EVIDENCE: exact world-anchored native affine optical law and independent original rays".into());
+            }
+            return Ok((payload,asset,MeasuredOptic::AffineAbsorption));
         }
         if producer.strip_prefix("produce/measured-uv-conductor/").is_some_and(|label|!label.is_empty()){
             let proof=&payload["measuredNativeDirectionalConductor"];
@@ -374,6 +386,13 @@ impl NativeSession{
                     (json!({"schema":"asterion.e03-native-saved-optical-closure/1",
                         "state":"reopened-native-structure","mechanism":"isolated-resource-free-native-mesh-readback"}),
                         "native-inspectable-metric-scene")
+                }
+                MeasuredOptic::AffineAbsorption=>{
+                    let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));
+                    numerical.reserve(resident)?;
+                    let replay=crate::scene_asset::volume_acquisition::verify_saved_affine(asset,&native,&mut numerical,&cancel);
+                    b.record_observed(numerical.work,0,true)?;
+                    (replay?,"native-inspectable-affine-optical-scene")
                 }
                 MeasuredOptic::DirectionalConductor=>{
                     let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));
