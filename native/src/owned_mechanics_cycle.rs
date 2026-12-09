@@ -629,15 +629,32 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         Some(rotation_seam::witness(&schedule.windings,&initial,&final_state,&scale,tolerance,b,c)?)
     };
     let maximum=closure.iter().map(|value|value.abs()).fold(0.,f64::max).max(winding.as_ref().map_or(0.,|(bound,_)|*bound));
-    let bounded_event_replay=hybrid&&history.iter().any(|frame|frame["segmentFrames"].as_array()
-        .is_some_and(|cells|cells.iter().any(|cell|!cell["integration"]["boundedInwardEvent"].is_null())));
-    // Exact hybrid-cycle authorization is not authorization for an
-    // approximate physical event clock, even when committed bits close.
+    let bounded_event_replay=hybrid&&history.iter().any(|frame|{
+        frame["segmentFrames"].as_array().map_or_else(
+            ||!frame["integration"]["boundedInwardEvent"].is_null(),
+            |cells|cells.iter().any(|cell|!cell["integration"]["boundedInwardEvent"].is_null()))
+    });
+    let physical_replay=if !bounded_event_replay{Value::Null}
+        else if settings["allowBoundedInwardEventCycle"]!=true{
+            json!({"state":"unresolved","reason":"missing separate signed physical replay authority"})
+        }else if steps.len()!=1||history.len()!=1{
+            json!({"state":"unresolved","reason":"global physical replay currently requires one authored interval, one elastic event and two actual flight cells"})
+        }else{
+            // Use the entire verified replay, including restored cells, not
+            // serialized claims of an already accepted global certificate.
+            match super::affine_impact::verify_bounded_cycle(program,&steps[0],&initial,&history[0],b,c){
+                Ok(proof)=>proof,
+                Err(error) if error.to_string().starts_with("E_EVIDENCE:")||error.to_string().starts_with("E_SCOPE:")=>
+                    json!({"state":"unresolved","reason":error.to_string()}),
+                Err(error)=>return Err(error),
+            }
+        };
+    let physical_replay_proved=physical_replay["state"]=="proved";
     let hybrid_seam=!hybrid||history.last().is_some_and(|last|last["integration"]["terminalContactImpact"].is_null())
         &&initial.iter().zip(&final_state).all(|(a,z)|a.to_bits()==z.to_bits())
         &&schedule.fixed.iter().all(|&(index,value)|initial[index]==value);
     let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance&&hybrid_seam&&
-        (!bounded_event_replay||program["shooting"]["allowBoundedInwardEventCycle"]==true);
+        (!bounded_event_replay||physical_replay_proved);
     b.reserve(bytes(variables,256)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual periodic result")?)?;
     let force_complete=history.iter().all(|frame|frame["forceVerification"]["state"]=="converged");
     let continuous_state=if program.get("continuous").is_none(){"not-requested"}else if history.iter().all(|frame|frame["continuousVerification"]["state"]=="proved"){"proved"}
@@ -653,8 +670,9 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         "continuousVerification":{"schema":"asterion.mechanical-cycle-continuous-verification/1","state":continuous_state,
             "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}});
     if hybrid{
-        output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{if bounded_event_replay{"same-committed-phase-with-local-bounded-event-errors"}else{"exact-same-native-phase"}}else{"unresolved"},
-            "boundedEventReplay":bounded_event_replay,"globalPhysicalErrorBounded":false,
+        output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{if bounded_event_replay{if physical_replay_proved{"exact-native-phase-with-proved-global-physical-replay"}else{"unresolved"}}else{"exact-same-native-phase"}}else{"unresolved"},
+            "boundedEventReplay":bounded_event_replay,"globalPhysicalErrorBounded":physical_replay_proved,
+            "physicalReplay":physical_replay,
             "interiorImpactReplayEnabled":true,"terminalSeamJumpAllowed":false,"smoothNewtonTrialsUsed":false,
             "initialPhaseSource":if derived_elastic{"derived-from-actual-barrier-force-metric-and-period"}
                 else if !boundary_receipt.is_null(){"independent-nonsmooth-block-seed-with-exact-final-replay"}else if pattern.is_some(){"bounded-derived-phase-candidate-with-exact-final-replay"}else{"supplied-native-phase"}});

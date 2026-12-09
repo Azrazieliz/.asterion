@@ -222,7 +222,11 @@ fn continuous_binding(timeline:&Value,certified:&Value,geometry:&Value,requested
         let last=states.last().ok_or("E_BINDING: actual final hybrid phase state")?;
         if closure["converged"]!=true||closure["continuousVerification"]["state"]!="proved"
             ||closure["continuousVerification"]["hybridSeam"]["state"]!=if bounded_cycle{
-                "same-committed-phase-with-local-bounded-event-errors"}else{"exact-same-native-phase"}
+                "exact-native-phase-with-proved-global-physical-replay"}else{"exact-same-native-phase"}
+            ||(bounded_cycle&&(closure["continuousVerification"]["hybridSeam"]["globalPhysicalErrorBounded"]!=true||
+                closure["continuousVerification"]["hybridSeam"]["physicalReplay"]["schema"]!="asterion.native-physical-hybrid-replay-proof/1"||
+                closure["continuousVerification"]["hybridSeam"]["physicalReplay"]["state"]!="proved"||
+                closure["continuousVerification"]["hybridSeam"]["physicalReplay"]["nonAccumulatingPhysicalSeam"]!=true))
             ||!match_vectors(&states[0]["coordinates"],&last["coordinates"],b)?
             ||!match_vectors(&states[0]["velocity"],&last["velocity"],b)?
             ||last.get("outgoingVelocity").is_some(){
