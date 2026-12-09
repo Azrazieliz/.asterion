@@ -50,10 +50,17 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
     }
     if let Some(scope)=action.get("facing").filter(|v|!v.is_null()){facing::check(scope)?;}
     if let Some(scope)=action.get("mechanicalSupport").filter(|v|!v.is_null()){
-        if action["kind"]!="hold"||!shape(scope,&["schema","constraint","minimumNewtons"])||
-            scope["schema"]!="asterion.native-load-bearing-hold/1"||scope["constraint"].as_str().is_none_or(str::is_empty)||
-            super::real(&scope["minimumNewtons"])?<=0.{
-            return Err("E_SCOPE: mechanically load-bearing hold requires a unique real existing signed support constraint".into());
+        let single=scope["schema"]=="asterion.native-load-bearing-hold/1";
+        let handoff=scope["schema"]=="asterion.native-load-bearing-handoff/1";
+        let valid=if single{
+            shape(scope,&["schema","constraint","minimumNewtons"])&&scope["constraint"].as_str().is_some_and(|s|!s.is_empty())
+        }else if handoff{
+            shape(scope,&["schema","constraints","minimumNewtons"])&&scope["constraints"].as_array().is_some_and(|rows|
+                (2..=64).contains(&rows.len())&&rows.iter().all(|id|id.as_str().is_some_and(|s|!s.is_empty()&&s.len()<=256))
+                &&rows.windows(2).all(|pair|pair[0].as_str()<pair[1].as_str()))
+        }else{false};
+        if action["kind"]!="hold"||!valid||super::real(&scope["minimumNewtons"])?<=0.{
+            return Err("E_SCOPE: mechanically load-bearing hold requires exact signed finite support constraints".into());
         }
     }
     let start=boundary(times,&action["window"]["start"],b,c)?;
@@ -67,6 +74,59 @@ pub(super) fn extent(value:&Value,times:&[Value],maximum:usize,b:&mut Budget,c:&
         let (a,z)=window(action,times,b,c)?;start=start.min(a);end=end.max(z);
     }
     Ok((start,end))
+}
+// A handoff is certified from the combined geometry-and-force receipt,
+// not from the geometry row alone. A loading interval may change its
+// named supporting constraint without claiming a net force direction or
+// adding two reactions whose normals need not agree.
+fn handoff_support(scope:&Value,pair:[usize;2],certified:&[Value],start:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let minimum=super::real(&scope["minimumNewtons"])?;
+    let wanted=scope["constraints"].as_array().ok_or("E_SCOPE: exact signed handoff constraint roster")?;
+    let actual_pair=json!(pair);let mut lower=f64::INFINITY;let mut checked=0usize;let mut complete=true;
+    for frame in certified.get(start..end).ok_or("E_BINDING: actual support handoff frame extent")?{
+        b.charge(96,c)?;
+        let proof=&frame["continuousVerification"]["continuousManifoldForceBalance"];
+        let valid=proof["state"]=="proved"&&proof["coverageComplete"]==true&&proof["solverMultipliersUsed"]==false&&
+            proof["finiteSupportClockConstrained"]==true;
+        let (Some(ids),Some(rows))=(proof["constraintIds"].as_array(),proof["intervals"].as_array().filter(|v|!v.is_empty()))else{
+            complete=false;continue;
+        };
+        if !valid{complete=false;continue;}
+        let (mut clock,mut covered)=(0.,true);
+        for row in rows{
+            b.charge(96,c)?;
+            let limits=&row["parameter"];
+            let (Some(left),Some(right))=(limits[0].as_f64(),limits[1].as_f64())else{covered=false;break;};
+            if left!=clock||!right.is_finite()||right<=left||right>1.||row["state"]!="proved"{covered=false;break;}
+            clock=right;
+            let Some(seats)=row["actualFiniteLoadSupport"].as_array()else{covered=false;break;};
+            let mut observed=0f64;
+            for seat in seats{
+                b.charge(48,c)?;
+                let candidate=&seat["constraint"];
+                b.charge(u64::try_from(wanted.len().checked_mul(282).ok_or("E_LIMIT: support roster matching")?)?,c)?;
+                if seat["actualTriangles"]!=actual_pair||!wanted.contains(candidate){continue;}
+                let (Some(from),Some(until))=(seat["sourceParameter"][0].as_f64(),seat["sourceParameter"][1].as_f64())else{continue;};
+                if !from.is_finite()||!until.is_finite()||from>left||until<right{continue;}
+                b.charge(u64::try_from(ids.len().checked_mul(282).ok_or("E_LIMIT: independent support dual matching")?)?,c)?;
+                let mut candidates=ids.iter().enumerate().filter(|(_,name)|*name==candidate);
+                let Some((index,_))=candidates.next()else{continue;};
+                if candidates.next().is_some(){continue;}
+                let dual=&row["dualCoefficientsNewtons"][index];
+                if *dual!=seat["normalLoadNewtons"]{continue;}
+                let (Some(lo),Some(hi))=(dual[0].as_f64(),dual[1].as_f64())else{continue;};
+                if lo.is_finite()&&hi.is_finite()&&hi>=lo&&lo>=minimum{observed=observed.max(lo);}
+            }
+            if observed<minimum{covered=false;break;}
+            lower=lower.min(observed);checked+=1;
+        }
+        complete&=covered&&clock==1.;
+    }
+    Ok(json!({"complete":complete&&checked>0,"signedConstraintRoster":wanted,"actualFacePair":pair,
+        "minimumRequestedNormalSupportNewtons":minimum,
+        "minimumIndependentlyRecoveredSupportNewtons":(complete&&checked>0).then_some(lower),
+        "checkedContinuousForceCells":checked,"solverMultipliersUsed":false,
+        "scope":"at least one enrolled and independently recovered normal support on this actual face pair throughout every force cell; no force sum, grasp or torque inferred"}))
 }
 fn support(scope:&Value,action:&Value,geometry:&Value,certified:&[Value],start:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let law=&scope["constraint"];let minimum=super::real(&scope["minimumNewtons"])?;
@@ -83,6 +143,7 @@ fn support(scope:&Value,action:&Value,geometry:&Value,certified:&[Value],start:u
     }
     if pair.contains(&usize::MAX)||pair[0]==pair[1]{return Err("E_BINDING: complete distinct load-bearing material faces".into());}
     pair.sort_unstable();
+    if scope["schema"]=="asterion.native-load-bearing-handoff/1"{return handoff_support(scope,pair,certified,start,end,b,c);}
     let mut load=f64::INFINITY;let mut complete=true;let mut checked=0usize;
     for frame in certified.get(start..end).ok_or("E_BINDING: actual mechanical hold proof interval extent")?{
         b.charge(64,c)?;
@@ -368,6 +429,30 @@ mod future_schedule_fixtures{
         request[0]["precedence"].as_array_mut().unwrap().push(json!({"before":"retreat","after":"approach"}));
         assert!(schedule(&request,&times,16,&mut b,&c).is_err());
     }
+    #[test]
+    fn finite_support_changes_at_handoff_without_claiming_unbound_force(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let scope=json!({"schema":"asterion.native-load-bearing-handoff/1","constraints":["first","second"],"minimumNewtons":1.});
+        let actor=json!({"component":"resting-object","triangle":0});let target=json!({"component":"support","triangle":0});
+        let geometry=json!({"triangles":[{"source":actor},{"source":target}]});
+        let action=json!({"actor":actor,"target":target});
+        let verified=json!({"continuousVerification":{"continuousManifoldForceBalance":{"constraintIds":["first","second"],
+            "state":"proved","coverageComplete":true,"solverMultipliersUsed":false,"finiteSupportClockConstrained":true,
+            "intervals":[{"parameter":[0.,0.5],"state":"proved","dualCoefficientsNewtons":[[2.,3.],[0.,0.]],
+                "actualFiniteLoadSupport":[{"actualTriangles":[0,1],"constraint":"first","sourceParameter":[0.,0.5],"normalLoadNewtons":[2.,3.]}]},
+               {"parameter":[0.5,1.],"state":"proved","dualCoefficientsNewtons":[[0.,0.],[1.5,2.]],
+                "actualFiniteLoadSupport":[{"actualTriangles":[0,1],"constraint":"second","sourceParameter":[0.5,1.],"normalLoadNewtons":[1.5,2.]}]}]}}});
+        let positive=support(&scope,&action,&geometry,&[verified.clone()],0,1,&mut b,&c).unwrap();
+        assert_eq!(positive["complete"],true);
+        assert_eq!(positive["minimumIndependentlyRecoveredSupportNewtons"],1.5);
+        for (field,value) in [("actualTriangles",json!([0,2])),("constraint",json!("first")),
+            ("sourceParameter",json!([0.625,1.])),("normalLoadNewtons",json!([2.,3.]))]{
+            let mut corrupted=verified.clone();
+            corrupted["continuousVerification"]["continuousManifoldForceBalance"]["intervals"][1]["actualFiniteLoadSupport"][0][field]=value;
+            assert_eq!(support(&scope,&action,&geometry,&[corrupted],0,1,&mut b,&c).unwrap()["complete"],false);
+        }
+    }
+
     #[test]
     fn geometric_hold_needs_the_same_signed_pair_and_actual_continuous_newtons(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
