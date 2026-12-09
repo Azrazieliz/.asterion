@@ -2,7 +2,7 @@
 from .knowledge_providers import A,At,Both,C,Call,Filter,Fold,I,L,Len,List,Map
 from .knowledge_providers import Merge,Program,Q,R,Range,Require,T,V,Z,ordinary_contract
 from .knowledge_motion import _rational
-from .owned.knowledge_reconstruction_native import All,G as DefaultG,Not
+from .owned.knowledge_reconstruction_native import All,Flat,G as DefaultG,Max,Not,Unique
 
 FIT_KIND="finite-observed-field"
 OPERATION="motion.sample-observed-interval"
@@ -49,20 +49,54 @@ def finite_motion_functions(policy):
         Merge(segment,R(selectionObservations=V("checks"))),C(None)))
     rows=V("rows")
     select=lambda partition:Filter(rows,Q("eq",g(V("item"),"/partition"),C(partition)))
-    independent=Both(Q("eq",Len(V("fits")),C(1)),
+    fits=V("fits")
+    first_fit=At(fits,C(0))
+    same_domain=lambda track:Both(Q("eq",g(track,"/domain"),g(first_fit,"/domain")),
+        Q("eq",g(track,"/frame"),g(first_fit,"/frame")),
+        Q("eq",g(track,"/units"),g(first_fit,"/units")),
+        Q("eq",Len(g(At(g(track,"/samples"),C(0)),"/value")),Len(g(At(g(first_fit,"/samples"),C(0)),"/value"))))
+    independent=Both(Q("ge",Len(Call("fit.works",fits)),C(policy["minimumFitWorks"])),
+        Q("eq",Len(Call("fit.works",fits)),Len(fits)),
+        Q("eq",Len(Call("fit.roots",fits)),Fold(fits,C(0),Z("add",V("acc"),
+            Len(Call("fit.roots",List(V("item"))))))),
         Q("ge",Len(Call("fit.works",selection)),C(policy["minimumSelectionWorks"])),
-        Q("eq",C(policy["minimumFitWorks"]),C(1)),
-        All(Call("fit.works",selection),Not(Q("in",V("item"),Call("fit.works",V("fits"))))),
-        All(Call("fit.roots",selection),Not(Q("in",V("item"),Call("fit.roots",V("fits"))))),
-        All(selection,Both(Q("eq",g(V("item"),"/domain"),g(At(V("fits"),C(0)),"/domain")),
-            Q("eq",g(V("item"),"/frame"),g(At(V("fits"),C(0)),"/frame")),
-            Q("eq",g(V("item"),"/units"),g(At(V("fits"),C(0)),"/units")),
-            Q("eq",Len(g(At(g(V("item"),"/samples"),C(0)),"/value")),
-                Len(g(At(g(At(V("fits"),C(0)),"/samples"),C(0)),"/value"))))))
+        Q("eq",Len(Call("fit.works",selection)),Len(selection)),
+        All(Call("fit.works",selection),Not(Q("in",V("item"),Call("fit.works",fits)))),
+        All(Call("fit.roots",selection),Not(Q("in",V("item"),Call("fit.roots",fits)))),
+        All(fits,same_domain(V("item"))),All(selection,same_domain(V("item"))))
+    # Fit only actual shared clocks. Independent source uncertainties
+    # are intersected, not averaged into false agreement. A hole or a
+    # disagreement remains an unobserved fit knot and splits the interval.
+    track=V("track")
+    matching=Flat(Map(fits,Filter(g(track,"/samples"),
+        Both(Q("eq",g(V("item"),"/time"),time),call("visible",V("item")))),"track"))
+    matched=V("matched")
+    earlier=At(matched,C(0))
+    lower=lambda row:A("sub",At(g(row,"/value"),coordinate),g(row,"/sigma"))
+    upper=lambda row:A("add",At(g(row,"/value"),coordinate),g(row,"/sigma"))
+    overlap=R(lo=Fold(matched,lower(earlier),A("max",V("acc"),lower(V("item")))),
+        hi=Fold(matched,upper(earlier),A("min",V("acc"),upper(V("item")))))
+    dimensions=Len(g(At(g(first_fit,"/samples"),C(0)),"/value"))
+    empty=R(time=time,value=Map(Range(C(0),dimensions),C(0.)),
+        visible=Map(Range(C(0),dimensions),C(False)),sigma=g(At(g(first_fit,"/samples"),C(0)),"/sigma"),
+        originalFitState=C("unknown-or-conflicting-originals"))
+    lo,hi=g(V("item"),"/lo"),g(V("item"),"/hi")
+    centers=Map(V("enclosures"),A("mul",C(.5),A("add",lo,hi)))
+    radii=Map(V("enclosures"),A("mul",C(.5),A("sub",hi,lo)))
+    combined=L([("enclosures",Map(Range(C(0),dimensions),overlap,"coordinate"))],
+        T(All(V("enclosures"),Q("le",lo,hi)),
+            R(time=time,value=centers,visible=Map(V("enclosures"),C(True)),
+                sigma=A("max",C(1e-12),Max(radii)),originalFitState=C("intersected-independent-originals"),
+                fitObservations=Len(matched)),empty))
+    define("joint-knot",["fits","time"],L([("matched",matching)],T(Q("ge",Len(matched),C(policy["minimumFitWorks"])),combined,empty)))
+    clock={"op":"sort","order":"numeric","value":Unique(Flat(Map(fits,Map(g(V("track"),"/samples"),g(V("item"),"/time")),"track"))),
+        "key":V("item")}
+    joint=L([("clock",Require(Q("le",Len(clock),C(policy["maximumObservations"])),clock,"bounded actual union of finite Motion clocks"))],
+        Merge(first_fit,R(samples=Map(V("clock"),call("joint-knot",fits,V("item"))))))
     define("reconstruct",["rows"],L([
         ("rows",Map(rows,Call("motion.track",V("item")))),("fits",select("fit")),("selection",select("selection")),
         ("admitted",Require(independent,C(True),"finite-Motion-needs-separate-commensurable-observed-works")),
-        ("fit",At(V("fits"),C(0))),
+        ("fit",T(Q("eq",Len(V("fits")),C(1)),first_fit,joint)),
         ("pieces",Filter(intervals,Q("ne",V("item"),C(None)))),
         ("pieces",Filter(Map(V("pieces"),qualified,"segment"),Q("ne",V("item"),C(None)))),
     ],Require(Q("gt",Len(V("pieces")),C(0)),R(schema=C(SCHEMA),basis=C("observed-piecewise-affine"),starts=g(At(V("pieces"),C(0)),"/start"),
