@@ -885,8 +885,12 @@ def _d10_observe_dynamics(native,reference,budget,*,continuous_calibration=None)
             error=max(error,abs(last[field][index]-first[field][index])/size)
     if error>seam_limit:
         fail("D10 actual coupled position and velocity do not close on the original six-second clock")
+    q0,v0=states[0]["coordinates"][mode],states[0]["velocity"][mode]
+    qz,vz=states[-1]["coordinates"][mode],states[-1]["velocity"][mode]
     result = {"actualCalibratedMaxPositionError":max_q,"actualCalibratedMaxVelocityError":max_v,
-              "actualCoupledMaximumScaledSeam":error,"actualCoupledCoordinates":len(coupled_bindings)}
+              "actualCoupledMaximumScaledSeam":error,"actualCoupledCoordinates":len(coupled_bindings),
+              "linear_mode_amplitude_phase":[math.hypot(q0,v0/math.pi),math.atan2(v0/math.pi,q0)],
+              "mode_endpoint_state":[q0,v0,qz,vz]}
     if continuous_calibration is not None:
         from .wp04_d10_mode_enclosure import observe_retained_calibration
         result["actualContinuousCalibratedDynamics"] = observe_retained_calibration(
@@ -1183,7 +1187,15 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             dynamics["actualContinuousMaterialContact"] = observe_spatial_contact(
                 exact_pointer(actual,contact["geometry"]),clocks,states,bindings,contact["policy"],budget)
         result = {"period_frame_count": clock["video"], "actualPlaybackClocks": clock,
-                  "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics}
+                  "actualSampledPaintedTrack": highlight, "actualNativePeriodicDynamics": dynamics,
+                  "linear_mode_amplitude_phase":dynamics["linear_mode_amplitude_phase"],
+                  "mode_endpoint_state":dynamics["mode_endpoint_state"]}
+        material=(truth or {}).get("wp04BrightnessMaterial")
+        if material is not None:
+            from .wp04_d10_qualification import observe_brightness_material
+            observed=observe_brightness_material(native_state,material,budget)
+            result["actualNativeBrightnessMaterial"]=observed
+            result["brightness_endpoint_state"]=observed["actualEndpointState"]
         agreement = (truth or {}).get("wp04DecodedPlaybackAgreement")
         if agreement is not None:
             from .wp04_d10_playback_agreement import observe_decoded_playback

@@ -213,11 +213,17 @@ class FullProductValidation:
                             outputs[side] = actual
                             retained.claim(state)
                             save_evaluation_record(self.journal, state, budget)
+                        measurement_task,measured_product=task,outputs["candidate"]
+                        if request.get("wp04Qualification") is not None:
+                            from .wp04_d10_qualification import SCHEMA,d10_measurement_input
+                            if request.get("wp04Qualification")!=SCHEMA or "baseline" in outputs:
+                                fail("invalid_validation","Unknown qualification or unexpected paired comparison")
+                            measurement_task,measured_product=d10_measurement_input(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
                                 continue
                             instrument = self.instruments[binding["identity"]]
-                            observation = instrument.measure(task, outputs.get("baseline"), outputs["candidate"], budget)
+                            observation = instrument.measure(measurement_task,outputs.get("baseline"),measured_product,budget)
                             if observation.get("kind") != binding["kind"]:
                                 fail("invalid_verifier", "Independent instrument returned a different exact/empirical observation kind")
                             if binding["kind"] == "empirical" and observation.get("stratum") != frozen["stratum"]:
