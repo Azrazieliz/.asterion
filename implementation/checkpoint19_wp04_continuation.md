@@ -3458,3 +3458,12 @@ parent-chart interval finds only intersecting local cells, not a
 whole-raster scan. A classed first hit with no reliably identifiable
 barycentric location cannot silently rule out that class elsewhere on
 its original mixed face. Future source covers a shared-diagonal veto.
+
+Witnessed subfacets now also produce connected native open surfaces.
+Their connectivity is derived from full shared edges keyed by exact
+weighted original mesh identities, not spatial proximity. Same-role
+neighbors share the proven source edge; differing roles or merely
+coincident unrelated faces never weld. Boundaries are retained without
+caps, each triangle retains the original face/subcell evidence ordinal,
+and equipment regions reopen through the real native isolation path.
+This is a consumable partial region, not fabricated complete anatomy.
