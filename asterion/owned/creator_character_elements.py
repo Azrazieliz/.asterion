@@ -16,6 +16,42 @@ def element_contract():
         nullable=["rigAcquisition"])
 
 
+def prepare_plate_bitmap_rows(rows,authorized,occupied,register,remaining,*,slot_schema="asterion.original-equipment-plate-png-slot/1"):
+    if type(remaining) is not int or not 0<=remaining<=64<<20:
+        fail("unscoped_creator_element_bitmaps","Use an explicit bounded aggregate original plate bitmap grant")
+    if not isinstance(rows,list) or not 1<=len(rows)<=128:
+        fail("unscoped_creator_element_bitmaps","Each externally stored bitmap must have one signed independent authored layer slot")
+    prepared=[];layers=set()
+    required_fields={"layer","evidenceRoot","sha256","encodedBytes","width","height","source"}
+    handle_fields=("namespace","revision","object")
+    flags=("lease","lease_epoch","generation","selector","binding")
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!=required_fields:
+            fail("unscoped_creator_element_bitmaps","Each bitmap needs exact source, immutable SHA-256, extent, ownership and size")
+        root,sha,layer,size=(row[k] for k in ("evidenceRoot","sha256","layer","encodedBytes"))
+        handle=row["source"]
+        if (not isinstance(layer,str) or not 1<=len(layer)<=256 or layer in layers
+                or not isinstance(root,str) or root not in authorized or root in occupied
+                or not isinstance(sha,str) or len(sha)!=64 or any(c not in "0123456789abcdef" for c in sha) or sha in occupied
+                or type(size) is not int or not 24<=size<=remaining
+                or any(type(row[k]) is not int or not 1<=row[k]<=16384 for k in ("width","height"))
+                or row["width"]*row["height"]>67108864
+                or not isinstance(handle,dict) or set(handle)-set(handle_fields+flags)
+                or any(not isinstance(handle.get(k),str) or not handle[k] for k in handle_fields)
+                or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+            fail("unscoped_creator_element_bitmaps","Bitmap must be a distinct admitted original and fit the aggregate byte grant")
+        lane=tuple(handle[k] for k in handle_fields)
+        if lane in occupied:
+            fail("unscoped_creator_element_bitmaps","A plate backing image cannot reuse another acquisition evidence lane")
+        remaining-=size;layers.add(layer);occupied.update((root,sha,lane))
+        register(handle,sha,root)
+        slot={k:row[k] for k in required_fields-{"layer","source"}}
+        slot["schema"]=slot_schema
+        prepared.append({"layer":layer,"handle":{k:handle[k] for k in handle_fields+flags if handle.get(k) is not None},
+            "slot":slot})
+    return prepared,remaining
+
+
 def prepare_elements(raw,scope,authorized,occupied,register,maximum_bitmap_bytes=0):
     if raw is None:
         return []
@@ -46,42 +82,7 @@ def prepare_elements(raw,scope,authorized,occupied,register,maximum_bitmap_bytes
         register(handle)
         return {"source":{k:handle[k] for k in keys+flags if handle.get(k) is not None},
             "pointer":pointer,"evidenceRoot":root,"candidateDigest":sha}
-    if type(maximum_bitmap_bytes) is not int or not 0<=maximum_bitmap_bytes<=64<<20:
-        fail("unscoped_creator_element_bitmaps","Use an explicit bounded aggregate original plate bitmap grant")
     remaining=maximum_bitmap_bytes
-    def bitmap_rows(rows):
-        nonlocal remaining
-        if not isinstance(rows,list) or not 1<=len(rows)<=128:
-            fail("unscoped_creator_element_bitmaps","Each externally stored bitmap must have one signed independent authored layer slot")
-        prepared=[];layers=set()
-        required_fields={"layer","evidenceRoot","sha256","encodedBytes","width","height","source"}
-        handle_fields=("namespace","revision","object")
-        flags=("lease","lease_epoch","generation","selector","binding")
-        for row in rows:
-            if not isinstance(row,dict) or set(row)!=required_fields:
-                fail("unscoped_creator_element_bitmaps","Each bitmap needs exact source, immutable SHA-256, extent, ownership and size")
-            root,sha,layer,size=(row[k] for k in ("evidenceRoot","sha256","layer","encodedBytes"))
-            handle=row["source"]
-            if (not isinstance(layer,str) or not 1<=len(layer)<=256 or layer in layers
-                    or not isinstance(root,str) or root not in authorized or root in occupied
-                    or not isinstance(sha,str) or len(sha)!=64 or any(c not in "0123456789abcdef" for c in sha) or sha in occupied
-                    or type(size) is not int or not 24<=size<=remaining
-                    or any(type(row[k]) is not int or not 1<=row[k]<=16384 for k in ("width","height"))
-                    or row["width"]*row["height"]>67108864
-                    or not isinstance(handle,dict) or set(handle)-set(handle_fields+flags)
-                    or any(not isinstance(handle.get(k),str) or not handle[k] for k in handle_fields)
-                    or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
-                fail("unscoped_creator_element_bitmaps","Bitmap must be a distinct admitted original and fit the aggregate byte grant")
-            lane=tuple(handle[k] for k in handle_fields)
-            if lane in occupied:
-                fail("unscoped_creator_element_bitmaps","A plate backing image cannot reuse another acquisition evidence lane")
-            remaining-=size;layers.add(layer);occupied.update((root,sha,lane))
-            register(handle,sha,root)
-            slot={k:row[k] for k in required_fields-{"layer","source"}}
-            slot["schema"]="asterion.original-equipment-plate-png-slot/1"
-            prepared.append({"layer":layer,"handle":{k:handle[k] for k in handle_fields+flags if handle.get(k) is not None},
-                "slot":slot})
-        return prepared
     result=[]
     for owner,row in raw.items():
         if (not isinstance(owner,str) or not 1<=len(owner)<=256 or not isinstance(row,dict)
@@ -97,7 +98,7 @@ def prepare_elements(raw,scope,authorized,occupied,register,maximum_bitmap_bytes
                 fail("unscoped_creator_element_bitmaps","An admitted bitmap list cannot be null")
             illustration=pin(illustration)
             if declared is not None:
-                illustration["originalBitmapLayers"]=bitmap_rows(declared)
+                illustration["originalBitmapLayers"],remaining=prepare_plate_bitmap_rows(declared,authorized,occupied,register,remaining)
         result.append(dict(source,owner=owner,role=row["role"],illustration=illustration))
     return result
 
@@ -113,7 +114,7 @@ def _single_element_record(page, code):
         Q("eq",Len(G(page,"/records")),C(1))),G(page,"/records"),code),C(0)),"/value")
 
 
-def _materialize_plate_bitmaps(plate,grant):
+def materialize_plate_bitmaps(plate,grant):
     """Exact signed replacement of enrolled external slots, never a vector rerender."""
     selected=V("bitmapLanes")
     layer=V("authoredLayer")
@@ -183,7 +184,7 @@ def _element_plate(grant, owner, scope, mesh, mesh_digest):
     return L([("plate_page",_query_pinned_element(grant)),
         ("plate_record",_single_element_record(V("plate_page"),"one-actual-independently-retained-element-illustration")),
         ("validatedPlate",Require(predicate,original,"exact-independent-element-illustration-identity-form-and-rest-pose")),
-        ("materializedPlate",_materialize_plate_bitmaps(V("validatedPlate"),grant)),
+        ("materializedPlate",materialize_plate_bitmaps(V("validatedPlate"),grant)),
         ("verifiedPlate",{"op":"media.verify-independent-element-plate","native":G(materialized,"/native")})],
         R(native=native,links=links,originalBitmapProvenance=G(materialized,"/provenance"),
             nativeDigest={"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":native},

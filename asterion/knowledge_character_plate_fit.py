@@ -632,6 +632,8 @@ def install_plate_fit(assembly, character, evidence, representations, feature_id
         assembly.program("character.plate.construct",compile_plate_fit(policy,matching),
             ordinary_contract("character","plate-construct",["request"],["representation","diagnostics","regionObservations","canonicalMutation"]),
             dependencies=sorted({row["representation"] for row in matching.values()}))
+        from .knowledge_character_plate_backing import install as install_original_backing
+        install_original_backing(assembly,source.get("registeredOriginalBackings"),character,set(evidence),representations,feature_ids)
 
 
 def plate_assembly_functions():

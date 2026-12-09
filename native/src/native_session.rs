@@ -1434,7 +1434,8 @@ impl operative::conversation::EditAuthority for NativeEditAuthority<'_>{
             // The owned K01 reconciliation acquired actual original-bound
             // content for a portable signed record, not a local preview.
             if (operation=="character.surface.reconcile-reconstructed-semantics"&&result["sourceDerivedExport"]==true)
-                ||(operation=="character.surface.reconcile-inferred-reconstruction-adjustment"&&result["derivedAdjustment"]==true){
+                ||(operation=="character.surface.reconcile-inferred-reconstruction-adjustment"&&result["derivedAdjustment"]==true)
+                ||(operation=="character.plate.reconcile-original-backing"&&result["originalBackedPlatePublished"]==true){
                 self.session.check_output_retention(&invocation["dependencies"],"export",self.cancel.as_ref())?;
             }
             let returned=crate::native_program::value_bytes(&invocation,budget.limits.memory_bytes,0)?;
