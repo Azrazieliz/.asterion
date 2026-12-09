@@ -431,6 +431,18 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 }else{Value::Null};
                 completion_studies.push(json!({"component":component,"study":study,"unselectedBaseline":disputed}));
             }
+            if !open&&extracted["report"]["orientedMaterialShells"]["provisional"]==true{
+                provisional=true;
+                if completion_spec.is_none(){
+                    let actual=&extracted["component"];
+                    completion_studies.push(json!({"component":component,
+                        "study":{"mode":"frozen-extracted-material-shells","selectedCandidate":null,
+                            "reason":"nested-shells-lack-separate-independent-boundary-originals",
+                            "shells":extracted["report"]["orientedMaterialShells"],"canonicalFact":false},
+                        "unselectedBaseline":{"vertices":actual["vertices"],"triangles":actual["triangles"],
+                            "vertexFaceEvidence":actual["reconstructionEvidence"]}}));
+                }
+            }
             let total_samples=evidence.samples.len().checked_add(selection.as_ref().map_or(0,|v|v.samples.len())).ok_or("E_LIMIT: retained depth sample rows")?;
             let total_rays=evidence.rays.len().checked_add(selection.as_ref().map_or(0,|v|v.rays.len())).ok_or("E_LIMIT: retained depth free-space rows")?;
             remaining.samples=remaining.samples.checked_sub(total_samples.max(total_rays)).ok_or("E_LIMIT: retained depth evidence rows")?;

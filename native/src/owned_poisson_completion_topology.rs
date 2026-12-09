@@ -6,6 +6,7 @@ use crate::native_geometry::{shell_orientation,ShellLocation};
 use std::cmp::Ordering;
 
 struct Shell{faces:Vec<usize>,minimum:Point,maximum:Point,normalized_volume:f64,parent:Option<usize>,depth:usize}
+struct ShellGeometry<'a>{vertices:&'a[Point],faces:&'a[[usize;3]],shells:&'a[Shell],face_shells:&'a[usize]}
 struct Mesh{
     vertices:Vec<Point>, faces:Vec<[usize;3]>, face_sources:Vec<Option<usize>>,
     normals:Vec<Point>, topology:[usize;3], pairs:usize, volume:f64,normalized_volume:f64,
@@ -373,7 +374,7 @@ fn shell_capture_sources(h:&Bvh,mesh:&Mesh,base:&Evidence,domain:Domain,limit:f6
 /// A nested wall is positively evidenced by first hits from the adjacent
 /// material-free region: within the void for a negative wall and outside a
 /// positive island but within its negative parent for an island wall.
-fn nested_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,limit:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)
+fn nested_capture_sources(h:&Bvh,mesh:&ShellGeometry<'_>,originals:&[&Evidence],domain:Domain,limit:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<Value>>{
     b.with_live_scope(|b|{
         let mut cavities=Vec::new();let mut islands=Vec::new();
@@ -386,7 +387,7 @@ fn nested_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,li
                 Some(Bvh::build(shell.faces.len(),8,|f|Ok(mesh.faces[shell.faces[f]].map(|v|mesh.vertices[v])),b,c)?)
             };
             let mut observed=BTreeMap::<usize,(&Sample,Point,usize)>::new();
-            for sample in &selection.samples{
+            for sample in originals.iter().flat_map(|bank|bank.samples.iter()){
                 b.charge(16,c)?;
                 if !sample.heldout||observed.contains_key(&sample.source){continue;}
                 let Some(camera)=sample.depth_camera else{continue};
@@ -409,7 +410,7 @@ fn nested_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,li
             'pairs:for (a,(sa,ca,fa)) in &observed{
                 for (z,(sz,cz,fz)) in observed.range((std::ops::Bound::Excluded(*a),std::ops::Bound::Unbounded)){
                     b.charge(32,c)?;
-                    if ca==cz||!independent_selection_pair(&selection.reports,*a,*z,p,b,c)?{continue;}
+                    if ca==cz||!independent_selection_pair(originals,*a,*z,p,b,c)?{continue;}
                     pair=Some([json!({"source":a,"originalPixel":sa.pixel,"cameraMetres":ca,"candidateFaceIndex":fa}),
                         json!({"source":z,"originalPixel":sz.pixel,"cameraMetres":cz,"candidateFaceIndex":fz})]);
                     break 'pairs;
@@ -429,9 +430,40 @@ fn nested_capture_sources(h:&Bvh,mesh:&Mesh,selection:&Evidence,domain:Domain,li
     })
 }
 
-fn independent_selection_pair(reports:&[Value],a:usize,z:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+fn original_forest_scope(signature:&str,closed:usize,domain:Domain,p:&Policy)->Value{
+    json!({"schema":"asterion.k01-original-laminar-topology/1","laminarTopologyDigest":signature,
+        "closedShellCount":closed,"maximumIndependentFacePairChecks":p.pairs,
+        "minimumNormalizedShellVolume":p.minimum_component_volume,
+        "coordinateDomain":{"origin":domain.origin,"size":domain.size}})
+}
+
+pub(super) fn observe_extracted_shells(points:&[Point],faces:&[[usize;3]],h:&Bvh,expected:usize,
+    originals:&[&Evidence],domain:Domain,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    b.with_live_scope(|b|{
+        let (shells,face_shells)=connected_shells(points,faces,domain,expected,usize::MAX,p.minimum_component_volume,b,c)?
+            .ok_or("E_UNACCEPTED: actual extracted shell winding or containment does not describe consistent material")?;
+        let signature=forest_signature(&shells,faces,b,c)?;
+        let nested=shells.iter().filter(|s|s.parent.is_some()).count();
+        let geometry=ShellGeometry{vertices:points,faces,shells:&shells,face_shells:&face_shells};
+        let proof=if let (true,Some(limit))=(nested>0,p.closed_heldout_first_hit_sigma){
+            nested_capture_sources(h,&geometry,originals,domain,limit,p,b,c)?
+        }else{None};
+        let state=if nested==0{"no-nested-boundary"}else if proof.is_some(){"matched-independent-original-boundaries"}
+            else{"unresolved-missing-independent-original-boundary-views"};
+        let report=json!({"shellCount":shells.len(),"nestedShellCount":nested,"laminarTopologyDigest":signature,
+            "nestedBoundaryEvidence":state,"provisional":nested>0&&proof.is_none(),"canonicalFact":false});
+        let mut witness=json!({"originalLaminarTopology":original_forest_scope(&signature,shells.len(),domain,p)});
+        if let Some(mut rows)=proof{
+            if !array(&rows["cavities"])?.is_empty(){witness["originalCavityInteriorWitnesses"]=rows["cavities"].take();}
+            if !array(&rows["islands"])?.is_empty(){witness["originalNestedIslandExteriorWitnesses"]=rows["islands"].take();}
+        }
+        Ok((report,witness))
+    })
+}
+
+fn independent_selection_pair(originals:&[&Evidence],a:usize,z:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let mut left=None;let mut right=None;
-    for report in reports{
+    for report in originals.iter().flat_map(|bank|bank.reports.iter()){
         b.charge(8,c)?;
         let slot=if report["source"]==a{&mut left}else if report["source"]==z{&mut right}else{continue};
         if slot.replace(report).is_some(){return Err("E_EVIDENCE: duplicate cavity selection report".into());}
@@ -618,7 +650,8 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
                         "heldoutOriginalSourceIndices":heldout})).collect::<Vec<_>>())
                 }else{Value::Null};
                 let interior=if mesh.cavities()>0&&matches!(&common,OriginalCheck::Compatible(_))&&matches!(&extra,OriginalCheck::Compatible(_)){
-                    let actual=nested_capture_sources(&h,&mesh,selection,domain,limit,p,b,c)?.unwrap_or(Value::Null);
+                    let shape=ShellGeometry{vertices:&mesh.vertices,faces:&mesh.faces,shells:&mesh.shells,face_shells:&mesh.face_shells};
+                    let actual=nested_capture_sources(&h,&shape,&[selection],domain,limit,p,b,c)?.unwrap_or(Value::Null);
                     b.reserve(crate::native_program::value_bytes(&actual,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
                     actual
                 }else{json!([])};
@@ -670,13 +703,13 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         let selected=if distinguish{
             let (id,mesh,mut common,mut extra,support,interior,_)=winner.ok_or("E_INVARIANT: directly distinguished hidden topology")?;
             common["maximumFreeSpaceReadbackPairChecks"]=json!(p.pairs);
-            if !mesh.forest_digest.is_empty(){
-                b.reserve(1024)?;
-                common["originalLaminarTopology"]=json!({"schema":"asterion.k01-original-laminar-topology/1",
-                    "laminarTopologyDigest":mesh.forest_digest,"closedShellCount":mesh.shells.len(),
-                    "maximumIndependentFacePairChecks":p.pairs,"minimumNormalizedShellVolume":p.minimum_component_volume,
-                    "coordinateDomain":{"origin":domain.origin,"size":domain.size}});
-            }
+            b.reserve(1024)?;
+            common["originalLaminarTopology"]=original_forest_scope(&mesh.forest_digest,mesh.shells.len(),domain,p);
+            extracted["report"]["orientedMaterialShells"]=json!({"shellCount":mesh.shells.len(),
+                "nestedShellCount":mesh.shells.iter().filter(|s|s.parent.is_some()).count(),
+                "laminarTopologyDigest":mesh.forest_digest,
+                "nestedBoundaryEvidence":if mesh.cavities()>0{"matched-independent-original-boundaries"}else{"no-nested-boundary"},
+                "provisional":false,"canonicalFact":false});
             if mesh.cavities()>0{
                 b.reserve(crate::native_program::value_bytes(&interior,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
                 common["originalCavityInteriorWitnesses"]=interior["cavities"].clone();
@@ -966,6 +999,20 @@ mod future_distinct_topology_fixtures{
         for p in candidate_points{points.push(vector(p)?);}
         for f in candidate_faces{parsed.push(indices(f,points.len())?);}
         let mut decoded=parsed.iter().map(|&f|f.map(|i|points[i])).collect::<Vec<_>>();
+        let frozen=Bvh::build(parsed.len(),8,|i|Ok(decoded[i]),&mut b,&c)?;
+        let (unproven,only_forest)=observe_extracted_shells(&points,&parsed,&frozen,3,&[&base],domain,&p,&mut b,&c)?;
+        assert_eq!(unproven["provisional"],true);
+        assert!(only_forest["originalCavityInteriorWitnesses"].is_null());
+        let (shown,observed)=observe_extracted_shells(&points,&parsed,&frozen,3,&[&base,&selection],domain,&p,&mut b,&c)?;
+        assert_eq!(shown["provisional"],false);
+        assert_eq!(shown["nestedShellCount"],2);
+        assert_eq!(array(&observed["originalNestedIslandExteriorWitnesses"])?.len(),1);
+        b.release(frozen.resident_bytes());drop(frozen);
+        let mut misoriented=parsed.clone();
+        for row in array(&assembly["shells"][1]["candidateFaceIndices"])?{misoriented[count(row)?].swap(1,2);}
+        let wrong=Bvh::build(misoriented.len(),8,|i|Ok(misoriented[i].map(|j|points[j])),&mut b,&c)?;
+        assert!(observe_extracted_shells(&points,&misoriented,&wrong,3,&[&base,&selection],domain,&p,&mut b,&c).is_err());
+        b.release(wrong.resident_bytes());drop(wrong);
         let witness=&actual["closedDepthWitness"];
         let reopened=extract::observe_reopened_depth(witness,&decoded,&mut b,&c)?;
         assert_eq!(reopened["verifiedOriginalCavityCameraLocations"],2);

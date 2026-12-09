@@ -218,7 +218,12 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
     if volume<p.minimum_component_volume{return Err("E_UNACCEPTED: unresolved or inverted reconstructed solid volume".into());}
     for n in &mut normals{b.charge(8,c)?;let length=norm(*n);if !length.is_finite()||length==0.{return Err("E_GEOMETRY: extracted smooth normal is unresolved".into());}*n=scale(*n,1./length);}
     let hierarchy=crate::native_geometry::Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|vertices[v])),b,c)?;
-    let inspect=(||->Result<(usize,Vec<Value>,Value,Value,Option<(BTreeSet<usize>,Value)>)>{let(tested,findings)=hierarchy.surface_intersections(&faces,p.pairs,1,b,c)?;if !findings.is_empty(){return Err("E_GEOMETRY: actual extracted world surface intersects itself".into());}
+    let inspect=(||->Result<(usize,Vec<Value>,Value,Value,Option<(BTreeSet<usize>,Value)>,Value)>{let(tested,findings)=hierarchy.surface_intersections(&faces,p.pairs,1,b,c)?;if !findings.is_empty(){return Err("E_GEOMETRY: actual extracted world surface intersects itself".into());}
+        let (solid_shells,mut shell_witness)=completion::observe_extracted_shells(&vertices,&faces,&hierarchy,topology[0],&[evidence],domain,p,b,c)?;
+        let retain=crate::native_program::value_bytes(&solid_shells,b.max_bytes.saturating_sub(b.live_bytes),0)?
+            .checked_add(crate::native_program::value_bytes(&shell_witness,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+            .ok_or("E_LIMIT: exact reconstructed material shell evidence")?;
+        b.reserve(retain)?;
         let mut checks=Vec::new();for ray in &evidence.rays{let elements=clear_segment(tree,grid,solution,ray,p,b,c)?;let origin=domain.world(ray.origin)?;let end=domain.world(ray.end)?;
             match closed_free_interval(&hierarchy,[origin,end],b,c)?{
                 FreeInterval::Clear=>{}
@@ -235,6 +240,8 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
                 let (proof,mut witness)=independent_depth_hits(&hierarchy,&evidence.samples,domain,limit,b,c)?;
                 b.reserve(u64::try_from(checks.len())?.checked_mul(768).ok_or("E_LIMIT: retained original free-space endpoints")?)?;
                 witness["maximumFreeSpaceReadbackPairChecks"]=json!(p.pairs);
+                witness.as_object_mut().ok_or("E_INVARIANT: actual closed depth shell witness")?
+                    .append(shell_witness.as_object_mut().ok_or("E_INVARIANT: actual shell forest evidence object")?);
                 witness["originalFreeSpaceRays"]=json!(checks.iter().map(|row|{
                     json!({"originalSourceIndex":row["source"],"originalPixel":row["pixel"],
                         "cameraMetres":row["cameraMetres"],"endMetres":row["endMetres"]})
@@ -247,8 +254,8 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
             Some(limit)=>Some(bind_measured_fit_faces(&hierarchy,&evidence.samples,domain,limit,b,c)?),
             None=>None,
         };
-        Ok((tested,checks,depth_hits,depth_witness,fit_faces))
-    })();b.release(hierarchy.resident_bytes());let(tested,free,depth_hits,depth_witness,fit_faces)=inspect?;
+        Ok((tested,checks,depth_hits,depth_witness,fit_faces,solid_shells))
+    })();b.release(hierarchy.resident_bytes());let(tested,free,depth_hits,depth_witness,fit_faces,solid_shells)=inspect?;
     let mut support=BTreeMap::<usize,Vec<Value>>::new();for sample in evidence.samples.iter().filter(|s|!s.heldout){let cell=tree.locate(sample.point,b,c)?;
         support.entry(cell).or_default().push(json!({"source":sample.source,"pixel":sample.pixel,"point":sample.point,"normal":sample.normal,"sigma":sample.sigma,"confidence":sample.weight}));}
     let (status,fit_correspondence) = match fit_faces{
@@ -264,7 +271,8 @@ pub(super) fn surface(tree:&Tree,grid:&Grid,solution:&Solution,evidence:&Evidenc
         "closedDepthWitness":depth_witness,
         "report":{"vertices":coordinates.len(),"faces":cells.len(),"normalizedSignedVolume":volume,"worldVolume":finite(volume*domain.size.powi(3))?,
             "chosenIsovalue":p.iso,"sharedCrossingEdges":crossings.len(),"exactSelfIntersectionPairChecks":tested,"closedOrientedEdgeIncidence":true,
-            "freeSpace":free,"independentOriginalFirstHitDepth":depth_hits,"constructedCompletionFaces":completion,"sourceSupportedFitFaces":cells.len()-completion,
+            "freeSpace":free,"orientedMaterialShells":solid_shells,"independentOriginalFirstHitDepth":depth_hits,
+            "constructedCompletionFaces":completion,"sourceSupportedFitFaces":cells.len()-completion,
             "closedVertexLinkTopology":true,"connectedComponents":topology[0],"boundaryLoops":topology[1],"genusSum":topology[2],
             "uvAcceptance":"requires separately authored actual surface preparation","independentAcceptance":"pending"}}))
 }

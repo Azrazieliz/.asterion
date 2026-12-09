@@ -19,6 +19,11 @@ pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],h:&Bvh
     topology::observe_reopened_laminar(spec,triangles,h,witness,rays,b,c)
 }
 
+pub(super) fn observe_extracted_shells(points:&[Point],faces:&[[usize;3]],h:&Bvh,expected:usize,originals:&[&Evidence],
+    domain:Domain,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    topology::observe_extracted_shells(points,faces,h,expected,originals,domain,p,b,c)
+}
+
 pub(super) fn check_reopened_free_space_geometry(triangles:&[[Point;3]],h:&Bvh,pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     topology::check_reopened_free_space_geometry(triangles,h,pairs,b,c)
 }
@@ -473,6 +478,24 @@ pub(super) fn apply(
             outcomes.push(receipt);
         }
         if assumption.is_none()&&(unresolved_count!=0||generated&&generated_rejected==0){winner=None;}
+        let mut selected_shells=None;
+        let mut unmatched_shells=false;
+        if let (Some((_,mesh,_,_)),Some(known))=(&winner,extracted["report"].get("orientedMaterialShells")){
+            let expected=count(&known["shellCount"])?;
+            let (summary,proof)=b.with_live_scope(|b|{
+                let h=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|mesh.vertices[v])),b,c)?;
+                observe_extracted_shells(&mesh.vertices,&faces,&h,expected,&[base_evidence,selection],domain,p,b,c)
+            })?;
+            unmatched_shells=summary["provisional"]==true||summary["laminarTopologyDigest"]!=known["laminarTopologyDigest"];
+            if unmatched_shells{winner=None;}
+            else{
+                let n=crate::native_program::value_bytes(&summary,b.max_bytes.saturating_sub(b.live_bytes),0)?
+                    .checked_add(crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+                    .ok_or("E_LIMIT: selected hidden geometric shell evidence")?;
+                b.reserve(n)?;
+                selected_shells=Some((summary,proof));
+            }
+        }
         if assumption.is_some()&&winner.is_none(){
             return Err("E_UNACCEPTED: declared design alternative is outside the actual compatible completion family".into());
         }
@@ -495,6 +518,11 @@ pub(super) fn apply(
             common["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: base depth ray witness")?.append(rows);
             retain_selection_free_space(&mut common,&mut followup)?;
             common["maximumFreeSpaceReadbackPairChecks"]=json!(p.pairs);
+            if let Some((summary,mut proof))=selected_shells{
+                common.as_object_mut().ok_or("E_INVARIANT: actual selected closed depth witness")?
+                    .append(proof.as_object_mut().ok_or("E_INVARIANT: actual selected closed shell witness")?);
+                extracted["report"]["orientedMaterialShells"]=summary;
+            }
             extracted["closedDepthWitness"]=common;
             extracted["report"]["worldVolume"]=json!(mesh.volume);
             extracted["report"]["normalizedSignedVolume"]=json!(mesh.volume/domain.size/domain.size/domain.size);
@@ -507,7 +535,7 @@ pub(super) fn apply(
         let mut study=json!({"compatibleCount":accepted,"unresolvedOriginalComparisons":unresolved_count,"selectionCaptures":selection.reports,"recipe":spec,
             "selectionAuthority":if unresolved{"unresolved"}else if assumption.is_some(){"explicit-design-assumption"}else if selection.samples.is_empty()&&selection.rays.is_empty(){"unique-under-original-base-and-geometry-constraints"}else{"bounded-original-selection-comparison"},
             "comparisonScope":"explicit candidate family only; compatible does not establish original ground truth",
-            "canonicalFact":false});
+            "canonicalFact":false,"unresolvedIndependentNestedWalls":unmatched_shells});
         if let Family::Harmonic(producer)=&family{
             study["mode"]=json!("generated-harmonic-hidden-continuation");
             study["selectedCandidate"]=json!(match unique{Some(Association::Generated(iteration))=>Some(format!("harmonic:{iteration}")),_=>None});
