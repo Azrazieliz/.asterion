@@ -359,9 +359,109 @@ fn material_anchor(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy
     }
     Ok(None)
 }
+const MATERIAL_CHORD:u8=1;
+const MATERIAL_NONCOLLINEAR:u8=2;
+
+#[derive(Clone,Copy)]
+struct MaterialWitness{offset:[i32;2],sample:Pixel}
+const EMPTY_WITNESS:MaterialWitness=MaterialWitness{offset:[0;2],sample:[0.;4]};
+
+/// Convex interpolation at the query (the origin) uses exact bounded lattice
+/// determinants. Strict positive barycentrics reject extrapolation and
+/// edge-only candidates even when they happen to predict an admissible color.
+fn enclosed_material(points:[MaterialWitness;3])->Option<Pixel>{
+    let [a,z,q]=points.map(|w|w.offset);
+    let cross=|v:[i32;2],u:[i32;2]|v[0]*u[1]-v[1]*u[0];
+    let numerators=[cross(z,q),cross(q,a),cross(a,z)];
+    let sum=numerators.iter().sum::<i32>();
+    if sum==0||numerators.iter().any(|w|*w==0||w.signum()!=sum.signum()){return None;}
+    Some(std::array::from_fn(|ch|(0..3).map(|i|f64::from(numerators[i])*points[i].sample[ch]).sum::<f64>()/f64::from(sum)))
+}
+
+fn stencil_agreement(witnesses:&[MaterialWitness],chord:Option<Pixel>,disagreement:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Pixel>>{
+    if witnesses.len()<6{return Ok(None);}
+    if witnesses.len()>16{return Err("E_LIMIT: bounded native planar stencil witness count".into());}
+    // Each admitted stencil has at most two measurements in each of the
+    // eight directional sectors, so all triangles and masks fit this fixed
+    // scratch. Evaluate all enclosing estimates, not merely a good pair.
+    let mut masks=[0_u16;560];let mut used=0usize;let mut separate=false;
+    let mut min=chord.unwrap_or([f64::INFINITY;4]);
+    let mut max=chord.unwrap_or([f64::NEG_INFINITY;4]);
+    let mut sum=[0.;4];
+    for i in 0..witnesses.len(){for j in i+1..witnesses.len(){for k in j+1..witnesses.len(){
+        b.charge(32,c)?;
+        let Some(value)=enclosed_material([witnesses[i],witnesses[j],witnesses[k]])else{continue;};
+        let mask=(1_u16<<i)|(1_u16<<j)|(1_u16<<k);
+        if !separate{
+            b.charge(u64::try_from(used)?,c)?;
+            separate=masks[..used].iter().any(|old|*old&mask==0);
+        }
+        masks[used]=mask;used+=1;
+        for ch in 0..4{
+            min[ch]=min[ch].min(value[ch]);max[ch]=max[ch].max(value[ch]);
+            if max[ch]-min[ch]>disagreement{return Ok(None);}
+            sum[ch]+=value[ch];
+        }
+    }}}
+    Ok(separate.then(||sum.map(|v|v/used as f64)))
+}
+
+/// Find non-collinear, genuinely observed isolated samples by walking the
+/// retained source chart. Unlike straight opposing rays, a valid local path
+/// can bend around a cut-out. Walks never cross an unproved chart edge; a
+/// failed walk does not turn the sample into a hidden observation.
+fn local_material_stencil(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy:[usize;2],
+    model:LocalMaterial,chord:Option<Pixel>,b:&mut Budget,c:&AtomicBool)->Result<Option<Pixel>>{
+    b.with_live_scope(|b|->Result<Option<Pixel>>{
+        let side=2*model.radius+1;
+        let occupancy=extent(side,side)?;
+        let radius=i32::try_from(model.radius)?;
+        reserve(b,occupancy,size_of::<[i32;2]>()+2)?;
+        b.reserve(8192)?;
+        let mut visited=Vec::new();visited.try_reserve_exact(occupancy)?;visited.resize(occupancy,false);
+        let mut queue=Vec::new();queue.try_reserve_exact(occupancy)?;
+        let index=|offset:[i32;2]|->usize{(offset[1]+radius)as usize*side+(offset[0]+radius)as usize};
+        visited[index([0,0])]=true;
+        queue.push([0,0]);
+        let mut sectors=[0usize;9];
+        let mut witnesses=[EMPTY_WITNESS;16];let mut count=0usize;
+        let mut cursor=0;
+        let at=|offset:[i32;2]|->Option<[usize;2]>{
+            let x=xy[0].checked_add_signed(offset[0]as isize)?;
+            let y=xy[1].checked_add_signed(offset[1]as isize)?;
+            (x<source.width&&y<source.height).then_some([x,y])
+        };
+        while cursor<queue.len()&&count<witnesses.len(){
+            let from=queue[cursor];cursor+=1;
+            let source_from=at(from).ok_or("E_INVARIANT: admitted original material stencil location")?;
+            for [dx,dy] in [[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]]{
+                b.charge(16,c)?;
+                let dest=[from[0]+dx,from[1]+dy];
+                if dest.iter().any(|v|v.abs()>radius){continue;}
+                let ix=index(dest);
+                if visited[ix]{continue;}
+                let Some(source_dest)=at(dest)else{continue;};
+                if let Some(chart)=chart{
+                    if !chart_step(field,chart,source_from.map(|v|v as f64),source_dest.map(|v|v as f64),b,c)?{continue;}
+                }
+                visited[ix]=true;queue.push(dest);
+                let sector=((dest[0].signum()+1)*3+dest[1].signum()+1)as usize;
+                if sectors[sector]<2{
+                    if let Some(sample)=isolated_lattice(field,source,chart,source_dest,b,c)?{
+                        witnesses[count]=MaterialWitness{offset:dest,sample};
+                        count+=1;sectors[sector]+=1;
+                        if count==witnesses.len(){break;}
+                    }
+                }
+            }
+        }
+        stencil_agreement(&witnesses[..count],chord,model.disagreement,b,c)
+    })
+}
 fn local_material_tap(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy:[usize;2],
-    model:LocalMaterial,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,bool)>>{
-    if let Some(observed)=isolated_lattice(field,source,chart,xy,b,c)?{return Ok(Some((observed,false)));}
+    model:LocalMaterial,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,u8)>>{
+    if let Some(observed)=isolated_lattice(field,source,chart,xy,b,c)?{return Ok(Some((observed,0)));}
     if !chart_support(field,chart,xy.map(|v|v as f64),b,c)?{return Ok(None);}
     let mut estimate:Pixel=[0.;4];let mut weights=0.;
     let mut min=[f64::INFINITY;4];let mut max=[f64::NEG_INFINITY;4];
@@ -379,15 +479,16 @@ fn local_material_tap(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>
             estimate[k]+=weight*value;
         }
     }
-    if chords<2{return Ok(None);}
-    Ok(Some((estimate.map(|v|v/weights),true)))
+    if chords>=2{return Ok(Some((estimate.map(|v|v/weights),MATERIAL_CHORD)));}
+    local_material_stencil(field,source,chart,xy,model,(chords==1).then(||estimate.map(|v|v/weights)),b,c)
+        .map(|value|value.map(|sample|(sample,MATERIAL_NONCOLLINEAR)))
 }
 fn local_material_source(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,p:Point,
-    model:LocalMaterial,b:&mut Budget,c:&AtomicBool)->Result<Option<Pixel>>{
+    model:LocalMaterial,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,u8)>>{
     if !chart_support(field,chart,p,b,c)?{return Ok(None);}
     let [x,y]=p.map(|v|v.floor()as usize);
     let [a,z]=[p[0]-x as f64,p[1]-y as f64];
-    let mut out=[0.;4];let mut inferred=false;
+    let mut out=[0.;4];let mut inferred=0_u8;
     for (dx,dy,w) in [(0,0,(1.-a)*(1.-z)),(1,0,a*(1.-z)),(0,1,(1.-a)*z),(1,1,a*z)]{
         if w==0.{continue;}
         let xy=[x.saturating_add(dx).min(source.width-1),y.saturating_add(dy).min(source.height-1)];
@@ -395,7 +496,7 @@ fn local_material_source(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'
         inferred|=new;
         for k in 0..4{out[k]+=w*tap[k];}
     }
-    Ok(inferred.then(||straight_material(out)))
+    Ok((inferred!=0).then(||(straight_material(out),inferred)))
 }
 fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<(Option<Pixel>,&'static str)>{
     let same_chart=|owner:&Cell<'_>|owner.region==chart.region&&owner.layer==chart.layer;
@@ -428,7 +529,7 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,b
 
 struct Revealed<'a>{
     region:&'a str,occluder:&'a str,layer:u64,cover:u64,source:Point,
-    generated:Pixel,opacity:f64,pigment:usize,generated_background:bool,background:Option<Pixel>,learned_per_layer:bool,local_material:bool,
+    generated:Pixel,opacity:f64,pigment:usize,generated_background:bool,background:Option<Pixel>,learned_per_layer:bool,local_material:u8,
 }
 impl Revealed<'_>{
     fn receipt(&self,index:usize)->Value{
@@ -438,7 +539,8 @@ impl Revealed<'_>{
             "surfaceOpacity":self.opacity,"pigmentOperationCount":self.pigment,
             "usesGeneratedBackground":self.generated_background,"compositeBackgroundSample":self.background,
             "separatelyConditionedLayerCandidate":self.learned_per_layer,
-            "sourceChartMaterialHypothesis":self.local_material})
+            "sourceChartMaterialHypothesis":self.local_material!=0,
+            "sourceChartNoncollinearHypothesis":(self.local_material&MATERIAL_NONCOLLINEAR)!=0})
     }
 }
 fn inverse_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point)->Point{
@@ -479,13 +581,13 @@ fn signed_alpha(p:Pixel,channels:usize)->f64{
     if channels==4{((p[3]+1.)/2.).clamp(0.,1.)}else{1.}
 }
 fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,posing:&Field<'_>,
-    frame:usize,xy:[usize;2],top:u64,old:Pixel,old_region_present:bool,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool,bool)>{
+    frame:usize,xy:[usize;2],top:u64,old:Pixel,old_region_present:bool,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool,u8)>{
     let [x,y]=xy;
     let point=xy.map(|v|v as f64);
     let mut before=top;
     let mut remaining=1.;
     let mut rgb=[0.;3];
-    let mut unknown=false;let mut local=false;
+    let mut unknown=false;let mut local=0_u8;
     // Do not pay for a full layer catalog on every opaque pixel. This branch
     // runs only below a translucent contribution. It terminates early once
     // actual accumulated visible opacity makes the remaining layers inert.
@@ -498,7 +600,7 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
         let (observed,_)=shaped_source(original,source,pp,cell,b,c)?;
         let known=observed.is_some();
         let (mut sample,continued)=match observed{
-            Some(value)=>(value,false),
+            Some(value)=>(value,0),
             None=>unresolved_material(source,completion,original,cell,pp,frame,xy,model,b,c).map(|(value,_,local)|(value,local))?,
         };
         if let Some(pigment)=cell.pigment{b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
@@ -512,9 +614,9 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
     if remaining>0.{
         let (fill,continued)=if old_region_present{
             unresolved_canvas(source,completion,original,frame,xy,model,b,c)?
-        }else{(old,false)};
+        }else{(old,0)};
         let a=signed_alpha(fill,source.channels);
-        unknown|=old_region_present&&a>0.;local|=continued&&a>0.;
+        unknown|=old_region_present&&a>0.;if a>0.{local|=continued;}
         for k in 0..3{rgb[k]+=remaining*a*fill[k];}
         remaining*=1.-a;
     }
@@ -527,32 +629,32 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
 
 fn unresolved_material(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,cell:&Cell<'_>,
     p:Point,frame:usize,xy:[usize;2],model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)
-    ->Result<(Pixel,bool,bool)>{
+    ->Result<(Pixel,bool,u8)>{
     // Do not replace an explicitly enrolled independent learned bank.
     if completion.layers.is_empty(){
         if let Some(model)=model{
-            if let Some(candidate)=local_material_source(original,source,Some(cell),p,model,b,c)?{
-                return Ok((candidate,false,true));
+            if let Some((candidate,method))=local_material_source(original,source,Some(cell),p,model,b,c)?{
+                return Ok((candidate,false,method));
             }
         }
     }
-    completion.layer(cell,frame,xy[0],xy[1],b,c).map(|(value,learned)|(value,learned,false))
+    completion.layer(cell,frame,xy[0],xy[1],b,c).map(|(value,learned)|(value,learned,0))
 }
 
 fn unresolved_canvas(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,
-    frame:usize,xy:[usize;2],model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
+    frame:usize,xy:[usize;2],model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,u8)>{
     if completion.layers.is_empty(){
         if let Some(model)=model{
-            if let Some(candidate)=local_material_source(original,source,None,xy.map(|v|v as f64),model,b,c)?{
-                return Ok((candidate,true));
+            if let Some((candidate,method))=local_material_source(original,source,None,xy.map(|v|v as f64),model,b,c)?{
+                return Ok((candidate,method));
             }
         }
     }
-    Ok((completion.pixel(frame,xy[0],xy[1])?,false))
+    Ok((completion.pixel(frame,xy[0],xy[1])?,0))
 }
 
 fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a>,posing:&Field<'a>,
-    frame:usize,x:usize,y:usize,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,&'static str,Option<Revealed<'a>>,bool)>{
+    frame:usize,x:usize,y:usize,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,&'static str,Option<Revealed<'a>>,u8)>{
     b.charge(96,c)?;
     let p=[x as f64,y as f64];
     let old=source.pixel(0,x,y)?;
@@ -561,7 +663,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
         return if old_region.is_some(){
             let (fill,local)=unresolved_canvas(source,completion,original,frame,[x,y],model,b,c)?;
             Ok((fill,"newly-uncovered-original-foreground",None,local))
-        }else{Ok((old,"",None,false))};
+        }else{Ok((old,"",None,0))};
     };
     let pp=inverse_coordinate(cell,bary,p);
     let same=if let Some((previous,_))=old_region{
@@ -569,18 +671,18 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
             exact_same_material_at(previous,cell,p,b,c)?
     }else{false};
     if same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
-        &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None,false));}
+        &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None,0));}
     if same&&unchanged_ray(original,posing,p,old_region,Some((cell,bary)),b,c)?{
-        return Ok((old,"",None,false));
+        return Ok((old,"",None,0));
     }
     let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
         &&(signed_alpha(old,source.channels)==1.||original.visible_under(p,Some(cell.layer),b,c)?.is_none());
     let (paint,mut reason)=if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
-    let mut reveal=None;let mut local=false;
+    let mut reveal=None;let mut local=0_u8;
     let mut painted=if let Some(value)=paint{value}else{
         let (generated,learned_per_layer,continued)=unresolved_material(source,completion,original,cell,pp,frame,[x,y],model,b,c)?;
         local=continued;
-        if continued{reason="source-chart-material-hypothesis";}
+        if continued!=0{reason="source-chart-material-hypothesis";}
         if let Some((cover,_))=original.visible_under(pp,None,b,c)?{
             if cover.region!=cell.region&&cover.layer>cell.layer&&cover.opacity==1.{
                 let base=[pp[0].floor() as usize,pp[1].floor() as usize];
@@ -605,7 +707,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
         painted=pigment.apply(painted)?;
     }
     let alpha=cell.opacity*signed_alpha(painted,source.channels);
-    if alpha==0.{reveal=None;reason="";local=false;}
+    if alpha==0.{reveal=None;reason="";local=0;}
     if alpha==1.{painted[3]=1.;return Ok((painted,reason,reveal,local));}
     let (back,inferred_back,local_back)=backdrop(source,completion,original,posing,frame,[x,y],cell.layer,old,old_region.is_some(),model,b,c)?;
     if let Some(reveal)=&mut reveal{
@@ -617,7 +719,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
     if oa!=0.{for k in 0..3{output[k]=(alpha*painted[k]+(1.-alpha)*ba*back[k])/oa;}}
     output[3]=2.*oa-1.;
     let reason=if !reason.is_empty(){reason}else if inferred_back{"underlying-layer-not-observed"}else{""};
-    Ok((output,reason,reveal,local||local_back))
+    Ok((output,reason,reveal,local|local_back))
 }
 
 pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -685,12 +787,12 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
             pixel_hash.update(b"asterion-e04-native-planar-frame-f64le/1\0");
             for v in [width,height,channels]{pixel_hash.update(u64::try_from(v)?.to_le_bytes());}
             let mut inferred=0usize;let mut unveiled=0usize;let mut first=None;let mut first_unveiled=None;
-            let mut revealed_count=0usize;let mut source_chart_pixels=0usize;
+            let mut revealed_count=0usize;let mut source_chart_pixels=0usize;let mut noncollinear_pixels=0usize;
             let mut distinguish=BTreeMap::new();
             for y in 0..height{for x in 0..width{
                 let i=y*width+x;
                 let (rgba,reason,reveal,local)=if untouched{
-                    b.charge(24,c)?;(source.pixel(0,x,y)?,"",None,false)
+                    b.charge(24,c)?;(source.pixel(0,x,y)?,"",None,0)
                 }else{composite(&source,&completion,&original,&posing,f,x,y,local_material,b,c)?};
                 let allowed=editable[i].as_bool().ok_or("E_BINDING: typed original-pixel authority")?;
                 let rgba=if allowed{rgba}else{
@@ -700,7 +802,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                     }
                     before
                 };
-                if allowed&&local{source_chart_pixels+=1;}
+                if allowed&&local!=0{source_chart_pixels+=1;if local&MATERIAL_NONCOLLINEAR!=0{noncollinear_pixels+=1;}}
                 if allowed&&!reason.is_empty(){
                     inferred+=1;
                     if first.is_none(){first=Some((i,reason));}
@@ -734,7 +836,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "firstRevealedMaterial":first_revealed,"revealedMaterialWitnesses":witnesses,"newlyRevealedMaterialPixels":revealed_count,
                 "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1",
                 "separatelyConditionedLayerCandidates":completion.layers.len(),
-                "sourceChartMaterialHypothesisPixels":source_chart_pixels,
+                "sourceChartMaterialHypothesisPixels":source_chart_pixels,"sourceChartNoncollinearHypothesisPixels":noncollinear_pixels,
                 "learnedLayerCandidatesAreTaskLocal":true}))
         })?;
         let n=crate::native_program::value_bytes(&summary,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -838,6 +940,56 @@ mod future_indexed_artwork_raster_fixtures{
         for p in [[2.,2.],[2.5,2.],[3.,2.]]{assert!(chart_support(&original,Some(chart),p,&mut b,&c).unwrap());}
         assert!(!chart_step(&original,chart,[2.,2.],[3.,2.],&mut b,&c).unwrap());
         assert!(chart_step(&original,chart,[1.,2.],[2.,2.],&mut b,&c).unwrap());
+    }
+
+    #[test]
+    fn native_noncollinear_visible_backing_recovers_a_real_reveal_with_no_opposing_chord(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<25);
+        let width=9;let plane=width*width;
+        let center=[4usize,4usize];let center_index=center[1]*width+center[0];
+        let witness=[[2,3],[7,3],[4,7],[1,5],[5,1],[6,6]];
+        let original_color=|[x,y]:[usize;2]|[0.125+(x as f64-4.)/32.,-0.25+(y as f64-4.)/32.,0.5,1.];
+        let cell=|region,layer,points|json!({"region":region,"layer":layer,"points":points,"original":points,
+            "opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let base=cell("native silk",1,[[-2.,-2.],[20.,-2.],[-2.,20.]]);
+        let mut original=vec![base.clone()];let mut posed=vec![base];
+        let mut source=vec![[1.,-1.,-1.,1.];plane];
+        for y in 0..width{for x in 0..width{
+            let xy=[x,y];
+            if witness.contains(&xy){
+                source[y*width+x]=original_color(xy);
+            }else{
+                let [x,y]=xy.map(|v|v as f64);
+                let covered=cell("independent foreground",2,[[x-0.25,y-0.25],[x+0.5,y-0.25],[x-0.25,y+0.5]]);
+                if xy!=center{posed.push(covered.clone());}
+                original.push(covered);
+            }
+        }}
+        let make=|pixels:&[Pixel]|(0..4).flat_map(|k|pixels.iter().map(move |p|p[k])).collect::<Vec<_>>();
+        let mut input=json!({"source":{"pixels":{"shape":[1,4,width,width],"values":make(&source)},"locality":{"editable":vec![true;plane]}},
+            "completion":{"shape":[1,4,1,width,width],"values":make(&vec![[-1.,-1.,1.,1.];plane])},
+            "originalCells":original,"frames":[posed],"origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":width,"width":width,
+            "maximumFrames":1,"maximumCells":100,"minimumArea":0.01,
+            "sourceChartMaterialContinuation":{"schema":"asterion.native-planar-source-chart-continuation/1",
+                "radiusPx":3,"maximumPremultipliedDisagreement":0.001}});
+        let out=render(&program,&input,&mut b,&c).unwrap();
+        for (k,v) in original_color(center).into_iter().enumerate(){
+            assert!((out["media"]["values"][k*plane+center_index].as_f64().unwrap()-v).abs()<1e-14);
+        }
+        let receipt=&out["inspection"];
+        assert_eq!(receipt["sourceChartNoncollinearHypothesisPixels"],1);
+        assert_eq!(receipt["firstRevealedMaterial"]["sourceChartNoncollinearHypothesis"],true);
+        assert_eq!(receipt["completionIsCanonicalObservation"],false);
+        // A contradictory observed anchor cannot be ignored to find a
+        // superficially coherent pair. The existing scene candidate remains
+        // strictly inferred and never enters the material anchor fit.
+        let [x,y]=witness[0];
+        source[y*width+x][2]=-0.5;
+        input["source"]["pixels"]["values"]=json!(make(&source));
+        let bad=render(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(bad["inspection"]["sourceChartNoncollinearHypothesisPixels"],0);
+        assert_eq!(bad["media"]["values"][2*plane+center_index],1.);
     }
 
     #[test]
