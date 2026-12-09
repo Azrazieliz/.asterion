@@ -296,6 +296,12 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     if request["prepareEditableAttachedBody"]==true&&(!attach||attachment.is_none_or(|v|v["editableBody"].is_null())){
         return Err("E_SCOPE: editable reconstructed body requires the actual enrolled anatomy, source charts and display grant".into());
     }
+    let editable_rest_inputs=&request["retainedBodyAttachment"]["editableRestAppearance"];
+    let editable_rest_requested=request["prepareEditableAttachedBody"]==true&&request["verifyAttachedBodyMaterial"]!=true
+        &&attachment.is_some_and(|v|!v["editableBody"]["restAppearance"].is_null());
+    if editable_rest_requested==editable_rest_inputs.is_null(){
+        return Err("E_SCOPE: editable diffuse uses separately enrolled exact same-state originals, not caller pixels".into());
+    }
     let prior=request["includePriorHiddenCompletions"]==true;
     let retained_prior=&request["retainedBodyAttachment"]["priorHiddenCompletions"];
     if prior&&(!attach||attachment.is_none_or(|v|v["priorHiddenCompletions"].is_null())||retained_prior.is_null())||

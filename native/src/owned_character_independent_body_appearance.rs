@@ -1034,6 +1034,36 @@ fn prior_attached_pins<'a>(request:&'a Value,grant:&'a Value,b:&mut Budget,c:&At
     }
     Ok(pins)
 }
+pub(super) fn fit_editable_rest(assembled:&Value,request:&Value,grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let p=&grant["editableBody"]["restAppearance"];
+        let scope=&request["retainedBodyAttachment"]["editableRestAppearance"];
+        let body=&assembled["nativeBody"];
+        if p["schema"]!="asterion.character-direct-measured-bare-body-appearance-policy/1"||scope.is_null()||
+            !scope["retainedField"].is_null(){
+            return Err("E_SCOPE: actual separate editable-body rest diffuse fit with withheld same-state originals".into());
+        }
+        let occupied=prior_attached_pins(request,grant,b,c)?;
+        let n=crate::native_program::value_bytes(scope,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let policy_bytes=crate::native_program::value_bytes(p,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(n.checked_add(policy_bytes).and_then(|v|v.checked_add(4096))
+            .ok_or("E_LIMIT: real editable body RGB-D acquisition workset")?)?;
+        let body_scope=json!({"maximumSourceVertices":grant["geometry"]["maximumSourceVertices"],
+            "maximumSourceFaces":grant["geometry"]["maximumSourceFaces"],"retainedAppearance":p});
+        let bound=json!({"frame":request["frame"],"component":request["component"],"fitIndependentBodyAppearance":true,
+            "bodyAppearanceBinding":scope});
+        let mut result=fit_direct(body,&bound,&body_scope,grant,&occupied,positive(&p["minimumAxialDepthMetres"])?,b,c)?;
+        if let Some(field)=result.pointer_mut("/retainedFieldCandidate/payload"){
+            let body_digest=super::body_rig::body_geometry_digest(body,b,c)?;
+            if field["bodyGeometryDigest"]!=body_digest{return Err("E_INTEGRITY: editable appearance moved fitted anatomy".into());}
+            field["captureProvenance"]["attachedSourceCorrespondenceDigest"]=
+                json!(super::independent_body::editable_attachment_digest(assembled,b,c)?);
+            field["retainedFieldDigest"]=json!(field_digest(field,b,c)?);
+        }
+        Ok(result)
+    })
+}
+
 fn retained_controls<'a>(row:&'a Value,source:usize,degree:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Chart<'a>>>{
     if row["controls"].is_null(){return Ok(None);}
     let status=row["state"].as_str().filter(|v|*v=="independently-supported-nonuniform-diffuse-chart")
@@ -1739,6 +1769,33 @@ mod tests{
         let reopened=run(&body,&fresh_input,&fresh_policy,&membership).unwrap();
         assert_eq!(reopened["state"],"independently-verified-retained-body-diffuse-surface");
     }
+    #[test]
+    fn editable_rest_material_fits_actual_separate_originals_without_a_rig()->Result<()>{
+        let (body,mut request,scope,mut grant)=directly_observed_fixture(false);
+        let mut policy=scope["retainedAppearance"].clone();
+        policy["minimumAxialDepthMetres"]=json!(0.01);
+        grant["evidenceRoot"]=json!("retained-original-body");
+        grant["geometry"]=json!({"maximumSourceVertices":32,"maximumSourceFaces":32});
+        grant["editableBody"]=json!({"restAppearance":policy});
+        let originals=request["bodyAppearanceBinding"].take();
+        let geometry_source="a".repeat(64);let inference_source="b".repeat(64);
+        request["retainedBodyAttachment"]=json!({"candidate":{"originalCapturePins":["measured-geometry-original"]},
+            "editableRestAppearance":originals});
+        let body=json!({"nativeBody":body,"retainedMeasuredBodySource":{"candidateDigest":geometry_source},
+            "inferredPatchSource":{"sourceChartDigest":inference_source},"sourceMaps":[]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let actual=fit_editable_rest(&body,&request,&grant,&mut b,&c)?;
+        let field=&actual["retainedFieldCandidate"]["payload"];
+        assert_eq!(field["captureProvenance"]["attachedSourceCorrespondenceDigest"],
+            super::super::independent_body::editable_attachment_digest(&body,&mut b,&c)?);
+        assert!(actual["supportedBodyFaces"].as_u64().unwrap_or(0)>0);
+        assert!(request["retainedBodyAttachment"]["rigPoseReadback"].is_null());
+        let overlap=request["retainedBodyAttachment"]["editableRestAppearance"]["captures"][0]["nativeDepth"]["sha256"].clone();
+        request["retainedBodyAttachment"]["candidate"]["originalCapturePins"]=json!([overlap]);
+        assert!(fit_editable_rest(&body,&request,&grant,&mut b,&c).is_err());
+        Ok(())
+    }
+
     #[test]
     fn contradictory_heldout_bare_original_never_publishes_any_claimed_direct_appearance(){
         let (body,request,scope,membership)=directly_observed_fixture(true);

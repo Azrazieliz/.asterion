@@ -43,6 +43,19 @@ fn accepted_body_paint(field:&Value,row:&Value,b:&mut Budget,c:&AtomicBool)->Res
         error:row["maximumSubtriangleCoefficientError"].as_f64().unwrap_or(0.),
         independent_residual:Some(residual(&row["maximumVerifiedChannelResidual"])?)}))
 }
+fn accepted_rest_paint(field:&Value,row:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Paint>>{
+    if row["controls"].is_null(){return Ok(None);}
+    if row["state"]!="independently-supported-nonuniform-diffuse-chart"||
+        field["schema"]!="asterion.character-depth-diffuse-texture-field/1"||field["colorSpace"]!="linear-srgb"||
+        count(&row["fitIndependentViews"])?<2||count(&row["heldoutIndependentViews"])?==0{
+        return Err("E_EVIDENCE: editable rest material requires actual disjoint fitted and held-out original color views".into());
+    }
+    let degree=size(&field["degree"])?;
+    let controls=vector_bank(&row["controls"],chart_count(degree)?,b,c)?;
+    Ok(Some(Paint{degree,controls,authority:"directly-reobserved-editable-rest-diffuse",error:0.,
+        independent_residual:Some(residual(&row["maximumHeldoutChannelResidualWithUncertainty"])?) }))
+}
+
 fn patch_paint(patch:&Value,face:usize,source:[usize;3],weights:Weights,maximum:f64,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<Paint>>{
     if let Some(field)=patch.get("hiddenTexture").filter(|v|!v.is_null()){
@@ -139,6 +152,25 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
             Some(material["posedMaterialComponents"].as_array().filter(|v|v.len()==source.len())
                 .ok_or("E_BINDING: complete accepted body paint incidence")?)
         };
+        let rest=&assembled["editableRestMaterial"]["retainedFieldCandidate"]["payload"];
+        let mut rest_bindings=BTreeMap::new();
+        if !rest.is_null(){
+            if posed.is_some()||rest["schema"]!="asterion.character-retained-body-diffuse-field/1"||
+                rest["bodyGeometryDigest"]!=geom||rest["frame"]!=native["frame"]||
+                rest["characterForm"]!=native["characterForm"]||rest["registeredStateSha256"]!=native["registeredPoseSha256"]||
+                rest["bareConfigurationSha256"]!=native["bareConfigurationSha256"]||
+                rest["captureProvenance"]["attachedSourceCorrespondenceDigest"]!=correspondence||
+                super::super::independent_body_appearance::field_digest(rest,b,c)?!=rest["retainedFieldDigest"].as_str().unwrap_or(""){
+                return Err("E_BINDING: direct same-state editable material must bind exact original body geometry and face lineage".into());
+            }
+            for row in rest["bindings"].as_array().ok_or("E_BINDING: actual direct editable material face bindings")?{
+                b.charge(32,c)?;b.reserve(128)?;
+                let k=(row["targetComponent"].as_str().ok_or("E_BINDING: actual editable material destination")?,count(&row["targetTriangle"])?);
+                if rest_bindings.insert(k,count(&row["sourceTriangle"])?).is_some(){
+                    return Err("E_BINDING: duplicate direct editable native face assignment".into());
+                }
+            }
+        }
         let resident=crate::native_program::value_bytes(native,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(resident.checked_add(8192).ok_or("E_LIMIT: native reconstructed body materialization")?)?;
         let mut asset=native.clone();
@@ -146,6 +178,7 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
             "linearRGB":[0.5,0.5,0.5]}})];
         let mut requirements=Vec::new();let mut regions=Vec::new();let mut all=Vec::new();
         let(mut observed,mut inferred,mut unresolved)=(0usize,0usize,0usize);
+        let mut global_face=0usize;
         for (part_index,(part,map)) in source.iter().zip(maps).enumerate(){
             let name=part["id"].as_str().ok_or("E_BINDING: exact editable body part identity")?;
             if map["component"]!=name{return Err("E_BINDING: exact parallel editable body part identity".into());}
@@ -194,6 +227,17 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
                     if field["component"]!=name||rows[f]["face"]!=json!(f){return Err("E_BINDING: actual accepted material face identity".into());}
                     paint=accepted_body_paint(field,&rows[f],b,c)?;
                 }
+                if !rest.is_null(){
+                    let field=&rest["texture"];
+                    let row=field["charts"].as_array().and_then(|v|v.get(global_face))
+                        .ok_or("E_BINDING: exact measured native rest texture incidence")?;
+                    if row["face"]!=json!(global_face)||
+                        rest_bindings.remove(&(name,f))!=(!row["controls"].is_null()).then_some(global_face){
+                        return Err("E_BINDING: editable body cannot misassign independently observed rest diffuse".into());
+                    }
+                    paint=accepted_rest_paint(field,row,b,c)?;
+                }
+                global_face=global_face.checked_add(1).ok_or("E_LIMIT: actual editable body face count")?;
                 if paint.is_none(){
                     if let Some(patch)=patch{paint=patch_paint(patch,original,corner_ids,weights,maximum,b,c)?;}
                 }
@@ -257,6 +301,9 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
             if !actionable.is_empty(){regions.push(json!({"component":name,"faceLabels":actionable}));}
             all.push(json!({"component":name,"faces":evidence,"protectedVertices":fixed}));
         }
+        if !rest_bindings.is_empty()||!rest.is_null()&&rest["texture"]["charts"].as_array().is_none_or(|v|v.len()!=global_face){
+            return Err("E_BINDING: every actual direct editable body chart must bind one native face exactly".into());
+        }
         asset["lengthUnit"]=json!("m");asset["joints"]=json!([]);asset["materials"]=Value::Array(materials);
         asset["surfaceConstruction"]=json!({"components":requirements});
         let mut result=json!({"schema":SOURCE_SCHEMA,"state":"editable-original-bound-inferred-native-body",
@@ -266,7 +313,10 @@ pub(super) fn build(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Va
              "inferredEditRegions":regions,"editGrant":{"maximumEditDisplacementMetres":displacement,"maximumEditPairChecks":pairs},
             "appearanceCoverage":{"independentlySupportedFaces":observed,
                 "inferredDiffuseFaces":inferred,"unresolvedFaces":unresolved,
-                "unknownFacesUseDiagnosticAppearanceOnly":unresolved>0},
+                 "unknownFacesUseDiagnosticAppearanceOnly":unresolved>0},
+            "restDiffuseAuthority":if rest.is_null(){Value::Null}else{json!({"retainedFieldDigest":rest["retainedFieldDigest"],
+                "sourceEvidenceRoot":rest["evidenceRoot"],"originalCapturePins":rest["captureProvenance"]["previousBareBodyVerificationPins"],
+                "rigDependent":false,"heldoutUsedForFitting":false})},
             "rigState":"not-substituted-by-editable-frozen-body","claimsWholeBodyCoverage":false,"canonicalMutation":false,
             "receiverTrainingRequired":false,"empiricalAcceptance":"pending"});
         result["editableDigest"]=json!(super::super::body_rig::digest("K01-editable-reconstructed-body/v1",&result,b,c)?);

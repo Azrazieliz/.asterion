@@ -241,6 +241,20 @@ def prepare_attached_body_appearance(raw,attachment,authorized,occupied,occupied
     return {"schema":schema,"rest":rp,"heldoutPose":pp},{"rest":rs,"heldoutPose":ps}
 
 
+def editable_rest_appearance_functions(policy,sources):
+    readers=body_appearance_functions(policy,sources)
+    names={name:"completion.editable-rest-appearance."+name for name in readers}
+    def rewrite(value):
+        if isinstance(value,str):
+            return names.get(value,value)
+        if isinstance(value,list):
+            return [rewrite(item) for item in value]
+        if isinstance(value,dict):
+            return {key:rewrite(item) for key,item in value.items()}
+        return value
+    return {names[name]:rewrite(body) for name,body in readers.items()},names["hull.body-appearance.all"]
+
+
 def attached_body_appearance_functions(policy,sources):
     """Keep independently enrolled rest, posed and hidden-patch readers distinct."""
     functions={}

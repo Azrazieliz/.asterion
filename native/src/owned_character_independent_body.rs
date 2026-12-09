@@ -1286,6 +1286,10 @@ fn attached_body_samples(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usiz
     Ok(Value::Array(result))
 }
 
+pub(super) fn editable_attachment_digest(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    attached_rig::original_attachment_digest(source,b,c)
+}
+
 pub(super) fn edit_hidden_completion(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     editable_completion::edit(request,policy,b,c)
 }
@@ -1486,6 +1490,11 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             assembled["combinedMaterialAndRig"]=material;
         }
         if request["prepareEditableAttachedBody"]==true{
+            if request["verifyAttachedBodyMaterial"]!=true&&!grant["editableBody"]["restAppearance"].is_null(){
+                let observed=super::independent_body_appearance::fit_editable_rest(&assembled,request,grant,b,c)?;
+                b.reserve(crate::native_program::value_bytes(&observed,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                assembled["editableRestMaterial"]=observed;
+            }
             let editable=b.with_live_scope(|b|{
                 editable_completion::build(&assembled,&pieces,&patches,&grant["editableBody"],b,c)
             })?;

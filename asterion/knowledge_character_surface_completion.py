@@ -2,12 +2,13 @@
 from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Require, T, V, Z,
     fail, finite, ordinary_contract)
 from .knowledge_character_hidden_texture import hidden_texture_functions, prepare_hidden_texture
-from .knowledge_character_body_appearance import prepare_attached_body_appearance, attached_body_appearance_functions
+from .knowledge_character_body_appearance import (prepare_attached_body_appearance, attached_body_appearance_functions,
+    prepare_direct_body_appearance, editable_rest_appearance_functions)
 from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None, prior_completions=None, attached_material=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None, prior_completions=None, attached_material=None, editable_rest=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -224,6 +225,12 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         readers,entries=attached_body_appearance_functions(policy["bodyAttachment"]["materialReplay"],attached_material)
         functions.update(readers)
         material_records=R(rest=Call(entries["rest"],request),heldoutPose=Call(entries["heldoutPose"],request))
+    editable_rest_records=C(None)
+    if editable_rest is not None:
+        readers,entry=editable_rest_appearance_functions(policy["bodyAttachment"]["editableBody"]["restAppearance"],editable_rest)
+        functions.update(readers)
+        editable_rest_records=T(Both(Q("eq",G(request,"/prepareEditableAttachedBody",C(False)),C(True)),
+            Q("eq",material_requested,C(False))),Call(entry,request),C(None))
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -244,6 +251,7 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             ("exactBody",Require(Q("eq",{"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":candidate},
                 C(scope["candidateDigest"])),candidate,"exact-original-measured-body-candidate-bytes")),
         ],R(component=C(scope["component"]),evidenceRoot=C(scope["evidenceRoot"]),candidate=V("exactBody"),
+            editableRestAppearance=editable_rest_records,
             materialReplay=T(material_requested,Require(C(attached_material is not None),material_records,
                 "enrolled-composed-rest-and-independent-posed-material-originals"),C(None)),
             priorHiddenCompletions=T(prior_completions_requested,Require(C(prior_completions is not None),prior_completion_records,
@@ -586,6 +594,7 @@ def install_surface_completion(assembly, character, authorized):
     combined_handles=None
     prior_completion_handles=None
     attached_material_handles=None
+    editable_rest_handles=None
     attachment=source.get("bodyAttachment")
     if attachment is not None:
         schema="asterion.character-hidden-body-attachment-policy/1"
@@ -624,7 +633,7 @@ def install_surface_completion(assembly, character, authorized):
         policy["bodyAttachment"]["geometry"]=bounded
         editable=attachment.get("editableBody")
         if editable is not None:
-            if not isinstance(editable,dict) or set(editable)!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres","maximumEditDisplacementMetres"} or (
+            if not isinstance(editable,dict) or set(editable)-{"restAppearance"}!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres","maximumEditDisplacementMetres"} or (
                     editable["schema"]!="asterion.character-editable-inferred-body-policy/1"):
                 fail("invalid_character_editable_reconstruction","Bound the original-bound editable anatomy and native color transfer")
             tolerance=finite(editable["maximumChartProjectionChannelError"])
@@ -876,5 +885,36 @@ def install_surface_completion(assembly, character, authorized):
                 policy["bodyAttachment"]["materialReplay"]=material
         elif attachment.get("materialReplay") is not None:
             fail("unscoped_character_attached_body_material","Independent posed material replay requires actual combined native rig verification")
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles,prior_completion_handles,attached_material_handles),
+        if editable is not None and editable.get("restAppearance") is not None:
+            raw=editable["restAppearance"]
+            if not isinstance(raw,dict) or raw.get("schema")!="asterion.character-direct-measured-bare-body-appearance-policy/1":
+                fail("unscoped_character_editable_reconstruction","Editable rest material uses its own acquired same-pose bare-body fit and held-out originals")
+            occupied=set(evidence)|completion_roots|{root,occlusion["evidenceRoot"],occlusion["originalDepthRoot"],occlusion["sha256"]}
+            taken_handles=set()
+            def collect(record):
+                if isinstance(record,dict):
+                    if all(key in record for key in required):
+                        taken_handles.add(tuple(record[k] for k in required))
+                    for key,value in record.items():
+                        if key in ("evidenceRoot","sourceRoot","sourceWork","sha256","sourceMediaSha256","fitFieldEvidenceRoot","retainedFieldRoot"):
+                            if isinstance(value,str):
+                                occupied.add(value)
+                        elif isinstance(value,(dict,list)):
+                            collect(value)
+                elif isinstance(record,list):
+                    for row in record:
+                        collect(row)
+            collect({**policy,"witnessHandles":list(witnesses.values()),"bodyHandles":[item for item in (
+                body_handle,prior_handle,capture,texture_captures,pose_handle,collar_handles,combined_handles,
+                prior_completion_handles,attached_material_handles) if item is not None]})
+            spec,editable_rest_handles=prepare_direct_body_appearance(raw,policy["bodyAttachment"],authorized,occupied)
+            for view in editable_rest_handles["captures"]:
+                for lane in ("witness","color","depth"):
+                    key=tuple(view[lane][field] for field in required)
+                    if key in taken_handles:
+                        fail("unscoped_character_editable_reconstruction","Editable diffuse must read separately enrolled original records and raw channels")
+                    taken_handles.add(key)
+            spec["minimumAxialDepthMetres"]=occlusion["minimumAxialDepthMetres"]
+            policy["bodyAttachment"]["editableBody"]["restAppearance"]=spec
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles,prior_completion_handles,attached_material_handles,editable_rest_handles),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))
