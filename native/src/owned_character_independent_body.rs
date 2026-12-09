@@ -162,7 +162,9 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],maximum_rational_error:f64,pai
     let mesh=&evidence["geometry"];
     let triangles=mesh["triangles"].as_array().ok_or("E_BINDING: exact partial chart triangles")?;
     if evidence["state"]!="exact-partially-overlapping-measured-surface"||maps.len()!=triangles.len()||triangles.is_empty()
-        ||stages.iter().any(|p|evidence["originalRegionSeed"]!=p["priorEquippedRegionSeedFace"]||mesh["frame"]!=p["geometry"]["frame"]){
+        ||stages.iter().any(|p|evidence["originalRegionSeed"]!=p["priorEquippedRegionSeedFace"]||
+            evidence.get("originalRegionKey").unwrap_or(&evidence["originalRegionSeed"])!=
+                p.get("priorEquippedRegionKey").unwrap_or(&p["priorEquippedRegionSeedFace"])||mesh["frame"]!=p["geometry"]["frame"]){
         return Err("E_BINDING: exact registered merged Character chart identity".into());
     }
     let position=|geometry:&Value,index:&Value|->Result<Point>{
@@ -609,6 +611,8 @@ fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,maximum_rational_e
                 b.reserve(1024)?;
                 source.bare_patch_incidence=Some(json!({"primaryPatch":primary,"alternateChartAndPatch":alternate,
                     "sourceFitPair":patch["sourceFitPair"],"sourceFitBareSha256":patch["sourceFitBareSha256"],
+                    "priorEquippedRegionKey":patch.get("priorEquippedRegionKey").unwrap_or(&patch["priorEquippedRegionSeedFace"]),
+                    "priorEquippedMeasuredSubregion":patch["priorEquippedMeasuredSubregion"],
                     "exactSupportReconciliationInMeasuredBareCounterpart":reconciliation_ids.get(&(primary,alternate)),
                     "crossVerifiedNearSupportInMeasuredBareCounterpart":cross_verified_ids.get(&(primary,alternate))}));
             }

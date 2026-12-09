@@ -1,6 +1,6 @@
 //! Bounded reciprocal comparison of already heldout-checked bare patches
 //! against both original fitting views. No averaging, alignment or near weld.
-use super::{count,inverse_camera,observe,positive,size,unproject,BareRays,ExactPatch,Face,FitCheck,Interval,Mesh,Pair,Point,Settings};
+use super::{count,inverse_camera,observe,positive,size,unproject,BareRays,ExactPatch,Face,FitCheck,Interval,Mesh,Pair,Point,RegionMap,Settings};
 use crate::{native_geometry::orientation_2d,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
@@ -21,10 +21,10 @@ impl Limits {
 }
 pub(super) struct Context<'a,'p>{
     pub(super) limits:&'a Limits,pub(super) settings:&'a Settings,pub(super) pairs:&'a [Pair<'p>],
-    pub(super) clouds:&'a [BareRays],pub(super) regions:&'a [Option<usize>],pub(super) near:f64,pub(super) band:usize,
+    pub(super) clouds:&'a [BareRays],pub(super) regions:&'a RegionMap,pub(super) near:f64,pub(super) band:usize,
 }
 
-fn mesh(proof:&ExactPatch<'_>,patch:&Value,pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usize>],settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
+fn mesh(proof:&ExactPatch<'_>,patch:&Value,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
     let Some(rows)=patch["actualSourceVertexRays"].as_array().filter(|v|v.len()==proof.positions.len())else{return Ok(None);};
     b.reserve(u64::try_from(rows.len())?.checked_mul(192)
         .and_then(|v|v.checked_add(u64::try_from(proof.oriented.len()).ok()?.checked_mul(192)?))
@@ -37,7 +37,12 @@ fn mesh(proof:&ExactPatch<'_>,patch:&Value,pair:&Pair<'_>,cloud:&BareRays,region
         let uncertainty=positive(&row["worldCoordinateL1UncertaintyMetres"])?;
         let Some(ray)=cloud.get(&pixel)else{return Ok(None);};
         let depth=super::super::tuple::<2>(&row["bareFirstHitAxialMetres"])?;
-        if depth!=ray.bare||regions.get(ray.source_face).copied().flatten()!=Some(proof.region){return Ok(None);}
+        b.charge(regions.lookup_work(),c)?;
+        if depth!=ray.bare||regions.resolve(ray)!=Some(proof.region)||
+            row.get("equippedSourceFace").is_some_and(|v|v.as_u64()!=u64::try_from(ray.source_face).ok())||
+            row.get("equippedSourceSubcell").is_some_and(|v|*v!=json!(ray.source_subcell)){
+            return Ok(None);
+        }
         let Some(expected)=unproject(pair,&inverse,pixel,depth,settings.max_vertex_error)else{return Ok(None);};
         if expected.xyz!=position.map(f64::from_bits)||expected.uncertainty!=uncertainty{return Ok(None);}
         index.insert(position,vertices.len());
@@ -419,7 +424,7 @@ mod tests{
             let depth=if view==0{[0.9997,1.0003]}else{[0.99975,1.00035]};
             (0..48*48).map(|p|{
                 let inside=p%48>=12&&p%48<35&&p/48>=12&&p/48<35;
-                (p,BareRay{source_face:0,bare:if disagree&&view==1&&inside{[0.989,0.99]}else{depth}})
+                (p,BareRay{source_face:0,source_subcell:None,bare:if disagree&&view==1&&inside{[0.989,0.99]}else{depth}})
             }).collect::<BareRays>()
         });
         let s=Settings{primary:"fit-first".into(),alternates:vec!["fit-second".into()],near_support:None,exact_partial_support:false,
@@ -432,7 +437,8 @@ mod tests{
             let one=observed_patch(&pairs[0],&sources[0]);let second=observed_patch(&pairs[1],&sources[1]);
             assert_ne!(one["geometry"]["vertices"],second["geometry"]["vertices"]);
             let a=exact_patch(&one,&mut b,&c).unwrap().unwrap();let z=exact_patch(&second,&mut b,&c).unwrap().unwrap();
-            let context=Context{limits:&limits,settings:&s,pairs:&pairs,clouds:&sources,regions:&[Some(5)],near:0.001,band:8};
+            let region_map=RegionMap{whole:vec![Some(5)],partial:BTreeMap::new(),partial_groups:BTreeMap::new()};
+            let context=Context{limits:&limits,settings:&s,pairs:&pairs,clouds:&sources,regions:&region_map,near:0.001,band:8};
             let mut work=0;
             let evidence=compare(&a,&one,&z,&second,&context,&mut work,&mut b,&c).unwrap();
             let resolved=select_disjoint_observed(&json!([one]),&[json!({"sourceFitPair":"fit-second","sourceFitBareSha256":"b".repeat(64),

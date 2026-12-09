@@ -1,7 +1,7 @@
 //! Measured open bare-body counterpart behind independently identified
 //! equipment. Fit rays create only actually covered cells. Separate held-out
 //! paired originals are re-observed against the emitted first-hit triangles.
-use super::{count,positive,size,BareRays,Pair};
+use super::{count,positive,size,BareRay,BareRays,Pair};
 use super::super::{camera_sign,project,trace_with_uncertainty,Interval,Matrix,Pixel,Point};
 use crate::{native_geometry::{exact_triangle_envelopes,orientation_2d,Bvh},owned_inference::Budget,Result};
 use serde_json::{json,Value};
@@ -102,7 +102,65 @@ fn unproject(pair:&Pair<'_>,inverse:&[[Interval;3];3],pixel:usize,depth:[f64;2],
 #[derive(Clone,Copy)]
 struct Face{vertices:[usize;3],region:usize,complete_fit_cell_depth_bound:f64}
 struct Mesh{vertices:Vec<Backprojected>,faces:Vec<Face>}
-fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usize>],b:&mut Budget,c:&AtomicBool)->Result<Mesh>{
+// Complete qualified parent faces retain their original region seed. Each
+// connected partial element instead receives a separate reconstruction-local
+// key and keeps its actual source face and cell incidence explicitly. This
+// must not allow a ray straddling a child boundary to borrow the parent's role.
+struct RegionMap{
+    whole:Vec<Option<usize>>,
+    partial:BTreeMap<(usize,usize),usize>,
+    partial_groups:BTreeMap<usize,(usize,usize)>, // key -> (group ordinal, real seed face)
+}
+impl RegionMap{
+    fn resolve(&self,ray:&BareRay)->Option<usize>{
+        self.whole.get(ray.source_face).copied().flatten().or_else(||
+            ray.source_subcell.and_then(|cell|self.partial.get(&(ray.source_face,cell)).copied()))
+    }
+    fn lookup_work(&self)->u64{32+u64::from(usize::BITS-self.partial.len().leading_zeros())*24}
+    fn read(regions:&Value,partial:&Value,faces:usize,subdivisions:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        b.reserve(u64::try_from(faces)?.checked_mul(64).ok_or("E_LIMIT: actual accepted equipment-face domain")?)?;
+        let mut map=Self{whole:vec![None;faces],partial:BTreeMap::new(),partial_groups:BTreeMap::new()};
+        for region in regions.as_array().ok_or("E_INTEGRITY: actual verified equipment region incidence")?{
+            if region["hypothesis"]!="separable-equipment"{continue;}
+            let key=count(&region["regionSeedSourceFace"])?;
+            if key>=faces{return Err("E_BINDING: original equipment region seed is not a source face".into());}
+            for face in region["sourceFaceIndices"].as_array().ok_or("E_INTEGRITY: original equipped face indices")?{
+                b.charge(16,c)?;
+                let slot=map.whole.get_mut(count(face)?).ok_or("E_INTEGRITY: retained equipment geometry source face")?;
+                if slot.replace(key).is_some(){return Err("E_INTEGRITY: conflicting actual classified equipment regions".into());}
+            }
+        }
+        if partial.is_null(){return Ok(map);}
+        let valid=super::all_subcells(subdivisions).collect::<BTreeSet<_>>();
+        let groups=partial["nativeConnectedSubregions"].as_array().ok_or("E_BINDING: actual separately witnessed partial element groups")?;
+        for (ordinal,group) in groups.iter().enumerate(){
+            b.charge(32,c)?;
+            if group["role"]!="separable-equipment"{continue;}
+            let native=&group["nativeIndependentSurface"];
+            let parents=native["sourceFaces"].as_array().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual equipment child source faces")?;
+            let cells=native["sourceSubcells"].as_array().filter(|v|v.len()==parents.len()).ok_or("E_BINDING: actual equipment child source cells")?;
+            if native["triangles"].as_array().is_none_or(|v|v.len()!=parents.len()){
+                return Err("E_BINDING: qualified partial element topology differs from its source cells".into());
+            }
+            let key=faces.checked_add(ordinal).ok_or("E_LIMIT: actual partial equipment region identity")?;
+            let mut seed=usize::MAX;
+            b.reserve(192)?;
+            for (parent,cell) in parents.iter().zip(cells){
+                b.charge(128,c)?;
+                let face=count(parent)?;let cell=count(cell)?;
+                if face>=faces||map.whole[face].is_some()||!valid.contains(&cell){
+                    return Err("E_BINDING: partial equipment cell must belong to an unresolved original face".into());
+                }
+                b.reserve(160)?;
+                if map.partial.insert((face,cell),key).is_some(){return Err("E_BINDING: conflicting qualified partial equipment cells".into());}
+                seed=seed.min(face);
+            }
+            map.partial_groups.insert(key,(ordinal,seed));
+        }
+        Ok(map)
+    }
+}
+fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b:&mut Budget,c:&AtomicBool)->Result<Mesh>{
     let Some(inverse)=inverse_camera(&pair.matrix)else{return Ok(Mesh{vertices:Vec::new(),faces:Vec::new()});};
     let stride=spec.stride;let mut mesh=Mesh{vertices:Vec::new(),faces:Vec::new()};
     let mut index=BTreeMap::<(usize,usize),usize>::new();
@@ -115,17 +173,17 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usi
         risk.finite()&&risk.hi<=spec.max_edge
     };
     for (&pixel,first) in cloud{
-        b.charge(32,c)?;
+        b.charge(regions.lookup_work(),c)?;
         let x=pixel%pair.width;let y=pixel/pair.width;
-        let Some(region)=regions[first.source_face]else{continue;};
+        let Some(region)=regions.resolve(first)else{continue;};
         if x%stride!=0||y%stride!=0||x+stride>=pair.width||y+stride>=pair.height{continue;}
         let mut complete=true;let mut lo=f64::INFINITY;let mut hi=f64::NEG_INFINITY;
         // A coarser triangle is only proposed if every original pixel in
         // its cell is actually observed at the same independent region. No
         // interpolation across no-return holes, different limbs or unknowns.
         for j in y..=y+stride{for i in x..=x+stride{
-            b.charge(32,c)?;
-            if let Some(row)=cloud.get(&(j*pair.width+i)).filter(|r|regions[r.source_face]==Some(region)){
+            b.charge(regions.lookup_work(),c)?;
+            if let Some(row)=cloud.get(&(j*pair.width+i)).filter(|r|regions.resolve(r)==Some(region)){
                 lo=lo.min(row.bare[0]);hi=hi.max(row.bare[1]);
             }else{complete=false;break;}
         }if !complete{break;}}
@@ -173,7 +231,7 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usi
 }
 #[derive(Default)]
 struct FitCheck{fit_count:usize,heldout_pairs:usize,contradicted:bool,max_fit:f64,max_check:f64}
-fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regions:&[Option<usize>],counts:&mut[FitCheck],
+fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,counts:&mut[FitCheck],
     spec:&Settings,near:f64,band:usize,distributed:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         b.reserve(u64::try_from(mesh.vertices.len())?.checked_mul(96).and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(64)?))
@@ -196,8 +254,8 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
             let mut rows=BTreeMap::<usize,Vec<Pixel<'_>>>::new();
             let baseline=b.live_bytes;
             for (&pixel,row) in cloud.range(start*pair.width..end*pair.width){
-                b.charge(24,c)?;
-                if regions[row.source_face].is_none(){continue;}
+                b.charge(regions.lookup_work(),c)?;
+                if regions.resolve(row).is_none(){continue;}
                 let x=pixel%pair.width;let y=pixel/pair.width;
                 if !rows.contains_key(&y){b.reserve(384)?;}
                 b.reserve(pixel_bytes)?;
@@ -209,7 +267,8 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
                 let Some(hit)=ray.nearest else{continue;};
                 if !hit.outward||hit.axial.hi>=ray.other_lower{continue;}
                 let original=&cloud[&(y*pair.width+ray.x)];
-                if Some(mesh.faces[hit.face].region)!=regions[original.source_face]{continue;}
+                b.charge(regions.lookup_work(),c)?;
+                if Some(mesh.faces[hit.face].region)!=regions.resolve(original){continue;}
                 let observed=Interval::enclosing(ray.depth[0],ray.depth[1]);
                 let difference=hit.axial.sub(observed);
                 if !difference.finite(){continue;}
@@ -326,22 +385,12 @@ fn extract(mesh:&Mesh,counts:&[FitCheck],s:&Settings,frame:&Value,b:&mut Budget,
     Ok(Value::Array(patches))
 }
 
-pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions:&Value,faces:usize,near:f64,band:usize,frame:&Value,
+pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions:&Value,partial:&Value,faces:usize,subdivisions:usize,near:f64,band:usize,frame:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         if pairs.len()!=clouds.len(){return Err("E_INTEGRITY: actual paired capture records and measured rays correspond".into());}
         let primary=pairs.iter().position(|v|!v.heldout&&v.root==s.primary).ok_or("E_EVIDENCE: exact fit source for reconstructed bare body")?;
-        b.reserve(u64::try_from(faces)?.checked_mul(64).ok_or("E_LIMIT: actual accepted equipment-face domain")?)?;
-        let mut mapping=vec![None;faces];
-        for region in regions.as_array().ok_or("E_INTEGRITY: actual verified equipment region incidence")?{
-            if region["hypothesis"]!="separable-equipment"{continue;}
-            let key=count(&region["regionSeedSourceFace"])?;
-            for face in region["sourceFaceIndices"].as_array().ok_or("E_INTEGRITY: original equipped face indices")?{
-                b.charge(16,c)?;
-                let slot=mapping.get_mut(count(face)?).ok_or("E_INTEGRITY: retained equipment geometry source face")?;
-                if slot.replace(key).is_some(){return Err("E_INTEGRITY: conflicting actual classified equipment regions".into());}
-            }
-        }
+        let mapping=RegionMap::read(regions,partial,faces,subdivisions,b,c)?;
         let mut output=construct_chart(s,pairs,clouds,primary,&mapping,near,band,frame,b,c)?;
         if !s.alternates.is_empty(){
             let mut charts=Vec::new();
@@ -362,13 +411,17 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                 output["state"]=json!("independently-supported-editable-open-bare-body-counterpart");
             }
         }
+        b.reserve(768)?;
+        output["actualQualifiedPartialEquipmentRegions"]=json!(mapping.partial_groups.len());
+        output["actualQualifiedPartialEquipmentCells"]=json!(mapping.partial.len());
+        output["unlocalizedRaysCanAuthorizePartialEquipment"]=json!(false);
         Ok(output)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(retained)?;Ok(result)
 }
 
-fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usize,mapping:&[Option<usize>],near:f64,band:usize,frame:&Value,
+fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usize,mapping:&RegionMap,near:f64,band:usize,frame:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
         let fit=&pairs[primary];let mesh=candidates(s,fit,&clouds[primary],mapping,b,c)?;
@@ -396,6 +449,21 @@ fn construct_chart(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],primary:usiz
             b.charge(24,c)?;b.reserve(768)?;
             patch["sourceFitPair"]=json!(fit.root);
             patch["sourceFitBareSha256"]=fit.record["bare"]["nativeDepth"]["sha256"].clone();
+            let key=count(&patch["priorEquippedRegionSeedFace"])?;
+            patch["priorEquippedRegionKey"]=json!(key);
+            if let Some(&(group,seed))=mapping.partial_groups.get(&key){
+                b.reserve(512)?;
+                patch["priorEquippedRegionSeedFace"]=json!(seed);
+                patch["priorEquippedMeasuredSubregion"]=json!({"nativeConnectedSubregionIndex":group,
+                    "actualSeedSourceFace":seed,"reconstructionLocalRegionKey":key});
+            }
+            for ray in patch["actualSourceVertexRays"].as_array_mut().ok_or("E_BINDING: actual measured bare vertex rays")?{
+                b.charge(mapping.lookup_work(),c)?;b.reserve(256)?;
+                let source=clouds[primary].get(&count(&ray["pixelIndex"])?).ok_or("E_BINDING: actual original paired source ray")?;
+                if mapping.resolve(source)!=Some(key){return Err("E_BINDING: reconstructed bare vertex left the exact equipped source domain".into());}
+                ray["equippedSourceFace"]=json!(source.source_face);
+                ray["equippedSourceSubcell"]=json!(source.source_subcell);
+            }
         }
         let mut receipt=json!({"schema":"asterion.character-measured-bare-body-counterpart/1",
             "state":if patches.as_array().is_some_and(|p|!p.is_empty()){"independently-supported-editable-open-bare-body-counterpart"}else{"unresolved-insufficient-independent-bare-first-hits-or-open-topology"},
@@ -495,7 +563,7 @@ fn triangle_separation(a:&Value,z:&Value,gap:f64,triangles:&mut usize,maximum:us
 type MetricPosition=[u64;3];
 type MetricTriangle=[MetricPosition;3];
 struct ExactPatch<'a>{
-    root:&'a str,media:&'a str,frame:&'a str,region:usize,
+    root:&'a str,media:&'a str,frame:&'a str,region:usize,region_seed:usize,
     positions:Vec<MetricPosition>,oriented:Vec<MetricTriangle>,face_ids:BTreeMap<MetricTriangle,usize>,
 }
 fn canonical_triangle(v:MetricTriangle)->MetricTriangle{
@@ -503,8 +571,13 @@ fn canonical_triangle(v:MetricTriangle)->MetricTriangle{
     [v[i],v[(i+1)%3],v[(i+2)%3]]
 }
 fn exact_patch<'a>(patch:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<ExactPatch<'a>>>{
-    let (Some(root),Some(media),Some(frame),Some(region))=(patch["sourceFitPair"].as_str(),patch["sourceFitBareSha256"].as_str(),
+    let (Some(root),Some(media),Some(frame),Some(region_seed))=(patch["sourceFitPair"].as_str(),patch["sourceFitBareSha256"].as_str(),
         patch["geometry"]["frame"].as_str(),patch["priorEquippedRegionSeedFace"].as_u64().and_then(|v|usize::try_from(v).ok()))else{return Ok(None);};
+    let region=patch.get("priorEquippedRegionKey").map(count).transpose()?.unwrap_or(region_seed);
+    if let Some(subregion)=patch.get("priorEquippedMeasuredSubregion"){
+        if count(&subregion["actualSeedSourceFace"])?!=region_seed||
+            count(&subregion["reconstructionLocalRegionKey"])?!=region{return Ok(None);}
+    }else if region!=region_seed{return Ok(None);}
     if root.is_empty()||frame.is_empty()||super::super::digest_pin(&patch["sourceFitBareSha256"]).is_err()
         ||patch["geometry"]["units"]!="m"||patch["geometry"]["closed"]!=false{return Ok(None);}
     let (Some(vertices),Some(triangles),Some(evidence))=(patch["geometry"]["vertices"].as_array(),
@@ -534,7 +607,7 @@ fn exact_patch<'a>(patch:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Option<E
         oriented.push(tri);
     }
     if used.len()!=vertices.len(){return Ok(None);}
-    Ok(Some(ExactPatch{root,media,frame,region,positions,oriented,face_ids}))
+    Ok(Some(ExactPatch{root,media,frame,region,region_seed,positions,oriented,face_ids}))
 }
 fn exact_patch_key(proof:&ExactPatch<'_>,b:&mut Budget,c:&AtomicBool)->Result<String>{
     use sha2::{Digest,Sha256};
@@ -549,7 +622,7 @@ fn exact_patch_key(proof:&ExactPatch<'_>,b:&mut Budget,c:&AtomicBool)->Result<St
     Ok(format!("{:x}",hash.finalize()))
 }
 fn exact_support_correspondence(one:&ExactPatch<'_>,representative:&ExactPatch<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if one.region!=representative.region||one.frame!=representative.frame||one.positions.len()!=representative.positions.len()
+    if one.region!=representative.region||one.region_seed!=representative.region_seed||one.frame!=representative.frame||one.positions.len()!=representative.positions.len()
         ||one.face_ids.len()!=representative.face_ids.len(){return Ok(None);}
     b.reserve(u64::try_from(one.positions.len())?.checked_mul(192)
         .and_then(|v|v.checked_add(u64::try_from(one.oriented.len()).ok()?.checked_mul(192)?))
@@ -671,7 +744,7 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                     planar_pair_checks+=1;
                     if representative[z]!=z||aliases.contains_key(&z){continue;}
                     let Some(second)=&proofs[z]else{continue;};
-                    if first.frame!=second.frame||first.region!=second.region||originals.contains(second.media)||fit_roots.contains(second.root)||
+                    if first.frame!=second.frame||first.region!=second.region||first.region_seed!=second.region_seed||originals.contains(second.media)||fit_roots.contains(second.root)||
                         extent(second,b)?!=same_extent{continue;}
                     let needed=first.oriented.len().checked_mul(first.oriented.len().saturating_sub(1))
                         .and_then(|v|v.checked_add(second.oriented.len().checked_mul(second.oriented.len().saturating_sub(1))?))
@@ -789,7 +862,7 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                     if separated_axis(envelope[current].1,bounds,gap){continue;}
                     if z<fixed||representative[z]!=z||aliases.contains_key(&z){continue 'merges;}
                     let Some(other)=&proofs[z]else{continue 'merges;};
-                    if first.frame!=other.frame||first.region!=other.region||roots.contains(other.root)||originals.contains(other.media){
+                    if first.frame!=other.frame||first.region!=other.region||first.region_seed!=other.region_seed||roots.contains(other.root)||originals.contains(other.media){
                         continue 'merges;
                     }
                     b.reserve(256)?;roots.insert(other.root);originals.insert(other.media);members.insert(z);group.push(z);

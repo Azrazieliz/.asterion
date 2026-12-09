@@ -177,7 +177,7 @@ fn boundary_refinement(first:&ExactPatch<'_>,second:&ExactPatch<'_>,grant:usize,
 
 pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
     threshold:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if threshold==0||first.root==second.root||first.media==second.media||first.frame!=second.frame||first.region!=second.region{
+    if threshold==0||first.root==second.root||first.media==second.media||first.frame!=second.frame||(first.region!=second.region||first.region_seed!=second.region_seed){
         return Ok(None);
     }
     let Some(extent)=first.oriented.len().checked_add(second.oriented.len()).filter(|n|*n<=65536)else{return Ok(None);};
@@ -305,7 +305,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             face_provenance.push(json!(actual));
         }
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","geometry":{"vertices":vertices,"triangles":faces,
-            "frame":first.frame,"units":"m","closed":boundary==0},"originalRegionSeed":first.region,"actualIndependentFaceSources":face_provenance,
+            "frame":first.frame,"units":"m","closed":boundary==0},"originalRegionSeed":first.region_seed,"originalRegionKey":first.region,"actualIndependentFaceSources":face_provenance,
             "exactSharedOrientedFaces":exact_shared,"independentlyRetessellatedPrimaryFaces":refinements,
             "exactJoinedBoundaryEdges":seam_count,
             "originalBoundaryFacesRetessellated":original_seam_refinements,
@@ -328,7 +328,7 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
     if charts.len()<3||threshold==0{return Ok(None);}
     let first=charts[0].0;
     let mut roots=BTreeSet::new();let mut originals=BTreeSet::new();
-    if charts.iter().any(|(p,_)|p.frame!=first.frame||p.region!=first.region||!roots.insert(p.root)||!originals.insert(p.media)){
+    if charts.iter().any(|(p,_)|p.frame!=first.frame||p.region!=first.region||p.region_seed!=first.region_seed||!roots.insert(p.root)||!originals.insert(p.media)){
         return Ok(None);
     }
     let Some(extent)=charts.iter().try_fold(0usize,|sum,(p,_)|sum.checked_add(p.oriented.len())).filter(|&n|n<=65536)
@@ -452,7 +452,7 @@ pub(super) fn stitch_multi(charts:&[(&ExactPatch<'_>,&Value)],threshold:usize,b:
         }
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface",
             "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":boundary==0},
-            "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,
+            "originalRegionSeed":first.region_seed,"originalRegionKey":first.region,"actualIndependentFaceSources":provenance,
             "exactSharedOrientedFaces":shared,"independentlyRetessellatedSourceDomains":refinements,"actualUniqueExtensionFaces":extension,
             "exactJoinedBoundaryEdges":seam_count,
             "boundaryEdges":boundary,"actualSurfacePairsInspected":tested,"actualOrientedSupportProbes":probes,
@@ -578,7 +578,7 @@ pub(super) fn stitch_near(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,
         b.reserve(crate::native_program::value_bytes(witness,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface",
             "geometry":{"vertices":vertices,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
-            "originalRegionSeed":first.region,"actualIndependentFaceSources":map,
+            "originalRegionSeed":first.region_seed,"originalRegionKey":first.region,"actualIndependentFaceSources":map,
             "independentlyNearSupportedReplacementFaces":representative.len(),"actualUniqueExtensionFaces":occupied.len(),
             "registeredReobservedDonorFaces":affected.len(),
             "reciprocalPartialMatch":witness,"boundaryEdges":boundary,"actualSurfacePairsInspected":tested,
@@ -593,7 +593,7 @@ pub(super) fn stitch_near(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,
 /// differently. Keep one actual triangulation; never match index numbers
 /// or invent intersection vertices to make equivalent originals agree.
 pub(super) fn same_planar_domain(first:&ExactPatch<'_>,second:&ExactPatch<'_>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if maximum<2||first.frame!=second.frame||first.region!=second.region||first.root==second.root||first.media==second.media||
+    if maximum<2||first.frame!=second.frame||(first.region!=second.region||first.region_seed!=second.region_seed)||first.root==second.root||first.media==second.media||
         first.face_ids==second.face_ids{return Ok(None);}
     let outcome=b.with_live_scope(|b|->Result<Option<Value>>{
         use std::cmp::Ordering;

@@ -150,7 +150,7 @@ fn conform(polygon:&[usize],points:&[[f64;3]],bounds:&[[Range;3]],vertices:&[Rat
 
 pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
     maximum:usize,projection_tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if first.root==second.root||first.media==second.media||first.frame!=second.frame||first.region!=second.region
+    if first.root==second.root||first.media==second.media||first.frame!=second.frame||(first.region!=second.region||first.region_seed!=second.region_seed)
         ||first.oriented.is_empty()||second.oriented.is_empty()
         ||first.oriented.len().saturating_add(second.oriented.len())>MAX_SOURCE_FACES||maximum==0{return Ok(None);}
     let result=b.with_live_scope(|b|->Result<Option<Value>>{
@@ -314,7 +314,7 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
         }
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","commonRefinement":if rounded{"exact-rational-planar-common-refinement"}else{"exact-dyadic-planar-common-refinement"},
             "rationalRefinement":rational,"geometry":{"vertices":geometry,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
-            "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,"exactSharedOrientedFaces":shared,
+            "originalRegionSeed":first.region_seed,"originalRegionKey":first.region,"actualIndependentFaceSources":provenance,"exactSharedOrientedFaces":shared,
             "actualUniqueExtensionFaces":extension,"actualSupportingPlanes":groups.len(),"actualCommonSupportingPlanes":shared_planes,
             "actualSurfacePairsInspected":pairs,"boundaryEdges":boundary,
             "actualCombinedProofPairWork":grant.initial-grant.remaining,"averagedCount":0,"inventedFaces":0,

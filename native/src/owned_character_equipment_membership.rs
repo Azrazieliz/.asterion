@@ -269,7 +269,7 @@ impl Votes{
     }
 }
 #[derive(Clone,Copy)]
-struct BareRay{source_face:usize,bare:PointInterval}
+struct BareRay{source_face:usize,source_subcell:Option<usize>,bare:PointInterval}
 type BareRays=BTreeMap<usize,BareRay>;
 struct Comparison{receipt:Value,bare_rays:BareRays}
 #[derive(Default)]
@@ -429,10 +429,16 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                 b.charge(bare.raster.interval_work(),c)?;
                 let bare_interval=bare.raster.interval(y*pair.width+ray.x);
                 let hypothesis=observation(ray.depth,bare_interval,hit.axial,s);
+                // Keep the original material-cell locator with each positive
+                // paired ray. Only a strictly localized cell can later
+                // authorize bare reconstruction behind a partial element.
+                let localized=if hypothesis==BODY||hypothesis==EQUIPMENT||
+                    hypothesis==CONFLICT&&s.partial_subfacets.is_some(){barycentric_localization(hit)}else{None};
+                let source_subcell=localized.and_then(|(weights,uncertainty)|coverage_cell(weights,uncertainty,s.cells));
                 if let Some(maximum)=retain_bare.filter(|_|hypothesis==EQUIPMENT){
                     if bare_rays.len()>=maximum{return Err("E_LIMIT: actual retained bare-body original witness rays".into());}
                     b.reserve(144)?;
-                    bare_rays.insert(y*pair.width+ray.x,BareRay{source_face:hit.face,bare:bare_interval
+                    bare_rays.insert(y*pair.width+ray.x,BareRay{source_face:hit.face,source_subcell,bare:bare_interval
                         .ok_or("E_INVARIANT: distinct measured bare counterpart first hit")?});
                 }
                 if !votes.contains_key(&hit.face){b.reserve(512)?;}
@@ -443,9 +449,9 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                     // the opposite class. Preserve the observed negative
                     // footprint independently of all positive memberships.
                     vote.admit_cells(cells,true,b,c)?;
-                    if let Some((weights,localization))=barycentric_localization(hit){
+                    if let Some((weights,localization))=localized{
                         let negative=vote.conflict_cells.as_mut().ok_or("E_INVARIANT: measured negative subcell ledger")?;
-                        if let Some(cell)=coverage_cell(weights,localization,s.cells){negative[cell]=true;}
+                        if let Some(cell)=source_subcell{negative[cell]=true;}
                         else if !subfacets::guard_possible_conflict_cells(weights,localization,s.cells,negative,b,c)?{
                             vote.unlocalized_conflict=true;
                         }
@@ -453,9 +459,9 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                     continue;
                 }
                 if hypothesis==BODY||hypothesis==EQUIPMENT{
-                    let Some((weights,localization))=barycentric_localization(hit)else{vote.unlocalized[hypothesis]=true;continue;};
+                    let Some((weights,localization))=localized else{vote.unlocalized[hypothesis]=true;continue;};
                     vote.admit_cells(cells,s.partial_subfacets.is_some(),b,c)?;
-                    if let Some(cell)=coverage_cell(weights,localization,s.cells){
+                    if let Some(cell)=source_subcell{
                         if vote.cells[cell][hypothesis]<s.floor{
                             vote.cells[cell][hypothesis]+=1;
                             if vote.cells[cell][hypothesis]==s.floor{vote.seen_cells[hypothesis]+=1;}
@@ -695,7 +701,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         subfacets::bind_whole_region_edges(&mut partial,&regions,s.cells,b,c)?;
 
         let bare=if let Some(spec)=counterpart{
-            bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,triangles.len(),near,s.band,&request["frame"],b,c)?
+            bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,&partial,triangles.len(),s.cells,near,s.band,&request["frame"],b,c)?
         }else{Value::Null};
         let body=if request["composeIndependentBody"]==true{
             let composition=&policy["independentBody"];
@@ -1000,6 +1006,39 @@ mod tests{
             assert!(patch["actualFaceEvidence"].as_array().unwrap().iter().all(|v|v["independentHeldoutPairs"]==1));
         }
     }
+    #[test]
+    fn measured_bare_body_can_be_reconstructed_behind_a_qualified_partial_element_without_claiming_the_parent(){
+        for displaced in [false,true]{
+            let captures=[pair(0,true,0.),pair(1,true,if displaced{0.08}else{0.})];
+            let (mut request,mut policy,shell)=operation_with_captures(captures);
+            policy["coverageSubdivisions"]=json!(4);policy["maximumMixedFacetSubcells"]=json!(16);
+            enable_bare_counterpart(&mut request,&mut policy);
+            policy["bareCounterpart"]["sampleStridePixels"]=json!(2);
+            let vertices=[[1.25,0.,1.],[1.25,1.,1.],[2.25,0.,1.]];
+            let out=separate(&request,&policy,&shell,&vertices,&[[0,1,2]],&Value::Null,0.001,
+                &mut Budget::new(1<<28,1<<29),&AtomicBool::new(false)).unwrap();
+            assert!(out["faceAssignments"][0]["class"].is_null());
+            assert!(out["regions"].as_array().unwrap().is_empty());
+            let bare=&out["observedBareBodyCounterpart"];
+            assert!(bare["actualQualifiedPartialEquipmentCells"].as_u64().unwrap()>0);
+            let patches=bare["patches"].as_array().unwrap();
+            if displaced{assert!(patches.is_empty());continue;}
+            assert!(!patches.is_empty());
+            for patch in patches{
+                assert_eq!(patch["priorEquippedRegionSeedFace"],0);
+                assert!(patch["priorEquippedRegionKey"].as_u64().unwrap()>0);
+                let group=patch["priorEquippedMeasuredSubregion"]["nativeConnectedSubregionIndex"].as_u64().unwrap()as usize;
+                let source=&out["independentlyMeasuredMixedFacetSubregions"]["nativeConnectedSubregions"][group];
+                assert_eq!(source["role"],"separable-equipment");
+                for ray in patch["actualSourceVertexRays"].as_array().unwrap(){
+                    assert_eq!(ray["equippedSourceFace"],0);
+                    assert!(source["nativeIndependentSurface"]["sourceSubcells"].as_array().unwrap().contains(&ray["equippedSourceSubcell"]));
+                }
+                assert_eq!(patch["inventedBoundaryCaps"],false);
+            }
+        }
+    }
+
     #[test]
     fn actual_second_fit_original_builds_its_own_chart_without_using_first_fit_or_heldout_for_construction(){
         let (mut request,mut policy,shell)=operation(false);
