@@ -3,7 +3,7 @@
 //! subareas. Crossing a local wet/dry front is not represented by this law.
 use super::*;
 
-pub(super) struct Patch{pub cell:usize,pub fraction:f64,triangles:Vec<usize>}
+pub(super) struct Patch{pub cell:usize,pub fraction:f64,pub(super) triangles:Vec<usize>}
 pub(super) fn read(raw:&Value,cells:usize,maximum_triangles:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Patch>>{
     if raw["stationaryRemainderAtOriginalDatum"]!=true{return Err("E_SCOPE: stated stationary partial-floor complement".into());}
     let rows=array(&raw["patches"])?;

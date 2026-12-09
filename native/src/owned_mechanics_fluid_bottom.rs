@@ -120,23 +120,28 @@ impl Plan{
             let entry=restored.unwrap_or(State{offset:0.,velocity:speed.unwrap_or(0.)});
             let mut faces=Vec::new();let mut triangle_ids=BTreeSet::new();
             let mut partial_faces=Vec::new();
-            let mesh_footprint=if !row["partialFootprint"].is_null(){
-                if !row["cellFaces"].is_null()||!row["meshFootprint"].is_null(){
-                    return Err("E_BINDING: one actual partial moving floor footprint".into());
-                }
+            // One rigid component can cover complete cells in its interior
+            // and independently enrolled partial cells at its boundary.
+            // Each pressure/collision face and hydraulic cell is still owned
+            // exactly once; a partial patch cannot stack over a full cell.
+            if !row["partialFootprint"].is_null(){
                 partial_faces=partial::read(&row["partialFootprint"],cells,array(&input["collisionGeometry"]["triangles"])?.len(),b,c)?;
                 let active_set=&row["partialFootprint"]["allowSubareaWettingAndDrying"];
                 if !active_set.is_null()&&active_set.as_bool().is_none(){return Err("E_TYPE: optional partial wetting grant".into());}
                 for patch in &partial_faces{
                     if !used.insert(patch.cell){return Err("E_BINDING: only one independently confirmed moving patch per hydraulic cell".into());}
+                    for &triangle in &patch.triangles{
+                        b.charge(16,c)?;
+                        if !triangle_ids.insert(triangle){return Err("E_BINDING: duplicate original partial moving-bottom triangle".into());}
+                    }
                     partial_fractions.insert(patch.cell,patch.fraction);
                     partial_body.insert(patch.cell,i);
                     if active_set==true{wetting.insert(patch.cell,i);}
                     faces.push((patch.cell,None));
                 }
-                None
-            }else if row["meshFootprint"].is_null(){
-                for cell in array(&row["cellFaces"])?{
+            }
+            let mesh_footprint=if row["meshFootprint"].is_null(){
+                if !row["cellFaces"].is_null(){for cell in array(&row["cellFaces"])?{
                     b.charge(64,c)?;
                     let at=size(&cell["cell"])?;
                     let tri=array(&cell["triangles"])?;
@@ -144,10 +149,10 @@ impl Plan{
                     let pair=[size(&tri[0])?,size(&tri[1])?];
                     if !triangle_ids.insert(pair[0])||!triangle_ids.insert(pair[1]){return Err("E_BINDING: repeated original moving bottom triangle".into());}
                     faces.push((at,Some(pair)));
-                }
+                }}
                 None
             }else{
-                if !row["cellFaces"].is_null(){return Err("E_BINDING: one actual moving-bottom footprint authority".into());}
+                if !row["cellFaces"].is_null(){return Err("E_BINDING: one actual full-cell moving-bottom footprint authority".into());}
                 let footprint=&row["meshFootprint"];
                 let occupied=array(&footprint["cells"])?;
                 let original=array(&footprint["triangles"])?;
@@ -220,15 +225,16 @@ impl Plan{
                 if !body.partial_faces.is_empty(){
                     partial::locate(body,&triangle_map,source_vertices,q,[axes[0],axes[1]],self.axis,origin,spacing,columns,&self.base,
                         &mut self.partial_support,b,c)?;
-                    continue;
                 }
                 if let Some(selected)=&body.mesh_footprint{
                     b.with_live_scope(|b|{
                         b.reserve(bytes(selected.len(),160)?.checked_add(bytes(body.faces.len(),24)?).ok_or("E_LIMIT: actual planar moving footprint vertices")?)?;
-                        let plane=self.base[body.faces[0].0]+body.entry.offset;
+                        let full=||body.faces.iter().filter(|(cell,_)|!self.partial_fractions.contains_key(cell));
+                        let first=full().next().ok_or("E_BINDING: an actual moving mesh footprint has no full hydraulic cell")?.0;
+                        let plane=self.base[first]+body.entry.offset;
                         if !plane.is_finite(){return Err("E_NUMERIC: original moving mesh footprint plane".into());}
                         let mut cells=Vec::with_capacity(body.faces.len());
-                        for &(cell,_) in &body.faces{
+                        for &(cell,_) in full(){
                             b.charge(24,c)?;
                             if self.base[cell]+body.entry.offset!=plane{
                                 return Err("E_UNIDENTIFIED: a planar moving footprint must coincide with all its actual original bed cells".into());
@@ -257,6 +263,7 @@ impl Plan{
                     continue;
                 }
                 for &(cell,pair) in &body.faces{
+                    if self.partial_fractions.contains_key(&cell){continue;}
                     let pair=pair.ok_or("E_BINDING: actual legacy moving-bottom cell triangles")?;
                     let center=[origin[0]+(cell%columns)as f64*spacing[0],origin[1]+(cell/columns)as f64*spacing[1]];
                     let limits=[[center[0]-0.5*spacing[0],center[0]+0.5*spacing[0]],[center[1]-0.5*spacing[1],center[1]+0.5*spacing[1]]];
@@ -377,7 +384,6 @@ impl Plan{
         if !dt.is_finite()||dt<=0.{return Err("E_NUMERIC: positive moving boundary half-step clock".into());}
         if states.len()!=self.bodies.len(){return Err("E_BINDING: actual coupled moving-bottom state population".into());}
         b.with_live_scope(|b|{
-            if self.links.is_empty()&&self.partial_fractions.is_empty(){return self.half_scoped(states,water,gravity,dt,ledger,b,c);}
             b.reserve(bytes(states.len(),std::mem::size_of::<State>())?)?;
             b.charge(bytes(states.len(),4)?,c)?;
             let mut candidate=states.to_vec();
@@ -442,7 +448,9 @@ impl Plan{
                 let old=self.base[cell]+s.offset;let new=self.base[cell]+next_q;
                 let bed_shift=e(new).sub(e(old));
                 volume=volume.add(e(self.area).mul(bed_shift));
-                liquid_work=liquid_work.add(pressure_factor.mul(e(water[cell][0])).mul(bed_shift));
+                let cell_pressure=pressure_factor.mul(e(water[cell][0]));
+                liquid_work=liquid_work.add(cell_pressure.mul(bed_shift));
+                patch_impulse=patch_impulse.add(cell_pressure.neg().mul(dt_range));
             }
             // Replace the nominal whole-cell hydrostatic terms by the sum of
             // independently observed full-cell and actual partial-area tractions.
@@ -502,11 +510,22 @@ impl Plan{
             let count=selected.len().checked_add(p.faces.len()).ok_or("E_LIMIT: moving footprint wire population")?;
             b.reserve(bytes(count,96)?.checked_add(1536).ok_or("E_LIMIT: retained moving mesh footprint proof")?)?;
             b.charge(bytes(count,12)?,c)?;
-            verified.push(json!({"component":p.name,"cells":p.faces.iter().map(|(i,_)|*i).collect::<Vec<_>>(),
+            verified.push(json!({"component":p.name,"cells":p.faces.iter().filter_map(|(i,_)|(!self.partial_fractions.contains_key(i)).then_some(*i)).collect::<Vec<_>>(),
                 "triangles":selected,"cellAreaSquareMetres":self.area,
                 "proof":"exact-cell-union-area-with-independent-positive-area-exclusivity"}));
         }
         if !verified.is_empty(){receipt["verifiedMeshFootprints"]=json!(verified);}
+        let mut mixed=Vec::new();
+        for p in &self.bodies{
+            if p.partial_faces.is_empty()||p.partial_faces.len()==p.faces.len(){continue;}
+            b.reserve(bytes(p.faces.len(),96)?.checked_add(512).ok_or("E_LIMIT: retained mixed hydraulic pressure cells")?)?;
+            b.charge(bytes(p.faces.len(),16)?,c)?;
+            mixed.push(json!({"component":p.name,"wholeCells":p.faces.iter()
+                .filter_map(|(i,_)|(!self.partial_fractions.contains_key(i)).then_some(*i)).collect::<Vec<_>>(),
+                "partialCells":p.partial_faces.iter().map(|patch|patch.cell).collect::<Vec<_>>(),
+                "law":"one rigid state bears both whole and physically clipped subarea impulses"}));
+        }
+        if !mixed.is_empty(){receipt["verifiedMixedPressureIncidence"]=json!(mixed);}
         if !self.partial_fractions.is_empty(){receipt["partialHydrostaticExchange"]=partial::receipt(self,l.partial,b,c)?;}
         Ok(receipt)
     }
@@ -563,6 +582,34 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         }
         if recorded.next().is_some(){return Err("E_BINDING: unexpected retained rigid bottom mesh footprint".into());}
     }else if !h.is_null(){return Err("E_BINDING: no original rigid bottom mesh footprint authority".into());}
+    let mut records=receipt["verifiedMixedPressureIncidence"].as_array().into_iter().flatten();
+    let mut count=0usize;
+    for body in bodies{
+        if body["partialFootprint"].is_null(){continue;}
+        let (whole,mesh)=if !body["meshFootprint"].is_null(){(array(&body["meshFootprint"]["cells"])?,true)}
+            else if !body["cellFaces"].is_null(){(array(&body["cellFaces"])?,false)}else{continue;};
+        if whole.is_empty(){continue;}
+        let patches=array(&body["partialFootprint"]["patches"])?;
+        let observed=records.next().ok_or("E_BINDING: omitted retained mixed hydraulic pressure incidence")?;
+        let full=array(&observed["wholeCells"])?;
+        let partial=array(&observed["partialCells"])?;
+        if observed["component"]!=body["component"]||full.len()!=whole.len()||partial.len()!=patches.len()
+            ||observed["law"]!="one rigid state bears both whole and physically clipped subarea impulses"{
+            return Err("E_BINDING: wrong retained mixed hydraulic pressure authority".into());
+        }
+        for (x,y) in full.iter().zip(whole){
+            b.charge(16,c)?;
+            if x!=(if mesh{y}else{&y["cell"]}){return Err("E_BINDING: changed mixed full-cell incidence".into());}
+        }
+        for (x,y) in partial.iter().zip(patches){
+            b.charge(16,c)?;
+            if x!=&y["cell"]{return Err("E_BINDING: changed mixed partial-cell incidence".into());}
+        }
+        count+=1;
+    }
+    if records.next().is_some()||count==0&&!receipt["verifiedMixedPressureIncidence"].is_null(){
+        return Err("E_BINDING: unexpected retained mixed hydraulic pressure receipt".into());
+    }
     let base=array(&conservation["actualCellBedLevelsMetres"])?;
     let check=|states:&Value,levels:&Value,water:&Value,b:&mut Budget|->Result<()>{
         let states=array(states)?;let levels=array(levels)?;
@@ -570,21 +617,34 @@ pub(super) fn bind_receipt(conservation:&Value,config:&Value,steps:usize,b:&mut 
         if states.len()!=bodies.len()||levels.len()!=base.len()||water.len()!=base.len(){return Err("E_BINDING: recovered actual moving bottom field extent".into());}
         b.reserve(bytes(base.len(),16)?)?;
         let mut offsets=vec![0.;base.len()];
+        let mut untouched=vec![true;base.len()];
         let mut wetting=BTreeMap::new();
         for (row,body) in states.iter().zip(bodies){
             let state=State::read(row)?;
             if row["component"]!=body["component"]{return Err("E_BINDING: recovered actual moving bottom state identity".into());}
-            let mesh=!body["meshFootprint"].is_null();
-            let partial=!body["partialFootprint"].is_null();
-            let cells=if mesh{array(&body["meshFootprint"]["cells"])?}else if partial{array(&body["partialFootprint"]["patches"])?}else{array(&body["cellFaces"])?};
-            for cell in cells{
+            let mut add=|i:usize,f:f64,switching:bool,b:&mut Budget|->Result<()>{
                 b.charge(32,c)?;
-                let i=if mesh{size(cell)?}else{size(&cell["cell"])?};
-                let f=if partial{real(&cell["areaFraction"])?}else{1.};
-                let slot=offsets.get_mut(i).ok_or("E_BINDING: recovered actual moving bottom cell")?;*slot=f*state.offset;
-                if partial&&body["partialFootprint"]["allowSubareaWettingAndDrying"]==true{
+                let slot=offsets.get_mut(i).ok_or("E_BINDING: recovered actual moving bottom cell")?;
+                if !std::mem::replace(&mut untouched[i],false)|| !(0.<f&&f<=1.){
+                    return Err("E_BINDING: recovered moving bottom geometry cannot double-own a hydraulic cell".into());
+                }
+                *slot=f*state.offset;
+                if switching{
                     b.reserve(128)?;
                     wetting.insert(i,(state.offset,f));
+                }
+                Ok(())
+            };
+            if !body["meshFootprint"].is_null(){
+                for cell in array(&body["meshFootprint"]["cells"])?{add(size(cell)?,1.,false,b)?;}
+            }
+            if !body["cellFaces"].is_null(){
+                for cell in array(&body["cellFaces"])?{add(size(&cell["cell"])?,1.,false,b)?;}
+            }
+            if !body["partialFootprint"].is_null(){
+                let switching=body["partialFootprint"]["allowSubareaWettingAndDrying"]==true;
+                for cell in array(&body["partialFootprint"]["patches"])?{
+                    add(size(&cell["cell"])?,real(&cell["areaFraction"])?,switching,b)?;
                 }
             }
         }
@@ -606,7 +666,7 @@ pub(super) fn bind_original(source:&Value,conservation:&Value,b:&mut Budget,c:&A
 }
 pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     if before.is_null()&&after.is_null(){return Ok(());}
-    for field in ["schema","components","maximumCumulativeWorkResidualJoules","model","verifiedMeshFootprints"]{
+    for field in ["schema","components","maximumCumulativeWorkResidualJoules","model","verifiedMeshFootprints","verifiedMixedPressureIncidence"]{
         if before[field]!=after[field]{return Err("E_BINDING: moving bottom continuation authority".into());}
     }
     let count=size(&before["observedBodyHalfUpdates"])?.checked_add(size(&after["observedBodyHalfUpdates"])?).ok_or("E_LIMIT: moving bottom total work")?;
@@ -632,6 +692,33 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
 #[cfg(test)]
 mod fixtures{
     use super::*;
+    #[test]
+    fn one_mixed_rigid_panel_observes_full_and_partially_wet_pressure() {
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<25);
+        let patches=partial::read(&json!({"stationaryRemainderAtOriginalDatum":true,
+            "patches":[{"cell":1,"areaFraction":0.5,"triangles":[2]}]}),2,3,&mut b,&c).unwrap();
+        let p=Plan{bodies:vec![Body{name:"floor".into(),mass:2.,force:8.,entry:State{offset:0.,velocity:0.},
+            coordinates:vec![],faces:vec![(0,Some([0,1])),(1,None)],vertices:BTreeMap::new(),mesh_footprint:None,
+            partial_faces:patches}],density:1.,step:0.125,travel:0.125,impulse_limit:1e-8,work_limit:1e-8,
+            total_work_limit:1e-6,axis:1,base:vec![0.,0.],area:1.,links:vec![],
+            partial_fractions:BTreeMap::from([(1,0.5)]),volume_limit:1e-8,wetting:BTreeMap::from([(1,0)]),
+            partial_support:BTreeMap::new(),partial_body:BTreeMap::from([(1,0)]),partial_grid:None};
+        let water=[[0.5,0.,0.,0.];2];
+        let mut state=p.entry();let mut ledger=Ledger::new();
+        p.half(&mut state,&water,8.,0.125,&mut ledger,&mut b,&c).unwrap();
+        // Full cell gives 4 N and the half cell 2 - 2*offset N.
+        // On this still-wet interval the exact midpoint linearization
+        // recovers w with (m - (dt/2)^2*k)w = (dt/2)(8 - 6).
+        let w=0.125/(2.-2.*0.0625*0.0625);
+        assert!((state[0].offset-0.125*w).abs()<1e-12);
+        assert!((state[0].velocity-2.*w).abs()<1e-12);
+        let expected=-(6.-state[0].offset)*0.125;
+        let evidence=p.receipt(ledger,&mut b,&c).unwrap();
+        let interval=&evidence["bodyPressureImpulseNewtonSeconds"];
+        assert!(real(&interval[0]).unwrap()-1e-14<=expected&&expected<=real(&interval[1]).unwrap()+1e-14);
+        assert_eq!(evidence["partialHydrostaticExchange"]["observedPatchHalfUpdates"],1);
+    }
     #[test]
     fn actual_pressure_displaces_volume_and_returns_body_work(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);

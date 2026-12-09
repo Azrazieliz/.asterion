@@ -483,6 +483,36 @@ mod future_source_window_fixtures{
         let first=stage(&program,&json!({"source":subcell,"frontier":null}),&mut budget(),&c).unwrap();
         let follow=stage(&program,&json!({"source":subcell,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
         assert_eq!(follow["conservation"]["frames"],actual["frames"]);
+        // A single rigid body spans one entire hydraulic cell and half
+        // its neighbour. Check actual stage/reopen and independent pressure
+        // incidence, with wetting enabled on just the partial patch.
+        let mut mixed=subcell.clone();
+        let geometry=mixed["collisionGeometry"]["triangles"].as_array_mut().unwrap();
+        geometry.extend(source["collisionGeometry"]["triangles"].as_array().unwrap().iter().filter(|row|
+            row["source"]["component"]=="floor"&&matches!(row["source"]["triangle"].as_u64(),Some(2|3))).cloned());
+        let coupling=&mut mixed["channel"]["movingBottomCoupling"]["bodies"][0];
+        coupling["meshFootprint"]=json!({"cells":[1],"triangles":[2,3]});
+        coupling["externalForceNewtons"]=json!(8.);
+        coupling["partialFootprint"]["allowSubareaWettingAndDrying"]=json!(true);
+        let full=animate(&program,&mixed,&mut budget(),&c).unwrap();
+        let measured=&full["conservation"];
+        let x=real(&measured["frames"][1]["movingBottomStates"][0]["offsetMetres"]).unwrap();
+        assert!(x>0.);
+        assert_eq!(measured["frames"][1]["actualBedLevelsMetres"][1],json!(x));
+        assert!((real(&measured["frames"][1]["actualBedLevelsMetres"][0]).unwrap()-0.5*x).abs()<1e-14);
+        let m=&measured["movingBottomExchange"];
+        assert_eq!(m["verifiedMeshFootprints"][0]["cells"],json!([1]));
+        assert_eq!(m["verifiedMixedPressureIncidence"][0]["wholeCells"],json!([1]));
+        assert_eq!(m["verifiedMixedPressureIncidence"][0]["partialCells"],json!([0]));
+        let initial=stage(&program,&json!({"source":mixed,"frontier":null}),&mut budget(),&c).unwrap();
+        let reopened=stage(&program,&json!({"source":mixed,"frontier":initial["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(reopened["conservation"]["frames"],measured["frames"]);
+        let mut forged=initial["frontier"].clone();
+        forged["conservation"]["movingBottomExchange"]["verifiedMixedPressureIncidence"][0]["wholeCells"]=json!([0]);
+        assert!(stage(&program,&json!({"source":mixed,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut overlap=mixed.clone();
+        overlap["channel"]["movingBottomCoupling"]["bodies"][0]["meshFootprint"]["cells"]=json!([0,1]);
+        assert!(animate(&program,&overlap,&mut budget(),&c).is_err());
         let mut wrong_fraction=subcell.clone();
         wrong_fraction["channel"]["movingBottomCoupling"]["bodies"][0]["partialFootprint"]["patches"][0]["areaFraction"]=json!(0.75);
         assert!(animate(&program,&wrong_fraction,&mut budget(),&c).is_err());

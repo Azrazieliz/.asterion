@@ -132,13 +132,15 @@ pub(super) fn average_load(p:&Plan,body:&Body,state:State,next:f64,water:&[[f64;
     if body.partial_faces.is_empty(){return Ok(partial::load(p,body,state,water,g,b,c)?.0);}
     let scale=p.density*g*p.area;
     let mut total=0.;
-    for patch in &body.partial_faces{
+    for &(cell,_) in &body.faces{
         b.charge(90,c)?;
-        let f=patch.fraction;
-        let z=p.base[patch.cell];
-        let depth=water[patch.cell][0];
-        let mean=if p.wetting.contains_key(&patch.cell){mean_numeric(depth,f,(z+state.offset)-z,(z+next)-z)?}
+        let f=p.fraction(cell);
+        let z=p.base[cell];
+        let depth=water[cell][0];
+        let mean=if f==1.{depth}
+            else if p.wetting.contains_key(&cell){mean_numeric(depth,f,(z+state.offset)-z,(z+next)-z)?}
             else{depth-(1.-f)*(0.5*state.offset+0.5*next)};
+        if !mean.is_finite()||mean<0.{return Err("E_NUMERIC: valid hydrostatic moving subarea pressure".into());}
         total+=scale*f*mean;
     }
     if !total.is_finite(){return Err("E_NUMERIC: finite wet/dry swept hydrostatic load".into());}
@@ -166,10 +168,11 @@ pub(super) fn trial(p:&Plan,states:&[State],water:&[[f64;4]],g:f64,dt:f64,b:&mut
         let scale=p.density*g*p.area;
         let mut maximum=0.;
         let mut slope=0.;
-        for patch in &body.partial_faces{
+        for &(cell,_) in &body.faces{
             b.charge(18,c)?;
-            maximum+=scale*water[patch.cell][0];
-            slope+=scale*patch.fraction*(1.-patch.fraction);
+            let fraction=p.fraction(cell);
+            maximum+=scale*water[cell][0];
+            slope+=scale*fraction*(1.-fraction);
         }
         let half=0.5*dt;
         if !maximum.is_finite()||!slope.is_finite()||dt*dt*slope>2.*body.mass{
