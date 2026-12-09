@@ -1241,7 +1241,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
                     let (index,order)=if single{(0,None)}else{
                         if law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"||staged.len()!=2{return Err(error);}
-                        let (index,order)=bounded_event::competing_linear_boundary(&staged,&interval,&preview,limits,b,c)?;
+                        let (index,order)=bounded_event::competing_boundary(&staged,&interval,&preview,accel,limits,grant,b,c)?;
                         (index,Some(order))
                     };
                     let selected=selected_law(law,&[staged[index].0],single,b,c)?;
