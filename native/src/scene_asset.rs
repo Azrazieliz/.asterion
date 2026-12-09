@@ -1757,7 +1757,7 @@ impl NativeAsset{
         let camera_identity=view.authored_camera_node.zip(authored_row).map(|(node,row)|->Result<(usize,usize)>{
             Ok((node,usize::try_from(row["index"].as_u64().ok_or("E_BINDING: actual authored optical slot")?)?))
         }).transpose()?;
-        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,&view_budget,c,&pose_work,camera_identity,&mut posed_camera).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
+        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate_observed_optics(&self.asset,view,&view_budget,c,&pose_work,camera_identity,&mut posed_camera).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
         *work=pose_work.get().checked_add(camera_work).and_then(|v|v.checked_add(lighting_work))
             .ok_or("E_LIMIT: camera, timed lighting and posed scene work")?;let evaluated=evaluated?;
         let ordinary_view;

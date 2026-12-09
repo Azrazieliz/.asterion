@@ -736,7 +736,11 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     Ok((0..components).map(|k|a[k]*(1.-u)+b[k]*u).collect())
 }
 
-pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,
+#[cfg(test)]
+pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>)->Result<Asset>{
+    evaluate_observed_optics(asset,view,budget,c,observed,None,&mut None)
+}
+pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,
     authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>)->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
     let admit=|amount:u64|->Result<()>{
