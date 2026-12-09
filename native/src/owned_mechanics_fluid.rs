@@ -6,6 +6,7 @@ use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
 #[path="owned_mechanics_fluid_grid.rs"]mod grid;
+#[path="owned_mechanics_fluid_crest.rs"]mod crest;
 #[path="owned_mechanics_fluid_energy.rs"]mod energy;
 #[path="owned_mechanics_fluid_momentum.rs"]mod momentum;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
@@ -231,7 +232,7 @@ fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:
     }
     Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
 }
-fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let config=&input["channel"];
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
         return Err("E_SCOPE: actual file-owned finite-volume liquid domain".into());
@@ -260,7 +261,7 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,reference:Optio
     let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
-        grid::solve(program,config,clock,&bed,periodic,baffles,reference,b,c)?
+        grid::solve(program,config,clock,&bed,periodic,baffles,crests,reference,b,c)?
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -443,11 +444,17 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
     if axis>=3||bindings.len()!=dimension||input["collisionGeometry"]["sourceBindings"]!=input["bindings"]{
         return Err("E_BINDING: actual independently verified world-axis liquid binding domain".into());
     }
+    let crests=crest::Crests::read(input,bindings,&original_coordinates,axis,b,c)?;
+    if cycle::rational(&times[0])?.numerator==0{crests.initialize_velocity(times,&original_velocity,b,c)?;}
     let mut seen=std::collections::BTreeMap::<usize,u8>::new();
     let mut vertical=std::collections::BTreeSet::new();
     for (i,bind) in bindings.iter().enumerate(){
         b.charge(24,c)?;b.reserve(96)?;
         let k=size(&bind["axis"])?;
+        if let Some(owner)=crests.scope(i){
+            if bind["id"]!=owner||owner==component||k!=axis{return Err("E_BINDING: actual independent prescribed crest coordinate".into());}
+            continue;
+        }
         if bind["kind"]!="component"||bind["id"]!=component||bind["frame"]!="world"||bind["unit"]!="m"||k>=3{
             return Err("E_BINDING: liquid heights require the original exact world-metre surface axes".into());
         }
@@ -469,7 +476,9 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
         let targets=array(&input["channel"]["coordinateTargets"])?;
         let mut by_vertex=std::collections::BTreeMap::<usize,[f64;3]>::new();
         for (i,bind) in bindings.iter().enumerate(){
-            b.charge(24,c)?;b.reserve(96)?;
+            b.charge(24,c)?;
+            if crests.scope(i).is_some(){continue;}
+            b.reserve(96)?;
             by_vertex.entry(size(&bind["vertex"])?).or_default()[size(&bind["axis"])?]=original_coordinates[i];
         }
         let planes=(0..3).filter(|k|*k!=axis).collect::<Vec<_>>();
@@ -495,14 +504,16 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
                 }
             }
         }
-        grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],b,c)?
+        grid::bind_barriers(program,&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],
+            Some((&crests,&original_coordinates)),b,c)?
     }else{grid::BarrierMap::new()};
+    crests.validate_geometry(&baffles,b,c)?;
     let material_incidence=verify_material_incidence(input,b,c)?;
-    let mut water=channel(program,input,&baffles,reference,b,c)?;
+    let mut water=channel(program,input,&baffles,Some(&crests),reference,b,c)?;
     if !material_incidence.is_null(){water["materialIncidence"]=material_incidence;}
     let source=array(&water["frames"])?;
     if source.len()+1!=times.len(){return Err("E_BINDING: actual solved liquid timeline extent".into());}
-    let coordinates=|targets:&Value,b:&mut Budget|->Result<Vec<f64>>{
+    let coordinates=|targets:&Value,key:usize,b:&mut Budget|->Result<Vec<f64>>{
         let targets=targets.as_array().filter(|v|v.len()==vertical.len())
             .ok_or("E_SCOPE: directly mapped independent liquid surface must cover every actual vertical coordinate")?;
         b.reserve(bytes(dimension,32)?)?;
@@ -513,9 +524,10 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
             if !vertical.contains(&at)||!visited.insert(at){return Err("E_BINDING: shared or unauthorized liquid height coordinate".into());}
             values[at]=real(&target["heightMetres"])?;
         }
+        crests.initialize_pose(key,&mut values,b,c)?;
         Ok(values)
     };
-    let first=coordinates(&water["initialTargets"],b)?;
+    let first=coordinates(&water["initialTargets"],0,b)?;
     let warmed=water["warmCycles"].as_u64().unwrap_or(0)>0;
     // Resuming an exact known liquid state must rebind the actual
     // previous sampled pose; there is no retarget or smoothing here.
@@ -524,8 +536,8 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
     }
     let mut velocity_at_start=original_velocity;
     if warmed{
-        let a=if source.len()==1{first.clone()}else{coordinates(&source[source.len()-2]["targets"],b)?};
-        let z=coordinates(&source[source.len()-1]["targets"],b)?;
+        let a=if source.len()==1{first.clone()}else{coordinates(&source[source.len()-2]["targets"],source.len()-1,b)?};
+        let z=coordinates(&source[source.len()-1]["targets"],source.len(),b)?;
         let (_,dt)=cycle::clock_projection(&times[times.len()-2],&times[times.len()-1])?;
         for i in 0..dimension{velocity_at_start[i]=(z[i]-a[i])/dt;}
     }
@@ -543,7 +555,7 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
         let clock=json!({"start":times[i],"end":times[i+1],"units":"s"});
         settings["time"]=json!(time);settings["dt"]=json!(dt);settings["clock"]=clock;
         let (end,velocity,row)=b.with_live_scope(|b|->Result<_>{
-            let end=coordinates(&frame["targets"],b)?;
+            let end=coordinates(&frame["targets"],i+1,b)?;
             b.reserve(bytes(dimension,64)?.checked_add(4096).ok_or("E_LIMIT: independently posed liquid workset")?)?;
             let velocity=end.iter().zip(&previous).map(|(a,z)|(a-z)/dt).collect::<Vec<_>>();
             if velocity.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual liquid free-surface rates".into());}
@@ -592,6 +604,75 @@ fn array(value:&Value)->Result<&[Value]>{
 #[cfg(test)]
 mod future_liquid_source_fixtures{
     use super::*;
+    #[test]
+    fn same_original_driven_crest_coordinates_change_native_mesh_and_liquid_flow(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let times=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":64}),
+            json!({"numerator":1,"denominator":32})];
+        let mut bindings=Vec::new();let mut positions=Vec::new();let mut vertices=Vec::new();let mut triangles=Vec::new();let mut targets=Vec::new();
+        for cell in 0..4{
+            let x=(cell%2)as f64;let z=(cell/2)as f64;
+            let h=if cell%2==0{1.25}else{0.125};
+            let mut tri=[0;3];
+            for (j,(dx,dz)) in [(0.,0.),(0.03125,0.),(0.,0.03125)].into_iter().enumerate(){
+                let id=vertices.len();tri[j]=id;let first=positions.len();
+                for axis in 0..3{bindings.push(json!({"kind":"component","id":"water","vertex":id,"axis":axis,"frame":"world","unit":"m"}));}
+                positions.extend([x+dx,h,z+dz]);
+                vertices.push(json!({"id":{"component":"water","vertex":id},"source":{"component":"water","vertex":id},
+                    "position":[{"op":"coordinate","index":first},{"op":"coordinate","index":first+1},{"op":"coordinate","index":first+2}]}));
+                targets.push(json!({"cell":cell,"coordinate":first+1,"bedLevelMetres":0.}));
+            }
+            triangles.push(json!({"id":{"component":"water","triangle":cell},"source":{"component":"water","triangle":cell},
+                "vertices":tri,"thickness":0.}));
+        }
+        let first=vertices.len();let top=positions.len();
+        let velocities=vec![0.;top+2];
+        for vertex in 0..4{
+            let is_top=vertex>=2;let z=if vertex%2==0{-0.5}else{0.5};
+            let y=if is_top{
+                let axis=positions.len();positions.push(1.5);
+                bindings.push(json!({"kind":"component","id":"glass","vertex":vertex,"axis":1,"frame":"world","unit":"m"}));
+                json!({"op":"coordinate","index":axis})
+            }else{json!({"op":"constant","value":0.})};
+            vertices.push(json!({"id":{"component":"glass","vertex":vertex},"source":{"component":"glass","vertex":vertex},
+                "position":[0.5,y,z]}));
+        }
+        for (face,tri) in [[0,1,2],[2,1,3]].into_iter().enumerate(){
+            triangles.push(json!({"id":{"component":"glass","triangle":face},"source":{"component":"glass","triangle":face},
+                "vertices":tri.map(|v|first+v),"thickness":0.}));
+        }
+        let input=json!({"periodic":false,"trajectory":{"interpolation":"linear"},"times":times,
+            "coordinates":positions.len(),"collidingNativeSurface":true,"bindings":bindings,
+            "initial":{"coordinates":positions,"velocity":velocities,"multipliers":[]},
+            "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
+                "sourceBindings":bindings,"vertices":vertices,"triangles":triangles,
+                "surfacePhysics":{"water":{"domain":"surface"},"glass":{"domain":"surface"}}},
+            "channel":{"schema":"asterion.native-conserved-shallow-liquid-channel/1","component":"water","verticalAxis":1,
+                "grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1","rows":2,"columns":2,
+                    "maximumPlanarCellBindingErrorMetres":0.0625,"accelerationAcrossMetresPerSecondSquared":[0.,0.],
+                    "stationaryBaffles":[{"axis":0,"lowerCell":0,"component":"glass","triangles":[0,1],"allowOvertopping":true,
+                        "drivenTop":{"schema":"asterion.native-prescribed-shallow-liquid-crest/1","coordinates":[top,top+1],
+                        "heightsMetres":[1.5,1.5,0.5],"minimumHeightAboveBottomMetres":0.25}}]},
+                "boundary":"reflecting","minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,
+                "linearDragPerSecond":0.,"courantLimit":0.4,"accelerationMetresPerSecondSquared":[0.,0.],
+                "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+                "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,
+                "maximumPeriodicDyeDifference":1e-6,"coordinateTargets":targets,
+                "initialState":[[1.25,0.,0.625,0.],[0.125,0.,0.,0.],[1.25,0.,0.625,0.],[0.125,0.,0.,0.]]}});
+        let program=json!({"maximumExpressionNodes":256,"maximumExpressionDepth":12,
+            "fluid":{"maximumCells":16,"maximumSubsteps":64},
+            "continuous":{"maximumIntervals":128,"maximumDepth":12,"minimumParameterWidth":0.0005,"scaledTolerance":0.},
+            "collision":{"maximumVertices":64,"maximumTriangles":16,"maximumPairs":128,"leafTriangles":4,
+                "maximumCoverageCells":128,"maximumDepth":12,"maximumIntervals":128,"minimumParameterWidth":0.0005}});
+        let produced=animate(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(produced["frames"][0]["state"]["coordinates"][top],json!(1.5));
+        assert_eq!(produced["frames"][1]["state"]["coordinates"][top],json!(0.5));
+        assert!(produced["conservation"]["frames"][1]["state"][1][2].as_f64().unwrap()>0.);
+        assert_eq!(produced["conservation"]["actualPrescribedMovingCrests"],1);
+        let mut invalid=input;invalid["collisionGeometry"]["vertices"][first+2]["source"]["vertex"]=json!(3);
+        assert!(animate(&program,&invalid,&mut b,&c).unwrap_err().to_string().contains("different source vertex"));
+    }
+
     #[test]
     fn liquid_appearance_must_bind_actual_local_original_surface_material_faces(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);

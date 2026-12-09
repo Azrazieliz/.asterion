@@ -5,7 +5,7 @@ use super::*;
 
 fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     for key in ["state","actualGrid","actualCellBedLevelsMetres","stationaryOriginalBaffleFaces",
-        "independentlyRecountedLiquidCompartments","admittedOvertoppingCrests","wetOnly","closureRequired","materialIncidence"]{
+        "independentlyRecountedLiquidCompartments","admittedOvertoppingCrests","wetOnly","closureRequired","materialIncidence","actualPrescribedMovingCrests","prescribedCrestKinematics"]{
         if before[key]!=win[key]{return Err("E_BINDING: resumed liquid topology or source profile changed".into());}
     }
     energy::merge(&mut before["mechanicalEnergy"],&win["mechanicalEnergy"])?;
@@ -131,6 +131,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         if !actual["channel"]["grid"].is_null(){
             actual["channel"]["grid"]["accelerationAcrossMetresPerSecondSquared"]=json!([source["channel"]["grid"]["accelerationAcrossMetresPerSecondSquared"][step]]);
         }
+        crest::slice_for_stage(&mut actual,step)?;
         if step!=0{
             actual["channel"]["initialState"]=super::super::copy(&prior["conservation"]["frames"][step-1]["state"],b,c)?;
             actual["initial"]=super::super::copy(&prior["state"],b,c)?;

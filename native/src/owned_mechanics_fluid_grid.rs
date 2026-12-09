@@ -90,15 +90,26 @@ fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,
     Ok(flux)
 }
 
-fn constant_baffle_point(row:&Value,program:&Value,tolerance:f64,b:&mut Budget,c:&AtomicBool)
-    ->Result<([f64;3],[interval::Range;3])>{
+type BafflePoint=([f64;3],[interval::Range;3],Option<usize>);
+fn constant_baffle_point(row:&Value,program:&Value,tolerance:f64,vertical:usize,
+    driven:Option<(&crest::Crests<'_>,&[f64])>,b:&mut Budget,c:&AtomicBool)->Result<BafflePoint>{
     let position=row["position"].as_array().filter(|p|p.len()==3).ok_or("E_BINDING: original stationary baffle position")?;
-    let mut point=[0.;3];let mut bounds=[interval::Range::exact(0.);3];
+    let mut point=[0.;3];let mut bounds=[interval::Range::exact(0.);3];let mut controlled=None;
     let no_state=|_:usize|->Result<interval::Range>{Err("E_SCOPE: a stationary baffle contains an actually driven source coordinate".into())};
     for (i,expr) in position.iter().enumerate(){
         b.charge(48,c)?;
         if expr.is_number(){
             let y=real(expr)?;point[i]=y;bounds[i]=interval::Range::exact(y);
+        }else if i==vertical&&expr["op"]=="coordinate"&&driven.is_some_and(|(scope,_)|
+            expr["index"].as_u64().and_then(|v|usize::try_from(v).ok()).is_some_and(|slot|
+                scope.scope(slot).is_some_and(|component|row["source"]["component"]==component))){
+            let slot=size(&expr["index"])?;
+            let (authority,initial)=driven.ok_or("E_SCOPE: actual crest source workspace")?;
+            if authority.source_vertex(slot)!=row["source"]["vertex"].as_u64(){
+                return Err("E_BINDING: actual prescribed crest coordinate belongs to a different source vertex".into());
+            }
+            let value=*initial.get(slot).ok_or("E_BINDING: native crest opening coordinate")?;
+            point[i]=value;bounds[i]=interval::Range::exact(value);controlled=Some(slot);
         }else{
             let (value,bound)=b.with_live_scope(|b|->Result<_>{
                 let bound=interval::evaluate(expr,&interval::State{coordinate:&no_state,velocity:&no_state,time:None},
@@ -114,14 +125,14 @@ fn constant_baffle_point(row:&Value,program:&Value,tolerance:f64,b:&mut Budget,c
             point[i]=value;bounds[i]=bound;
         }
     }
-    Ok((point,bounds))
+    Ok((point,bounds,controlled))
 }
 
 /// Admit only two real, static original triangles making one complete grid-face
 /// rectangle. The actual world surface is the source; the signed request only
 /// selects original component/triangle identifiers and a metric grid tolerance.
 pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_axes:[usize;2],vertical:usize,origin:[f64;2],
-    spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<BarrierMap>{
+    spacing:[f64;2],driven:Option<(&crest::Crests<'_>,&[f64])>,b:&mut Budget,c:&AtomicBool)->Result<BarrierMap>{
     let domain=&config["grid"];
     let Some(baffles)=domain.get("stationaryBaffles")else{return Ok(BarrierMap::new())};
     let result=b.with_live_scope(|b|->Result<BarrierMap>{
@@ -150,7 +161,7 @@ pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_a
         let key=(source,size(&triangle["source"]["triangle"])?);
         if used.contains(&key)&&index.insert(key,triangle).is_some(){return Err("E_BINDING: duplicate original baffle face".into());}
     }
-    let mut source_vertices=std::collections::BTreeMap::<usize,([f64;3],[interval::Range;3])>::new();
+    let mut source_vertices=std::collections::BTreeMap::<usize,BafflePoint>::new();
     for row in rows_in{
         let axis=size(&row["axis"])?;
         let lower=size(&row["lowerCell"])?;
@@ -161,6 +172,7 @@ pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_a
         let source=row["component"].as_str().ok_or("E_BINDING: actual baffle component")?;
         let mut points=[[[0.;3];3];2];
         let mut point_bounds=[[[interval::Range::exact(0.);3];3];2];
+        let mut controlled=[[None;3];2];
         let pair=row["triangles"].as_array().ok_or("E_BINDING: original baffle pair")?;
         for (i,tri) in pair.iter().enumerate(){
             let face=index.get(&(source,size(tri)?)).ok_or("E_BINDING: original baffle face unavailable")?;
@@ -170,12 +182,12 @@ pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_a
                 let index=size(vertex)?;
                 let row=vertices.get(index).ok_or("E_BINDING: original baffle vertex")?;
                 if row["source"]["component"].as_str()!=Some(source){return Err("E_BINDING: baffle vertex has different original authority".into());}
-                let (point,bounds)=if let Some(&known)=source_vertices.get(&index){known}
+                let (point,bounds,control)=if let Some(&known)=source_vertices.get(&index){known}
                     else{
-                        let source=constant_baffle_point(row,program,tolerance,b,c)?;
+                        let source=constant_baffle_point(row,program,tolerance,vertical,driven,b,c)?;
                         b.reserve(256)?;source_vertices.insert(index,source);source
                     };
-                points[i][j]=point;point_bounds[i][j]=bounds;
+                points[i][j]=point;point_bounds[i][j]=bounds;controlled[i][j]=control;
             }
         }
         let bounds=|h:usize|{
@@ -184,6 +196,23 @@ pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_a
         let across=bounds(t);let height=bounds(vertical);let plane=bounds(k);
         if across[0]>=across[1]||height[0]>=height[1]||plane[0]!=plane[1]{
             return Err("E_BINDING: original baffle is not one nondegenerate axis-aligned vertical plane".into());
+        }
+        let track=driven.and_then(|(domain,_)|domain.get((axis,lower)));
+        if let Some(track)=track{
+            if track.component!=source{return Err("E_BINDING: actual prescribed crest component mismatch".into());}
+            let mut top=std::collections::BTreeSet::new();
+            for (face,controls) in points.iter().zip(controlled){
+                for (point,index) in face.iter().zip(controls){
+                    match (point[vertical]==height[1],index){
+                        (true,Some(slot))=>{top.insert(slot);},
+                        (false,None)=>{},
+                        _=>return Err("E_BINDING: only the two actual upper original crest vertices can move".into()),
+                    }
+                }
+            }
+            if top.into_iter().ne(track.coordinates){return Err("E_BINDING: actual native baffle triangle top does not match the signed crest path".into());}
+        }else if controlled.into_iter().flatten().any(|v|v.is_some()){
+            return Err("E_SCOPE: stationary original baffle cannot reuse a driven top coordinate".into());
         }
         let mut masks=[0u8;2];
         for (i,face) in points.iter().enumerate(){
@@ -262,7 +291,7 @@ fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]]
     Ok(())
 }
 
-pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
+pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
     let grid=&config["grid"];
     if grid["schema"]!="asterion.native-conserved-shallow-liquid-rectangular-grid/1"||
@@ -306,6 +335,8 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     let original=totals(reference,area,b,c)?;
     let (partitions,groups)=compartments(rows,columns,wrapped,baffles,b,c)?;
     let admitted_crests=baffles.values().filter(|v|v.allows_overflow).count();
+    let moving_crests=crests.map_or(0,crest::Crests::count);
+    let stationary=baffles.len().checked_sub(moving_crests).ok_or("E_BINDING: actual fixed and moving crest count")?;
     b.reserve(bytes(groups,128)?)?;
     let mut partition_original=vec![[interval::Range::exact(0.);2];groups];
     let mut partition_updated=partition_original.clone();
@@ -316,7 +347,9 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     let mut xflux=vec![[[0.;4];2];horizontal];let mut zflux=vec![[[0.;4];2];vertical];
     let mut updated=vec![[0.;4];n];
     let energy_policy=energy::Policy::read(config,bed,gravity,area)?;
-    let momentum_domain=momentum::Domain{bed,barriers:Some(baffles),rows,columns,spacing:[dx,dz],wrapped,gravity,drag};
+    let mut changed_baffles=if crests.is_some_and(|scope|!scope.is_empty()){
+        b.reserve(bytes(baffles.len(),224)?)?;Some(baffles.clone())
+    }else{None};
     loop{
         let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy,momentum)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
@@ -346,6 +379,10 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                     let rate=(speed[0]+ax.abs()*remaining)/dx+(speed[1]+az.abs()*remaining)/dz;
                     let dt=(cfl/rate).min(remaining);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
+                    let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
+                        scope.sample(i,((elapsed+0.5*dt)/duration).min(1.),sample,b,c)?;
+                        &*sample
+                    }else{baffles};
                     for row in 0..rows{
                         let begin=row*columns;let right=begin+columns-1;let out=row*(columns+1);
                         xflux[out]=if wrapped{face(water[right],water[begin],[bed[right],bed[begin]],0,gravity,floor)?}
@@ -353,7 +390,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         for i in 1..columns{
                             b.charge(224,c)?;
                             let a=begin+i-1;let z=a+1;
-                            xflux[out+i]=if let Some(&wall)=baffles.get(&(0,a)){
+                            xflux[out+i]=if let Some(&wall)=active_baffles.get(&(0,a)){
                                 b.charge(224,c)?;
                                 barrier_flux(water[a],water[z],[bed[a],bed[z]],wall,dt,dz,gravity,floor,&mut reaction[0],
                                     &mut crest_reaction[0],&mut crest_transport[0])?
@@ -369,7 +406,7 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                             b.charge(224,c)?;
                             let at=row*columns+col;
                             let a=at-columns;
-                            zflux[at]=if let Some(&wall)=baffles.get(&(1,a)){
+                            zflux[at]=if let Some(&wall)=active_baffles.get(&(1,a)){
                                 b.charge(224,c)?;
                                 barrier_flux(water[a],water[at],[bed[a],bed[at]],wall,dt,dx,gravity,floor,&mut reaction[1],
                                     &mut crest_reaction[1],&mut crest_transport[1])?
@@ -391,8 +428,11 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         updated[at]=q;
                     }}
                     if let Some(ledger)=&mut energy{ledger.submit(energy_step)?;}
-                    if let Some(ledger)=&mut momentum{ledger.observe(&water,&updated,&momentum_domain,dt,[ax,az],b,c)?;}
-                    for solid in baffles.values(){
+                    if let Some(ledger)=&mut momentum{
+                        let actual=momentum::Domain{bed,barriers:Some(active_baffles),rows,columns,spacing:[dx,dz],wrapped,gravity,drag};
+                        ledger.observe(&water,&updated,&actual,dt,[ax,az],b,c)?;
+                    }
+                    for solid in active_baffles.values(){
                         b.charge(16,c)?;
                         if solid.allows_overflow{continue;}
                         let upper=solid.lower+if solid.axis==0{1}else{columns};
@@ -434,7 +474,9 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
             for frame in &frames{let size=super::super::held(frame,b,c)?;b.reserve(size)?;}
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
-                "mechanicalEnergy":energy,"independentMomentum":momentum,"stationaryOriginalBaffleFaces":baffles.len(),"independentlyRecountedLiquidCompartments":groups,
+                "mechanicalEnergy":energy,"independentMomentum":momentum,
+                "stationaryOriginalBaffleFaces":stationary,"actualPrescribedMovingCrests":moving_crests,
+                "prescribedCrestKinematics":(moving_crests>0).then_some("actual native world top edge and midpoint hydrostatic face; no horizontal body motion or backreaction"),"independentlyRecountedLiquidCompartments":groups,
                 "observedCompartmentVolumeAndTracerResidualCubicMetres":partition_residual,
                 "stationaryBaffleReactionImpulsePerDensity":[[reaction[0].low,reaction[0].high],[reaction[1].low,reaction[1].high]],
                 "baffleReactionScope":"published cycle only; fixed no-through-flow faces only",
@@ -465,7 +507,7 @@ mod future_grid_channel_fixtures{
             "accelerationMetresPerSecondSquared":[0.],"initialState":[[0.25,0.,0.125,0.03],[0.25,0.,0.125,0.03],
                 [0.125,0.,0.,0.],[0.125,0.,0.,0.]]});
         let program=json!({"fluid":{"maximumCells":16,"maximumSubsteps":64}});
-        let (_,frames,evidence)=solve(&program,&config,&clock,&[0.;4],false,&BarrierMap::new(),None,&mut b,&c).unwrap();
+        let (_,frames,evidence)=solve(&program,&config,&clock,&[0.;4],false,&BarrierMap::new(),None,None,&mut b,&c).unwrap();
         assert!(frames[0]["state"][2][0].as_f64().unwrap()>0.125);
         assert!(frames[0]["state"][2][2].as_f64().unwrap()>0.);
         assert!(frames[0]["state"][2][3].as_f64().unwrap()>0.);
@@ -495,28 +537,28 @@ mod future_grid_channel_fixtures{
         });
         let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":8,
             "fluid":{"maximumCells":16,"maximumSubsteps":64}});
-        let barriers=bind_barriers(&program,&config,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
+        let barriers=bind_barriers(&program,&config,&geometry,[0,2],1,[0.,0.],[1.,1.],None,&mut b,&c).unwrap();
         let mut expressed=geometry.clone();
         for point in expressed["vertices"].as_array_mut().unwrap(){
             let source=point["position"].as_array_mut().unwrap();
             for v in source{*v=json!({"op":"mul","args":[2.,{"op":"constant","value":v.as_f64().unwrap()*0.5}]});}
         }
-        let written=bind_barriers(&program,&config,&expressed,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
+        let written=bind_barriers(&program,&config,&expressed,[0,2],1,[0.,0.],[1.,1.],None,&mut b,&c).unwrap();
         assert_eq!(written.len(),barriers.len());
         for (face,barrier) in &barriers{assert_eq!(written[face].top,barrier.top);}
         expressed["vertices"][0]["position"][0]=json!({"op":"add","args":[0.5,{"op":"coordinate","index":0}]});
-        assert!(bind_barriers(&program,&config,&expressed,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap_err().to_string().contains("driven source"));
-        let (_,frames,receipt)=solve(&program,&config,&clock,&[0.;4],false,&barriers,None,&mut b,&c).unwrap();
+        assert!(bind_barriers(&program,&config,&expressed,[0,2],1,[0.,0.],[1.,1.],None,&mut b,&c).unwrap_err().to_string().contains("driven source"));
+        let (_,frames,receipt)=solve(&program,&config,&clock,&[0.;4],false,&barriers,None,None,&mut b,&c).unwrap();
         assert_eq!(frames[0]["state"],config["initialState"]);
         assert_eq!(receipt["independentlyRecountedLiquidCompartments"],2);
         assert!(receipt["stationaryBaffleReactionImpulsePerDensity"][0][0].as_f64().unwrap()>0.);
         let mut forged=geometry.clone();forged["triangles"][1]["vertices"]=json!([0,1,3]);
-        assert!(bind_barriers(&program,&config,&forged,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).is_err());
+        assert!(bind_barriers(&program,&config,&forged,[0,2],1,[0.,0.],[1.,1.],None,&mut b,&c).is_err());
         let mut overflow=config;overflow["initialState"][0][0]=json!(1.25);
-        assert!(solve(&program,&overflow,&clock,&[0.;4],false,&barriers,None,&mut b,&c).is_err());
+        assert!(solve(&program,&overflow,&clock,&[0.;4],false,&barriers,None,None,&mut b,&c).is_err());
         for row in overflow["grid"]["stationaryBaffles"].as_array_mut().unwrap(){row["allowOvertopping"]=json!(true);}
-        let crests=bind_barriers(&program,&overflow,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
-        let (_,frames,measured)=solve(&program,&overflow,&clock,&[0.;4],false,&crests,None,&mut b,&c).unwrap();
+        let crests=bind_barriers(&program,&overflow,&geometry,[0,2],1,[0.,0.],[1.,1.],None,&mut b,&c).unwrap();
+        let (_,frames,measured)=solve(&program,&overflow,&clock,&[0.;4],false,&crests,None,None,&mut b,&c).unwrap();
         assert!(frames[0]["state"][1][0].as_f64().unwrap()>0.125);
         assert!(frames[0]["state"][1][2].as_f64().unwrap()>0.);
         assert_eq!(frames[0]["state"][3][2],0.);

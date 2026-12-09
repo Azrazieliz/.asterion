@@ -4311,3 +4311,15 @@ clock-free source, caches each original vertex once, and rejects
 coordinate-, velocity- or time-driven geometry on the stationary path.
 Future source compares the actual expression form to literal geometry,
 then rejects a silently changed driven corner.
+
+### Actual native prescribed moving crests drive liquid and posed geometry
+
+A fixed-footprint rectangular zero-thickness crest can now move its
+actual two upper world-space source vertices along the signed native
+clock. The same trajectory drives the midpoint hydrostatic crest on
+every independently conserved fluid substep and the real native
+triangle coordinates on the resulting timeline. A lower edge is
+fixed and independently checked, and the receipt keeps the exact
+scope separate from general moving-body coupling or backreaction.
+The authored source checks actual dye flow and moved native crest
+coordinates and rejects a substituted vertex.
