@@ -40,8 +40,7 @@ fn seam_contacts(pieces:&[Piece],maximum:usize,b:&mut Budget,c:&AtomicBool)->Res
         }
     }
     let mut pairs=Vec::new();
-    let mut seams=BTreeMap::<Position,usize>::new();
-    for (endpoints,rows) in families{
+    for rows in families.into_values(){
         b.charge(u64::try_from(rows.len())?.checked_mul(16).and_then(|v|v.checked_add(32)).ok_or("E_LIMIT: measured seam owner enumeration")?,c)?;
         let cross=rows.iter().any(|row|pieces[row.piece].family=="visible-shared-body")
             &&rows.iter().any(|row|pieces[row.piece].family=="measured-bare-counterpart");
@@ -49,11 +48,6 @@ fn seam_contacts(pieces:&[Piece],maximum:usize,b:&mut Budget,c:&AtomicBool)->Res
         let [a,z]=rows.as_slice()else{return Ok(None);};
         if a.positions!=[z.positions[1],z.positions[0]]{return Ok(None);}
         if pairs.len()>=maximum{return Err("E_LIMIT: actual measured Character seam edge count".into());}
-        for p in endpoints{
-            b.reserve(96)?;
-            let n=seams.entry(p).or_default();*n+=1;
-            if *n>2{return Ok(None);}
-        }
         b.reserve(256)?;
         pairs.push([*a,*z]);
     }
@@ -147,17 +141,12 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
         let mut union=Union::with_len(vertices_count);
         let mut components=Union::with_len(pieces.len());
         let index=|piece:usize,vertex:usize|offsets[piece]+vertex;
-        let mut partners=BTreeMap::<usize,usize>::new();
         let mut seam_faces=Vec::new();
         for [a,z] in &pairs{
             b.charge(32,c)?;b.reserve(960)?;
             components.join(a.piece,z.piece,b,c)?;
             for k in 0..2{
                 let u=index(a.piece,a.local[k]);let v=index(z.piece,z.local[1-k]);
-                if partners.insert(u,v).is_some_and(|prior|prior!=v)
-                    ||partners.insert(v,u).is_some_and(|prior|prior!=u){
-                    return Ok(unresolved("unresolved-multiple-cross-domain-seam-owners"));
-                }
                 union.join(u,v,b,c)?;
             }
             seam_faces.push(json!({"first":source_receipt(pieces,Ref{domain:a.piece,face:a.face}),
@@ -165,6 +154,10 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 "sourceEndpoints":[pieces[a.piece].vertices[a.local[0]],pieces[a.piece].vertices[a.local[1]]]}));
         }
         let mut remap=BTreeMap::<usize,usize>::new();let mut vertices=Vec::new();let mut origins=Vec::<Vec<Value>>::new();
+        // An actual multi-chart junction is admissible when its complete link
+        // is a manifold. It cannot, however, identify two different vertices
+        // inside any single measured source piece.
+        let mut local_owners=BTreeSet::<(usize,usize)>::new();
         let mut triangles=Vec::new();let mut face_refs=Vec::new();let mut domains=BTreeMap::<usize,Vec<usize>>::new();
         for (piece_id,piece) in pieces.iter().enumerate(){
             let domain=components.root(piece_id,b,c)?;
@@ -175,6 +168,9 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             for (i,&point) in piece.vertices.iter().enumerate(){
                 b.charge(32,c)?;
                 let k=union.root(index(piece_id,i),b,c)?;
+                if !local_owners.insert((k,piece_id)){
+                    return Ok(unresolved("unresolved-measured-seam-aliases-two-indices-in-one-source"));
+                }
                 let id=*remap.entry(k).or_insert_with(||{let id=vertices.len();vertices.push(point);origins.push(Vec::new());id});
                 if vertices[id]!=point{return Err("E_INTEGRITY: proposed seam moves measured Character geometry".into());}
                 origins[id].push(json!({"sourceKind":piece.family,"sourcePatchIndex":piece.source_object_index,
@@ -268,6 +264,33 @@ mod tests{
         assert_eq!(output["measuredSeamEdgePairs"][0]["second"]["sourceFace"],9);
         assert_eq!(output["sourceGeometryMoved"],false);
     }
+    #[test]
+    fn four_independent_charts_meet_at_a_complete_observed_manifold_fan(){
+        let o=[0.,0.,1.];let e=[1.,0.,1.];let n=[0.,1.,1.];let w=[-1.,0.,1.];let s=[0.,-1.,1.];
+        let output=check(&[
+            patch("visible-shared-body",0,[o,e,n]),patch("measured-bare-counterpart",1,[o,n,w]),
+            patch("visible-shared-body",2,[o,w,s]),patch("measured-bare-counterpart",3,[o,s,e]),
+        ]);
+        assert_eq!(output["state"],"independently-checked-exact-from-measured-body-seams");
+        assert_eq!(output["nativeBody"]["components"][0]["vertices"].as_array().unwrap().len(),5);
+        assert_eq!(output["sourceMaps"][0]["vertexSources"][0].as_array().unwrap().len(),4);
+        assert_eq!(output["sourceMaps"][0]["nativeOpenBoundaryEdges"].as_array().unwrap().len(),4);
+        assert_eq!(output["measuredSeamEdgePairs"].as_array().unwrap().len(),4);
+        assert_eq!(output["sourceGeometryMoved"],false);
+    }
+
+    #[test]
+    fn measured_chart_junction_must_not_alias_two_vertices_from_one_original_piece(){
+        let o=[0.,0.,1.];let e=[1.,0.,1.];let n=[0.,1.,1.];let w=[-1.,0.,1.];let s=[0.,-1.,1.];
+        let mut visible=patch("visible-shared-body",0,[o,e,n]);
+        visible.vertices.extend([o,w,s]);visible.faces.push([3,4,5]);
+        visible.vertex_source.extend([3,4,5]);visible.face_source.push(1);
+        let output=check(&[visible,patch("measured-bare-counterpart",2,[o,n,w]),
+            patch("measured-bare-counterpart",3,[o,s,e])]);
+        assert_eq!(output["state"],"unresolved-measured-seam-aliases-two-indices-in-one-source");
+        assert!(output["nativeBody"].is_null());
+    }
+
     #[test]
     fn ambiguous_winding_and_inexact_near_seams_do_not_modify_the_source_domains(){
         let a=[0.,0.,1.];let z=[1.,0.,1.];

@@ -4049,3 +4049,14 @@ or metallic values. Real directional visibility, admitted sampled
 indirect illumination, and explicit emission remain connected. The
 future raster fixture distinguishes the exact expected linear albedo
 response from a deliberately different conventional fallback.
+
+### Exact Character seams now admit validated multi-chart junctions
+
+Actual reversed measured edges can join three or more independently
+retained source charts at an unchanged point when the completed
+oriented surface has one manifold path or cycle at that junction and
+passes its independent full post-stitch triangle comparison. Source
+vertices within one original chart may not be aliased transitively.
+Future fixtures cover a four-chart fan and reject an otherwise similar
+fan that merges distinct indices within one original. These source
+paths do not resolve material or articulation correspondence at the seam.
