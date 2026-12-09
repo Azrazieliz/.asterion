@@ -27,6 +27,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_production.rs"]mod production;
 #[path="native_resource_buffer.rs"]mod resource_buffer;
 #[path="owned_image_resource.rs"]mod image_resource;
+#[path="owned_audio_resource.rs"]mod audio_resource;
 use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_snapshot.rs"]mod scoped_snapshot;
 #[path="native_conformance.rs"]mod conformance;
@@ -1948,7 +1949,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 else if q["operation"]=="manifestMetadata"{
                     manifest_metadata::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
-                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage")){
+                else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo"|"conditionImage"|"conditionAudio")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
                     let id=operative::field(&q,"id")?;lease.select(id,"")?;
                     let transient=self.transients.get(&(namespace.clone(),revision.clone()));
@@ -1957,7 +1958,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
                     let size=info["size"].as_u64().ok_or("E_TYPE: resource size")?;
                     if q["operation"]=="resourceInfo"{json!({"info":info,"revision":snapshot.revision(),"namespace":snapshot.namespace()})}
-                    else if q["operation"]=="conditionImage"{
+                    else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio")){
                         // Use the identical read lease, whole-resource
                         // selector, immutable revision and native resource
                         // reader as readResource. No host paths or receiver
@@ -1965,12 +1966,16 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         let held=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
                         let available=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=65536)
                             .ok_or("E_RESOURCE_EXHAUSTED: original resource descriptor and conditioning memory")?;
-                        b.with_memory_cap(available,|b|image_resource::condition(&q,info,b,|start,end,b|{
-                            if let Some(bytes)=transient.and_then(|objects|objects.buffers.get(id)){
-                                if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
-                                bytes.read(start,end,b)
-                            }else{read_resource(&snapshot,info,start,end,b)}
-                        }))?
+                        b.with_memory_cap(available,|b|{
+                            let read=|start,end,b:&mut Budget<'_>|{
+                                if let Some(bytes)=transient.and_then(|objects|objects.buffers.get(id)){
+                                    if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
+                                    bytes.read(start,end,b)
+                                }else{read_resource(&snapshot,info,start,end,b)}
+                            };
+                            if q["operation"]=="conditionAudio"{audio_resource::condition(&q,info,b,read)}
+                            else{image_resource::condition(&q,info,b,read)}
+                        })?
                     }else{
                         let start=q["start"].as_u64().ok_or("E_TYPE: range start")?;let end=q["end"].as_u64().ok_or("E_TYPE: range end")?;
                         if start>end||end>size||end-start>1<<20{return Err("E_RANGE: native resource slice".into());}

@@ -1237,6 +1237,12 @@ class ExecutableNativeConstructor:
                             # otherwise use the complete observation window frontier.
                             observation_plan["maximum_source_pixels"]=selected["decode_limits"].get("maximumPixels",
                                 selected["maximum_windows"]*extent[1]*extent[2])
+                        elif modality=="audio":
+                            observation_plan["audio_source_limits"]={name:selected["decode_limits"][name]
+                                for name in ("maximumFrames","maximumChannels","maximumPacketFrames")}
+                            for name in ("maximumPacketBytes","maximumMetadataBytes"):
+                                if name in selected["decode_limits"]:
+                                    observation_plan["audio_source_limits"][name]=selected["decode_limits"][name]
                     elif modality=="geometry":
                         construction_profile=selected["construction_profile"]
                         nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]

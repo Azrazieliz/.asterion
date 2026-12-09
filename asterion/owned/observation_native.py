@@ -15,6 +15,7 @@ from .resolver_native import const, var, record, array, get, at, bind, call, com
 from .production_native import length, integer, native_invocation, value_functions, resource_functions
 from .construction_native import and_, range_, fold, native_functions, flat
 from .image_window_native import image_window_functions
+from .audio_window_native import audio_window_functions
 
 
 def product(values):
@@ -77,12 +78,16 @@ def observation_program(namespace, plan, operations):
     direct_image = compare("eq", get(inputs, "/embeddedImage", None), const(None))
     if modality == "image":
         functions.update(image_window_functions(plan))
+    elif modality == "audio":
+        functions.update(audio_window_functions(plan))
+    bounded_read = call("read_resource_bounded", handle, const(plan["maximum_source_bytes"]))
     prefix = [
-        ("read", branch(direct_image, call("image.describe", handle), call("read_resource", handle)) if modality == "image" else call("read_resource", handle)),
+        ("read", branch(direct_image, call("image.describe", handle), bounded_read) if modality == "image" else
+            call("audio.describe", handle, get(inputs, "/track", None)) if modality == "audio" else bounded_read),
         ("extent", require(compare("le", get(var("read"), "/metadata/size"), const(plan["maximum_source_bytes"])), const(True), "actual-source-bytes-within-observation-grant")),
         ("decoded_source", branch(direct_image, var("read"), get(native_invocation(namespace, entries["decode"], record(bytes=actual_bytes)), "/result")) if modality == "image" else get(native_invocation(namespace, entries["decode"], record(bytes=actual_bytes,
             **({"track":get(inputs, "/track", None)} if modality in ("audio", "video") else {}),
-            **({"schedule":get(inputs, "/schedule", None)} if modality == "video" else {}))), "/result")),
+            **({"schedule":get(inputs, "/schedule", None)} if modality == "video" else {}))), "/result") if modality != "audio" else var("read")),
     ]
     interpret = bind([
         ("selected", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
@@ -100,9 +105,11 @@ def observation_program(namespace, plan, operations):
         ])
         observed = map_(range_(var("count")), "window", bind([
             ("window_value", branch(direct_image, call("image.window", handle, var("decoded_source"), var("window")),
-                call("observation.window", var("source"), var("window"))) if modality == "image" else call("observation.window", var("source"), var("window"))),
+                call("observation.window", var("source"), var("window"))) if modality == "image" else
+                call("audio.window", handle, var("decoded_source"), var("window")) if modality == "audio" else call("observation.window", var("source"), var("window"))),
             ("selection", merge(get(var("window_value"), "/selection"), record(
-                sampleRate=get(var("decoded_source"), "/sampleRate", None), positions=get(var("decoded_source"), "/positions", None), durations=get(var("decoded_source"), "/durations", None)))),
+                sampleRate=get(var("decoded_source"), "/sampleRate", None), positions=get(var("decoded_source"), "/positions", None), durations=get(var("decoded_source"), "/durations", None),
+                nativeWindow=get(var("window_value"), "/native", None)))),
             ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=record(source=sample_source, selection=var("selection"), objective=get(inputs, "/objective")))), "/result")),
             ("features", get(native_invocation(namespace, entries["features"], record(media=get(var("window_value"), "/tensor"))), "/result/outputs/context")),
             ("context", record(shape=const([1,plan["decoder_context_capacity"],plan["context_width"]]),

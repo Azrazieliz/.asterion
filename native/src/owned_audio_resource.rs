@@ -1,0 +1,419 @@
+//! Bounded authenticated original audio projection. The original resource
+//! reader never leaves its existing lease/thread. The decoder sees only a
+//! range-backed byte stream, and its selected PCM window, not a byte vector.
+use crate::{operative::Budget,owned_inference,owned_video::ImageByteSource,Result};
+use super::image_resource::CachedResource;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::io::{self,Read,Seek,SeekFrom};
+use std::sync::{atomic::AtomicBool,mpsc};
+use symphonia::core::{audio::SampleBuffer,codecs::{DecoderOptions,CODEC_TYPE_NULL},errors::Error,
+    formats::FormatOptions,io::{MediaSource,MediaSourceStream},meta::{Limit,MetadataOptions},probe::Hint};
+
+fn positive(v:&Value,key:&str)->Result<u64>{v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: explicit bounded audio {key}").into())}
+fn optional_positive(v:&Value,key:&str,default:u64)->Result<u64>{if v.get(key).is_none(){Ok(default)}else{positive(v,key)}}
+fn pair(v:&Value)->Result<[usize;2]>{
+    let a=v.as_array().filter(|a|a.len()==2).ok_or("E_TYPE: audio [channel,sample] extent")?;
+    Ok([usize::try_from(a[0].as_u64().ok_or("E_TYPE: audio channel coordinate")?)?,usize::try_from(a[1].as_u64().ok_or("E_TYPE: audio sample coordinate")?)?])
+}
+#[derive(Clone,Copy)]
+struct Window{origin:[usize;2],extent:[usize;2]}
+#[derive(Clone,Copy)]
+struct Profile{frames:usize,channels:usize,packet_frames:usize,packet_bytes:usize,metadata:usize}
+fn product(a:usize,z:usize)->Result<usize>{a.checked_mul(z).ok_or_else(||"E_LIMIT: audio extent".into())}
+fn read_exact<const N:usize>(source:&mut impl ImageByteSource,offset:usize)->Result<[u8;N]>{let mut a=[0u8;N];source.read_at(offset,&mut a)?;Ok(a)}
+fn result(window:Option<Window>,channels:usize,frames:usize,rate:u32,sha:&str,values:Vec<f32>,mut native:Value)->Result<Value>{
+    let source_shape=json!([1,channels,frames]);
+    native["sourceShape"]=source_shape.clone();
+    native["originalResourcePreserved"]=json!(true);
+    native["fullOriginalCompressedProjectionRetained"]=json!(false);
+    native["fullDecodedAudioRetained"]=json!(false);
+    let audio=if let Some(w)=window{
+        if w.origin[0]>=channels||w.origin[1]>=frames{return Err("E_SCOPE: actual original audio window origin".into());}
+        let valid=[w.extent[0].min(channels-w.origin[0]),w.extent[1].min(frames-w.origin[1])];
+        native["conditioning"]=json!({"origin":w.origin,"extent":w.extent,"validExtent":valid,"padding":"zero-outside-original-sample-clock"});
+        json!({"shape":[1,w.extent[0],w.extent[1]],"values":values,"dtype":"f32"})
+    }else{json!({"shape":source_shape,"dtype":"f32"})};
+    Ok(json!({"audio":audio,"sampleRate":rate,"sourceSha256":sha,"native":native}))
+}
+fn window_buffer(window:Option<Window>,b:&mut owned_inference::Budget)->Result<Vec<f32>>{
+    let n=if let Some(w)=window{product(w.extent[0],w.extent[1])?}else{0};
+    b.reserve(u64::try_from(n)?.checked_mul(68).ok_or("E_LIMIT: audio window memory")?)?;
+    let mut out=Vec::new();out.try_reserve_exact(n)?;out.resize(n,0.);Ok(out)
+}
+fn clock_digest_update(hash:&mut Sha256,ts:u64,dur:u64,trim_start:u32,trim_end:u32,first:usize,frames:usize){
+    hash.update(ts.to_le_bytes());hash.update(dur.to_le_bytes());hash.update(trim_start.to_le_bytes());hash.update(trim_end.to_le_bytes());
+    hash.update((first as u64).to_le_bytes());hash.update((frames as u64).to_le_bytes());
+}
+
+// Native linear PCM/IEEE-float WAVE. Integer formats require no codec-owned
+// allocation. RF64 extended data lengths and extensible channel layouts are
+// checked before sample reads; unrecognized encodings remain explicit errors.
+struct Wave{data:usize,frames:usize,channels:usize,rate:u32,bits:u16,valid_bits:u16,mask:Option<u32>,floating:bool,big:bool,align:usize}
+fn wave_header(source:&mut impl ImageByteSource,profile:Profile,b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Wave>{
+    let h=read_exact::<12>(source,0)?;
+    let big=&h[..4]==b"RIFX";let rf64=&h[..4]==b"RF64";
+    if (!big&&!rf64&&&h[..4]!=b"RIFF")||&h[8..]!=b"WAVE"{return Err("E_MEDIA: original WAVE signature".into());}
+    let u16n=|v:[u8;2]|if big{u16::from_be_bytes(v)}else{u16::from_le_bytes(v)};
+    let u32n=|v:[u8;4]|if big{u32::from_be_bytes(v)}else{u32::from_le_bytes(v)};
+    let mut limit=usize::try_from(u32n(h[4..8].try_into()?))?.checked_add(8).ok_or("E_LIMIT: WAVE extent")?;
+    let mut pos=12usize;let mut data64=None;let mut declared_samples=None;
+    if rf64{
+        if u32n(h[4..8].try_into()?)!=u32::MAX{return Err("E_MEDIA: RF64 sentinel extent".into());}
+        let tag=read_exact::<8>(source,pos)?;
+        if &tag[..4]!=b"ds64"{return Err("E_MEDIA: RF64 missing size authority".into());}
+        let n=usize::try_from(u32::from_le_bytes(tag[4..].try_into()?))?;
+        if n<28{return Err("E_TRUNCATED: RF64 size record".into());}
+        let ds=read_exact::<28>(source,pos+8)?;
+        limit=usize::try_from(u64::from_le_bytes(ds[..8].try_into()?))?.checked_add(8).ok_or("E_LIMIT: RF64 extent")?;
+        data64=Some(usize::try_from(u64::from_le_bytes(ds[8..16].try_into()?))?);
+        declared_samples=Some(u64::from_le_bytes(ds[16..24].try_into()?));
+        let table=usize::try_from(u32::from_le_bytes(ds[24..28].try_into()?))?;
+        if 28usize.checked_add(product(table,12)?).is_none_or(|x|x>n){return Err("E_TRUNCATED: RF64 size table".into());}
+        // Additional sentinel-sized chunks require a separate exact mapping;
+        // the ordinary data sentinel is directly supported below.
+        pos=pos.checked_add(8).and_then(|v|v.checked_add(n)).and_then(|v|v.checked_add(n%2)).ok_or("E_LIMIT: RF64 ds64 extent")?;
+    }
+    if limit!=source.len()||pos>limit{return Err("E_TRUNCATED: actual WAVE container extent".into());}
+    let mut fmt=None;let mut data=None;
+    while pos<limit{
+        b.charge(32,c)?;
+        let tag=read_exact::<8>(source,pos)?;let mut n=usize::try_from(u32n(tag[4..].try_into()?))?;
+        if rf64&&n==u32::MAX as usize{
+            if &tag[..4]!=b"data"{return Err("E_UNSUPPORTED: RF64 additional extended chunk mapping".into());}
+            n=data64.ok_or("E_MEDIA: RF64 missing data extent")?;
+        }
+        let start=pos.checked_add(8).ok_or("E_LIMIT: WAVE chunk offset")?;
+        let end=start.checked_add(n).ok_or("E_LIMIT: WAVE chunk extent")?;
+        let next=end.checked_add(n%2).filter(|v|*v<=limit).ok_or("E_TRUNCATED: WAVE chunk/padding")?;
+        match &tag[..4]{
+            b"fmt "=>{
+                if fmt.is_some()||n<16{return Err("E_MEDIA: invalid WAVE format authority".into());}
+                let f=read_exact::<16>(source,start)?;let mut kind=u16n(f[..2].try_into()?);
+                let channels=usize::from(u16n(f[2..4].try_into()?));let rate=u32n(f[4..8].try_into()?);
+                let byte_rate=u32n(f[8..12].try_into()?);let align=usize::from(u16n(f[12..14].try_into()?));let bits=u16n(f[14..16].try_into()?);
+                let mut valid=bits;let mut mask=None;
+                if kind==0xfffe{
+                    if big||n<40{return Err("E_UNSUPPORTED: exact extensible WAVE format authority".into());}
+                    let e=read_exact::<24>(source,start+16)?;
+                    if u16::from_le_bytes(e[..2].try_into()?)<22||&e[10..]!=b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"{return Err("E_UNSUPPORTED: extensible WAVE subformat GUID".into());}
+                    valid=u16::from_le_bytes(e[2..4].try_into()?);let m=u32::from_le_bytes(e[4..8].try_into()?);
+                    if m!=0&&m.count_ones() as usize!=channels{return Err("E_MEDIA: WAVE channel mask extent".into());}
+                    mask=Some(m);kind=u16::from_le_bytes(e[8..10].try_into()?);
+                }
+                let floating=kind==3;
+                if (kind!=1&&!floating)||if floating{!matches!(bits,32|64)||valid!=bits}else{!matches!(bits,8|16|24|32)||valid==0||valid>bits}{
+                    return Err("E_UNSUPPORTED: native WAVE sample encoding".into());
+                }
+                if channels==0||channels>profile.channels||rate==0||align!=product(channels,usize::from(bits/8))?
+                    ||u64::from(byte_rate)!=u64::from(rate)*align as u64{return Err("E_MEDIA: WAVE actual clock/channel/block alignment".into());}
+                fmt=Some((channels,rate,bits,valid,mask,floating,align));
+            },
+            b"data"=>{if data.replace((start,n)).is_some(){return Err("E_UNSUPPORTED: multiple WAVE data extents require an explicit segment map".into());}},
+            _=>{}
+        }
+        pos=next;
+    }
+    let (channels,rate,bits,valid_bits,mask,floating,align)=fmt.ok_or("E_MEDIA: WAVE missing format")?;
+    let (data,n)=data.ok_or("E_MEDIA: WAVE missing data")?;
+    if n%align!=0{return Err("E_TRUNCATED: incomplete WAVE sample frame".into());}
+    let frames=n/align;
+    if frames==0||frames>profile.frames||declared_samples.is_some_and(|v|v!=0&&v!=frames as u64){return Err("E_BUDGET: actual WAVE sample clock".into());}
+    Ok(Wave{data,frames,channels,rate,bits,valid_bits,mask,floating,big,align})
+}
+fn wave_sample(raw:&[u8],w:&Wave)->Result<f32>{
+    let n=if w.floating{
+        if w.bits==32{let a:[u8;4]=raw.try_into()?;f64::from(if w.big{f32::from_be_bytes(a)}else{f32::from_le_bytes(a)})}
+        else{let a:[u8;8]=raw.try_into()?;if w.big{f64::from_be_bytes(a)}else{f64::from_le_bytes(a)}}
+    }else{
+        let mut u=0u32;
+        if w.big{for v in raw{u=(u<<8)|u32::from(*v);}}else{for(i,v)in raw.iter().enumerate(){u|=u32::from(*v)<<(8*i);}}
+        if w.bits==8{(f64::from(u)-128.)/128.}else{
+            let signed=((u<<(32-w.bits))as i32)>>(32-w.bits);
+            // Extensible valid bits are left-aligned in the container.
+            let value=signed>>(w.bits-w.valid_bits);
+            f64::from(value)/(1u64<<(w.valid_bits-1))as f64
+        }
+    };
+    let n=n as f32;if !n.is_finite(){return Err("E_NUMERIC: nonfinite original WAVE sample".into());}Ok(n)
+}
+fn decode_wave(source:&mut impl ImageByteSource,profile:Profile,window:Option<Window>,track:Option<u32>,sha:&str,
+    b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
+    if track.is_some_and(|id|id!=0){return Err("E_NOT_FOUND: original WAVE track".into());}
+    let w=wave_header(source,profile,b,c)?;let mut values=window_buffer(window,b)?;
+    let (start,end)=if w.floating{(0,w.frames)}else if let Some(win)=window{(win.origin[1].min(w.frames),win.origin[1].saturating_add(win.extent[1]).min(w.frames))}else{(0,0)};
+    let block_frames=profile.packet_frames.min((64*1024/w.align).max(1));
+    let bytes=product(block_frames,w.align)?;
+    b.reserve(bytes as u64)?;let mut raw=Vec::new();raw.try_reserve_exact(bytes)?;raw.resize(bytes,0);
+    let width=usize::from(w.bits/8);let mut at=start;
+    while at<end{
+        let count=(end-at).min(block_frames);let n=product(count,w.align)?;
+        let offset=w.data.checked_add(product(at,w.align)?).ok_or("E_LIMIT: WAVE sample offset")?;
+        source.read_at(offset,&mut raw[..n])?;b.charge(product(count,w.channels)? as u64,c)?;
+        for (i,frame) in raw[..n].chunks_exact(w.align).enumerate(){
+            let index=at+i;
+            for (ch,sample) in frame.chunks_exact(width).enumerate(){
+                let v=wave_sample(sample,&w)?;
+                if let Some(win)=window{if ch>=win.origin[0]&&ch-win.origin[0]<win.extent[0]&&index>=win.origin[1]&&index-win.origin[1]<win.extent[1]{
+                    values[(ch-win.origin[0])*win.extent[1]+index-win.origin[1]]=v;
+                }}
+            }
+        }
+        at+=count;
+    }
+    let mut hash=Sha256::new();hash.update(b"ASTERION/audio-packet-clock/v1");clock_digest_update(&mut hash,0,w.frames as u64,0,0,0,w.frames);
+    result(window,w.channels,w.frames,w.rate,sha,values,json!({"track":0,"channelMask":w.mask,
+        "timeBase":{"numerator":1,"denominator":w.rate},"startTimestamp":0,"packetClockDigest":format!("{:x}",hash.finalize()),
+        "packetCount":1,"packets":if window.is_some(){json!([{"timestamp":0,"duration":w.frames,"firstSample":0,"decodedSamples":w.frames,"trimStart":0,"trimEnd":0}])}else{json!([])},
+        "declaredFrames":w.frames,"sampleBits":w.bits,"validBits":w.valid_bits,"encoding":if w.floating{"ieee-float"}else{"linear-pcm"},
+        "implementation":"authenticated-range-wave-native-samples","checksumVerified":Value::Null}))
+}
+
+// Symphonia uses an owned MediaSource. Transfer a single explicitly bounded
+// request/reply at a time; the authorized native resource and Budget stay on
+// the caller thread. There is no ambient file/path/network authority.
+struct RangeRequest{offset:usize,length:usize,reply:mpsc::SyncSender<std::result::Result<Vec<u8>,String>>}
+struct RangeSource{size:usize,position:usize,block:usize,requests:mpsc::SyncSender<RangeRequest>}
+impl Read for RangeSource{
+    fn read(&mut self,out:&mut[u8])->io::Result<usize>{
+        let n=out.len().min(self.block).min(self.size-self.position);if n==0{return Ok(0);}
+        let (reply,rx)=mpsc::sync_channel(0);
+        self.requests.send(RangeRequest{offset:self.position,length:n,reply}).map_err(|_|io::Error::other("E_IO: original audio range bridge closed"))?;
+        let bytes=rx.recv().map_err(|_|io::Error::other("E_IO: original audio range reply closed"))?.map_err(io::Error::other)?;
+        if bytes.len()!=n{return Err(io::Error::other("E_INTEGRITY: exact original audio range"));}
+        out[..n].copy_from_slice(&bytes);self.position+=n;Ok(n)
+    }
+}
+impl Seek for RangeSource{
+    fn seek(&mut self,pos:SeekFrom)->io::Result<u64>{
+        let p=match pos{SeekFrom::Start(n)=>i128::from(n),SeekFrom::End(n)=>self.size as i128+i128::from(n),SeekFrom::Current(n)=>self.position as i128+i128::from(n)};
+        if p<0||p>self.size as i128{return Err(io::Error::new(io::ErrorKind::InvalidInput,"E_RANGE: original audio seek"));}
+        self.position=p as usize;Ok(self.position as u64)
+    }
+}
+impl MediaSource for RangeSource{fn is_seekable(&self)->bool{true}fn byte_len(&self)->Option<u64>{Some(self.size as u64)}}
+
+fn decode_compressed(source:RangeSource,profile:Profile,window:Option<Window>,track:Option<u32>,sha:&str,
+    b:&mut owned_inference::Budget,c:&AtomicBool)->Result<Value>{
+    let mut values=window_buffer(window,b)?;
+    let scratch=(profile.packet_frames as u64).checked_mul(profile.channels as u64).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: compressed audio packet scratch")?;
+    b.reserve(scratch.checked_add(profile.packet_bytes as u64).and_then(|v|v.checked_add((profile.metadata as u64).checked_mul(8)?)).and_then(|v|v.checked_add(2<<20)).ok_or("E_LIMIT: original audio decoder workspace")?)?;
+    let stream=MediaSourceStream::new(Box::new(source),Default::default());
+    let options=FormatOptions{enable_gapless:true,prebuild_seek_index:false,..Default::default()};
+    let metadata=MetadataOptions{limit_metadata_bytes:Limit::Maximum(profile.metadata),limit_visual_bytes:Limit::Maximum(profile.metadata)};
+    let mut probed=symphonia::default::get_probe().format(&Hint::new(),stream,&options,&metadata)?;
+    // Do not retain externally decoded picture/tag revisions as audio input.
+    probed.metadata.get().map(|mut m|m.skip_to_latest().is_some());
+    let mut format=probed.format;
+    let mut candidates=format.tracks().iter().filter(|t|t.codec_params.codec!=CODEC_TYPE_NULL);
+    let selected=if let Some(id)=track{candidates.find(|t|t.id==id).ok_or("E_NOT_FOUND: actual source audio track")?}
+        else{let t=candidates.next().ok_or("E_NOT_FOUND: actual audio track")?;if candidates.next().is_some(){return Err("E_AMBIGUOUS: select the actual source audio track".into());}t};
+    let id=selected.id;let params=selected.codec_params.clone();
+    if params.max_frames_per_packet.is_some_and(|n|n>profile.packet_frames as u64)
+        ||params.channels.is_some_and(|ch|ch.count()>profile.channels)
+        ||params.sample_rate==Some(0){return Err("E_BUDGET: declared audio decoder profile".into());}
+    let mut decoder_options=DecoderOptions::default();decoder_options.verify=true;
+    let mut decoder=symphonia::default::get_codecs().make(&params,&decoder_options)?;
+    let mut channels=0usize;let mut rate=0u32;let mut frames=0usize;let mut packets=0u64;let mut discontinuities=0u64;let mut previous_end=None;
+    let mut selected_clock=Vec::new();let mut hash=Sha256::new();hash.update(b"ASTERION/audio-packet-clock/v1");
+    loop{
+        b.charge(1,c)?;
+        let packet=match format.next_packet(){Ok(v)=>v,Err(Error::IoError(e)) if e.kind()==io::ErrorKind::UnexpectedEof=>break,
+            Err(e)=>return Err(format!("E_MEDIA: original audio packet {e}").into())};
+        format.metadata().skip_to_latest();
+        if packet.buf().len()>profile.packet_bytes{return Err("E_BUDGET: actual compressed audio packet extent".into());}
+        b.charge(packet.buf().len() as u64,c)?;
+        if packet.track_id()!=id{continue;}
+        let decoded=decoder.decode(&packet)?;let spec=*decoded.spec();let count=decoded.frames();let capacity=decoded.capacity();let ch=spec.channels.count();
+        if capacity>profile.packet_frames||ch==0||ch>profile.channels||spec.rate==0{return Err("E_BUDGET: actual decoded audio packet extent".into());}
+        if channels==0{channels=ch;rate=spec.rate;}
+        if channels!=ch||rate!=spec.rate{return Err("E_TYPE: changing audio clock/channel layouts require distinct native segments".into());}
+        let end=frames.checked_add(count).filter(|n|*n<=profile.frames).ok_or("E_BUDGET: actual original audio sample clock")?;
+        b.charge(product(count,channels)? as u64,c)?;
+        let mut samples=SampleBuffer::<f32>::new(capacity as u64,spec);
+        samples.copy_interleaved_ref(decoded);
+        if samples.samples().len()!=product(count,channels)?{return Err("E_INVARIANT: actual decoded audio channels".into());}
+        for (frame,row) in samples.samples().chunks_exact(channels).enumerate(){
+            if frame%4096==0{b.charge(0,c)?;}
+            let sample=frames+frame;
+            for (channel,value) in row.iter().enumerate(){
+                if !value.is_finite(){return Err("E_NUMERIC: actual decoded audio sample".into());}
+                if let Some(w)=window{if channel>=w.origin[0]&&channel-w.origin[0]<w.extent[0]&&sample>=w.origin[1]&&sample-w.origin[1]<w.extent[1]{
+                    values[(channel-w.origin[0])*w.extent[1]+sample-w.origin[1]]=*value;
+                }}
+            }
+        }
+        let ts=packet.ts();let dur=packet.dur();let ts_end=ts.checked_add(dur).ok_or("E_LIMIT: actual packet clock")?;
+        if previous_end.is_some_and(|previous|ts!=previous){discontinuities+=1;}
+        previous_end=Some(ts_end);packets+=1;
+        clock_digest_update(&mut hash,ts,dur,packet.trim_start(),packet.trim_end(),frames,count);
+        if let Some(w)=window{if count>0&&frames<w.origin[1].saturating_add(w.extent[1])&&w.origin[1]<end{
+            b.reserve(1024)?;selected_clock.try_reserve(1)?;
+            selected_clock.push(json!({"timestamp":ts,"duration":dur,"trimStart":packet.trim_start(),"trimEnd":packet.trim_end(),"firstSample":frames,"decodedSamples":count}));
+        }}
+        frames=end;
+    }
+    let verified=decoder.finalize().verify_ok;
+    if verified==Some(false){return Err("E_HASH: actual decoded audio checksum mismatch".into());}
+    if frames==0{return Err("E_MEDIA: original audio has no decoded samples".into());}
+    if let(Some(expected),Some(clock))=(params.n_frames,params.time_base){
+        if u64::from(clock.numer)*u64::from(rate)==u64::from(clock.denom)&&expected!=frames as u64{return Err("E_TRUNCATED: original audio does not cover its declared sample clock".into());}
+    }
+    result(window,channels,frames,rate,sha,values,json!({"track":id,"channelMask":params.channels.map(|v|v.bits()),
+        "timeBase":params.time_base.map(|v|json!({"numerator":v.numer,"denominator":v.denom})),
+        "startTimestamp":params.start_ts,"packetClockDigest":format!("{:x}",hash.finalize()),"packetCount":packets,
+        "packetClockDiscontinuities":discontinuities,"packets":selected_clock,"checksumVerified":verified,
+        "declaredFrames":params.n_frames,"encoderDelay":params.delay,"encoderPadding":params.padding,
+        "implementation":"authenticated-range-symphonia-packet-window"}))
+}
+
+/// Bound actual container metadata before opening a demuxer. For indexed
+/// containers, charge the full non-media atom extent, not the audio payload.
+fn admitted_metadata(source:&mut impl ImageByteSource,mime:&str,maximum:usize,packet:usize,b:&mut owned_inference::Budget,c:&AtomicBool)->Result<usize>{
+    let len=source.len();let mut at=0usize;
+    if matches!(mime,"audio/flac"|"audio/x-flac"){
+        if &read_exact::<4>(source,0)?!=b"fLaC"{return Err("E_MEDIA: exact FLAC signature".into());}
+        at=4;
+        loop{b.charge(1,c)?;let h=read_exact::<4>(source,at)?;
+            let n=(usize::from(h[1])<<16)|(usize::from(h[2])<<8)|usize::from(h[3]);
+            at=at.checked_add(4).and_then(|v|v.checked_add(n)).filter(|n|*n<=len&&*n<=maximum).ok_or("E_BUDGET: original FLAC metadata extent")?;
+            if h[0]&0x80!=0{break;}
+        }
+        Ok(at.max(65536))
+    }else if matches!(mime,"audio/mpeg"|"audio/mp3"|"audio/aac"|"audio/aacp"){
+        if len>=10{
+            let h=read_exact::<10>(source,0)?;
+            if &h[..3]==b"ID3"{
+                if h[6..10].iter().any(|v|v&128!=0){return Err("E_MEDIA: invalid ID3 size".into());}
+                let n=h[6..10].iter().fold(0usize,|x,v|(x<<7)|usize::from(*v));
+                at=n.checked_add(10).and_then(|v|v.checked_add(if h[3]==4&&h[5]&16!=0{10}else{0})).filter(|v|*v<=len&&*v<=maximum).ok_or("E_BUDGET: original ID3 extent")?;
+            }
+        }
+        Ok(at.max(65536))
+    }else if matches!(mime,"audio/ogg"|"application/ogg"|"audio/vorbis"){
+        // A packet may span many pages. Inspect actual lacing before any
+        // decoder-owned packet allocation. Preserve serial-local continuation.
+        let mut pending=std::collections::BTreeMap::<u32,usize>::new();let mut metadata=0usize;
+        while at<len{
+            b.charge(1,c)?;let h=read_exact::<27>(source,at)?;
+            if &h[..4]!=b"OggS"||h[4]!=0{return Err("E_MEDIA: actual Ogg page signature".into());}
+            let serial=u32::from_le_bytes(h[14..18].try_into()?);let n=usize::from(h[26]);let mut lacing=[0u8;255];
+            let start=at.checked_add(27).ok_or("E_LIMIT: Ogg page offset")?;source.read_at(start,&mut lacing[..n])?;
+            if !pending.contains_key(&serial){b.reserve(128)?;pending.insert(serial,0);}
+            let partial=pending.get_mut(&serial).unwrap();
+            if (h[5]&1!=0)!=(*partial>0){return Err("E_MEDIA: Ogg packet continuation".into());}
+            let mut payload=0usize;
+            for &lace in &lacing[..n]{let lace=usize::from(lace);payload=payload.checked_add(lace).ok_or("E_LIMIT: Ogg page extent")?;
+                *partial=partial.checked_add(lace).filter(|n|*n<=packet.max(maximum)).ok_or("E_BUDGET: Ogg actual packet extent")?;
+                if lace<255{*partial=0;}
+            }
+            if h[5]&2!=0||u64::from_le_bytes(h[6..14].try_into()?)==0{
+                metadata=metadata.checked_add(payload).filter(|n|*n<=maximum).ok_or("E_BUDGET: Ogg actual header extent")?;
+            }
+            if h[5]&4!=0{if *partial!=0{return Err("E_TRUNCATED: Ogg terminal partial packet".into());}pending.remove(&serial);b.release(128);}
+            at=start.checked_add(n).and_then(|v|v.checked_add(payload)).filter(|v|*v<=len).ok_or("E_TRUNCATED: Ogg page payload")?;
+        }
+        if pending.values().any(|n|*n!=0){return Err("E_TRUNCATED: Ogg incomplete original packet".into());}
+        b.release((pending.len()as u64)*128);
+        Ok(metadata.max(65536))
+    }else if matches!(mime,"audio/mp4"|"audio/x-m4a"|"audio/m4a"|"video/mp4"){
+        let mut metadata=0usize;
+        while at<len{
+            b.charge(1,c)?;let h=read_exact::<8>(source,at)?;
+            let small=u32::from_be_bytes(h[..4].try_into()?);
+            let (n,header)=if small==0{(len-at,8)}else if small==1{(usize::try_from(u64::from_be_bytes(read_exact::<8>(source,at+8)?))?,16)}else{(small as usize,8)};
+            if n<header{return Err("E_MEDIA: invalid original MP4 atom extent".into());}
+            if &h[4..]!=b"mdat"{metadata=metadata.checked_add(n).filter(|n|*n<=maximum).ok_or("E_BUDGET: original MP4 non-payload metadata extent")?;}
+            at=at.checked_add(n).filter(|v|*v<=len).ok_or("E_TRUNCATED: original MP4 atom")?;
+        }
+        Ok(metadata.max(65536))
+    }else{Err("E_UNSUPPORTED: authenticated original audio container".into())}
+}
+
+pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
+    b.check()?;let size=positive(info,"size")?;
+    if size>positive(q,"maximumSourceBytes")?{return Err("E_RESOURCE_EXHAUSTED: exact original audio byte extent".into());}
+    let expected=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_INTEGRITY: original audio SHA-256")?;
+    let mime=info["mime"].as_str().ok_or("E_TYPE: original audio MIME")?;
+    let frames=usize::try_from(positive(q,"maximumFrames")?)?;let channels=usize::try_from(positive(q,"maximumChannels")?)?;
+    let packet_frames=usize::try_from(positive(q,"maximumPacketFrames")?)?;
+    let packet_bytes=usize::try_from(optional_positive(q,"maximumPacketBytes",(product(packet_frames,channels)? as u64).checked_mul(32).ok_or("E_LIMIT: audio packet allocation")?.max(65536))?)?;
+    let available=b.limits.memory_bytes;let read_cap=available/3;let numeric_cap=available-read_cap;
+    let block=usize::try_from((1u64<<20).min(read_cap/8).min(b.limits.output_bytes))?;
+    if block==0||read_cap<131072{return Err("E_BUDGET: bounded original audio range cache".into());}
+    let metadata=usize::try_from(optional_positive(q,"maximumMetadataBytes",numeric_cap/16)?)?;
+    let mut profile=Profile{frames,channels,packet_frames,packet_bytes,metadata};
+    let track=q.get("track").filter(|v|!v.is_null()).map(|v|->Result<u32>{Ok(u32::try_from(v.as_u64().ok_or("E_TYPE: explicit original audio track")?)?)}).transpose()?;
+    let window=match q["mode"].as_str(){Some("describe")=>None,Some("window")=>{
+        let origin=pair(&q["origin"])?;let extent=pair(&q["conditioningExtent"])?;
+        if extent.contains(&0)||extent[0]>channels||extent[1]>frames||origin[0]>=channels||origin[1]>=frames{return Err("E_SCOPE: bounded original audio window".into());}
+        Some(Window{origin,extent})},_=>return Err("E_TYPE: actual audio source projection mode".into())};
+    let work_limit=b.limits.work;let remaining=work_limit.checked_sub(b.work).ok_or("E_LIMIT: original audio work")?;
+    let read_work=remaining/2;let numeric_work=remaining-read_work;let cancel=b.cancellation();
+    let mut numeric=owned_inference::Budget::new(numeric_cap,numeric_work);
+    b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: original audio read work")?;
+    let mut worker_work=0u64;
+    let outcome=(||->Result<Value>{
+        let mut source=CachedResource::new(usize::try_from(size)?,block,read_cap-(block as u64)*3,b,read);
+        let mut raw=Vec::new();raw.try_reserve_exact(block)?;raw.resize(block,0);
+        let mut hash=Sha256::new();let mut at=0usize;
+        while at<source.len(){let n=block.min(source.len()-at);source.read_at(at,&mut raw[..n])?;source.charge_work((n as u64).div_ceil(16)+1)?;hash.update(&raw[..n]);at+=n;}
+        drop(raw);let sha=format!("{:x}",hash.finalize());
+        if !sha.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: authenticated original audio SHA-256 mismatch".into());}
+        if matches!(mime,"audio/wav"|"audio/x-wav"|"audio/wave"|"audio/vnd.wave"){
+            return decode_wave(&mut source,profile,window,track,&sha,&mut numeric,cancel);
+        }
+        profile.metadata=admitted_metadata(&mut source,mime,profile.metadata,profile.packet_bytes,&mut numeric,cancel)?;
+        let allowed=numeric_work.checked_sub(numeric.work).ok_or("E_LIMIT: original audio decoder work")?;
+        let len=source.len();
+        std::thread::scope(|scope|->Result<Value>{
+            let (tx,rx)=mpsc::sync_channel::<RangeRequest>(0);
+            let worker=std::thread::Builder::new().name("asterion-audio-source".into()).stack_size(2<<20).spawn_scoped(scope,move||{
+                let mut decode_budget=owned_inference::Budget::new(numeric_cap,allowed);
+                let result=decode_compressed(RangeSource{size:len,position:0,block,requests:tx},profile,window,track,&sha,&mut decode_budget,cancel).map_err(|e|e.to_string());
+                (result,decode_budget.work)
+            })?;
+            let mut failure=None;
+            for request in rx{
+                let result=if failure.is_some(){Err("E_IO: prior original range failure".to_owned())}else{
+                    (||->Result<Vec<u8>>{if request.length>block{return Err("E_LIMIT: audio range bridge block".into());}
+                        let mut out=Vec::new();out.try_reserve_exact(request.length)?;out.resize(request.length,0);source.read_at(request.offset,&mut out)?;Ok(out)})().map_err(|e|e.to_string())
+                };
+                if let Err(e)=&result{if failure.is_none(){failure=Some(e.clone());}}
+                if request.reply.send(result).is_err(){break;}
+            }
+            let joined=worker.join();
+            match joined{Ok((result,work))=>{worker_work=work;if let Some(e)=failure{return Err(e.into());}result.map_err(|e|e.into())},
+                Err(_)=>{worker_work=allowed;Err("E_MEDIA: original audio decoder worker failed".into())}}
+        })
+    })();
+    b.limits.work=work_limit;b.record_observed(numeric.work.checked_add(worker_work).ok_or("E_LIMIT: original audio observed work")?,0,true)?;
+    let result=outcome?;b.check()?;Ok(result)
+}
+
+#[cfg(test)]
+mod future_tests{
+    use super::*;
+    use crate::operative::Limits;
+    #[test]
+    fn exact_authenticated_wave_windows_preserve_sample_order_and_padding()->Result<()>{
+        let samples=[-32768i16,16384,0,-16384,32767,0];
+        let mut raw=b"RIFF".to_vec();raw.extend(48u32.to_le_bytes());raw.extend(b"WAVEfmt ");raw.extend(16u32.to_le_bytes());
+        raw.extend(1u16.to_le_bytes());raw.extend(2u16.to_le_bytes());raw.extend(8000u32.to_le_bytes());raw.extend(32000u32.to_le_bytes());
+        raw.extend(4u16.to_le_bytes());raw.extend(16u16.to_le_bytes());raw.extend(b"data");raw.extend(12u32.to_le_bytes());
+        for v in samples{raw.extend(v.to_le_bytes());}
+        let info=json!({"size":raw.len(),"sha256":format!("{:x}",Sha256::digest(&raw)),"mime":"audio/wav"});
+        let mut q=json!({"mode":"describe","track":0,"maximumSourceBytes":65536,"maximumFrames":16,"maximumChannels":2,"maximumPacketFrames":4});
+        let c=AtomicBool::new(false);let mut b=Budget::new(Limits{work:1_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:16<<20,..Default::default()},&c);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,z-a)?;Ok(raw[a as usize..z as usize].to_vec())};
+        let desc=condition(&q,&info,&mut b,read)?;
+        assert_eq!(desc["audio"]["shape"],json!([1,2,3]));assert!(desc["audio"].get("values").is_none());
+        q["mode"]=json!("window");q["origin"]=json!([0,1]);q["conditioningExtent"]=json!([2,4]);
+        let tile=condition(&q,&info,&mut b,read)?;
+        assert_eq!(tile["native"]["conditioning"]["validExtent"],json!([2,2]));
+        assert_eq!(tile["audio"]["values"],json!([0.,32767.0f32/32768.,0.,0.,-0.5,0.,0.,0.]));
+        assert_eq!(tile["native"]["packetClockDigest"],desc["native"]["packetClockDigest"]);
+        let mut wrong=info.clone();wrong["sha256"]=json!("0".repeat(64));
+        assert!(condition(&q,&wrong,&mut b,read).is_err());Ok(())
+    }
+}

@@ -56,18 +56,38 @@ def resource_functions():
     handle = var("handle")
     def request(operation, **fields):
         return {"op": "native.query", "request": scoped_request(handle, operation=const(operation), id=get(handle, "/object"), **fields)}
-    return {"read_resource": function(["handle"], bind([
-        ("info", get(request("resourceInfo"), "/info")),
-        ("size", get(var("info"), "/size")),
-        ("count", integer("div", integer("add", var("size"), const((1 << 20) - 1)), const(1 << 20))),
-        ("bytes", {"op": "fold", "value": {"op": "range", "start": const(0), "end": var("count")},
-            "itemName": "index", "initial": const({"nativeBytes": []}), "body": bind([
-                ("start", integer("mul", var("index"), const(1 << 20))),
-                ("end", branch(compare("lt", integer("add", var("start"), const(1 << 20)), var("size")),
-                               integer("add", var("start"), const(1 << 20)), var("size"))),
-            ], {"op": "bytes.concat", "args": [var("acc"), get(request("readResource", start=var("start"), end=var("end")), "/bytes")]} )}),
-    ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
-
+    info = var("info")
+    chunk = var("chunk")
+    same = {"op": "and", "items": [
+        compare("eq", get(chunk, "/resource"), get(handle, "/object")),
+        compare("eq", get(chunk, "/namespace"), get(handle, "/namespace")),
+        compare("eq", get(chunk, "/revision"), get(var("description"), "/revision")),
+        compare("eq", get(chunk, "/sha256"), get(info, "/sha256")),
+        compare("eq", get(chunk, "/mime"), get(info, "/mime")),
+        compare("eq", get(chunk, "/start"), var("start")),
+        compare("eq", get(chunk, "/end"), var("end")),
+        compare("eq", {"op":"bytes.length","bytes":get(chunk,"/bytes")}, integer("sub", var("end"), var("start")))]}
+    # Non-streaming consumers must pre-admit the entire original *before*
+    # concatenating even the first slice, and verify the actual assembled hash.
+    return {
+        "resource.read-with-info": function(["handle", "description", "maximum"], bind([
+            ("info", get(var("description"), "/info")),
+            ("size", require(compare("le", get(info, "/size"), var("maximum")), get(info, "/size"), "original-source-extent-preflight")),
+            ("count", integer("div", integer("add", var("size"), const((1 << 20) - 1)), const(1 << 20))),
+            ("bytes", {"op": "fold", "value": {"op": "range", "start": const(0), "end": var("count")},
+                "itemName": "index", "initial": const({"nativeBytes": []}), "body": bind([
+                    ("start", integer("mul", var("index"), const(1 << 20))),
+                    ("end", branch(compare("lt", integer("add", var("start"), const(1 << 20)), var("size")),
+                                   integer("add", var("start"), const(1 << 20)), var("size"))),
+                    ("chunk", request("readResource", start=var("start"), end=var("end"))),
+                ], {"op": "bytes.concat", "args": [var("acc"), require(same, get(chunk, "/bytes"), "authenticated-original-resource-range")]} )}),
+        ], require({"op":"and","items":[compare("eq", {"op":"bytes.length","bytes":var("bytes")},var("size")),
+            compare("eq",{"op":"bytes.sha256","bytes":var("bytes")},get(info,"/sha256"))]},
+            record(bytes=var("bytes"), metadata=info, handle=handle), "authenticated-complete-original-resource"))),
+        "read_resource_bounded": function(["handle", "maximum"], call("resource.read-with-info", handle, request("resourceInfo"), var("maximum"))),
+        "read_resource": function(["handle"], bind([("description", request("resourceInfo"))],
+            call("resource.read-with-info", handle, var("description"), get(var("description"), "/info/size")))),
+    }
 
 def bounded_image_codec(mime):
     """One native-codec admission expression shared by direct and tiled producers."""

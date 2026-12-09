@@ -5,9 +5,15 @@ use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
-struct CachedResource<'a,'b,F>{
+pub(super) struct CachedResource<'a,'b,F>{
     length:usize,block:usize,cache_start:usize,cache:Vec<u8>,
     read_cap:u64,budget:&'a mut Budget<'b>,read:F,
+}
+impl<'a,'b,F> CachedResource<'a,'b,F>{
+    pub(super) fn new(length:usize,block:usize,read_cap:u64,budget:&'a mut Budget<'b>,read:F)->Self{
+        Self{length,block,cache_start:0,cache:Vec::new(),read_cap,budget,read}
+    }
+    pub(super) fn charge_work(&mut self,work:u64)->Result<()>{self.budget.charge(work,0)}
 }
 impl<'a,'b,F> ImageByteSource for CachedResource<'a,'b,F>
 where F:FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>{
