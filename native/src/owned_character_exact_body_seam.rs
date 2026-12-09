@@ -196,6 +196,18 @@ impl Union{
     }
 }
 
+// Use actual native vertex incidence, not the source object partition. The
+// independently checked manifold links exclude a vertex-only self-touch.
+fn topology_components(vertex_count:usize,triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Union>{
+    b.reserve(u64::try_from(vertex_count)?.checked_mul(16).ok_or("E_LIMIT: body component connectivity")?)?;
+    let mut groups=Union::with_len(vertex_count);
+    for &[a,z,q] in triangles{
+        b.charge(24,c)?;
+        groups.join(a,z,b,c)?;groups.join(a,q,b,c)?;
+    }
+    Ok(groups)
+}
+
 pub(super) fn verify_topology(triangles:&[[usize;3]],vertices:&[Point],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[usize;2]>>>{
     let mut edges=BTreeMap::<[usize;2],([usize;2],bool)>::new();
     let mut links=BTreeMap::<usize,Vec<[usize;2]>>::new();
@@ -293,6 +305,23 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 }
             }
             if required==0{return Ok(unresolved("unresolved-inferred-patch-without-observed-attachment-boundary"));}
+            let hidden_index=pieces.iter().position(|p|p.family=="inferred-hidden-patch")
+                .ok_or("E_INVARIANT: actual inferred source patch")?;
+            let hidden=&pieces[hidden_index];
+            let every_component_anchored=b.with_live_scope(|b|->Result<bool>{
+                let groups=topology_components(hidden.vertices.len(),&hidden.faces,b,c)?;
+                let mut supplied=BTreeSet::new();
+                for edge in boundary.values().flatten().filter(|edge|edge.piece==hidden_index){
+                    b.charge(12,c)?;b.reserve(96)?;
+                    supplied.insert(groups.root(edge.local[0],b,c)?);
+                }
+                for face in &hidden.faces{
+                    b.charge(12,c)?;
+                    if !supplied.contains(&groups.root(face[0],b,c)?){return Ok(false);}
+                }
+                Ok(true)
+            })?;
+            if !every_component_anchored{return Ok(unresolved("unresolved-inferred-island-without-measured-seam"));}
         }
         let mut offsets=Vec::new();let mut vertices_count=0usize;let mut face_count=0usize;
         for piece in pieces{
@@ -387,7 +416,7 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
         }
         for (piece_id,piece) in pieces.iter().enumerate(){
             let domain=components.root(piece_id,b,c)?;
-            if domains.len()>=maximum_components&&!domains.contains_key(&domain){
+            if !inferred&&domains.len()>=maximum_components&&!domains.contains_key(&domain){
                 return Err("E_LIMIT: actual independently assembled body component count".into());
             }
             let ids=&source_ids[piece_id];
@@ -403,7 +432,7 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 let refined=children.len()!=1;
                 for child in children{
                     b.reserve(256)?;
-                    domains.entry(domain).or_default().push(triangles.len());
+                    if !inferred{domains.entry(domain).or_default().push(triangles.len());}
                     triangles.push(child);face_refs.push(Ref{domain:piece_id,face:i});face_refined.push(refined);
                 }
             }
@@ -411,6 +440,20 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
         let Some(boundary)=verify_topology(&triangles,&vertices,b,c)?else{
             return Ok(unresolved("unresolved-exact-body-seam-would-break-surface-topology"));
         };
+        if inferred{
+            // A single retained object or independently completed chart may
+            // contain multiple regions. Reopen each actual welded shell and
+            // apply closure/orientation to it separately below.
+            let groups=topology_components(vertices.len(),&triangles,b,c)?;
+            for (i,face) in triangles.iter().enumerate(){
+                b.charge(16,c)?;
+                let domain=groups.root(face[0],b,c)?;
+                if domains.len()>=maximum_components&&!domains.contains_key(&domain){
+                    return Err("E_LIMIT: actual independently assembled body component count".into());
+                }
+                domains.entry(domain).or_default().push(i);
+            }
+        }
         let tree=Bvh::build(triangles.len(),4,|i|Ok(triangles[i].map(|v|vertices[v])),b,c)?;
         let (tested,conflicts)=tree.surface_intersections(&triangles,pair_limit,1,b,c)?;
         let resident=tree.resident_bytes();drop(tree);b.release(resident);
@@ -550,6 +593,38 @@ mod tests{
         assemble(pieces,&json!("world"),&json!({"characterForm":"example"}),&json!({"maximumSeamEdges":16,"maximumVerificationPairs":64}),
             8,&mut Budget::new(1<<26,1<<25),&AtomicBool::new(false)).unwrap()
     }
+    #[test]
+    fn one_inference_chart_can_close_two_measured_components_without_admitting_a_detached_island(){
+        let a=[0.,0.,0.];let z=[1.,0.,0.];let q=[0.,1.,0.];let v=[0.,0.,1.];
+        let shift=|[x,y,z]:Point,d:f64|[x+d,y,z];
+        let mut measured=patch("retained-measured-body",0,[a,z,q]);
+        measured.vertices.extend([v,shift(a,4.),shift(z,4.),shift(q,4.),shift(v,4.)]);
+        measured.vertex_source=(0..8).collect();
+        measured.faces=vec![[0,2,1],[0,1,3],[0,3,2],[4,6,5],[4,5,7],[4,7,6]];
+        measured.face_source=(0..6).collect();
+        let mut hidden=patch("inferred-hidden-patch",1,[z,q,v]);
+        hidden.vertices.extend([shift(z,4.),shift(q,4.),shift(v,4.)]);
+        hidden.vertex_source=(0..6).collect();
+        hidden.faces.push([3,4,5]);hidden.face_source.push(2);
+        let mut pieces=[measured,hidden];
+        let observed=check(&pieces);
+        assert_eq!(observed["state"],"independently-checked-inferred-patch-attached-to-retained-body");
+        assert_eq!(observed["nativeBody"]["components"].as_array().unwrap().len(),2);
+        assert_eq!(observed["allComponentsTopologicallyClosed"],true);
+        for map in observed["sourceMaps"].as_array().unwrap(){
+            let rows=map["faceSources"].as_array().unwrap();
+            assert_eq!(rows.iter().filter(|v|v["sourceKind"]=="inferred-hidden-patch").count(),1);
+            assert_eq!(rows.iter().filter(|v|v["sourceKind"]=="retained-measured-body").count(),3);
+        }
+        let hidden=&mut pieces[1];
+        hidden.vertices.extend([shift(a,8.),shift(z,8.),shift(q,8.),shift(v,8.)]);
+        hidden.faces.extend([[6,8,7],[6,7,9],[6,9,8],[7,8,9]]);
+        hidden.vertex_source.extend(6..10);hidden.face_source.extend(3..7);
+        let refused=check(&pieces);
+        assert_eq!(refused["state"],"unresolved-inferred-island-without-measured-seam");
+        assert!(refused["nativeBody"].is_null());
+    }
+
     #[test]
     fn exact_reversed_measured_edge_stitches_native_topology_and_both_source_vertex_lineages(){
         let a=[0.,0.,1.];let z=[1.,0.,1.];
