@@ -419,7 +419,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 (extracted,json!({"octree":hierarchy.report(),"solve":solution.report,"field":retained}))
             };
             if let (Some(spec),Some(selected))=(completion_spec,&selection){
-                let study=completion::apply(&mut extracted,spec,&evidence,selected,domain,&remaining,b,c)?;
+                let study=completion::apply(&mut extracted,spec,&evidence,selected,domain,&asset["frame"],&remaining,b,c)?;
                 let ambiguous=!completion::resolved(&study);
                 provisional|=ambiguous;
                 let disputed=if ambiguous{

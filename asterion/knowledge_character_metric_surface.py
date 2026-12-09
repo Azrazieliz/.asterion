@@ -232,11 +232,14 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
     scalar_keys={"schema","centreMetres","wallDirection","fullOffsetRadiusMetres",
         "fixedRimRadiusMetres","offsetsMetres","selectionOriginalRoots"}
     vector_keys={"schema","supports","alternatives","maximumDisplacementMetres","selectionOriginalRoots"}
+    topology_keys={"schema","baseBindingGeometryDigest","replaceFaces","alternatives","selectionOriginalRoots"}
     if not isinstance(raw,dict):
         fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
-    vector_mode=raw.get("schema")=="asterion.character-hidden-metric-displacement-families/1"
-    if (set(raw)!=vector_keys if vector_mode else
-            set(raw)!=scalar_keys or raw.get("schema")!="asterion.character-hidden-metric-completions/1"):
+    schemas={"asterion.character-hidden-metric-displacement-families/1":vector_keys,
+        "asterion.character-hidden-metric-topology-families/1":topology_keys,
+        "asterion.character-hidden-metric-completions/1":scalar_keys}
+    schema=raw.get("schema")
+    if not isinstance(schema,str) or set(raw)!=schemas.get(schema):
         fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
 
     def scalar(value):
@@ -266,7 +269,35 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
             or len(set(selection))!=len(selection) or len(selection)>=len(heldout)):
         fail(fault,"Hidden selection requires distinct enrolled held-out originals and must leave an independent base held-out original")
     depth_indices=[heldout[root] for root in selection]
-    if vector_mode:
+    if schema=="asterion.character-hidden-metric-topology-families/1":
+        pin=raw["baseBindingGeometryDigest"]
+        indices=raw["replaceFaces"]
+        rows=raw["alternatives"]
+        def index(value):
+            return type(value) is int and 0<=value<2**63
+        def identifier(value):
+            return isinstance(value,str) and 0<len(value.encode("utf-8"))<=maximum_label_bytes
+        if (not isinstance(pin,str) or len(pin)!=64 or any(c not in "0123456789abcdef" for c in pin)
+                or not isinstance(indices,list) or not indices or any(not index(i) for i in indices)
+                or len(set(indices))!=len(indices) or not isinstance(rows,list) or len(rows)<2):
+            fail(fault,"An exact signed baseline, hidden face patch and competing topologies are mandatory")
+        alternatives=[]
+        seen=set()
+        for row in rows:
+            if (not isinstance(row,dict) or set(row)!={"id","newVerticesMetres","triangles"} or not identifier(row["id"])
+                    or row["id"] in seen or not isinstance(row["newVerticesMetres"],list)
+                    or not isinstance(row["triangles"],list) or not row["triangles"]
+                    or any(not isinstance(f,list) or len(f)!=3 or any(not index(i) for i in f)
+                        or len(set(f))!=3 for f in row["triangles"])):
+                fail(fault,"Each topology must identify a distinct exact editable patch with actual vertex incidence")
+            points=[vector(p) for p in row["newVerticesMetres"]]
+            if any(not all(0.<=(v-o)/size<=1. for v,o in zip(p,origin)) for p in points):
+                fail(fault,"Alternate topology vertices must stay in the registered reconstruction domain")
+            seen.add(row["id"])
+            alternatives.append({"id":row["id"],"newVerticesMetres":points,"triangles":deepcopy(row["triangles"])})
+        return {"schema":"asterion.hidden-solid-topology-families/1","baseBindingGeometryDigest":pin,
+            "replaceFaces":indices[:],"alternatives":alternatives,"selectionDepthSources":depth_indices}
+    if schema=="asterion.character-hidden-metric-displacement-families/1":
         rows,variants=raw["supports"],raw["alternatives"]
         maximum=scalar(raw["maximumDisplacementMetres"])
         if (not 0.<maximum or not isinstance(rows,list) or not rows or not isinstance(variants,list) or len(variants)<2):
@@ -384,6 +415,9 @@ def prepare_metric_surface(source, identity, form, authorized):
                 fail(fault,"Registered bare configuration must carry its exact signed digest")
             scope["registeredConfigurationSha256"]=configuration
         completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size,p["maximumLabelBytes"])
+        if (completion is not None and completion["schema"]=="asterion.hidden-solid-topology-families/1"
+                and (components is not None or genus is not None)):
+            fail(fault,"Do not assert a topology before comparing independently evidenced hidden alternatives")
         prepared[key]={"scope":scope,"originals":entries,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
                      "components":[{"id":component,"material":None,"weights":[],"joint_indices":[]}],

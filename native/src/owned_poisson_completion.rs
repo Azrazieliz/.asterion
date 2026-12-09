@@ -4,9 +4,12 @@
 use super::*;
 use sha2::{Digest,Sha256};
 const LOCAL_VECTOR_FAMILY:&str="asterion.hidden-solid-displacement-families/1";
+const HIDDEN_TOPOLOGY_FAMILY:&str="asterion.hidden-solid-topology-families/1";
+#[path="owned_poisson_completion_topology.rs"]mod topology;
 
 pub(super) fn resolved(study:&Value)->bool{
-    if study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"{
+    if study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"||
+        study["mode"]=="local-hidden-topology-patches-with-fixed-measured-faces"{
         !study["selectedCandidate"].is_null()
     }else{!study["selectedOffsetMetres"].is_null()}
 }
@@ -16,7 +19,7 @@ use extract::{checked_depth_hit,DepthHit};
 pub(super) fn split(
     evidence:&mut Evidence,spec:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Evidence>{
-    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY)
+    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY)
         ||p.closed_heldout_first_hit_sigma.is_none(){
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
@@ -89,7 +92,8 @@ fn validate(
 }
 
 fn original_checks(
-    h:&Bvh,reference:Option<&Bvh>,evidence:&Evidence,domain:Domain,limit:f64,b:&mut Budget,c:&AtomicBool,
+    h:&Bvh,reference:Option<&Bvh>,retained_faces:Option<&[Option<usize>]>,evidence:&Evidence,
+    domain:Domain,limit:f64,b:&mut Budget,c:&AtomicBool,
 )->Result<Option<Value>>{
     let mut rays=vec![];
     let mut max_error=0f64;
@@ -104,7 +108,7 @@ fn original_checks(
             // merely a point elsewhere within the same depth tolerance.
             if let Some(base)=reference{
                 if let DepthHit::Exact{hit:prior,..}=checked_depth_hit(base,origin,point,sigma,limit,b,c)?{
-                    if !matches!(checked_depth_hit(h,origin,point,sigma,limit,b,c)?,DepthHit::Exact{hit,..} if hit.index==prior.index){
+                    if !matches!(checked_depth_hit(h,origin,point,sigma,limit,b,c)?,DepthHit::Exact{hit,..} if retained_faces.map_or(Some(hit.index),|faces|faces.get(hit.index).copied().flatten())==Some(prior.index)){
                         return Ok(None);
                     }
                     fit+=1;
@@ -114,18 +118,34 @@ fn original_checks(
         }
         let DepthHit::Exact{error,..}=checked_depth_hit(h,origin,point,sigma,limit,b,c)? else{return Ok(None);};
         max_error=max_error.max(error);
+        b.reserve(768)?;
         rays.push(json!({"originalSourceIndex":sample.source,"originalPixel":sample.pixel,
             "cameraMetres":origin,"pointMetres":point,"coordinateSigmaMetres":sigma}));
     }
+    let mut free=Vec::new();
     for ray in &evidence.rays{
         b.charge(16,c)?;
         let origin=domain.world(ray.origin)?;
-        let direction=sub(domain.world(ray.end)?,origin);
+        let end=domain.world(ray.end)?;
+        let direction=sub(end,origin);
         if direction==[0.;3]{return Err("E_NUMERIC: unresolved original hidden-completion free-space interval".into());}
         if h.closest(MeshRay{origin,direction},Interval::closed(0.,1.),&[],b,c)?.is_some(){return Ok(None);}
+        b.reserve(768)?;
+        free.push(json!({"originalSourceIndex":ray.source,"originalPixel":ray.pixel,"cameraMetres":origin,"endMetres":end}));
     }
     Ok(Some(json!({"originalHeldoutRays":rays,"maximumErrorSigma":limit,"observedMaximumErrorSigma":max_error,
-        "retainedFirstHitFitFaces":fit,"verifiedOriginalFreeSpaceRays":evidence.rays.len()})))
+        "retainedFirstHitFitFaces":fit,"verifiedOriginalFreeSpaceRays":evidence.rays.len(),"originalFreeSpaceRays":free})))
+}
+
+fn retain_selection_free_space(common:&mut Value,selection:&mut Value)->Result<()>{
+    let rows=selection["originalFreeSpaceRays"].as_array_mut().ok_or("E_INVARIANT: selecting free-space witnesses")?;
+    let count=rows.len();
+    let retained=common["originalFreeSpaceRays"].as_array_mut().ok_or("E_INVARIANT: base free-space witnesses")?;
+    retained.append(rows);
+    let total=retained.len();
+    common["verifiedOriginalFreeSpaceRays"]=json!(total);
+    common["selectingOriginalFreeSpaceRays"]=json!(count);
+    Ok(())
 }
 
 struct Support{centre:Point,inner:f64,outer:f64}
@@ -184,8 +204,10 @@ impl Family{
     }
 }
 pub(super) fn apply(
-    extracted:&mut Value,spec:&Value,base_evidence:&Evidence,selection:&Evidence,domain:Domain,p:&Policy,b:&mut Budget,c:&AtomicBool,
+    extracted:&mut Value,spec:&Value,base_evidence:&Evidence,selection:&Evidence,domain:Domain,frame:&Value,
+    p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Value>{
+    if spec["schema"]==HIDDEN_TOPOLOGY_FAMILY{return topology::apply(extracted,spec,base_evidence,selection,domain,frame,p,b,c);}
     b.with_live_scope(|b|{
         let component=&extracted["component"];
         let baseline_rows=array(&component["vertices"])?;
@@ -327,8 +349,8 @@ pub(super) fn apply(
                 }
                 let Some(mesh)=validate(vertices,&baseline,&faces,domain,p,b,c)?else{return Ok(None);};
                 let h=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|j|mesh.vertices[j])),b,c)?;
-                let Some(common)=original_checks(&h,Some(&reference),base_evidence,domain,limit,b,c)? else{return Ok(None);};
-                let followup=original_checks(&h,None,selection,domain,limit,b,c)?.unwrap_or(Value::Null);
+                let Some(common)=original_checks(&h,Some(&reference),None,base_evidence,domain,limit,b,c)? else{return Ok(None);};
+                let followup=original_checks(&h,None,None,selection,domain,limit,b,c)?.unwrap_or(Value::Null);
                 Ok(Some((mesh,common,followup)))
             })?;
             let mut receipt=match &id{Association::Offset(amount)=>json!({"offsetMetres":amount}),
@@ -369,6 +391,7 @@ pub(super) fn apply(
             }
             let rows=followup["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: selection depth ray witness")?;
             common["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: base depth ray witness")?.append(rows);
+            retain_selection_free_space(&mut common,&mut followup)?;
             extracted["closedDepthWitness"]=common;
             extracted["report"]["worldVolume"]=json!(mesh.volume);
             extracted["report"]["normalizedSignedVolume"]=json!(mesh.volume/domain.size/domain.size/domain.size);
@@ -426,7 +449,7 @@ mod future_hidden_completion_fixtures{
         let mut b=Budget::new(1<<24,1<<25);
         let original=rectilinear_solid();
         let mut ambiguous=original.clone();
-        let unresolved=apply(&mut ambiguous,&spec,&base,&selection,domain,&p,&mut b,&c)?;
+        let unresolved=apply(&mut ambiguous,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
         assert_eq!(unresolved["compatibleCount"],2);
         assert!(unresolved["selectedOffsetMetres"].is_null());
         assert_eq!(ambiguous,original);
@@ -435,12 +458,12 @@ mod future_hidden_completion_fixtures{
         let mut chosen_spec=spec.clone();
         chosen_spec["designAssumption"]=json!({"offsetMetres":0.04,"reason":"deliberately thicker new design"});
         let mut chosen=original.clone();
-        let authored=apply(&mut chosen,&chosen_spec,&base,&selection,domain,&p,&mut b,&c)?;
+        let authored=apply(&mut chosen,&chosen_spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
         assert_eq!(authored["selectionAuthority"],"explicit-design-assumption");
         assert_eq!(chosen["component"]["hiddenCompletionDesignAssumption"]["isRecoveredOriginal"],false);
         selection.samples.push(depth(2,true,[0.4,0.5,2.],[0.4,0.5,0.84]));
         let mut resolved=original.clone();
-        let picked=apply(&mut resolved,&spec,&base,&selection,domain,&p,&mut b,&c)?;
+        let picked=apply(&mut resolved,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
         assert_eq!(picked["compatibleCount"],1);
         assert_eq!(picked["selectedOffsetMetres"],0.04);
         let a=array(&original["component"]["vertices"])?;
@@ -450,11 +473,11 @@ mod future_hidden_completion_fixtures{
         assert_eq!(array(&resolved["closedDepthWitness"]["originalHeldoutRays"])?.len(),2);
         selection.samples[0]=depth(2,true,[0.4,0.5,2.],[0.4,0.5,0.86]);
         let mut contradicted=original.clone();
-        let none=apply(&mut contradicted,&spec,&base,&selection,domain,&p,&mut b,&c)?;
+        let none=apply(&mut contradicted,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&c)?;
         assert_eq!(none["compatibleCount"],0);
         assert!(none["selectedOffsetMetres"].is_null());
         assert_eq!(contradicted,original);
-        assert!(apply(&mut contradicted,&spec,&base,&selection,domain,&p,&mut b,&AtomicBool::new(true)).is_err());
+        assert!(apply(&mut contradicted,&spec,&base,&selection,domain,&json!("registered"),&p,&mut b,&AtomicBool::new(true)).is_err());
         Ok(())
     }
 
@@ -478,7 +501,7 @@ mod future_hidden_completion_fixtures{
         let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(3.);
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
         let mut ambiguous=original.clone();
-        let no_observation=apply(&mut ambiguous,&spec,&base,&independent,domain,&p,&mut b,&c)?;
+        let no_observation=apply(&mut ambiguous,&spec,&base,&independent,domain,&json!("registered"),&p,&mut b,&c)?;
         assert_eq!(no_observation["compatibleCount"],4);
         assert!(!resolved(&no_observation));assert_eq!(ambiguous,original);
         // Analytic external witness: the two offset edges make an affine z
@@ -488,7 +511,7 @@ mod future_hidden_completion_fixtures{
             independent.samples.push(depth(2,true,[x,y,2.],[x,y,z]));
         }
         let mut actual=original.clone();
-        let study=apply(&mut actual,&spec,&base,&independent,domain,&p,&mut b,&c)?;
+        let study=apply(&mut actual,&spec,&base,&independent,domain,&json!("registered"),&p,&mut b,&c)?;
         assert!(resolved(&study));
         assert_eq!(study["selectedCandidate"],"both");
         assert_eq!(study["compatibleCount"],1);
@@ -503,7 +526,7 @@ mod future_hidden_completion_fixtures{
         overlapping["supports"][1]=json!({"centreMetres":[0.2,0.5,0.8],
             "fullOffsetRadiusMetres":0.32,"fixedRimRadiusMetres":0.38});
         overlapping["alternatives"][2]["vectorsMetres"][1]=json!([0.,0.,0.04]);
-        assert!(apply(&mut original.clone(),&overlapping,&base,&independent,domain,&p,&mut b,&c)
+        assert!(apply(&mut original.clone(),&overlapping,&base,&independent,domain,&json!("registered"),&p,&mut b,&c)
             .unwrap_err().to_string().contains("identical actual vertices"));
         Ok(())
     }

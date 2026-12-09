@@ -424,3 +424,26 @@ def test_creator_independent_element_plate_requires_a_separate_pinned_source():
     plate["source"]=pin["source"]
     with pytest.raises(OwnedFault,match="another evidence lane"):
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
+
+
+def test_k01_source_bound_topology_family_does_not_preselect_genus():
+    from asterion.knowledge_character_metric_surface import prepare_metric_surface
+    from asterion.knowledge_providers import _validate_program
+    profile,scope,roots=hidden_metric_profile()
+    scope.update(connectedComponents=None,genusSum=None,hiddenCompletions={
+        "schema":"asterion.character-hidden-metric-topology-families/1",
+        "baseBindingGeometryDigest":"d"*64,"replaceFaces":[14,17],"selectionOriginalRoots":["interior-root"],
+        "alternatives":[
+            {"id":"closed","newVerticesMetres":[],"triangles":[[5,9,10],[9,11,10]]},
+            {"id":"aperture","newVerticesMetres":[[1.,1.,1.4]],"triangles":[[5,42,10],[42,9,11]]}]})
+    prepared,_,_=prepare_metric_surface(profile["nativeMetricSurface"],"CH000123","base",roots)
+    wire=prepared["body"]["request"]["components"][0]["hiddenCompletions"]
+    assert wire["schema"]=="asterion.hidden-solid-topology-families/1"
+    assert wire["replaceFaces"]==[14,17] and wire["selectionDepthSources"]==[2]
+    assert wire["baseBindingGeometryDigest"]=="d"*64
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,roots)
+    _validate_program(assembly.programs["character.surface.infer-metric-solid"],set())
+    scope["genusSum"]=0
+    with pytest.raises(OwnedFault,match="Do not assert a topology"):
+        install_metric_surface(Enrollment(),profile,roots)

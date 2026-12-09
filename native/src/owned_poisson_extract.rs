@@ -96,10 +96,12 @@ fn independent_depth_hits(h:&crate::native_geometry::Bvh,samples:&[Sample],domai
 
 pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let rays=array(&witness["originalHeldoutRays"])?;
+    let free=witness.get("originalFreeSpaceRays").map(array).transpose()?.map_or(&[][..],Vec::as_slice);
     let limit=positive(&witness["maximumErrorSigma"])?;
     if rays.is_empty()||triangles.is_empty(){return Err("E_EVIDENCE: original held-out rays and actual reopened triangles required".into());}
     b.with_live_scope(|b|{
-        b.reserve(u64::try_from(rays.len())?.checked_mul(128).ok_or("E_LIMIT: decoded depth observation uniqueness")?)?;
+        let all=rays.len().checked_add(free.len()).ok_or("E_LIMIT: reopened original depth and free-space witnesses")?;
+        b.reserve(u64::try_from(all)?.checked_mul(128).ok_or("E_LIMIT: decoded depth observation uniqueness")?)?;
         let h=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
         let mut seen=BTreeSet::new();
         let mut worst=0f64;
@@ -112,7 +114,23 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
                 positive(&ray["coordinateSigmaMetres"])?,limit,b,c)?;
             worst=worst.max(error);
         }
-        Ok(json!({"verifiedHits":rays.len(),"maximumErrorSigma":worst,"allowedErrorSigma":limit,
+        seen.clear();
+        for ray in free{
+            b.charge(32,c)?;
+            if !seen.insert((count(&ray["originalSourceIndex"])?,count(&ray["originalPixel"])?)){
+                return Err("E_EVIDENCE: duplicate retained original free-space interval".into());
+            }
+            let origin=vector(&ray["cameraMetres"])?;
+            let direction=sub(vector(&ray["endMetres"])?,origin);
+            if direction==[0.;3]||direction.iter().any(|d|!d.is_finite()){
+                return Err("E_EVIDENCE: proper retained original free-space interval".into());
+            }
+            let query=crate::native_geometry::Ray{origin,direction};
+            if h.closest(query,crate::native_geometry::Interval::closed(0.,1.),&[],b,c)?.is_some(){
+                return Err("E_UNACCEPTED: actual reopened geometry contradicts an original free-space interval".into());
+            }
+        }
+        Ok(json!({"verifiedHits":rays.len(),"maximumErrorSigma":worst,"allowedErrorSigma":limit,"verifiedFreeSpaceRays":free.len(),
             "scope":"actual reopened visible triangles compared to original held-out depths"}))
     })
 }
