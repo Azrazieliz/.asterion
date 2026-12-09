@@ -52,11 +52,11 @@ def scoped_request(handle, **fields):
                  record(namespace=get(handle, "/namespace"), revision=get(handle, "/revision"), **fields))
 
 
-def resource_functions():
+def resource_functions(*,with_preflight=False):
     handle = var("handle")
     def request(operation, **fields):
         return {"op": "native.query", "request": scoped_request(handle, operation=const(operation), id=get(handle, "/object"), **fields)}
-    def reader(pinned, bounded=False):
+    def reader(pinned, bounded=False, preflight=False):
         from .construction_native import and_
         page=request("readResource",start=var("start"),end=var("end"))
         checked=[]
@@ -81,8 +81,13 @@ def resource_functions():
         result=record(bytes=var("bytes"),metadata=var("info"),handle=handle)
         if pinned:
             result=merge(result,record(resourcePin=var("resource_pin")))
-        return function(["handle","maximum"] if bounded else ["handle"],bind([
-            ("reply",request("resourceInfo")),("info",get(var("reply"),"/info")),("size",get(var("info"),"/size")),
+        parameters=["handle","maximum"] if bounded else ["handle"]
+        # The signed compiled caller obtains admittedInfo from a live scoped
+        # resourceInfo query. Every subsequent page still rechecks the exact
+        # lease/router result, resolved pin, digest, size, offset and count.
+        if preflight: parameters.append("admittedInfo")
+        return function(parameters,bind([
+            ("reply",var("admittedInfo") if preflight else request("resourceInfo")),("info",get(var("reply"),"/info")),("size",get(var("info"),"/size")),
             *([("raw_limit",require(and_(compare("gt",var("maximum"),const(0)),compare("gt",var("size"),const(0)),
                 compare("le",var("size"),var("maximum"))),const(True),"actual signed original bytes exceed the admitted source extent"))] if bounded else []),
             *([("resource_pin",require(and_(compare("eq",get(var("reply"),"/namespace"),get(handle,"/namespace")),
@@ -95,8 +100,10 @@ def resource_functions():
             ("count",integer("div",integer("add",var("size"),const((1<<20)-1)),const(1<<20))),
             ("bytes",joined),
         ],result))
-    return {"read_resource":reader(False),"read_animation_original":reader(True),
+    result={"read_resource":reader(False),"read_animation_original":reader(True),
         "read_bounded_animation_original":reader(True,True)}
+    if with_preflight: result["read_bounded_preflight_original"]=reader(True,True,True)
+    return result
 
 
 def length(value):

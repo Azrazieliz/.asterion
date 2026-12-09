@@ -1942,7 +1942,7 @@ class ExecutableNativeConstructor:
                             nullable=["heldout","maximumErrorSigma"])})
                     stereo="produce/calibrated-stereo/"+label
                     plans.append({**base,"operation":stereo,"kind":"native-editable-stereo-surface","stereo":enrollment,
-                        "surface_preparation":preparation,
+                        "surface_preparation":preparation,"maximum_original_bytes_total":maximum_input,
                         "entries":{key:native_entries[key] for key in ("export","export_decode","depth_decode")}|{"stereo_fit":fit,"stereo_reopen":replay},
                         "mode":"creative","input_defaults":{"capture":next(iter(enrollment["collections"]))},
                         "contract":contract(stereo,["capture","revision","seed"],["artifacts","objects","outputs","construction","state"])})

@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 
-from ..knowledge_providers import At,Both,C,Call,Concat,Filter,G,I,L,Len,List,Map,Merge,Program,Q,R,Require,T,V
+from ..knowledge_providers import At,Both,C,Call,Concat,Filter,Fold,G,I,L,Len,List,Map,Merge,Program,Q,R,Require,T,V,Z
 from .contracts import OwnedFault
 from .geometry_surface_native import surface_policy
 from .production_native import native_invocation,native_result,resource_functions,scoped_request,uuid_functions
@@ -155,7 +155,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
 def stereo_program(namespace, plan, operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
     collections=plan["stereo"]["collections"]
-    f={**uuid_functions(),**resource_functions()}
+    f={**uuid_functions(),**resource_functions(with_preflight=True)}
     preparation=C(surface_policy(plan["surface_preparation"]))
     policy=plan["stereo"]["policy"]
     settings=V("setting")
@@ -169,15 +169,21 @@ def stereo_program(namespace, plan, operations):
             id=G(handle,"/object"),pointer=C(pointer),limit=C(1))}
     def archived(source_id):
         return R(namespace=G(source_id,"/namespace"),revision=G(source_id,"/revision"),object=G(source_id,"/object"))
-    f["stereo.read-original"]={"parameters":["handle","expected","mime"],"body":
-        L([("exact",Require(Both(Q("ne",G(V("handle"),"/revision"),C("self")),Q("eq",Len(V("expected")),C(64))),
+    h=V("handle")
+    maximum=C(policy["maximumOriginalBytes"])
+    f["stereo.original-info"]={"parameters":["handle","expected","mime"],"body":
+        L([("exact",Require(Both(Q("ne",G(h,"/revision"),C("self")),Q("eq",Len(V("expected")),C(64))),
                 C(True),"actual exact original stereo resource and digest")),
-            ("info",G({"op":"native.query","request":scoped_request(V("handle"),operation=C("resourceInfo"),
-                id=G(V("handle"),"/object"))},"/info")),
-            ("bounded",Require(Both(Q("eq",G(V("info"),"/sha256"),V("expected")),Q("in",G(V("info"),"/mime"),V("mime")),
-                Q("gt",G(V("info"),"/size"),C(0)),Q("le",G(V("info"),"/size"),C(policy["maximumOriginalBytes"]))),
-                C(True),"authorized bounded original stereo bytes")),
-            ("read",Call("read_bounded_animation_original",V("handle"),C(policy["maximumOriginalBytes"])))],
+            ("reply",{"op":"native.query","request":scoped_request(h,operation=C("resourceInfo"),id=G(h,"/object"))}),
+            ("info",G(V("reply"),"/info"))],
+            Require(Both(Q("eq",G(V("reply"),"/namespace"),G(h,"/namespace")),
+                Q("eq",G(V("reply"),"/revision"),G(h,"/revision")),
+                Q("eq",G(V("info"),"/sha256"),V("expected")),Q("in",G(V("info"),"/mime"),V("mime")),
+                Q("gt",G(V("info"),"/size"),C(0)),Q("le",G(V("info"),"/size"),maximum)),
+                V("reply"),"authorized bounded exact stereo original metadata"))}
+    f["stereo.read-original"]={"parameters":["handle","expected","mime"],"body":
+        L([("reply",Call("stereo.original-info",h,V("expected"),V("mime"))),
+            ("read",Call("read_bounded_preflight_original",h,maximum,V("reply")))],
             Require(Q("eq",G(read,"/resourcePin/sha256"),V("expected")),read,"actual calibrated stereo immutable original"))}
     def resource(name, digest, mime):
         return Call("stereo.read-original",G(scope,"/"+name),digest,C(mime))
@@ -231,22 +237,36 @@ def stereo_program(namespace, plan, operations):
     view=V("view")
     support=G(scope,"/supportViews",C([]))
     cap=policy.get("multiView",{"maximumSupportViews":1,"minimumCoherentSources":1})
-    support_read=L([
+    image_mimes=C(["image/png","image/jpeg","image/webp"])
+    def info(handle,digest):
+        return Call("stereo.original-info",handle,digest,image_mimes)
+    def materialize(handle,reply):
+        return Call("read_bounded_preflight_original",handle,maximum,reply)
+    support_info=L([
         ("view_pin",G(view,"/original")),
         ("lineage",Require(Both(Q("gt",Len(G(view,"/captureLineage")),C(0)),
             Q("eq",Len(Filter(G(view,"/captureLineage"),Q("in",V("item"),G(scope,"/captureLineage")))),Len(G(view,"/captureLineage")))),
             C(True),"each calibrated support view must share the signed collection's declared original lineage scope")),
-        ("actual",Call("stereo.read-original",V("view_pin"),G(view,"/sha256"),C(["image/png","image/jpeg","image/webp"]))),
+    ],R(view=view,reply=info(V("view_pin"),G(view,"/sha256"))))
+    support_read=L([("view",G(V("admittedView"),"/view")),
+        ("actual",materialize(G(view,"/original"),G(V("admittedView"),"/reply"))),
     ],R(bytes=G(V("actual"),"/bytes"),sha256=G(view,"/sha256"),original=G(V("actual"),"/resourcePin"),
         projection=G(view,"/projection",C(None)),surveyedCamera=G(view,"/surveyedCamera",C(None)),transferCamera=G(view,"/transferCamera",C(None)),
         measuredLens=G(view,"/measuredLens",C(None)),projectionRaster=G(view,"/projectionRaster",C(None)),extent=G(view,"/extent"),depthRangeMetres=G(view,"/depthRangeMetres")))
 
     fitting=L([
-        ("left",resource("left",At(source_hashes,C(0)),["image/png","image/jpeg","image/webp"])),
-        ("right",resource("right",At(source_hashes,C(1)),["image/png","image/jpeg","image/webp"])),
         ("support",Require(Both(Q("le",Len(support),C(cap["maximumSupportViews"]-1)),
             Q("ge",Len(support),C(cap["minimumCoherentSources"]-1))),support,"actual bounded signed calibrated support-view census")),
-        ("support_reads",Map(V("support"),support_read,"view")),
+        ("left_info",info(G(scope,"/left"),At(source_hashes,C(0)))),
+        ("right_info",info(G(scope,"/right"),At(source_hashes,C(1)))),
+        ("support_info",Map(V("support"),support_info,"view")),
+        ("total_bytes",Fold(V("support_info"),Z("add",G(V("left_info"),"/info/size"),G(V("right_info"),"/info/size")),
+            Z("add",V("acc"),G(V("item"),"/reply/info/size")))),
+        ("aggregate",Require(Q("le",V("total_bytes"),C(plan["maximum_original_bytes_total"])),C(True),
+            "combined exact color originals exceed the authorized E03 codec input budget")),
+        ("left",materialize(G(scope,"/left"),V("left_info"))),
+        ("right",materialize(G(scope,"/right"),V("right_info"))),
+        ("support_reads",Map(V("support_info"),support_read,"admittedView")),
         ("registration",T(Q("eq",G(scope,"/schemaData/rightDepthTransfer",C(None)),C(None)),
             R(data=C(None),pin=C(None)),registration)),
         ("measured",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
@@ -259,7 +279,8 @@ def stereo_program(namespace, plan, operations):
             C(True),"fitted geometry came from the exact selected original pair and support roster")),
     ],R(measured=V("measured"),pins=R(
         left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
-        registrationDepth=G(V("registration"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")))))
+        registrationDepth=G(V("registration"),"/pin"),support=Map(V("support_reads"),G(V("item"),"/original")),
+        fittingColorBytes=V("total_bytes"))))
 
     body=L([
         ("setting",At(C(collections),Require(Q("in",I("/capture"),C(list(collections))),I("/capture"),
