@@ -5588,3 +5588,20 @@ same coordinate system. The independently authored translated two-axis
 radiance fixture measures quarter-pixel motion that integer matching misses.
 This is source instrumentation for calibrated visible local features, not
 general occlusion, arbitrary shape change, or a continuous animation proof.
+
+### Compact exact original depth for native K01 reconstruction
+
+All four K01 consumers of signed original 16-bit registered depth now share
+packed sample residency and the same outward metric interval reader. Larger
+admitted views can retain one bounded interval per possible input code, not
+a separate floating interval per pixel. Tight budgets and small views reuse
+the identical metric law on demand without a dense cache. Hull free-space,
+hidden-shape/texture checks and paired body/equipment membership charge the
+actual comparison work. No-return and uncertain samples do not become
+geometry; actual source-byte authorization and codec verification are unchanged.
+Undetermined facet rays no longer allocate a localization grid simply for
+appearing on the camera; conflicts still veto attribution. The future source
+fixture compares two budget-dependent representations against independently
+known depths, checks corrupt-input cleanup, and has not run. This does not
+replace native streaming beyond the current decoder envelope, nor complete
+general nonmatching or occluded Character reconstruction.

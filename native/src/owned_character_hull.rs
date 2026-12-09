@@ -79,12 +79,13 @@ fn normal(a:Point)->Option<Point>{let n=a[0].hypot(a[1]).hypot(a[2]);(n.is_finit
 fn block(g:Grid,linear:usize)->Grid{[linear%g[0],linear/g[0]%g[1],linear/g[0]/g[1]]}
 fn index(g:Grid,p:Grid)->usize{(p[2]*g[1]+p[1])*g[0]+p[0]}
 
-enum DepthField{Lower(Vec<Option<f64>>),Registered(Vec<Option<[f64;2]>>)}
+enum DepthField{Lower(Vec<Option<f64>>),Registered(depth::DepthRaster)}
 impl DepthField{
+    fn interval_work(&self)->u64{match self{Self::Lower(_)=>4,Self::Registered(values)=>values.interval_work()+4}}
     fn metric_bounds(&self,pixel:usize)->Option<[f64;2]>{
         match self{
             Self::Lower(values)=>values[pixel].map(|lower|[lower,f64::INFINITY]),
-            Self::Registered(values)=>values[pixel],
+            Self::Registered(values)=>values.interval(pixel),
         }
     }
 }
@@ -121,7 +122,7 @@ fn free_space(view:&View<'_>,bounds:[usize;4],distant:f64,margin:f64,b:&mut Budg
     let Some(depth)=&view.front_depth else{return Ok(false);};
     let [x0,y0,x1,y1]=bounds;
     for y in y0..y1{
-        b.charge(u64::try_from(x1-x0)?.checked_mul(4).ok_or("E_LIMIT: actual certified free-space comparison")?,c)?;
+        b.charge(u64::try_from(x1-x0)?.checked_mul(depth.interval_work()).ok_or("E_LIMIT: actual certified free-space comparison")?,c)?;
         for i in y*view.width+x0..y*view.width+x1{
             let Some([lower,_])=depth.metric_bounds(i)else{return Ok(false);};
             // Every pixel intersected by the outward cell footprint must
@@ -231,7 +232,7 @@ fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,encoded_masks:&mut usize,enc
         }
         let observed=depth::acquire(v,&p["originalDepth"],width,height,encoded_depth,b,c)?;
         depth_provenance=observed.receipt;
-        Some(DepthField::Registered(observed.intervals))
+        Some(DepthField::Registered(observed.raster))
     }else{match v.get("frontDepth").filter(|row|!row.is_null()){
         None=>None,
         Some(depth)=>{

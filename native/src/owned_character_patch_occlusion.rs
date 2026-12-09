@@ -79,15 +79,15 @@ fn footprint(points:&[Point],view:&Geometry,b:&mut Budget,c:&AtomicBool)->Result
     Ok(Some(Footprint{bounds:[x0 as usize,y0 as usize,x1 as usize,y1 as usize],near,far}))
 }
 struct Comparison{pixels:usize,nearest_gap:f64,max_foreground:f64}
-fn prove(coverage:Footprint,view:&Geometry,depth:&[Option<[f64;2]>],budget:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Comparison>>{
+fn prove(coverage:Footprint,view:&Geometry,depth:&depth::DepthRaster,budget:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Comparison>>{
     let [x0,y0,x1,y1]=coverage.bounds;
     let count=(x1-x0).checked_mul(y1-y0).ok_or("E_LIMIT: actual target-view occlusion footprint")?;
     *budget=budget.checked_sub(count).ok_or("E_LIMIT: actual independently compared target-view pixels")?;
     let mut gap=f64::INFINITY;let mut foreground=f64::NEG_INFINITY;
     for y in y0..y1{
-        b.charge(u64::try_from(x1-x0)?.checked_mul(16).ok_or("E_LIMIT: actual target-depth comparisons")?,c)?;
+        b.charge(u64::try_from(x1-x0)?.checked_mul(16+depth.interval_work()).ok_or("E_LIMIT: actual target-depth comparisons")?,c)?;
         for x in x0..x1{
-            let Some([_,high])=depth[y*view.width+x]else{return Ok(None);};
+            let Some([_,high])=depth.interval(y*view.width+x)else{return Ok(None);};
             let arithmetic=(coverage.near.abs()+high.abs()+view.minimum_gap+1.)*32.*f64::EPSILON;
             let separation=coverage.near-high-arithmetic;
             if !separation.is_finite()||separation<=view.minimum_gap{return Ok(None);}
@@ -143,7 +143,7 @@ pub(super) fn verify(request:&Value,policy:&Value,vertices:&[Point],faces:&[[usi
         for (i,p) in vertices.iter().enumerate(){
             if boundary[i]{continue;}
             let enclosure=footprint(std::slice::from_ref(p),&view,b,c)?;
-            let supported=if let Some(source)=enclosure{prove(source,&view,&decoded.intervals,&mut budget,b,c)?}else{None};
+            let supported=if let Some(source)=enclosure{prove(source,&view,&decoded.raster,&mut budget,b,c)?}else{None};
             let Some(proof)=supported else{return Ok(json!({"state":"unresolved-target-view-nearer-depth","vertex":i,
                 "projectedPixelFootprint":enclosure.map(|v|v.bounds),"registeredDepth":decoded.receipt,"occluded":null,"canonicalMutation":false}));};
             known_foreground_margin=known_foreground_margin.min(proof.nearest_gap);
@@ -156,7 +156,7 @@ pub(super) fn verify(request:&Value,policy:&Value,vertices:&[Point],faces:&[[usi
             if face.iter().any(|v|boundary.get(*v).copied()!=Some(false)){boundary_faces+=1;continue;}
             let triangle=face.map(|u|vertices[u]);
             let enclosure=footprint(&triangle,&view,b,c)?;
-            let supported=if let Some(source)=enclosure{prove(source,&view,&decoded.intervals,&mut budget,b,c)?}else{None};
+            let supported=if let Some(source)=enclosure{prove(source,&view,&decoded.raster,&mut budget,b,c)?}else{None};
             let Some(proof)=supported else{return Ok(json!({"state":"unresolved-target-view-nearer-depth","face":i,
                 "projectedPixelFootprint":enclosure.map(|v|v.bounds),"registeredDepth":decoded.receipt,"occluded":null,"canonicalMutation":false}));};
             known_foreground_margin=known_foreground_margin.min(proof.nearest_gap);

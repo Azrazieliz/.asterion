@@ -227,12 +227,10 @@ pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],tr
         let band=(||->Result<()>{
         let mut rows=BTreeMap::new();
         for y in start..end{
-            let raster=&depth.intervals[y*view.width+x0..y*view.width+x1];
-            b.charge(u64::try_from(raster.len())?.checked_mul(32).ok_or("E_LIMIT: actual alternate RGB-D texel enumeration")?,c)?;
-            let mut selected=Vec::new();selected.try_reserve_exact(raster.len())?;
-            for (column,interval) in raster.iter().enumerate(){
-                let x=x0+column;
-                let Some(axial)=*interval else{continue;};
+            b.charge(u64::try_from(x1-x0)?.checked_mul(32+depth.raster.interval_work()).ok_or("E_LIMIT: actual alternate RGB-D texel enumeration")?,c)?;
+            let mut selected=Vec::new();selected.try_reserve_exact(x1-x0)?;
+            for x in x0..x1{
+                let Some(axial)=depth.raster.interval(y*view.width+x) else{continue;};
                 if Interval::exact(axial[1]).sub(Interval::exact(axial[0])).hi>width_limit{continue;}
                 let color=color.get_pixel(u32::try_from(x)?,u32::try_from(y)?).0.map(|v|f64::from(v)/f64::from(u16::MAX));
                 selected.push(Pixel{x,depth:axial,rgb:Some(color),semantic:None,nearest:None,other_lower:f64::INFINITY});

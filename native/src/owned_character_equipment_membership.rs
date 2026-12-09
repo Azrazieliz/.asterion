@@ -235,8 +235,29 @@ struct Votes{
     possible_cells:Option<Vec<[bool;2]>>,unlocalized:[bool;2],
 }
 impl Votes{
-    fn new(total:usize,track_partial:bool)->Self{Self{counts:[0;4],seen_cells:[0;2],cells:vec![[0;2];2*total],example:[None,None],
-        possible_cells:track_partial.then(||vec![[false;2];2*total]),unlocalized:[false;2]}}
+    fn unobserved()->Self{Self{counts:[0;4],seen_cells:[0;2],cells:Vec::new(),example:[None,None],
+        possible_cells:None,unlocalized:[false;2]}}
+    #[cfg(test)]
+    fn new(total:usize,track_partial:bool)->Self{
+        let mut vote=Self::unobserved();
+        vote.cells=vec![[0;2];2*total];
+        vote.possible_cells=track_partial.then(||vec![[false;2];2*total]);vote
+    }
+    fn count(&self,cell:usize,role:usize)->usize{self.cells.get(cell).map_or(0,|v|v[role])}
+    fn admit_cells(&mut self,total:usize,track_partial:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if !self.cells.is_empty(){return Ok(());}
+        let extent=total.checked_mul(2).ok_or("E_LIMIT: localized paired evidence chart")?;
+        let width=std::mem::size_of::<[usize;2]>()+if track_partial{std::mem::size_of::<[bool;2]>()}else{0};
+        b.reserve(u64::try_from(extent.checked_mul(width).ok_or("E_LIMIT: localized paired evidence chart")?)?)?;
+        b.charge(u64::try_from(extent)?,c)?;
+        self.cells.try_reserve_exact(extent)?;
+        self.cells.resize(extent,[0;2]);
+        if track_partial{
+            let mut possible=Vec::new();possible.try_reserve_exact(extent)?;possible.resize(extent,[false;2]);
+            self.possible_cells=Some(possible);
+        }
+        Ok(())
+    }
 }
 #[derive(Clone,Copy)]
 struct BareRay{source_face:usize,bare:PointInterval}
@@ -286,6 +307,7 @@ impl FaceDecision{
     fn accumulate(&mut self,vote:&Votes,s:&Settings,heldout:bool,source_index:usize,b:&mut Budget,c:&AtomicBool)->Result<u64>{
         let mut new_sources=0u64;
         self.contradicted|=vote.counts[CONFLICT]>0;
+        if vote.counts[BODY]==0&&vote.counts[EQUIPMENT]==0{return Ok(0);}
         for k in [BODY,EQUIPMENT]{
             self.observed[k]|=vote.counts[k]>0;
             if vote.seen_cells[k]==s.cells*s.cells{
@@ -295,7 +317,7 @@ impl FaceDecision{
         if let Some(ledger)=&mut self.every_cell{
             for cell in all_subcells(s.cells){
                 b.charge(12,c)?;
-                if vote.cells[cell][BODY]>=s.floor||vote.cells[cell][EQUIPMENT]>=s.floor{
+                if vote.count(cell,BODY)>=s.floor||vote.count(cell,EQUIPMENT)>=s.floor{
                     let count=&mut ledger[cell][usize::from(heldout)];
                     *count=count.checked_add(1).ok_or("E_LIMIT: exact controlled pair counts per native cell")?;
                 }
@@ -306,7 +328,7 @@ impl FaceDecision{
             for cell in all_subcells(s.cells){
                 b.charge(32,c)?;
                 for role in [BODY,EQUIPMENT]{
-                    let seen=vote.cells[cell][role];
+                    let seen=vote.count(cell,role);
                     if seen!=0||vote.unlocalized[role]||vote.possible_cells.as_ref().is_some_and(|p|p[cell][role]){
                         ledger[cell].observed[role]=true;
                     }
@@ -373,12 +395,11 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
             b.reserve(band_workspace)?;
             let mut rows=BTreeMap::new();
             for y in start..end{
-                let raster=&equipped.intervals[y*pair.width..(y+1)*pair.width];
-                b.charge(u64::try_from(raster.len())?.checked_mul(12).ok_or("E_LIMIT: actual equipment-depth comparison row")?,c)?;
-                let mut selected=Vec::new();selected.try_reserve_exact(raster.len())?;
-                for (x,interval) in raster.iter().enumerate(){
-                    if let Some(depth)=interval{
-                        selected.push(Pixel{x,depth:*depth,rgb:None,semantic:None,nearest:None,other_lower:f64::INFINITY});
+                b.charge(u64::try_from(pair.width)?.checked_mul(12+equipped.raster.interval_work()).ok_or("E_LIMIT: actual equipment-depth comparison row")?,c)?;
+                let mut selected=Vec::new();selected.try_reserve_exact(pair.width)?;
+                for x in 0..pair.width{
+                    if let Some(depth)=equipped.raster.interval(y*pair.width+x){
+                        selected.push(Pixel{x,depth,rgb:None,semantic:None,nearest:None,other_lower:f64::INFINITY});
                     }
                 }
                 if !selected.is_empty(){rows.insert(y,selected);}
@@ -388,7 +409,8 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                 b.charge(48,c)?;
                 let Some(hit)=ray.nearest else{continue;};
                 if !hit.outward||hit.axial.hi>=ray.other_lower{continue;}
-                let bare_interval=bare.intervals[y*pair.width+ray.x];
+                b.charge(bare.raster.interval_work(),c)?;
+                let bare_interval=bare.raster.interval(y*pair.width+ray.x);
                 let hypothesis=observation(ray.depth,bare_interval,hit.axial,s);
                 if let Some(maximum)=retain_bare.filter(|_|hypothesis==EQUIPMENT){
                     if bare_rays.len()>=maximum{return Err("E_LIMIT: actual retained bare-body original witness rays".into());}
@@ -396,14 +418,12 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
                     bare_rays.insert(y*pair.width+ray.x,BareRay{source_face:hit.face,bare:bare_interval
                         .ok_or("E_INVARIANT: distinct measured bare counterpart first hit")?});
                 }
-                if !votes.contains_key(&hit.face){
-                    b.reserve(u64::try_from(cells)?.checked_mul(48).and_then(|v|v.checked_add(512))
-                        .ok_or("E_LIMIT: actual per-facet coverage and differentiation evidence")?)?;
-                }
-                let vote=votes.entry(hit.face).or_insert_with(||Votes::new(cells,s.partial_subfacets.is_some()));
+                if !votes.contains_key(&hit.face){b.reserve(512)?;}
+                let vote=votes.entry(hit.face).or_insert_with(Votes::unobserved);
                 vote.counts[hypothesis]+=1;
                 if hypothesis==BODY||hypothesis==EQUIPMENT{
                     let Some((weights,localization))=barycentric_localization(hit)else{vote.unlocalized[hypothesis]=true;continue;};
+                    vote.admit_cells(cells,s.partial_subfacets.is_some(),b,c)?;
                     if let Some(cell)=coverage_cell(weights,localization,s.cells){
                         if vote.cells[cell][hypothesis]<s.floor{
                             vote.cells[cell][hypothesis]+=1;
@@ -434,10 +454,12 @@ fn compare(pair:&Pair<'_>,vertices:&[Point],triangles:&[[usize;3]],near:f64,s:&S
             }
             retained_rows=retained_rows.checked_add(out.accumulate(&vote,s,pair.heldout,source_index,b,c)?)
                 .ok_or("E_LIMIT: actual signed mixed-facet source retention")?;
-            let covered_cells=if s.complementary_pairs{
+            let covered_cells=if s.complementary_pairs&&vote.cells.is_empty(){
+                Some([Vec::<usize>::new(),Vec::new()])
+            }else if s.complementary_pairs{
                 b.charge(u64::try_from(cells)?.checked_mul(16).ok_or("E_LIMIT: effective per-pair coverage work")?,c)?;
                 b.reserve(u64::try_from(cells)?.checked_mul(128).ok_or("E_LIMIT: retained exact per-pair covered cells")?)?;
-                Some([BODY,EQUIPMENT].map(|k|all_subcells(s.cells).filter(|&cell|vote.cells[cell][k]>=s.floor).collect::<Vec<_>>()))
+                Some([BODY,EQUIPMENT].map(|k|all_subcells(s.cells).filter(|&cell|vote.count(cell,k)>=s.floor).collect::<Vec<_>>()))
             }else{None};
             receipts.push(json!({"sourceFace":face,"sharedBodyRays":vote.counts[BODY],"equippedNearerThanBareRays":vote.counts[EQUIPMENT],
                 "unknownRays":vote.counts[UNKNOWN],"contradictoryRays":vote.counts[CONFLICT],
