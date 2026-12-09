@@ -123,6 +123,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
             return Err("E_BINDING: stale or incomplete original native liquid checkpoint".into());
         }
         momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
+        energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         (step,used)
     };
     let bound=size(&program["fluid"]["maximumSubsteps"])?;
@@ -152,6 +153,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         merge_conservation(super::super::copy(&prior["conservation"],b,c)?,win,step,b,c)?
     };
     momentum::bind_receipt(&conservation["independentMomentum"],&source["channel"],axes,total,b,c)?;
+    energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["publishedVerifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);
@@ -223,6 +225,12 @@ mod future_source_window_fixtures{
         let mut miscounted=restart.clone();
         miscounted["frontier"]["conservation"]["independentMomentum"]["observedSubsteps"]=json!(0);
         assert!(run(&miscounted,&c).unwrap_err().to_string().contains("substep frontier"));
+        let mut changed_bed=restart.clone();
+        changed_bed["frontier"]["conservation"]["actualCellBedLevelsMetres"][0]=json!(-0.25);
+        assert!(run(&changed_bed,&c).unwrap_err().to_string().contains("original cell levels"));
+        let mut false_allowance=restart.clone();
+        false_allowance["frontier"]["conservation"]["mechanicalEnergy"]["allowedPositiveAdvectionGainPerDensityPerSubstep"]=json!(1.);
+        assert!(run(&false_allowance,&c).unwrap_err().to_string().contains("original liquid energy policy"));
         let final_stage=run(&restart,&c).unwrap();
         assert_eq!(final_stage["complete"],true);
         let whole=animate(&program,&source,&mut make_budget(),&c).unwrap();

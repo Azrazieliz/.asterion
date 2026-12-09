@@ -4,7 +4,7 @@ use super::{interval::Range,real,Budget,Result,Value};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 const SCHEMA:&str="asterion.native-shallow-liquid-energy-policy/1";
-const RECEIPT:&str="asterion.native-shallow-liquid-energy-observation/1";
+const RECEIPT:&str="asterion.native-shallow-liquid-energy-observation/2";
 
 #[derive(Clone,Copy)]
 pub(super) struct Policy{increment:f64,total:f64,gravity:Range,area:Range,datum:f64}
@@ -75,16 +75,60 @@ impl Ledger{
         let interval=|v:Range|[v.low,v.high];
         json!({"schema":RECEIPT,"units":"m5/s2 per liquid density","observedSubsteps":self.observed,
             "datumMetres":self.policy.datum,"allowedCumulativePositiveGainPerDensity":self.policy.total,
+            "allowedPositiveAdvectionGainPerDensityPerSubstep":self.policy.increment,
             "maximumObservedPositiveAdvectionGainPerDensity":self.max_increase,
             "positiveAdvectionGainPerDensity":interval(self.positive),"advectionEnergyChangePerDensity":interval(self.numerical),
             "dragEnergyChangePerDensity":interval(self.drag),"driveEnergyChangePerDensity":interval(self.drive)})
     }
 }
 
+pub(super) fn bind_receipt(receipt:&Value,config:&Value,bed:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let Some(policy)=config.get("energyVerification")else{
+        return if receipt.is_null(){Ok(())}else{Err("E_BINDING: no independent liquid energy authority for the retained observation".into())};
+    };
+    let count=config["initialState"].as_array().map(Vec::len).filter(|v|*v>0).ok_or("E_BINDING: actual source liquid cell extent")?;
+    let bed=bed.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact retained liquid bed catalog")?;
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(count)?.checked_mul(4).ok_or("E_LIMIT: actual base liquid energy datum proof")?)?;
+        let mut seen=vec![false;count];let mut datum=f64::INFINITY;
+        for row in config["coordinateTargets"].as_array().ok_or("E_BINDING: exact original liquid energy bed bindings")?{
+            b.charge(48,c)?;
+            let at=super::size(&row["cell"])?;
+            let actual=real(&row["bedLevelMetres"])?;
+            if bed.get(at).is_none_or(|z|z.as_f64()!=Some(actual)){
+                return Err("E_BINDING: retained liquid energy datum does not match all original cell levels".into());
+            }
+            seen[at]=true;datum=datum.min(actual);
+        }
+        let per=real(&policy["maximumAdvectionEnergyIncreasePerDensityPerSubstep"])?;
+        let total=real(&policy["maximumCumulativeAdvectionEnergyIncreasePerDensity"])?;
+        if seen.contains(&false)||policy["schema"]!=SCHEMA||per<=0.||total<=0.
+            ||receipt["schema"]!=RECEIPT||receipt["units"]!="m5/s2 per liquid density"
+            ||receipt["observedSubsteps"].as_u64()!=Some(u64::try_from(steps)?)
+            ||receipt["datumMetres"].as_f64()!=Some(datum)
+            ||receipt["allowedPositiveAdvectionGainPerDensityPerSubstep"].as_f64()!=Some(per)
+            ||receipt["allowedCumulativePositiveGainPerDensity"].as_f64()!=Some(total){
+            return Err("E_BINDING: actual original liquid energy policy and substep frontier".into());
+        }
+        let greatest=real(&receipt["maximumObservedPositiveAdvectionGainPerDensity"])?;
+        if greatest<0.||greatest>per{return Err("E_EVIDENCE: retained actual liquid energy gain exceeds its per-substep allowance".into());}
+        for key in ["positiveAdvectionGainPerDensity","advectionEnergyChangePerDensity","dragEnergyChangePerDensity","driveEnergyChangePerDensity"]{
+            b.charge(40,c)?;
+            let interval=receipt[key].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: retained directed liquid energy intervals")?;
+            let [lo,hi]=[real(&interval[0])?,real(&interval[1])?];
+            if lo>hi||key=="positiveAdvectionGainPerDensity"&&(lo<0.||hi>total||greatest>hi){
+                return Err("E_EVIDENCE: retained cumulative liquid energy observation does not satisfy the signed grant".into());
+            }
+        }
+        Ok(())
+    })
+}
+
 pub(super) fn merge(first:&mut Value,last:&Value)->Result<()>{
     if first.is_null()&&last.is_null(){return Ok(());}
     if first["schema"]!=RECEIPT||last["schema"]!=RECEIPT||first["datumMetres"]!=last["datumMetres"]
-        ||first["allowedCumulativePositiveGainPerDensity"]!=last["allowedCumulativePositiveGainPerDensity"]{
+        ||first["allowedCumulativePositiveGainPerDensity"]!=last["allowedCumulativePositiveGainPerDensity"]
+        ||first["allowedPositiveAdvectionGainPerDensityPerSubstep"]!=last["allowedPositiveAdvectionGainPerDensityPerSubstep"]{
         return Err("E_BINDING: native liquid energy stage authority disagrees".into());
     }
     let count=|v:&Value|->Result<u64>{v["observedSubsteps"].as_u64().ok_or_else(||"E_BINDING: exact independent energy step count".into())};

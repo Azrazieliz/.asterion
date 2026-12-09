@@ -4531,3 +4531,9 @@ counts, so its per-phase receipts are not mislabeled as having
 observed all preparation. Nonperiodic native resume checks its
 versioned actual published-step frontier. The future fixture rejects
 a cumulative energy gain spread across individually admitted passes.
+
+Liquid window restart now independently reopens the original cell-bed
+datum and signed per-step/cumulative energy authority as well as
+momentum. A retained energy receipt must cover the same actual step
+frontier and bounded intervals. Future source changes the otherwise
+valid checkpoint's datum and allowance and requires each to fail.
