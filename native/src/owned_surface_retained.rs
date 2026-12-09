@@ -131,6 +131,7 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
         .ok_or("E_LIMIT: exact frozen Character atlas, ancestry and verification copies")?)?;
     let mut map=Vec::new();map.try_reserve_exact(extent)?;
     let mut normals_=Vec::new();normals_.try_reserve_exact(extent)?;
+    let mut original_positions=Vec::new();original_positions.try_reserve_exact(extent)?;
     let mut geometry=Vec::new();geometry.try_reserve_exact(extent)?;
     let mut seen=BTreeSet::new();
     let uv_rows=array(&projected["uv"])?;
@@ -143,10 +144,11 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
             return Err("E_INTEGRITY: frozen Character vertex must have exact one-to-one ancestry".into());
         }
         let index=count(&origin[0])?;
-        if index>=corners||vector::<3>(position)?!=vector::<3>(&part["vertices"][index])?{
+        if index>=corners||vector::<3>(position)?.map(f64::to_bits)!=vector::<3>(&part["vertices"][index])?.map(f64::to_bits){
             return Err("E_INTEGRITY: UV-only Character preparation cannot move a native position".into());
         }
         seen.insert(index);map.push(index);
+        original_positions.push(part["vertices"][index].clone());
         normals_.push(old_normals[index].clone());
         geometry.push(old_ids[index].clone());
     }
@@ -181,6 +183,7 @@ fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&Atom
         .ok_or("E_INTEGRITY: original frozen Character face missing from atlas")?;
     let triangles=order.iter().map(|&i|projected["triangles"][i].clone()).collect::<Vec<_>>();
     projected["triangles"]=json!(triangles);projected["normals"]=json!(normals_);
+    projected["vertices"]=json!(original_positions);
     projected["topologyVertices"]=json!(geometry);
     projected["faceMaterials"]=part["faceMaterials"].clone();
     projected["faceLabels"]=part["faceLabels"].clone();
@@ -336,13 +339,8 @@ pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&Atomi
 #[cfg(test)]
 mod future_retained_check{
     use super::*;
-    #[test]
-    fn retained_mesh_observes_actual_topology_without_refitting_positions_or_color(){
-        let original=json!({"lengthUnit":"m","joints":[],"materials":[{"id":"display"}],"components":[{
-            "id":"surface","material":0,"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
-            "uv":[[0.,0.],[1.,0.],[0.,1.]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
-            "colors":[[1.,0.,0.,1.],[0.,1.,0.,1.],[0.,0.,1.,1.]],"joint_indices":[],"weights":[]}]});
-        let policy=json!({"maximumVertices":16,"maximumFaces":16,"maximumComponents":4,"maximumOperations":16,
+    fn local_policy()->Value{
+        json!({"maximumVertices":16,"maximumFaces":16,"maximumComponents":4,"maximumOperations":16,
             "maximumSweeps":8,"maximumCharts":8,"maximumChartFaces":16,"maximumPairChecks":128,
             "maximumConstraintEdges":32,"maximumVertexSources":4,"maximumFaceSources":4,"maximumSkinInfluences":4,
             "maximumSolverIterations":20,"maximumOutputVertices":32,"maximumLabelBytes":64,"minimumDoubleArea":1.e-10,
@@ -350,7 +348,50 @@ mod future_retained_check{
             "creaseCosine":0.5,"maximumSkinWeightChange":0.2,"minimumFlipImprovement":0.0,"uvTolerance":1.e-10,
             "uvSolverTolerance":1.e-9,"maximumConformalStretch":10.0,"maximumAreaRatio":10.0,
             "maximumSeamLength":100.0,"maximumSeamEdges":32,"atlasPadding":0.04,"requireTargetBand":false,
-            "requireUniqueUV":true,"requirePositiveUV":true});
+            "requireUniqueUV":true,"requirePositiveUV":true})
+    }
+
+    #[test]
+    fn absent_original_frozen_chart_recovers_an_atlas_without_replacing_actual_anchors_or_diffuse(){
+        let original=json!({"lengthUnit":"m","space":"world","deformation":"final","joints":[],
+            "nativeCharacterSource":{"receiverTrainingRequired":false,"measuredWholeBodyClaim":false,"affectsPose":false,
+                "rigCatalogDigest":null,"candidateDigest":"a".repeat(64)},
+            "materials":[{"nativeDiffuseReflectance":{"schema":"asterion.native-lambertian-reflectance/1","linearRGB":[0.25,0.5,0.75]}},
+                {"nativeDiffuseReflectance":{"schema":"asterion.native-triangular-bernstein-diffuse/1","degree":1,
+                    "controlsLinearRGB":[[0.25,0.5,0.75],[0.5,0.5,0.5],[0.75,0.5,0.25]]}}],
+            "components":[{"id":"body","material":0,"faceMaterials":[1,0],"weights":[],"joint_indices":[],
+                "topologyVertices":[0,1,2,3],"vertices":[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
+                "triangles":[[0,1,2],[0,2,3]],"faceLabels":["inferred-chart:0","measured-protected"],"uv":vec![[0.,0.];4]}],
+            "surfaceConstruction":{"components":[{"component":"body","uvMode":"recover","connectedComponents":1,
+                "boundaryLoops":1,"genusSum":0,"targetEdgeLength":0.75,"faceLabels":["inferred-chart:0","measured-protected"],
+                "protectedVertices":[0,2,3],"featureEdges":[{"vertices":[0,2],"kind":"seam"}]}]}});
+        let mut b=Budget::new(1<<26,1<<28);let c=AtomicBool::new(false);
+        let result=prepare_retained(&original,&local_policy(),&mut b,&c).unwrap();
+        let actual=&result["asset"]["components"][0];let old=&original["components"][0];
+        assert_eq!(result["asset"]["materials"],original["materials"]);
+        assert_eq!(actual["faceMaterials"],old["faceMaterials"]);
+        assert_eq!(actual["faceLabels"],old["faceLabels"]);
+        assert_eq!(actual["topologyFaces"],old["triangles"]);
+        assert_eq!(actual["retainedFrozenUvProjection"]["originalProtectedTopologyVertices"],json!([0,2,3]));
+        let origins=actual["retainedFrozenUvProjection"]["actualSourceVertexIndices"].as_array().unwrap();
+        assert!(!actual["uv"].as_array().unwrap().iter().all(|v|v==&json!([0.,0.])));
+        for (i,source) in origins.iter().enumerate(){
+            let source=count(source).unwrap();
+            assert_eq!(actual["vertices"][i],old["vertices"][source]);
+            assert_eq!(actual["normals"][i],old["normals"][source]);
+        }
+        let mut unrelated=original.clone();unrelated.as_object_mut().unwrap().remove("nativeCharacterSource");
+        assert!(prepare_retained(&unrelated,&local_policy(),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn retained_mesh_observes_actual_topology_without_refitting_positions_or_color(){
+        let original=json!({"lengthUnit":"m","joints":[],"materials":[{"id":"display"}],"components":[{
+            "id":"surface","material":0,"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+            "uv":[[0.,0.],[1.,0.],[0.,1.]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],
+            "colors":[[1.,0.,0.,1.],[0.,1.,0.,1.],[0.,0.,1.,1.]],"joint_indices":[],"weights":[]}]});
+        let policy=local_policy();
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
         let result=prepare_retained(&original,&policy,&mut b,&c).unwrap();
         for field in ["vertices","triangles","uv","normals","colors","weights","joint_indices"]{
