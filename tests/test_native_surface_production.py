@@ -129,6 +129,11 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
         reopened=trimesh.load(BytesIO(conventional),file_type="glb",force="scene",process=False)
         assert np.allclose(reopened.geometry[edit["component"]].vertices[index],geometry.vertices[index],
             rtol=0,atol=edit["maximumConversionError"])
+        if case["truth"].get("actualHingeEdit"):
+            from wp04_d09_hinge_readback import verify_roundtripped_hinge
+            assert construction["measuredHingeBinding"]
+            assert construction["exportVerification"]["independentDecodedHingeObservation"]["hinges"]
+            verify_roundtripped_hinge(raw,case["truth"]["actualHingeEdit"])
         assert session.request({"method":"capabilities"})["revision"]==before["revision"]
     # Full image fidelity, withheld pose banks, optical material recovery,
     # rig quality and owner-facing viewport acceptance are separate actual

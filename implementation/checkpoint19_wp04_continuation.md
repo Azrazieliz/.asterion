@@ -5180,3 +5180,11 @@ literals in compiling native image/audio paths and authored skin
 fixtures. Corrected their syntax without changing the values or
 reworking those packages. These are source prerequisites for the
 single integrated native runtime; no compiler or tests were run.
+
+The authored D09 conventional acceptance route now edits the actual
+reopened joint transform, preserves the binary accessors, writes an
+independent conventional copy, and reopens it again. It independently
+evaluates decoded skin palettes and inverse binds, checks pin
+movement against the frozen world-axis rotation and checks that the
+plate is exactly unchanged. It relies on the future authorized E03
+fixture and does not establish an empirical gate result now.
