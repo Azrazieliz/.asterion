@@ -1130,6 +1130,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let mut total=0usize;let mut comparable=0usize;let mut repeated=0usize;let mut reappeared=0usize;let mut skipped=0usize;
     let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;let mut separated_layers=0usize;let mut subpixel_backings=0usize;let mut checked_stack_pixels=0usize;
     let mut independently_visible_layers=0usize;let mut reopened_stack_layers=0usize;let mut ray_count=0usize;
+    let mut unobserved_layered_backdrops=0usize;
     for (local,row) in rows.iter().enumerate(){
         b.charge(64,0)?;
         let frame=origin.checked_add(local).ok_or("E_LIMIT: material source frame clock")?;
@@ -1164,6 +1165,20 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                 }
                 let shared=sample["usesGeneratedBackground"].as_bool().ok_or("E_BINDING: actual compositor background provenance")?;
                 let backing=&sample["isolatedBacking"];let stack=&sample["isolatedBackingStack"];
+                if !sample["unobservedLayeredBackground"].is_null(){
+                    let inferred=sample["unobservedLayeredBackground"].as_bool().ok_or("E_BINDING: exact learned backing status")?;
+                    if inferred{
+                        if !backing.is_null()||!stack.is_null(){
+                            return Err("E_BINDING: inferred background cannot claim independently observed backing".into());
+                        }
+                        // A different independently generated lower layer is
+                        // not ground truth and is not equal to the generated
+                        // foreground. Do not rank it with signed backings.
+                        if opacity!=1.||!fully_visible(&generated,channels){
+                            unobserved_layered_backdrops+=1;skipped+=1;continue;
+                        }
+                    }
+                }
                 if !backing.is_null()&&(!stack.is_null()||limits.stack.is_some()){
                     return Err("E_BINDING: independent ray policy may not bypass its required backing stack".into());
                 }
@@ -1270,6 +1285,9 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
             "searchesBeyondSignedCandidateBudget":neighbours.bounded_out,"maximumDirectedDriftBound":neighbours.largest,
             "premise":"same source artwork, original material/occluder chart and independently enrolled L-infinity spatial envelope",
             "samplesNotEquatedAsSameExactCoordinate":true});
+    }
+    if unobserved_layered_backdrops>0{
+        observation["unobservedLayeredBackdropsExcluded"]=json!(unobserved_layered_backdrops);
     }
     if v6{
         observation["schema"]=json!("asterion.native-committed-material-continuity-observation/6");

@@ -1060,11 +1060,47 @@ def _raster_functions(functions, define, call, plan, policy):
             define("isolated-backing",["front","cells","originalCells","source","point"],L([
                 ("lower",call("hit",Filter(V("cells"),Q("lt",G(V("item"),"/layer"),G(V("front"),"/cell/layer"))),V("point")))],
                 T(Q("ne",lower,C(None)),eligible,C(None))))
+    # Sample the separate decoded material inference for the actual ray
+    # member, not the flattened scene completion. Independently measured
+    # source/isolated backing samples still outrank a learned candidate.
+    layer_policy=plan.get("animation_windows",{}).get("learnedLayerCompletion")
+    if layer_policy is not None:
+        row=V("entry")
+        define("learned-material-pixel",["hit","completion","completionIndex","pixel"],L([
+            ("matches",Filter(G(V("completion"),"/layerBank/regions"),Both(
+                Q("eq",G(row,"/region"),G(V("hit"),"/cell/region")),
+                Q("eq",G(row,"/layer"),G(V("hit"),"/cell/layer"))),"entry")),
+            ("tensor",G(At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),
+                "exact-separately-conditioned-learned-material-for-unresolved-layer"),C(0)),"/media"))],
+            Map(Range(C(0),C(channels)),At(G(V("tensor"),"/values"),Z("add",Z("mul",
+                Z("add",Z("mul",V("channel"),At(G(V("tensor"),"/shape"),C(2))),V("completionIndex")),C(count)),V("pixel"))),"channel")))
+        candidate=L([
+            ("raw",call("learned-material-pixel",V("item"),V("completion"),V("completionIndex"),V("pixel"))),
+            ("paint",call("pigment",V("raw"),G(V("item"),"/cell/pigment"))),
+            ("alpha",A("mul",G(V("item"),"/cell/opacity"),
+                A("div",A("add",At(V("paint"),C(3)),C(1.)),C(2.))) if channels==4 else G(V("item"),"/cell/opacity"))],
+            R(values=V("paint"),coverage=V("alpha")))
+        backing_color=L([
+            ("observed",call("observed-ray-layer",V("item"),V("point"),V("originalCells"),V("source"))),
+            ("selected",T(Q("ne",V("observed"),C(None)),V("observed"),candidate)),
+            ("alpha",G(V("selected"),"/coverage")),
+            ("under",A("mul",G(V("acc"),"/coverage"),A("sub",C(1.),V("alpha")))),
+            ("coverage",A("add",V("alpha"),V("under"))),
+        ],R(coverage=V("coverage"),rgb=T(Q("le",V("coverage"),C(0.)),C([-1.,-1.,-1.]),
+            Map(C([0,1,2]),A("div",A("add",
+                A("mul",V("alpha"),At(G(V("selected"),"/values"),V("ch"))),
+                A("mul",V("under"),At(G(V("acc"),"/rgb"),V("ch")))),V("coverage")),"ch"))))
+        backdrop=Fold(V("lowerRay"),background_stack,backing_color)
+        define("learned-composite-backing",["lowerRay","originalCells","source","point","background","completion","completionIndex","pixel"],
+            L([("stack",backdrop)],stack_values))
+
     material_payload=R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
         sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
-        completionWasGenerated=C(True),completionSample=V("generated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
+        completionWasGenerated=C(True),completionSample=V("layerGenerated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
         pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),
         usesGeneratedBackground=Both(Q("eq",V("isolatedBacking"),C(None)),Q("ne",V("originalHit"),C(None))))
+    if layer_policy is not None:
+        material_payload=Merge(material_payload,R(unobservedLayeredBackground=Q("ne",V("learnedBacking"),C(None))))
     if composite_receipts:
         material_payload=Merge(material_payload,R(pigmentLaws=Map(G(V("hit"),"/cell/pigment"),R(value=G(V("item"),"/value"),units=G(V("item"),"/units"),
                 operator=G(V("item"),"/operator"),boundary=G(V("item"),"/boundary"),composition=G(V("item"),"/composition")))))
@@ -1092,23 +1128,35 @@ def _raster_functions(functions, define, call, plan, policy):
                 T(Q("lt",G(V("visible"),"/cell/opacity",C(None)),C(1.0)),C("original-source-layer-mixture-not-isolated"),
                     C("occlusion-crosses-source-filter-footprint")),
                 C("no-observed-source-at-inverse-coordinate"))))),
-        ("sample", T(V("known"),T(V("stationary"),V("original"),call("bilinear-visible",V("source"),V("taps"))), V("generated"))),
+        ("layerGenerated",T(V("known"),V("generated"),
+            call("learned-material-pixel",V("hit"),V("completion"),V("completionIndex"),V("pixel")))
+            if layer_policy is not None else V("generated")),
+        ("sample", T(V("known"),T(V("stationary"),V("original"),call("bilinear-visible",V("source"),V("taps"))), V("layerGenerated"))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
         ("alpha", A("mul", G(V("hit"), "/cell/opacity"), A("div", A("add", At(V("sample"), C(3)), C(1.0)), C(2.0))) if channels == 4 else G(V("hit"), "/cell/opacity")),
         ("isolatedBacking",T(Both(V("revealedMaterial"),Q("lt",V("alpha"),C(1.0))),
             call("isolated-backing",V("hit"),V("cells"),V("originalCells"),V("source"),V("point")),C(None))
             if isolated_backings else C(None)),
+        ("learnedBacking",T(Both(Q("lt",V("alpha"),C(1.)),Q("eq",V("isolatedBacking"),C(None)),
+            Q("gt",Len(V("currentRay")),C(1))),
+            call("learned-composite-backing",Filter(V("currentRay"),Q("lt",G(V("item"),"/cell/layer"),V("layer"))),
+                V("originalCells"),V("source"),V("point"),
+                T(Q("eq",V("originalHit"),C(None)),V("original"),V("generated")),
+                V("completion"),V("completionIndex"),V("pixel")),C(None)) if layer_policy is not None else C(None)),
         ("background", T(Q("ne",V("isolatedBacking"),C(None)),G(V("isolatedBacking"),"/values"),
-            T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated")))),
+            T(Q("ne",V("learnedBacking"),C(None)),V("learnedBacking"),
+                T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated"))))),
         ("backgroundAlpha", A("div", A("add", At(V("background"), C(3)), C(1.0)), C(2.0)) if channels == 4 else C(1.0)),
         ("outputAlpha", A("add", V("alpha"), A("mul", A("sub", C(1.0), V("alpha")), V("backgroundAlpha"))))],
         R(values=T(V("unchanged"), V("original"), Map(Range(C(0), C(channels)), T(Q("eq", V("channel"), C(3)), A("sub", A("mul", C(2.0), V("outputAlpha")), C(1.0)),
             T(Q("eq", V("outputAlpha"), C(0.0)), C(-1.0), A("div", A("add", A("mul", V("alpha"), At(V("sample"), V("channel"))),
                 A("mul", A("sub", C(1.0), V("alpha")), V("backgroundAlpha"), At(V("background"), V("channel")))), V("outputAlpha")))), "channel")),
             inferred=Both({"op": "not", "value": V("unchanged")}, Either({"op": "not", "value": V("known")},
-                Both(Q("lt", V("alpha"), C(1.0)), Q("ne", V("originalHit"), C(None))))),
+                Both(Q("lt", V("alpha"), C(1.0)), Either(Q("ne", V("originalHit"), C(None)),
+                    Q("ne", V("learnedBacking"), C(None)))))),
             inferredReason=T(V("unchanged"),C(None),T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
-                T(Both(Q("lt",V("alpha"),C(1.)),Q("ne",V("originalHit"),C(None))),C("underlying-layer-not-observed"),C(None)))),
+                T(Both(Q("lt",V("alpha"),C(1.)),Either(Q("ne",V("originalHit"),C(None)),
+                        Q("ne",V("learnedBacking"),C(None)))),C("underlying-layer-not-observed"),C(None)))),
             revealedMaterial=T(V("revealedMaterial"),material_payload,C(None)),
             sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([

@@ -203,6 +203,25 @@ def pin_material_charts(policy,actual,authorized):
                 ray=ray["id"])
 
 
+def pin_learned_layers(policy,actual,authorized):
+    layer=policy.get("learnedLayerCompletion")
+    if layer is None:
+        return
+    pin=layer["independentCalibration"]
+    root=pin["evidenceRoot"]; record=actual.get(root)
+    source=record.get("source") if isinstance(record,dict) else None
+    native=record.get("native") if isinstance(record,dict) else None
+    check=native.get("planarLayerCompletionCalibration") if isinstance(native,dict) else None
+    if (root not in authorized or not isinstance(source,dict) or not isinstance(check,dict)
+            or record.get("sha256")!=pin["mediaSha256"] or source.get("revision")!=pin["revision"]
+            or check.get("schema")!="asterion.native-planar-layer-completion-calibration/1"
+            or check.get("derivative")!="E04" or check.get("partition")!="protected-independent"
+            or check.get("method")!="owned-reference-conditioned-per-region-flow"
+            or check.get("contract")!={k:v for k,v in layer.items() if k!="independentCalibration"}):
+        raise OwnedFault("unacquired_planar_layer_completion","No authorized independent original calibrates the exact enrolled learned layer mode")
+
+
+
 def animation_window_policy(value, extent, factor):
     sizes = ("maximumFrames","overlapFrames","maximumEncodedFrameBytes")
     errors = ("maximumOverlapRms","maximumOverlapAbsolute")
@@ -210,7 +229,7 @@ def animation_window_policy(value, extent, factor):
     join=("maximumCommittedJoinRateChangeRmsPerSecond","maximumCommittedJoinRateChangeAbsolutePerSecond")
     sequence=("maximumCommittedSequenceRateChangeRmsPerSecond","maximumCommittedSequenceRateChangeAbsolutePerSecond")
     required=set(sizes+errors)
-    optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity"))
+    optional=set(transitions+join+sequence+("committedFeatureTracking","revealedMaterialContinuity","learnedLayerCompletion"))
     if (not isinstance(value,dict) or not required<=set(value) or not set(value)<=(required|optional)
             or any(bool(set(group)&set(value)) and not set(group)<=set(value) for group in (transitions,join,sequence))
             or any(type(value[k]) is not int or value[k]<=0 for k in sizes)):
@@ -281,6 +300,17 @@ def animation_window_policy(value, extent, factor):
             raise OwnedFault("invalid_layer_backings","Measured backing stacks need bounded ordered ray and actual triangle populations")
         if material["schema"].endswith(("/9","/10")):
             _check_held_out_rays(material["heldOutRayTraces"],extent,value["maximumFrames"],material["maximumBackedLayersPerRay"])
+    if "learnedLayerCompletion" in out:
+        layer=out["learnedLayerCompletion"]
+        if (not isinstance(layer,dict) or set(layer)!={"schema","maximumRegions","independentCalibration"}
+                or layer["schema"]!="asterion.native-planar-learned-layer-policy/1"
+                or type(layer["maximumRegions"]) is not int or not 1<=layer["maximumRegions"]<=64):
+            raise OwnedFault("invalid_planar_layer_completion","Layer completion requires an explicit owner-bounded real region population")
+        pin=layer["independentCalibration"]
+        if (not isinstance(pin,dict) or set(pin)!={"evidenceRoot","revision","mediaSha256","partition"}
+                or pin["partition"]!="protected-independent" or not _material_digest(pin["mediaSha256"])
+                or any(not isinstance(pin[k],str) or not pin[k] or pin[k]=="self" for k in ("revision","evidenceRoot"))):
+            raise OwnedFault("unacquired_planar_layer_completion","Layer completion requires exact independent calibration source and revision")
     if "committedFeatureTracking" in out:
         from .animation_feature_tracking_native import checked_feature_tracks
         out["committedFeatureTracking"]=checked_feature_tracks(out["committedFeatureTracking"], extent)
@@ -303,6 +333,7 @@ def window_program(namespace, plan, entries, functions):
     first=Q("eq",prior,C(None))
     request=Merge(C(plan["request_defaults"]),captured)
     policy=plan["animation_windows"];factor=plan["codec_factor"]
+    learned_layer_policy=policy.get("learnedLayerCompletion")
     frames,height,width=plan["extent"]
     channels=plan["artwork_profile"]["channels"]
     area=width*height
@@ -313,7 +344,8 @@ def window_program(namespace, plan, entries, functions):
     if phased and (terminal_lead==overlap or terminal_lead<factor or terminal_lead+factor>frames
                    or terminal_lead%factor or frames-overlap<factor):
         raise OwnedFault("invalid_planar_phase_task","Two distinct exact-context boundary probe windows must both cover one real latent cell")
-    state_schema=C("asterion.planar-phase-window-state/2" if phased else "asterion.planar-window-state/8")
+    state_schema=C("asterion.planar-phase-window-state/2" if phased else
+        "asterion.planar-window-state/9" if learned_layer_policy is not None else "asterion.planar-window-state/8")
     if phased:
         from .animation_phase_replay_native import signed_replay_descriptor
         replay_operation=phase_plan["replayOperation"]
@@ -366,7 +398,7 @@ def window_program(namespace, plan, entries, functions):
             Q("eq",Len(G(V("protection"),"/values")),C(area))),
             Map(G(V("protection"),"/values"),{"op":"not","value":V("item")}),
             "actual-native-appearance-protection-mask"))))
-    define("prior-sequence",["edit","total","delay","artwork","currentEditable","hasMotion"],L([
+    define("prior-sequence",["edit","total","delay","artwork","currentEditable","hasMotion","ownerRevision"],L([
         ("history",Call("animation.source-state",V("edit"))),
         ("shape",Require(Both(Q("eq",G(V("history"),"/schema"),C("asterion.native-planar-animation-source/1")),
             Q("eq",G(V("history"),"/operation"),C(plan["operation"])),
@@ -384,6 +416,15 @@ def window_program(namespace, plan, entries, functions):
             Q("eq",Z("rem",G(V("edit"),"/lastFrameExclusive"),C(1)),C(0))),
             C(True),"signed-long-planar-parent-with-exact-canvas-clock-source-and-compatible-latent-replay")),
         ("motion",T(V("hasMotion"),Call("animation.source-motion",V("edit")),C(None))),
+        ("previousLayerCompletion",G(V("history"),"/learnedLayerCompletionSource",C(None))),
+        ("layerAuthority",Require(T(Both(V("hasMotion"),C(learned_layer_policy is not None)),Both(
+            Q("eq",G(V("previousLayerCompletion"),"/schema",C(None)),C("asterion.native-planar-layer-source/1")),
+            Q("eq",G(V("previousLayerCompletion"),"/sourceSha256",C(None)),G(V("artwork"),"/sourceSha256")),
+            Q("eq",G(V("previousLayerCompletion"),"/policy",C(None)),C(learned_layer_policy)),
+            Q("eq",G(V("previousLayerCompletion"),"/ownerRevision",C(None)),V("ownerRevision"))),
+            Q("eq",V("previousLayerCompletion"),C(None))), C(True),
+            "exact-signed-layer-completion-seed-context-and-owner-policy-for-kinematic-replay")),
+
         ("motionScope",Require(T(V("hasMotion"),Both(Q("ne",V("artwork"),C(None)),Q("ne",V("motion"),C(None)),
             G(V("motion"),"/solved/converged"),Q("eq",Len(G(V("motion"),"/solved/frames")),Z("add",V("total"),C(1)))),C(True)),
             C(True),"actual-source-and-complete-signed-Motion-trajectory-for-kinematic-edit")),
@@ -409,6 +450,7 @@ def window_program(namespace, plan, entries, functions):
         physical=Q("ne",G(V("motion"),"/solved/nativeMechanicalCycle",C(None)),C(None)),
         physicalLoads=G(V("motion"),"/solved/physicalCorrection/loads",C(None)),artwork=G(V("motion"),"/artwork",C(None)),
         kinematicControls=G(V("history"),"/kinematicControls",C([])),basisEditable=V("basisEditable"),
+        learnedLayerCompletion=V("previousLayerCompletion"),
         editable=Map(Range(C(0),C(area)),Both(At(V("earlierEditable"),V("item")),
             At(V("currentEditable"),V("item")))),windows=V("windows"),replayableFromLatent=V("replayLatent"))))
 
@@ -611,7 +653,7 @@ def window_program(namespace, plan, entries, functions):
             "every-planar-Motion-placement-needs-a-live-selected-source")),
         ("currentEditable",call("appearance-permissions",V("artwork"),G(defer,"/nativeProtection",C(None)))),
         ("predecessor",T(Q("eq",V("edit"),C(None)),C(None),
-            call("prior-sequence",V("edit"),V("total"),V("time"),V("artwork"),V("currentEditable"),V("hasMotion")))),
+            call("prior-sequence",V("edit"),V("total"),V("time"),V("artwork"),V("currentEditable"),V("hasMotion"),G(defer,"/revision")))),
         ("basisEditable",T(Q("eq",parent,C(None)),G(V("artwork"),"/locality/editable",C(None)),G(parent,"/basisEditable"))),
         ("pendingMotion",T(Q("eq",Len(G(defer,"/motionSources",C([]))),C(0)),C(None),L([
             ("source_state",Require(Q("ne",V("artwork"),C(None)),V("artwork"),"actual-source-artwork-for-long-Motion-consumption")),
@@ -638,6 +680,11 @@ def window_program(namespace, plan, entries, functions):
                 G(V("pendingMotion"),"/receiver"),C(None)),C(None))),
     ],R(schema=state_schema,total=V("total"),offset=C(0),delay=V("time"),
         encoded=V("encoded"),artwork=V("artwork"),motion=C(None),basisEditable=V("basisEditable"),currentEditable=V("currentEditable"),
+        learnedLayerCompletion=T(Both(V("hasMotion"),C(learned_layer_policy is not None)),
+            T(Q("ne",parent,C(None)),G(parent,"/learnedLayerCompletion"),
+                R(schema=C("asterion.native-planar-layer-source/1"),sourceSha256=G(V("artwork"),"/sourceSha256"),
+                    seed=G(defer,"/seed"),ownerRevision=G(defer,"/revision"),policy=C(learned_layer_policy),
+                    context=G(V("encoded"),"/context"),mask=G(V("encoded"),"/mask"))),C(None)),
         predecessor=parent,edit=V("edit"),targets=V("targets"),
         pendingMotion=V("pendingMotion"),physicalPlan=V("physicalPlan"),inverse=V("inverse"),shooting=C(None),
         solveFrames=C([]),mechanicalFailure=C(None),
@@ -740,8 +787,43 @@ def window_program(namespace, plan, entries, functions):
                         R(state=C("unresolved-planar-motion-frame"),index=V("index"),result=V("frame")))))))))
     motion=G(state,"/motion")
     has_motion=Q("ne",motion,C(None))
-    first_completion=R(shape=C([1,channels,1,height,width]),values=Map(Range(C(0),C(channels*area)),
-        At(G(V("covered"),"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area))))))
+    def first_frame_of(tensor):
+        return R(shape=C([1,channels,1,height,width]),values=Map(Range(C(0),C(channels*area)),
+            At(G(tensor,"/values"),Z("add",Z("mul",Z("div",V("item"),C(area)),C(frames*area)),Z("rem",V("item"),C(area))))))
+    first_completion=Merge(first_frame_of(V("frameCompletion")),R(layerBank=T(
+        Q("eq",G(V("frameCompletion"),"/layerBank",C(None)),C(None)),C(None),
+        R(schema=C("asterion.native-planar-learned-layer-bank/1"),
+          regions=Map(G(V("frameCompletion"),"/layerBank/regions"),
+              Merge(V("slot"),R(media=first_frame_of(G(V("slot"),"/media")))),"slot")))))
+    if learned_layer_policy is not None:
+        scope=V("layerState")
+        region=V("region")
+        region_context=R(region=G(region,"/id"),role=G(region,"/role"),layer=G(region,"/layer"),
+            originalPlanarBasis=G(region,"/localFrame"),sourceSha256=G(scope,"/sourceSha256"),
+            materialIntent=C("independent-task-local-region-appearance-not-composite"),
+            frameDelay=G(state,"/delay"),totalFrames=G(state,"/total"))
+        layer_calls=L([
+            ("regionContext",region_context),
+            ("context",Call("construction.context",V("regionContext"),G(scope,"/context"),G(scope,"/mask"))),
+            ("fieldSeed",{"op":"digest","domain":"owned-planar-global-learned-layer-seed/v1",
+                "value":R(taskSeed=G(scope,"/seed"),context=V("regionContext"),ownerRevision=G(scope,"/ownerRevision"))}),
+            ("noise",{"op":"random","seed":V("fieldSeed"),"stream":"owned-global-planar-layer-latent","distribution":"normal","shape":C(latent),
+                "origin":List(C(0),C(0),Z("div",V("origin"),C(factor)),C(0),C(0)),
+                "globalShape":C([*latent[:2],math.ceil((policy["maximumFrames"]+frames)/factor),*latent[3:]])}),
+            ("layerLatent",G(invoke("flow_source",R(state=V("noise"),native=G(V("context"),"/context"),
+                native_mask=G(V("context"),"/mask"),time=C({"shape":[1],"values":[0.]}),source=V("sourceLatent"))),"/outputs/state")),
+            ("layerMedia",G(invoke("codec",R(latent=V("layerLatent"))),"/outputs/media")),
+        ],R(region=G(region,"/id"),layer=G(region,"/layer"),conditionDigest=V("fieldSeed"),media=V("layerMedia")))
+        define("complete-layer-window",["state","origin"],L([
+            ("layerState",G(state,"/learnedLayerCompletion")),
+            ("originalRegions",G(G(state,"/motion"),"/artwork/regions")),
+            ("regions",Require(Both(Q("gt",Len(V("originalRegions")),C(0)),
+                Q("le",Len(V("originalRegions")),C(learned_layer_policy["maximumRegions"])),
+                Q("eq",G(scope,"/sourceSha256"),G(state,"/artwork/sourceSha256")),
+                Q("eq",G(scope,"/policy"),C(learned_layer_policy))),V("originalRegions"),
+                "exact-authorized-original-layer-population-and-learned-context")),
+            ("sourceLatent",G(invoke("source_codec",R(media=G(state,"/artwork/pixels"))),"/outputs/latent")),
+        ],R(schema=C("asterion.native-planar-learned-layer-bank/1"),regions=Map(V("regions"),layer_calls,"region"))))
     projected=V("projected")
     define("frame-artifact",["projected","captured","scope","construction"],L([
         ("name",Concat(C("planar-frame-"),{"op":"digest","domain":"owned-planar-frame-journal-key/v1",
@@ -805,11 +887,13 @@ def window_program(namespace, plan, entries, functions):
             T(Both(Q("ne",V("priorCoverage"),C(None)),Q("eq",V("newInferenceRequired"),C(False))),V("priorCoverage"),L([
             ("decoded",G(invoke("codec",R(latent=V("latent"))),"/outputs/media"))],
             T(Q("eq",V("renderSource"),C(None)),V("decoded"),Call("visual.preserve",V("decoded"),V("renderSource"))))))),
+        ("frameCompletion",T(has_motion,Merge(V("covered"),R(layerBank=call("complete-layer-window",state,V("origin")))),V("covered"))
+            if learned_layer_policy is not None else V("covered")),
         ("olderRaster",T(V("correcting"),T(V("appearanceEdit"),R(media=V("priorCoverage")),
             Call("artwork.render-window",G(motion,"/artwork"),G(motion,"/sampled"),
-                G(parent,"/oldSolved"),V("renderSource"),V("covered"),V("origin"))),C(None))),
+                G(parent,"/oldSolved"),V("renderSource"),V("frameCompletion"),V("origin"))),C(None))),
         ("rendered",T(has_motion,T(V("editIntersectsProposal"),Call("artwork.render-window",G(motion,"/artwork"),G(motion,"/sampled"),
-            G(motion,"/solved"),V("renderSource"),V("covered"),V("origin")),V("olderRaster")),C(None))),
+            G(motion,"/solved"),V("renderSource"),V("frameCompletion"),V("origin")),V("olderRaster")),C(None))),
         ("correction",T(V("correcting"),R(priorProposal=T(V("replaySigned"),C(None),G(V("olderRaster"),"/media")),
             priorBlocks=T(V("replaySigned"),call("replay-native-samples",parent,V("origin"),G(state,"/total")),C(None)),
             mode=T(V("appearanceEdit"),C("standalone-appearance-splice"),C("observe")),
@@ -923,6 +1007,7 @@ def window_program(namespace, plan, entries, functions):
             animationSourceState=R(schema=C("asterion.native-planar-animation-source/1"),operation=C(plan["operation"]),motionBound=has_motion,
                 frameCount=G(state,"/total"),delay=G(state,"/delay"),extent=shape,sourceSha256=G(state,"/artwork/sourceSha256",C(None)),
                 originalResourcePin=G(state,"/artwork/resourcePin",C(None)),
+                learnedLayerCompletionSource=G(state,"/learnedLayerCompletion",C(None)),
                 basisEditable=G(state,"/basisEditable"),editable=T(corrected,G(state,"/predecessor/editable"),G(state,"/currentEditable")),
                 replayableFromLatent=Q("eq",composed,C(False)),
                 nativeWindows=G(state,"/nativeWindows"),kinematicControls=G(motion,"/kinematicControls",C([])),
