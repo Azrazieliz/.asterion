@@ -15,88 +15,153 @@ fn dyadic_scaled(value:f64)->BigInt{
     let magnitude=BigInt::from(mantissa)<<exponent.saturating_sub(1);
     if bits>>63==0{magnitude}else{-magnitude}
 }
-fn exact_div(numerator:BigInt,denominator:&BigInt)->Result<BigInt>{
-    if denominator.sign()==Sign::NoSign||(&numerator%denominator).sign()!=Sign::NoSign{
-        return Err("E_SCOPE: affine contact event has no admitted exact dyadic coefficient".into());
-    }
-    Ok(numerator/denominator)
-}
-fn exact_root(value:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
-    if value.sign()!=Sign::Plus{return Err("E_SCOPE: positive exact constant normal length required".into());}
-    let target=value<<1074usize;
-    let root=exact_nonnegative_sqrt(&target,b,c)?;
-    if &root*&root!=target{return Err("E_SCOPE: irrational normal length in admitted contact clock".into());}
-    Ok(root)
-}
 type Quadratic=[BigInt;3];
 type Polynomial=[BigInt;7];
 fn degree<const N:usize>(p:&[BigInt;N])->usize{p.iter().rposition(|v|v.sign()!=Sign::NoSign).unwrap_or(0)}
 fn constant_polynomial(p:&Polynomial)->bool{degree(p)==0}
-fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
-    // Exact dyadic coefficient arithmetic on the real owned gap expression.
-    // Nonlinear configuration laws are not replaced by guessed derivatives.
+
+// One positive denominator for the exact native gap polynomial. A
+// non-dyadic original cadence or a signed constant unit conversion may
+// contribute real rational coefficients without choosing a rounded key.
+struct RationalGap{numerators:Polynomial,denominator:BigInt}
+impl RationalGap{
+    fn new(numerators:Polynomial,denominator:BigInt)->Self{Self{numerators,denominator}}
+    fn sparse(entries:impl IntoIterator<Item=(usize,BigInt)>,denominator:BigInt)->Self{
+        let mut numerators=std::array::from_fn(|_|BigInt::from(0));
+        for (i,v) in entries{numerators[i]=v;}
+        Self::new(numerators,denominator)
+    }
+    fn normalize(&mut self,b:&mut Budget,c:&AtomicBool)->Result<()> {
+        if self.denominator.sign()==Sign::NoSign{return Err("E_SCOPE: automatic contact gap divides by zero".into());}
+        if self.denominator.sign()==Sign::Minus{
+            self.denominator=-std::mem::take(&mut self.denominator);
+            for value in &mut self.numerators{*value=-std::mem::take(value);}
+        }
+        let mut shared=self.denominator.clone();
+        if shared!=BigInt::from(1){
+            for term in &self.numerators{
+                if term.sign()==Sign::NoSign{continue;}
+                shared=coefficient_gcd(shared,term.clone(),b,c)?;
+                if shared==BigInt::from(1){break;}
+            }
+            if shared!=BigInt::from(1){
+                b.charge(384,c)?;
+                for term in &mut self.numerators{*term/=&shared;}
+                self.denominator/=shared;
+            }
+        }
+        if self.denominator.bits()>4096||self.numerators.iter().any(|v|v.bits()>4096){
+            return Err("E_LIMIT: exact rational source contact coefficient extent".into());
+        }
+        Ok(())
+    }
+    fn add(&mut self,other:Self,subtract:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let common=coefficient_gcd(self.denominator.clone(),other.denominator.clone(),b,c)?;
+        let src_factor=&self.denominator/&common;
+        let current_factor=&other.denominator/&common;
+        for (lead,v) in self.numerators.iter_mut().zip(other.numerators){
+            b.charge(168,c)?;
+            *lead= &*lead*&current_factor+if subtract{-v*&src_factor}else{v*&src_factor};
+        }
+        self.denominator*=current_factor;
+        self.normalize(b,c)
+    }
+    fn multiply(&mut self,other:Self,limit:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        let a=degree(&self.numerators);let z=degree(&other.numerators);
+        if a>0&&z>0&&(limit<=2||a+z>limit||a+z>6){
+            return Err("E_SCOPE: nonlinear material gap beyond the admitted polynomial degree".into());
+        }
+        let mut result:Polynomial=std::array::from_fn(|_|BigInt::from(0));
+        for i in 0..=a{for j in 0..=z{
+            b.charge(512,c)?;
+            result[i+j]+=&self.numerators[i]*&other.numerators[j];
+        }}
+        self.numerators=result;
+        self.denominator*=other.denominator;
+        self.normalize(b,c)
+    }
+    fn divide(&mut self,other:Self,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if !constant_polynomial(&other.numerators)||other.numerators[0].sign()==Sign::NoSign{
+            return Err("E_SCOPE: automatic contact requires a nonzero fixed divisor".into());
+        }
+        self.denominator*=&other.numerators[0];
+        for value in &mut self.numerators{b.charge(152,c)?;*value*=&other.denominator;}
+        self.normalize(b,c)
+    }
+    fn sqrt(&mut self,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if !constant_polynomial(&self.numerators)||self.numerators[0].sign()!=Sign::Plus{
+            return Err("E_SCOPE: actual source contact normal length must be a positive rational constant".into());
+        }
+        let top=exact_nonnegative_sqrt(&self.numerators[0],b,c)?;
+        let bottom=exact_nonnegative_sqrt(&self.denominator,b,c)?;
+        if &top*&top!=self.numerators[0]||&bottom*&bottom!=self.denominator{
+            return Err("E_SCOPE: irrational normal length in admitted contact clock".into());
+        }
+        self.numerators[0]=top;self.denominator=bottom;
+        Ok(())
+    }
+}
+fn coefficient_gcd(a:BigInt,z:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
+    let (mut a,mut z)=(if a.sign()==Sign::Minus{-a}else{a},if z.sign()==Sign::Minus{-z}else{z});
+    while z.sign()!=Sign::NoSign{
+        b.charge(32+(a.bits()+z.bits()).div_ceil(8),c)?;
+        let r=&a%&z;a=z;z=r;
+    }
+    Ok(a)
+}
+
+fn rational_gap(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],
+    clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,
+    visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<RationalGap>{
     *visited=visited.checked_add(1).ok_or("E_LIMIT: automatic impact expression nodes")?;
     if depth>limits[0]||*visited>limits[1]{return Err("E_LIMIT: exact contact gap polynomial grant".into());}
-    b.charge(320,c)?;b.reserve(if degree_limit>2{12288}else{8192})?;
-    let zero=||BigInt::from(0);
-    let one=BigInt::from(1)<<1074usize;
+    // Includes the simultaneously retained parent and operand and bounded
+    // intermediate integer product/GCD storage at each original tree node.
+    b.charge(320,c)?;b.reserve(if degree_limit>2{16384}else{12288})?;
     let value=|input:&Value|->Result<BigInt>{Ok(dyadic_scaled(real(input)?))};
+    let denom=||BigInt::from(1)<<1074usize;
     if expr.is_number()||expr["op"]=="constant"{
-        return Ok([value(if expr.is_number(){expr}else{&expr["value"]})?,zero(),zero(),zero(),zero(),zero(),zero()]);
+        let mut p=RationalGap::sparse([(0,value(if expr.is_number(){expr}else{&expr["value"]})?)],denom());
+        p.normalize(b,c)?;
+        return Ok(p);
     }
     if expr["op"]=="time"{
         let origin=clock_origin.ok_or("E_SCOPE: explicit moving boundary requires a verified source clock")?;
-        let start=exact_div(&one*BigInt::from(origin.numerator),&BigInt::from(origin.denominator))?;
-        return Ok([start,one,zero(),zero(),zero(),zero(),zero()]);
+        let d=BigInt::from(origin.denominator);
+        return Ok(RationalGap::sparse([(0,BigInt::from(origin.numerator)),(1,d.clone())],d));
     }
     if expr["op"]=="coordinate"{
         let i=size(&expr["index"])?;
         if i>=half_acceleration.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
-        return Ok([value(&state["coordinates"][i])?,value(&state["velocity"][i])?,dyadic_scaled(half_acceleration[i]),dyadic_scaled(cubic_displacement.get(i).copied().unwrap_or(0.)),zero(),zero(),zero()]);
+        let mut p=RationalGap::sparse([(0,value(&state["coordinates"][i])?),(1,value(&state["velocity"][i])?),
+            (2,dyadic_scaled(half_acceleration[i])),(3,dyadic_scaled(cubic_displacement.get(i).copied().unwrap_or(0.)))],denom());
+        p.normalize(b,c)?;
+        return Ok(p);
     }
     let op=expr["op"].as_str().ok_or("E_TYPE: actual affine contact equation")?;
     let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact contact operands")?;
-    let mut recurse=|arg:&Value,b:&mut Budget|along(arg,state,half_acceleration,cubic_displacement,clock_origin,limits,degree_limit,depth+1,visited,b,c);
+    let mut recurse=|arg:&Value,b:&mut Budget|rational_gap(arg,state,half_acceleration,cubic_displacement,clock_origin,limits,degree_limit,depth+1,visited,b,c);
     let mut a=recurse(&args[0],b)?;
     match op{
-        "neg" if args.len()==1=>a=a.map(|v|-v),
-        "sqrt" if args.len()==1&&constant_polynomial(&a)=>{
-            let constant=std::mem::take(&mut a[0]);a[0]=exact_root(constant,b,c)?;
-        },
-        "sub" if args.len()==2=>{
-            for (lead,v) in a.iter_mut().zip(recurse(&args[1],b)?){*lead-=v;}
-        },
-        "div" if args.len()==2=>{
-            let z=recurse(&args[1],b)?;
-            if !constant_polynomial(&z){return Err("E_SCOPE: changing normal divisor in automatic contact discovery".into());}
-            for lead in &mut a{*lead=exact_div(&*lead*&one,&z[0])?;}
-        },
+        "neg" if args.len()==1=>a.numerators=a.numerators.map(|v|-v),
+        "sqrt" if args.len()==1=>a.sqrt(b,c)?,
+        "sub" if args.len()==2=>a.add(recurse(&args[1],b)?,true,b,c)?,
+        "div" if args.len()==2=>a.divide(recurse(&args[1],b)?,b,c)?,
         "add"|"mul"=>{
             for arg in &args[1..]{
                 let z=recurse(arg,b)?;
-                if op=="add"{for (lead,v) in a.iter_mut().zip(z){*lead+=v;}}
-                else if constant_polynomial(&z){for lead in &mut a{*lead=exact_div(&*lead*&z[0],&one)?;}}
-                else if constant_polynomial(&a){
-                    let scalar=a[0].clone();a=z;
-                    for lead in &mut a{*lead=exact_div(&*lead*&scalar,&one)?;}
-                }else{
-                    let (da,dz)=(degree(&a),degree(&z));
-                    if degree_limit<=2||da+dz>degree_limit{return Err("E_SCOPE: nonlinear material gap beyond the admitted polynomial degree".into());}
-                    let mut product:Polynomial=std::array::from_fn(|_|zero());
-                    for i in 0..=da{for j in 0..=dz{
-                        b.charge(512,c)?;
-                        product[i+j]+=&a[i]*&z[j];
-                    }}
-                    for v in &mut product{*v=exact_div(std::mem::take(v),&one)?;}
-                    a=product;
-                }
-                if a.iter().any(|v|v.bits()>2304){return Err("E_LIMIT: exact contact polynomial coefficient extent".into());}
+                if op=="add"{a.add(z,false,b,c)?;}else{a.multiply(z,degree_limit,b,c)?;}
             }
         },
         _=>return Err("E_SCOPE: unsupported operation in an automatic contact cell".into()),
     }
-    if a.iter().any(|v|v.bits()>2304){return Err("E_LIMIT: exact contact polynomial coefficient extent".into());}
     Ok(a)
+}
+fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
+    let gap=rational_gap(expr,state,half_acceleration,cubic_displacement,clock_origin,limits,degree_limit,depth,visited,b,c)?;
+    // Positive common scaling is irrelevant to the independently checked
+    // zero, trend, open-side sign and ranking of candidate source clocks.
+    Ok(gap.numerators)
 }
 fn exact_nonnegative_sqrt(target:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
     if target.sign()==Sign::Minus{return Err("E_NUMERIC: negative exact square root".into());}
@@ -863,6 +928,28 @@ mod source_fixtures{
         let ceiling_after=exact_interior_clock(&floor,&limit,dyadic_scaled(1.5),dyadic_scaled(-1.5),&mut b,&c).unwrap().unwrap();
         assert_eq!(ceiling_after,json!({"numerator":3,"denominator":2}));
         assert!(exact_interior_clock(&floor,&limit,dyadic_scaled(0.),dyadic_scaled(1.5),&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn actual_moving_gap_keeps_exact_contact_on_a_nondyadic_source_clock(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<29);
+        let start=json!({"numerator":1,"denominator":3});
+        let end=json!({"numerator":3,"denominator":4});
+        let origin=cycle::rational(&start).unwrap();
+        let time=json!({"op":"time"});
+        let scope=json!({"op":"sub","args":[{"op":"add","args":[0.25,{"op":"div","args":[1.,3.]}]},time]});
+        let state=json!({"coordinates":[0.],"velocity":[0.]});
+        let mut work=0;
+        let p=along(&scope,&state,&[0.],&[],Some(origin),[16,128],2,0,&mut work,&mut b,&c).unwrap();
+        assert_eq!([p[0].clone(),p[1].clone()],[BigInt::from(1),BigInt::from(-4)]);
+        assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(json!({"numerator":7,"denominator":12})));
+        let curved=json!({"op":"mul","args":[{"op":"sub","args":[0.5,time]},{"op":"add","args":[1.,time]}]});
+        work=0;
+        let p=along(&curved,&state,&[0.],&[],Some(origin),[16,128],4,0,&mut work,&mut b,&c).unwrap();
+        assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(json!({"numerator":1,"denominator":2})));
+        let invalid=json!({"op":"div","args":[time,{"op":"sub","args":[time,time]}]});
+        work=0;
+        assert!(along(&invalid,&state,&[0.],&[],Some(origin),[16,128],4,0,&mut work,&mut b,&c).is_err());
     }
 
     #[test]

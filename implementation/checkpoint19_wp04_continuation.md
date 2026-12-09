@@ -4415,3 +4415,14 @@ native attachment; the independent reopen checks its active roots,
 triangle order, world positions, winding and intersections. Geometry
 export does not claim complete Character coverage, rig parity,
 appearance parity or proof of physical clearance.
+
+### Exact moving-gap contacts on non-dyadic source clocks
+
+The actual native automatic contact path now reconstructs time-varying
+material gaps with a reduced shared rational denominator. It preserves
+non-dyadic signed source clocks and exact fixed rational conversions
+before passing scale-free integer coefficients to the existing earliest
+root search. The independent directed finite geometry, signed impulse
+and world pose checks still gate publication. Substituted divisors are
+rejected; irrational and otherwise unrepresentable hard impact times
+remain source-open.
