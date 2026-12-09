@@ -1,0 +1,206 @@
+"""Normal D09/D15 enrollment into existing native independent measurements.
+
+Only the observed geometric and portable Motion domains below are enrolled.
+Population and empirical acceptance remain separate independent tasks.
+"""
+from copy import deepcopy
+from dataclasses import replace
+
+from .contracts import OwnedFault
+from .conformance import NativeIndependentInstrument
+from .checkpoint19_worked_fixtures import compile_worked_fixture
+from .checkpoint19_wp04_scenarios import bind_worked_request
+from .independent_metrics import compile_instrument
+from .native_evaluation import observed_fingerprint
+
+ROOT="/conventional/wp04-worked-observation"
+SCHEMAS={fixture:f"asterion.wp04.{fixture.lower()}-independent-qualification/1" for fixture in ("D09","D15")}
+_PROFILE={"D09":"E03","D15":"K06"}
+_WITNESSES={
+ "D09":{"new_editable_geometry":"editable_reimport","independent_depth_fit":"held_out_views",
+        "hidden_alternatives":"topology_alternatives","uv_surface_seams":"thin_surfaces",
+        "rig_reimport_edit":"editable_reimport","independent_geometry":"held_out_views"},
+ "D15":{"authorized_multiview_evidence":"new_rig_motion","owned_operator_fit":"new_rig_motion",
+        "heldout_phase":"new_rig_motion","force_uncertainty":"new_rig_motion",
+        "new_receiver_retarget":"new_rig_motion"},
+}
+_OBSERVABLES={"D09":("held_out_views","thin_surfaces","topology_alternatives","occlusion_uncertainty","editable_reimport"),
+              "D15":("new_rig_motion",)}
+
+
+def _fail(message,**details):
+    raise OwnedFault("incomplete_worked_fixture",message,**details)
+
+
+def _assert(actual,relation,*,truth=None,literal=None):
+    return {"actual":actual,"relation":relation,**({"truth":"/wp04SpatialAdmission/"+truth} if truth is not None
+                                                   else {"literal":literal})}
+
+
+def _metric(fixture,observable,checks,scope,owner_policy,max_input_bytes):
+    identity="G06/"+fixture+"/"+observable
+    descriptor={"operation":"evaluation.measure/"+identity,"export_policy":deepcopy(owner_policy),
+                "max_input_bytes":max_input_bytes,"specification":{
+                    "schema":"asterion.independent-measurement/1","metric":identity,"measure":"assertions","kind":"exact",
+                    "actual":ROOT,"truth":"/wp04SpatialAdmission","maximumElements":4096,
+                    "maximumChecks":len(checks),"maximumLoss":0,"checks":checks,"observationScope":scope}}
+    compile_instrument(descriptor)
+    return descriptor
+
+
+def _original_sha(rows):
+    if not isinstance(rows,list) or not rows:
+        _fail("Spatial qualification needs actual frozen original receipts")
+    result=[]
+    for row in rows:
+        original=row.get("sha256") if isinstance(row,dict) else None
+        if not isinstance(original,str) or len(original)!=64 or any(c not in "0123456789abcdef" for c in original):
+            _fail("Spatial qualification may not infer an original asset identity")
+        result.append(original)
+    if len(set(result))!=len(result):
+        _fail("Spatial qualification cannot reuse an original byte identity as separate evidence")
+    return sorted(result)
+
+
+def _d09(truth,readers):
+    need={"wp04Geometry","wp04DepthReconstruction","wp04HiddenDepthAlternatives","wp04FEMFieldCrossing",
+          "wp04D09BracketAdverse","wp04SurfaceTopology"}
+    if not need<=set(truth):
+        _fail("D09 admission needs its actual independent original, topology, hinge and adverse observations")
+    depth=truth["wp04DepthReconstruction"]
+    scopes=truth["wp04SurfaceTopology"]
+    if not isinstance(scopes,dict) or not scopes:
+        _fail("D09 native qualification requires actual measured aperture/topology fixtures")
+    surface=[]
+    for output,rows in scopes.items():
+        if output not in readers or not isinstance(rows,list):
+            _fail("D09 enrolled surface fixture must target actual independently reopened GLB output")
+        for i,row in enumerate(rows):
+            if not isinstance(row,dict):
+                _fail("D09 registered original surface is not a scoped geometry envelope")
+            actual="/actualIndependentSurfaceTopology/"+output+"/"+str(i)
+            uv=row.get("uvSet")
+            if not isinstance(uv,str) or uv not in readers[output].get("uvGeometrySets",()):
+                _fail("D09 producer export reader did not enroll its actual comparison UV coords")
+            sheet=row.get("thinSheet")
+            if isinstance(sheet,dict):
+                surface.extend((_assert(actual+"/actualThinSheet/actualThicknessMetres","less-or-equal",
+                                        literal=sheet["maximumThicknessMetres"]),
+                                _assert(actual+"/actualThinSheet/actualSummedProjectedAreaMetresSquared",
+                                        "greater-or-equal",literal=sheet["minimumProjectedAreaMetresSquared"])))
+            surface.append(_assert(actual+"/actualEulerCharacteristic","equal",literal=row["eulerCharacteristic"]))
+            for index,seam in enumerate(row.get("uvSeams",())):
+                surface.append(_assert(actual+f"/actualUvSeamGraph/{index}/edges","equal",literal=seam["edgeCount"]))
+    if not any("/actualThinSheet/" in row["actual"] for row in surface):
+        _fail("D09 thin-surface instrumentation needs at least one actual independently scoped thin sheet")
+    captures=depth.get("captures")
+    if not isinstance(captures,list):
+        _fail("D09 admission needs its actual frozen original depth inputs")
+    enrolled=[row for row in captures if isinstance(row,dict) and row.get("role")=="heldout"]
+    original_sha=_original_sha(enrolled)
+    geometry=truth["wp04Geometry"]
+    admitted={"heldoutOriginals":original_sha,"editError":geometry["hinge"]["maximumDecodedPoseErrorMetres"],
+              "minimumMovement":geometry["hinge"]["minimumRealPinMovementMetres"]}
+    depth_root="/actualIndependentDepthReconstruction"
+    hidden=depth_root+"/actualHiddenAlternatives"
+    return admitted,[
+        ([_assert(depth_root+"/heldoutFirstHits","greater-or-equal",literal=1),
+          _assert(depth_root+"/independentlyVerifiedHeldoutOriginals","exact-set",truth="heldoutOriginals"),
+          _assert("/actualIndependentFEMCrossing/actualIncidencesWithinTolerance","greater-or-equal",literal=1)],
+         "Actual independently reopened GLB and allocated original depth/FEM evidence."),
+        (surface,"Actual independently reopened thin sheets, triangle incidence, and UV seams."),
+        ([_assert(hidden+"/actualCompatibleBefore","greater-or-equal",literal=2),
+          _assert(hidden+"/actualCompatibleAfter","equal",literal=1)],
+         "Actual original alternatives before/after the withheld interior measurements."),
+        ([_assert(hidden+"/heldoutInteriorCaptureCount","greater-or-equal",literal=1),
+          _assert(hidden+"/unobservedGeometryPromotedToCanonical","equal",literal=False)],
+         "Actual provisional geometry and withheld verification; no closure of unseen topology."),
+        ([_assert("/actualEditableReimport/maximumDecodedPoseErrorMetres","less-or-equal",truth="editError"),
+          _assert("/actualEditableReimport/actualPinMovementMetres","greater-or-equal",truth="minimumMovement"),
+          _assert("/actualEditableReimport/protectedPlateUnchanged","equal",literal=True),
+          _assert("/actualAdverseRejection","equal",literal="E_EVIDENCE")],
+         "Actual same native component edits in independently reopened GLB and exact under-clearance rejection.")]
+
+
+def _d15(truth):
+    motion=truth.get("wp04MotionAcquisition")
+    if not isinstance(motion,dict):
+        _fail("D15 qualification requires actual independently captured stereo and reopened native role probes")
+    fitted=_original_sha(motion.get("fitViews"))
+    heldout=_original_sha(motion.get("heldoutViews"))
+    if set(fitted)&set(heldout):
+        _fail("D15 fit cannot see the independently withheld stereo original bytes")
+    root="/actualReopenedHingeAuthority"
+    return {"fitted":fitted,"heldout":heldout,"positionTolerance":motion["maximumAngleError"],
+            "rateTolerance":motion["maximumVelocityError"]},[(
+        [_assert("/actualVerifiedFitCaptureRoots","exact-set",truth="fitted"),
+         _assert("/actualVerifiedHeldoutCaptureRoots","exact-set",truth="heldout"),
+         _assert("/actualSampledPhases","greater-or-equal",literal=3),
+         _assert(root+"/actualMaximumSampleErrorRadiansAndRate/0","less-or-equal",truth="positionTolerance"),
+         _assert(root+"/actualMaximumSampleErrorRadiansAndRate/1","less-or-equal",truth="rateTolerance"),
+         _assert(root+"/actualSameMotionDifferentTorqueWitnessNewtonMetres","greater-or-equal",literal=.001)],
+        "Actual held-out stereo, reopened signed K06, novel receiver, off-grid/derivative and torque identifiability.")]
+
+
+def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equation_tolerances,
+                                  owner_policy,max_input_bytes,maximum_elements=4096,maximum_checks=64):
+    if fixture not in SCHEMAS or not isinstance(truth,dict) or set(truth)&{"worked","wp04SpatialAdmission"}:
+        _fail("Only real D09/D15 scoped G06 instruments are supported")
+    request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers)
+    request["wp04Qualification"]=SCHEMAS[fixture]
+    admitted,groups=_d09(truth,readers) if fixture=="D09" else _d15(truth)
+    if any(len(checks)>maximum_checks for checks,_ in groups):
+        _fail("Spatial native independent checks exceed the stated measurement grant")
+    independent=[_metric(fixture,key,checks,scope,owner_policy,max_input_bytes)
+                 for key,(checks,scope) in zip(_OBSERVABLES[fixture],groups,strict=True)]
+    equations=compile_worked_fixture(fixture,selectors={name:ROOT+"/"+name for name in equation_tolerances},
+        tolerances=equation_tolerances,export_policy=owner_policy,max_input_bytes=max_input_bytes,
+        maximum_elements=maximum_elements,maximum_checks=maximum_checks)
+    return {"schema":SCHEMAS[fixture],"fixture":fixture,
+            "independent_measurements":[*independent,*equations["independent_measurements"]],
+            "request":request,"truth":{**deepcopy(truth),**equations["protectedTruth"],"wp04SpatialAdmission":admitted}}
+
+
+def seal_spatial_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
+    fixture=compiled.get("fixture")
+    if (fixture not in SCHEMAS or compiled.get("schema")!=SCHEMAS[fixture] or not evidence
+            or not all(isinstance(v,str) and v for v in (identity,independent_group,stratum))):
+        _fail("Spatial qualification needs actual case, source and independent cohort")
+    metrics={item["specification"]["metric"] for item in compiled["independent_measurements"]}
+    if not isinstance(instruments,dict) or set(instruments)!=metrics:
+        _fail("Spatial qualification requires the actual signed evaluator files")
+    def binding(metric):
+        instance=instruments[metric]
+        if not isinstance(instance,NativeIndependentInstrument) or instance.metric!=metric:
+            _fail("Spatial qualification did not reopen its exact signed native instrument",metric=metric)
+        return dict(identity=metric,owner=instance.owner,revision=instance.revision,kind="exact")
+    choices={name:binding("G06/"+fixture+"/"+name) for name in _OBSERVABLES[fixture]}
+    equations=sorted(k for k in metrics if k.startswith(fixture+"/"))
+    choices.update({k:binding(k) for k in equations})
+    task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile=_PROFILE[fixture],
+              request=compiled["request"],truth=compiled["truth"])
+    row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
+    row.update(gate="G06",fixtures=[fixture],observables=list(_OBSERVABLES[fixture]),instruments=choices,
+               annexClauses=list(annex_clauses),workedObservations={fixture:dict(_WITNESSES[fixture])},workedEquations=equations,
+               requestDigest=observed_fingerprint(task["request"],budget),truthDigest=observed_fingerprint(task["truth"],budget))
+    return row,task
+
+
+def spatial_measurement_input(task,frozen,observed):
+    named=task["request"]["wp04Qualification"]
+    fixture=next((key for key,definition in SCHEMAS.items() if definition==named),None)
+    if (fixture is None or frozen["profile"]!=_PROFILE[fixture] or frozen["gate"]!="G06"
+            or frozen.get("fixtures")!=[fixture] or frozen.get("workedObservations")!={fixture:_WITNESSES[fixture]}
+            or set(frozen.get("observables",()))!=set(_OBSERVABLES[fixture])
+            or any(frozen["instruments"].get(key,{}).get("identity")!="G06/"+fixture+"/"+key for key in _OBSERVABLES[fixture])
+            or any(row["kind"]!="exact" for row in frozen["instruments"].values())):
+        _fail("Spatial compact native observations cannot replace another authored evaluator")
+    record=observed.conventional.get("wp04-worked-observation")
+    if not isinstance(record,dict):
+        _fail("Spatial native qualification lacks its actual independently observed worked result")
+    scope={**task,"request":{"qualification":named,"fullRequestDigest":frozen["requestDigest"],
+                            "fullTruthDigest":frozen["truthDigest"]},
+           "truth":{key:task["truth"][key] for key in ("worked","wp04SpatialAdmission")}}
+    return scope,replace(observed,native_state={"files":observed.native_state["files"],
+                                                "experiment":observed.native_state["experiment"]},
+                         conventional={"wp04-worked-observation":record})

@@ -107,6 +107,7 @@ def observe_motion_acquisition(native,reference,budget):
     work_sets={}
     read_hashes=set()
     fit_angles={}
+    heldout_angle=heldout_tip=None
     roots=[]
     for label,request,phases in (("fit",reference["fitViews"],tuple(Fraction(k,4) for k in range(5))),
                                  ("heldout",reference["heldoutViews"],(Fraction(0),Fraction(1,16),Fraction(1)))):
@@ -147,6 +148,9 @@ def observe_motion_acquisition(native,reference,budget):
                     rival=target+.025*math.sin(8*math.pi*float(phase))
                     if abs(angle-rival)<=angle_error:
                         fail("D15 actual off-grid stereo observation does not resolve the competing alias")
+                    heldout_angle=angle
+                    local_tip=sub(tip,root)
+                    heldout_tip=[float(dot(axis,local_tip)) for axis in (a,b)]
     # Independent least squares on the four independent basis rows. The
     # closing endpoint is observed above and deliberately not counted twice.
     bias=sum(fit_angles[Fraction(i,4)] for i in range(4))/4.
@@ -268,4 +272,9 @@ def observe_motion_acquisition(native,reference,budget):
     return {"actualFitBiasCosSin":[bias,cos,sin],"independentSourceWorksDisjoint":True,
             "actualSampledPhases":len(samples),"actualRetargetLateralMetres":lateral,
             "forceIdentification":"not-established-by-kinematic-evidence",
-            "actualReopenedHingeAuthority":authority}
+            "actualReopenedHingeAuthority":authority,
+            "actualVerifiedFitCaptureRoots":sorted(roots[:2]),"actualVerifiedHeldoutCaptureRoots":sorted(roots[2:]),
+            "observed_quarter_angles_radians":[fit_angles[Fraction(i,4)] for i in range(5)],
+            "periodic_coefficients":[finite(law["offset"][0]),harmonics[1][1],harmonics[1][0]],
+            "heldout_angle_alternatives_radians":[heldout_angle,heldout_angle+.025],
+            "heldout_tip_metres":heldout_tip}

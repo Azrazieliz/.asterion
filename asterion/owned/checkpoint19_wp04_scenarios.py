@@ -1151,6 +1151,10 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                     native_state,worked.get("wp04D09BracketAdverse"),budget),
                 "actualIndependentSurfaceTopology":observe_d09_surfaces(
                     records,worked.get("wp04SurfaceTopology"),budget)}
+        radial=result["actualIndependentRadialIntervention"]
+        result["radial_clearances_metres"]=[clearance,radial["actualAdverseRadiusMetres"]-radial["actualPreservedShaftRadiusMetres"]]
+        result["depth_point_metres"]=depth_report["actualWorkedBackProjectionMetres"]
+        result["surface_crossing_metres"]=result["actualIndependentFEMCrossing"]["actualIsoCrossingMetres"][:1]
         return result
     if fixture == "D10":
         clock = {}
