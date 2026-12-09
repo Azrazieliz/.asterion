@@ -394,8 +394,14 @@ def bind_d15_stereo_originals(backend,records,reference,chart,system,attachment,
 
     _validate_d15_stereo_chart(chart,reference,system)
     validate_d15_attachment(attachment)
-    attached=backend._request(attachment,budget)
-    lease={key:attached[key] for key in ("lease","lease_epoch","generation")}
+    before=budget.reservations
+    attached=None
+    try:
+        attached=backend._request(attachment,budget)
+        lease={key:attached[key] for key in ("lease","lease_epoch","generation")}
+    finally:
+        attached=None
+        budget.release(budget.reservations-before)
     by_root={row.get("root"):row for row in records}
     pairs={partition:reference[partition+"Views"] for partition in ("fit","selection")}
     originals={row["sha256"] for views in pairs.values() for row in views}
@@ -433,6 +439,7 @@ def bind_d15_stereo_originals(backend,records,reference,chart,system,attachment,
             selector={key:handle[key] for key in ("namespace","revision","lease","lease_epoch","generation","selector") if key in handle}
             request={**selector,"id":handle["object"]}
             before=budget.reservations
+            opened=info=source=octets=encoded=capture=frames=None
             try:
                 opened=backend._request({"method":"nativeQuery","operation":"resourceInfo",**request},budget)
                 info=opened["info"]
@@ -462,6 +469,7 @@ def bind_d15_stereo_originals(backend,records,reference,chart,system,attachment,
                     exact_pointer(capture,enrolled["projectionPointer"])
                 original["descriptor"]={**original["descriptor"],"size":extent,"bytes":extent,"sha256":root}
             finally:
+                opened=info=source=octets=encoded=capture=frames=None
                 budget.release(budget.reservations-before)
             camera_works.add(recorded_work)
             sources.append({**record,"native":{"nativeResource":original}})

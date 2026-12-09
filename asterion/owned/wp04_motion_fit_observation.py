@@ -76,8 +76,12 @@ def _capture(native,item,budget,maxbytes,*,seconds_clock=False):
             fail("D15 original capture contains an ambiguous measured phase")
         refs={}
         for name in ("root","hinge","tip"):
-            u,v=vec(row.get(name),2)
-            refs[name]=(origin,inverse((u,v,1)))
+            marker=row.get(name)
+            if marker is not None:
+                u,v=vec(marker,2)
+                refs[name]=(origin,inverse((u,v,1)))
+            elif not seconds_clock:
+                fail("D15 untouched original did not resolve one of the actual measured hinge markers")
         phases[time]=refs
     return work,phases
 
@@ -137,8 +141,8 @@ def observe_motion_acquisition(native,reference,budget,*,enrollment=None,receivi
                 fail("D15 fit, selection and untouched original stereo must not reuse actual captured works")
             work_sets[label]=set(work)
             for phase in phases:
-                if any(phase not in capture for capture in pair):
-                    fail("D15 actual original stereo lacks an independently controlling phase")
+                if any(phase not in capture or set(capture[phase])!={"root","hinge","tip"} for capture in pair):
+                    fail("D15 actual original stereo lacks an independently controlling visible phase")
                 root,hinge,tip=[intersect_stereo(pair[0][phase][name],pair[1][phase][name],error)
                                 for name in ("root","hinge","tip")]
                 first,second=sub(hinge,root),sub(tip,hinge)
