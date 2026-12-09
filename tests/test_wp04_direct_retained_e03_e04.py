@@ -21,7 +21,7 @@ def test_retained_scene_receiver_reads_real_verified_editable_construction_and_c
     assert slot()["requiresQuery"] and slot()["nativeRetainedSceneChoice"]
     assert any(row.get("op")=="native.invoke" and "expectedProfile" in row["request"]["args"][1]["fields"] for row in offer)
     actual_read_fields={row["value"] for row in read if row.get("op")=="const" and isinstance(row.get("value"),str)}
-    assert {"/payload/asset","/payload/exportVerification/state","/payload/surfaceProducer"}<=actual_read_fields
+    assert {"/type","/payload/asset","/payload/exportVerification/state","/payload/surfaceProducer"}<=actual_read_fields
     assert any(row.get("op")=="native.query" for row in field)
     assert any(row.get("path")=="/present" for row in field)
     assert any(row.get("path")=="/value" for row in field)
@@ -104,7 +104,7 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
         allowed={item["object"] for item in active["selectors"]}
         assert {catalogue,source_id}<=allowed and denied_id not in allowed and "*" not in allowed
         scoped_fields={item["path"] for item in active["selectors"] if item["object"]==source_id}
-        assert scoped_fields=={"/payload/asset","/payload/exportVerification/state","/payload/surfaceProducer"}
+        assert scoped_fields=={"/type","/payload/asset","/payload/exportVerification/state","/payload/surfaceProducer"}
         attachment_handle={key:ref("attach","/"+key) for key in ("namespace","revision","lease","lease_epoch","generation")}
         evaluation={"method":"nativeConformance","operation":"evaluate","hostBinding":"real-scene-conformance",
             "object":case["ordinarySpatialCard"],"slot":"retainedSceneSource","suite":conformance["suite"],"attach":True,
@@ -132,6 +132,7 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
             {"id":"actual-conformance","file":"animation","request":evaluation},
             {"id":"form","file":"animation","request":form},
             {"id":"read-narrow-state","file":"animation","request":get_source(source_id,"/payload/exportVerification/state")},
+            {"id":"read-narrow-type","file":"animation","request":get_source(source_id,"/type")},
             {"id":"animated","file":"animation","request":request},
             {"id":"retained-animation","file":"animation","request":{"method":"nativeQuery",**pin(receiver),
                 "operation":"get","kind":"objects","id":ref("animated","/construction")}},
@@ -170,6 +171,8 @@ def test_future_ordinary_spatial_animation_reads_signed_3d_scene_under_actual_cl
             assert saved["asset"]!=withheld["asset"] and saved["asset"]["lengthUnit"]==withheld["asset"]["lengthUnit"]=="m"
             state,=steps["read-narrow-state"]["result"]["records"]
             assert state=={"id":source_id,"pointer":"/payload/exportVerification/state","present":True,"value":"verified-structure"}
+            actual_type,=steps["read-narrow-type"]["result"]["records"]
+            assert actual_type=={"id":source_id,"pointer":"/type","present":True,"value":"owned:E03-construction"}
             for rejected in ("no-authority-to-read-source-whole-record","no-authority-to-read-other-real-scene",
                     "no-authority-to-render-other-real-scene","no-authority-after-detach"):
                 assert steps[rejected]["observation"]["actualNativeDispatch"] is True
