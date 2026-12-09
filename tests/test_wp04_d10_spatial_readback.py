@@ -86,8 +86,40 @@ def _signature(scene, solved, truth, maximum_extent):
     return highlight
 
 
-def _semantic_probe_rows(session,pin,case):
+def _check_sampled_target_depth(point, maximum_visible_error, minimum_occlusion_gap):
+    # A midpoint cannot support a visibility claim if either end of the
+    # independently reopened original-triangle depth interval disagrees.
+    assert math.isfinite(maximum_visible_error) and maximum_visible_error > 0
+    assert math.isfinite(minimum_occlusion_gap) and minimum_occlusion_gap > 0
+    low, high = map(float, point["targetDepthAtPixelCentreBoundsMetres"])
+    shown, actual = map(float, (point["targetDepthAtPixelCentreMetres"], point["actualDepthMetres"]))
+    assert all(map(math.isfinite, (low, high, shown, actual))) and 0 < low <= shown <= high
+    low, high, actual = map(Fraction.from_float, (low, high, actual))
+    if point["state"] == "observed-target-raster-fragment":
+        assert max(abs(low-actual), abs(high-actual)) <= Fraction(maximum_visible_error)
+    else:
+        assert point["state"] == "observed-opaque-foreground-raster-occlusion"
+        assert low-actual >= Fraction(minimum_occlusion_gap)
+
+
+def test_d10_interval_consumer_rejects_a_scalar_midpoint_that_hides_a_bad_depth_bound():
+    import pytest
+    point = {"state":"observed-target-raster-fragment","targetDepthAtPixelCentreBoundsMetres":[1.,1.125],
+             "targetDepthAtPixelCentreMetres":1.0625,"actualDepthMetres":1.0625}
+    with pytest.raises(AssertionError):
+        _check_sampled_target_depth(point,0.03125,0.125)
+    _check_sampled_target_depth(point,0.0625,0.125)
+    point.update(state="observed-opaque-foreground-raster-occlusion",actualDepthMetres=0.9375)
+    with pytest.raises(AssertionError):
+        _check_sampled_target_depth(point,0.0625,0.125)
+
+
+def _semantic_probe_rows(session,pin,case,view):
     proof=case["truth"]["trackedSurfaceProbe"]
+    (probe,)=tuple(row for row in view["nativeSurfacePointProbes"] if row["id"]==proof["id"])
+    for key in ("component","role","triangle","barycentric"):
+        assert probe[key]==proof[key]
+    maximum, gap = float(probe["maximumPixelDepthErrorMetres"]), float(proof["minimumIndependentDepthGapMetres"])
     rows=_value(session,pin,"/payload/frameJournal")
     assert len(rows)==COUNT and [qtime(row["time"]) for row in rows]==KEYS[:-1]
     result=[]
@@ -112,11 +144,12 @@ def _semantic_probe_rows(session,pin,case):
         point=result[index]
         assert point["state"]=="observed-target-raster-fragment"
         assert point["winningFace"]=={"component":proof["component"],"triangle":proof["triangle"]}
+        _check_sampled_target_depth(point,maximum,gap)
     for index in occluded:
         point=result[index]
         assert point["state"]=="observed-opaque-foreground-raster-occlusion"
         assert point["winningFace"]["component"] in proof["independentForegroundComponents"]
-        assert point["actualDepthMetres"]+proof["minimumIndependentDepthGapMetres"]<=point["targetDepthAtPixelCentreMetres"]
+        _check_sampled_target_depth(point,maximum,gap)
     return result
 
 def _load(library, pin, artifact, case, observe_endpoint):
@@ -133,7 +166,8 @@ def _load(library, pin, artifact, case, observe_endpoint):
         observations = _value(session, pin, "/payload/motionVerification")
         assert observations["complete"] and observations["coherent"]
         highlight = _signature(scene, solved, case["truth"], case["maximumNativeExtent"])
-        probes=_semantic_probe_rows(session,pin,case)
+        view = _value(session, pin, "/payload/view")
+        probes=_semantic_probe_rows(session,pin,case,view)
         event=_value(session,pin,"/payload/spatialEvents/observation")
         scope=case["truth"]["trackedSurfaceProbe"]
         (continuous,)=tuple(row for row in event["sequences"] if row["id"]==scope["visibilityEvent"])
@@ -152,7 +186,6 @@ def _load(library, pin, artifact, case, observe_endpoint):
             assert all(point["state"]==expected for point in samples)
         if not observe_endpoint:
             return scene["timeline"], encoding, highlight, None, probes
-        view = _value(session, pin, "/payload/view")
         terminal = {"numerator": 6, "denominator": 1}
         view = {**view, "animation": 0, "time": 6., "cameraSourceTime": terminal, "loopAnimation": False}
         # A separate read-only invocation renders the actual retained
