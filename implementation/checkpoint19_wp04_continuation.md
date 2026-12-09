@@ -3592,3 +3592,13 @@ a provisional common coefficient fit. An optional independent
 per-source ceiling also prevents strong works from masking a failed
 work in the pooled period comparison. Future source represents that
 failure case separately.
+
+The phone-native compiled K06 acquisition now does the same kind of
+independent comparison without relying on the Python preparation
+path. Each candidate still fits only actual fit-track correspondences.
+The native DSL scores the frozen coefficients directly at the same
+original selection times and visibility masks, using the supplied
+phase origins, measured uncertainty and source-work balance. It
+neither refits a selection recording nor warps that recording to
+favor a candidate. The winner reuses the actual candidate fit; the
+independent whole-state produced-cycle gate remains separate.

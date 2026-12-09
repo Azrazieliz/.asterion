@@ -67,6 +67,20 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.library.open(path,trustedKeys=self.trust,compute=True) as session:
             return session.request({"method":"nativeInvoke","operation":"fit","inputs":inputs})["result"]
 
+    def test_native_period_selection_scores_actual_originals_without_retuning_the_candidate(self):
+        f=motion_functions(policy())
+        program=Program(R(
+            correct=Call("motion.compare-original-track",I("/original"),C(1.0),I("/coefficients")),
+            wrong=Call("motion.compare-original-track",I("/original"),C(0.5),I("/coefficients"))),f)
+        original={"id":"independent","sourceWork":"untouched-selection","phaseOrigin":0.,"samples":[
+            {"time":frame/4,"value":[value,99.],"visible":[True,False],"sigma":1.}
+            for frame,value in enumerate([0.,1.,0.,-1.])]}
+        contract=ordinary_contract("motion","independent-original-period-score",["original","coefficients"],["correct","wrong"])
+        measured=self.invoke(program,{"original":original,"coefficients":[[0.,1.,0.],[0.,0.,0.]]},contract)
+        self.assertAlmostEqual(measured["correct"]["meanSquare"],0.,places=10)
+        self.assertGreater(measured["wrong"]["meanSquare"],0.4)
+        self.assertEqual([row["observedCoordinates"] for row in measured["correct"]["checks"]],[[0]]*4)
+
     def reconstruct(self,derivative,evidence):
         program=compile_reconstruction(self.namespace,{"derivative":derivative,"reconstruction_policy":policy()}, {})
         return self.invoke(program,{"evidence":evidence,"objective":{"identity":"authored"},"seed":7,"revision":"actual-fitter-revision"},reconstruction_contract(derivative))
