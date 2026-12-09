@@ -1297,7 +1297,7 @@ def window_program(namespace, plan, entries, functions):
         from .animation_layer_completion_native import layer_bank_functions
         functions.update(layer_bank_functions(namespace,plan,entries,learned_layer_policy,policy["maximumFrames"],factor))
         first_bank=Call("planarLayer.bank",G(state,"/motion/artwork"),G(state,"/artwork"),G(state,"/learnedLayerCompletion"),
-            V("origin"),G(state,"/delay"),G(state,"/total"),C(None))
+            V("origin"),G(state,"/delay"),G(state,"/total"),C(None),C(None))
         retained_bank=G(state,"/initialCompletion/layerBank",C(None))
         define("complete-layer-window",["state","origin"],T(Q("eq",G(state,"/offset"),C(0)),
             first_bank,Require(Both(Q("eq",G(retained_bank,"/schema",C(None)),layer_bank_schema),

@@ -866,6 +866,15 @@ class ExecutableNativeConstructor:
                             "kernel":"media.render","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_raster"],["source","completion","originalCells","frames","origin","emitMedia"],
                                 ["media","inspection","frameProvenance"],nullable=["media"])})
+                        if "short_planar_layer_completion" in plan:
+                            source_raster=codecs[-1]
+                            demand=prefix+"observe-ordinary-original-material-demand"
+                            native_entries["artwork_material_demand"]=demand
+                            codecs.append({**source_raster,"operation":demand,
+                                "program":{**source_raster["program"],"measureLayerDemand":True},
+                                "contract":contract(demand,["source","completion","originalCells","frames","origin","emitMedia"],
+                                    ["schema","layers","unknownCanvas","checkedFrames","sourceSha256","constructedMedia"],
+                                    nullable=["completion"])})
                         if "long_animation" in profile and "sourceChartFallback" in window_policy:
                             native_entries["artwork_chart_fallback"]=prefix+"prepare-native-local-chart-paint"
                             codecs.append({"operation":native_entries["artwork_chart_fallback"],"kernel":"media.render",

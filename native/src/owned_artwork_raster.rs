@@ -4,7 +4,7 @@
 use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeMap,mem::size_of,sync::atomic::AtomicBool};
+use std::{cell::{Cell as ValueCell,RefCell},collections::BTreeMap,mem::size_of,sync::atomic::AtomicBool};
 
 type Point=[f64;2];
 type Pixel=[f64;4];
@@ -345,6 +345,27 @@ fn complete_planes(planes:&OriginalPlanes<'_>,field:&Field<'_>,b:&mut Budget,c:&
     }
     Ok(true)
 }
+/// A read-only native ray pass acquires *which* owned material may need
+/// completion. Unknown RGBA is allowed to expose lower candidates for
+/// discovery; these provisional transparent values cannot be emitted.
+struct LayerDemand{
+    regions:RefCell<BTreeMap<String,u64>>,
+    canvas:ValueCell<bool>,
+    maximum_regions:usize,
+}
+impl LayerDemand{
+    fn layer(&self,cell:&Cell<'_>)->Result<()>{
+        if cell.region.len()>256{return Err("E_BINDING: exact learned material region name".into());}
+        let mut known=self.regions.borrow_mut();
+        if let Some(depth)=known.get(cell.region){
+            if *depth!=cell.layer{return Err("E_CONFLICT: one learned rest material owns conflicting native layers".into());}
+            return Ok(());
+        }
+        if known.len()>=self.maximum_regions{return Err("E_LIMIT: actual unresolved visible material population".into());}
+        known.insert(cell.region.to_owned(),cell.layer);Ok(())
+    }
+}
+
 /// A decoded layer candidate has its own file-owned conditioned invocation.
 /// Its pixels are task-local estimates, never isolated original observations.
 struct Completion<'a>{
@@ -352,6 +373,7 @@ struct Completion<'a>{
     layers:BTreeMap<&'a str,(u64,Media<'a>)>,
     rest_anchor:bool,
     temporal_material:bool,
+    demand:Option<LayerDemand>,
 }
 impl<'a> Completion<'a>{
     fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,complete_original:bool,rest_anchor:bool,temporal_material:bool,
@@ -393,14 +415,16 @@ impl<'a> Completion<'a>{
             }
         }
         let rest_anchor=rest_anchor&&!layers.is_empty();
-        Ok(Self{scene,layers,rest_anchor,temporal_material})
+        Ok(Self{scene,layers,rest_anchor,temporal_material,demand:None})
     }
     fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{
+        if let Some(demand)=&self.demand{demand.canvas.set(true);return Ok([-1.;4]);}
         self.scene.as_ref().ok_or("E_EVIDENCE: original-only planar renderer encountered unobserved material")?.pixel(frame,x,y)
     }
     fn layer(&self,cell:&Cell<'_>,original:&Field<'_>,rest:Point,frame:usize,x:usize,y:usize,
         b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool)>{
         b.charge(48,c)?;
+        if let Some(demand)=&self.demand{demand.layer(cell)?;return Ok(([-1.;4],false));}
         match self.layers.get(cell.region){
             Some((depth,layer)) if *depth==cell.layer=>{
                 let pixel=if self.rest_anchor{anchored_layer_pixel(layer,original,cell,rest,
@@ -949,7 +973,7 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
             Some(value)=>(value,0),
             None=>unresolved_material(source,completion,original,cell,pp,frame,xy,if partial{None}else{model},b,c).map(|(value,_,local)|(value,local))?,
         };
-        if let Some(pigment)=cell.pigment{b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
+        if let Some(pigment)=cell.pigment.filter(|_|completion.demand.is_none()){b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
         let a=cell.opacity*signed_alpha(sample,source.channels);
         if a>0.{
             unknown|=!known;local|=continued;
@@ -1056,7 +1080,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
         }
         generated
     };
-    if let Some(pigment)=cell.pigment{
+    if let Some(pigment)=cell.pigment.filter(|_|completion.demand.is_none()){
         b.charge(if pigment.linear{768}else{64},c)?;
         painted=pigment.apply(painted)?;
     }
@@ -1213,6 +1237,44 @@ pub(crate) fn prepare_chart_candidates(program:&Value,input:&Value,b:&mut Budget
     result
 }
 
+fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value],cap:usize,minimum:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let maximum=qty(&program["maximumLearnedMaterialRegions"])?;
+    let actual_window=qty(&program["maximumFrames"])?.checked_add(1).ok_or("E_LIMIT: reveal demand terminal sample")?;
+    if !(1..=64).contains(&maximum)||!input["completion"].is_null()||input["emitMedia"]!=false
+        ||input["origin"]!=0||frames.len()!=actual_window{
+        return Err("E_BINDING: read-only actual original raster demand cannot consume or publish a candidate".into());
+    }
+    let width=source.width;let height=source.height;
+    let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
+    let planes=original_planes(program,input,&original,source.channels,b,c)?;
+    let original_coverage=complete_planes(&planes,&original,b,c)?;
+    // This demand roster survives per-frame scratch release.
+    reserve(b,maximum,1024)?;
+    let probe=Completion{scene:None,layers:BTreeMap::new(),rest_anchor:false,temporal_material:false,
+        demand:Some(LayerDemand{regions:RefCell::new(BTreeMap::new()),canvas:ValueCell::new(false),maximum_regions:maximum})};
+    for frame in frames{
+        b.with_live_scope(|b|->Result<()>{
+            let posing=Field::read(frame,width,height,cap,minimum,b,c)?;
+            if untouched_pose(&posing,&original,b,c)?{return Ok(());}
+            let complete=original_coverage&&complete_planes(&planes,&posing,b,c)?;
+            for y in 0..height{for x in 0..width{
+                // Same actual original/posed ray traversal, source taps,
+                // known opacity and exact no-change rules as production.
+                // No local fill, learned sample or predictive RGB authorizes
+                // skipping the potentially visible lower original layer.
+                composite(source,&probe,&original,&posing,&planes,complete,0,x,y,None,b,c)?;
+            }}
+            Ok(())
+        })?;
+    }
+    let demand=probe.demand.ok_or("E_INVARIANT: native material demand state")?;
+    let layers=demand.regions.into_inner().into_iter().map(|(region,layer)|json!({"region":region,"layer":layer})).collect::<Vec<_>>();
+    Ok(json!({"schema":"asterion.native-planar-reveal-demand/1","layers":layers,
+        "unknownCanvas":demand.canvas.get(),"checkedFrames":frames.len(),"sourceSha256":input["source"]["sourceSha256"],
+        "constructedMedia":false}))
+}
+
 pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let [channels,maximum_frames,height,width]=[qty(&program["channels"])?,qty(&program["maximumFrames"])?,
         qty(&program["height"])?,qty(&program["width"])?];
@@ -1226,7 +1288,9 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let origin=qty(&input["origin"])?;
     let emit=input["emitMedia"].as_bool().ok_or("E_TYPE: explicit bounded native artwork raster purpose")?;
     let encoded=if emit{maximum_frames}else{1};
-    if cap==0||minimum<=0.||frames.is_empty()||frames.len()>encoded||origin.checked_add(frames.len()).is_none(){
+    let demand=program["measureLayerDemand"]==true;
+    let available=if demand{maximum_frames.checked_add(1).ok_or("E_LIMIT: actual render demand endpoint")?}else{encoded};
+    if cap==0||minimum<=0.||frames.is_empty()||frames.len()>available||origin.checked_add(frames.len()).is_none(){
         return Err("E_SCOPE: actual admitted native artwork window and facet-work grant".into());
     }
     let local_material=match program.get("sourceChartMaterialContinuation"){
@@ -1241,6 +1305,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
         }
     };
     let source=Media::read(&input["source"]["pixels"],[1,channels,1,height,width],true)?;
+    if demand{return material_demand(program,input,&source,frames,cap,minimum,b,c);}
     let mut requested=BTreeMap::<usize,std::collections::BTreeSet<usize>>::new();
     if !input["source"]["reappearanceProbes"].is_null(){
         let probes=array(&input["source"]["reappearanceProbes"])?;
@@ -1725,6 +1790,35 @@ mod future_indexed_artwork_raster_fixtures{
         let bad=render(&program,&input,&mut b,&c).unwrap();
         assert_eq!(bad["inspection"]["sourceChartNoncollinearHypothesisPixels"],0);
         assert_eq!(bad["media"]["values"][2*plane+center_index],1.);
+    }
+
+    #[test]
+    fn native_material_demand_reopens_only_unknown_visible_layer_rays_and_never_renders_a_candidate(){
+        let c=AtomicBool::new(false);
+        let points=[[0.,0.],[3.,0.],[0.,2.]];
+        let cell=|region,layer,points|json!({"region":region,"layer":layer,"points":points,"original":points,
+            "opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let base=cell("possible hidden underpaint",1,points);
+        let cover=cell("actual visible cover",2,[[0.75,-0.25],[1.5,-0.25],[0.75,1.]]);
+        let mut pixels=[[1.,-1.,-1.,1.];12];pixels[1]=[-1.,1.,-1.,1.];
+        let values=(0..4).flat_map(|k|pixels.into_iter().map(move |p|p[k])).collect::<Vec<_>>();
+        let mut planned=json!({"source":{"pixels":{"shape":[1,4,3,4],"values":values},
+            "sourceSha256":"a".repeat(64),"locality":{"editable":vec![true;12]}},
+            "completion":null,"originalCells":[base,cover],"frames":[[base,cover],[base]],"origin":0,"emitMedia":false});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":3,"width":4,
+            "maximumFrames":1,"maximumCells":16,"minimumArea":0.01,
+            "measureLayerDemand":true,"maximumLearnedMaterialRegions":2});
+        let observe=|r:&Value|render(&program,r,&mut Budget::new(1<<24,1<<25),&c).unwrap();
+        let report=observe(&planned);
+        assert_eq!(report["checkedFrames"],2);
+        assert_eq!(report["layers"],json!([{"region":"possible hidden underpaint","layer":1}]));
+        assert_eq!(report["unknownCanvas"],false);
+        assert_eq!(report["constructedMedia"],false);
+        assert!(report.get("media").is_none());
+        planned["frames"][1]=planned["frames"][0].clone();
+        assert_eq!(observe(&planned)["layers"],json!([]));
+        planned["emitMedia"]=json!(true);
+        assert!(render(&program,&planned,&mut Budget::new(1<<24,1<<25),&c).is_err());
     }
 
     #[test]

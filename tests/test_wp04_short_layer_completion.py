@@ -83,6 +83,12 @@ def test_short_e04_owned_rest_material_appears_only_at_real_reveals_and_reopens_
             assert authority["sourceSha256"]==retained["nativeRaster"]["sourceSha256"]==case["sourceRaster"]["sha256"]
             assert authority["independentCalibration"]["mediaSha256"]==case["independentCalibrationSha256"]
             assert len(authority["pins"])==3 and all(len(pin["modelRevision"])==64 for pin in authority["pins"])
+            demand=source["requiredNativeLayers"]
+            assert source["demandObservation"]["checkedFrames"]==authority["frames"]+1
+            assert 0<len(demand)<case["actualOriginalLayerCount"]
+            assert len(demand)==len(source["regionDigests"]) and {
+                (item["region"],item["layer"]) for item in demand}=={
+                (item["region"],item["layer"]) for item in source["regionDigests"]}
             assert len({case["sourceRaster"]["sha256"],case["independentCalibrationSha256"],case["heldOutRaster"]["sha256"]})==3
             production=retained["nativeRaster"]["frameProvenance"]
             decoded=reopened.records["actual-ordinary-apng"]["decoded"]
@@ -109,6 +115,7 @@ def test_short_e04_owned_rest_material_appears_only_at_real_reveals_and_reopens_
                 match,=(item for item in production[index]["revealedMaterialWitnesses"] if item["pixelIndex"]==pixel)
                 assert match["region"]==probe["region"] and match["originalOccluder"]==probe["occluder"]
                 assert match["completionWasGenerated"] and match["separatelyConditionedLayerCandidate"]
+                assert {"region":match["region"],"layer":match["currentLayer"]} in demand
                 assert not match["sourceChartMaterialHypothesis"] and production[index]["completionIsCanonicalObservation"] is False
                 sample=frames[index]["rgba"][4*pixel:4*pixel+4]
                 original_pixel=baseline[4*pixel:4*pixel+4]

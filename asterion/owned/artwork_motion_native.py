@@ -237,7 +237,8 @@ def artwork_functions(namespace, plan, entries):
     if "artwork_raster" in entries and material is None:
         pose=V("poseTime")
         time_cells=call("cells",V("artwork"),G(At(G(V("solved"),"/frames"),pose),"/points"),G(V("sampled"),"/fields"),pose)
-        define("raster-native-call",["artwork","sampled","solved","source","completion","origin","count","emitMedia"],L([
+        raster_params=["artwork","sampled","solved","source","completion","origin","count","emitMedia"]
+        define("raster-input",raster_params,L([
             ("last",Z("add",V("origin"),V("count"))),
             ("scope",Require(Both(G(V("solved"),"/converged"),Q("gt",V("count"),C(0)),
                 Q("le",V("last"),Len(G(V("solved"),"/frames"))),
@@ -246,11 +247,18 @@ def artwork_functions(namespace, plan, entries):
                 C(True),"native-raster-uses-the-actual-retained-planar-path-and-supported-motion-fields")),
             ("originCells",call("cells",V("artwork"),call("rest",V("artwork")),C([]),C(0))),
             ("posedCells",Map(Range(V("origin"),V("last")),time_cells,"poseTime")),
-        ],G(native_invocation(namespace,entries["artwork_raster"],R(source=R(pixels=G(V("source"),"/pixels"),
+        ],R(source=R(pixels=G(V("source"),"/pixels"),
             locality=R(editable=G(V("source"),"/locality/editable")),sourceSha256=G(V("source"),"/sourceSha256"),
             originalLayerAuthority=G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None)),
             reappearanceProbes=G(V("source"),"/reappearanceProbes",C([]))),
-            completion=V("completion"),originalCells=V("originCells"),frames=V("posedCells"),origin=V("origin"),emitMedia=V("emitMedia"))),"/result")))
+            completion=V("completion"),originalCells=V("originCells"),frames=V("posedCells"),origin=V("origin"),emitMedia=V("emitMedia"))))
+        define("raster-native-call",raster_params,G(native_invocation(namespace,entries["artwork_raster"],
+            call("raster-input",*(V(name) for name in raster_params))),"/result"))
+        if "artwork_material_demand" in entries and plan.get("short_planar_layer_completion") is not None:
+            define("material-reveal-demand",["artwork","sampled","solved","source"],
+                G(native_invocation(namespace,entries["artwork_material_demand"],call("raster-input",
+                    V("artwork"),V("sampled"),V("solved"),V("source"),C(None),C(0),
+                    Z("add",G(V("sampled"),"/frameCount"),C(1)),C(False))),"/result"))
         define("render-window",["artwork","sampled","solved","source","completion","origin"],L([
             ("remaining",Z("sub",G(V("sampled"),"/frameCount"),V("origin"))),
             ("real",T(Q("lt",V("remaining"),C(plan["extent"][0])),V("remaining"),C(plan["extent"][0]))),

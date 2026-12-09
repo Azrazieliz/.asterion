@@ -8,7 +8,7 @@ authoritative.
 """
 from math import ceil
 
-from ..knowledge_providers import At, Both, C, Call, G, L, Len, List, Map, Q, R, Range, Require, T, V, Z
+from ..knowledge_providers import At, Both, C, Call, Concat, Filter, G, L, Len, List, Map, Q, R, Range, Require, T, V, Z
 from .production_native import native_invocation
 
 
@@ -48,18 +48,27 @@ def layer_bank_functions(namespace, plan, entries, policy, maximum_frames, facto
             C(True), "exact-owned-learned-material-native-media-shape")),
     ], R(region=G(region, "/id"), layer=G(region, "/layer"), conditionDigest=V("fieldSeed"),
         media=first_frame if anchor else V("layerMedia")))
+    needed=V("neededLayers")
+    current=V("item")
+    scopes=lambda rows:Map(rows,R(region=G(current,"/id"),layer=G(current,"/layer")))
+    filtered=T(Q("eq",needed,C(None)),V("originalRegions"),Filter(V("originalRegions"),
+        Q("in",R(region=G(current,"/id"),layer=G(current,"/layer")),needed)))
     body = L([
         ("originalRegions", G(V("artwork"), "/regions")),
-        ("regions", Require(Both(Q("gt", Len(V("originalRegions")), C(0)),
-            Q("le", Len(V("originalRegions")), C(policy["maximumRegions"])),
-            Q("eq", G(state, "/sourceSha256"), G(source, "/sourceSha256")),
-            Q("eq", G(state, "/policy"), C(policy))), V("originalRegions"),
+        ("regions", filtered),
+        ("scope", Require(Both(Q("gt",Len(V("originalRegions")),C(0)),
+            Q("le",Len(V("regions")),C(policy["maximumRegions"])),
+            T(Q("eq",needed,C(None)),C(True),Both(Q("eq",Len(V("regions")),Len(needed)),
+                Q("eq",Len({"op":"unique","value":scopes(V("regions"))}),Len(needed)))),
+            Q("eq",G(state,"/sourceSha256"),G(source,"/sourceSha256")),
+            Q("eq",G(state,"/policy"),C(policy))),C(True),
             "exact-authorized-original-layer-population-and-learned-context")),
+    ], T(Q("eq",Len(V("regions")),C(0)),C(None),L([
         ("sourceLatent", T(Q("eq", V("availableLatent"), C(None)),
             G(invoke("source_codec", R(media=G(source, "/pixels"))), "/outputs/latent"), V("availableLatent"))),
-    ], R(schema=schema, regions=Map(V("regions"), rendered, "region"), **chart))
-    return {"planarLayer.bank":{"parameters":["artwork", "source", "layerState", "origin", "delay", "totalFrames", "availableLatent"],
-        "body":body}}
+    ], R(schema=schema, regions=Map(V("regions"), rendered, "region"), **chart))))
+    return {"planarLayer.bank":{"parameters":["artwork", "source", "layerState", "origin", "delay", "totalFrames",
+        "availableLatent","neededLayers"], "body":body}}
 
 
 def short_layer_functions(namespace, plan, entries):
@@ -93,17 +102,34 @@ def short_layer_functions(namespace, plan, entries):
         seed=V("seed"), ownerRevision=owner, context=G(V("encoded"), "/context"), mask=G(V("encoded"), "/mask"), policy=C(policy))
     layer = V("layerState")
     saved = V("saved")
-    functions["planarLayer.short"] = {"parameters":["artwork","source","seed","actualOwner","encoded","delay","earlier"], "body":L([
+    demand=V("demand")
+    legacy=Both(Q("ne",earlier,C(None)),Q("eq",G(earlier,"/regionDigests",C(None)),C(None)))
+    region=V("item")
+    fingerprints=Map(G(V("bank"),"/regions",C([])),R(region=G(region,"/region"),layer=G(region,"/layer"),
+        digest={"op":"digest","domain":"E04-original-rest-material-layer/v1","value":region}))
+    previous=G(earlier,"/regionDigests",C([]))
+    keep=Map(previous,R(region=G(region,"/region"),layer=G(region,"/layer")))
+    functions["planarLayer.short"] = {"parameters":["artwork","source","seed","actualOwner","encoded","delay","earlier","demand"], "body":L([
+        ("observedDemand",Require(Both(Q("eq",G(demand,"/schema"),C("asterion.native-planar-reveal-demand/1")),
+            Q("eq",G(demand,"/checkedFrames"),C(frames+1)),Q("eq",G(demand,"/sourceSha256"),G(source,"/sourceSha256")),
+            Q("eq",G(demand,"/constructedMedia"),C(False))),G(demand,"/layers"),
+            "actual-original-and-posed-reveal-demand-before-learned-material")),
         ("modelPins", pins),
         ("contract", contract),
         ("layerState", T(Q("eq", earlier, C(None)), captured, Require(
             Q("eq", G(earlier, "/contract"), V("contract")), G(earlier, "/layerSource"),
             "short-correction-must-reopen-identical-original-layer-and-owned-model-authority"))),
+        ("neededLayers",T(legacy,C(None),{"op":"unique","value":Concat(V("observedDemand"),keep)})),
         ("bank", Call("planarLayer.bank", V("artwork"), source, layer, C(0), V("delay"), C(frames),
-            G(source, "/latent", C(None)))),
+            G(source, "/latent", C(None)),V("neededLayers"))),
+        ("regionDigests",fingerprints),
         ("digest", {"op":"digest", "domain":"E04-exact-short-original-rest-material-bank/v1", "value":V("bank")}),
-        ("saved", Require(T(Q("eq", earlier, C(None)), C(True), Q("eq", G(earlier, "/bankDigest"), V("digest"))),
-            R(contract=V("contract"), layerSource=layer, bankDigest=V("digest"), canonicalObservation=C(False)),
+        ("saved", Require(T(Q("eq", earlier, C(None)), C(True),
+            T(legacy,Q("eq",G(earlier,"/bankDigest"),V("digest")),
+                Q("eq",Len(Filter(previous,Q("in",region,V("regionDigests")))),Len(previous)))),
+            R(contract=V("contract"), layerSource=layer, bankDigest=V("digest"), canonicalObservation=C(False),
+                regionDigests=V("regionDigests"),requiredNativeLayers=V("observedDemand"),
+                demandObservation=R(checkedFrames=G(demand,"/checkedFrames"),unknownCanvas=G(demand,"/unknownCanvas"))),
             "short-correction-must-reproduce-actual-owned-rest-material-appearance")),
     ], R(bank=V("bank"), source=saved))}
     return functions
