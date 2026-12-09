@@ -1,9 +1,10 @@
-"""Acquire editable disjoint E04 layers from independently authorized renders.
+"""Acquire editable E04 compositing layers from independently authorized renders.
 
 The alpha pixels are the segmentation. Rest surfaces follow their exact
 half-pixel ownership boundaries; the actual published composite is reopened
-to verify every claimed layer pixel. No missing or overlapped paint is
-invented, and no new canonical identity is assigned.
+to verify the complete projected result. Occluded paint enters a retained native
+plane only if it exists in a separately authorized original, and no new
+canonical identity is assigned.
 """
 from __future__ import annotations
 
@@ -170,7 +171,13 @@ def _mesh(alpha,pins,limits,budget):
 
 
 def _scope(value,actual):
-    if (not isinstance(value,dict) or set(value)!={"schema","revision","evidence","layouts","maximumOriginalBytes","maximumPixels"}
+    fields={"schema","revision","evidence","layouts","maximumOriginalBytes","maximumPixels"}
+    if isinstance(value,dict) and "maximumRetainedPlaneBytes" in value:
+        fields.add("maximumRetainedPlaneBytes")
+        limit=value["maximumRetainedPlaneBytes"]
+        if type(limit) is not int or not 1<=limit<=128<<20:
+            _fail("Actual separately observed layer retention needs a signed positive byte grant")
+    if (not isinstance(value,dict) or set(value)!=fields
             or value["schema"]!="asterion.native-registered-original-layer-acquisition/1"
             or not isinstance(value["revision"],str) or not value["revision"] or value["revision"]=="self"
             or not isinstance(value["evidence"],list) or not 1<=len(value["evidence"])<=4096
@@ -188,9 +195,14 @@ def _scope(value,actual):
 def _layout(record):
     native=record.get("native")
     row=native.get("originalArtworkLayerLayout") if isinstance(native,dict) else None
+    fields={"schema","derivative","partition","observationKind","extent","compositeOriginal","layers"}
+    overlap=isinstance(row,dict) and row.get("schema")=="asterion.native-observed-original-artwork-layers/2"
+    if overlap:
+        fields.add("blend")
     if (record.get("mime")!="application/asterion-native+json" or not isinstance(row,dict)
-            or set(row)!={"schema","derivative","partition","observationKind","extent","compositeOriginal","layers"}
-            or row["schema"]!="asterion.native-observed-original-artwork-layers/1" or row["derivative"]!="E04"
+            or set(row)!=fields or row["schema"] not in ("asterion.native-observed-original-artwork-layers/1",
+                "asterion.native-observed-original-artwork-layers/2") or row["derivative"]!="E04"
+            or overlap and row["blend"]!="rgba8-srgb-straight-over-round-even"
             or row["partition"]!="protected-independent" or row["observationKind"]!="separate-original-rgba-compositing-layers"
             or not isinstance(row["extent"],list) or len(row["extent"])!=2 or any(type(v) is not int or v<=0 for v in row["extent"])
             or not isinstance(row["layers"],list) or not row["layers"]):
@@ -206,6 +218,7 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
     outputs=[]
     completed=set()
     retained=0
+    plane_bytes=0
     try:
         for identity in sorted(value["layouts"]):
             budget.charge(work=1)
@@ -213,13 +226,16 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
             layout=_layout(layout_record)
             if layout["extent"]!=[width,height]:
                 continue
+            overlap=layout["schema"]=="asterion.native-observed-original-artwork-layers/2"
+            if overlap and (channels!=4 or not value.get("maximumRetainedPlaneBytes")):
+                _fail("Independently retained translucent planes need RGBA and a signed complete retention bound")
             original=_records(layout["compositeOriginal"],actual,allowed,"composited plate")
             sha=original["sha256"]
             if sha in completed or sha==layout_record["sha256"] or len(layout["layers"])>limits["regions"]:
                 _fail("Artwork originals cannot have competing complete layouts or exceed the region scope")
             completed.add(sha)
             raster,occupied=_read_capture(original,value["maximumOriginalBytes"],value["maximumPixels"],budget)
-            regions=[];pin_rows=[];native_landmarks=[]
+            regions=[];pin_rows=[];native_landmarks=[];planes=[]
             try:
                 if raster.shape[:2]!=(height,width):
                     _fail("Observed compositing layout is not registered to its claimed original canvas")
@@ -230,7 +246,17 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                 source_roots={identity,original["root"]}
                 source_digests={layout_record["sha256"],sha}
                 region_ids=set();depths=set();total_points=0
-                for layer in layout["layers"]:
+                layers=layout["layers"]
+                if overlap:
+                    if any(not isinstance(row,dict) or type(row.get("layer")) is not int for row in layers):
+                        _fail("Exact original plane order is not admitted")
+                    layers=sorted(layers,key=lambda row:row["layer"])
+                    composite_mem=count*104
+                    budget.charge(reserve=composite_mem)
+                    occupied+=composite_mem
+                    premult=np.zeros((height,width,3),dtype=np.float64)
+                    coverage=np.zeros((height,width),dtype=np.float64)
+                for layer in layers:
                     budget.charge(work=1)
                     if (not isinstance(layer,dict) or set(layer)!={"id","role","layer","original","articulationFeatures"}
                             or any(not isinstance(layer[k],str) or not 0<len(layer[k].encode("utf-8"))<=limits["label_bytes"]
@@ -248,8 +274,27 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                             _fail("Actual render layer does not possess the exact shared authored canvas")
                         alpha=pixels[:,:,3]>0
                         budget.charge(work=count*14)
-                        if (not alpha.any() or (owned&alpha).any() or
-                                np.any((pixels!=raster).any(axis=2)&alpha)):
+                        if not alpha.any():
+                            _fail("An independently enrolled original layer contains no observable paint")
+                        if overlap:
+                            input_alpha=pixels[:,:,3].astype(np.float64)/255.
+                            premult*=1.-input_alpha[:,:,None]
+                            premult+=pixels[:,:,:3]*(input_alpha[:,:,None]/255.)
+                            coverage*=1.-input_alpha
+                            coverage+=input_alpha
+                            xs=np.flatnonzero(alpha.any(axis=0));ys=np.flatnonzero(alpha.any(axis=1))
+                            x0,x1=int(xs[0]),int(xs[-1])+1;y0,y1=int(ys[0]),int(ys[-1])+1
+                            length=(x1-x0)*(y1-y0)*4
+                            plane_bytes+=length
+                            if plane_bytes>value["maximumRetainedPlaneBytes"]:
+                                _fail("Authenticated native render planes exceed their aggregate source-byte grant")
+                            budget.charge(work=count*32+length,reserve=length*4+1024)
+                            retained+=length*4+1024
+                            cropped=pixels[y0:y1,x0:x1,:].tobytes()
+                            planes.append({"region":layer["id"],"layer":layer["layer"],"rect":[x0,y0,x1-x0,y1-y0],
+                                "rgbaHex":cropped.hex(),"sourceSha256":direct["sha256"]})
+                            del cropped,input_alpha
+                        elif (owned&alpha).any() or np.any((pixels!=raster).any(axis=2)&alpha):
                             _fail("Independent view renders overlap or disagree with the actual produced composited pixels")
                         owned|=alpha
                         features=layer["articulationFeatures"]
@@ -293,11 +338,18 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                         budget.release(live)
                 if np.any(owned!=(raster[:,:,3]>0)):
                     _fail("Claimed visible layers do not completely reproduce the actual composited original's alpha domain")
+                if overlap:
+                    budget.charge(work=count*36)
+                    color=np.divide(premult,coverage[:,:,None],out=np.zeros_like(premult),where=coverage[:,:,None]>0.)
+                    if (np.any(np.rint(coverage*255.)!=raster[:,:,3])
+                            or np.any((np.rint(color*255.)!=raster[:,:,:3]).any(axis=2)&owned)):
+                        _fail("Actual independently supplied layers do not reproduce the exact flattened composite under the signed blend law")
+                    del premult,coverage,color
             finally:
                 del raster
                 budget.release(occupied)
             outputs.append({"artworkSha256":sha,"sourceAuthority":_pin(layout_record),
-                "articulationPins":pin_rows,"retargetable":native_landmarks,"artwork":{"schema":"asterion.artwork-motion/1",
+                "articulationPins":pin_rows,"retargetable":native_landmarks,"observedRenderPlanes":planes,"artwork":{"schema":"asterion.artwork-motion/1",
                     "regions":sorted(regions,key=lambda r:r["layer"]),"dynamics":None,"contacts":[],"correspondences":[]}})
         return outputs
     except BaseException:
@@ -372,7 +424,8 @@ def observed_layer_functions(layouts):
         ("bindings",Map(G(V("observation"),"/observation/result/fields"),binding,"field"))],
         T(Both(Q("gt",Len(V("bindings")),C(0)),all_of(V("bindings"),Q("ne",V("item"),C(None)))),
             R(source=V("index"),bindings=V("bindings"),evidence=G(At(V("bindings"),C(0)),"/evidence")),C(None)))
-    selected=Filter(C(layouts),Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256")))
+    selected=Filter(C([{k:v for k,v in row.items() if k!="observedRenderPlanes"} for row in layouts]),
+        Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256")))
     return {"artwork.observed-original-layout":{"parameters":["source","sources"],"body":
         L([("matched",selected)],T(Q("eq",Len(V("matched")),C(1)),
             L([("layout",At(V("matched"),C(0))),("maps",Map(Range(C(0),Len(V("sources"))),correspondence,"index"))],

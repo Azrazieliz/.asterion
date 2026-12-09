@@ -677,6 +677,16 @@ class ExecutableNativeConstructor:
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_observe"],["previous","current","time","dt","clock","trajectory","controlReceipts"],["observations"])})
+                        observed_layers=[]
+                        if "artwork_layer_acquisition" in assets:
+                            from .animation_original_layers import observed_artwork_layouts
+                            observed_layers=observed_artwork_layouts(assets["artwork_layer_acquisition"],actual,
+                                extent,spec.input_channels,artwork["limits"],budget)
+                        plane_sources=[{"artworkSha256":row["artworkSha256"],"authoritySha256":row["sourceAuthority"]["mediaSha256"],
+                                        "planes":row["observedRenderPlanes"]}
+                                       for row in observed_layers if row["observedRenderPlanes"]]
+                        if plane_sources and "long_animation" in profile and "revealedMaterialContinuity" in window_policy:
+                            raise OwnedFault("incomplete_plan","Verified alternate-view compositor cannot preserve independently observed RGBA plane semantics")
                         native_entries["artwork_raster"]=prefix+"owned-tiled-planar-artwork-raster"
                         codecs.append({"operation":native_entries["artwork_raster"],"program":{
                             "schema":"asterion.native-artwork-raster-window/1","channels":spec.input_channels,
@@ -685,6 +695,7 @@ class ExecutableNativeConstructor:
                             "minimumArea":artwork["numerics"]["minimumArea"],
                             "sourceChartMaterialContinuation":{"schema":"asterion.native-planar-source-chart-continuation/1",
                                 "radiusPx":8,"maximumPremultipliedDisagreement":0.035},
+                            **({"originalRenderPlanes":plane_sources} if plane_sources else {}),
                             **({"maximumLearnedMaterialRegions":window_policy["learnedLayerCompletion"]["maximumRegions"]}
                                if "long_animation" in profile and "learnedLayerCompletion" in window_policy else {})},
                             "kernel":"media.render","max_input_bytes":maximum_input,
@@ -702,11 +713,6 @@ class ExecutableNativeConstructor:
                                     "policy":window_policy["sourceChartFallback"]},
                                 "contract":contract(native_entries["artwork_chart_fallback"],["source","originalCells","frames"],
                                     ["frames"])})
-                        observed_layers=[]
-                        if "artwork_layer_acquisition" in assets:
-                            from .animation_original_layers import observed_artwork_layouts
-                            observed_layers=observed_artwork_layouts(assets["artwork_layer_acquisition"],actual,
-                                extent,spec.input_channels,artwork["limits"],budget)
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
                             artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
                         if "long_animation" in profile:

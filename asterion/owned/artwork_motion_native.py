@@ -225,7 +225,9 @@ def artwork_functions(namespace, plan, entries):
                 C(True),"native-raster-uses-the-actual-retained-planar-path-and-supported-motion-fields")),
             ("originCells",call("cells",V("artwork"),call("rest",V("artwork")),C([]),C(0))),
             ("posedCells",Map(Range(V("origin"),V("last")),time_cells,"poseTime")),
-        ],G(native_invocation(namespace,entries["artwork_raster"],R(source=R(pixels=G(V("source"),"/pixels"),locality=R(editable=G(V("source"),"/locality/editable"))),
+        ],G(native_invocation(namespace,entries["artwork_raster"],R(source=R(pixels=G(V("source"),"/pixels"),
+            locality=R(editable=G(V("source"),"/locality/editable")),sourceSha256=G(V("source"),"/sourceSha256"),
+            originalLayerAuthority=G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None))),
             completion=V("completion"),originalCells=V("originCells"),frames=V("posedCells"),origin=V("origin"),emitMedia=V("emitMedia"))),"/result")))
         define("render-window",["artwork","sampled","solved","source","completion","origin"],L([
             ("remaining",Z("sub",G(V("sampled"),"/frameCount"),V("origin"))),

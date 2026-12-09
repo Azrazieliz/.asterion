@@ -222,6 +222,92 @@ impl<'a> Media<'a>{
         Ok(values)
     }
 }
+/// Borrow the exact independently reopened source-plane bytes from the
+/// enrolled program. They are authenticated original material, not outputs
+/// of the learned continuation or observations of the flattened cover.
+struct OriginalPlane<'a>{rect:[usize;4],hex:&'a [u8],sha:&'a str}
+type OriginalPlanes<'a>=BTreeMap<(&'a str,u64),OriginalPlane<'a>>;
+fn hex_nibble(v:u8)->Option<u8>{match v{b'0'..=b'9'=>Some(v-b'0'),b'a'..=b'f'=>Some(v-b'a'+10),_=>None}}
+fn sha_text(value:&Value)->Option<&str>{
+    value.as_str().filter(|v|v.len()==64&&v.bytes().all(|c|hex_nibble(c).is_some()))
+}
+fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:usize,b:&mut Budget,c:&AtomicBool)->Result<OriginalPlanes<'a>>{
+    let mut planes=BTreeMap::new();
+    let Some(catalog)=program.get("originalRenderPlanes")else{return Ok(planes);};
+    let (Some(source),Some(authority))=(sha_text(&input["source"]["sourceSha256"]),sha_text(&input["source"]["originalLayerAuthority"]))
+        else{return Ok(planes);};
+    let scopes=array(catalog)?;
+    if channels!=4||scopes.len()>64{return Err("E_SCOPE: admitted RGBA original composition population".into());}
+    let mut selected=None;
+    for scope in scopes{
+        b.charge(96,c)?;
+        if sha_text(&scope["artworkSha256"])==Some(source)&&sha_text(&scope["authoritySha256"])==Some(authority){
+            if selected.replace(scope).is_some(){return Err("E_BINDING: a unique independently authored original composition".into());}
+        }
+    }
+    let Some(scope)=selected else{return Ok(planes);};
+    let entries=array(&scope["planes"])?;
+    if entries.is_empty()||entries.len()>field.cells.len(){
+        return Err("E_SCOPE: independent original planes must bind actual native facets".into());
+    }
+    reserve(b,entries.len(),256)?;
+    let mut sha_seen=std::collections::BTreeSet::new();
+    for row in entries{
+        b.charge(96,c)?;
+        let region=row["region"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: observed original region")?;
+        let layer=row["layer"].as_u64().ok_or("E_BINDING: observed original layer order")?;
+        let sha=sha_text(&row["sourceSha256"]).filter(|v|*v!=source&&*v!=authority).ok_or("E_BINDING: independent original layer source")?;
+        let dimensions=array(&row["rect"])?;
+        if dimensions.len()!=4{return Err("E_SHAPE: exact observed original retention rectangle".into());}
+        let [x,y,w,h]=[qty(&dimensions[0])?,qty(&dimensions[1])?,qty(&dimensions[2])?,qty(&dimensions[3])?];
+        let hex=row["rgbaHex"].as_str().ok_or("E_SHAPE: actual enrolled RGBA plane bytes")?.as_bytes();
+        if w==0||h==0||x.checked_add(w).map_or(true,|v|v>field.width)||y.checked_add(h).map_or(true,|v|v>field.height)
+            ||extent(extent(w,h)?,8)?!=hex.len(){return Err("E_SCOPE: original plane bytes must match its exact canvas support".into());}
+        let mut owns=false;
+        for cell in &field.cells{
+            b.charge(8,c)?;
+            if cell.region==region&&cell.layer==layer{owns=true;break;}
+        }
+        if !owns||!sha_seen.insert(sha)||planes.insert((region,layer),OriginalPlane{rect:[x,y,w,h],hex,sha}).is_some(){
+            return Err("E_BINDING: original material needs distinct source custody and exact enrolled layer".into());
+        }
+    }
+    Ok(planes)
+}
+impl OriginalPlane<'_>{
+    fn sample(&self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Pixel>{
+        b.charge(96,c)?;
+        if p.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite independently observed planar material tap".into());}
+        let [x,y,w,h]=self.rect;
+        if p[0]<=x as f64-1.||p[1]<=y as f64-1.||p[0]>=(x+w)as f64||p[1]>=(y+h)as f64{return Ok([-1.;4]);}
+        let low=p.map(f64::floor);
+        let fraction=[p[0]-low[0],p[1]-low[1]];
+        let mut sampled=[0.;4];
+        for dy in 0..2{for dx in 0..2{
+            let weight=(if dx==0{1.-fraction[0]}else{fraction[0]})*(if dy==0{1.-fraction[1]}else{fraction[1]});
+            let sx=low[0]+dx as f64;let sy=low[1]+dy as f64;
+            if weight<=0.||sx<x as f64||sy<y as f64||sx>=(x+w)as f64||sy>=(y+h)as f64{continue;}
+            let offset=((sy as usize-y)*w+sx as usize-x)*8;
+            let mut px=[0.;4];
+            for (k,v) in px.iter_mut().enumerate(){
+                let hi=hex_nibble(self.hex[offset+2*k]).ok_or("E_BINDING: exact authenticated plane byte")?;
+                let lo=hex_nibble(self.hex[offset+2*k+1]).ok_or("E_BINDING: exact authenticated plane byte")?;
+                *v=f64::from((hi<<4)|lo)/127.5-1.;
+            }
+            let rgba=premultiplied(px,4);
+            for k in 0..4{sampled[k]+=weight*rgba[k];}
+        }}
+        Ok(straight_material(sampled))
+    }
+}
+fn complete_planes(planes:&OriginalPlanes<'_>,field:&Field<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if planes.is_empty(){return Ok(false);}
+    for cell in &field.cells{
+        b.charge(16,c)?;
+        if !planes.contains_key(&(cell.region,cell.layer)){return Ok(false);}
+    }
+    Ok(true)
+}
 /// A decoded layer candidate has its own file-owned conditioned invocation.
 /// Its pixels are task-local estimates, never isolated original observations.
 struct Completion<'a>{
@@ -718,7 +804,7 @@ fn signed_alpha(p:Pixel,channels:usize)->f64{
     if channels==4{((p[3]+1.)/2.).clamp(0.,1.)}else{1.}
 }
 fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,posing:&Field<'_>,
-    frame:usize,xy:[usize;2],top:u64,old:Pixel,old_region_present:bool,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool,u8)>{
+    planes:&OriginalPlanes<'_>,complete:bool,frame:usize,xy:[usize;2],top:u64,old:Pixel,old_region_present:bool,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,bool,u8)>{
     let [x,y]=xy;
     let point=xy.map(|v|v as f64);
     let mut before=top;
@@ -734,7 +820,9 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
         b.charge(96,c)?;
         if cell.opacity==0.{continue;}
         let pp=inverse_coordinate(cell,bary,point);
-        let (observed,_)=shaped_source(original,source,pp,cell,b,c)?;
+        let observed=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
+            Some(plane.sample(pp,b,c)?)
+        }else{shaped_source(original,source,pp,cell,b,c)?.0};
         let known=observed.is_some();
         let (mut sample,continued)=match observed{
             Some(value)=>(value,0),
@@ -749,7 +837,7 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
         }
     }
     if remaining>0.{
-        let (fill,continued)=if old_region_present{
+        let (fill,continued)=if complete{([-1.;4],0)}else if old_region_present{
             unresolved_canvas(source,completion,original,frame,xy,model,b,c)?
         }else{(old,0)};
         let a=signed_alpha(fill,source.channels);
@@ -791,13 +879,13 @@ fn unresolved_canvas(source:&Media<'_>,completion:&Completion<'_>,original:&Fiel
 }
 
 fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a>,posing:&Field<'a>,
-    frame:usize,x:usize,y:usize,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,&'static str,Option<Revealed<'a>>,u8)>{
+    planes:&OriginalPlanes<'_>,complete:bool,frame:usize,x:usize,y:usize,model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,&'static str,Option<Revealed<'a>>,u8)>{
     b.charge(96,c)?;
     let p=[x as f64,y as f64];
     let old=source.pixel(0,x,y)?;
     let old_region=original.visible_under(p,None,b,c)?;
     let Some((cell,bary))=posing.visible_under(p,None,b,c)?else{
-        return if old_region.is_some(){
+        return if complete&&old_region.is_some(){Ok(([-1.;4],"",None,0))}else if old_region.is_some(){
             let (fill,local)=unresolved_canvas(source,completion,original,frame,[x,y],model,b,c)?;
             Ok((fill,"newly-uncovered-original-foreground",None,local))
         }else{Ok((old,"",None,0))};
@@ -807,14 +895,16 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
         pp==p&&previous.region==cell.region&&previous.layer==cell.layer&&
             exact_same_material_at(previous,cell,p,b,c)?
     }else{false};
-    if same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
+    if planes.is_empty()&&same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
         &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None,0));}
     if same&&unchanged_ray(original,posing,p,old_region,Some((cell,bary)),b,c)?{
         return Ok((old,"",None,0));
     }
     let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
         &&(signed_alpha(old,source.channels)==1.||original.visible_under(p,Some(cell.layer),b,c)?.is_none());
-    let (paint,mut reason)=if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
+    let (paint,mut reason)=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
+        (Some(plane.sample(pp,b,c)?),"")
+    }else if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
     let mut reveal=None;let mut local=0_u8;
     let mut painted=if let Some(value)=paint{value}else{
         let (generated,learned_per_layer,continued)=unresolved_material(source,completion,original,cell,pp,frame,[x,y],model,b,c)?;
@@ -846,7 +936,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
     let alpha=cell.opacity*signed_alpha(painted,source.channels);
     if alpha==0.{reveal=None;reason="";local=0;}
     if alpha==1.{painted[3]=1.;return Ok((painted,reason,reveal,local));}
-    let (back,inferred_back,local_back)=backdrop(source,completion,original,posing,frame,[x,y],cell.layer,old,old_region.is_some(),model,b,c)?;
+    let (back,inferred_back,local_back)=backdrop(source,completion,original,posing,planes,complete,frame,[x,y],cell.layer,old,old_region.is_some(),model,b,c)?;
     if let Some(reveal)=&mut reveal{
         reveal.generated_background=inferred_back;reveal.background=Some(back);
     }
@@ -1034,6 +1124,8 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     reserve(b,frames.len(),2048)?;
     let original=Field::read(&input["originalCells"],width,height,cap,minimum,b,c)?;
+    let planes=original_planes(program,input,&original,channels,b,c)?;
+    let original_coverage=complete_planes(&planes,&original,b,c)?;
     let maximum_layer_bank=program.get("maximumLearnedMaterialRegions").map(qty).transpose()?.unwrap_or(0);
     if maximum_layer_bank>64{return Err("E_LIMIT: actual learned layer policy population".into());}
     // A non-emitting terminal inspection may borrow frame zero of the
@@ -1049,6 +1141,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
         let summary=b.with_live_scope(|b|->Result<Value>{
             let posing=Field::read(fields,width,height,cap,minimum,b,c)?;
             let untouched=untouched_pose(&posing,&original,b,c)?;
+            let complete=original_coverage&&complete_planes(&planes,&posing,b,c)?;
             if untouched&&!original_order_verified{
                 original.verify_unwarped_order(b,c)?;
                 original_order_verified=true;
@@ -1064,7 +1157,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 let i=y*width+x;
                 let (rgba,reason,reveal,local)=if untouched{
                     b.charge(24,c)?;(source.pixel(0,x,y)?,"",None,0)
-                }else{composite(&source,&completion,&original,&posing,f,x,y,local_material,b,c)?};
+                }else{composite(&source,&completion,&original,&posing,&planes,complete,f,x,y,local_material,b,c)?};
                 let allowed=editable[i].as_bool().ok_or("E_BINDING: typed original-pixel authority")?;
                 let rgba=if allowed{rgba}else{
                     let before=source.pixel(0,x,y)?;
@@ -1108,6 +1201,9 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "firstRevealedMaterial":first_revealed,"revealedMaterialWitnesses":witnesses,"newlyRevealedMaterialPixels":revealed_count,
                 "rasterDigest":format!("{:x}",pixel_hash.finalize()),"digestCodec":"asterion-e04-native-planar-frame-f64le/1",
                 "separatelyConditionedLayerCandidates":completion.layers.len(),
+                "independentlyObservedOriginalRenderPlanes":planes.iter().map(|((region,layer),plane)|
+                    json!({"region":region,"layer":layer,"sourceSha256":plane.sha})).collect::<Vec<_>>(),
+                "completeOriginalLayerDomain":complete,
                 "sourceChartMaterialHypothesisPixels":source_chart_pixels,"sourceChartNoncollinearHypothesisPixels":noncollinear_pixels,
                 "sourceChartRepeatedPatternHypothesisPixels":repeated_pattern_pixels,
                 "learnedLayerCandidatesAreTaskLocal":true}))
@@ -1142,6 +1238,47 @@ mod future_indexed_artwork_raster_fixtures{
         assert_eq!(reduction([1.,2f64.powi(-53),0.]).unwrap(),1.);
         assert_eq!(reduction([1.,2f64.powi(-52),2f64.powi(-53)]).unwrap(),1.+2f64.powi(-51));
         assert_eq!(reduction([-1.e16,-1.,1.e16]).unwrap(),-1.);
+    }
+
+    #[test]
+    fn native_ordinary_animation_reveals_independently_observed_lower_plane_and_clear_canvas(){
+        let c=AtomicBool::new(false);
+        let source="a".repeat(64);let authority="b".repeat(64);
+        let under="c".repeat(64);let over="d".repeat(64);
+        let rect=|left:f64,right:f64|[
+            [[left,-0.5],[right,-0.5],[left,0.5]],[[right,-0.5],[right,0.5],[left,0.5]]];
+        let cell=|region,layer,points,original|json!({"region":region,"layer":layer,"points":points,
+            "original":original,"opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let base=rect(-0.5,0.5).map(|p|cell("actual under",1,p,p));
+        let cover=rect(-0.5,1.5).map(|p|cell("actual over",2,p,p));
+        let moved=rect(1.5,3.5).into_iter().zip(rect(-0.5,1.5)).map(|(p,z)|cell("actual over",2,p,z));
+        let original=base.iter().cloned().chain(cover).collect::<Vec<_>>();
+        let posed=base.into_iter().chain(moved).collect::<Vec<_>>();
+        // A genuine blue lower plate under an opaque orange pixel. The
+        // second, half-alpha orange pixel has no independently drawn base.
+        let alpha=128./127.5-1.;
+        let mut input=json!({"source":{"sourceSha256":source,"originalLayerAuthority":authority,
+            "pixels":{"shape":[1,4,1,4],"values":[1.,1.,-1.,-1.,alpha,alpha,-1.,-1.,-1.,-1.,-1.,-1.,1.,alpha,-1.,-1.]},
+            "locality":{"editable":[true,true,true,true]}},
+            "completion":{"shape":[1,4,1,1,4],"values":vec![0.75;16]},
+            "originalCells":original,"frames":[posed],"origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"width":4,"height":1,"maximumFrames":1,
+            "maximumCells":16,"minimumArea":0.01,
+            "originalRenderPlanes":[{"artworkSha256":source,"authoritySha256":authority,"planes":[
+                {"region":"actual under","layer":1,"rect":[0,0,1,1],"rgbaHex":"0000ffff","sourceSha256":under},
+                {"region":"actual over","layer":2,"rect":[0,0,2,1],"rgbaHex":"ff8000ffff800080","sourceSha256":over}]}]});
+        let mut b=Budget::new(1<<24,1<<25);
+        let actual=render(&program,&input,&mut b,&c).unwrap();
+        let pixels=actual["media"]["values"].as_array().unwrap();
+        assert_eq!([&pixels[0],&pixels[4],&pixels[8],&pixels[12]],[&json!(-1.),&json!(-1.),&json!(1.),&json!(1.)]);
+        assert_eq!([&pixels[1],&pixels[5],&pixels[9],&pixels[13]],[&json!(-1.),&json!(-1.),&json!(-1.),&json!(-1.)]);
+        assert!((pixels[15].as_f64().unwrap()-alpha).abs()<1e-14);
+        assert_eq!(actual["inspection"]["completeOriginalLayerDomain"],true);
+        assert_eq!(actual["inspection"]["inferredPixels"],0);
+        assert_eq!(actual["inspection"]["independentlyObservedOriginalRenderPlanes"][0]["sourceSha256"],under);
+        input["source"]["locality"]["editable"][0]=json!(false);
+        let mut b=Budget::new(1<<24,1<<25);
+        assert!(render(&program,&input,&mut b,&c).is_err());
     }
 
     #[test]
