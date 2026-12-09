@@ -5051,3 +5051,10 @@ independent coupled final replay still checks geometry, force and
 state; staged work spends its actual signed residual grant. Future
 fixtures compare a known coupled linear correction, rank loss and the
 actual D10 steady-garment clock against the existing dense result.
+
+A resumed matrix-free phase now verifies the exact digest of the signed
+source schedule and solver before reusing a phase candidate or final
+replay. Complete-stage candidates are distinct from the ordinary dense
+Newton checkpoint and cannot be restored under a changed phase input.
+The authored future bootstrap test rejects deliberately substituted
+initial coordinates. No intermediate candidate constitutes acceptance.

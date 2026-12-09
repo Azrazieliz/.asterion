@@ -372,6 +372,11 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
     let allow_boundary=multiple_shooting::allowed(settings)?&&!hybrid;
     let krylov=matrix_free::Policy::read(settings)?;
     if hybrid&&krylov.is_some(){return Err("E_SCOPE: a smooth matrix-free derivative cannot replace exact hybrid event replay".into());}
+    let krylov_binding=if staged&&krylov.is_some(){Some(integration::journal_digest(program,inputs,b,c)?)}else{None};
+    if staged&&!inputs["frontier"].is_null()&&
+        inputs["frontier"]["matrixFreePhaseBinding"].as_str()!=krylov_binding.as_deref(){
+        return Err("E_BINDING: matrix-free phase frontier no longer matches the exact signed source and solver".into());
+    }
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
@@ -489,7 +494,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
             "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
             "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"residualBits":format!("{:016x}",maximum.to_bits())}))
-                .collect::<Vec<_>>(),"finalize":finalize||trace.len()==iterations,"replay":null},"solution":null}));
+                .collect::<Vec<_>>(),"finalize":finalize||trace.len()==iterations,"replay":null,"matrixFreePhaseBinding":krylov_binding},"solution":null}));
     }
     static EMPTY_BOUNDARY:Value=Value::Null;
     let restored_boundary=if staged{&inputs["frontier"]["multipleShooting"]}else{&EMPTY_BOUNDARY};
@@ -514,7 +519,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
                     .ok_or("E_LIMIT: actual retained periodic boundary checkpoint owner")?)?;
                 return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
                     "candidateBits":initial.iter().map(|value|format!("{:016x}",value.to_bits())).collect::<Vec<_>>(),
-                    "trace":inputs["frontier"]["trace"],"finalize":true,"replay":null,"multipleShootingFrontier":frontier},
+                    "trace":inputs["frontier"]["trace"],"finalize":true,"replay":null,"multipleShootingFrontier":frontier,
+                    "matrixFreePhaseBinding":krylov_binding},
                     "solution":null}));
             },
             multiple_shooting::Progress::Unresolved=>{},
@@ -707,6 +713,13 @@ mod future_d10_garment_replay{
         assert_eq!(solved["frames"].as_array().unwrap().len(),n as usize);
         assert!((real(&solved["initial"]["coordinates"][0])?-opening).abs()<1e-6);
         assert_eq!(solved["empiricalAcceptance"],"pending");
+        let checkpoint=stage(&matrix_free,&input,&mut Budget::new(1<<28,2_000_000_000),&cancel)?;
+        assert_eq!(checkpoint["state"],"yielded");
+        assert!(checkpoint["frontier"]["matrixFreePhaseBinding"].as_str().is_some());
+        let mut tampered=input.clone();tampered["frontier"]=checkpoint["frontier"].clone();
+        tampered["initial"]["coordinates"]=json!([0.001]);
+        assert!(stage(&matrix_free,&tampered,&mut Budget::new(1<<28,1<<30),&cancel).unwrap_err().to_string()
+            .contains("no longer matches"));
         matrix_free["shooting"]["maximumTrialStepsPerStage"]=json!(1);
         let unadmitted=stage(&matrix_free,&input,&mut Budget::new(1<<28,1<<30),&cancel);
         assert!(unadmitted.unwrap_err().to_string().contains("signed residual budget"));
