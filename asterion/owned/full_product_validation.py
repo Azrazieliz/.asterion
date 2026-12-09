@@ -166,6 +166,8 @@ class FullProductValidation:
                 wp04_g13_learned=validate_g13_learned_request(request,frozen,task["truth"])
                 from .wp04_g06_mechanics_qualification import validate_g06_mechanics_request
                 wp04_g06_mechanics=validate_g06_mechanics_request(request,frozen,task["truth"])
+                from .wp04_character_chart_bank_qualification import validate_character_bank
+                wp04_character_bank=validate_character_bank(request,frozen,task["truth"])
                 from .wp04_finite_hinge_qualification import validate_finite_hinge
                 wp04_finite_hinge=validate_finite_hinge(request,frozen,task["truth"])
                 from .wp04_stereo_semantic_qualification import validate_stereo_semantic_request
@@ -214,6 +216,9 @@ class FullProductValidation:
                             if side=="candidate" and wp04_finite_hinge is not None:
                                 from .wp04_finite_hinge_qualification import validate_hinge_host
                                 validate_hinge_host(session,wp04_finite_hinge)
+                            if side=="candidate" and wp04_character_bank is not None:
+                                from .wp04_character_chart_bank_qualification import validate_host as validate_character_bank_host
+                                validate_character_bank_host(session,wp04_character_bank)
                             result = lifetime.enter_context(session.run(experiments[side]))
                             if side == "candidate" and result.profile != frozen["profile"]:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
@@ -284,6 +289,14 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(measured)
                                 decoded.records[mechanics_output]=measured
+                            if side=="candidate" and wp04_character_bank is not None:
+                                from .wp04_character_chart_bank_qualification import OUTPUT as chart_output,observe_character_bank
+                                if chart_output in decoded.records:
+                                    fail("invalid_observation","Actual conventional bytes cannot replace independent Character depth observations")
+                                witness=observe_character_bank(result,decoded.records,wp04_character_bank,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[chart_output]=witness
                             if side=="candidate" and wp04_finite_hinge is not None:
                                 from .wp04_finite_hinge_qualification import OUTPUT as finite_hinge_output,observe_finite_hinge,validate_hinge_host
                                 if finite_hinge_output in decoded.records:
@@ -352,6 +365,7 @@ class FullProductValidation:
                             from .wp04_g13_learned_qualification import SCHEMA as G13_LEARNED,g13_learned_measurement_input
                             from .wp04_k01_measured_reuse import SCHEMA as K01_REUSE,k01_measured_reuse_measurement_input
                             from .wp04_g06_mechanics_qualification import SCHEMA as G06_MECHANICS,g06_mechanics_measurement_input
+                            from .wp04_character_chart_bank_qualification import SCHEMA as G06_BANK,character_bank_measurement_input
                             from .wp04_finite_hinge_qualification import SCHEMA as G06_FINITE,finite_hinge_measurement_input
                             from .wp04_stereo_semantic_qualification import SCHEMA as G06_STEREO,stereo_semantic_measurement_input
                             from .wp04_d01_qualification import SCHEMA as D01,d01_measurement_input
@@ -364,9 +378,9 @@ class FullProductValidation:
                             from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {G02_BODY,G02_RETAINED,G13_LEARNED,G06_MECHANICS,G06_STEREO,G06_FINITE,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {G02_BODY,G02_RETAINED,G13_LEARNED,G06_MECHANICS,G06_STEREO,G06_FINITE,G06_BANK,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={G02_BODY:g02_geometry_measurement_input,G02_RETAINED:retained_character_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,G06_STEREO:stereo_semantic_measurement_input,G06_FINITE:finite_hinge_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={G02_BODY:g02_geometry_measurement_input,G02_RETAINED:retained_character_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,G06_STEREO:stereo_semantic_measurement_input,G06_FINITE:finite_hinge_measurement_input,G06_BANK:character_bank_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
