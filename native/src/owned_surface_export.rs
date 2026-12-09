@@ -625,7 +625,8 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                     let native=morph_path::native_track(&expected["timeline"],component,b,c)?;
                     morph_path::reopened_track(decoded,index,part,native.as_ref(),b,c)?
                 }else{None};
-                diagonal_fields::observe(diagonal_fields_envelope,component,part,requirements,actual.as_ref(),&si,&sw,b,c)
+                diagonal_fields::observe(diagonal_fields_envelope,component,part,requirements,actual.as_ref(),
+                    Some((expected,decoded)),&si,&sw,b,c)
             })?;
             b.reserve(crate::native_program::value_bytes(&diagonal_field_observation,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             observed_diagonal_fields=observed_diagonal_fields.checked_add(domain_count).ok_or("E_LIMIT: actual verified diagonal field domain count")?;

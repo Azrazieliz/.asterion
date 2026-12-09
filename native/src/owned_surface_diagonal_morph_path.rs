@@ -13,9 +13,9 @@ type Minors=[[Range;7];3];
 fn array(v:&Value)->Result<&[Value]>{Ok(v.as_array().ok_or("E_TYPE: actual diagonal morph path array")?)}
 fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite actual diagonal morph path coordinate".into())}
 
-pub(crate) struct Track<'a>{mode:&'a str,clock:&'a [Value],samples:&'a [Value],native:bool,width:usize}
+pub(crate) struct Track<'a>{pub(super) mode:&'a str,pub(super) clock:&'a [Value],samples:&'a [Value],native:bool,width:usize}
 impl<'a> Track<'a>{
-    fn read(value:&'a Value,clock:&'a Value,native:bool,width:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+    pub(super) fn read(value:&'a Value,clock:&'a Value,native:bool,width:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let mode=value["interpolation"].as_str().filter(|s|matches!(*s,"LINEAR"|"STEP"|"CUBICSPLINE"))
             .ok_or("E_BINDING: actual supported diagonal morph interpolation")?;
         let clock=array(clock)?;let samples=array(&value["samples"])?;
@@ -39,8 +39,8 @@ impl<'a> Track<'a>{
         }
         Ok(track)
     }
-    fn value_slot(&self)->usize{usize::from(self.mode=="CUBICSPLINE")}
-    fn sample(&self,k:usize,slot:usize)->Result<&'a [Value]>{
+    pub(super) fn value_slot(&self)->usize{usize::from(self.mode=="CUBICSPLINE")}
+    pub(super) fn sample(&self,k:usize,slot:usize)->Result<&'a [Value]>{
         let row=if self.mode!="CUBICSPLINE"{&self.samples[k]}else if self.native{
             let triplet=array(&self.samples[k])?;
             if triplet.len()!=3{return Err("E_BINDING: exact ordered native morph tangent/value/tangent".into());}
@@ -120,8 +120,13 @@ pub(crate) fn reopened_track<'a>(decoded:&'a Value,mesh:usize,component:&Value,n
             }
         }
     }
-    match (native,&actual){
-        (None,None)=>return Ok(None),
+    compare_reopened(native,actual.as_ref(),b,c)?;
+    Ok(actual)
+}
+
+pub(super) fn compare_reopened(native:Option<&Track<'_>>,actual:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    match (native,actual){
+        (None,None)=>return Ok(()),
         (Some(native),Some(actual))=>{
             if native.mode!=actual.mode||native.clock.len()!=actual.clock.len()||native.width!=actual.width{
                 return Err("E_EXPORT: changed interpolation or exact protected morph clock/width".into());
@@ -144,7 +149,7 @@ pub(crate) fn reopened_track<'a>(decoded:&'a Value,mesh:usize,component:&Value,n
         },
         _=>return Err("E_EXPORT: omitted or introduced active protected diagonal morph path".into()),
     }
-    Ok(actual)
+    Ok(())
 }
 
 fn edges(component:&Value,quad:[usize;4],targets:&[Value],key:&[Value],rate:bool,work:&mut [f64],

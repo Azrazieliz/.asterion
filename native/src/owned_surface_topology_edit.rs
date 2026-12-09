@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_diagonal_morph_pose.rs"]pub(crate) mod morph_pose;
 #[path="owned_surface_diagonal_morph_path.rs"]pub(crate) mod morph_path;
+#[path="owned_surface_diagonal_skin.rs"]pub(crate) mod diagonal_skin;
 
 fn exact_ids(entries:&Value,n:usize)->Result<[usize;2]>{
     let edge=entries.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual diagonal endpoints")?;
@@ -82,12 +83,6 @@ fn triangle_fields(part:&Value,quad:[usize;4],plane:[[f64;2];4],b:&mut Budget,c:
         }
     }else if weights.is_some_and(|w|w.as_array().is_none_or(|rows|!rows.is_empty())){
         return Err("E_BINDING: native morph weights without actual target coefficients".into());
-    }
-    let skin=rows(part,"weights")?;let joint=rows(part,"joint_indices")?;
-    if !skin.is_empty()||!joint.is_empty(){
-        if quad.iter().any(|&i|skin.get(i).is_none()||joint.get(i).is_none()||skin[i]!=skin[quad[0]]||joint[i]!=joint[quad[0]]){
-            return Err("E_SCOPE: nonuniform skinned patch needs independent posed equivalence before retriangulation".into());
-        }
     }
     Ok(())
 }
@@ -280,6 +275,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         }
         let planar=planar.ok_or("E_GEOMETRY: actual quadrilateral is degenerate")?;
         triangle_fields(part,quad,planar,b,c)?;
+        let common_skin=diagonal_skin::native(source,part,quad,b,c)?;
         let posed_authority=morph_pose::authority(requirements,&part["id"],b,c)?;
         let certified_poses=morph_pose::certify(part,quad,posed_authority,b,c)?;
         let track=morph_path::native_track(&source["timeline"],part,b,c)?;
@@ -294,6 +290,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         b.reserve(record_bytes.checked_add(authority_bytes).and_then(|v|v.checked_add(256))
             .ok_or("E_LIMIT: retained original diagonal field domain")?)?;
         if !posed_authority.is_null(){record["finiteMorphAuthority"]=posed_authority.clone();}
+        if common_skin{record["commonAffineLinearSkin"]=json!(true);}
         let material_triangle=|ids:[usize;3]|->Result<[[f64;3];3]>{
             let mut out=[[0.;3];3];for (i,id) in ids.into_iter().enumerate(){
                 out[i]=geometry[quad.iter().position(|&v|v==id).ok_or("E_INVARIANT: actual diagonal corner")?];
@@ -361,6 +358,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         receipts.push(json!({"component":name,"operation":"replace-exact-interior-diagonal",
             "previous":[start,end],"replacement":[one,two],"orientedFaceSlots":[f,g],"sourceFaces":parents,
             "finiteNondegenerateBindSpaceMorphPoses":certified_poses,
+            "commonAffineLinearSkinVerified":common_skin,
             "continuousBindSpaceMorphSpans":curve_spans,"protectedStepMorphHolds":step_holds,"directedBindSpaceMorphSubdivisionCells":morph_cells,
             "geometryAndInterpolatedAttributes":"exact-unchanged-on-the-open-quadrilateral","semanticCorrespondence":semantic}));
     }
@@ -473,6 +471,21 @@ mod tests{
         assert_eq!(animated["asset"]["timeline"],collapse["timeline"]);
         morphed["components"][0]["morphTargets"][0]["positions"][3][2]=json!(0.375);
         assert!(flip(&morphed,&scope,&requirements,&mut b,&c).is_err());
+        let mut co_travel=source.clone();
+        let joint=|id:&str,x:f64|json!({"id":id,"parent":null,"translation":[x,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        co_travel["joints"]=json!([joint("left",1.),joint("right",2.)]);
+        let inverse=|x:f64|[[1.,0.,0.,x],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        co_travel["inverse_bind_matrices"]=json!([inverse(-1.),inverse(-2.)]);
+        co_travel["components"][0]["joint_indices"]=json!([[0],[1],[0,1],[0,1],[0],[0],[0]]);
+        co_travel["components"][0]["weights"]=json!([[1.],[1.],[0.25,0.75],[0.75,0.25],[1.],[1.],[1.]]);
+        let mut isolated=Budget::new(1<<24,1<<25);
+        let rebound=flip(&co_travel,&scope,&requirements,&mut isolated,&c).unwrap();
+        assert_eq!(rebound["topologyChanges"][0]["commonAffineLinearSkinVerified"],true);
+        assert_eq!(rebound["asset"]["components"][0]["weights"],co_travel["components"][0]["weights"]);
+        assert_eq!(rebound["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["commonAffineLinearSkin"],true);
+        co_travel["inverse_bind_matrices"][1][0][3]=json!(-1.875);
+        assert!(flip(&co_travel,&scope,&requirements,&mut isolated,&c).is_err());
         let mut ownership=source.clone();
         ownership["components"][0]["faceOwnership"]=json!([["coat"],["body"],["other"]]);
         assert!(flip(&ownership,&scope,&requirements,&mut b,&c).is_err());

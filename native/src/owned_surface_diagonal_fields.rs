@@ -4,7 +4,7 @@
 //! projection, so accessors and exact projected interpolation are both checked.
 use super::{array,count,number,vector,Point};
 use crate::{native_geometry::{orientation_2d,orientation_3d},owned_inference::Budget,Result};
-use crate::owned_surface_edit::topology_edit::{morph_path,morph_pose};
+use crate::owned_surface_edit::topology_edit::{diagonal_skin,morph_path,morph_pose};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 
@@ -116,7 +116,8 @@ fn complete_fields(component:&Value,decoded:&Value,extent:usize,b:&mut Budget,c:
     Ok(())
 }
 
-pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requirements:&Value,track:Option<&morph_path::Track<'_>>,skin_ids:&[Vec<usize>],skin_weights:&[Vec<f64>],
+pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requirements:&Value,track:Option<&morph_path::Track<'_>>,scene:Option<(&Value,&Value)>,
+    skin_ids:&[Vec<usize>],skin_weights:&[Vec<f64>],
     b:&mut Budget,c:&AtomicBool)->Result<(Value,usize)>{
     if envelope.is_null(){return Ok((Value::Null,0));}
     if envelope["schema"]!="asterion.diagonal-fields/1"{return Err("E_BINDING: actual original diagonal field domains".into());}
@@ -127,6 +128,7 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut curve_spans=0usize;
     let mut step_holds=0usize;
     let mut morph_cells=0usize;
+    let mut common_skins=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -178,7 +180,13 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         curve_spans=curve_spans.checked_add(spans).ok_or("E_LIMIT: actual decoded diagonal morph spans")?;
         step_holds=step_holds.checked_add(holds).ok_or("E_LIMIT: actual decoded diagonal morph holds")?;
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
-        if !skin_ids.is_empty()||!skin_weights.is_empty(){
+        if record["commonAffineLinearSkin"]==true{
+            let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for common-affine diagonal skin proof")?;
+            diagonal_skin::reopen(native,glb,decoded,quad,b,c)?;
+            common_skins=common_skins.checked_add(1).ok_or("E_LIMIT: decoded common-affine diagonal skin domains")?;
+        }else if !record["commonAffineLinearSkin"].is_null(){
+            return Err("E_BINDING: invalid retained diagonal skin authority record".into());
+        }else if !skin_ids.is_empty()||!skin_weights.is_empty(){
             if skin_ids.len()!=actual.len()||skin_weights.len()!=actual.len()||
                 quad.iter().any(|&v|skin_ids[v]!=skin_ids[quad[0]]||skin_weights[v]!=skin_weights[quad[0]]){
                 return Err("E_EXPORT: decoded diagonal no longer has uniform original skin incidence".into());
@@ -193,7 +201,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedFiniteNondegenerateBindSpaceMorphPoses":finite_poses,
         "actualDecodedContinuousBindSpaceMorphSpans":curve_spans,"actualDecodedProtectedStepMorphHolds":step_holds,
         "actualDecodedDirectedBindSpaceMorphSubdivisionCells":morph_cells,
-        "scope":"actual default, signed finite bind-space samples and actual retained bind-space morph tracks; no joint-skin path nondegeneracy claim"}),domains))
+        "actualDecodedCommonAffineLinearSkinDomains":common_skins,
+        "scope":"actual default, finite and tracked bind-space morphs; exact common-affine skin only for independently verified co-driven joint domains"}),domains))
 }
 
 #[cfg(test)]
@@ -211,18 +220,18 @@ mod fixtures{
             "originalVertexAncestry":part["sourceVertexWeights"],"originalTopologyVertices":part["topologyVertices"]}]});
         let mut decoded=part.clone();decoded["texcoords"]=json!({"0":part["uv"]});decoded["colors"]=json!({});
         let requirements=json!({"components":[{"component":"panel"}]});
-        let result=observe(&envelope,&part,&decoded,&requirements,None,&[],&[],&mut b,&c).unwrap();
+        let result=observe(&envelope,&part,&decoded,&requirements,None,None,&[],&[],&mut b,&c).unwrap();
         assert_eq!(result.0["actualDecodedDiagonalDomains"],1);
         decoded["morphTargets"][0]["positions"][3][2]=json!(0.375);
-        assert!(observe(&envelope,&part,&decoded,&requirements,None,&[],&[],&mut b,&c).is_err());
+        assert!(observe(&envelope,&part,&decoded,&requirements,None,None,&[],&[],&mut b,&c).is_err());
         // Consistent forged native and decoded coefficient values are still
         // not an affine field on the actual original quadrilateral.
         part["morphTargets"][0]["positions"][3][2]=json!(0.375);
-        assert!(observe(&envelope,&part,&decoded,&requirements,None,&[],&[],&mut b,&c).is_err());
+        assert!(observe(&envelope,&part,&decoded,&requirements,None,None,&[],&[],&mut b,&c).is_err());
         part["morphTargets"][0]["positions"][3][2]=json!(0.25);
         decoded["morphTargets"][0]["positions"][3][2]=json!(0.25);
         decoded["vertices"][3][2]=json!(0.00001);
-        assert!(observe(&envelope,&part,&decoded,&requirements,None,&[],&[],&mut b,&c).is_err());
+        assert!(observe(&envelope,&part,&decoded,&requirements,None,None,&[],&[],&mut b,&c).is_err());
     }
     #[test]
     fn actual_binary32_projection_of_diagonal_coefficients_cannot_hide_default_morph_collapse(){
@@ -240,7 +249,7 @@ mod fixtures{
         decoded["morphTargets"][0]["positions"][1][0]=json!(f64::from(coefficient as f32));
         decoded["morphTargets"][0]["positions"][2][0]=json!(f64::from(coefficient as f32));
         let requirements=json!({"components":[{"component":"panel"}]});
-        let error=observe(&envelope,&part,&decoded,&requirements,None,&[],&[],&mut b,&c).unwrap_err();
+        let error=observe(&envelope,&part,&decoded,&requirements,None,None,&[],&[],&mut b,&c).unwrap_err();
         assert!(error.to_string().contains("collapsed or rank"));
     }
 }
