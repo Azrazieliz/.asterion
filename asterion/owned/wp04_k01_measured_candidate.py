@@ -31,7 +31,7 @@ class PreparedMeasuredCharacter:
     prepared: dict
 
 
-def prepare_measured_character(provider,materializer,item,context,*,fit_roots,heldout_roots,options,maximum_signed_bytes,budget,phase_grants):
+def prepare_measured_character(provider,materializer,item,context,*,fit_roots,heldout_roots,heldout_raw_sha256,options,maximum_signed_bytes,budget,phase_grants):
     """Run existing ordinary E09 reconstruction and native private writer only in the later phase."""
     if not {"product_execution","independent_evaluation","private_fixture_construction"}<=set(phase_grants):
         raise OwnedFault("execution_not_authorized","Measured K01 future ordinary source construction and private-file signing need separate grants")
@@ -42,13 +42,14 @@ def prepare_measured_character(provider,materializer,item,context,*,fit_roots,he
         fail("normal E09 native provider and a new private staged measured Character are required")
     original=set(fit_roots)
     withheld=set(heldout_roots)
-    if (len(original)<2 or len(withheld)<2 or any(not _sha(v) for v in original|withheld) or original&withheld
-            or withheld.intersection(item.evidence_roots)):
+    protected_octets=set(heldout_raw_sha256)
+    if (len(original)<2 or len(withheld)<2 or len(protected_octets)<4 or any(not _sha(v) for v in original|withheld|protected_octets)
+            or original&(withheld|protected_octets) or (withheld|protected_octets).intersection(item.evidence_roots)):
         fail("actual calibration originals and protected independent consumer originals must be disjoint")
     if (not isinstance(options,dict) or not options.get("trustedKeys")
             or any(options.get(k) for k in ("edit","construct","publication","inspectUntrusted","signingKeyFile"))):
         fail("new K01 must be independently reopened as ordinary immutable read-only source")
-    candidate=provider.construct(item,context,budget,withheld_evidence=frozenset(withheld))
+    candidate=provider.construct(item,context,budget,withheld_evidence=frozenset(withheld|protected_octets))
     native=candidate["native"]
     reconstruction=native["construction"]["reconstruction"]
     fit=reconstruction["fittedKnowledge"].get(METRIC_FIT)
@@ -62,8 +63,15 @@ def prepare_measured_character(provider,materializer,item,context,*,fit_roots,he
             or not _sha(record.get("bindingGeometryDigest")) or not _sha(record.get("actualRigCatalogDigest"))):
         fail("unseen but unmeasured face/body evidence cannot stand in for a mounted measured rig/material closure")
     scope=set(fit.get("sourceScope",{}).get("sourceRoots",()))
-    if not original<=scope or scope&withheld or not scope<=set(item.evidence_roots):
-        fail("actual E09 learned candidate changed the calibrated authority/evaluation partitions")
+    ids=set()
+    acquired_octets=set()
+    for source in native["evidence"]:
+        budget.charge(work=64)
+        ids.update([source["root"],*((source.get("provenance") or {}).get("sources",()))])
+        acquired_octets.add(source["sha256"])
+    if (not original<=scope or not scope<=ids or not acquired_octets or any(not _sha(v) for v in acquired_octets)
+            or (ids|acquired_octets)&(withheld|protected_octets)):
+        fail("actual E09 learned candidate changed the calibrated authority/evaluation partitions or reused original bytes")
     mechanism_ops=native["operations"]
     if (METRIC_SCENE_OPERATION not in mechanism_ops or not _sha(candidate.get("providerRevision"))
             or not candidate.get("fitMechanism") or not str(candidate.get("fitOperation","")).startswith("reconstruct/native/K01/")):
@@ -131,7 +139,8 @@ def prepare_measured_character(provider,materializer,item,context,*,fit_roots,he
               "creatorNamespace":context.backend.namespace,"creatorRevision":candidate["providerRevision"],
               "fitOperation":candidate["fitOperation"],"fitMechanism":candidate["fitMechanism"],
               "fitEnvelopeDigest":observed_fingerprint(fit,budget),"fitValueDigest":observed_fingerprint(measured,budget),"mount":mount,
-              "sourceRoots":sorted(scope),"originalHeldOutRoots":sorted(withheld),**readers}
+              "sourceRoots":sorted(scope),"fittedOriginalSha256":sorted(acquired_octets),"originalHeldOutRoots":sorted(withheld),
+              "originalHeldOutSha256":sorted(protected_octets),**readers}
     return PreparedMeasuredCharacter(ExperimentFile(path,signed["namespace"],signed["revision"],"K01",dict(options)),enrollment,staged)
 
 

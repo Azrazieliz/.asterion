@@ -53,16 +53,16 @@ def _build(binding):
         fail("the exact source preparation and original conventional qualification must enroll together")
     enrolled,sources,attachments,request,observed=(binding[k] for k in ("enrollment","sources","attachments","requests","observation"))
     if (not isinstance(enrolled,dict) or set(enrolled)!=set(PINS)|{"object","candidateSha256","creatorNamespace","creatorRevision",
-            "fitOperation","fitMechanism","fitEnvelopeDigest","fitValueDigest","mount","sourceRoots","originalHeldOutRoots","readerMechanism","fitReaderMechanism"}
+            "fitOperation","fitMechanism","fitEnvelopeDigest","fitValueDigest","mount","sourceRoots","originalHeldOutRoots","fittedOriginalSha256","originalHeldOutSha256","readerMechanism","fitReaderMechanism"}
             or not all(_sha(enrolled[k]) for k in (*PINS[1:],"fitEnvelopeDigest","fitValueDigest","creatorRevision","candidateSha256"))
             or not str(enrolled["fitOperation"]).startswith("reconstruct/native/K01/")
             or not _owned(enrolled["fitMechanism"],enrolled["creatorNamespace"]) or not _owned(enrolled["object"],enrolled["namespace"])):
         fail("an actual independently prepared newly signed E09 K01 candidate is required")
-    for role in ("sourceRoots","originalHeldOutRoots"):
+    for role in ("sourceRoots","originalHeldOutRoots","fittedOriginalSha256","originalHeldOutSha256"):
         if (not isinstance(enrolled[role],list) or len(enrolled[role])<2 or not all(map(_sha,enrolled[role]))
                 or len(set(enrolled[role]))!=len(enrolled[role])):
             fail("actual distinct fitted and retained held-out original evidence must be frozen")
-    if set(enrolled["sourceRoots"])&set(enrolled["originalHeldOutRoots"]):
+    if (set(enrolled["sourceRoots"]+enrolled["fittedOriginalSha256"])&set(enrolled["originalHeldOutRoots"]+enrolled["originalHeldOutSha256"])):
         fail("independent conventional acceptance cannot reuse E09 acquisition originals")
     mount=enrolled["mount"]
     if (not isinstance(mount,dict) or set(mount)!={"object","schema","operation","candidateDigest","bindingGeometryDigest","rigCatalogDigest","requiresExactClippedRevision"}
@@ -149,6 +149,7 @@ def _build(binding):
             original=sources["original"]
             if (not isinstance(item,dict) or set(item)!=all_fields or not _sha(item["sha256"]) or item["sha256"] in seen
                     or item["evidenceRoot"] not in enrolled["originalHeldOutRoots"] or item["evidenceRoot"] in enrolled["sourceRoots"]
+                    or item["sha256"] in enrolled["fittedOriginalSha256"]
                     or any(not _owned(item[k],original["namespace"]) for k in ("object","resource"))
                     or any(not _bounded(item[k]) for k in ("maximumBytes","maximumPixels"))):
                 fail("the exact distinct signed held-out media and raw artifact authority are independently required")
@@ -171,7 +172,7 @@ def _build(binding):
                 readers[key]={"mediaTypes":["image/png"],"maximumBytes":item["maximumBytes"],"maximumPixels":item["maximumPixels"],"maximumFrames":1}
             steps.append({"id":key,"kind":"request","file":"original","request":{"method":"nativeQuery","operation":"get","kind":"objects","id":item["object"],"limit":1},
                 "artifacts":[{"id":key,"pointer":"/records/0/payload"}]})
-    if 0 not in phase_to_marker_count or len(set(phase_to_marker_count.values()))!=1 or roots!=set(enrolled["originalHeldOutRoots"]):
+    if 0 not in phase_to_marker_count or len(set(phase_to_marker_count.values()))!=1 or roots!=set(enrolled["originalHeldOutRoots"]) or seen!=set(enrolled["originalHeldOutSha256"]):
         fail("exact original evidence group or independent physical optical marker clock changed")
     return {"wp04Qualification":SCHEMA,"wp04MeasuredK01Reuse":deepcopy(binding),
             "experiments":{"candidate":{"schema":"asterion.native-experiment/1","immutableReceivers":sorted(DEFAULT_SOURCES),

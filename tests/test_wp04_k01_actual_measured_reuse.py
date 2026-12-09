@@ -50,8 +50,10 @@ def test_future_actual_measured_k01_E09_signed_stage_then_ordinary_consumers():
             publication={**case["privatePublication"],"namespace":item.authority,
                          "path":str(scratch/"not-published.asterion"),"stagingPath":str(scratch/"measured.asterion")}
             materializer=OwnedNeutralMaterializer(library,publication,None,budget=budget)
+            originals=case["trialBinding"]["observation"]
+            heldout_bytes=[row["sha256"] for row in (*originals["depthOriginals"],*originals["opticalOriginals"])]
             prepared=prepare_measured_character(provider,materializer,item,context,fit_roots=case["fitCaptureEvidenceRoots"],
-                heldout_roots=case["heldOutConsumerEvidenceRoots"],options=case["readOnlyK01Options"],
+                heldout_roots=case["heldOutConsumerEvidenceRoots"],heldout_raw_sha256=heldout_bytes,options=case["readOnlyK01Options"],
                 maximum_signed_bytes=case["maximumSignedBytes"],budget=budget,phase_grants=grants)
         assert prepared.prepared["candidate"]["published"] is False
         assert not (scratch/"not-published.asterion").exists()
@@ -105,3 +107,15 @@ def test_future_actual_measured_k01_E09_signed_stage_then_ordinary_consumers():
                     for assignment in row["instruments"].values():
                         answer=instruments[assignment["identity"]].measure(native_task,None,observed,budget)
                         assert answer["verdict"]=="true" and answer["receipt"]
+
+
+def test_portable_provider_uses_actual_matched_K01_and_K06_fit_enrollments(tmp_path):
+    authority={"executionAuthorized":True,"constructionGrant":True}
+    for derivative in ("K01","K06"):
+        chosen=NativeConstructionProvider(derivative,"construct/file/"+derivative+"/ordinary",None,tmp_path,
+            maximum_chunk_bytes=1,authority=authority,reconstruction_operation="reconstruct/native/"+derivative+"/ordinary")
+        assert chosen.reconstruction_operation.endswith("/"+derivative+"/ordinary")
+    for wrong in ("reconstruct/native/K06/ordinary","reconstruct/native/K01/different","reconstruct/native/K01/ordinary/other"):
+        with pytest.raises(OwnedFault,match="same actual E09 derivative enrollment"):
+            NativeConstructionProvider("K01","construct/file/K01/ordinary",None,tmp_path,maximum_chunk_bytes=1,
+                                       authority=authority,reconstruction_operation=wrong)
