@@ -445,6 +445,8 @@ def mechanical_schema(limits):
         "maximumCumulativeEnergyResidualJoules":positive,"maximumLocalDimensionlessLawResidual":positive,
     })
     material_digest={"type":"string","minLength":64,"maxLength":64}
+    env_pressure["properties"]["initialDiaphragmVelocityEvidence"]=arr(object_schema({
+        "component":label,"captureSha256":material_digest}),limits.get("surface_components",limits["coordinates"]),1)
     env_pressure["properties"]["passiveInteriorScreens"]=arr(object_schema({
         "schema":{"const":"asterion.native-calibrated-acoustic-screen/1"},
         "component":label,"lowerCell":integer_,"axis":{**integer_,"maximum":2},

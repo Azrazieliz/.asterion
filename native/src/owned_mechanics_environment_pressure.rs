@@ -14,6 +14,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 use continuity::{Circuits,Transport};
 #[path="owned_mechanics_environment_wide_plate.rs"]mod wide_plate;
 use wide_plate::Patch;
+#[path="owned_mechanics_environment_initial_phase.rs"]mod initial_phase;
 pub(super) const SCHEMA:&str="asterion.native-small-signal-environment-pressure/1";
 const FRONTIER:&str="asterion.native-liquid-window-frontier/2";
 fn e(x:f64)->Range{Range::exact(x)}
@@ -69,7 +70,7 @@ const REPLAY:&str="asterion.native-acoustic-diaphragm-midpoint-replay/1";
 struct Replay{max_segments:usize,position:f64,speed:f64}
 struct Plan<'a>{
     cells:Vec<Cell>,faces:Vec<Face>,outlets:Vec<Boundary>,panels:Vec<Panel<'a>>,sources:Vec<Port>,
-    screens:Vec<impedance::Screen<'a>>,circuits:Circuits,volume:f64,limits:Limits,replay:Option<Replay>,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,
+    screens:Vec<impedance::Screen<'a>>,circuits:Circuits,volume:f64,limits:Limits,replay:Option<Replay>,times:&'a[Value],collision:&'a Value,rest:Vec<f64>,initial:State,initial_motion:Value,
 }
 impl Replay{
     fn read(trajectory:&Value,auth:&Value)->Result<Option<Self>>{
@@ -196,7 +197,8 @@ impl<'a> Plan<'a>{
             return Err("E_PERMISSION: authored source cannot substitute pressure recovery state".into());
         }
         if value["schema"]!=SCHEMA||auth["schema"]!=SCHEMA||
-            value.as_object().is_none_or(|r|r.len()!=14+r.contains_key("passiveInteriorScreens") as usize)||
+            value.as_object().is_none_or(|r|r.len()!=14+r.contains_key("passiveInteriorScreens") as usize+
+                r.contains_key("initialDiaphragmVelocityEvidence") as usize)||
             source["periodic"]!=false||
             source["collidingNativeSurface"]!=true||program["continuous"].is_null()||program["collision"].is_null()||
             (!clipped.is_null()&&!clipped.as_array().is_some_and(Vec::is_empty)){
@@ -283,9 +285,9 @@ impl<'a> Plan<'a>{
         let rest=super::super::vector(&source["initial"]["coordinates"],dimension,b)?;
         let initial_velocity=super::super::vector(&source["initial"]["velocity"],dimension,b)?;
         let collision=&source["collisionGeometry"];
-        if bindings.len()!=dimension||source["bindings"]!=collision["sourceBindings"]||initial_velocity.iter().any(|v|*v!=0.)||
+        if bindings.len()!=dimension||source["bindings"]!=collision["sourceBindings"]||
             array(&source["initial"]["multipliers"])?.len()!=0{
-            return Err("E_BINDING: independent original still geometry and complete direct pressure body coordinate identities".into());
+            return Err("E_BINDING: independent reference geometry and complete direct pressure body coordinates".into());
         }
         let areas=PanelDomain{dim,n,origin,spacing,area};
         let mut panels=Vec::new();let mut names=BTreeSet::new();
@@ -429,9 +431,10 @@ impl<'a> Plan<'a>{
             faces.push(face);
         }}
         let source_speed=super::super::vector(&value["initialInteriorFaceVelocityMetresPerSecond"],faces.len(),b)?;
-        let initial=State{press,speed:source_speed,panels:vec![[0.;2];panels.len()]};
+        let (panel_phase,initial_motion)=initial_phase::bind(value,&auth["initialDiaphragmMotionPolicy"],&panels,&initial_velocity,b,c)?;
+        let initial=State{press,speed:source_speed,panels:panel_phase};
         let circuits=Circuits::read(cells.len(),&faces,b,c)?;
-        let plan=Self{cells,faces,outlets,panels,sources,screens,circuits,volume,limits,replay,times,collision,rest,initial};
+        let plan=Self{cells,faces,outlets,panels,sources,screens,circuits,volume,limits,replay,times,collision,rest,initial,initial_motion};
         plan.check(&plan.initial,b,c)?;Ok(plan)
     }
     fn check(&self,s:&State,b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -1010,6 +1013,7 @@ fn conservation(p:&Plan<'_>,s:&State,proof:Ledger,transport:&Transport,frames:Ve
         "initialEnergyJoules":row(p.energy(&p.initial,b,c)?),"verifiedTerminalEnergyJoules":row(p.energy(s,b,c)?),
         "mechanicalEnergy":proof.wire(p),"fluidContinuity":continuity,"exactSourceClock":&p.times[..=frames.len()],"frames":frames,
         "scope":"linear heterogeneous compressible pressure exchange; verified perturbation work, not nonlinear flow or pressure-wave visual raster equivalence"});
+    if !p.initial_motion.is_null(){observation["originalInitialPressureBoundaryMotion"]=super::super::copy(&p.initial_motion,b,c)?;}
     let rigid=p.rigid_topology(b,c)?;
     if !rigid.is_null(){observation["originalRigidPressureApertures"]=rigid;}
     let topology=p.interior_topology(b,c)?;
@@ -1054,6 +1058,7 @@ pub(super) fn stage(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Re
         let frames=array(&retained["frames"])?;
         if !(1..p.times.len()-1).contains(&i)||prior["schema"]!=FRONTIER||prior["planDigest"]!=identity||
             retained["environmentPressureSchema"]!=SCHEMA||prior["clock"]!=p.times[i]||
+            retained["originalInitialPressureBoundaryMotion"]!=p.initial_motion||
             retained["originalRigidPressureApertures"]!=p.rigid_topology(b,c)?||
             retained["reciprocalInteriorDiaphragms"]!=p.interior_topology(b,c)?||
             retained["tensionedMembraneTopology"]!=p.membrane_topology(b,c)?||
@@ -1261,6 +1266,56 @@ mod authored_fixtures{
         let mut lifted=input.clone();
         lifted["initial"]["coordinates"][12]=json!(2.0001);
         assert!(crate::owned_mechanics::execute(&program,&lifted,&mut b,&c).is_err());
+    }
+    #[test]
+    fn captured_moving_original_aperture_itself_excites_a_quiet_pressure_field_through_recovery(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let mut input=source();let mut program=grant();
+        let pin="0123456789abcdef".repeat(4);
+        input["channel"]["cells"][0]["initialPressurePascals"]=json!(0.);
+        input["channel"]["absorbingExteriorFaces"]=json!([]);
+        input["channel"]["volumeFlowSources"]=json!([]);
+        for lane in [0,3,6,9]{input["initial"]["velocity"][lane]=json!(0.01);}
+        input["channel"]["initialDiaphragmVelocityEvidence"]=json!([{"component":"membrane","captureSha256":pin}]);
+        input["trajectory"]["interpolation"]=json!("cubic-hermite");
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("conserved-liquid-channel");
+        program["fluid"]["environmentPressurePolicy"]["midpointReplayPolicy"]=json!({"schema":REPLAY,"maximumSegments":32,
+            "maximumMidpointPositionDefectMetres":1e-12,"maximumMidpointSpeedDefectMetresPerSecond":1e-10});
+        assert!(crate::owned_mechanics::execute(&program,&input,&mut b,&c).is_err());
+        program["fluid"]["environmentPressurePolicy"]["initialDiaphragmMotionPolicy"]=json!({
+            "schema":"asterion.source-metered-pressure-boundary-velocity/1","maximumObservations":1,"maximumUncertaintyMetresPerSecond":0.0001,
+            "observations":[{"component":"membrane","captureSha256":pin,"time":{"numerator":0,"denominator":1},
+            "observedOutwardNormalVelocityMetresPerSecond":0.01001,"uncertaintyMetresPerSecond":0.00002}]});
+        let direct=crate::owned_mechanics::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(direct["initial"],input["initial"]);
+        let last=&direct["conservation"]["frames"][1]["pressureState"]["cellPressurePascals"];
+        assert!(real(&last[0]).unwrap()<0.&&real(&last[1]).unwrap()<0.);
+        let initial=&direct["conservation"]["initialEnergyJoules"];
+        let work=0.5*0.01f64.powi(2);
+        assert!(real(&initial[0]).unwrap()<=work&&work<=real(&initial[1]).unwrap());
+        assert_eq!(direct["conservation"]["mechanicalEnergy"]["signedVolumeFlowSourceWorkJoules"],json!([0.,0.]));
+        let receipt=&direct["conservation"]["originalInitialPressureBoundaryMotion"]["observations"][0];
+        assert_eq!(receipt["captureSha256"],pin);
+        assert_eq!(receipt["consumedOutwardNormalVelocityMetresPerSecond"],0.01);
+        assert_eq!(receipt["rawMediaDecodedByPressureKernel"],false);
+        let mut unowned=input.clone();unowned["initial"]["velocity"][1]=json!(0.01);
+        let mut one_lane=input.clone();one_lane["initial"]["velocity"][9]=json!(0.00999);
+        let mut wrong_pin=input.clone();wrong_pin["channel"]["initialDiaphragmVelocityEvidence"][0]["captureSha256"]=json!("1".repeat(64));
+        let mut wrong_meter=input.clone();
+        for lane in [0,3,6,9]{wrong_meter["initial"]["velocity"][lane]=json!(0.03);}
+        for bad in [unowned,one_lane,wrong_pin,wrong_meter]{
+            assert!(crate::owned_mechanics::execute(&program,&bad,&mut b,&c).is_err());
+        }
+
+        program["operation"]=json!("conserved-liquid-channel-stage");
+        let first=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":null}),&mut b,&c).unwrap();
+        let last=crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":first["frontier"]}),&mut b,&c).unwrap();
+        assert_eq!(last["frame"],direct["frames"][1]);assert_eq!(last["conservation"],direct["conservation"]);
+        let mut corrupt=first["frontier"].clone();
+        corrupt["conservation"]["originalInitialPressureBoundaryMotion"]["observations"][0]["consumedOutwardNormalVelocityMetresPerSecond"]=json!(0.);
+        assert!(crate::owned_mechanics::execute(&program,&json!({"source":input,"frontier":corrupt}),&mut b,&c).is_err());
     }
     #[test]
     fn original_midpoint_half_keys_replay_actual_pressure_tangents_before_and_after_resume(){
