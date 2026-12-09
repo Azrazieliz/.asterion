@@ -133,6 +133,41 @@ def validate_hybrid_pattern(shooting):
         fail("invalid_motion_dynamics", "Hybrid candidate discovery needs actual separately signed phase and work bounds")
 
 
+def validate_harmonic_phase_seed(shooting):
+    value=shooting.get("linearHarmonicSeed")
+    if value is None:
+        return
+    fields={"schema","coordinateProfiles","maximumTerms","minimumResponseMagnitudeNewtonsPerMetre","maximumScaledSeedDisplacement"}
+    if (not isinstance(value,dict) or set(value)!=fields or value["schema"]!="asterion.native-linear-harmonic-phase-seed/1"
+            or shooting.get("deriveElasticAffineOrbitSeed") is True or shooting.get("hybridPattern") is not None
+            or type(value["maximumTerms"]) is not int or value["maximumTerms"]<1
+            or any(finite(value[key])<=0 for key in ("minimumResponseMagnitudeNewtonsPerMetre","maximumScaledSeedDisplacement"))
+            or not isinstance(value["coordinateProfiles"],list) or not value["coordinateProfiles"]):
+        fail("invalid_motion_dynamics","Harmonic phase preconditioning needs a separately pinned mechanical seed profile")
+    coordinates=set()
+    terms=0
+    for row in value["coordinateProfiles"]:
+        expected={"coordinate","massKilograms","stiffnessNewtonsPerMetre","viscousDampingNewtonSecondsPerMetre","meanPositionMetres","harmonics"}
+        if (not isinstance(row,dict) or set(row)!=expected or type(row["coordinate"]) is not int or row["coordinate"]<0
+                or row["coordinate"] in coordinates or not isinstance(row["harmonics"],list) or not row["harmonics"]
+                or finite(row["massKilograms"])<=0 or finite(row["stiffnessNewtonsPerMetre"])<=0
+                or finite(row["viscousDampingNewtonSecondsPerMetre"])<0):
+            fail("invalid_motion_dynamics","Resolve an actual positive-mass harmonic coordinate and unique force harmonics")
+        coordinates.add(row["coordinate"])
+        finite(row["meanPositionMetres"])
+        terms+=len(row["harmonics"])
+        cycles=set()
+        for term in row["harmonics"]:
+            if (not isinstance(term,dict) or set(term)!={"cyclesPerSourcePeriod","cosineForceNewtons","sineForceNewtons"}
+                    or type(term["cyclesPerSourcePeriod"]) is not int or not 1<=term["cyclesPerSourcePeriod"]<=2**53
+                    or term["cyclesPerSourcePeriod"] in cycles):
+                fail("invalid_motion_dynamics","Each harmonic needs an exact cycle count and signed force amplitudes")
+            cycles.add(term["cyclesPerSourcePeriod"])
+            finite(term["cosineForceNewtons"]);finite(term["sineForceNewtons"])
+    if terms>value["maximumTerms"]:
+        fail("invalid_motion_dynamics","Actual harmonic phase profile exceeds its declared term grant")
+
+
 def mechanics_program(policy):
     """Retain the Motion file's actual integration and shooting policy."""
     if not isinstance(policy, dict):
@@ -154,6 +189,7 @@ def mechanics_program(policy):
             if finite(values[field]) <= 0:
                 fail("invalid_motion_dynamics", "Coupled mechanics needs its explicit numerical scale", field=section + "." + field)
     validate_hybrid_pattern(result["shooting"])
+    validate_harmonic_phase_seed(result["shooting"])
     trial_step_grant = result["shooting"].get("maximumTrialStepsPerStage")
     if trial_step_grant is not None and (type(trial_step_grant) is not int or trial_step_grant <= 0):
         fail("invalid_motion_dynamics", "A journaled trial stage needs a positive solver-step grant",

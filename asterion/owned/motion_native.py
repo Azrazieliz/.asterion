@@ -453,9 +453,10 @@ def spatial_motion_program(namespace,plan,operations):
         raise OwnedFault("invalid_resource_profile","Spatial animation requires its explicit bounded owned correction policy")
     if not isinstance(profile["mechanics"].get("continuous"),dict) or not isinstance(profile["mechanics"].get("collision"),dict):
         raise OwnedFault("incomplete_plan","Spatial output requires its actual continuous path and complete-boundary collision verification policies")
-    from ..knowledge_motion import validate_contact_isolation, validate_hybrid_pattern
+    from ..knowledge_motion import validate_contact_isolation, validate_hybrid_pattern, validate_harmonic_phase_seed
     validate_contact_isolation(profile["mechanics"]["continuous"])
     validate_hybrid_pattern(profile["mechanics"].get("shooting", {}))
+    validate_harmonic_phase_seed(profile["mechanics"].get("shooting", {}))
     from .production_native import resource_functions
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
         **imported_geometry_functions(namespace,plan,entries),

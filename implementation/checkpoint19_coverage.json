@@ -21368,7 +21368,12 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "4285952a8e605708dc75c793ad777791efc57e57",
+      "current_verified_checkpoint_before_source_update": "e6dd17191a2b378ebedc079a1de9f513aea24f15",
+      "rank_limited_native_character_skin_binding": "12229350f0c1863e521bca2de43b4a59eb3e55a0",
+      "pinned_component_joint_universe_induction": "4cbb0c6d670f9df58f2f6e3a2008689b011d49df",
+      "actual_native_liquid_material_source_incidence": "8b1dcf30bbdcf6cd3cb4c46e55961853dfbade3d",
+      "independent_d24_generated_ribbon_decoded_pixel_rebind": "e6dd17191a2b378ebedc079a1de9f513aea24f15",
+      "actual_native_harmonic_periodic_initial_candidate": "D10 authored harmonic response seeds the complete existing periodic solve with the true clock and metric coordinate. Its separate actual final solver replay remains mandatory.",
       "native_adjacent_window_motion_consistency": "4285952a8e605708dc75c793ad777791efc57e57",
       "actual_measured_character_influence_count_is_rank_limited": "Full signed native weight domains in provisional fitting, exact source alternatives and independent heldout verification. Resolved support rank and native resource admission replace the four-weight storage assumption.",
       "independent_coupled_character_palette_exclusion": "23ef4518e94d3ea7726e2e4b8fd396ec01c26277",
@@ -21480,6 +21485,7 @@
       "native/src/owned_mechanics_thickness_support.rs",
       "native/src/owned_mechanics_manifold.rs",
       "native/src/owned_mechanics_shooting_journal.rs",
+      "native/src/owned_mechanics_harmonic_seed.rs",
       "native/src/owned_codec_mechanical_axis_glb.rs",
       "native/src/owned_codec_mechanical_log_glb.rs",
       "asterion/owned/artwork_motion_placement_native.py",

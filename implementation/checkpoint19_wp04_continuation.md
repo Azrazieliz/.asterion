@@ -4263,3 +4263,14 @@ Each compact witness now also retains its actual native generator
 sample, relevant appearance factors and real underlying source choice.
 The D24 fixture independently converts and composites that sample,
 then reads the matching pixel from both separately decoded exports.
+
+### Native D10 harmonic preconditioning for actual periodic shooting
+
+A separately signed mechanical scope can now start the existing
+native periodic solver at an independently calculated steady harmonic
+phase on its exact source clock. It solves the actual mass, stiffness
+and viscous force phase response; resonant or out-of-grant candidates
+revert to the ordinary input. It cannot alter the active equations
+or authorize any seam. The actual shooting, original collision,
+constraint checks and final replay remain binding. The authored
+D10 fixture checks the analytic 6-second garment initial phase.

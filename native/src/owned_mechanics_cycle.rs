@@ -324,6 +324,14 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         }
         initial.copy_from_slice(&candidate);
     }
+    if let Some(seed)=settings.get("linearHarmonicSeed"){
+        if hybrid||!windings.is_empty()||clocks.is_none(){
+            return Err("E_SCOPE: measured harmonic preconditioning needs the exact Euclidean nonhybrid source cycle".into());
+        }
+        if !staged||inputs["frontier"].is_null(){
+            super::harmonic_seed::propose(seed,steps,&fixed_values,&scale,&mut initial,b,c)?;
+        }
+    }
     b.charge(u64::try_from(fixed_values.len())?.checked_mul(u64::from(usize::BITS))
         .ok_or("E_LIMIT: actual signed phase gauge ordering")?,c)?;
     fixed_values.sort_unstable_by_key(|row|row.0);

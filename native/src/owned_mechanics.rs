@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_expression.rs"]mod expression;
 #[path="owned_mechanics_metric.rs"]mod metric;
 #[path="owned_mechanics_step.rs"]mod integration;
+#[path="owned_mechanics_harmonic_seed.rs"]mod harmonic_seed;
 #[path="owned_mechanics_cycle.rs"]mod cycle;
 #[path="owned_mechanics_interval.rs"]pub(crate) mod interval;
 #[path="owned_mechanics_continuous.rs"]mod continuous;
