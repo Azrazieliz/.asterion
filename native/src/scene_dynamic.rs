@@ -738,10 +738,10 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
 
 #[cfg(test)]
 pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>)->Result<Asset>{
-    evaluate_observed_optics(asset,view,budget,c,observed,None,&mut None)
+    evaluate_observed_optics(asset,view,budget,c,observed,None,&mut None,&mut [])
 }
 pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,observed:&Cell<u64>,
-    authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>)->Result<Asset>{
+    authored_camera:Option<(usize,usize)>,authored_camera_state:&mut Option<(M4,Option<f32>)>,authored_lights:&mut[(usize,M4)])->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
     let admit=|amount:u64|->Result<()>{
         check(c)?;observed.set(observed.get().checked_add(amount).filter(|n|*n<=budget.fragment_work)
@@ -769,6 +769,10 @@ pub(super) fn evaluate_observed_optics(asset:&Asset,view:&NativeView,budget:&Ren
     admit(node_work.checked_add(channel_work).and_then(|n|n.checked_add(sample_work))
         .and_then(|n|n.checked_add(metadata.div_ceil(16))).ok_or("E_LIMIT: posed scene initialization work")?)?;
     let(nodes,world)=rig.pose(view,c)?;
+    for (node,state) in authored_lights{
+        admit(128)?;
+        *state=*world.get(*node).ok_or("E_BINDING: original active light is absent from evaluated scene hierarchy")?;
+    }
     if let Some((node,camera))=authored_camera{
         admit(128)?;
         let lens=animation.and_then(|clip|clip.portable_material.as_ref().map(|track|(clip,track)))

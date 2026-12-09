@@ -8,6 +8,7 @@ use serde_json::{json,Value};
 mod spatial_style_projection;
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
 #[path="scene_gltf_authored_camera.rs"]mod authored_camera;
+#[path="scene_gltf_authored_lights.rs"]mod authored_lights;
 #[path="scene_dynamic.rs"]mod dynamic;
 #[path="scene_component_pose.rs"]pub(crate) mod component_pose;
 #[path="scene_native.rs"]mod native;
@@ -44,8 +45,8 @@ pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],
         let index=usize::try_from(index.as_u64().ok_or("E_TYPE: actual editable GLB scene index")?)?;
         Some(typed.scenes().nth(index).ok_or("E_BINDING: explicitly selected editable GLB scene is absent")?)
     }else{typed.default_scene().or_else(||if typed.scenes().len()==1{typed.scenes().next()}else{None})};
-    let view=if let Some(scene)=scene{
-        let scene=scene.index();
+    let view=if let Some(active)=scene{
+        let scene=active.index();
         let pointer_tracks=if let Some(admission)=&admitted{portable_material::inspection(admission,&typed,bin,scene,b,c)?}else{Value::Null};
         let camera=if json_bytes.windows(crate::owned_codec::view_camera_glb::NAME.len())
             .any(|v|v==crate::owned_codec::view_camera_glb::NAME.as_bytes()){
@@ -57,22 +58,26 @@ pub(crate) fn reopen_editable_glb_document(raw:&[u8],json_bytes:&[u8],bin:&[u8],
             b.reserve(estimate)?;b.charge(estimate.div_ceil(4),c)?;
             crate::owned_codec::view_camera_glb::read_scene_camera(&original,raw,scene,c)?
         }else{None};
-        let light=if typed.extensions_used().any(|ext|ext=="KHR_lights_punctual"){
+        let uses_lights=typed.extensions_used().any(|ext|ext=="KHR_lights_punctual");
+        let signed_lights=uses_lights&&(authored_lights::signed_directional(&original,scene)||
+            admitted.as_ref().is_some_and(|v|v.has_direct_light_track));
+        let light=if signed_lights{
             let keys=crate::owned_codec::timed_light_glb::declared_key_extent(&original,c)?;
             let estimate=u64::try_from(keys)?.checked_mul(1024).and_then(|n|n.checked_add(65536))
                 .ok_or("E_LIMIT: retained actual editable directional light field")?;
             b.reserve(estimate)?;b.charge(estimate.div_ceil(4),c)?;
             crate::owned_codec::direct_light_glb::read_scene_lights(&original,raw,scene,c)?
         }else{None};
+        let ordinary=if uses_lights&&!signed_lights{authored_lights::inspect(active,typed.nodes().len(),b,c)?}else{Value::Null};
         if let Some(admitted)=&admitted{
             if admitted.has_production_lens&&camera.as_ref().is_none_or(|v|v["cameraDolly"]["verticalFovDegrees"].is_null())||
                 admitted.has_direct_light_track&&light.as_ref().is_none_or(|v|v["portableTimedRadiance"].as_array().is_none_or(Vec::is_empty)){
                 return Err("E_BINDING: an actual required optical animation did not reopen from its binary accessors".into());
             }
         }
-        if !pointer_tracks.is_null()||camera.is_some()||light.is_some(){
+        if !pointer_tracks.is_null()||camera.is_some()||light.is_some()||!ordinary.is_null(){
             json!({"schema":"asterion.portable-authored-glb-appearance/1","scene":scene,
-                "materialPointerClips":pointer_tracks,"productionCamera":camera,"directionalLighting":light,
+                "materialPointerClips":pointer_tracks,"productionCamera":camera,"directionalLighting":light,"originalPunctualLights":ordinary,
                 "actualStandardAccessorsReopened":true,"originalBinaryPreserved":true})
         }else{Value::Null}
     }else if admitted.is_some(){
@@ -172,7 +177,8 @@ impl RetainedScene{
         self.vec(&value.images)?;for image in &value.images{for levels in [&image.linear,&image.srgb]{self.vec(levels)?;
             for level in levels{self.add(std::mem::size_of::<Vec<u8>>()as u64+64)?;self.vec(&level.rgba)?;}}}
         if let Some(rig)=&value.rig{self.add(64)?;self.add(rig.resident_bytes()?)?;}Ok(())}
-    fn view(&mut self,value:&NativeView)->Result<()>{if let Some(selected)=&value.selected{self.text(selected)?;}self.vec(&value.isolation)?;self.vec(&value.lighting.directional)}
+    fn view(&mut self,value:&NativeView)->Result<()>{if let Some(selected)=&value.selected{self.text(selected)?;}self.vec(&value.isolation)?;
+        self.vec(&value.lighting.directional)?;self.vec(&value.lighting.positional)}
     fn rendered(&mut self,value:&Rendered)->Result<()>{self.vec(&value.rgba)?;self.vec(&value.depth)?;self.vec(&value.ids)?;self.vec(&value.front_opacity)?;self.vec(&value.faces)}
 }
 
@@ -486,7 +492,8 @@ impl Asset{
         let (portable_lighting,portable_camera)=if punctual||camera_candidate{
             check(c)?;
             let raw_document:Value=serde_json::from_slice(&raw[20..json_end])?;
-            let lights=if punctual{
+            let lights=if punctual&&(authored_lights::signed_directional(&raw_document,scene.index())||
+                pointer.as_ref().is_some_and(|v|v.has_direct_light_track)){
                 light_curve_keys=crate::owned_codec::timed_light_glb::declared_key_extent(&raw_document,c)?;
                 let work=u64::try_from(light_curve_keys)?.checked_mul(256).ok_or("E_LIMIT: direct light decode work")?;
                 let memory=light_curve_keys.checked_mul(768).ok_or("E_LIMIT: retained direct light decode memory")?;
@@ -530,7 +537,7 @@ impl Asset{
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
-        let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();
+        let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();let mut light_nodes=Vec::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;
         while let Some((node,parent,depth))=stack.pop(){
@@ -546,6 +553,16 @@ impl Asset{
                     .ok_or("E_LIMIT: actual original optical catalogue work")?;
                 observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed optical catalogue work")?);
                 camera_nodes.push(authored_camera::catalogue(&node,camera,world));
+            }
+            if punctual&&description["portableDirectionalLighting"].is_null(){
+                if let Some(light)=node.light(){
+                    geometry_bytes=geometry_bytes.checked_add(4096+node.name().or_else(||light.name()).map_or(0,str::len))
+                        .filter(|n|*n<=budget.decoded_bytes.saturating_sub(image_bytes)).ok_or("E_LIMIT: retained original punctual light catalogue")?;
+                    geometry_work=geometry_work.checked_add(512).filter(|n|n.checked_add(image_work).is_some_and(|sum|sum<=budget.fragment_work))
+                        .ok_or("E_LIMIT: actual original light catalogue work")?;
+                    observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed light catalogue work")?);
+                    light_nodes.push(authored_lights::catalogue(&node,light,world)?);
+                }
             }
             if let Some(mesh)=node.mesh(){
                 let normal=normal_matrix(world)?;
@@ -585,6 +602,11 @@ impl Asset{
             "vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>());
         camera_nodes.sort_by_key(|camera|camera["node"].as_u64().unwrap_or(u64::MAX));
         description["authoredCameraNodes"]=Value::Array(camera_nodes);
+        light_nodes.sort_by_key(|light|light["node"].as_u64().unwrap_or(u64::MAX));
+        if !light_nodes.is_empty(){
+            description["lighting"]=json!("active original directional, point and spot lights; inverse-square and authored cone/range response");
+        }
+        description["authoredPunctualNodes"]=Value::Array(light_nodes);
         description["vertices"]=json!(total_vertices);description["triangles"]=json!(total_triangles);description["bounds"]=json!(bounds);
         description["decodedGeometryBytes"]=json!(geometry_bytes);
         description["decodedImageBytes"]=json!(image_bytes);
@@ -719,7 +741,7 @@ impl Triangle<'_>{
         if let Some(colors)=&self.geometry.colors{std::array::from_fn(|c|(0..3).map(|i|colors[self.indices[i]][c]*weights[i]).sum())}else{[1.;4]}
     }
 }
-enum LightingSample{Direct(V3),DiffuseEnvironment{shading:V3,geometric:V3},IdealMirror{outgoing:V3,geometric:V3},
+enum LightingSample{Direct(V3),Positional{direction:V3,distance:f64},DiffuseEnvironment{shading:V3,geometric:V3},IdealMirror{outgoing:V3,geometric:V3},
     RoughConductor{outgoing:V3,geometric:V3,f0:V3,roughness:f32,axes:Option<RoughAxes>}}
 fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,orthographic_outgoing:Option<V3>,
     lighting:&NativeLighting,environment:bool,mirror_surface:bool,material_preview:bool,camera_transmission:V3,native_diffuse:Option<V3>,
@@ -789,6 +811,13 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
             let visible=light_sample(world,LightingSample::Direct(*direction))?;
             for i in 0..3{irradiance[i]+=f64::from(source[i])*f64::from(visible[i])*cosine/std::f64::consts::PI;}
         }
+        for light in &lighting.positional{
+            let Some((direction,source,distance))=light.incident(world)?else{continue;};
+            let cosine=f64::from(dot(geometric,direction).clamp(0.,1.));
+            if cosine==0.{continue;}
+            let visible=light_sample(world,LightingSample::Positional{direction,distance})?;
+            for i in 0..3{irradiance[i]+=source[i]*f64::from(visible[i])*cosine/std::f64::consts::PI;}
+        }
         let mut emission=material.emissive;
         if let Some(texture)=&material.emissive_texture{
             let t=tex(texture,true);for i in 0..3{emission[i]*=t[i];}
@@ -836,30 +865,40 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
         if let Some(texture)=&material.metal_texture{let t=tex(texture,false);metallic*=t[2];roughness*=t[1];}
         metallic=metallic.clamp(0.,1.);roughness=roughness.clamp(0.04,1.);
         let world=std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].world[c]*weights[i]).sum());
-        let view=norm(sub(eye,world));let ndv=dot(normal,view).max(0.0001);
+        let view=orthographic_outgoing.unwrap_or_else(||norm(sub(eye,world)));let ndv=dot(normal,view).max(0.0001);
         let f0=std::array::from_fn::<_,3,_>(|c|material.dielectric_f0*(1.-metallic)+rgb[c]*metallic);
         let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
-        let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion);
+        let mut light=std::array::from_fn::<_,3,_>(|c|f64::from((rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion));
         if environment{
             let [a,z,q]=triangle.screen.map(|v|v.world);
             let mut outward=norm(cross(sub(z,a),sub(q,a)));
             if dot(outward,pre_bump)<0.{outward=mul(outward,-1.);}
             let diffuse=light_sample(world,LightingSample::DiffuseEnvironment{shading:normal,geometric:outward})?;
-            for k in 0..3{light[k]+=diffuse[k]*rgb[k]*(1.-f0[k])*(1.-metallic);}
+            for k in 0..3{light[k]+=f64::from(diffuse[k]*rgb[k]*(1.-f0[k])*(1.-metallic));}
         }
-        for (direction,radiance) in &lighting.directional{
-            let l=*direction;let ndl=dot(normal,l).max(0.);
-            if ndl==0.||*radiance==[0.;3]{continue;}
-            let transmission=light_sample(world,LightingSample::Direct(l))?;if transmission==[0.;3]{continue;}
+        let mut illuminate=|l:V3,radiance:[f64;3],source:LightingSample|->Result<()>{
+            let ndl=dot(normal,l).max(0.);
+            if ndl==0.||radiance==[0.;3]{return Ok(());}
+            let transmission=light_sample(world,source)?;if transmission==[0.;3]{return Ok(());}
             let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
             let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
             let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
             for c in 0..3{let fresnel=f0[c]+(1.-f0[c])*(1.-vdh).powi(5);
                 let diffuse=(1.-fresnel)*(1.-metallic)*rgb[c]/std::f32::consts::PI;
-                let specular=fresnel*d*g/(4.*ndl*ndv).max(1e-8);light[c]+=(diffuse+specular)*ndl*radiance[c]*transmission[c];}
+                let specular=fresnel*d*g/(4.*ndl*ndv).max(1e-8);
+                light[c]+=f64::from((diffuse+specular)*ndl)*radiance[c]*f64::from(transmission[c]);}
+            Ok(())
+        };
+        for (direction,radiance) in &lighting.directional{
+            illuminate(*direction,radiance.map(f64::from),LightingSample::Direct(*direction))?;
+        }
+        for source in &lighting.positional{
+            if let Some((direction,radiance,distance))=source.incident(world)?{
+                illuminate(direction,radiance,LightingSample::Positional{direction,distance})?;
+            }
         }
         let mut emission=material.emissive;if let Some(texture)=&material.emissive_texture{let t=tex(texture,true);for c in 0..3{emission[c]*=t[c];}}
-        for c in 0..3{let x=((f64::from(light[c])+f64::from(emission[c]))*f64::from(lighting.exposure)*f64::from(camera_transmission[c])).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
+        for c in 0..3{let x=((light[c]+f64::from(emission[c]))*f64::from(lighting.exposure)*f64::from(camera_transmission[c])).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
     }
     if material.unlit{for i in 0..3{rgb[i]*=camera_transmission[i];}}
     Ok(Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
@@ -941,21 +980,35 @@ impl NativeCamera{
     }
 }
 #[derive(Clone,Debug)]
-pub struct NativeLighting{pub ambient:[f32;3],pub hemisphere:[f32;3],pub directional:Vec<([f32;3],[f32;3])>,pub exposure:f32,pub aces:bool}
-impl Default for NativeLighting{fn default()->Self{Self{ambient:[0.1;3],hemisphere:[0.12;3],directional:vec![(norm([0.45,0.8,0.65]),[3.1,2.95,2.8]),(norm([-0.7,0.2,0.3]),[0.65,0.85,1.15])],exposure:1.,aces:true}}}
+pub struct NativeLighting{pub ambient:[f32;3],pub hemisphere:[f32;3],pub directional:Vec<([f32;3],[f32;3])>,
+    positional:Vec<authored_lights::Positional>,ordinary_authored:bool,pub exposure:f32,pub aces:bool}
+impl Default for NativeLighting{fn default()->Self{Self{ambient:[0.1;3],hemisphere:[0.12;3],directional:vec![(norm([0.45,0.8,0.65]),[3.1,2.95,2.8]),(norm([-0.7,0.2,0.3]),[0.65,0.85,1.15])],
+    positional:Vec::new(),ordinary_authored:false,exposure:1.,aces:true}}}
 impl NativeLighting{
+    fn dark()->Self{Self{ambient:[0.;3],hemisphere:[0.;3],directional:Vec::new(),positional:Vec::new(),ordinary_authored:true,exposure:1.,aces:false}}
     fn from_value(v:&Value)->Result<Self>{
         if v["shadows"]==true||v.get("environmentMap").is_some()||v.get("globalIllumination").is_some_and(|x|*x!=false&& !x.is_null()){
             return Err("E_CAPABILITY: untyped shadows, environment convolution and global illumination are not admitted by the native raster".into());
         }
+        let ordinary_authored=v["originalPunctualState"]==true;
         let mut out=Self{ambient:vector3(&v["ambient"])?,hemisphere:v.get("hemisphere").map(vector3).transpose()?.unwrap_or([0.;3]),directional:Vec::new(),
+        positional:Vec::new(),ordinary_authored,
         exposure:v["exposure"].as_f64().filter(|n|n.is_finite()&&*n>0.&&*n<=1e6).ok_or("E_RANGE: explicit light exposure")?as f32,
         aces:match v["toneMap"].as_str(){Some("aces")=>true,Some("linear")=>false,_=>return Err("E_TYPE: explicit tone mapping".into())}};
         if out.ambient.iter().chain(out.hemisphere.iter()).any(|n|*n<0.||*n>1e6){return Err("E_RANGE: nonnegative bounded ambient radiance".into());}
-        let lights=v["directional"].as_array().filter(|v|v.len()<=64).ok_or("E_RESOURCE_EXHAUSTED: bounded directional light array")?;
+        let maximum=if ordinary_authored{65_536}else{64};
+        let lights=v["directional"].as_array().filter(|v|v.len()<=maximum).ok_or("E_RESOURCE_EXHAUSTED: bounded directional light array")?;
         for light in lights{let direction=vector3(&light["direction"])?;let radiance=vector3(&light["radiance"])?;
             let length=direction[0].hypot(direction[1]).hypot(direction[2]);
-            if !length.is_finite()||length<=1e-10||radiance.iter().any(|n|*n<0.||*n>1e6){return Err("E_RANGE: nonzero light direction and nonnegative radiance".into());}out.directional.push((norm(direction),radiance));}Ok(out)
+            if !length.is_finite()||length<=1e-10||radiance.iter().any(|n|*n<0.||!ordinary_authored&&*n>1e6){return Err("E_RANGE: nonzero light direction and nonnegative radiance".into());}
+            out.directional.push((norm(direction),radiance));
+        }
+        if let Some(positional)=v.get("positional"){
+            let rows=positional.as_array().filter(|v|v.len()<=maximum.saturating_sub(lights.len()))
+                .ok_or("E_LIMIT: admitted positional light state extent")?;
+            out.positional.try_reserve_exact(rows.len())?;
+            for row in rows{out.positional.push(authored_lights::Positional::from_value(row)?);}
+        }Ok(out)
     }
     fn from_portable_value(v:&Value,view:&NativeView)->Result<Self>{
         let mut lighting=Self::from_value(v)?;
@@ -998,9 +1051,12 @@ impl NativeLighting{
         Ok(lighting)
     }
     fn value(&self)->Value{
-        json!({"ambient":self.ambient,"hemisphere":self.hemisphere,
+        let mut result=json!({"ambient":self.ambient,"hemisphere":self.hemisphere,
             "directional":self.directional.iter().map(|(direction,radiance)|json!({"direction":direction,"radiance":radiance})).collect::<Vec<_>>(),
-            "exposure":self.exposure,"toneMap":if self.aces{"aces"}else{"linear"}})
+            "exposure":self.exposure,"toneMap":if self.aces{"aces"}else{"linear"}});
+        if self.ordinary_authored{result["originalPunctualState"]=json!(true);}
+        if !self.positional.is_empty(){result["positional"]=json!(self.positional.iter().map(authored_lights::Positional::value).collect::<Vec<_>>());}
+        result
     }
 }
 #[derive(Clone,Debug)]
@@ -1077,7 +1133,7 @@ impl NativeView{
         "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
         "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation,
         "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":lighting,
-        "lightingAuthority":if self.lighting_explicit{"viewer-override"}else{"portable-asset"},"background":self.background});
+        "lightingAuthority":if self.lighting.ordinary_authored{"original-glb-punctual"}else if self.lighting_explicit{"viewer-override"}else{"portable-asset"},"background":self.background});
         if let Some(slot)=self.observer_disabled_normal_map{out["observerDisabledNormalMapSlot"]=json!(slot);}
         if let Some(node)=self.authored_camera_node{
             out[if self.camera.is_none(){"authoredCameraNode"}else{"resolvedAuthoredCameraNode"}]=json!(node);
@@ -1362,6 +1418,9 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                     match kind{
                         LightingSample::Direct(direction)=>if let Some(shadow)=&mut shadow{
                             shadow.visibility(asset,current,point,direction,work,budget.fragment_work,c)
+                        }else{Ok([1.;3])},
+                        LightingSample::Positional{direction,distance}=>if let Some(shadow)=&mut shadow{
+                            shadow.positional_visibility(asset,current,point,direction,distance,work,budget.fragment_work,c)
                         }else{Ok([1.;3])},
                         LightingSample::DiffuseEnvironment{shading,geometric}=>shadow.as_mut()
                             .ok_or("E_INVARIANT: actual admitted diffuse environment scene")?
@@ -1687,6 +1746,8 @@ impl NativeAsset{
         self.render_observed(width,height,view,budget,c,1,&mut work)
     }
     pub(crate) fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
+        let fragment_cost=fragment_cost.checked_add(u64::try_from(view.lighting.positional.len())?.checked_mul(256)
+            .ok_or("E_LIMIT: explicit positional light fragment work")?).ok_or("E_LIMIT: combined view fragment cost")?;
         let light_source=&self.asset.description["portableDirectionalLighting"];
         let camera_source=&self.asset.description["portableProductionCamera"];
         let use_lighting=!view.lighting_explicit&&!light_source.is_null();
@@ -1700,7 +1761,7 @@ impl NativeAsset{
         let mut camera_work=0u64;
         let mut lighting_work=0u64;
         let mut view_budget=budget.clone();
-        let (view,fragment_cost)=if use_lighting||use_camera{
+        let (view,mut fragment_cost)=if use_lighting||use_camera{
             let mut effective=view.clone();
             if use_camera{
                 let mut camera=NativeCamera::from_value(&camera_source["camera"])?;
@@ -1754,17 +1815,43 @@ impl NativeAsset{
             Some(&rows[at])
         }else{None};
         let pose_work=Cell::new(0);let mut posed_camera=None;
+        let light_rows=self.asset.description["authoredPunctualNodes"].as_array()
+            .filter(|lights|!lights.is_empty()&&!view.lighting_explicit);
+        let mut posed_lights=Vec::new();
+        if let Some(rows)=light_rows{
+            let count=u64::try_from(rows.len())?;
+            lighting_work=lighting_work.checked_add(count.checked_mul(8192).ok_or("E_LIMIT: actual posed original lighting work")?)
+                .ok_or("E_LIMIT: aggregate authored light work")?;
+            let persistent=rows.len().checked_mul(1024).ok_or("E_LIMIT: original punctual evaluation memory")?;
+            view_budget.decoded_bytes=view_budget.decoded_bytes.checked_sub(persistent)
+                .ok_or("E_RESOURCE_EXHAUSTED: actual light state alongside the posed scene")?;
+            *work=lighting_work.checked_add(camera_work).ok_or("E_LIMIT: original light and camera work")?;
+            view_budget.fragment_work=budget.fragment_work.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: original light and camera work")?;
+            fragment_cost=fragment_cost.checked_add(count.checked_mul(256).ok_or("E_LIMIT: actual positional light fragment work")?)
+                .ok_or("E_LIMIT: raster and actual original light fragment work")?;
+            if self.asset.rig.is_some(){
+                posed_lights.try_reserve_exact(rows.len())?;
+                for row in rows{posed_lights.push((usize::try_from(row["node"].as_u64().ok_or("E_BINDING: actual original light ordinal")?)?,IDENTITY));}
+            }
+        }
         let camera_identity=view.authored_camera_node.zip(authored_row).map(|(node,row)|->Result<(usize,usize)>{
             Ok((node,usize::try_from(row["index"].as_u64().ok_or("E_BINDING: actual authored optical slot")?)?))
         }).transpose()?;
-        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate_observed_optics(&self.asset,view,&view_budget,c,&pose_work,camera_identity,&mut posed_camera).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
+        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate_observed_optics(&self.asset,view,&view_budget,c,&pose_work,
+            camera_identity,&mut posed_camera,&mut posed_lights).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
         *work=pose_work.get().checked_add(camera_work).and_then(|v|v.checked_add(lighting_work))
             .ok_or("E_LIMIT: camera, timed lighting and posed scene work")?;let evaluated=evaluated?;
         let ordinary_view;
-        let view=if let Some(source)=authored_row{
-            let (world,lens)=match posed_camera{Some(actual)=>actual,None=>(serde_json::from_value(source["restWorld"].clone())?,None)};
+        let view=if authored_row.is_some()||light_rows.is_some(){
             let mut effective=view.clone();
-            effective.camera=Some(authored_camera::sampled(source,world,lens)?);
+            if let Some(source)=authored_row{
+                let (world,lens)=match posed_camera{Some(actual)=>actual,None=>(serde_json::from_value(source["restWorld"].clone())?,None)};
+                effective.camera=Some(authored_camera::sampled(source,world,lens)?);
+            }
+            if let Some(rows)=light_rows{
+                effective.lighting=authored_lights::lighting(rows,&posed_lights,c)?;
+                effective.lighting_explicit=true;
+            }
             ordinary_view=effective;&ordinary_view
         }else{view};
         if let Some(slot)=view.observer_disabled_normal_map{
@@ -1776,6 +1863,7 @@ impl NativeAsset{
         }
         let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(*work)
             .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?/fragment_cost;
+        bounded.decoded_bytes=bounded.decoded_bytes.min(view_budget.decoded_bytes);
         if self.asset.rig.as_ref().is_some_and(|rig|rig.samples_material(view)){
             let mut original=RetainedScene(0);original.asset(&self.asset)?;
             // The immutable catalog and track, disposable posed materials

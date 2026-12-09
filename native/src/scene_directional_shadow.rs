@@ -384,6 +384,14 @@ impl Shadow{
         }
         Ok(transmitted.map(|v|v/count as f32))
     }
+    pub(super) fn positional_visibility(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,distance:f64,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        if !distance.is_finite()||distance<=0.{return Err("E_BINDING: actual finite segment to positional illuminator".into());}
+        if distance<=self.policy.bias{
+            return self.camera_transmission(point,direction.map(f64::from),distance,work,limit,c);
+        }
+        Ok(self.transport_to(asset,face,point.map(f64::from),direction,false,false,false,Some(distance),work,limit,c)?.0)
+    }
     fn one_reflection(&mut self,asset:&Asset,hit:SurfaceBounce,env:Environment,work:&mut u64,limit:u64,c:&AtomicBool)->Result<[f64;3]>{
         self.depth=self.depth.max(1);
         let mut incoming=[0f64;3];
@@ -663,6 +671,10 @@ impl Shadow{
     }
     fn transport_path(&mut self,asset:&Asset,face:u32,origin:[f64;3],direction:V3,emissive:bool,reflection:bool,mirror:bool,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
+        self.transport_to(asset,face,origin,direction,emissive,reflection,mirror,None,work,limit,c)
+    }
+    fn transport_to(&mut self,asset:&Asset,face:u32,origin:[f64;3],direction:V3,emissive:bool,reflection:bool,mirror:bool,
+        distance:Option<f64>,work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
         let direction=direction.map(f64::from);
         let receiver=usize::try_from(face)?;
         if receiver>=self.faces.len(){return Err("E_BINDING: actual rendered receiver is not in the posed shadow universe".into());}
@@ -682,10 +694,10 @@ impl Shadow{
             let mut emission=[0f64;3];
             let mut bounce=None;
             for _ in 0..self.policy.maximum_hits{
-                let hit=self.tree.closest_filtered(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],
+                let hit=self.tree.closest_filtered(Ray{origin,direction},Interval::open(self.policy.bias,distance.unwrap_or(f64::INFINITY)),&excluded[..used],
                     self.surface_eligible.as_deref(),&mut self.meter,c)?;
                 let Some(hit)=hit else{
-                    let volume=path.as_ref().map(|path|path.at(None,&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
+                    let volume=path.as_ref().map(|path|path.at(distance.map(|d|[d;2]),&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
                     return Ok((std::array::from_fn(|k|transmittance[k]*volume[k]),emission,bounce));
                 };
                 self.meter.charge(160,c)?;

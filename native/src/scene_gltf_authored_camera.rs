@@ -20,7 +20,7 @@ fn dot(a:[f64;3],b:[f64;3])->f64{a.into_iter().zip(b).map(|(x,y)|x*y).sum()}
 fn cross(a:[f64;3],b:[f64;3])->[f64;3]{
     [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
 }
-fn axes(world:M4)->Result<[[f32;3];3]>{
+pub(super) fn axes(world:M4)->Result<[[f32;3];3]>{
     // A scaled glTF node does not scale its camera optics. For a finite
     // orientation-preserving affine hierarchy the polar factor is the
     // actual global orientation with symmetric scale/shear removed.
