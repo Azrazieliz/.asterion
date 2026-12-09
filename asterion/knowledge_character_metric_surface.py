@@ -508,7 +508,7 @@ def prepare_metric_surface(source, identity, form, authorized):
                 request["hiddenCompletions"]=completion
         else:
             fields={"schema","fittingOriginalRoot","maximumPatchEdgeMetres","maximumHeldoutRayErrorSigma"}
-            options={"boundaryLoops","minimumOneSidedTangentSignalSigma","fittingViewFusion"}
+            options={"boundaryLoops","minimumOneSidedTangentSignalSigma","fittingViewFusion","complementaryFittingOriginalRoots"}
             if (not isinstance(patch,dict) or not fields<=set(patch) or set(patch)-fields-options
                     or patch["schema"]!="asterion.character-observed-original-metric-patch/1"
                     or not isinstance(patch["fittingOriginalRoot"],str)
@@ -524,6 +524,17 @@ def prepare_metric_surface(source, identity, form, authorized):
                 retainObservedCharacterPatch=True,keepIndependentlyObservedSubset=True,
                 connectedComponents=components if components is not None else 1,boundaryLoops=patch.get("boundaryLoops"),
                 maximumPatchEdgeMetres=max_edge,maximumHeldoutRayErrorSigma=max_error)
+            if "complementaryFittingOriginalRoots" in patch:
+                roots=patch["complementaryFittingOriginalRoots"]
+                fit={row["evidenceRoot"]:i for i,row in enumerate(entries) if row["role"]=="fit"}
+                if (not isinstance(roots,list) or not roots or
+                        any(not isinstance(root,str) or root not in fit or root==patch["fittingOriginalRoot"] for root in roots)
+                        or len(set(roots))!=len(roots)):
+                    fail(fault,"A complementary Character chart must use another distinct enrolled fitting original")
+                request["characterObservedChartSources"]=[primary[0],*(fit[root] for root in roots)]
+                # Default one connected observed subset per source, not a
+                # forced seam between different source apertures.
+                request["connectedComponents"]=components
             if "minimumOneSidedTangentSignalSigma" in patch:
                 tangent=finite(patch["minimumOneSidedTangentSignalSigma"])
                 if tangent<=0:

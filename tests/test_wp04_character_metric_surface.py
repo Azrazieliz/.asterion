@@ -868,3 +868,31 @@ def test_e09_open_observed_character_is_portable_without_promoting_hidden_geomet
     scope["rig"] = {"schema": "unproved-whole-body"}
     with pytest.raises(OwnedFault):
         prepare_metric_surface(enrollment, "CH000123", "base", roots)
+
+
+def test_e09_observed_character_enrolls_complementary_fit_charts_without_a_forced_seam():
+    from copy import deepcopy
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface, prepare_metric_surface
+
+    profile, scope = setup_profile()
+    source = dict(profile["nativeMetricSurface"], canonicalForm="base", maximumEncodedBytesPerOperation=8192)
+    scope.pop("connectedComponents")
+    original = deepcopy(scope["originals"]["fit-root"])
+    original.update(object="capture:second-direction", sha256="c"*64)
+    scope["originals"]["fit-other"] = original
+    scope["observedPatch"] = dict(schema="asterion.character-observed-original-metric-patch/1",
+        fittingOriginalRoot="fit-root", complementaryFittingOriginalRoots=["fit-other"],
+        maximumPatchEdgeMetres=.1, maximumHeldoutRayErrorSigma=3.)
+    roots = set(scope["originals"])
+    prepared, _, _ = prepare_metric_surface(source, "CH000123", "base", roots)
+    request = prepared["body"]["request"]["components"][0]
+    assert request["characterObservedChartSources"] == [0, 2]
+    assert request["connectedComponents"] is None
+    assembly = Enrollment()
+    grants = install_creator_metric_surface(assembly, "creator/K01/source/", {"CH000123": source}, roots)
+    assert len(grants["CH000123"]["body"]["roster"]) == 3
+    assert "geometry.reconstruct-solid" in list(walk(assembly.programs[grants["CH000123"]["body"]["operation"]]))
+    for invalid in (["check-root"], ["fit-root"], ["fit-other", "fit-other"]):
+        scope["observedPatch"]["complementaryFittingOriginalRoots"] = invalid
+        with pytest.raises(OwnedFault):
+            prepare_metric_surface(source, "CH000123", "base", roots)

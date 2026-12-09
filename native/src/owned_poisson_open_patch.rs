@@ -4,6 +4,8 @@
 use super::*;
 use crate::native_geometry::{Bvh,Interval,Ray as GeometricRay};
 use crate::owned_mechanics::interval::Range;
+#[path="owned_poisson_character_bank.rs"]mod character_bank;
+pub(super) use character_bank::character_surface_bank;
 
 fn camera_center(projection:&Value,rank:f64)->Result<Point>{
     let rows=array(projection)?;

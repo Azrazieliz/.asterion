@@ -306,22 +306,38 @@ fn open_work(rows:&[Value],sources:&[Value],p:&Policy,b:&mut Budget,c:&AtomicBoo
     let mut work=OpenWork{samples:0,vertices:0,faces:0,largest_source:0};
     for row in rows{
         let primary=count(&row["topologySource"])?;
-        let [w,h]=extent(primary)?;
-        let pixels=w.checked_mul(h).ok_or("E_LIMIT: actual primary open-sheet pixel count")?;
-        work.vertices=work.vertices.checked_add(pixels).ok_or("E_LIMIT: actual open-sheet potential vertices")?;
-        let faces=(w-1).checked_mul(h-1).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: actual open-sheet grid face bound")?;
-        work.faces=work.faces.checked_add(faces).ok_or("E_LIMIT: actual open-sheet potential faces")?;
+        let chart_sources=row.get("characterObservedChartSources").map(array).transpose()?;
+        if chart_sources.is_some_and(|bank|bank.len()<2||bank.len()>p.sources){
+            return Err("E_LIMIT: actual complementary Character chart extent".into());
+        }
+        let mut selected=BTreeSet::new();
+        let mut add_chart=|index:usize,b:&mut Budget|->Result<()>{
+            b.charge(32,c)?;
+            if !selected.insert(index){return Err("E_BINDING: repeated complementary original depth chart".into());}
+            let [w,h]=extent(index)?;
+            let pixels=w.checked_mul(h).ok_or("E_LIMIT: actual primary open-sheet pixel count")?;
+            work.vertices=work.vertices.checked_add(pixels).ok_or("E_LIMIT: actual open-sheet potential vertices")?;
+            let faces=(w-1).checked_mul(h-1).and_then(|v|v.checked_mul(2)).ok_or("E_LIMIT: actual open-sheet grid face bound")?;
+            work.faces=work.faces.checked_add(faces).ok_or("E_LIMIT: actual open-sheet potential faces")?;
+            Ok(())
+        };
+        if let Some(bank)=chart_sources{for index in bank{add_chart(count(index)?,b)?;}}else{add_chart(primary,b)?;}
+        drop(add_chart);
+        if !selected.contains(&primary){return Err("E_BINDING: actual primary source absent from measured chart bank".into());}
         let mut used_primary=false;
         for source in array(&row["depthSources"])?{
             b.charge(32,c)?;
             let id=count(source)?;
             used_primary|=id==primary;
+            selected.remove(&id);
             let [w,h]=extent(id)?;
             let pixels=w.checked_mul(h).ok_or("E_LIMIT: actual original depth table bound")?;
             work.samples=work.samples.checked_add(pixels).ok_or("E_LIMIT: actual decoded source sample bound")?;
             work.largest_source=work.largest_source.max(pixels);
         }
-        if !used_primary{return Err("E_BINDING: open depth bound must include its actual primary original".into());}
+        if !used_primary||!selected.is_empty(){
+            return Err("E_BINDING: open depth bound must include every selected registered Character chart original".into());
+        }
     }
     work.samples=work.samples.min(u64::try_from(p.samples)?);
     work.vertices=work.vertices.min(u64::try_from(p.vertices)?);
@@ -449,7 +465,12 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                         retained_appearance=Some(open_patch::registered_primary_texture(registration,&component,material_index,material,primary,b,c)?);
                     }
                 }
-                let actual=open_patch::surface(&evidence,sources,domain,original,row,&role,&remaining,retained_appearance,b,c)?;
+                let actual=if row.get("characterObservedChartSources").is_some(){
+                    if retained_appearance.is_some(){
+                        return Err("E_SCOPE: complementary original charts cannot reuse an unrelated single-camera texture atlas".into());
+                    }
+                    open_patch::character_surface_bank(&evidence,sources,domain,original,row,&role,&remaining,b,c)?
+                }else{open_patch::surface(&evidence,sources,domain,original,row,&role,&remaining,retained_appearance,b,c)?};
                 (actual,json!({"method":"registered-open-depth-patch","fitTopologyView":row["topologySource"]}))
             }else{
                 let target=positive(&row["targetCellSize"])?/domain.size;
