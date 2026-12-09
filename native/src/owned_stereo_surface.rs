@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 #[path="owned_stereo_calibrated_pair.rs"]mod calibrated_pair;
 #[path="owned_stereo_regions.rs"]mod regions;
+#[path="owned_stereo_rectification.rs"]mod rectification;
 
 type V3=[f64;3];
 fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}
@@ -681,9 +682,18 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         }
         let original_left=image(&left,maximum,b,c)?;let original_right=image(&right,maximum,b,c)?;
         let storage=u64::try_from(left.capacity()+right.capacity())?;drop((left,right));b.release(storage);
-        let (ca,left_camera)=observed_camera(&scope["leftProjection"],&scope["leftSurveyedCamera"],&hashes[0],&scope["frame"],
+        let lens=&settings["measuredLensRectification"];
+        let left_map=&scope["leftMeasuredLens"];let right_map=&scope["rightMeasuredLens"];
+        let using_lens=!left_map.is_null()||!right_map.is_null();
+        if using_lens&&(scope["projectionRaster"]!="calibrated-ideal-pixel-centers"||
+            !scope["rightRelativePose"].is_null()||!scope["rightDepthTransfer"].is_null()){
+            return Err("E_EVIDENCE: calibrated lens route takes explicitly ideal metric cameras without competing raw-alignment fits".into());
+        }
+        let (original_left,left_rectification)=rectification::rectify(original_left,&hashes[0],&scope["frame"],lens,left_map,p.alpha,b,c)?;
+        let (original_right,right_rectification)=rectification::rectify(original_right,&hashes[1],&scope["frame"],lens,right_map,p.alpha,b,c)?;
+        let (ca,mut left_camera)=observed_camera(&scope["leftProjection"],&scope["leftSurveyedCamera"],&hashes[0],&scope["frame"],
             [original_left.width(),original_left.height()],settings,b,c)?;
-        let (cb,right_camera)=if !scope["rightRelativePose"].is_null(){
+        let (cb,mut right_camera)=if !scope["rightRelativePose"].is_null(){
             if !scope["rightProjection"].is_null()||!scope["rightSurveyedCamera"].is_null()||
                 !scope["rightDepthTransfer"].is_null()||!inputs["registrationDepth"].is_null(){
                 return Err("E_EVIDENCE: relative pose cannot combine multiple fitting authorities".into());}
@@ -702,6 +712,10 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
         };
         let required_baseline=real(&settings["minimumBaselineMetres"])?;
         if required_baseline<=0.||length(sub(ca.origin,cb.origin))<required_baseline{return Err("E_EVIDENCE: resolved stereo camera baseline".into());}
+        rectification::camera_gauge(&left_rectification,ca)?;
+        rectification::camera_gauge(&right_rectification,cb)?;
+        if !left_rectification.is_null(){left_camera["measuredLensRectification"]=left_rectification;}
+        if !right_rectification.is_null(){right_camera["measuredLensRectification"]=right_rectification;}
         let mut camera_receipts=vec![left_camera,right_camera];
         let a=View{image:&original_left,camera:ca};let z=View{image:&original_right,camera:cb};
         let multiview=&settings["multiView"];
@@ -729,13 +743,20 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 return Err("E_EVIDENCE: support-view occurrence must use distinct exact original bytes".into());
             }
             let decoded=image(&raw,maximum,b,c)?;
+            if !entry["measuredLens"].is_null()&&(entry["projectionRaster"]!="calibrated-ideal-pixel-centers"||
+                !entry["transferCamera"].is_null()){
+                return Err("E_EVIDENCE: support lens needs an actual independently calibrated ideal projection".into());
+            }
+            let (decoded,rectified)=rectification::rectify(decoded,&sha,&scope["frame"],lens,&entry["measuredLens"],p.alpha,b,c)?;
             if entry["extent"]!=json!([decoded.width(),decoded.height()]){return Err("E_EVIDENCE: actual calibrated support original raster extent".into());}
-            let (camera,receipt)=if entry["transferCamera"].is_null(){
+            let (camera,mut receipt)=if entry["transferCamera"].is_null(){
                 observed_camera(&entry["projection"],&entry["surveyedCamera"],&sha,&scope["frame"],
                     [decoded.width(),decoded.height()],settings,b,c)?
             }else{
                 transferred_camera(entry,&decoded,&sha,&scope["frame"],&hashes,[a,z],[ra,rb],p,settings,b,c)?
             };
+            rectification::camera_gauge(&rectified,camera)?;
+            if !rectified.is_null(){receipt["measuredLensRectification"]=rectified;}
             camera_receipts.push(receipt);
             if length(sub(ca.origin,camera.origin))<required_baseline||length(sub(cb.origin,camera.origin))<required_baseline||
                 support_images.iter().any(|(_,earlier,_):&(RgbaImage,Camera,[f64;2])|length(sub(earlier.origin,camera.origin))<required_baseline){
@@ -845,6 +866,9 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 "actualReciprocalSupportViews":observed,"metricRayPositionSpreadMetres":hit.span_metres}));
         }
         let regions=if scope["originalSurfaceRegions"].is_null(){None}else{
+            if using_lens&&scope["originalSurfaceRegions"]["pixelCoordinates"]!="calibrated-ideal-pixel-centers"{
+                return Err("E_EVIDENCE: semantic attachments need explicit measured-lens working raster coordinates".into());
+            }
             Some(regions::labels(&scope["originalSurfaceRegions"],&settings["originalSurfaceRegions"],&hashes,
                 [[a.image.width(),a.image.height()],[z.image.width(),z.image.height()]],&scope["frame"],
                 &matches,&faces,cb,p.reciprocal_pixels,independent_interior,b,c)?)
@@ -864,11 +888,13 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 "sourceAuthority":"calibrated-photometric-triangulation; not authored original depth",
                 "hiddenGeometryConstructed":false,"canonicalFact":false,
                 "geometryFacingReferenceCamera":true,"uvVReversedRelativeToOriginalRaster":ca.flip_chart_v,
+
                 "sourcePlaneInteriorConfirmedTriangles":confirmed_triangles,
                 "triangulation":"alternative diagonals selected from actual common source support; no unsupported corner filling",
                 "patchProjection":if p.slope_samples>1{"actual-affine-inverse-depth-plane-and-subpixel-reciprocal"}
                     else{"actual-frontoparallel-plane-and-subpixel-reciprocal"}}});
         if appearance{component["colors"]=json!(colors);}
+        if using_lens{component["reconstructionEvidence"]["referenceChartCoordinates"]=json!("calibrated ideal working raster; raw originals unchanged");}
         if let Some((labels,report))=regions{
             component["faceLabels"]=json!(labels);
             component["reconstructionEvidence"]["semanticAttachments"]=report;

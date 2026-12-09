@@ -19,7 +19,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
     mandatory=set(integer)|set(scalar)
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer","depthTransfer","stereoRelativePose","originalSurfaceRegions"}
+            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer","depthTransfer","stereoRelativePose","originalSurfaceRegions","measuredLensRectification"}
             or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
@@ -135,6 +135,15 @@ def stereo_enrollment(value, max_source_bytes, surface):
                 or type(rules["minimumInteriorPixels"]) not in (int,float) or not math.isfinite(rules["minimumInteriorPixels"])
                 or rules["minimumInteriorPixels"]<p["maximumReciprocalPixels"]):
             raise OwnedFault("invalid_stereo_enrollment","Original semantic regions need bounded interior-checked two-view face correspondence")
+    if "measuredLensRectification" in p:
+        rules=p["measuredLensRectification"]
+        numeric={"maximumWithheldResidualPixels","minimumMappingDifferentialMargin","maximumNormalizedRadius","minimumValidRasterFraction"}
+        if (not isinstance(rules,dict) or set(rules)!=numeric|{"minimumWithheldLandmarks","maximumWithheldLandmarks"}
+                or any(type(rules[k]) not in (int,float) or not math.isfinite(rules[k]) or rules[k]<=0 for k in numeric)
+                or any(type(rules[k]) is not int for k in ("minimumWithheldLandmarks","maximumWithheldLandmarks"))
+                or not 4<=rules["minimumWithheldLandmarks"]<=rules["maximumWithheldLandmarks"]<=512
+                or rules["minimumMappingDifferentialMargin"]>=1 or rules["minimumValidRasterFraction"]>1):
+            raise OwnedFault("invalid_stereo_enrollment","Measured lens profiles require independent original validation and admitted visible coverage")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
@@ -220,7 +229,8 @@ def stereo_program(namespace, plan, operations):
             C(True),"each calibrated support view must share the signed collection's declared original lineage scope")),
         ("actual",Call("stereo.read-original",V("view_pin"),G(view,"/sha256"),C(["image/png","image/jpeg","image/webp"]))),
     ],R(bytes=G(V("actual"),"/bytes"),sha256=G(view,"/sha256"),original=G(V("actual"),"/resourcePin"),
-        projection=G(view,"/projection",C(None)),surveyedCamera=G(view,"/surveyedCamera",C(None)),transferCamera=G(view,"/transferCamera",C(None)),extent=G(view,"/extent"),depthRangeMetres=G(view,"/depthRangeMetres")))
+        projection=G(view,"/projection",C(None)),surveyedCamera=G(view,"/surveyedCamera",C(None)),transferCamera=G(view,"/transferCamera",C(None)),
+        measuredLens=G(view,"/measuredLens",C(None)),projectionRaster=G(view,"/projectionRaster",C(None)),extent=G(view,"/extent"),depthRangeMetres=G(view,"/depthRangeMetres")))
 
     body=L([
         ("setting",At(C(collections),Require(Q("in",I("/capture"),C(list(collections))),I("/capture"),
@@ -245,7 +255,8 @@ def stereo_program(namespace, plan, operations):
         ("fit",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
             calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"),registrationDepth=G(V("registration"),"/data"),
             supportViews=Map(V("support_reads"),R(bytes=G(V("item"),"/bytes"),sha256=G(V("item"),"/sha256"),
-                projection=G(V("item"),"/projection"),surveyedCamera=G(V("item"),"/surveyedCamera"),transferCamera=G(V("item"),"/transferCamera"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
+                projection=G(V("item"),"/projection"),surveyedCamera=G(V("item"),"/surveyedCamera"),transferCamera=G(V("item"),"/transferCamera"),
+                measuredLens=G(V("item"),"/measuredLens"),projectionRaster=G(V("item"),"/projectionRaster"),extent=G(V("item"),"/extent"),depthRangeMetres=G(V("item"),"/depthRangeMetres"))))),
         ("requirements",R(components=Map(G(fitted,"/components"),R(component=G(V("item"),"/id"),
             protectedVertices=C([]),featureEdges=C([]))))),
         ("initial",asset),
