@@ -339,7 +339,9 @@ def observe(native, records, budget, b):
         actual_kind = construction["cooperatingFiniteMotions"][i]
         lane, exact = timeline["channels"][i], steps[f"exact-motion-{i}"]["result"]
         law = exact["result"]
-        if (actual_kind != {"source": pin, "component": spec["component"], "kind": expected_kind}
+        target = {"kind": "component", "id": spec["component"]}
+        expected = {"source": pin, "component": spec["component"], "kind": expected_kind}
+        if (actual_kind not in (expected, {**expected, "target": target})
                 or timeline["sourcePins"][i] != pin or clips[i]["source"] != pin
                 or lane["target"] != {"kind": "component", "id": spec["component"]}
                 or spec["component"] not in components

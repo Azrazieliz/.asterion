@@ -172,6 +172,8 @@ class FullProductValidation:
                 wp04_finite_hinge=validate_finite_hinge(request,frozen,task["truth"])
                 from .wp04_finite_concurrent_qualification import validate_request as validate_finite_concurrent
                 wp04_finite_concurrent=validate_finite_concurrent(request,frozen,task["truth"])
+                from .wp04_finite_rig_qualification import validate_request as validate_finite_rig
+                wp04_finite_rig=validate_finite_rig(request,frozen,task["truth"])
                 from .wp04_stereo_semantic_qualification import validate_stereo_semantic_request
                 wp04_stereo_semantic=validate_stereo_semantic_request(request,frozen,task["truth"])
                 from .wp04_k01_measured_reuse import validate_k01_measured_reuse
@@ -221,6 +223,9 @@ class FullProductValidation:
                             if side=="candidate" and wp04_finite_concurrent is not None:
                                 from .wp04_finite_concurrent_qualification import validate_host as validate_concurrent_host
                                 validate_concurrent_host(session,wp04_finite_concurrent)
+                            if side=="candidate" and wp04_finite_rig is not None:
+                                from .wp04_finite_rig_qualification import validate_host as validate_rig_host
+                                validate_rig_host(session,wp04_finite_rig)
                             if side=="candidate" and wp04_character_bank is not None:
                                 from .wp04_character_chart_bank_qualification import validate_host as validate_character_bank_host
                                 validate_character_bank_host(session,wp04_character_bank)
@@ -250,6 +255,9 @@ class FullProductValidation:
                             if side=="candidate" and wp04_finite_concurrent is not None:
                                 from .wp04_finite_concurrent_qualification import frame_projection as concurrent_projection
                                 projector=concurrent_projection(wp04_finite_concurrent,budget)
+                            if side=="candidate" and wp04_finite_rig is not None:
+                                from .wp04_finite_rig_qualification import frame_projection as finite_rig_projection
+                                projector=finite_rig_projection(wp04_finite_rig,budget,result.native_state)
                             decoded = lifetime.enter_context(observe_outputs(result, reader_requests, budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector))
                             if side == "candidate" and wp04_scenario is not None:
@@ -322,6 +330,14 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[concurrent_output]=witness
+                            if side=="candidate" and wp04_finite_rig is not None:
+                                from .wp04_finite_rig_qualification import OUTPUT as finite_rig_output,observe as observe_finite_rig
+                                if finite_rig_output in decoded.records:
+                                    fail("invalid_observation","Actual bytes cannot impersonate the independent signed K01 skin observer")
+                                witness=observe_finite_rig(result.native_state,decoded.records,budget,wp04_finite_rig)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[finite_rig_output]=witness
                             if side=="candidate" and wp04_stereo_semantic is not None:
                                 from .wp04_stereo_semantic_qualification import OUTPUT as stereo_semantic_output,observe_stereo_semantic
                                 if stereo_semantic_output in decoded.records or session.primary!="producer" or set(session.files)!={"producer","original"}:
@@ -384,6 +400,7 @@ class FullProductValidation:
                             from .wp04_character_chart_bank_qualification import SCHEMA as G06_BANK,character_bank_measurement_input
                             from .wp04_finite_hinge_qualification import SCHEMA as G06_FINITE,finite_hinge_measurement_input
                             from .wp04_finite_concurrent_qualification import SCHEMA as G06_CONCURRENT,measurement_input as concurrent_measurement_input
+                            from .wp04_finite_rig_qualification import SCHEMA as G06_FINITE_RIG,measurement_input as finite_rig_measurement_input
                             from .wp04_stereo_semantic_qualification import SCHEMA as G06_STEREO,stereo_semantic_measurement_input
                             from .wp04_d01_qualification import SCHEMA as D01,d01_measurement_input
                             from .wp04_d05_qualification import SCHEMA as D05,d05_measurement_input
@@ -395,9 +412,9 @@ class FullProductValidation:
                             from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {G02_BODY,G02_RETAINED,G13_LEARNED,G06_MECHANICS,G06_STEREO,G06_FINITE,G06_CONCURRENT,G06_BANK,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {G02_BODY,G02_RETAINED,G13_LEARNED,G06_MECHANICS,G06_STEREO,G06_FINITE,G06_CONCURRENT,G06_FINITE_RIG,G06_BANK,K01_REUSE,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={G02_BODY:g02_geometry_measurement_input,G02_RETAINED:retained_character_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,G06_STEREO:stereo_semantic_measurement_input,G06_FINITE:finite_hinge_measurement_input,G06_CONCURRENT:concurrent_measurement_input,G06_BANK:character_bank_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={G02_BODY:g02_geometry_measurement_input,G02_RETAINED:retained_character_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,G06_STEREO:stereo_semantic_measurement_input,G06_FINITE:finite_hinge_measurement_input,G06_CONCURRENT:concurrent_measurement_input,G06_FINITE_RIG:finite_rig_measurement_input,G06_BANK:character_bank_measurement_input,K01_REUSE:k01_measured_reuse_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:
