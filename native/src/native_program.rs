@@ -1672,4 +1672,18 @@ mod exact_motion_phase_source_fixtures{
         assert!(rational_fractional_ratio(large,Rational::new(-1,1)?).is_err());
         Ok(())
     }
+    #[test]
+    fn exact_phase_is_callable_through_the_real_portable_expression_machine()->Result<()>{
+        use contracts::Rational;
+        let cancel=AtomicBool::new(false);
+        let mut source=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+            "functions":{},"body":{"op":"rational","value":{"op":"input","path":"/clock"},
+                "phasePeriod":{"op":"input","path":"/period"},"float":true}});
+        let limits=||Limits{work:10_000,read_bytes:0,output_bytes:4096,memory_bytes:1<<20,branches:100,depth:32};
+        let inputs=json!({"clock":Rational::new(9_007_199_254_740_993,4)?,"period":Rational::new(1,1)?});
+        assert_eq!(run(&source,&inputs,limits(),&cancel)?,json!(0.25));
+        source["body"]["scale"]=json!({"op":"const","value":2});
+        assert!(run(&source,&inputs,limits(),&cancel).is_err());
+        Ok(())
+    }
 }
