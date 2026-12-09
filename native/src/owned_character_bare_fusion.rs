@@ -332,11 +332,24 @@ mod tests{
         let a=sheet(0.2,1.,false,"fit-a","a");let z=sheet(0.6,1.0003,true,"fit-z","b");
         let ids=[("fit-a","a"),("fit-z","b"),("check","c")];
         let records=ids.map(|(root,hash)|json!({"bare":{"nativeDepth":{"sha256":hash.repeat(64),"sourceRoot":root}}}));
+        let cameras=[
+            [[40.,0.,0.,0.],[0.,40.,0.,0.],[0.,0.,1.,0.]],
+            [[40.,0.,4.,1.],[0.,40.,3.,0.5],[0.12,0.,1.,0.08]],
+            [[40.,0.,6.,-1.],[0.,40.,3.,0.2],[-0.09,0.,1.,0.11]],
+        ];
         let pairs=std::array::from_fn::<_,3,_>(|i|Pair{root:ids[i].0,record:&records[i],width:80,height:80,
-            matrix:[[40.,0.,0.,0.],[0.,40.,0.,0.],[0.,0.,1.,0.]],radius:1e-6,heldout:i==2});
+            matrix:cameras[i],radius:1e-6,heldout:i==2});
         let clouds=|bad:bool|std::array::from_fn::<_,3,_>(|view|{
-            let depth=match view{0=>1.,1=>1.0003,_ if bad=>1.02,_=>1.00015};
-            (0..6400).map(|p|(p,BareRay{source_face:0,source_subcell:None,bare:[depth-0.00001,depth+0.00001]})).collect::<BareRays>()
+            let z=match view{0=>1.,1=>1.0003,_ if bad=>1.02,_=>1.00015};
+            let matrix=cameras[view];let oblique=matrix[2][0];
+            (0..6400).map(|p|(
+                p,{
+                    let u=(p%80) as f64+0.5;
+                    let world_x=(u*(z+matrix[2][3])-z*matrix[0][2]-matrix[0][3])/(matrix[0][0]-oblique*u);
+                    let depth=z+matrix[2][3]+oblique*world_x;
+                    BareRay{source_face:0,source_subcell:None,bare:[depth-0.00001,depth+0.00001]}
+                }
+            )).collect::<BareRays>()
         });
         let s=Settings{primary:"fit-a".into(),alternates:vec!["fit-z".into()],near_support:None,exact_partial_support:false,
             exact_planar_overlay_steps:0,exact_planar_projection_tolerance:0.,supplemental_checks:128,supplemental_triangles:4096,

@@ -2,7 +2,7 @@
 //! equipment. Fit rays create only actually covered cells. Separate held-out
 //! paired originals are re-observed against the emitted first-hit triangles.
 use super::{count,positive,size,BareRay,BareRays,Pair};
-use super::super::{camera_sign,project,trace_with_uncertainty,Interval,Matrix,Pixel,Point};
+use super::super::{camera_sign,project,Interval,Matrix,Pixel,Point};
 use crate::{native_geometry::{exact_triangle_envelopes,orientation_2d,Bvh},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
@@ -268,54 +268,55 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b
     }
     Ok(mesh)
 }
+#[path="owned_character_bare_reprojection.rs"]mod reprojection;
 #[derive(Default)]
 struct FitCheck{fit_count:usize,heldout_pairs:usize,contradicted:bool,max_fit:f64,max_check:f64}
 fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,counts:&mut[FitCheck],
     spec:&Settings,near:f64,band:usize,distributed:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let result=b.with_live_scope(|b|->Result<Value>{
-        b.reserve(u64::try_from(mesh.vertices.len())?.checked_mul(96).and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(64)?))
-            .ok_or("E_LIMIT: actual bare reconstruction projection and face coverage")?)?;
-        let mut projected=Vec::new();projected.try_reserve_exact(mesh.vertices.len())?;
-        for vertex in &mesh.vertices{
-            b.charge(96,c)?;
-            let Some(point)=project(&pair.matrix,vertex.xyz,near)else{
-                return Ok(json!({"root":pair.root,"state":"unresolved-emitted-bare-surface-outside-camera-domain"}));
-            };
-            projected.push(point);
-        }
+        b.reserve(u64::try_from(mesh.faces.len())?.checked_mul(64).ok_or("E_LIMIT: actual independent fit coverage")?)?;
+        let chart=reprojection::Chart::new(mesh,incidence,&pair.matrix,near,b,c)?;
         let mut seen=vec![0usize;mesh.faces.len()];let mut residual=vec![0f64;mesh.faces.len()];let mut conflicts=vec![false;mesh.faces.len()];
         let mut coverage=if distributed{vec![0u8;mesh.faces.len()]}else{Vec::new()};
         let pixel_bytes=u64::try_from(std::mem::size_of::<Pixel<'_>>())?.checked_mul(3).and_then(|v|v.checked_add(64))
             .ok_or("E_LIMIT: actual heldout paired-source ray bytes")?;
-        let mut ray_count=0usize;
+        let mut ray_count=0usize;let mut behind_original=0usize;let mut foreign_free_space=0usize;
         for start in (0..pair.height).step_by(band){
             let end=(start+band).min(pair.height);
             let mut rows=BTreeMap::<usize,Vec<Pixel<'_>>>::new();
             let baseline=b.live_bytes;
             for (&pixel,row) in cloud.range(start*pair.width..end*pair.width){
                 b.charge(regions.lookup_work(),c)?;
-                if regions.resolve(row).is_none(){continue;}
                 let x=pixel%pair.width;let y=pixel/pair.width;
                 if !rows.contains_key(&y){b.reserve(384)?;}
                 b.reserve(pixel_bytes)?;
                 rows.entry(y).or_default().push(Pixel{x,depth:row.bare,rgb:None,semantic:None,nearest:None,other_lower:f64::INFINITY});
             }
-            trace_with_uncertainty(&projected,incidence,camera_sign(&pair.matrix),&mut rows,pair.width,pair.height,pair.radius,b,c)?;
+            chart.trace(&mut rows,pair.width,pair.height,pair.radius,b,c)?;
             for (&y,row) in &rows{for ray in row{
                 b.charge(64,c)?;
                 let Some(hit)=ray.nearest else{continue;};
                 if !hit.outward||hit.axial.hi>=ray.other_lower{continue;}
                 let original=&cloud[&(y*pair.width+ray.x)];
                 b.charge(regions.lookup_work(),c)?;
-                if Some(mesh.faces[hit.face].region)!=regions.resolve(original){continue;}
+                let same=Some(mesh.faces[hit.face].region)==regions.resolve(original);
                 let observed=Interval::enclosing(ray.depth[0],ray.depth[1]);
                 let difference=hit.axial.sub(observed);
                 if !difference.finite(){continue;}
                 let error=difference.lo.abs().max(difference.hi.abs());
-                // Both the reconstructed patch and actual measurement must
-                // fit one bound. A crossing uncertainty interval can neither
-                // establish a match nor invent a contradiction.
-                if error<=spec.max_disagreement{
+                // Original depth ahead of the candidate occludes it; it
+                // cannot be positive evidence or contradictory free space.
+                // A candidate definitely before an original return is
+                // inconsistent even if that original is a different region.
+                if difference.lo>spec.max_disagreement{
+                    behind_original+=1;continue;
+                }
+                if difference.hi< -spec.max_disagreement{
+                    conflicts[hit.face]=true;
+                    if !same{foreign_free_space+=1;}
+                    continue;
+                }
+                if same&&error<=spec.max_disagreement{
                     seen[hit.face]+=1;residual[hit.face]=residual[hit.face].max(error);ray_count+=1;
                     if distributed{
                         if let Some((weights,uncertainty))=super::super::barycentric_localization(hit){
@@ -324,8 +325,6 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
                             }
                         }
                     }
-                }else if difference.lo>spec.max_disagreement||difference.hi< -spec.max_disagreement{
-                    conflicts[hit.face]=true;
                 }
             }}
             drop(rows);b.live_bytes=baseline;
@@ -343,7 +342,9 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
         }
         Ok(json!({"root":pair.root,"partition":if pair.heldout{"heldout"}else{"fit"},
             "state":"actually-compared-bare-counterpart-first-hits","supportedFaces":supported,"contradictedFaces":contradicted,
-            "definiteMeasurementMatches":ray_count,"requiredFourFaceSubcells":distributed,"sourceBareRoot":pair.record["bare"]["nativeDepth"]["sourceRoot"],
+            "definiteMeasurementMatches":ray_count,"requiredFourFaceSubcells":distributed,
+            "cameraProjection":chart.receipt(),"originalForegroundOccludedRays":behind_original,
+            "incompatibleObservedFreeSpaceFromOtherRegions":foreign_free_space,"sourceBareRoot":pair.record["bare"]["nativeDepth"]["sourceRoot"],
             "sourceBareSha256":pair.record["bare"]["nativeDepth"]["sha256"]}))
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -1051,6 +1052,34 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn original_foreground_occludes_and_foreign_observed_free_space_can_disprove_a_face(){
+        let record=json!({"bare":{"nativeDepth":{"sha256":"c".repeat(64),"sourceRoot":"held"}}});
+        let pair=Pair{record:&record,root:"held",width:8,height:8,
+            matrix:[[8.,0.,0.,0.],[0.,8.,0.,0.],[0.,0.,1.,0.]],radius:1e-6,heldout:true};
+        let mapping=RegionMap{whole:vec![Some(0),Some(1)],partial:BTreeMap::new(),partial_groups:BTreeMap::new()};
+        let settings=Settings{primary:"fit".into(),alternates:vec![],near_support:None,exact_partial_support:false,
+            exact_planar_overlay_steps:0,exact_planar_projection_tolerance:0.,supplemental_checks:0,supplemental_triangles:0,
+            supplemental_gap:0.,stride:6,max_rays:128,max_vertices:128,max_faces:128,max_pairs:128,
+            min_fit_pixels:1,min_check_pixels:1,min_check_pairs:1,max_span:0.02,max_edge:1.,
+            max_vertex_error:0.01,max_disagreement:0.002};
+        let triangles=[[0,2,1]];
+        let mesh=Mesh{vertices:[[0.,0.,1.],[0.75,0.,1.],[0.,0.75,1.]].into_iter().enumerate().map(|(pixel,xyz)|
+            Backprojected{xyz,uncertainty:0.,pixel,depth:[1.,1.]}).collect(),
+            faces:vec![Face{vertices:triangles[0],region:0,complete_fit_cell_depth_bound:0.}]};
+        let original=|d:f64|BTreeMap::from([(9,BareRay{source_face:1,source_subcell:None,bare:[d-0.00001,d+0.00001]})]);
+        let mut b=Budget::new(1<<28,1<<26);let c=AtomicBool::new(false);
+        let mut counts=[FitCheck::default()];
+        let blocked=observe(&mesh,&triangles,&pair,&original(0.97),&mapping,&mut counts,&settings,
+            0.001,8,false,&mut b,&c).unwrap();
+        assert_eq!(blocked["originalForegroundOccludedRays"],1);
+        assert!(!counts[0].contradicted&&counts[0].heldout_pairs==0);
+        let impossible=observe(&mesh,&triangles,&pair,&original(1.03),&mapping,&mut counts,&settings,
+            0.001,8,false,&mut b,&c).unwrap();
+        assert_eq!(impossible["incompatibleObservedFreeSpaceFromOtherRegions"],1);
+        assert!(counts[0].contradicted&&counts[0].heldout_pairs==0);
+    }
+
     #[test]
     fn actual_partial_original_chart_keeps_only_the_supported_diagonal_and_requires_heldout_pixels(){
         // Omit the northwest return: only the triangle on the other side
