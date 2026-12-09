@@ -13,6 +13,12 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 #[path="owned_character_registration_collar.rs"]mod registration_collar;
 #[path="owned_character_attached_rig.rs"]mod attached_rig;
 
+fn prior_completion_captures(request:&Value)->impl Iterator<Item=&Value>{
+    request["retainedBodyAttachment"]["priorHiddenCompletions"].as_array().into_iter().flatten()
+        .flat_map(|record|record["retainedCompletionScope"]["sourceCaptureAuthority"].as_array().into_iter().flatten())
+}
+
+
 struct Settings{parts:usize,vertices:usize,faces:usize,outputs:usize,pairs:usize,conflicts:usize}
 impl Settings {
     fn read(value:&Value)->Result<Self>{
