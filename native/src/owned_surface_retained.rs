@@ -107,6 +107,95 @@ fn observe_chart_runs(faces:&[Value],geometry:&[[Value;3]],texture:&[[usize;3]],
     Ok(output)
 }
 
+/// The original frozen Character stores its observed/inferred diffuse in
+/// signed face barycentric fields. A legacy zero UV lane is a declaration of
+/// absent atlas parameterization, not usable conventional texture geometry.
+/// Compute only the missing lane with the ordinary bounded harmonic solver.
+fn prepare_frozen_uv(part:&Value,required:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if required["uvMode"]!="recover"||part["weights"]!=json!([])||part["joint_indices"]!=json!([]){
+        return Err("E_BINDING: independently frozen Character UV recovery must preserve the actual nonrigged source".into());
+    }
+    let corners=array(&part["vertices"])?.len();
+    let faces=array(&part["triangles"])?;
+    let old_ids=array(&part["topologyVertices"])?;
+    let old_normals=array(&part["normals"])?;
+    if old_ids.len()!=corners||old_normals.len()!=corners{
+        return Err("E_BINDING: immutable Character original positions, topology and normals".into());
+    }
+    let mesh=admit_internal(part,required,0,p,false,b,c)?;
+    let topo=topology(&mesh,p,b,c)?;
+    let (mut projected,atlas)=uv::construct(part,&mesh,&topo,p,b,c)?;
+    let extent=array(&projected["vertices"])?.len();
+    let held=crate::native_program::value_bytes(&projected,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(held.checked_add(bytes(extent,384)?).and_then(|n|n.checked_add(bytes(faces.len(),512).ok()?))
+        .ok_or("E_LIMIT: exact frozen Character atlas, ancestry and verification copies")?)?;
+    let mut map=Vec::new();map.try_reserve_exact(extent)?;
+    let mut normals_=Vec::new();normals_.try_reserve_exact(extent)?;
+    let mut geometry=Vec::new();geometry.try_reserve_exact(extent)?;
+    let mut seen=BTreeSet::new();
+    let uv_rows=array(&projected["uv"])?;
+    for (row,position) in array(&projected["sourceVertexWeights"])?.iter().zip(array(&projected["vertices"])?){
+        b.charge(32,c)?;
+        let origin=array(row)?.first().filter(|_|row.as_array().is_some_and(|v|v.len()==1))
+            .ok_or("E_INTEGRITY: arbitrary blending would change frozen original Character geometry")?;
+        let origin=array(origin)?;
+        if origin.len()!=2||origin[1].as_f64()!=Some(1.){
+            return Err("E_INTEGRITY: frozen Character vertex must have exact one-to-one ancestry".into());
+        }
+        let index=count(&origin[0])?;
+        if index>=corners||vector::<3>(position)?!=vector::<3>(&part["vertices"][index])?{
+            return Err("E_INTEGRITY: UV-only Character preparation cannot move a native position".into());
+        }
+        seen.insert(index);map.push(index);
+        normals_.push(old_normals[index].clone());
+        geometry.push(old_ids[index].clone());
+    }
+    if map.len()!=extent||seen.len()!=corners||uv_rows.len()!=extent{
+        return Err("E_INTEGRITY: UV preparation changed the admitted original frozen native vertex coverage".into());
+    }
+    // Conformal charts may group non-contiguous faces. Restore original
+    // semantic face ordinals and the exact oriented owner material mapping.
+    let mut original_order=vec![None;faces.len()];
+    for (new,row) in array(&projected["sourceFaces"])?.iter().enumerate(){
+        b.charge(32,c)?;
+        let entries=array(row)?;
+        if entries.len()!=1{return Err("E_INTEGRITY: UV-only chart changed native face lineage".into());}
+        let original=count(&entries[0])?;
+        let current=array(&projected["triangles"][new])?;
+        let authored=array(faces.get(original).ok_or("E_INTEGRITY: UV chart source face ordinal")?)?;
+        if current.len()!=3||authored.len()!=3{return Err("E_BINDING: actual signed oriented Character triangles".into());}
+        for (new_corner,old_corner) in current.iter().zip(authored){
+            if map.get(count(new_corner)?)!=Some(&count(old_corner)?){
+                return Err("E_INTEGRITY: UV-only chart changed exact oriented Character face incidence".into());
+            }
+        }
+        if original_order[original].replace(new).is_some(){
+            return Err("E_INTEGRITY: UV-only chart duplicated an original native face".into());
+        }
+        if projected["faceLabels"][new]!=part["faceLabels"][original]||
+            projected["faceMaterials"][new]!=part["faceMaterials"][original]{
+            return Err("E_INTEGRITY: UV-only chart changed native face material or anatomical label".into());
+        }
+    }
+    let order=original_order.into_iter().collect::<Option<Vec<_>>>()
+        .ok_or("E_INTEGRITY: original frozen Character face missing from atlas")?;
+    let triangles=order.iter().map(|&i|projected["triangles"][i].clone()).collect::<Vec<_>>();
+    projected["triangles"]=json!(triangles);projected["normals"]=json!(normals_);
+    projected["topologyVertices"]=json!(geometry);
+    projected["faceMaterials"]=part["faceMaterials"].clone();
+    projected["faceLabels"]=part["faceLabels"].clone();
+    // The downstream exact atlas observer recalculates per-chart runs after
+    // restoring face order. Its ordinary geometry incidence check also
+    // independently re-welds the unchanged topology IDs.
+    projected["uvCharts"]=Value::Null;
+    projected["retainedFrozenUvProjection"]=json!({"schema":"asterion.K01-frozen-conventional-uv-projection/1",
+        "actualSourceVertexIndices":map,"originalProtectedTopologyVertices":required["protectedVertices"],
+        "originalSemanticFeatureEdges":required["featureEdges"],"actualUvSolver":atlas,
+        "sourcePositionsNormalsAndOrientedFacesPreserved":true,"originalDiffuseAndScopePreserved":true,
+        "sourceUvsWereUnparameterized":true,"sourceOwnerUnchanged":true});
+    Ok(projected)
+}
+
 pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let out=b.with_live_scope(|b|{
         let p=Policy::read(policy)?;
@@ -124,12 +213,27 @@ pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&Atomi
             .and_then(|n|n.checked_add(bytes(total_faces,p.label_bytes.saturating_add(1024)).ok()?))
             .ok_or("E_LIMIT: simultaneous retained original surface verification")?)?;
         let mut output=asset.clone();
-        let mut reports=Vec::new();let mut requirements=Vec::new();let mut ids=BTreeSet::new();
+        let mut reports=Vec::new();let mut requirements=Vec::new();let mut ids=BTreeSet::new();let mut emitted=0usize;
+        let native=&asset["nativeCharacterSource"];
+        let eligible=asset["space"]=="world"&&asset["deformation"]=="final"&&joints.is_empty()&&
+            native["receiverTrainingRequired"]==false&&native["measuredWholeBodyClaim"]==false&&
+            native["affectsPose"]==false&&native["rigCatalogDigest"].is_null()&&
+            native["candidateDigest"].as_str().is_some_and(|claim|claim.len()==64);
+        let authored=&asset["surfaceConstruction"]["components"];
         for part in output["components"].as_array_mut().ok_or("E_BINDING: exact retained body components")?{
             b.charge(1,c)?;
             let id=part["id"].as_str().filter(|n|!n.is_empty()&&n.len()<=p.label_bytes).ok_or("E_BINDING: original component identity")?.to_owned();
             if !ids.insert(id.clone()){return Err("E_IDENTITY: duplicate retained component".into());}
+            if eligible&&array(&part["uv"])?.iter().all(|row|vector::<2>(row).ok()==Some([0.;2])){
+                let declared=array(authored)?.iter().find(|row|row["component"]==id)
+                    .ok_or("E_BINDING: exact owner-enrolled Character UV recovery component")?;
+                let mut local=p.clone();
+                local.output_vertices=p.output_vertices.checked_sub(emitted).ok_or("E_LIMIT: aggregate frozen atlas output")?;
+                *part=prepare_frozen_uv(part,declared,&local,b,c)?;
+            }
             let extent=array(&part["vertices"])?.len();
+            emitted=emitted.checked_add(extent).filter(|&n|n<=p.output_vertices)
+                .ok_or("E_LIMIT: complete retained scene after exact UV seam duplication")?;
             part["topologyVertices"]=identities(part,"topologyVertices",extent)?;
             part["uvVertices"]=identities(part,"uvVertices",extent)?;
             if part["weights"].is_null(){part["weights"]=json!([]);}
@@ -198,14 +302,20 @@ pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&Atomi
             wanted["boundaryLoops"]=json!(topo.boundaries.len());wanted["genusSum"]=json!(topo.genus);
             let (charts,connected_uv_charts)=observe_chart_runs(faces,&topology_faces,&uv_faces,&p,b,c)?;
             let ancestry=(0..faces.len()).map(|i|[i]).collect::<Vec<_>>();
-            let origins=(0..extent).map(|i|[(i,1.0)]).collect::<Vec<_>>();
-            part["faceLabels"]=wanted["faceLabels"].clone();part["uvMode"]=json!("preserved");
+            let recovered=part["retainedFrozenUvProjection"]["schema"]=="asterion.K01-frozen-conventional-uv-projection/1";
+            if !recovered{
+                let origins=(0..extent).map(|i|[(i,1.0)]).collect::<Vec<_>>();
+                part["sourceVertexWeights"]=json!(origins);
+            }
+            part["faceLabels"]=wanted["faceLabels"].clone();
+            part["uvMode"]=json!(if recovered{"recovered-with-exact-original-geometry"}else{"preserved"});
             part["topologyFaces"]=json!(topology_faces);
-            part["sourceVertexWeights"]=json!(origins);part["sourceFaces"]=json!(ancestry);
-            part["uvCharts"]=json!(charts);
+            part["sourceFaces"]=json!(ancestry);part["uvCharts"]=json!(charts);
             reports.push(json!({"component":id,"retainedNativeTopology":topology_value(&topo),
-                "renderPositionsAndIndicesUnchanged":true,"preservedSkinAndAppearance":true,
-                "originalUVCoordinatePairsObserved":tested,"actualRetainedUVConnectedCharts":connected_uv_charts,"independentEmpiricalAcceptance":"pending"}));
+                "renderPositionsAndIndicesUnchanged":!recovered,"preservedSkinAndAppearance":true,
+                "originalUVCoordinatePairsObserved":if recovered{0}else{tested},"independentUVPairsCheckedAfterRecovery":if recovered{tested}else{0},
+                "frozenUvProjection":part["retainedFrozenUvProjection"],"actualRetainedUVConnectedCharts":connected_uv_charts,
+                "independentEmpiricalAcceptance":"pending"}));
             requirements.push(wanted);
         }
         if output["extras"].is_null(){output["extras"]=json!({});}
