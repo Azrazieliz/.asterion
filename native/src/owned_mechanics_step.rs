@@ -256,7 +256,12 @@ enum ForceWork{Complete(Projection,Vec<f64>,Vec<f64>,f64,f64),Yielded(Value)}
 pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,true,None,None)}
 pub(super) fn step_timed_window(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let result=b.with_live_scope(|b|timed_projection::split(program,inputs,b,c))?;
-    if let Some(value)=result.as_ref(){b.reserve(super::held(value,b,c)?)?;}
+    if let Some(value)=result.as_ref(){let amount=super::held(value,b,c)?;b.reserve(amount)?;}
+    Ok(result)
+}
+pub(super) fn stage_timed_window(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let result=b.with_live_scope(|b|timed_projection::split_stage(program,inputs,b,c))?;
+    if let Some(value)=result.as_ref(){let amount=super::held(value,b,c)?;b.reserve(amount)?;}
     Ok(result)
 }
 pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false,None,None)}
@@ -605,6 +610,39 @@ mod timed_projection_tests{
         inputs["clock"]["start"]=point(0,1);
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
         assert!(step_timed_window(&program,&inputs,&mut b,&c).unwrap_err().to_string().contains("exact distinct native binary64 keys"));
+    }
+
+    #[test]
+    fn actual_native_stage_reopens_handoff_prefix_and_reobserves_before_publishing(){
+        let (mut program,mut inputs)=fixture();
+        let point=|numerator,denominator|json!({"numerator":numerator,"denominator":denominator});
+        program["schema"]=json!("asterion.mechanics/1");
+        program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("constrained-step-stage");
+        program["forceSolve"]=json!({"maximumProjectionSweepsPerStage":1});
+        program["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]=json!({"maximumSegments":2});
+        inputs["time"]=json!(0.);inputs["dt"]=json!(1.);
+        inputs["clock"]=json!({"start":point(0,1),"end":point(1,1),"units":"s"});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let first=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        assert_eq!(first["state"],"yielded");
+        assert_eq!(first["frontier"]["schema"],"asterion.native-finite-contact-subdivision-frontier/1");
+        assert_eq!(first["frontier"]["nextSegment"],1);
+        assert!(first["solution"].is_null());
+        let mut forged=inputs.clone();
+        forged["frontier"]=first["frontier"].clone();
+        forged["frontier"]["frames"][0]["continuousVerification"]["continuousManifoldForceBalance"]
+            ["intervals"][0]["actualFiniteLoadSupport"][0]["normalLoadNewtons"]=json!([42.,42.]);
+        assert!(super::super::execute(&program,&forged,&mut b,&c).unwrap_err().to_string().contains("do not reobserve"));
+        inputs["frontier"]=first["frontier"].clone();
+        let done=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        assert_eq!(done["state"],"completed");
+        assert!(done["frontier"].is_null());
+        assert_eq!(done["solution"]["segmentFrames"].as_array().unwrap().len(),2);
+        program["operation"]=json!("constrained-step");
+        inputs.as_object_mut().unwrap().remove("frontier");
+        let direct=super::super::execute(&program,&inputs,&mut b,&c).unwrap();
+        assert_eq!(done["solution"]["segmentFrames"],direct["segmentFrames"]);
     }
 
     #[test]

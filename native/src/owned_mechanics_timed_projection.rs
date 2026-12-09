@@ -59,10 +59,9 @@ fn native_clock(first:Rational,second:Rational,b:&mut Budget,c:&AtomicBool)->Res
     Ok((start,dt,clock))
 }
 
-/// The ordinary constrained-step entrypoint uses this adapter only under
-/// a signed opt-in. Nothing is published unless every actual child solve is
-/// independently verified and its full ordered frame can be retained.
-pub(super) fn split(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+struct Plan{first:Rational,last:Rational,keys:Vec<Rational>,clocks:Vec<(f64,f64,Value)>,constraints:usize}
+
+fn plan(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Plan>>{
     let policy=&program["continuous"]["forceBalance"];
     let Some(grant)=super::super::optional(policy,"automaticFiniteContactSubdivision")else{return Ok(None);};
     if policy["requireFiniteLoadSupportWindows"]!=true||
@@ -111,7 +110,7 @@ pub(super) fn split(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     if inputs["signedBallisticFlight"]==true{
         return Err("E_SCOPE: finite subdivision cannot reuse an independently admitted ballistic step".into());
     }
-    for field in ["frontier","discoverContactImpact","initialContactImpact","contactImpactBoundary"]{
+    for field in ["discoverContactImpact","initialContactImpact","contactImpactBoundary"]{
         if super::super::optional(inputs,field).is_some(){
             return Err("E_SCOPE: finite subdivision does not replay an existing frontier or combine with an impact/ballistic step".into());
         }
@@ -122,40 +121,199 @@ pub(super) fn split(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     b.reserve(super::super::bytes(keys.len(),128)?)?;
     clocks.try_reserve_exact(keys.len()-1)?;
     for pair in keys.windows(2){clocks.push(native_clock(pair[0],pair[1],b,c)?);}
-    let count=inputs["constraints"].as_array().ok_or("E_TYPE: finite subdivision actual constraint roster")?.len();
-    let mut frames=Vec::new();
-    b.reserve(super::super::bytes(clocks.len(),64)?)?;
-    frames.try_reserve_exact(clocks.len())?;
-    for (time,dt,source_clock) in clocks{
-        let frame=b.with_live_scope(|b|{
-            let mut child=super::super::copy(inputs,b,c)?;
-            if let Some(previous)=frames.last(){
-                let previous:&Value=previous;
-                child["state"]=super::super::copy(&previous["state"],b,c)?;
-            }
-            // XPBD multipliers are scaled by the containing time-step.
-            // Do not feed stale outer-cell or earlier-child warm impulses
-            // into a new duration or a different finite seat.
-            b.reserve(super::super::bytes(count,256)?.checked_add(1024).ok_or("E_LIMIT: exact subdivision cold warm-state reset")?)?;
-            child["state"]["multipliers"]=json!(vec![0.;count]);
-            child["state"]["frictionMultipliers"]=json!(vec![[0.;2];count]);
-            child["time"]=json!(time);child["dt"]=json!(dt);child["clock"]=source_clock;
-            let frame=super::step(program,&child,b,c)?;
-            if frame["converged"]!=true||frame["continuousVerification"]["state"]!="proved"
-                ||frame["forceVerification"]["finiteContactProjection"]["state"]!="proved"{
-                return Err("E_EVIDENCE: an actual independently checked finite contact child did not converge; no stitched path published".into());
-            }
-            Ok(frame)
-        })?;
-        b.reserve(super::super::held(&frame,b,c)?)?;
-        frames.push(frame);
+    let constraints=inputs["constraints"].as_array().ok_or("E_TYPE: finite subdivision actual constraint roster")?.len();
+    Ok(Some(Plan{first,last,keys,clocks,constraints}))
+}
+fn child_input(inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,frontier:Option<&Value>,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let (time,dt,source_clock)=plan.clocks.get(index).ok_or("E_SCOPE: actual finite child clock")?;
+    let fields=inputs.as_object().ok_or("E_TYPE: actual finite subdivision source fields")?;
+    b.reserve(super::super::bytes(fields.len(),192)?)?;
+    let mut child=serde_json::Map::new();
+    for (name,value) in fields{
+        if name=="frontier"||name=="state"||name=="time"||name=="dt"||name=="clock"{continue;}
+        b.reserve(u64::try_from(name.len())?)?;child.insert(name.clone(),super::super::copy(value,b,c)?);
     }
+    let mut state=super::super::copy(previous.map_or(&inputs["state"],|v|&v["state"]),b,c)?;
+    if !state.is_object(){return Err("E_TYPE: complete actual finite subdivision phase state".into());}
+    // XPBD multipliers are scaled by the containing time-step. Do not copy
+    // old warm impulses to a new duration or a different finite seat.
+    b.reserve(super::super::bytes(plan.constraints,256)?.checked_add(1024).ok_or("E_LIMIT: subdivision phase state")?)?;
+    state["multipliers"]=json!(vec![0.;plan.constraints]);
+    state["frictionMultipliers"]=json!(vec![[0.;2];plan.constraints]);
+    child.insert("state".into(),state);
+    child.insert("time".into(),json!(time));child.insert("dt".into(),json!(dt));
+    child.insert("clock".into(),super::super::copy(source_clock,b,c)?);
+    if let Some(frontier)=frontier{child.insert("frontier".into(),super::super::copy(frontier,b,c)?);}
+    Ok(Value::Object(child))
+}
+fn require_complete(frame:&Value)->Result<()>{
+    if frame["converged"]!=true||frame["continuousVerification"]["state"]!="proved"
+        ||frame["forceVerification"]["finiteContactProjection"]["state"]!="proved"
+        ||!frame["segmentFrames"].is_null(){
+        return Err("E_EVIDENCE: an actual independently checked finite contact child did not converge; no stitched path published".into());
+    }
+    Ok(())
+}
+fn finish(plan:&Plan,frames:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if frames.len()!=plan.clocks.len(){return Err("E_INVARIANT: complete exact finite subdivision before publication".into());}
     let mut terminal=super::super::copy(frames.last().ok_or("E_INVARIANT: nonempty exact finite subdivision")?,b,c)?;
-    b.reserve(super::super::bytes(keys.len(),1024)?.checked_add(4096).ok_or("E_LIMIT: actual finite subdivision receipt")?)?;
+    b.reserve(super::super::bytes(plan.keys.len(),1024)?.checked_add(4096).ok_or("E_LIMIT: actual finite subdivision receipt")?)?;
     terminal["integration"]["finiteContactSubdivision"]=json!({"state":"proved","sourceClock":{
-        "start":first,"end":last,"units":"s"},"exactKeys":keys,"segmentCount":frames.len(),
+        "start":plan.first,"end":plan.last,"units":"s"},"exactKeys":plan.keys,"segmentCount":frames.len(),
         "terminalFieldsScope":"last independently verified child; complete path and per-child impulses are in segmentFrames",
         "warmMultipliersResetPerChild":true,"coverageComplete":true});
     terminal["segmentFrames"]=Value::Array(frames);
-    Ok(Some(terminal))
+    Ok(terminal)
+}
+/// Ordinary constrained-step: retained path is atomic at the outer boundary.
+pub(super) fn split(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let Some(plan)=plan(program,inputs,b,c)?else{return Ok(None);};
+    if super::super::optional(inputs,"frontier").is_some(){
+        return Err("E_SCOPE: atomic finite subdivision does not resume a staged frontier".into());
+    }
+    let mut frames=Vec::new();
+    b.reserve(super::super::bytes(plan.clocks.len(),64)?)?;
+    frames.try_reserve_exact(plan.clocks.len())?;
+    for index in 0..plan.clocks.len(){
+        let frame=b.with_live_scope(|b|{
+            let child=child_input(inputs,&plan,index,frames.last(),None,b,c)?;
+            let frame=super::step(program,&child,b,c)?;
+            require_complete(&frame)?;
+            Ok(frame)
+        })?;
+        let amount=super::super::held(&frame,b,c)?;b.reserve(amount)?;
+        frames.push(frame);
+    }
+    Ok(Some(finish(&plan,frames,b,c)?))
+}
+
+const FRONTIER:&str="asterion.native-finite-contact-subdivision-frontier/1";
+fn actual_vector_eq(first:&Value,second:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(a)=first.as_array().filter(|v|v.len()==n)else{return Ok(false);};
+    let Some(z)=second.as_array().filter(|v|v.len()==n)else{return Ok(false);};
+    for (x,y) in a.iter().zip(z){
+        b.charge(16,c)?;
+        if super::super::real(x)?.to_bits()!=super::super::real(y)?.to_bits(){return Ok(false);}
+    }
+    Ok(true)
+}
+fn bind_restored(program:&Value,inputs:&Value,plan:&Plan,index:usize,previous:Option<&Value>,frame:&Value,
+    reobserve:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    require_complete(frame)?;
+    let (time,dt,clock)=&plan.clocks[index];
+    let start=previous.map_or(&inputs["state"],|item|&item["state"]);
+    let end=&frame["state"];let result=&frame["continuousVerification"];
+    let path=&result["path"];let integration=&frame["integration"];
+    let n=inputs["state"]["coordinates"].as_array().ok_or("E_TYPE: actual finite resume phase")?.len();
+    b.charge(128,c)?;
+    if integration["sourceClock"]!=*clock||path["sourceClock"]!=*clock||
+        super::super::real(&integration["startTime"])?!=*time||super::super::real(&integration["dt"])?!=*dt||
+        super::super::real(&integration["endTime"])?!=*time+*dt||
+        path["parameter"]!=json!([0.,1.])||result["coverageComplete"]!=true||
+        !integration["initialContactImpact"].is_null()||!integration["terminalContactImpact"].is_null()||
+        frame["forceVerification"]["state"]!="converged"||frame["coordinateUnits"]!=inputs["coordinateUnits"]||
+        !actual_vector_eq(&start["coordinates"],&path["startCoordinates"],n,b,c)?||
+        !actual_vector_eq(&start["velocity"],&path["startVelocity"],n,b,c)?||
+        !actual_vector_eq(&end["coordinates"],&path["endCoordinates"],n,b,c)?||
+        !actual_vector_eq(&end["velocity"],&path["endVelocity"],n,b,c)?{
+        return Err("E_BINDING: restored finite contact child does not match the exact clock and adjacent phases".into());
+    }
+    if reobserve{
+        b.with_live_scope(|b|{
+            let child=child_input(inputs,plan,index,previous,None,b,c)?;
+            let previous=super::super::vector(&start["coordinates"],n,b)?;
+            let previous_velocity=super::super::vector(&start["velocity"],n,b)?;
+            let current=super::super::vector(&end["coordinates"],n,b)?;
+            let velocity=super::super::vector(&end["velocity"],n,b)?;
+            // Do not trust a serialized producer success flag: reproduce the
+            // real directed path, finite geometry, Coulomb loads and actual
+            // spatial observations independently of retained XPBD diagnostics.
+            let observed=super::super::continuous::verify(program,&child,&previous,&previous_velocity,&current,&velocity,b,c)?;
+            let observations=super::super::observation::step(program,&child,&previous,&previous_velocity,&current,&velocity,b,c)?;
+            let observed_work=super::super::held(&observed,b,c)?;
+            b.charge(observed_work,c)?;
+            if observed!=*result||observations!=integration["observations"]{
+                return Err("E_BINDING: restored finite contact geometry, loads or observations do not reobserve".into());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+fn yield_frontier(digest:&str,frames:Vec<Value>,substep:Value,b:&mut Budget)->Result<Value>{
+    b.reserve(8192)?;
+    let mut result=json!({"state":"yielded","frontier":{"schema":FRONTIER,"originalEquationDigest":digest,
+        "nextSegment":frames.len(),"frames":null,"childFrontier":null},"solution":null});
+    result["frontier"]["frames"]=Value::Array(frames);
+    result["frontier"]["childFrontier"]=substep;
+    Ok(result)
+}
+
+/// Existing authenticated spatial continuation can retain this discriminator.
+/// Preceding cells are never generated again; before final publication their
+/// independent proofs are re-observed from exact adjacent retained states.
+pub(super) fn split_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let Some(plan)=plan(program,inputs,b,c)?else{
+        if inputs["frontier"]["schema"]==FRONTIER{
+            return Err("E_BINDING: retained finite subdivision no longer has its original exact clock partition".into());
+        }
+        return Ok(None);
+    };
+    let digest=super::journal_digest(program,inputs,b,c)?;
+    let saved=&inputs["frontier"];
+    let mut previous_rows=&[][..];let mut substep=None;
+    if !saved.is_null(){
+        if saved["schema"]!=FRONTIER||saved["originalEquationDigest"]!=digest||
+            saved.as_object().is_none_or(|v|v.len()!=5){
+            return Err("E_BINDING: finite subdivision frontier belongs to another original step or policy".into());
+        }
+        previous_rows=saved["frames"].as_array().filter(|rows|rows.len()<plan.clocks.len()).map(Vec::as_slice)
+            .ok_or("E_SHAPE: ordered finite subdivision prefix precedes completion")?;
+        if super::super::size(&saved["nextSegment"])?!=previous_rows.len(){
+            return Err("E_BINDING: finite subdivision cursor is not its retained complete prefix".into());
+        }
+        substep=super::super::optional(saved,"childFrontier");
+        if substep.is_some_and(|v|v["schema"]!="asterion.native-force-solve-frontier/1")||
+            previous_rows.is_empty()&&substep.is_none(){
+            return Err("E_SCOPE: one valid in-progress XPBD child or a completed finite prefix is required".into());
+        }
+    }
+    let index=previous_rows.len();
+    let mut frames=Vec::new();
+    b.reserve(super::super::bytes(index.checked_add(1).ok_or("E_LIMIT: restored finite segment count")?,64)?)?;
+    frames.try_reserve_exact(index+1)?;
+    for (i,frame) in previous_rows.iter().enumerate(){
+        bind_restored(program,inputs,&plan,i,frames.last(),frame,false,b,c)?;
+        frames.push(super::super::copy(frame,b,c)?);
+    }
+    let native=b.with_live_scope(|b|{
+        let child=child_input(inputs,&plan,index,frames.last(),substep,b,c)?;
+        super::stage(program,&child,b,c)
+    })?;
+    let amount=super::super::held(&native,b,c)?;b.reserve(amount)?;
+    let mut native=native;
+    if native["state"]=="yielded"{
+        return yield_frontier(&digest,frames,native["frontier"].take(),b).map(Some);
+    }
+    if native["state"]!="completed"||!native["frontier"].is_null(){
+        return Err("E_INVARIANT: actual XPBD substep did not expose a native stage boundary".into());
+    }
+    let frame=native["solution"].take();require_complete(&frame)?;
+    if index+1<plan.clocks.len(){
+        frames.push(frame);
+        return yield_frontier(&digest,frames,Value::Null,b).map(Some);
+    }
+    // Final directed audit is charged against the same stage resource grant.
+    // It does not rerun or guess any previous producer solve.
+    for (i,frame) in frames.iter().enumerate(){
+        let previous=if i==0{None}else{frames.get(i-1)};
+        bind_restored(program,inputs,&plan,i,previous,frame,true,b,c)?;
+    }
+    frames.push(frame);
+    let solution=finish(&plan,frames,b,c)?;
+    b.reserve(1024)?;
+    let mut result=json!({"state":"completed","frontier":null,"solution":null});
+    result["solution"]=solution;
+    Ok(Some(result))
 }

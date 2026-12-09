@@ -265,7 +265,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("nativeStep",T(V("receiptsReady"),actual_step,C(None)))],
         T(V("receiptsReady"),T(completed,L([("computed",computed)],Merge(state,R(**finalize_fields))),
             Merge(state,R(forceFrontier=Require(Both(Q("eq",G(V("nativeStep"),"/state"),C("yielded")),
-                Q("eq",G(V("nativeStep"),"/frontier/schema"),C("asterion.native-force-solve-frontier/1"))),
+                Either(Q("eq",G(V("nativeStep"),"/frontier/schema"),C("asterion.native-force-solve-frontier/1")),
+                    Q("eq",G(V("nativeStep"),"/frontier/schema"),C("asterion.native-finite-contact-subdivision-frontier/1")))),
                 G(V("nativeStep"),"/frontier"),"authenticated-intermediate-actual-coupled-force-step")))),
             Merge(state,R(failed=R(index=V("index"),state=C("selected-native-Motion-field-unresolved"),
                 controlReceipts=G(V("definition"),"/controlReceipts")))))))
