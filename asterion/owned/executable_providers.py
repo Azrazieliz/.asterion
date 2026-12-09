@@ -972,7 +972,9 @@ class ExecutableNativeConstructor:
                                 if "conventional_sample_parity" in spatial else {}),
                             **({"harmonicMaterialApproximation":harmony} if harmony is not None else {}),
                             **({"conventionalRotorApproximation":fluid_policy["conventionalRotorApproximation"]}
-                                if isinstance(fluid_policy.get("conventionalRotorApproximation"), dict) else {}))
+                                if isinstance(fluid_policy.get("conventionalRotorApproximation"), dict) else {}),
+                            **({"conventionalSpatialRigidApproximation":fluid_policy["conventionalSpatialRigidApproximation"]}
+                                if isinstance(fluid_policy.get("conventionalSpatialRigidApproximation"), dict) else {}))
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
                                 **({"playCountInput":"plays"} if name in ("apng","gif") else {}),

@@ -43,14 +43,14 @@ impl Policy{
 struct Source<'a>{model:native::Model<'a>,holds:Vec<Hold<'a>>,points:Vec<[f64;3]>}
 // Error-free two-sum: directed Range intentionally expands even exactly
 // representable operations, so its width is not used as an exactness test.
-fn exact_add(a:f64,z:f64)->Option<f64>{
+pub(super) fn exact_add(a:f64,z:f64)->Option<f64>{
     let s=a+z;
     if !s.is_finite(){return None;}
     let v=s-a;
     let residual=(a-(s-v))+(z-v);
     (residual==0.).then_some(s)
 }
-fn exact_display_key(v:&Value)->Result<f64>{
+pub(super) fn exact_display_key(v:&Value)->Result<f64>{
     let a=cycle::rational(v)?;
     let numerator=a.numerator as f64;
     let projected=numerator/a.denominator as f64;
@@ -60,7 +60,7 @@ fn exact_display_key(v:&Value)->Result<f64>{
     }
     Ok(projected)
 }
-fn exact_sum(start:f64,offset:f64)->Result<f64>{
+pub(super) fn exact_sum(start:f64,offset:f64)->Result<f64>{
     exact_add(start,offset).filter(|z|f64::from(*z as f32)==*z)
         .ok_or_else(||"E_UNIDENTIFIED: actual rotor split clock requires a separately bounded time-resampling law".into())
 }

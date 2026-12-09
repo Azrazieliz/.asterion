@@ -1354,7 +1354,10 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             // discarded GLB buffers as live after a failed observation or
             // cancellation. Re-admit the actual survivors of production.
             let (bytes,shading)=match b.with_live_scope(|b|
-                if rotor_glb::has_rotor(input){
+                if rotor_glb::has_spatial(input){
+                    rotor_glb::encode_spatial(input,&program["harmonicMaterialApproximation"],
+                        &program["conventionalSpatialRigidApproximation"],b,c)
+                }else if rotor_glb::has_rotor(input){
                     rotor_glb::encode(input,&program["harmonicMaterialApproximation"],
                         &program["conventionalRotorApproximation"],b,c)
                 }else{glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c)}){
@@ -1387,7 +1390,9 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             let output=u64::try_from(bytes.len())?.checked_mul(std::mem::size_of::<Value>() as u64)
                 .and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: simultaneously live optional GLB bytes and result")?;
             b.reserve(output)?;
-            Ok(json!({"state":"available","status":{ "motion":if shading["rotorConventionalObservation"]["glbBytesVerified"]==true{
+            Ok(json!({"state":"available","status":{ "motion":if shading["spatialRigidConventionalObservation"]["glbBytesVerified"]==true{
+                    "decoded-full-scene-with-signed-bounded-six-axis-rigid-approximation"
+                }else if shading["rotorConventionalObservation"]["glbBytesVerified"]==true{
                     "decoded-full-scene-with-signed-bounded-rotor-approximation"
                 }else{"decoded-joint-curves-and-world-surface-positions-where-applicable"},"clock":clock,
                 "morphShading":shading,"sampledRasterParity":parity,"unrepresentedNativeOpticalLaws":native_optics},

@@ -138,6 +138,32 @@ impl Piece{
         }
         Ok(Pose{shift,vector:xyz,scalar})
     }
+    pub(super) fn directed_transform(self,elapsed:f64)->Result<([Range;3],[Range;4])>{
+        let u=self.fraction(elapsed)?;
+        if u==0.||u==1.{
+            let p=if u==0.{self.initial}else{self.terminal};
+            return Ok((p.shift.map(e),[e(p.chart[0]),e(p.chart[1]),e(p.chart[2]),e(1.)]));
+        }
+        let (shift,q,w)=self.directed_pose(e(u));
+        Ok((shift,[q[0],q[1],q[2],w]))
+    }
+    pub(super) fn directed_limit(self,elapsed:f64)->Result<([Range;3],[Range;4])>{
+        let u=self.fraction(elapsed)?;
+        let (shift,vector,scalar)=self.directed_pose(e(u));
+        Ok((shift,[vector[0],vector[1],vector[2],scalar]))
+    }
+    pub(super) fn motion_enclosures(self,b:&mut Budget,c:&AtomicBool)->Result<(Range,Range)>{
+        let width=e(self.end).sub(e(self.start));
+        let norm=|v:V,b:&mut Budget|super::interval::sqrt_range(v.iter().fold(e(0.),|q,v|q.add(v.square())),b,c);
+        let l=norm(std::array::from_fn(|i|e(self.terminal.linear[i]).sub(e(self.initial.linear[i]))),b)?;
+        let [a,z]=[norm(self.initial.angular.map(e),b)?,norm(self.terminal.angular.map(e),b)?];
+        let ratio=e(self.dt).div(width);
+        let peak=if a.defined&&z.defined{e(a.high.max(z.high))}else{Range::interval(1.,0.)};
+        // Cayley relative quaternion is (c(t),1)/sqrt(1+|c|²).
+        // Normalization is 1-Lipschitz along that curve and true
+        // rotation angle has twice the unit-quaternion arc length.
+        Ok((l.mul(ratio).div(width),peak.mul(ratio)))
+    }
     pub fn observe(self,elapsed:f64,model:Model<'_>,point:[f64;3])->Result<V>{
         let u=self.fraction(elapsed)?;
         let p=if u==0.{Some(self.initial)}else if u==1.{Some(self.terminal)}else{None};

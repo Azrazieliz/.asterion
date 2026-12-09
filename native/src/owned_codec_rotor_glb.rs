@@ -4,11 +4,12 @@
 //! encoder and independent geometry/material verifier. The rotor's actual
 //! final decoded accessors are then observed against the original E04 holds.
 use super::{mechanical_glb,number,Budget,Result,Value};
-use crate::owned_mechanics::rotor_glb_keys as proof;
+use crate::owned_mechanics::{rotor_glb_keys as proof,spatial_rigid_glb_keys as rigid};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 const CANDIDATE:&str="asterion.binary32-conventional-rotor-transform-keys/1";
+const SPATIAL_CARRIER:&str="asterion:conventional-spatial-rigid-centre";
 const CARRIER:&str="asterion:conventional-immersed-rotor-pivot";
 const IDENTITY:[[f32;4];4]=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
 fn row(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_BINDING: exact conventional rotor scene array".into())}
@@ -18,6 +19,9 @@ fn reserve(b:&mut Budget,n:usize,width:u64)->Result<()>{
 }
 pub(super) fn has_rotor(scene:&Value)->bool{
     scene["timeline"]["coordinatePath"]["segments"].as_array().is_some_and(|s|s.iter().any(|e|!e["immersedRotorWindow"].is_null()))
+}
+pub(super) fn has_spatial(scene:&Value)->bool{
+    scene["timeline"]["coordinatePath"]["segments"].as_array().is_some_and(|s|s.iter().any(|e|!e["spatialRigidWindow"].is_null()))
 }
 // Decode IEEE-754 fields directly. The ordinary authored joint verifier
 // independently checks this reduced rational key against the raw GLB float.
@@ -41,6 +45,11 @@ fn exact_clock(v:&Value)->Result<Value>{
 }
 
 fn carrier(source:&Value,candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    pack_carrier(source,candidate,false,b,c)
+}
+fn pack_carrier(source:&Value,candidate:&Value,spatial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let joint=if spatial{SPATIAL_CARRIER}else{CARRIER};
+    let field=if spatial{"spatialRigidWindow"}else{"immersedRotorWindow"};
     let components=row(&source["components"])?;
     if !row(&source["joints"])?.is_empty()||!source["inverse_bind_matrices"].as_array().is_none_or(|v|v.is_empty()){
         return Err(unavailable("rotor carrier requires an original unrigged scene; existing skin ownership cannot be replaced"));
@@ -48,7 +57,7 @@ fn carrier(source:&Value,candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
     let id=candidate["component"].as_str().ok_or("E_BINDING: actual mounted rotor canonical component")?;
     let mut select=components.iter().enumerate().filter(|(_,part)|part["id"]==id);
     let (part,body)=select.next().ok_or("E_BINDING: original mounted rotor absent from the source scene")?;
-    if select.next().is_some()||components.iter().any(|p|p["id"]==CARRIER){
+    if select.next().is_some()||components.iter().any(|p|p["id"]==joint){
         return Err("E_CONFLICT: mounted rotor/component conventional carrier identity".into());
     }
     if ["weights","joint_indices","joints","morphTargets","morph_targets"].into_iter()
@@ -82,7 +91,7 @@ fn carrier(source:&Value,candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
     // tangent basis from the current rigid surfaces/UVs, not rest tangents.
     receptor["tangents"]=Value::Null;
     b.reserve(8192)?;
-    output["joints"]=json!([{"id":CARRIER,"parent":null,"translation":candidate["translation"],
+    output["joints"]=json!([{"id":joint,"parent":null,"translation":candidate["translation"],
         "rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}]);
     output["inverse_bind_matrices"]=json!([IDENTITY]);
     let track=&mut output["timeline"]["coordinatePath"];
@@ -102,24 +111,36 @@ fn carrier(source:&Value,candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<V
     }
     for segment in track["segments"].as_array_mut().ok_or("E_CLOCK: actual immersed coordinate intervals")?{
         b.charge(32,c)?;
-        segment.as_object_mut().ok_or("E_BINDING: actual coordinate interval record")?.remove("immersedRotorWindow");
+        segment.as_object_mut().ok_or("E_BINDING: actual coordinate interval record")?.remove(field);
     }
     let keys=row(&candidate["keys"])?;
     reserve(b,keys.len(),1600)?;
-    let mut times=Vec::new();let mut rotations=Vec::new();
+    let mut times=Vec::new();let mut rotations=Vec::new();let mut positions=Vec::new();
     times.try_reserve_exact(keys.len())?;rotations.try_reserve_exact(keys.len())?;
+    if spatial{positions.try_reserve_exact(keys.len())?;}
     for key in keys{
         b.charge(64,c)?;
         times.push(exact_clock(&key["time"])?);rotations.push(key["rotationXyzw"].clone());
+        if spatial{positions.push(key["translation"].clone());}
     }
     output["timeline"]["channels"].as_array_mut().ok_or("E_BINDING: original independent scene channels")?.push(json!({
-        "target":{"kind":"joint","id":CARRIER},"path":"rotation","interpolation":"LINEAR",
+        "target":{"kind":"joint","id":joint},"path":"rotation","interpolation":"LINEAR",
         "clock":{"timeUnit":"s","encoding":"rational"},"times":times,"samples":rotations
     }));
+    if spatial{
+        output["timeline"]["channels"].as_array_mut().ok_or("E_BINDING: original scene channel list")?.push(json!({
+            "target":{"kind":"joint","id":joint},"path":"translation","interpolation":"LINEAR",
+            "clock":{"timeUnit":"s","encoding":"rational"},"times":times,"samples":positions
+        }));
+    }
     Ok(output)
 }
 
 fn decoded_candidate(source:&Value,bytes:&[u8],name:&str,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    decode_carrier(source,bytes,name,maximum,false,b,c)
+}
+fn decode_carrier(source:&Value,bytes:&[u8],name:&str,maximum:usize,spatial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let joint=if spatial{SPATIAL_CARRIER}else{CARRIER};
     use gltf::animation::{Interpolation,Property,util::ReadOutputs};
     reserve(b,bytes.len(),8)?;b.charge(u64::try_from(bytes.len())?.checked_mul(4).ok_or("E_LIMIT: final rotor GLB read work")?,c)?;
     let container=gltf::binary::Glb::from_slice(bytes)?;
@@ -176,7 +197,7 @@ fn decoded_candidate(source:&Value,bytes:&[u8],name:&str,maximum:usize,b:&mut Bu
         b.charge(96,c)?;
         if !seen.insert(node.index())||node.children().next().is_some(){return Err("E_EXPORT: unexpected conventional rotor scene graph".into());}
         let id=node.name().ok_or("E_EXPORT: original conventional component/joint name")?;
-        if id==CARRIER{
+        if id==joint{
             if node.mesh().is_some()||node.skin().is_some()||node.camera().is_some()||carrier.is_some(){
                 return Err("E_EXPORT: isolated mounted rotor pivot must not change geometry ownership".into());
             }
@@ -257,9 +278,17 @@ fn decoded_candidate(source:&Value,bytes:&[u8],name:&str,maximum:usize,b:&mut Bu
     let mut animations=glb.animations();
     let animation=animations.next().ok_or("E_EXPORT: actual conventional rotor clip absent")?;
     if animations.next().is_some(){return Err("E_EXPORT: ambiguous conventional rotor clip".into());}
-    let mut channels=animation.channels().filter(|v|v.target().node().index()==carrier.index());
-    let channel=channels.next().ok_or("E_EXPORT: actual decoded mounted rotation channel absent")?;
-    if channels.next().is_some()||channel.target().property()!=Property::Rotation||
+    let mut channel=None;let mut position=None;
+    for v in animation.channels().filter(|v|v.target().node().index()==carrier.index()){
+        b.charge(72,c)?;
+        match v.target().property(){
+            Property::Rotation if channel.is_none()=>{channel=Some(v);},
+            Property::Translation if spatial&&position.is_none()=>{position=Some(v);},
+            _=>return Err("E_EXPORT: decoded rigid joint has duplicate or unauthorized transform channels".into()),
+        }
+    }
+    let channel=channel.ok_or("E_EXPORT: actual decoded rigid rotation channel absent")?;
+    if spatial!=position.is_some()||
         channel.sampler().interpolation()!=Interpolation::Linear||
         channel.sampler().input().data_type()!=gltf::accessor::DataType::F32||
         channel.sampler().output().data_type()!=gltf::accessor::DataType::F32{
@@ -269,17 +298,40 @@ fn decoded_candidate(source:&Value,bytes:&[u8],name:&str,maximum:usize,b:&mut Bu
     let mut clock=reader.read_inputs().ok_or("E_EXPORT: actual mounted rotor binary32 clock")?;
     let mut values=match reader.read_outputs(){Some(ReadOutputs::Rotations(v))=>v.into_f32(),
         _=>return Err("E_EXPORT: actual mounted rotor binary32 rotations".into())};
+    let mut linear=if let Some(channel)=position.as_ref(){
+        if channel.sampler().interpolation()!=Interpolation::Linear||
+            channel.sampler().input().data_type()!=gltf::accessor::DataType::F32||
+            channel.sampler().output().data_type()!=gltf::accessor::DataType::F32{
+            return Err("E_EXPORT: actual conventional centre channel must use LINEAR binary32 translation and clock".into());
+        }
+        let reader=channel.reader(|buffer|if buffer.index()==0{Some(raw)}else{None});
+        let time=reader.read_inputs().ok_or("E_EXPORT: actual spatial centre sampler clock")?;
+        let values=match reader.read_outputs(){Some(ReadOutputs::Translations(v))=>v,
+            _=>return Err("E_EXPORT: actual conventional spatial translation accessor".into())};
+        Some((time,values))
+    }else{None};
     let mut keys=Vec::new();
     while let Some(time)=clock.next(){
         b.charge(96,c)?;
         if keys.len()==maximum{return Err("E_EXPORT: conventional rotor exceeds admitted decoded key extent".into());}
         let rotation=values.next().ok_or("E_EXPORT: actual mounted rotor rotation track truncated")?;
         if !time.is_finite()||rotation.iter().any(|v|!v.is_finite()){return Err("E_EXPORT: nonfinite mounted key".into());}
-        reserve(b,1,2304)?;keys.push(json!({"time":f64::from(time),"rotationXyzw":rotation.map(f64::from)}));
+        reserve(b,1,2304)?;
+        let mut key=json!({"time":f64::from(time),"rotationXyzw":rotation.map(f64::from)});
+        if let Some((clock,values))=&mut linear{
+            let v=values.next().ok_or("E_EXPORT: actual decoded spatial translation track truncated")?;
+            if clock.next()!=Some(time)||v.iter().any(|v|!v.is_finite()){
+                return Err("E_EXPORT: decoded spatial centre source times must agree with actual quaternion accessor".into());
+            }
+            key["translation"]=json!(v.map(f64::from));
+        }
+        keys.push(key);
     }
-    if values.next().is_some(){return Err("E_EXPORT: extra conventional rotation values".into());}
+    if values.next().is_some()||linear.is_some_and(|(mut time,mut values)|time.next().is_some()||values.next().is_some()){
+        return Err("E_EXPORT: extra conventional rigid rotation or translation values".into());
+    }
     reserve(b,vertices,192)?;b.reserve(3072)?;
-    Ok(json!({"schema":CANDIDATE,"component":name,"property":"rotation","interpolation":"LINEAR",
+    Ok(json!({"schema":if spatial{rigid::CANDIDATE}else{CANDIDATE},"component":name,"property":"rotation","interpolation":"LINEAR",
         "translation":translation.map(f64::from),"localPositions":local,"keys":keys}))
 }
 
@@ -305,6 +357,31 @@ pub(super) fn encode(source:&Value,harmonic:&Value,signed:&Value,b:&mut Budget,c
     observation["rotorConventionalObservation"]["completeOriginalComponentRosterVerified"]=json!(true);
     observation["rotorConventionalObservation"]["conventionalCarrierSkinDecoded"]=json!("single pivot; unit influences; identity inverse bind");
     Ok((bytes,observation))
+}
+
+pub(super) fn encode_spatial(source:&Value,harmonic:&Value,signed:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if signed.is_null(){return Err(unavailable("exact spatial motion requires a separately signed conventional approximation policy"));}
+    if has_rotor(source){return Err(unavailable("mixed spatial and anchored rotor carriers are not independently qualified"));}
+    let plan=match rigid::build(&source["timeline"],signed,b,c){
+        Ok(v)=>v,
+        Err(e) if e.to_string().starts_with("E_UNIDENTIFIED:")=>return Err(unavailable("exact unretimed binary32 pressure holds or adaptive rigid-key bounds could not be qualified")),
+        Err(e)=>return Err(e),
+    };
+    let id=plan["component"].as_str().ok_or("E_BINDING: actual conventional spatial rigid owner")?;
+    let maximum=usize::try_from(signed["maximumKeys"].as_u64().ok_or("E_LIMIT: signed conventional spatial key extent")?)?;
+    let lowered=pack_carrier(source,&plan,true,b,c)?;
+    let (bytes,mut metadata)=super::glb_with_material_policy(&lowered,harmonic,b,c)?;
+    let decoded=b.with_live_scope(|b|{
+        let actual=decode_carrier(source,&bytes,id,maximum,true,b,c)?;
+        rigid::witness(&source["timeline"],signed,&actual,b,c)
+    })?;
+    let retained=crate::native_program::value_bytes(&decoded,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained.checked_add(1024).ok_or("E_LIMIT: retained decoded conventional spatial rigid observation")?)?;
+    metadata["spatialRigidConventionalObservation"]=decoded;
+    metadata["spatialRigidConventionalObservation"]["glbBytesVerified"]=json!(true);
+    metadata["spatialRigidConventionalObservation"]["completeOriginalComponentRosterVerified"]=json!(true);
+    metadata["spatialRigidConventionalObservation"]["decodedCarrier"]=json!("one unit-weight rigid joint, identity bind, standard binary32 translation and quaternion tracks");
+    Ok((bytes,metadata))
 }
 
 #[cfg(test)]
@@ -364,5 +441,81 @@ mod fixtures{
         additional["components"].as_array_mut().unwrap().push(json!({"id":"omitted-source",
             "vertices":[[0.,2.,0.],[1.,2.,0.],[0.,2.,1.]],"triangles":[[0,1,2]]}));
         assert!(decoded_candidate(&additional,&bytes,"rotor",128,&mut b,&c).is_err());
+    }
+}
+
+#[cfg(test)]
+mod spatial_fixtures{
+    use super::*;
+    fn fixture()->Value{
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let clock=json!({"start":a,"end":z,"units":"s"});
+        let centre=[0.,0.25,0.];
+        let world=[[1.,0.25,0.],[0.,0.25,1.],[0.,1.25,0.]];
+        let water=[[0.,2.,0.],[1.,2.,0.],[0.,2.,1.]];
+        let chart=(0.0625+0.125)/(1.-0.0625*0.125);
+        let phase=|shift,linear,q,omega|json!({"displacementWorldMetres":[shift,0.,0.],
+            "velocityWorldMetresPerSecond":[linear,0.,0.],"unitQuaternionChart":[0.,q,0.],
+            "angularVelocityWorldRadiansPerSecond":[0.,omega,0.]});
+        let window=json!({"schema":"asterion.native-spatial-rigid-replay-window/1",
+            "scope":"actual-pose-and-rates-of-solved-pressure-holds; body-sphere-hydraulic-clearance; no curved-pair-collision-claim",
+            "clock":clock,"model":{"schema":"asterion.native-spatial-rigid-replay-model/1","component":"body",
+                "originalCentreOfMassMetres":centre,"verifiedSolidSphereRadiusMetres":1.00000001,
+                "maximumRigidProjectionErrorMetres":1e-10,"maximumTranslationResidualMetres":1e-10,
+                "maximumQuaternionChartResidual":1e-10},"holds":[
+                {"rangeSeconds":[0.,0.5],"integratedHalfStepSeconds":0.5,"initial":phase(0.,0.,0.,0.),"terminal":phase(0.125,0.5,0.0625,0.5)},
+                {"rangeSeconds":[0.5,1.],"integratedHalfStepSeconds":0.5,"initial":phase(0.125,0.5,0.0625,0.5),"terminal":phase(0.375,0.5,chart,0.5)}
+            ]});
+        let mut bindings=Vec::new();
+        for id in ["body","liquid"]{for i in 0..3{for axis in 0..3{
+            bindings.push(json!({"id":id,"kind":"component","vertex":i,"axis":axis,"frame":"world","unit":"m"}));
+        }}}
+        let end=world.map(|p|{
+            let d=1.+chart*chart;let co=(1.-chart*chart)/d;let si=2.*chart/d;
+            [0.375+co*p[0]+si*p[2],p[1],-si*p[0]+co*p[2]]
+        });
+        let state=|p:[[f64;3];3]|json!({"coordinates":p.into_iter().chain(water).flatten().collect::<Vec<_>>(),"velocity":vec![0.;18]});
+        json!({"matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
+            "components":[{"id":"body","vertices":world,"triangles":[[0,1,2]]},{"id":"liquid","vertices":water,"triangles":[[0,1,2]]}],
+            "joints":[],"inverse_bind_matrices":[],"materials":[],
+            "timeline":{"times":[a,z],"duration":z,"periodic":false,"channels":[],"cloth":[],
+                "coordinateProofBinding":{"complete":true,"coversWholeTrajectory":true,"nativeSpatialRigidReplayWindows":1},
+                "closure":{"conservation":{"frames":[{"time":z,"spatialRigidWindow":window}]}},
+                "coordinatePath":{"schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"linear",
+                    "states":[state(world),state(end)],"bindings":bindings,
+                    "segments":[{"startTime":0.,"dt":1.,"sourceClock":clock,"spatialRigidWindow":window}]}}})
+    }
+    fn policy()->Value{
+        json!({"schema":"asterion.authorized-conventional-spatial-rigid-approximation/1",
+            "maximumPositionErrorMetres":0.025,"maximumAngleErrorRadians":0.02,"maximumKeys":256})
+    }
+    #[test]
+    fn spatial_glb_reopens_both_standard_transform_accessors_and_preserves_other_geometry(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<29);
+        let scene=fixture();let signed=policy();
+        assert!(encode_spatial(&scene,&Value::Null,&Value::Null,&mut b,&c).is_err());
+        let (binary,evidence)=encode_spatial(&scene,&Value::Null,&signed,&mut b,&c).unwrap();
+        let proof=&evidence["spatialRigidConventionalObservation"];
+        assert_eq!(proof["glbBytesVerified"],true);
+        assert_eq!(proof["exactNativeEquivalenceClaimed"],false);
+        assert!(proof["actualDecodedKeys"].as_u64().unwrap()>3);
+        let glb=gltf::Gltf::from_slice(&binary).unwrap();
+        assert_eq!(glb.meshes().count(),2);
+        let clip=glb.animations().next().unwrap();
+        let translation=clip.channels().find(|c|c.target().node().name()==Some(SPATIAL_CARRIER)&&
+            c.target().property()==gltf::animation::Property::Translation).unwrap();
+        let output=translation.sampler().output();let view=output.view().unwrap();
+        let begin=binary.len()-glb.blob.as_ref().unwrap().len()+view.offset()+output.offset();
+        let mut changed=binary.clone();
+        changed[begin+12..begin+16].copy_from_slice(&3_f32.to_le_bytes());
+        let decoded=decode_carrier(&scene,&changed,"body",256,true,&mut b,&c).unwrap();
+        assert!(rigid::witness(&scene["timeline"],&signed,&decoded,&mut b,&c).is_err());
+        let mut corrupted=scene.clone();
+        corrupted["timeline"]["closure"]["conservation"]["frames"][0]["spatialRigidWindow"]["holds"][0]["terminal"]
+            ["angularVelocityWorldRadiansPerSecond"]=json!([1.,0.,0.]);
+        assert!(encode_spatial(&corrupted,&Value::Null,&signed,&mut b,&c).is_err());
+        let mut tight=signed;
+        tight["maximumKeys"]=json!(2);
+        assert!(encode_spatial(&scene,&Value::Null,&tight,&mut b,&c).unwrap_err().is::<mechanical_glb::Unavailable>());
     }
 }
