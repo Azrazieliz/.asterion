@@ -4001,3 +4001,10 @@ requires the correct displayed RGB from an emitter outside the
 camera frustum and rejects missing native transport admission.
 Repeated ideal mirrors, rough reflection and conventional viewer
 equivalence are not claimed by this profile.
+
+Repeated ideal native reflections now preserve actual geometric
+direction and contained RGB throughput at each distinct posed hit
+within a signed total-ray grant. The camera path fixture uses an
+angled second mirror to reach a real off-camera emitter around a
+corner, distinguishing it from the same scene at one-bounce depth.
+General rough/specular lobe integration remains separate.

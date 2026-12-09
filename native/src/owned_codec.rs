@@ -1118,6 +1118,7 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
     b.reserve(2048)?;
     Ok(json!({"nativeRGBInterfaceLawDeclared":transmits,"nativeDiffuseReflectorDeclared":reflects,
         "nativeIdealMirrorDeclared":mirror,"nativeIdealMirrorTransportRequested":view["allowIdealMirrorTransport"]==true,
+        "nativeMaximumMirrorBounces":(view["allowIdealMirrorTransport"]==true).then_some(view["maximumMirrorBounces"].as_u64().unwrap_or(1)),
         "nativeDirectionalVisibilityRequested":!view.is_null(),"nativeDiffuseEnvironmentRequested":sampled_environment,
         "nativeAreaEmissionTransportRequested":area,"nativeReflectedLightRequested":bounce,
         "nativeMaximumDiffuseBounces":bounce.then_some(view["maximumDiffuseBounces"].as_u64().unwrap_or(1)),
