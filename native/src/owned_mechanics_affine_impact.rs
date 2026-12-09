@@ -155,6 +155,31 @@ fn quadratic_clock(start:&Value,end:&Value,coeff:Quadratic,b:&mut Budget,c:&Atom
     // regardless of whether the path curves upward or downward.
     exact_clock_from_offset(start,end,-rate-root,acceleration<<1usize,b,c)
 }
+// Cubic signed gaps can touch zero before their first inward crossing.
+// Remove a grazing factor only after exact reconstruction, not by
+// thresholding an approximate derivative near a suspected tangent.
+fn genuine_cubic_grazing_factor(p:&Polynomial,b:&mut Budget,c:&AtomicBool)->Result<Option<[BigInt;2]>>{
+    b.charge(8192,c)?;
+    let [d,linear,quadratic,cubic,_]=p;
+    let mut denominator=(quadratic*quadratic-(cubic*linear)*3u8)<<1usize;
+    if denominator.sign()==Sign::NoSign{return Ok(None);}
+    let mut numerator=(cubic*d)*9u8-quadratic*linear;
+    if denominator.sign()==Sign::Minus{denominator=-denominator;numerator=-numerator;}
+    let a=cubic*&denominator;
+    let z=quadratic*&denominator+(cubic*&numerator)*2u8;
+    // D^3 p(t) = (D t - N)^2 (a t + z).  Check all coefficients
+    // of that identity and require a genuinely different simple root.
+    let ds=&denominator*&denominator;let ns=&numerator*&numerator;
+    let cross=(&denominator*&numerator)<<1usize;
+    let scale=&ds*&denominator;
+    let rebuilt=[&ns*&z,&ns*&a-&cross*&z,&ds*&z-&cross*&a,&ds*&a];
+    if rebuilt.into_iter().zip(p).all(|(found,original)|found==original*&scale)&&
+        (&a*&numerator+&z*&denominator).sign()!=Sign::NoSign{
+        return Ok(Some([z,a]));
+    }
+    Ok(None)
+}
+
 fn binomial(n:usize,k:usize)->u32{
     if k>n{return 0;}
     (0..k).fold(1u32,|v,i|v*(n-i)as u32/(i+1)as u32)
@@ -205,7 +230,21 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
         let [p0,p1,p2,_,_]=p;
         return quadratic_clock(start,end,[p0,p1,p2],b,c);
     }
-    if maximum_cells==0||maximum_depth==0||maximum_depth>52{return Err("E_LIMIT: bounded exact polynomial contact isolation authority".into());}
+    // Partition addresses are unsigned 64-bit, not binary64. At depth
+    // 63 the midpoint and all comparison products still fit u128.
+    if maximum_cells==0||maximum_depth==0||maximum_depth>63{return Err("E_LIMIT: bounded exact polynomial contact isolation authority".into());}
+    if n==3{
+        let observed=b.with_live_scope(|b|{
+            b.reserve(32768)?;
+            if let Some([constant,slope])=genuine_cubic_grazing_factor(&p,b,c)?{
+                Ok(Some(exact_interior_clock(start,end,constant,slope,b,c)?))
+            }else{Ok(None)}
+        })?;
+        if let Some(key)=observed{
+            if key.is_some(){b.reserve(1024)?;}
+            return Ok(key);
+        }
+    }
     let start=cycle::rational(start)?;let end=cycle::rational(end)?;
     let width_num=BigInt::from(end.numerator)*BigInt::from(start.denominator)-BigInt::from(start.numerator)*BigInt::from(end.denominator);
     let width_den=BigInt::from(start.denominator)*BigInt::from(end.denominator);
@@ -659,6 +698,23 @@ mod source_fixtures{
         assert!(polynomial_clock(&start,&end,irrational,128,20,&mut b,&c).is_err());
         let limited=[0.1875,-0.8125,0.,1.,0.].map(dyadic_scaled);
         assert!(polynomial_clock(&start,&end,limited,1,28,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn certified_polynomial_search_distinguishes_an_earlier_graze_and_resolves_deep_exact_clocks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<29);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        // (3t-1)^2 (3-4t): zero at 1/3 does not incur an impulse.
+        let grazes_first=[3.,-22.,51.,-36.,0.].map(dyadic_scaled);
+        assert_eq!(polynomial_clock(&start,&end,grazes_first,128,18,&mut b,&c).unwrap(),
+            Some(json!({"numerator":3,"denominator":4})));
+        // (1 - 2^60 t) (1 + t^2): the exact inward root is very
+        // early, and the unrelated quadratic has no real zeros.
+        let scale=(1u64<<60)as f64;
+        let deeply_early=[1.,-scale,1.,-scale,0.].map(dyadic_scaled);
+        assert!(polynomial_clock(&start,&end,deeply_early.clone(),128,52,&mut b,&c).is_err());
+        assert_eq!(polynomial_clock(&start,&end,deeply_early,128,63,&mut b,&c).unwrap(),
+            Some(json!({"numerator":1,"denominator":1u64<<60})));
     }
 
     #[test]

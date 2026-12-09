@@ -3400,3 +3400,16 @@ Future source covers below-crest reflection, real crossed dye/water,
 and cumulative diagnostics with unchanged topology. This is fixed
 shallow flow, not a moving/free-surface 3D fluid solver; any reported
 raster still needs its unchanged independent geometry checks.
+
+### Distinguish exact earlier tangencies from later inward impacts
+
+The existing automatic cubic impact search can now pass a genuine
+double-root graze without turning it into an impulse. It reconstructs
+every signed gap coefficient from the exact squared factor and its
+distinct linear residual, then finds the actual inward root with the
+usual independent geometry and momentum checks still required.
+Integer-addressed isolation also admits deeper signed partitions
+when the reduced clock is representable. Future source distinguishes
+a graze at 1/3 from entry at 3/4 and recovers a representable early
+key at 2^-60. Irrational clocks, nonsmooth cyclic contact and
+unproved geometric grazing still remain open.
