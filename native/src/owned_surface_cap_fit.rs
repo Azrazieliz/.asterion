@@ -277,7 +277,7 @@ fn fit_scoped(config:&Value,cap:&Value,component:&str,source:&Value,rig:&Value,r
                     "actualOriginalFitCaptures":used,"maximumFittedCaptureResidualIncludingRegistrationMeters":error,
                     "heldOutUsedForFitting":false,"actualCorrectiveBasisCount":count,
                     "directedFullCorrectiveRankObserved":true,"baselineSkinChanged":false,
-                    "scope":"original measured quadratic bind-space field; conventional directed pose verification required"})},bytes));
+                    "scope":"original measured polynomial bind-space field; conventional directed pose verification required"})},bytes));
             }
             let mut data=Vec::new();
             let mut measured=Vec::new();

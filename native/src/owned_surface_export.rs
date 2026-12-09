@@ -791,13 +791,18 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
                 decoded_poses=crate::owned_skin::observe_decoded_cap_poses(&part,&decoded_rig,poses,
                     &decoded_cap["policy"],&cap_labels,face_labels,&required_measured_caps,b,c)?;
-                if !part["capCorrective"].is_null(){decoded_poses["actualConventionalQuadraticPlaybackVerified"]=json!(true);}
+                if !part["capCorrective"].is_null(){
+                    let degree=part["capCorrective"]["basisTerms"].as_array().and_then(|terms|terms.iter().filter_map(|v|v.as_array().map(Vec::len)).max()).unwrap_or(2);
+                    decoded_poses["actualConventionalPolynomialPlaybackVerified"]=json!(true);
+                    decoded_poses["actualConventionalQuadraticPlaybackVerified"]=json!(degree<=2);
+                    decoded_poses["actualConventionalCorrectiveMaximumDegree"]=json!(degree);
+                }
             }
         }
         if !decoded_cap["policy"]["continuousCapPoseChecks"].is_null()&&decoded_poses["betweenPoseGuarantee"]!=true{
             return Err("E_EVIDENCE: requested continuous cap path lacks an independently reopened articulated pose bank and verified intervals".into());
         }
-        if corrective_count!=0&&decoded_poses["actualConventionalQuadraticPlaybackVerified"]!=true{
+        if corrective_count!=0&&decoded_poses["actualConventionalPolynomialPlaybackVerified"]!=true{
             return Err("E_EVIDENCE: nonlinear cap playback did not reach independent actual decoded geometry and motion verification".into());
         }
         if !required_measured_caps.is_empty()&&decoded_poses.is_null(){

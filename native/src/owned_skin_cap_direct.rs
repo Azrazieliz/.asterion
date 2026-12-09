@@ -131,9 +131,9 @@ impl Path<'_>{
         if let Some(field)=self.corrective{
             b.reserve(u64::try_from(field.drivers.len())?*64)?;
             for driver in &field.drivers{
-                correction.push(driver.range(|id|{
+                correction.push(driver.range(|id,scaling|{
                     let joint=self.joints.get(id).ok_or("E_BINDING: actual corrective joint path")?;
-                    Ok((joint.t0,joint.t1))
+                    Ok(if scaling{(joint.s0,joint.s1)}else{(joint.t0,joint.t1)})
                 },u,b,c)?);
             }
         }
@@ -244,8 +244,10 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     Ok(json!({"state":if cap.is_some(){"independently-checked-directed-decoded-trs-cap"}
             else{"independently-checked-directed-retained-trs-surface"},"directedGeometryCells":tested,"coveredCapCells":cap.map(|_|leaves),
         "completeSurfaceCells":leaves,
-        "nativeLaw":if corrective.is_some(){"directed-quadratic-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else{"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs"},
-        "actualQuadraticCorrectiveFieldBound":corrective.is_some(),
+        "nativeLaw":if corrective.is_some(){"directed-polynomial-bind-correction-before-shortest-arc-hierarchical-linear-skinning"}else{"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs"},
+        "actualQuadraticCorrectiveFieldBound":corrective.is_some_and(|f|f.degree()<=2),
+        "actualPolynomialCorrectiveFieldBound":corrective.is_some(),
+        "actualCorrectiveMaximumDegree":corrective.map(|f|f.degree()),
         "actualSweptShellPairUniverse":pairs,"actualSweptNarrowPhaseCells":maximum_pair_cells-narrow_remaining,
         "broadPhase":"whole-shell-directed-axis-sweep-over-time-cell","pairGrantScope":"remaining-overlap-candidates-per-cell",
         "independentlyBoundDecodedEndpoints":cap.is_some(),"independentlyBoundRetainedEndpoints":true,

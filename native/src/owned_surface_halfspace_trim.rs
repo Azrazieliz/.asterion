@@ -1222,6 +1222,29 @@ mod tests{
         assert_eq!(actual["capCorrective"]["basisTerms"],json!([[0,1]]));
         assert_eq!(result["asset"]["timeline"]["channels"][6]["samples"][0][1][0],json!(-0.03125));
         assert_eq!(result["asset"]["timeline"]["channels"][6]["samples"][1][1][0],json!(0.03125));
+        let mut cubic=coupled.clone();
+        let fit=&mut cubic["scope"]["halfspace"]["cap"]["interiorDeformationFit"];
+        fit["quadraticDrivers"].as_array_mut().unwrap().push(json!({"joint":"interior","jointIndex":1,"axis":0,"property":"scale",
+            "scaleRatio":1.,"maximumAbsoluteNormalizedDisplacement":1.}));
+        fit["basisTerms"]=json!([[0,0,2]]);
+        for (i,(dx,dy,s)) in [(0.25,0.5,0.25),(0.5,-0.25,-0.25)].into_iter().enumerate(){
+            let pose=&mut cubic["rigRequirements"]["capInteriorFitPoses"][i];
+            pose["joints"][1]["translation"]=json!([dx,dy,0.]);
+            pose["joints"][1]["scale"]=json!([1.+s,1.,1.]);
+            pose["observations"][0]["measuredPointMeters"]=json!([anchor[0]+(dx+s*anchor[0])*0.25,anchor[1]+dy*0.25,anchor[2]+dx*dx*s*0.125]);
+        }
+        cubic["rigRequirements"]["poses"][0]["joints"][1]["scale"]=json!([0.75,1.,1.]);
+        cubic["rigRequirements"]["poses"][1]["joints"][1]["scale"]=json!([1.125,1.,1.]);
+        let result=super::super::apply(&cubic,&mut b,&c).unwrap();
+        let actual=&result["asset"]["components"][0];
+        let field=rows(&actual["morphTargets"][0],"positions").unwrap();
+        assert!(field[..old_count].iter().all(|v|*v==json!([0.,0.,0.])));
+        assert!((vector::<3>(&field[old_count]).unwrap()[2]-0.125).abs()<1e-6);
+        assert_eq!(actual["capCorrective"]["basisTerms"],json!([[0,0,2]]));
+        assert_eq!(result["asset"]["timeline"]["channels"][6]["samples"][0][1][0],json!(-0.00390625));
+        assert_eq!(result["asset"]["timeline"]["channels"][6]["samples"][1][1][0],json!(0.0078125));
+        cubic["scope"]["halfspace"]["cap"]["interiorDeformationFit"]["basisTerms"]=json!([[0,0,2],[2,0,0]]);
+        assert!(super::super::apply(&cubic,&mut b,&c).is_err());
         coupled["scope"]["halfspace"]["cap"]["interiorDeformationFit"]["basisTerms"]=json!([[0,1],[1,0]]);
         assert!(super::super::apply(&coupled,&mut b,&c).is_err());
         request["rigRequirements"]["capInteriorFitPoses"][1]["sourceSha256"]=json!("a".repeat(64));
