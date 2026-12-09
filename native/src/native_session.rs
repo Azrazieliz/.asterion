@@ -1507,6 +1507,35 @@ impl Drop for LeaseCharge{
 }
 impl NativeRouter {
     fn restrict(&mut self,limits:Limits){self.reads=Arc::new(operative::ReadMeter::new(limits.read_bytes));self.resources=limits;}
+    fn retain_original_resource_consumption(&self,info:&Value,available:u64,b:&mut Budget<'_>)->Result<()>{
+        // Transient production artifacts can be valid inputs to another
+        // operation. Reading a derived local alias must not turn its
+        // restricted original leases into unrestricted export authority.
+        if info["outputRights"]["effect"]!="retain-already-computed-output"{return Ok(());}
+        if !info["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode=="local")){
+            return Err("E_PERMISSION: retained original does not permit local consumption".into());
+        }
+        let receipts=&info["consumption"];
+        let bytes=crate::native_program::value_bytes(receipts,available,0)?;
+        b.charge(bytes.div_ceil(8)+1,0)?;
+        {
+            let book=self.leases.lock().map_err(|_|"E_INTERNAL: retained original resource authority")?;
+            production::validate_retention(receipts,"local",self.observed_authority_time()?,&book)?;
+        }
+        let mut log=self.consumption.lock().map_err(|_|"E_INTERNAL: retained original resource consumption")?;
+        for receipt in receipts.as_array().into_iter().flatten(){
+            b.check()?;
+            let key=operative::digest("native-consumption",receipt)?;
+            if !log.entries.contains_key(&key){
+                let size=crate::native_program::value_bytes(receipt,available,0)?.checked_add(512)
+                    .ok_or("E_LIMIT: inherited resource consumption receipt")?;
+                log.bytes=log.bytes.checked_add(size).filter(|n|*n<=available/8)
+                    .ok_or("E_RESOURCE_EXHAUSTED: inherited source authority retention")?;
+                log.entries.insert(key,receipt.clone());
+            }
+        }
+        Ok(())
+    }
     fn source(&self,namespace:&str,revision:&str)->Result<&Arc<Reader>>{
         self.sources.get(&(namespace.into(),revision.into())).ok_or_else(||"E_UNAVAILABLE: exact pinned native source".into())
     }
@@ -1711,6 +1740,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let runtime=RuntimeSnapshot{source:&snapshot,transient};
                     let record=runtime.record("objects",id,&mut b)?.ok_or("E_UNAVAILABLE: clipped native resource")?;
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
+                    if transient.is_some_and(|objects|objects.buffers.contains_key(id)){
+                        self.retain_original_resource_consumption(info,available,&mut b)?;
+                    }
                     let size=info["size"].as_u64().ok_or("E_TYPE: resource size")?;
                     if q["operation"]=="resourceInfo"{json!({"info":info,"revision":snapshot.revision(),"namespace":snapshot.namespace()})}
                     else{

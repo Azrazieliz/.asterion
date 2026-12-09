@@ -2095,9 +2095,26 @@ class ExecutableNativeConstructor:
                 if item.derivative=="E03":
                     from .geometry_import import original_scene_edit_policy
                     original_operation="revise/original-3d-scene/"+label
+                    finish_operation="revise/picked-3d-finish/"+label
+                    edit_policy=original_scene_edit_policy(profile,plan["surface_preparation"])
+                    finish_defaults={"geometrySource":None,"pickedSurface":None,"roughness":0.5,"instruction":""}
+                    control=assembly.object("production/selected-3d-surface-finish/"+label,"owned:production-interface",{
+                        "title":"Adjust a picked surface",
+                        "description":"Pick a surface on the opened model. Change only its finish; the other parts stay as they were.",
+                        "actions":{"produce":{"operation":finish_operation,"mode":"creative","selectedRetainedGeometrySurface":True}},
+                        "actionLabels":{"produce":"Adjust picked surface finish"},
+                        "parameterControls":[{"id":"roughness","label":"Surface finish","type":"choice","default":0.5,
+                            "options":[{"label":name,"value":value} for name,value in (
+                                ("Mirror-smooth",0.0),("Glossy",0.15),("Satin",0.3),("Balanced",0.5),("Soft matte",0.75),("Fully matte",1.0))]}],
+                        "inputDefaults":finish_defaults,"hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                    plans.append({**plan,"operation":finish_operation,"kind":"native-editable-original-glb",
+                        "mode":"creative","original_scene_edit":edit_policy,"finish_control":control,"picked_finish":True,
+                        "input_defaults":finish_defaults,
+                        "contract":contract(finish_operation,["seed","revision",*finish_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=["geometrySource","pickedSurface","instruction"])})
                     original_defaults={"nativeInputs":{},"scene":None,"edits":[],"instruction":""}
                     plans.append({**plan,"operation":original_operation,"kind":"native-editable-original-glb",
-                        "mode":"creative","original_scene_edit":original_scene_edit_policy(profile,plan["surface_preparation"]),
+                        "mode":"creative","original_scene_edit":edit_policy,"finish_control":control,
                         "input_defaults":original_defaults,
                         "contract":contract(original_operation,["seed","revision",*original_defaults],
                             ["artifacts","objects","outputs","construction","state"],nullable=["scene","instruction"])})

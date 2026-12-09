@@ -986,6 +986,13 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
     };
     if is_mesh(snapshot,&card){
         let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
+        let picked=&s.view_state["selected"];
+        if let Some(control)=card["native"]["glbSurfaceFinishControl"].as_str().filter(|_|picked["object"]==id&&
+            picked["namespace"]==snapshot["namespace"]&&picked["revision"]==snapshot["revision"]&&
+            picked["node"].is_u64()&&picked["primitive"].is_u64()){
+            let mut request=action(snapshot,"viewOperation");request["object"]=json!(control);request["action"]=json!("produce");
+            push("Adjust picked surface finish",request)?;
+        }
         for mode in asset.describe()["viewerModes"].as_array().into_iter().flatten(){let mut request=action(snapshot,"viewMode");request["mode"]=mode.clone();
             push(match mode.as_str(){Some("surface")=>"Lit surface",Some("material")=>"Inspect surface materials",Some("topology")=>"Triangle topology",Some("uv")=>"Texture coordinates",_=>"Cross-section"},request)?;}
         if let Some(cameras)=asset.describe()["authoredCameraNodes"].as_array().filter(|v|!v.is_empty()){
@@ -1206,6 +1213,8 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                     "node":result["selection"]["node"],"primitive":result["selection"]["primitive"],"triangle":result["selection"]["triangle"],
                     "feature":feature});
                 if let Some(pair)=pair{result["pairedAsset"]=json!(pair);state["selected"]["meshObject"]=json!(id);}
+            }else if state["selected"]["object"]==id&&state["selected"]["node"].is_u64(){
+                state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"]});
             }Ok(result)
         },
         "imagePick"=>{

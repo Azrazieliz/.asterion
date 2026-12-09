@@ -224,7 +224,8 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
     let node=scope.node(change)?;let primitive=index(&change["primitive"])?;
     let mesh=index(&doc["nodes"][node]["mesh"])?;
     let material=index(&doc["meshes"][mesh]["primitives"][primitive]["material"])?;
-    let name=change["property"].as_str().ok_or("E_TYPE: exact editable original material field")?;
+    let pinned_finish=change["action"]=="set-source-pinned-roughness";
+    let name=if pinned_finish{"roughness"}else{change["property"].as_str().ok_or("E_TYPE: exact editable original material field")?};
     let (path,default,width,domain)=match name{
         "base-color"=>("/pbrMetallicRoughness/baseColorFactor",json!([1,1,1,1]),4,[0.,1.]),
         "metalness"=>("/pbrMetallicRoughness/metallicFactor",json!(1),1,[0.,1.]),
@@ -243,7 +244,8 @@ fn material_factor(doc:&mut Value,ed:&mut Editor,scope:&Scope,change:&Value,b:&m
         name=="occlusion-strength"&&m["occlusionTexture"].is_null(){
         return Err("E_SCOPE: selected material does not actually consume this field".into());
     }
-    let before=m.pointer(path).cloned().unwrap_or(default);compare(&before,&change["expected"])?;
+    let before=m.pointer(path).cloned().unwrap_or(default);
+    if !pinned_finish{compare(&before,&change["expected"])?;}
     if name=="dielectric-ior"&&numeric(&before)?<1.{return Err("E_SCOPE: ordinary exact edit cannot reinterpret the original fixed-Fresnel legacy sentinel".into());}
     require_untimed_material_field(doc,material,path,b,c)?;
     let after=if width==1{
@@ -793,6 +795,7 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
             let action=change["action"].as_str().ok_or("E_TYPE: exact scoped conventional edit action")?;
             let selector:&[&str]=match action{
                 "set-node-rest"=>&["node","property"],"set-material-factor"=>&["node","primitive","property"],
+                "set-source-pinned-roughness"=>&["node","primitive"],
                 "set-material-map"=>&["node","primitive","textureSlot","property"],"set-alpha-mode"=>&["node","primitive"],
                 "set-camera-yfov"=>&["node"],"set-vertex-position"=>&["node","primitive","vertex"],
                 "set-key-value"=>&["clip","channel","key"],
@@ -805,9 +808,12 @@ pub(super) fn revise(encoded:&Value,digest:&Value,request:&Value,policy:&Value,b
                 fields.get("allowSharedSceneNode").is_some_and(|v|!v.is_boolean()){
                 return Err("E_SCOPE: undeclared or missing selector in exact conventional change".into());
             }
+            if action=="set-source-pinned-roughness"&&exact_digest(&change["expected"])?!=digest{
+                return Err("E_CONFLICT: picked original surface does not belong to the referenced exact model bytes".into());
+            }
             let receipt=match Some(action){
                 Some("set-node-rest")=>node_rest(&mut candidate,&original_scope,change,b,c)?,
-                Some("set-material-factor")=>material_factor(&mut candidate,&mut ed,&original_scope,change,b,c)?,
+                Some("set-material-factor"|"set-source-pinned-roughness")=>material_factor(&mut candidate,&mut ed,&original_scope,change,b,c)?,
                 Some("set-material-map"|"set-alpha-mode")=>material_visual(&mut candidate,&mut ed,&original_scope,change,b,c)?,
                 Some("set-camera-yfov")=>camera_lens(&mut candidate,&original_scope,change,b,c)?,
                 Some("set-vertex-position")=>vertex_position(&mut candidate,bin,&mut ed,&original_scope,change,&p,b,c)?,
@@ -955,5 +961,11 @@ mod tests{
         let mut stale=request;
         stale["edits"][0]["expected"]=json!([1,0,0]);
         assert!(revise(&bytes,&digest,&stale,&policy(),&mut b,&c).unwrap_err().to_string().contains("E_CONFLICT"));
+        stale["edits"]=json!([{"action":"set-source-pinned-roughness","node":1,"primitive":0,"expected":digest,"value":0.35}]);
+        let scoped=revise(&bytes,&digest,&stale,&policy(),&mut b,&c).unwrap();
+        assert_eq!(scoped["edits"][0]["before"],0.75);
+        assert_eq!(scoped["proof"]["independentlyReopenedFinalChangedLanes"],1);
+        stale["edits"][0]["expected"]=json!("0000000000000000000000000000000000000000000000000000000000000000");
+        assert!(revise(&bytes,&digest,&stale,&policy(),&mut b,&c).unwrap_err().to_string().contains("exact model bytes"));
     }
 }

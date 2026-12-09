@@ -94,20 +94,29 @@ def imported_scene_edit_program(namespace,plan,operations):
     edit=var("edit")
     policy=plan["original_scene_edit"]
     functions={**uuid_functions(),**value_functions(),"read_editable_original":proved_editable_source_reader(policy["maximumSourceBytes"])}
-    original_plan=record(schema=const("asterion.e03-edit-original-glb/1"),scene=get(inputs,"/scene",None),
-        edits=get(inputs,"/edits",[]))
-    result=bind([
-        ("source",at(require(and_(compare("eq",length(handles),const(1)),
+    if plan.get("picked_finish"):
+        picked=get(inputs,"/pickedSurface")
+        original_binding=get(inputs,"/geometrySource")
+        original_plan=record(schema=const("asterion.e03-edit-original-glb/1"),scene=get(picked,"/scene"),
+            edits=array(record(action=const("set-source-pinned-roughness"),node=get(picked,"/node"),primitive=get(picked,"/primitive"),
+                expected=get(picked,"/sourceSha256"),value=get(inputs,"/roughness"))))
+    else:
+        original_binding=at(require(and_(compare("eq",length(handles),const(1)),
             compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),
             compare("eq",length(get(inputs,"/nativeInputs/depth",[])),const(0))),
-            handles,"exactly-one-original-geometry-without-a-competing-source"),const(0))),
+            handles,"exactly-one-original-geometry-without-a-competing-source"),const(0))
+        original_plan=record(schema=const("asterion.e03-edit-original-glb/1"),scene=get(inputs,"/scene",None),
+            edits=get(inputs,"/edits",[]))
+    result=bind([
+        ("source",original_binding),
         ("raw",call("read_editable_original",source)),
         ("edit",{"op":"geometry.edit-original-glb","bytes":get(var("raw"),"/bytes"),
             "sourceSha256":get(var("raw"),"/resourcePin/sha256"),"request":original_plan,
             "policy":const(policy)}),
     ],native_result("E03",namespace,plan,payload=record(nativeStateRetained=const(True),
         originalSceneGraph=get(edit,"/activeGraph"),scene=get(edit,"/scene"),source=get(edit,"/originalSha256"),revisedScene=get(edit,"/editedSha256"),
-        originalRepresentationRetained=const(True),articulationAuthority=get(edit,"/catalogue/skins"),opticalAuthority=get(edit,"/reopenedNativeOpticalTracks")),
+        originalRepresentationRetained=const(True),glbSurfaceFinishControl=const(plan.get("finish_control")),
+        articulationAuthority=get(edit,"/catalogue/skins"),opticalAuthority=get(edit,"/reopenedNativeOpticalTracks")),
         construction=record(original=source,originalResourcePin=get(var("raw"),"/resourcePin"),request=original_plan,
             scene=get(edit,"/scene"),graph=get(edit,"/activeGraph"),catalogue=get(edit,"/catalogue"),
             changedLanes=get(edit,"/edits"),independentReopening=get(edit,"/proof"),retainedOpticalTracks=get(edit,"/reopenedNativeOpticalTracks"),

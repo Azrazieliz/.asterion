@@ -3,6 +3,43 @@
 //! access or canonical effects; those remain the opening host's capabilities.
 use super::*;
 
+fn picked_editable_geometry(session:&NativeSession,source:&PackageSnapshot,q:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    if source.namespace()!=session.source.namespace()||source.revision()!=session.source.revision()||session.output_only{
+        return Err("E_SCOPE: picked surface finish belongs to this exact local editable file".into());
+    }
+    let selection=&session.view_state["selected"];
+    if q.get("selection").is_some_and(|value|value!=selection)||session.foreign_request(selection)||
+        selection["revision"]!=session.source.revision()||selection["namespace"]!=session.source.namespace()||
+        selection["outputView"]==true{
+        return Err("E_SCOPE: select a surface in this exact opened model before changing its finish".into());
+    }
+    let id=operative::field(selection,"object")?;
+    let node=selection["node"].as_u64().ok_or("E_SCOPE: pick a visible surface on the model")?;
+    let primitive=selection["primitive"].as_u64().ok_or("E_SCOPE: pick actual geometry, not an empty preview")?;
+    let retained=session.generated.get(id).ok_or("E_REFERENT: selected editable model is not retained")?;
+    let asset=&retained["payload"];
+    session.retained_output_right(id,asset,"local")?;
+    if retained["type"]!="media:mesh"||asset["mime"]!="model/gltf-binary"||asset["originalRepresentationRetained"]!=true||
+        asset["glbSurfaceFinishControl"]!=q["object"]{
+        return Err("E_SCOPE: selected result does not own the requested contextual finish action".into());
+    }
+    let scene=asset["scene"].as_u64().ok_or("E_BINDING: editable result has no exact original scene selection")?;
+    let resource=operative::field(asset,"resource")?;
+    let document=session.generated.get(resource).ok_or("E_REFERENT: immutable edited scene resource")?;
+    session.retained_output_right(resource,&document["payload"],"local")?;
+    if document["payload"]["consumption"]!=asset["consumption"]{
+        return Err("E_BINDING: selected model and artifact do not share the same retained authority".into());
+    }
+    let info=session.resource_info_bounded(resource,b)?;
+    let sha=info["sha256"].as_str().filter(|s|s.len()==64).ok_or("E_BINDING: actual retained original mesh digest")?;
+    if info["sha256"]!=asset["revisedScene"]||info["mime"]!=asset["mime"]{
+        return Err("E_CONFLICT: selected surface's exact resource has changed".into());
+    }
+    b.charge(256+u64::try_from(id.len()+resource.len())?,0)?;
+    Ok((json!({"namespace":source.namespace(),"revision":source.revision(),"object":resource}),
+        json!({"node":node,"primitive":primitive,"scene":scene,"sourceSha256":sha})))
+}
+
 fn cooperation_handle(offer:&Value)->Value{
     let mut value=serde_json::Map::new();
     for key in ["namespace","revision","operation","lease","lease_epoch","generation","selector","binding"]{
@@ -176,6 +213,7 @@ impl NativeSession{
         if q["operation"]=="prepare"{
             let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
             let mut controls=payload["parameterControls"].clone();
+            if action["selectedRetainedGeometrySurface"]==true{let _=picked_editable_geometry(self,&source,q,b)?;}
             if action["selectedRetainedVocalTake"]==true{
                 let selected=&self.view_state["selected"];
                 if !self.foreign_request(selected){if let Some(voice)=selected["object"].as_str().and_then(|id|self.generated.get(id)){
@@ -192,7 +230,7 @@ impl NativeSession{
                 }}
             }
             let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
-                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,
+                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"hideInstruction":payload["hideInstruction"]==true,"inputDefaults":supplied,"contract":contract,
                 "parameterControls":controls,"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
@@ -206,6 +244,18 @@ impl NativeSession{
             if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
             supplied.insert(name.clone(),value.clone());
         }}
+        if action["selectedRetainedGeometrySurface"]==true{
+            if !contract.inputs.contains_key("geometrySource")||!contract.inputs.contains_key("pickedSurface")||!contract.inputs.contains_key("roughness"){
+                return Err("E_BINDING: scoped finish action has no matching signed computation inputs".into());
+            }
+            let (resource,surface)=picked_editable_geometry(self,&source,q,b)?;
+            for (name,value) in [("geometrySource",resource),("pickedSurface",surface)]{
+                if actual.get(name).is_some_and(|supplied|!supplied.is_null()&&supplied!=&value){
+                    return Err("E_CONFLICT: only the actual current picked geometry can be adjusted".into());
+                }
+                supplied.insert(name.into(),value);
+            }
+        }
         if action["selectedRetainedSoundStem"]==true||action["selectedRetainedSoundEvent"]==true{
             if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||!contract.inputs.contains_key("mixSource"){
                 return Err("E_SCOPE: stem correction belongs to the actual local Sound closure".into());
