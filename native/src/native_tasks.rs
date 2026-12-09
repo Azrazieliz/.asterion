@@ -156,7 +156,14 @@ fn request_report(q:&Value,cancel:&AtomicBool,limits:Limits,effect:Option<crate:
         "run"=>return Err("E_CAPABILITY: a live native execution callback is required for task run".into()),
         _=>return Err("E_UNSUPPORTED: durable task operation".into()),
         })
-    },|result,_|Ok(result))
+    },|mut result,b|{
+        // Return actual attached-host usage so an independently metered
+        // caller can settle each bounded receipt/range instead of spending
+        // its entire worst-case grant for every successful read.
+        result.as_object_mut().ok_or("E_TYPE: actual task journal result envelope")?
+            .insert("budget".into(),b.receipt());
+        Ok(result)
+    })
 }
 
 /// Execute one already queued stage through the real native host. The callback

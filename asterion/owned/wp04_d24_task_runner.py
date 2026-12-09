@@ -134,8 +134,15 @@ def capture_durable(experiment,role,output,handle,selector,controller,deadline):
         fd,filename=tempfile.mkstemp(prefix="asterion-d24-",suffix=".codec",dir=experiment.capture_root)
         hashed=sha256()
         with os.fdopen(fd,"wb",closefd=True) as destination, reserved(experiment.budget,65536):
-            for start in range(0,handle["size"],65536):
-                stop=min(start+65536,handle["size"])
+            start=0
+            while start<handle["size"]:
+                free=experiment.budget.max_bytes-experiment.budget.reservations
+                output=min(experiment.grant.output_bytes,experiment.budget.max_outputs-experiment.budget.output_bytes)
+                width=min(65536,max(0,(free-(1<<20))//512),max(0,(output-4096)//4),
+                          experiment.grant.memory_bytes//128)
+                if width<=0:
+                    fail("actual task artifact stream has no complete independent byte/reply workspace")
+                stop=min(start+width,handle["size"])
                 with MemoryOwner(experiment.budget) as transient:
                     page,_=experiment._invoke(role,{"method":"nativeTask","operation":"readArtifact","hostBinding":controller["readArtifact"],
                         "task":witness["task"],"stage":witness["stage"],"artifact":artifact_id,"start":start,"end":stop},deadline,transient)
@@ -144,11 +151,13 @@ def capture_durable(experiment,role,output,handle,selector,controller,deadline):
                             or any(type(value) is not int or not 0<=value<=255 for value in values)):
                         fail("native checkpoint stream did not return its exact admitted octets")
                     raw=bytes(values)
-                    experiment.budget.charge(work=len(raw)*2)
+                    experiment.budget.charge(work=len(raw)*2,output=len(raw))
                     hashed.update(raw)
                     destination.write(raw)
+                start=stop
             destination.flush()
             os.fsync(destination.fileno())
+        os.fsync(experiment._capture_directory)
         if hashed.hexdigest()!=handle["sha256"]:
             fail("actual asynchronously retained conventional content changed")
         return Artifact(selector["id"],handle["mime"],handle["sha256"],handle["size"],witness["namespace"],witness["revision"],path=filename)
