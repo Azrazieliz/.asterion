@@ -15,7 +15,7 @@ def _ref(step, pointer):
     return {"observedStep":step,"pointer":pointer}
 
 
-def equipment_observation_steps(card_pointers, picks):
+def equipment_observation_steps(card_pointers, picks, image_picks):
     """Build frozen experiment steps composable with all other D29 obligations.
 
     The selections are read from the actual atlas; raw candidate IDs and
@@ -26,8 +26,9 @@ def equipment_observation_steps(card_pointers, picks):
             any(not isinstance(p,str) or not p.startswith("/sections/") or not p.endswith("/id") for p in card_pointers)
             or card_pointers[0]==card_pointers[1]):
         _fail("two distinct exact atlas card pointers are required")
-    if not isinstance(picks,dict) or set(picks)!=set(_CASES):
-        _fail("each selected real mesh needs a frozen native pixel pick")
+    if (not isinstance(picks,dict) or set(picks)!=set(_CASES) or
+            not isinstance(image_picks,dict) or set(image_picks)!=set(_CASES)):
+        _fail("each selected real mesh and independent plate needs a frozen native pixel pick")
     def request(name,method,**fields):
         return {"id":"d29-"+name,"kind":"request","file":"character","request":{"method":method,**fields}}
     def capture(case,suffix):
@@ -41,11 +42,21 @@ def equipment_observation_steps(card_pointers, picks):
                 or not 1<=point[0]<=1024 or not 1<=point[1]<=1024 or not 0<=point[2]<point[0] or not 0<=point[3]<point[1]):
             _fail("invalid independent mesh pick extent")
         w,h,x,y=point
+        illustration_pick=image_picks[case]
+        if (not isinstance(illustration_pick,list) or len(illustration_pick)!=4 or
+                any(type(v) is not int for v in illustration_pick) or
+                not 1<=illustration_pick[0]<=8192 or not 1<=illustration_pick[1]<=8192 or
+                not 0<=illustration_pick[2]<illustration_pick[0] or not 0<=illustration_pick[3]<illustration_pick[1]):
+            _fail("invalid independent plate pick extent")
+        iw,ih,ix,iy=illustration_pick
         card=_ref("d29-atlas",ptr)
         mesh=_ref("d29-"+case+"-select","/content/mesh/id")
+        illustration=_ref("d29-"+case+"-select","/content/illustration/id")
         picked="d29-"+case+"-pick"
         steps.extend([request(case+"-select","viewSelect",object=card,pane="representation"),
             capture(case,"paired"),
+            request(case+"-illustration-pick","imagePick",object=illustration,pairedAsset=card,
+                imageRect=[0,0,iw,ih],imageExtent=[iw,ih],x=ix,y=iy),
             request(case+"-mesh","sceneDescribe",object=mesh),
             request(case+"-pick","scenePick",object=mesh,pairedAsset=card,width=w,height=h,x=x,y=y),
             request(case+"-feature","viewSelect",object=card,feature=_ref(picked,"/feature"),pane="representation"),
@@ -67,13 +78,22 @@ def validate_equipment_request(request, frozen, *, expected_binding=None):
             _fail("sealed D29 equipment evaluation requires the actual source experiment")
         return False
     if (frozen.get("profile")!="K01" or "D29" not in frozen.get("fixtures",()) or
-            not isinstance(binding,dict) or set(binding)!={"cardPointers","picks"}):
+            not isinstance(binding,dict) or set(binding)!={"cardPointers","picks","imagePicks"}):
         _fail("equipment inspection belongs to the actual D29 Character stratum")
-    steps,readers=equipment_observation_steps(binding["cardPointers"],binding["picks"])
-    candidate=request.get("experiments",{}).get("candidate",{})
-    observed=candidate.get("steps",[])
-    if (observed[:len(steps)]!=steps or "character" not in candidate.get("immutableReceivers",()) or
-            any(request.get("outputObservations",{}).get("candidate",{}).get(k)!=v for k,v in readers.items())):
+    steps,readers=equipment_observation_steps(binding["cardPointers"],binding["picks"],binding["imagePicks"])
+    experiments=request.get("experiments")
+    output=request.get("outputObservations")
+    if not isinstance(experiments,dict) or not isinstance(output,dict):
+        _fail("sealed D29 needs the actual native experiment and independent readers")
+    candidate=experiments.get("candidate")
+    output=output.get("candidate")
+    if not isinstance(candidate,dict) or not isinstance(output,dict):
+        _fail("sealed D29 candidate execution or independent readers are absent")
+    observed=candidate.get("steps")
+    immutable=candidate.get("immutableReceivers")
+    if (not isinstance(observed,list) or observed[:len(steps)]!=steps or
+            not isinstance(immutable,list) or "character" not in immutable or
+            any(output.get(k)!=v for k,v in readers.items())):
         _fail("frozen native selection, receiver or independent image reader sequence was replaced")
     return True
 
@@ -162,7 +182,8 @@ def observe_equipment_views(native, records, truth, budget):
     results=[]
     for case in _CASES:
         ref=truth[case]
-        names={"vertices","triangles","feature","featureLinks","legendPointer","legend","plate","palette","mesh","orbit"}
+        names={"vertices","triangles","feature","featureLinks","legendPointer","legend","plate","palette","mesh","orbit",
+            "plateFeaturePoint","originalPlateExtent"}
         if not isinstance(ref,dict) or set(ref)!=names or not isinstance(ref["feature"],str) or not ref["feature"]:
             _fail("missing separate geometry, feature and visual truth")
         get=lambda name:steps["d29-"+case+"-"+name]["result"]
@@ -182,6 +203,15 @@ def observe_equipment_views(native, records, truth, budget):
                 content["native"].get("isolation",{}).get("includesCharacterBody") is not False or
                 vector["native"].get("independent") is not True or vector["native"].get("construction",{}).get("method")=="crop"):
             _fail("selected card is not an isolated equipment asset with its own illustrated representation")
+        image_pick=get("illustration-pick")
+        image_source=vector["native"]
+        extent=image_source.get("extent",[image_source.get("width"),image_source.get("height")])
+        observed_selection=image_pick.get("selection")
+        if (extent!=ref["originalPlateExtent"] or not isinstance(observed_selection,dict)
+                or image_pick.get("state")!="resolved" or image_pick.get("pairedAsset")!=content["id"]
+                or observed_selection.get("object")!=vector["id"] or observed_selection.get("revision")!=file["revision"]
+                or observed_selection.get("point")!=ref["plateFeaturePoint"] or observed_selection.get("feature")!=ref["feature"]):
+            _fail("actual original plate selection did not identify the same independently frozen physical feature")
         scene=get("mesh")
         if any(type(ref[k]) is not int or ref[k]<1 or scene.get(k)!=ref[k] for k in ("vertices","triangles")):
             _fail("the selected mesh was not actually reopened with the independently known incidence")

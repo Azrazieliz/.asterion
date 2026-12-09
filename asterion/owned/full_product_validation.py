@@ -138,7 +138,7 @@ class FullProductValidation:
                 request = task["request"]
                 wp04_scenario = validate_worked_request(request, frozen)
                 wp04_equipment = validate_equipment_request(request, frozen,
-                    expected_binding="wp04EquipmentViews" in task["truth"])
+                    expected_binding=isinstance(task.get("truth"),dict) and "wp04EquipmentViews" in task["truth"])
                 experiments = request.get("experiments")
                 if not isinstance(experiments, dict) or "candidate" not in experiments or not set(experiments) <= {"baseline", "candidate"}:
                     fail("invalid_validation", "Actual trial must bind its candidate and optional comparison sequences")

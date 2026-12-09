@@ -10,8 +10,9 @@ from asterion.owned.wp04_equipment_view_observation import equipment_observation
 def test_two_real_atlas_selections_bind_both_decoded_viewport_captures():
     pointers=["/sections/0/cards/5/id","/sections/0/cards/6/id"]
     picks={"first":[320,320,165,148],"second":[320,320,144,157]}
-    steps,readers=equipment_observation_steps(pointers,picks)
-    request={"wp04EquipmentObservation":{"cardPointers":pointers,"picks":picks},
+    illustration_picks={"first":[160,240,20,50],"second":[240,160,40,60]}
+    steps,readers=equipment_observation_steps(pointers,picks,illustration_picks)
+    request={"wp04EquipmentObservation":{"cardPointers":pointers,"picks":picks,"imagePicks":illustration_picks},
         "experiments":{"candidate":{"schema":"asterion.native-experiment/1","immutableReceivers":["character"],"steps":steps}},
         "outputObservations":{"candidate":readers}}
     frozen={"fixtures":["D29"],"profile":"K01"}
@@ -19,6 +20,8 @@ def test_two_real_atlas_selections_bind_both_decoded_viewport_captures():
     by_id={row["id"]:row for row in steps}
     assert by_id["d29-second-select"]["request"]["object"]=={"observedStep":"d29-atlas","pointer":pointers[1]}
     assert by_id["d29-second-pick"]["request"]["object"]=={"observedStep":"d29-second-select","pointer":"/content/mesh/id"}
+    assert by_id["d29-second-illustration-pick"]["request"]["object"]=={"observedStep":"d29-second-select","pointer":"/content/illustration/id"}
+    assert by_id["d29-second-illustration-pick"]["request"]["imageExtent"]==[240,160]
     assert by_id["d29-second-feature"]["request"]["feature"]=={"observedStep":"d29-second-pick","pointer":"/feature"}
     assert by_id["d29-second-orbited"]["kind"]=="captureFrame"
 
