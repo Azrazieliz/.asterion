@@ -911,7 +911,7 @@ def _raster_functions(functions, define, call, plan, policy, *, local_native=Non
     retained_planes=material_policy is not None and original_plane_terms(
         plan.get("observedArtworkLayers",()),define,call)
     all_planes=G(V("source"),"/completeLayerMaterialDomain",C(False)) if retained_planes else C(False)
-    read_plane=call("read-observed-original-plane",V("source"),V("region"),V("layer"),V("position")) if retained_planes else C(None)
+    read_plane=call("read-observed-original-plane",V("source"),V("originalCells"),V("region"),V("layer"),V("position")) if retained_planes else C(None)
     enrich_planes=call("admit-original-render-planes",V("source"),V("artwork"),V("originalCells")) if retained_planes else V("source")
     # A complete output ray can be reconstructed from separately visible
     # original footprints, even when formerly disjoint regions move into

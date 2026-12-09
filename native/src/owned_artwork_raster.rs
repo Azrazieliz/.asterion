@@ -225,7 +225,7 @@ impl<'a> Media<'a>{
 /// Borrow the exact independently reopened source-plane bytes from the
 /// enrolled program. They are authenticated original material, not outputs
 /// of the learned continuation or observations of the flattened cover.
-struct OriginalPlane<'a>{rect:[usize;4],hex:&'a [u8],sha:&'a str,inverse:Option<&'a Value>}
+struct OriginalPlane<'a>{rect:[usize;4],hex:Option<&'a [u8]>,sha:&'a str,inverse:Option<&'a Value>}
 type OriginalPlanes<'a>=BTreeMap<(&'a str,u64),OriginalPlane<'a>>;
 fn hex_nibble(v:u8)->Option<u8>{match v{b'0'..=b'9'=>Some(v-b'0'),b'a'..=b'f'=>Some(v-b'a'+10),_=>None}}
 fn sha_text(value:&Value)->Option<&str>{
@@ -269,9 +269,15 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
         let dimensions=array(&row["rect"])?;
         if dimensions.len()!=4{return Err("E_SHAPE: exact observed original retention rectangle".into());}
         let [x,y,w,h]=[qty(&dimensions[0])?,qty(&dimensions[1])?,qty(&dimensions[2])?,qty(&dimensions[3])?];
-        let hex=row["rgbaHex"].as_str().ok_or("E_SHAPE: actual enrolled RGBA plane bytes")?.as_bytes();
+        let borrow=match row.get("borrowVerifiedDisjointComposite"){
+            None=>false,
+            Some(flag) if flag==true&&inverse.is_none()&&row["rgbaHex"].is_null()=>true,
+            _=>return Err("E_SCOPE: only a complete verified disjoint original may borrow its flattened raster".into()),
+        };
+        let hex=if borrow{None}else{Some(row["rgbaHex"].as_str().ok_or("E_SHAPE: actual enrolled RGBA plane bytes")?.as_bytes())};
+        let needed=extent(extent(w,h)?,8)?;
         if w==0||h==0||x.checked_add(w).map_or(true,|v|v>field.width)||y.checked_add(h).map_or(true,|v|v>field.height)
-            ||extent(extent(w,h)?,8)?!=hex.len(){return Err("E_SCOPE: original plane bytes must match its exact canvas support".into());}
+            ||hex.is_some_and(|bytes|needed!=bytes.len()){return Err("E_SCOPE: original plane bytes must match its exact canvas support".into());}
         let mut owns=false;
         for cell in &field.cells{
             b.charge(8,c)?;
@@ -284,7 +290,7 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
     Ok(planes)
 }
 impl OriginalPlane<'_>{
-    fn sample(&self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Pixel>{
+    fn sample(&self,p:Point,source:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<Pixel>{
         b.charge(96,c)?;
         if p.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite independently observed planar material tap".into());}
         let [x,y,w,h]=self.rect;
@@ -296,13 +302,23 @@ impl OriginalPlane<'_>{
             let weight=(if dx==0{1.-fraction[0]}else{fraction[0]})*(if dy==0{1.-fraction[1]}else{fraction[1]});
             let sx=low[0]+dx as f64;let sy=low[1]+dy as f64;
             if weight<=0.||sx<x as f64||sy<y as f64||sx>=(x+w)as f64||sy>=(y+h)as f64{continue;}
-            let offset=((sy as usize-y)*w+sx as usize-x)*8;
-            let mut px=[0.;4];
-            for (k,v) in px.iter_mut().enumerate(){
-                let hi=hex_nibble(self.hex[offset+2*k]).ok_or("E_BINDING: exact authenticated plane byte")?;
-                let lo=hex_nibble(self.hex[offset+2*k+1]).ok_or("E_BINDING: exact authenticated plane byte")?;
-                *v=f64::from((hi<<4)|lo)/127.5-1.;
-            }
+            let px=if let Some(hex)=self.hex{
+                let offset=((sy as usize-y)*w+sx as usize-x)*8;
+                let mut rgba=[0.;4];
+                for (k,v) in rgba.iter_mut().enumerate(){
+                    let hi=hex_nibble(hex[offset+2*k]).ok_or("E_BINDING: exact authenticated plane byte")?;
+                    let lo=hex_nibble(hex[offset+2*k+1]).ok_or("E_BINDING: exact authenticated plane byte")?;
+                    *v=f64::from((hi<<4)|lo)/127.5-1.;
+                }
+                rgba
+            }else{
+                // Independent source-layer replay proved there is no
+                // competing owner at a lattice centre. Outside actual
+                // edited chart support, never borrow a neighbour's RGB.
+                let Some((owner,_))=original.visible_under([sx,sy],None,b,c)? else {continue;};
+                if owner.region!=chart.region||owner.layer!=chart.layer{continue;}
+                source.pixel(0,sx as usize,sy as usize)?
+            };
             let rgba=premultiplied(px,4);
             for k in 0..4{sampled[k]+=weight*rgba[k];}
         }}
@@ -837,7 +853,7 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
         if cell.opacity==0.{continue;}
         let pp=inverse_coordinate(cell,bary,point);
         let observed=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
-            Some(plane.sample(pp,b,c)?)
+            Some(plane.sample(pp,source,original,cell,b,c)?)
         }else{shaped_source(original,source,pp,cell,b,c)?.0};
         let known=observed.is_some();
         let (mut sample,continued)=match observed{
@@ -919,7 +935,7 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
     let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
         &&(signed_alpha(old,source.channels)==1.||original.visible_under(p,Some(cell.layer),b,c)?.is_none());
     let (paint,mut reason)=if let Some(plane)=planes.get(&(cell.region,cell.layer)){
-        (Some(plane.sample(pp,b,c)?),"")
+        (Some(plane.sample(pp,source,original,cell,b,c)?),"")
     }else if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell,b,c)?};
     let mut reveal=None;let mut local=0_u8;
     let mut painted=if let Some(value)=paint{value}else{

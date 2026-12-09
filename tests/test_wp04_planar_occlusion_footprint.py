@@ -108,6 +108,43 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         got=inspect()
         assert got["inferred"] and got["values"]!=[-1.,-1.,1.,1.]
 
+    def test_disjoint_original_plane_only_borrows_its_exact_source_footprint(self):
+        functions=style_math()
+        define=lambda name,args,body:functions.update({"artwork."+name:{"parameters":args,"body":body}})
+        call=lambda name,*args:Call("artwork."+name,*args)
+        _appearance_functions(functions,define,call)
+        layouts=[{"artworkSha256":"a"*64,"sourceAuthority":{"mediaSha256":"b"*64},"observedRenderPlanes":[
+            {"region":"ink","layer":1,"rect":[0,0,2,2],"borrowVerifiedDisjointComposite":True,"sourceSha256":"c"*64},
+            {"region":"island","layer":2,"rect":[1,0,1,1],"borrowVerifiedDisjointComposite":True,"sourceSha256":"d"*64}]}]
+        _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+            "animation_windows":{"revealedMaterialContinuity":{"schema":"asterion.native-revealed-material-continuity-policy/11"}},
+            "observedArtworkLayers":layouts},{"minimumArea":0.01})
+        for name in ("cells","render-frame","render-window","render-terminal","render"):
+            del functions["artwork."+name]
+        program=Program(L([("source",call("admit-original-render-planes",I("/source"),I("/artwork"),I("/originalCells")))],
+            R(sample=call("sample-pixel",I("/cells"),I("/originalCells"),V("source"),I("/completion"),I("/sampleIndex"),I("/pixel")))),functions)
+        def cell(region,layer,points,original=None):
+            return {"region":region,"layer":layer,"points":points,"original":points if original is None else original,
+                    "flow":[0.,0.],"pigment":[],"opacity":1.}
+        # A painted cutout has a true hole in its retention rectangle.
+        # The neighbour's exposed bright red must contribute no color.
+        ink=cell("ink",1,[[-.5,-.5],[.5,-.5],[-.5,.75]])
+        island=cell("island",2,[[.5,-.5],[1.5,-.5],[.5,.75]])
+        farther=cell("ink",1,[[.5,.5],[1.5,.5],[.5,1.75]])
+        shifted=cell("ink",1,ink["points"])
+        shifted["flow"]=[.25,0.]
+        values=lambda rows:[c for plane in zip(*rows,strict=True) for c in plane]
+        source_values=[[-1.,-1.,1.,1.],[1.,-1.,-1.,1.]]+[[-1.]*4]*10
+        source_values[5]=[-1.,-1.,1.,1.]
+        request={"cells":[shifted,farther,island],"originalCells":[ink,farther,island],"pixel":0,"sampleIndex":0,
+            "artwork":{"sourceLayerObservation":{"mediaSha256":"b"*64}},
+            "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":values(source_values)},
+                "locality":{"editable":[True]*12}},
+            "completion":{"shape":[1,4,1,3,4],"values":None,"authority":"complete-original-material-no-completion"}}
+        result=self.invoke(program,request,["sample"])["sample"]
+        assert result["values"][:3]==[-1.,-1.,1.] and not result["inferred"]
+        assert 0.<result["values"][3]<1.
+
     def test_registered_original_views_recover_only_a_corroborated_complete_lower_footprint(self):
         def tile(name, red, media):
             return {"backingId":name,"frontRegion":"ribbon","region":"rear","originalOccluder":"mask",

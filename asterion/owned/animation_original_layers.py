@@ -435,8 +435,20 @@ def observed_artwork_layouts(value,actual,extent,channels,limits,budget):
                             planes.append({"region":layer["id"],"layer":layer["layer"],"rect":[x0,y0,x1-x0,y1-y0],
                                 "rgbaHex":cropped.hex(),**plane_identity})
                             del cropped,input_alpha
-                        elif (owned&alpha).any() or np.any((pixels!=raster).any(axis=2)&alpha):
-                            _fail("Independent view renders overlap or disagree with the actual produced composited pixels")
+                        else:
+                            if (owned&alpha).any() or np.any((pixels!=raster).any(axis=2)&alpha):
+                                _fail("Independent view renders overlap or disagree with the actual produced composited pixels")
+                            if channels==4:
+                                # The verified composite already stores
+                                # every actual isolated plate pixel. Keep
+                                # only sparse native facet incidence and
+                                # the original pin, not a second image.
+                                budget.charge(work=count,reserve=1024)
+                                retained+=1024
+                                xs=np.flatnonzero(alpha.any(axis=0));ys=np.flatnonzero(alpha.any(axis=1))
+                                x0,x1=int(xs[0]),int(xs[-1])+1;y0,y1=int(ys[0]),int(ys[-1])+1
+                                planes.append({"region":layer["id"],"layer":layer["layer"],"rect":[x0,y0,x1-x0,y1-y0],
+                                    "borrowVerifiedDisjointComposite":True,**plane_identity})
                         owned|=alpha
                         features=layer["articulationFeatures"]
                         if not isinstance(features,list) or len(features) not in (0,2):
@@ -639,17 +651,23 @@ def original_plane_terms(layouts, define, call):
 
     def plane_block(first,last):
         if last-first==1:
-            return y_block(tiles[first],0,tiles[first]["rect"][3])
+            tile=tiles[first]
+            if tile.get("borrowVerifiedDisjointComposite"):
+                return C(0)  # This compact branch has no packed payload.
+            return y_block(tile,0,tile["rect"][3])
         pivot=first+(last-first)//2
         return T(Q("lt",V("slot"),C(pivot)),plane_block(first,pivot),plane_block(pivot,last))
 
     rect=G(V("plane"),"/rect")
     in_rect=Both(Q("ge",V("x"),At(rect,C(0))),Q("lt",V("x"),Z("add",At(rect,C(0)),At(rect,C(2)))),
                  Q("ge",V("y"),At(rect,C(1))),Q("lt",V("y"),Z("add",At(rect,C(1)),At(rect,C(3)))))
-    define("observed-original-plane-texel",["plane","x","y"],
-        T(in_rect,L([("slot",G(V("plane"),"/slot")),("packed",plane_block(0,len(tiles)))],
-            Map(C([16777216,65536,256,1]),A("sub",A("div",Z("rem",Z("div",V("packed"),V("item")),C(256)),C(127.5)),C(1.)))),
-            C([-1.,-1.,-1.,-1.])))
+    at_source=T(call("isolated-source-tap",R(point=List(V("x"),V("y"))),V("originalCells"),
+            G(V("plane"),"/region"),G(V("plane"),"/layer")),
+        Map(C([0,1,2,3]),call("pixel",G(V("source"),"/pixels"),V("item"),V("x"),V("y"))),C([-1.,-1.,-1.,-1.]))
+    packed=L([("slot",G(V("plane"),"/slot")),("packed",plane_block(0,len(tiles)))],
+        Map(C([16777216,65536,256,1]),A("sub",A("div",Z("rem",Z("div",V("packed"),V("item")),C(256)),C(127.5)),C(1.))))
+    define("observed-original-plane-texel",["plane","source","originalCells","x","y"],
+        T(in_rect,T(G(V("plane"),"/borrowVerifiedDisjointComposite",C(False)),at_source,packed),C([-1.,-1.,-1.,-1.])))
 
     px,py=At(V("position"),C(0)),At(V("position"),C(1))
     # Support both edge texels and positive sub-pixel weights outside the
@@ -664,7 +682,7 @@ def original_plane_terms(layouts, define, call):
             T(Q("eq",dx,C(0)),A("sub",C(1.),V("fx")),V("fx")),
             T(Q("eq",dy,C(0)),A("sub",C(1.),V("fy")),V("fy")))),"corner"),
         Q("gt",G(V("item"),"/weight"),C(0.)))
-    samples=Map(V("rows"),L([("rgba",call("observed-original-plane-texel",V("plane"),G(V("item"),"/x"),G(V("item"),"/y"))),
+    samples=Map(V("rows"),L([("rgba",call("observed-original-plane-texel",V("plane"),V("source"),V("originalCells"),G(V("item"),"/x"),G(V("item"),"/y"))),
         ("coverage",A("mul",G(V("item"),"/weight"),A("div",A("add",At(V("rgba"),C(3)),C(1.)),C(2.))))],
         R(values=V("rgba"),weight=V("coverage"))))
     from .artwork_motion_native import _integer, _sum
@@ -677,7 +695,7 @@ def original_plane_terms(layouts, define, call):
         ("fx",A("sub",px,V("x"))),("fy",A("sub",py,V("y"))),("rows",rows),("samples",samples),
         ("alpha",measure(G(V("item"),"/weight")))],
         Concat(rgb,List(A("sub",A("mul",C(2.),V("alpha")),C(1.)))))
-    define("read-observed-original-plane",["source","region","layer","position"],L([
+    define("read-observed-original-plane",["source","originalCells","region","layer","position"],L([
         ("matches",Filter(G(V("source"),"/observedOriginalRenderPlanes",C([])),Both(
             Q("eq",G(V("item"),"/region"),V("region")),Q("eq",G(V("item"),"/layer"),V("layer")))))],
         T(Q("eq",Len(V("matches")),C(1)),L([("plane",At(V("matches"),C(0)))],

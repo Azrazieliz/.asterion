@@ -75,6 +75,9 @@ class OriginalArtworkLayers(unittest.TestCase):
             derived=observed_artwork_layouts(scope,values,(2,h,w),4,limits,budget)
             (row,)=derived
             assert row["artworkSha256"]==composite["mediaSha256"]
+            planes=row["observedRenderPlanes"]
+            assert [plane["sourceSha256"] for plane in planes]==[hair["mediaSha256"],ribbon["mediaSha256"]]
+            assert all(plane["borrowVerifiedDisjointComposite"] and "rgbaHex" not in plane for plane in planes)
             hair_region,ribbon_region=row["artwork"]["regions"]
             assert hair_region["points"][hair_region["anchors"][0]]["position"]==[1.,1.]
             assert ribbon_region["points"][ribbon_region["anchors"][0]]["position"]==[5.,1.]
