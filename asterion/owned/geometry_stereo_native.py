@@ -1,0 +1,131 @@
+"""Phone-native calibrated color stereo within the ordinary editable E03 file."""
+from __future__ import annotations
+
+from copy import deepcopy
+import math
+
+from ..knowledge_providers import At,Both,C,Call,Filter,G,I,L,Len,Map,Merge,Program,Q,R,Require,T,V
+from .contracts import OwnedFault
+from .geometry_surface_native import surface_policy
+from .production_native import native_invocation,native_result,resource_functions,scoped_request,uuid_functions
+
+
+def stereo_enrollment(value, max_source_bytes, surface):
+    integer=("maximumOriginalBytes","maximumRasterPixelsPerView","maximumVertices","maximumTriangles",
+             "inverseDepthSamples","patchRadiusPixels","sampleSpacingPixels","minimumAlpha",
+             "maximumIndependentDepthPixels","minimumIndependentSamples")
+    scalar=("minimumTextureVariance","minimumCorrelation","minimumDistinctCorrelationMargin","maximumReciprocalPixels",
+            "maximumReciprocalMetres","maximumSurfaceEdgeMetres","maximumNeighbourDepthRatio","minimumBaselineMetres",
+            "maximumIndependentErrorSigma","minimumIndependentCoverage")
+    if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
+            or set(value["policy"])!=set(integer)|set(scalar) or not isinstance(value["collections"],dict) or not value["collections"]):
+        raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
+    p=value["policy"]
+    if (any(type(p[k]) is not int or p[k]<=0 for k in integer)
+            or any(type(p[k]) not in (int,float) or not math.isfinite(p[k]) or p[k]<=0 for k in scalar)
+            or p["maximumOriginalBytes"]>max_source_bytes or p["maximumVertices"]>surface["vertices"]
+            or p["maximumTriangles"]>surface["faces"] or p["minimumAlpha"]>255
+            or p["inverseDepthSamples"]<5 or p["inverseDepthSamples"]>65536 or p["patchRadiusPixels"]>64
+            or p["minimumCorrelation"]>1 or p["minimumDistinctCorrelationMargin"]>=1
+            or p["minimumIndependentCoverage"]>1 or p["maximumNeighbourDepthRatio"]<=1):
+        raise OwnedFault("invalid_stereo_enrollment","Calibrated stereo numeric or resource policy leaves the owning E03 spatial profile")
+    for identity,handle in value["collections"].items():
+        if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
+                or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
+                or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+            raise OwnedFault("invalid_stereo_enrollment","Expected an exact independently signed calibrated stereo collection object")
+    return deepcopy(value)
+
+
+def stereo_program(namespace, plan, operations):
+    entries={key:operations[name] for key,name in plan["entries"].items()}
+    collections=plan["stereo"]["collections"]
+    f={**uuid_functions(),**resource_functions()}
+    preparation=C(surface_policy(plan["surface_preparation"]))
+    policy=plan["stereo"]["policy"]
+    settings=V("setting")
+    scope=V("scope")
+    heldout=G(scope,"/independentDepth",C(None))
+    read=V("read")
+    def invoke(ident, **inputs):
+        return G(native_invocation(namespace,entries[ident],R(**inputs)),"/result")
+    def read_row(handle, pointer):
+        return {"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),
+            id=G(handle,"/object"),pointer=C(pointer),limit=C(1))}
+    def archived(source_id):
+        return R(namespace=G(source_id,"/namespace"),revision=G(source_id,"/revision"),object=G(source_id,"/object"))
+    f["stereo.read-original"]={"parameters":["handle","expected","mime"],"body":
+        L([("exact",Require(Both(Q("ne",G(V("handle"),"/revision"),C("self")),Q("eq",Len(V("expected")),C(64))),
+                C(True),"actual exact original stereo resource and digest")),
+            ("info",G({"op":"native.query","request":scoped_request(V("handle"),operation=C("resourceInfo"),
+                id=G(V("handle"),"/object"))},"/info")),
+            ("bounded",Require(Both(Q("eq",G(V("info"),"/sha256"),V("expected")),Q("in",G(V("info"),"/mime"),V("mime")),
+                Q("gt",G(V("info"),"/size"),C(0)),Q("le",G(V("info"),"/size"),C(policy["maximumOriginalBytes"]))),
+                C(True),"authorized bounded original stereo bytes")),
+            ("read",Call("read_animation_original",V("handle")))],
+            Require(Q("eq",G(read,"/resourcePin/sha256"),V("expected")),read,"actual calibrated stereo immutable original"))}
+    def resource(name, digest, mime):
+        return Call("stereo.read-original",G(scope,"/"+name),digest,C(mime))
+    fitted=V("fit")
+    requirement=V("requirements")
+    observed_holdout=L([
+        ("pin",resource("independentDepth",G(scope,"/independentDepthSha256"),["application/json"])),
+        ("depth",invoke("depth_decode",bytes=G(V("pin"),"/bytes"))),
+    ],R(depth=Require(Both(Q("eq",G(V("depth"),"/sourceSha256"),G(scope,"/independentDepthSha256")),
+        Q("ne",G(V("depth"),"/value/independentPartition/sourceWork"),G(scope,"/sourceWork")),
+        Q("gt",Len(G(V("depth"),"/value/independentPartition/sourceWork")),C(0)),
+        Q("eq",G(V("depth"),"/value/independentPartition/schema"),C("asterion.depth-independent-partition/1")),
+        Q("gt",Len(G(V("depth"),"/value/independentPartition/captureLineage")),C(0)),
+        Q("eq",Len(Filter(G(V("depth"),"/value/independentPartition/captureLineage"),
+            Q("in",V("item"),G(scope,"/captureLineage")))),C(0))),
+        G(V("depth"),"/value"),"held-out depth must be from an independent original work and acquisition lineage"),
+        pin=G(V("pin"),"/resourcePin")))
+    asset=Merge(R(frame=G(fitted,"/frame"),lengthUnit=C("m"),components=G(fitted,"/components"),
+        joints=C([]),materials=C([{"id":"stereo-uncalibrated-surface","base_color":[.5,.5,.5,1.],
+            "metallic":0.,"roughness":1.}]),surfaceConstruction=requirement),
+        R(extras=R(appearanceProvenance=C("UVs are actual original reference coordinates; diagnostic material is not recovered reflectance"))))
+    source_hashes=G(scope,"/schemaData/sourceSha256")
+    body=L([
+        ("setting",At(C(collections),Require(Q("in",I("/capture"),C(list(collections))),I("/capture"),
+            "selected calibrated stereo collection belongs to this E03 file"))),
+        ("signed",read_row(settings,"/payload/calibratedStereo")),
+        ("row",At(Require(Both(G(V("signed"),"/complete"),Q("eq",Len(G(V("signed"),"/records")),C(1)),
+            Q("eq",G(V("signed"),"/namespace"),G(settings,"/namespace")),Q("eq",G(V("signed"),"/revision"),G(settings,"/revision"))),
+            G(V("signed"),"/records"),"actual independently signed stereo calibration object"),C(0))),
+        ("scope",Require(Both(Q("eq",G(V("row"),"/id"),G(settings,"/object")),G(V("row"),"/present"),
+            Q("eq",G(V("row"),"/value/schema"),C("asterion.calibrated-stereo-collection/1")),
+            Q("gt",Len(G(V("row"),"/value/sourceWork")),C(0)),Q("gt",Len(G(V("row"),"/value/captureLineage")),C(0)),
+            Q("ne",archived(G(V("row"),"/value/left")),archived(G(V("row"),"/value/right")))),
+            G(V("row"),"/value"),"stereo originals, calibration, and source lineage belong to the same signed collection")),
+        ("left",resource("left",At(source_hashes,C(0)),["image/png","image/jpeg","image/webp"])),
+        ("right",resource("right",At(source_hashes,C(1)),["image/png","image/jpeg","image/webp"])),
+        ("holdout",T(Q("eq",heldout,C(None)),R(depth=C(None),pin=C(None)),observed_holdout)),
+        ("fit",invoke("stereo_fit",bytes=G(V("left"),"/bytes"),rightBytes=G(V("right"),"/bytes"),
+            calibration=G(scope,"/schemaData"),heldout=G(V("holdout"),"/depth"))),
+        ("requirements",R(components=Map(G(fitted,"/components"),R(component=G(V("item"),"/id"),
+            protectedVertices=C([]),featureEdges=C([]))))),
+        ("initial",asset),
+        ("prepared",{"op":"geometry.prepare-surface","asset":V("initial"),"requirements":requirement,"policy":preparation}),
+        ("asset",Require(Q("eq",G(V("prepared"),"/state"),C("prepared")),G(V("prepared"),"/asset"),
+            "actual editable stereo mesh must survive ordinary surface preparation")),
+        ("encoded",invoke("export",media=V("asset"))),
+        ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),
+        ("pins",R(calibration=archived(settings),left=G(V("left"),"/resourcePin"),right=G(V("right"),"/resourcePin"),
+            heldout=G(V("holdout"),"/pin"),captureLineage=G(scope,"/captureLineage"))),
+        ("binding",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("encoded"),"/sha256")),
+            Q("eq",G(fitted,"/sourceSha256"),source_hashes)),C(True),"actual original pair and independently reopened conventional stereo")),
+        ("proof",{"op":"geometry.verify-export","asset":V("asset"),"decoded":V("decoded"),"requirements":requirement,
+            "policy":preparation,"openDepthEvidence":C(None),"closedDepthEvidence":C(None),"trimPlane":C(None)}),
+        ("observed",Require(Q("eq",G(V("proof"),"/state"),C("verified-structure")),V("proof"),
+            "real editable stereo geometry and mesh UVs must reopen conventionally")),
+    ],native_result("E03",namespace,plan,payload=Merge(V("asset"),R(nativeStateRetained=C(True),
+            reconstructionStatus=C("calibrated-stereo-visible-surface"),independentGeometryVerification=C("pending-qualification"))),
+        construction=R(asset=V("asset"),surfaceSourceAsset=V("initial"),surfaceProducer=C(plan["operation"]),
+            surfacePreparation=V("prepared"),surfaceRequirements=requirement,exportVerification=V("observed"),
+            rigRequirements=C({"components":[],"jointAnchors":[],"poses":[]}),stereoEvidence=V("pins"),
+            independentlyMeasuredDepth=G(fitted,"/independentDepthObservation"),
+            directOriginalDepthConstruction=C(False),learnedProposalUsed=C(False),
+            depthSources=C([]),epistemic=C("derived from calibrated color; unknown regions remain open"),
+            empiricalAcceptance=C("pending")),
+        encoded=V("encoded"),format_="glb",medium="media:mesh",acquisition_state=C("calibrated_stereo_candidate")))
+    return Program(body,f)

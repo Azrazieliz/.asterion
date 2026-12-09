@@ -1,0 +1,298 @@
+//! Dense bounded photometric triangulation of existing calibrated originals.
+//! Rejected/missing correspondences remain open surface boundaries.
+use crate::{owned_inference::Budget,Result};
+use image::RgbaImage;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::sync::atomic::AtomicBool;
+
+type V3=[f64;3];
+fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}
+fn sub(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]-b[i])}
+fn scale(a:V3,b:f64)->V3{a.map(|x|x*b)}
+fn dot(a:V3,b:V3)->f64{a.into_iter().zip(b).map(|(x,y)|x*y).sum()}
+fn cross(a:V3,b:V3)->V3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn length(a:V3)->f64{libm::sqrt(dot(a,a))}
+fn real(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite calibrated stereo scalar".into())}
+fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().filter(|n|*n>0).ok_or("E_LIMIT: explicit stereo extent")?)?)}
+fn finite_row<const N:usize>(v:&Value)->Result<[f64;N]>{
+    let row=v.as_array().filter(|r|r.len()==N).ok_or("E_TYPE: exact stereo matrix or interval extent")?;
+    let mut result=[0.;N];for (dest,value) in result.iter_mut().zip(row){*dest=real(value)?;}Ok(result)
+}
+
+#[derive(Clone,Copy)]
+struct Camera{left:[V3;3],right:V3,inverse:[V3;3],origin:V3}
+impl Camera{
+    fn new(v:&Value)->Result<Self>{
+        let row=v.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: actual calibrated perspective projection rows")?;
+        let rows=[finite_row::<4>(&row[0])?,finite_row::<4>(&row[1])?,finite_row::<4>(&row[2])?];
+        let left=rows.map(|r|[r[0],r[1],r[2]]);
+        if (length(left[2])-1.).abs()>1.e-7{return Err("E_EVIDENCE: original camera denominator must measure metres".into());}
+        let a=cross(left[1],left[2]);let b=cross(left[2],left[0]);let c=cross(left[0],left[1]);let determinant=dot(left[0],a);
+        let magnitude=left.into_iter().map(length).product::<f64>();
+        if !determinant.is_finite()||determinant.abs()<=1.e-12*magnitude{return Err("E_EVIDENCE: original pinhole camera basis is singular".into());}
+        let inverse=std::array::from_fn(|i|[a[i]/determinant,b[i]/determinant,c[i]/determinant]);
+        let right=rows.map(|r|r[3]);let origin=inverse.map(|r|-dot(r,right));
+        if origin.iter().any(|n|!n.is_finite()){return Err("E_NUMERIC: original camera origin".into());}
+        Ok(Self{left,right,inverse,origin})
+    }
+    fn ray(self,x:f64,y:f64)->V3{self.inverse.map(|row|dot(row,[x,y,1.]))}
+    fn unproject(self,x:f64,y:f64,depth:f64)->V3{add(self.origin,scale(self.ray(x,y),depth))}
+    fn project(self,p:V3)->Option<[f64;2]>{
+        let d=dot(self.left[2],p)+self.right[2];
+        if d<=0.||!d.is_finite(){return None;}
+        let uv=[(dot(self.left[0],p)+self.right[0])/d,(dot(self.left[1],p)+self.right[1])/d];
+        uv.iter().all(|n|n.is_finite()).then_some(uv)
+    }
+}
+#[derive(Clone,Copy)]
+struct Numerics{
+    width:usize,radius:i32,texture:f64,correlation:f64,margin:f64,
+    reciprocal_pixels:f64,reciprocal_metres:f64,edge:f64,depth_ratio:f64,alpha:u8,
+}
+impl Numerics{
+    fn new(p:&Value)->Result<Self>{
+        let result=Self{width:cap(p,"inverseDepthSamples")?,radius:i32::try_from(cap(p,"patchRadiusPixels")?)?,
+            texture:real(&p["minimumTextureVariance"])?,correlation:real(&p["minimumCorrelation"])?,
+            margin:real(&p["minimumDistinctCorrelationMargin"])?,reciprocal_pixels:real(&p["maximumReciprocalPixels"])?,
+            reciprocal_metres:real(&p["maximumReciprocalMetres"])?,edge:real(&p["maximumSurfaceEdgeMetres"])?,
+            depth_ratio:real(&p["maximumNeighbourDepthRatio"])?,alpha:u8::try_from(cap(p,"minimumAlpha")?)?};
+        if result.width<5||result.width>65536||result.radius>64||result.texture<=0.||!(0. ..=1.).contains(&result.correlation)||
+            !(0. ..1.).contains(&result.margin)||result.margin==0.||result.reciprocal_pixels<=0.||result.reciprocal_metres<=0.||
+            result.edge<=0.||result.depth_ratio<=1.{return Err("E_TYPE: bounded operative stereo policy".into());}
+        Ok(result)
+    }
+}
+#[derive(Clone,Copy)]
+struct View<'a>{image:&'a RgbaImage,camera:Camera}
+fn luma(pixel:[u8;4],alpha:u8)->Option<f64>{(pixel[3]>=alpha).then(|| (54.*f64::from(pixel[0])+183.*f64::from(pixel[1])+19.*f64::from(pixel[2]))/65280.)}
+fn sample(view:&RgbaImage,[x,y]:[f64;2],alpha:u8)->Option<f64>{
+    if x<0.||y<0.||x>=f64::from(view.width().saturating_sub(1))||y>=f64::from(view.height().saturating_sub(1)){return None;}
+    let (a,b)=(x as u32,y as u32);let(u,v)=(x-f64::from(a),y-f64::from(b));
+    let p=luma(view.get_pixel(a,b).0,alpha)?;
+    let q=luma(view.get_pixel(a+1,b).0,alpha)?;
+    let r=luma(view.get_pixel(a,b+1).0,alpha)?;
+    let s=luma(view.get_pixel(a+1,b+1).0,alpha)?;
+    Some((1.-v)*((1.-u)*p+u*q)+v*((1.-u)*r+u*s))
+}
+fn score(from:View<'_>,to:View<'_>,xy:[i32;2],depth:f64,p:Numerics,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    let diameter=u64::try_from(2*p.radius+1)?;
+    b.charge(diameter.checked_mul(diameter).and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: stereo moment cost")?,c)?;
+    let (mut n,mut sx,mut sy,mut sxx,mut syy,mut sxy)=(0.,0.,0.,0.,0.,0.);
+    for dy in -p.radius..=p.radius{for dx in -p.radius..=p.radius{
+        let (x,y)=(xy[0]+dx,xy[1]+dy);
+        if x<0||y<0||x as u32>=from.image.width()||y as u32>=from.image.height(){return Ok(None);}
+        let Some(a)=luma(from.image.get_pixel(x as u32,y as u32).0,p.alpha)else{return Ok(None);};
+        let Some(q)=to.camera.project(from.camera.unproject(x as f64,y as f64,depth))else{return Ok(None);};
+        let Some(z)=sample(to.image,q,p.alpha)else{return Ok(None);};
+        n+=1.;sx+=a;sy+=z;sxx+=a*a;syy+=z*z;sxy+=a*z;
+    }}
+    let (vx,vy)=(sxx-sx*sx/n,syy-sy*sy/n);
+    if vx<=n*p.texture||vy<=n*p.texture{return Ok(None);}
+    let result=((sxy-sx*sy/n)/libm::sqrt(vx*vy)).clamp(-1.,1.);
+    Ok(result.is_finite().then_some(result))
+}
+#[derive(Clone,Copy)]
+struct Match{depth:f64,correlation:f64}
+fn best(from:View<'_>,to:View<'_>,xy:[i32;2],range:[f64;2],p:Numerics,scores:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Match>>{
+    let near=1./range[0];let step=(near-1./range[1])/(p.width-1)as f64;
+    let depth=|sample:f64|1./(near-step*sample);
+    let mut index=0usize;let mut optimum=f64::NEG_INFINITY;
+    for (i,s) in scores.iter_mut().enumerate(){
+        *s=score(from,to,xy,depth(i as f64),p,b,c)?.unwrap_or(f64::NEG_INFINITY);
+        if *s>optimum{index=i;optimum=*s;}
+    }
+    if index==0||index==p.width-1||optimum<p.correlation{return Ok(None);}
+    let distinguished=scores.iter().enumerate().filter(|(i,_)|i.abs_diff(index)>1)
+        .map(|(_,x)|*x).fold(f64::NEG_INFINITY,f64::max);
+    if !distinguished.is_finite()||optimum-distinguished<p.margin{return Ok(None);}
+    let left=scores[index-1];let right=scores[index+1];let denominator=left+right-2.*optimum;
+    let shift=if denominator.is_finite()&&denominator<0.{(.5*(left-right)/denominator).clamp(-.5,.5)}else{0.};
+    let refined=depth(index as f64+shift);
+    if let Some(quality)=score(from,to,xy,refined,p,b,c)?.filter(|v|*v>=optimum){
+        return Ok(Some(Match{depth:refined,correlation:quality}));
+    }
+    Ok(Some(Match{depth:depth(index as f64),correlation:optimum}))
+}
+#[derive(Clone,Copy)]
+struct Sample{position:V3,uv:[f64;2],metric_depth:f64,correlation:f64,left_pixel:[i32;2],right_pixel:[f64;2]}
+fn first_hit(origin:V3,ray:V3,a:V3,b:V3,d:V3)->Option<f64>{
+    let ab=sub(b,a);let ad=sub(d,a);let normal=cross(ab,ad);let denom=dot(normal,ray);
+    if denom.abs()<=1.e-12*length(normal)*length(ray){return None;}
+    let t=dot(normal,sub(a,origin))/denom;
+    if t<=0.||!t.is_finite(){return None;}
+    let p=add(origin,scale(ray,t));
+    let sides=[dot(cross(ab,sub(p,a)),normal),dot(cross(sub(d,b),sub(p,b)),normal),dot(cross(sub(a,d),sub(p,d)),normal)];
+    sides.into_iter().all(|n|n>=-1.e-10*dot(normal,normal)).then_some(t)
+}
+fn observe_independent(asset:&[V3],faces:&[[usize;3]],held:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let camera=Camera::new(&held["projection"])?;
+    let width=cap(held,"width")?;let height=cap(held,"height")?;let pixels=width.checked_mul(height).ok_or("E_LIMIT: independent stereo original extent")?;
+    let maximum=cap(limits,"maximumIndependentDepthPixels")?;
+    if pixels>maximum{return Err("E_LIMIT: independent stereo depth raster extent".into());}
+    let depth=held["depth"].as_array().filter(|v|v.len()==pixels).ok_or("E_EVIDENCE: complete original held-out depth")?;
+    let mask=held["valid"].as_array().filter(|v|v.len()==pixels).ok_or("E_EVIDENCE: complete original held-out coverage")?;
+    let sigma=held["sigma"].as_array().filter(|v|v.len()==pixels).ok_or("E_EVIDENCE: original held-out depth uncertainty")?;
+    let error=real(&limits["maximumIndependentErrorSigma"])?;
+    let required=cap(limits,"minimumIndependentSamples")?;
+    let fraction=real(&limits["minimumIndependentCoverage"])?;
+    if error<=0.||fraction<=0.||fraction>1.{return Err("E_TYPE: independent metric stereo tolerances".into());}
+    let mut evidence=0usize;let mut observed=0usize;let mut maximum_error=0f64;
+    for i in 0..pixels{
+        b.charge(1,c)?;
+        if !mask[i].as_bool().ok_or("E_EVIDENCE: original held-out validity")?{continue;}
+        let z=real(&depth[i])?;let uncertainty=real(&sigma[i])?;
+        if z<=0.||uncertainty<=0.{return Err("E_EVIDENCE: original held-out positive metric range and uncertainty".into());}
+        evidence+=1;
+        let ray=camera.ray((i%width)as f64,(i/width)as f64);
+        let mut nearest=f64::INFINITY;
+        for face in faces{
+            b.charge(64,c)?;
+            if let Some(hit)=first_hit(camera.origin,ray,asset[face[0]],asset[face[1]],asset[face[2]]){nearest=nearest.min(hit);}
+        }
+        if nearest.is_finite(){observed+=1;maximum_error=maximum_error.max((nearest-z).abs()/uncertainty);}
+    }
+    if observed<required||(observed as f64)<(evidence as f64)*fraction||maximum_error>error{
+        return Err("E_VERIFICATION: original held-out stereo first-hit coverage or metric residual".into());
+    }
+    Ok(json!({"state":"independent-original-depth-first-hits","actualVisibleDepthCount":evidence,
+        "hitCount":observed,"maximumErrorSigma":maximum_error,"heldoutUsedForFitting":false}))
+}
+fn image(raw:&[u8],pixels:usize,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+    let file=image::guess_format(raw)?;
+    if !matches!(file,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){
+        return Err("E_CAPABILITY: supported actual calibrated stereo raster".into());
+    }
+    crate::owned_video::decode_image(raw,file,pixels,pixels,None,b,c)
+}
+fn encoded(v:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let octets=v.get("nativeBytes").unwrap_or(v).as_array().filter(|v|!v.is_empty()&&v.len()<=maximum)
+        .ok_or("E_LIMIT: actual original calibrated stereo raster bytes")?;
+    b.reserve(u64::try_from(octets.len())?)?;let mut raw=Vec::new();raw.try_reserve_exact(octets.len())?;
+    for chunk in octets.chunks(65536){
+        b.charge(u64::try_from(chunk.len())?,c)?;
+        for octet in chunk{raw.push(u8::try_from(octet.as_u64().ok_or("E_TYPE: original stereo octet")?)?);}
+    }
+    Ok(raw)
+}
+fn hash(raw:&[u8],b:&mut Budget,c:&AtomicBool)->Result<String>{
+    let mut h=Sha256::new();for chunk in raw.chunks(65536){b.charge(u64::try_from(chunk.len())?,c)?;h.update(chunk);}
+    Ok(format!("{:x}",h.finalize()))
+}
+
+pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let result=b.with_live_scope(|b|{
+        let p=Numerics::new(settings)?;
+        let bytes=cap(settings,"maximumOriginalBytes")?;
+        let maximum=cap(settings,"maximumRasterPixelsPerView")?;
+        let maximum_vertices=cap(settings,"maximumVertices")?;
+        let maximum_triangles=cap(settings,"maximumTriangles")?;
+        let left=encoded(&inputs["bytes"],bytes,b,c)?;
+        let right=encoded(&inputs["rightBytes"],bytes,b,c)?;
+        let hashes=[hash(&left,b,c)?,hash(&right,b,c)?];
+        let scope=&inputs["calibration"];
+        if scope["schema"]!="asterion.calibrated-original-stereo-pair/1"||scope["imageOrigin"]!="top-left-pixel-centers"||
+            scope["lengthUnit"]!="m"||scope["frame"].as_str().is_none_or(str::is_empty)||
+            scope["component"].as_str().is_none_or(str::is_empty)||scope["sourceSha256"]!=json!(hashes)||hashes[0]==hashes[1]{
+            return Err("E_EVIDENCE: actual distinct stereo originals and calibrated metric frame".into());
+        }
+        let ca=Camera::new(&scope["leftProjection"])?;let cb=Camera::new(&scope["rightProjection"])?;
+        let required_baseline=real(&settings["minimumBaselineMetres"])?;
+        if required_baseline<=0.||length(sub(ca.origin,cb.origin))<required_baseline{return Err("E_EVIDENCE: resolved stereo camera baseline".into());}
+        let ra=finite_row::<2>(&scope["leftDepthRangeMetres"])?;let rb=finite_row::<2>(&scope["rightDepthRangeMetres"])?;
+        if [ra,rb].into_iter().any(|r|r[0]<=0.||r[0]>=r[1]||!r[0].recip().is_finite()){
+            return Err("E_EVIDENCE: original calibrated positive depth intervals".into());
+        }
+        let original_left=image(&left,maximum,b,c)?;let original_right=image(&right,maximum,b,c)?;
+        let storage=u64::try_from(left.capacity()+right.capacity())?;drop((left,right));b.release(storage);
+        let a=View{image:&original_left,camera:ca};let z=View{image:&original_right,camera:cb};
+        if scope["leftExtent"]!=json!([a.image.width(),a.image.height()])||
+            scope["rightExtent"]!=json!([z.image.width(),z.image.height()]){
+            return Err("E_EVIDENCE: calibrated original presentation raster extent".into());
+        }
+        let spacing=cap(settings,"sampleSpacingPixels")?;
+        let margin=usize::try_from(p.radius)?;let w=a.image.width()as usize;let h=a.image.height()as usize;
+        let columns=w.saturating_sub(2*margin).div_ceil(spacing);
+        let rows=h.saturating_sub(2*margin).div_ceil(spacing);
+        let count=columns.checked_mul(rows).filter(|n|columns>=2&&rows>=2&&*n<=maximum_vertices).ok_or("E_LIMIT: actual bounded stereo sampling grid")?;
+        b.reserve(u64::try_from(count)?.checked_mul(384).and_then(|n|n.checked_add((p.width as u64)*8))
+            .ok_or("E_LIMIT: live stereo reconstruction samples and incidence")?)?;
+        let mut matches=Vec::with_capacity(count);let mut scores=vec![0.;p.width];
+        for row in 0..rows{for column in 0..columns{
+            b.charge(1,c)?;
+            let x=i32::try_from(margin+column*spacing)?;let y=i32::try_from(margin+row*spacing)?;
+            let found=(||->Result<Option<Sample>>{
+                let Some(forward)=best(a,z,[x,y],ra,p,&mut scores,b,c)?else{return Ok(None);};
+                let point=ca.unproject(x as f64,y as f64,forward.depth);
+                let Some(other)=cb.project(point)else{return Ok(None);};
+                if other[0]<0.||other[1]<0.||other[0]>=f64::from(z.image.width())||other[1]>=f64::from(z.image.height()){
+                    return Ok(None);
+                }
+                let rounded=[other[0].round()as i32,other[1].round()as i32];
+                let Some(reverse)=best(z,a,rounded,rb,p,&mut scores,b,c)?else{return Ok(None);};
+                let back=cb.unproject(rounded[0]as f64,rounded[1]as f64,reverse.depth);
+                let Some(xy)=ca.project(back)else{return Ok(None);};
+                if (xy[0]-x as f64).hypot(xy[1]-y as f64)>p.reciprocal_pixels||length(sub(back,point))>p.reciprocal_metres{
+                    return Ok(None);
+                }
+                Ok(Some(Sample{position:point,metric_depth:forward.depth,
+                    uv:[(x as f64+.5)/w as f64,(y as f64+.5)/h as f64],correlation:forward.correlation.min(reverse.correlation),
+                    left_pixel:[x,y],right_pixel:other}))
+            })()?;
+            matches.push(found);
+        }}
+        let mut faces=Vec::new();
+        let mut normals=vec![[0.;3];count];let mut used=vec![false;count];
+        for row in 0..rows-1{for col in 0..columns-1{
+            let i=row*columns+col;
+            for mut face in [[i,i+1,i+columns],[i+1,i+columns+1,i+columns]]{
+                b.charge(64,c)?;
+                let [Some(a),Some(z),Some(d)]=face.map(|index|matches[index])else{continue;};
+                if [length(sub(a.position,z.position)),length(sub(z.position,d.position)),length(sub(d.position,a.position))]
+                    .into_iter().any(|edge|edge>p.edge)||a.metric_depth.max(z.metric_depth).max(d.metric_depth)>
+                        p.depth_ratio*a.metric_depth.min(z.metric_depth).min(d.metric_depth){continue;}
+                let mut normal=cross(sub(z.position,a.position),sub(d.position,a.position));
+                if length(normal)<=1.e-16{continue;}
+                if dot(normal,sub(ca.origin,a.position))<0.{face.swap(1,2);normal=scale(normal,-1.);}
+                if faces.len()>=maximum_triangles{return Err("E_LIMIT: complete editable stereo face budget".into());}
+                for index in face{used[index]=true;normals[index]=add(normals[index],normal);}
+                faces.push(face);
+            }
+        }}
+        if faces.is_empty(){return Err("E_EVIDENCE: no distinguishable reciprocal stereo surface; ambiguous pixels were not filled".into());}
+        let used_count=used.iter().filter(|v|**v).count();
+        let output=used_count.checked_mul(2048).and_then(|n|n.checked_add(faces.len().checked_mul(256)?))
+            .and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: stereo editable candidate tree")?;
+        b.reserve(u64::try_from(output)?)?;
+        let mut remap=vec![usize::MAX;count];
+        let mut vertices=Vec::with_capacity(used_count);let mut vertex_normals=Vec::with_capacity(used_count);
+        let mut uv=Vec::with_capacity(used_count);let mut correspondences=Vec::with_capacity(used_count);
+        for (i,usable) in used.iter().copied().enumerate(){
+            b.charge(1,c)?;
+            if !usable{continue;}
+            let n=length(normals[i]);if !n.is_finite()||n<=0.{return Err("E_GEOMETRY: editable stereo vertex has no resolved facing".into());}
+            let hit=matches[i].ok_or("E_INTEGRITY: triangulated texture overlap")?;
+            remap[i]=vertices.len();vertices.push(hit.position);vertex_normals.push(scale(normals[i],1./n));uv.push(hit.uv);
+            correspondences.push(json!({"leftPixel":hit.left_pixel,"rightPixel":hit.right_pixel,"correlation":hit.correlation,
+                "opticalMetricDepthMetres":hit.metric_depth}));
+        }
+        for face in &mut faces{for index in face{*index=remap[*index];}}
+        let held=&inputs["heldout"];
+        let check=if held.is_null(){json!({"state":"missing-independent-original-depth","heldoutUsedForFitting":false})}else{
+            if held["schema"]!="asterion.depth-observations/1"||held["measurementState"]!="source-asserted-measured"||
+                held["frame"]!=scope["frame"]||held["depthConvention"]!="projective-denominator"||held["imageOrigin"]!=scope["imageOrigin"]||
+                held["lengthUnit"]!=scope["lengthUnit"]||held["independentPartition"]["role"]!="heldout"{
+                return Err("E_EVIDENCE: independent original metric stereo depth witness".into());
+            }
+            observe_independent(&vertices,&faces,held,settings,b,c)?
+        };
+        Ok(json!({"components":[{"id":scope["component"],"material":0,"vertices":vertices,"normals":vertex_normals,
+                "triangles":faces,"uv":uv,"weights":[],"joint_indices":[],"reconstructionEvidence":{"stereoCorrespondences":correspondences,
+                    "sourceAuthority":"calibrated-photometric-triangulation; not authored original depth",
+                    "hiddenGeometryConstructed":false,"canonicalFact":false}}],
+            "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"independentDepthObservation":check,
+            "rasterSampleSites":count,"supportedMeshVertices":used_count,"missesLeftOpen":true}))
+    })?;
+    let bytes=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(result)
+}

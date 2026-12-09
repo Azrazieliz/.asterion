@@ -4,13 +4,16 @@ from .production_native import length, scoped_request
 from .resolver_native import at, bind, branch, compare, const, filter_, function, get, map_, record, require, var
 
 
-def edit_source_functions(namespace, operation, *, staged_depth=None):
+def edit_source_functions(namespace, operation, *, staged_depth=None, stereo=None):
     edit, handle, prior = map(var, ("edit","handle","prior"))
     ordinary=compare("eq",get(prior,"/surfaceProducer"),const(operation))
     admitted=ordinary if staged_depth is None else or_(ordinary,and_(
         compare("eq",get(prior,"/surfaceProducer"),const(staged_depth)),
         compare("eq",get(prior,"/recoverabilityEvidence/taskBound",False),const(True)),
         compare("eq",get(prior,"/directOriginalDepthConstruction",False),const(True))))
+    if stereo is not None:
+        admitted=or_(admitted,and_(compare("eq",get(prior,"/surfaceProducer"),const(stereo)),
+            compare("ne",get(prior,"/stereoEvidence/calibration",None),const(None))))
     return {"surface.closed-original-replay":closed_original_replay(), "surface.edit.source":function(["edit"],bind([
         ("schema",require(compare("eq",get(edit,"/schema"),const("asterion.surface-correction/1")),
             const(True),"typed-local-surface-correction")),

@@ -25,7 +25,8 @@ def surface_program(namespace,plan,operations):
     # scene. Admit its exact signed sibling operation as an editable source.
     staged="produce/recoverable-measured-scene/"+plan["operation"].rsplit("/",1)[-1]
     enabled=plan["solid_reconstruction"].get("requireExplicitDepthPartition") and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None
-    functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None))
+    stereo="produce/calibrated-stereo/"+plan["operation"].rsplit("/",1)[-1] if plan.get("stereo_reconstruction_enabled") else None
+    functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None,stereo=stereo))
     acquisition=reference_policy(plan["reference_acquisition"])
     preparation=surface_policy(plan["surface_preparation"])
     solid_policy=poisson_policy(plan["solid_reconstruction"])
@@ -295,6 +296,8 @@ def surface_program(namespace,plan,operations):
         depthSourcePins=map_(get(prior,"/depthSources",[]),"depth",record(handle=get(var("depth"),"/handle",None),
             resourcePin=get(var("depth"),"/resourcePin",None),sha256=get(var("depth"),"/sha256",None))),
         depthReconstructionMethod=get(prior,"/solidReconstruction/method",None),
+        stereoEvidence=get(prior,"/stereoEvidence",None),
+        stereoHeldoutMeasurement=get(prior,"/independentlyMeasuredDepth",None),
         hiddenCompletionStudyAuthority=map_(get(prior,"/solidReconstruction/hiddenCompletionStudies",[]),"study",record(
             component=get(var("study"),"/component"),selectionAuthority=get(var("study"),"/study/selectionAuthority"),
             selectedOffsetMetres=get(var("study"),"/study/selectedOffsetMetres",None),

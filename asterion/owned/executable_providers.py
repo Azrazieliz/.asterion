@@ -1579,6 +1579,30 @@ class ExecutableNativeConstructor:
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
                 native_entries["depth_fields"]=tensor(prefix+"depth-fields","geometry.depth-context",{"media":[1,6,*depth_extent]},outputs=["context"])
+                if profile.get("stereo_reconstruction") is not None:
+                    from .geometry_stereo_native import stereo_enrollment
+                    enrollment=stereo_enrollment(profile["stereo_reconstruction"],profile["maximum_source_bytes"],profile["surface_limits"])
+                    fit=prefix+"calibrated-original-stereo"
+                    codecs.append({"operation":fit,"program":{"schema":"asterion.codec/1","format":"stereo-surface","stereo":enrollment["policy"]},
+                        "kernel":"media.decode","max_input_bytes":maximum_input,
+                        "contract":contract(fit,["bytes","rightBytes","calibration","heldout"],
+                            ["components","frame","lengthUnit","sourceSha256","independentDepthObservation","rasterSampleSites","supportedMeshVertices","missesLeftOpen"],
+                            nullable=["heldout"])})
+                    stereo="produce/calibrated-stereo/"+label
+                    plans.append({**base,"operation":stereo,"kind":"native-editable-stereo-surface","stereo":enrollment,
+                        "surface_preparation":preparation,
+                        "entries":{key:native_entries[key] for key in ("export","export_decode","depth_decode")}|{"stereo_fit":fit},
+                        "mode":"creative","input_defaults":{"capture":next(iter(enrollment["collections"]))},
+                        "contract":contract(stereo,["capture","revision","seed"],["artifacts","objects","outputs","construction","state"])})
+                    options=[{"value":key,"label":key} for key in enrollment["collections"]]
+                    assembly.object("production/calibrated-stereo/"+label,"owned:production-interface",{
+                        "title":"Calibrated color reconstruction",
+                        "description":"Build an editable visible surface from signed overlapping originals. Unknown regions stay open.",
+                        "actions":{"produce":{"operation":stereo,"mode":"creative"}},
+                        "actionLabels":{"produce":"Reconstruct from the selected color views"},"inputSlots":[],
+                        "parameterControls":[{"id":"capture","label":"Original view pair","type":"choice","default":options[0]["value"],"options":options}],
+                        "inputDefaults":{"capture":options[0]["value"]},"nativeStateRetained":True},role="executable.production")
+                    plan["stereo_reconstruction_enabled"]=True
             elif item.derivative=="E07":
                 from .document_continuation_native import document_limits, outline_schema
                 from .document_exports import format_control as document_format_control
