@@ -808,7 +808,7 @@ impl Journal{
             let prior=if prior.is_some(){prior}else{
                 let historical:Option<String>=db.query_row("SELECT record FROM call_observations WHERE key=?1 ORDER BY record LIMIT 1",[&key],|r|r.get(0)).optional()?;
                 if let Some(old)=historical{let previous=read_record(db,&old,policy,b)?;
-                    Some((operative::field(&previous,"scope")?.to_owned(),old))
+                    Some((super::field(&previous,"scope")?.to_owned(),old))
                 }else{None}
             };
             let conflicted:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM call_conflicts WHERE key=?1)",[&key],|r|r.get(0))?;
@@ -1004,4 +1004,32 @@ mod attempt_accounting_fixtures{
         let(pin,checkpoint)=journal.historical_checkpoint(&initial.id,None,&mut b)?;
         assert_eq!(pin,initial.checkpoint);assert!(checkpoint.artifacts.is_empty());Ok(())
     }
+    #[test]
+    fn disposable_cache_eviction_preserves_history_and_reconstruction_authority()->Result<()>{
+        let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        let task=spec()?;let scope=PureCallScope{entry:task.entry,context_digest:"ab".repeat(32),pins:task.pins,
+            numeric_policy:"cd".repeat(32),streams:task.streams,dependency_fingerprints:BTreeMap::new(),receipt_version:"test".into()};
+        let input=json!({"literal":12});let result=json!({"literal":24});let semantic=json!({"body":"actual"});
+        let key=journal.cache_call(&scope,&input,&result,&json!({"actualExecution":1}),&semantic,&mut b)?;
+        let cold=journal.cache_state(&key,&mut b)?;let record=cold["record"].as_str().ok_or("actual retained record")?.to_owned();
+        assert_eq!(journal.cached_call(&scope,&input,&mut b)?.unwrap()["result"],result);
+        assert!(journal.evict_cache(&key,&"00".repeat(32),&mut b).is_err());
+        let eviction=journal.evict_cache(&key,&record,&mut b)?;
+        assert_eq!(eviction["removedRows"],1);assert!(eviction["after"]["record"].is_null());
+        assert_eq!(eviction["before"]["historicalObservation"],eviction["after"]["historicalObservation"]);
+        assert!(journal.cached_call(&scope,&input,&mut b)?.is_none());
+        drop(journal);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        assert!(journal.cached_call(&scope,&input,&mut b)?.is_none());
+        journal.cache_call(&scope,&input,&result,&json!({"actualExecution":2}),&semantic,&mut b)?;
+        let reconstructed=journal.cache_state(&key,&mut b)?;
+        assert_eq!(reconstructed["semanticResultDigest"],cold["semanticResultDigest"]);
+        journal.evict_cache(&key,reconstructed["record"].as_str().unwrap(),&mut b)?;
+        assert!(journal.cache_call(&scope,&input,&json!({"literal":25}),&json!({"actualExecution":3}),&semantic,&mut b).is_err());
+        assert_eq!(journal.cache_state(&key,&mut b)?["conflicted"],true);
+        assert!(journal.cached_call(&scope,&input,&mut b)?.is_none());
+        Ok(())
+    }
+
 }
