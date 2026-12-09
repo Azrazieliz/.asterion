@@ -193,6 +193,16 @@ fn matrix(value:&Value,flat:bool)->Result<Matrix>{
     if m[3]!=[0.,0.,0.,1.]{return Err("E_SCOPE: actual affine diagonal inverse bind matrix".into());}
     Ok(m)
 }
+fn wire_row<const N:usize>(native:[f64;N],actual:[f64;N],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for (a,z) in native.into_iter().zip(actual){
+        b.charge(16,c)?;
+        let narrowed=f64::from(a as f32);
+        if !narrowed.is_finite()||narrowed!=z{
+            return Err("E_EXPORT: actual protected static joint or inverse-bind coefficient differs from original binary32 projection".into());
+        }
+    }
+    Ok(())
+}
 impl<'a> Rig<'a>{
     fn native_value(&self)->&'a Value{match self{Self::Native(a)=>*a,Self::Decoded{native,..}=>*native}}
     fn joint(&self,index:usize,bind:bool,b:&mut Budget,c:&AtomicBool)->Result<Joint<'a>>{
@@ -238,7 +248,17 @@ impl<'a> Rig<'a>{
                 }
                 let path=actual_paths(glb,node,bind&&!general,rotating,b,c)?;
                 for (native,reopened) in original_path.iter().zip(&path){compare_reopened(native.as_ref(),reopened.as_ref(),b,c)?;}
-                (row,if bind{Some(matrix(inverses.get(index).ok_or("E_EXPORT: actual diagonal joint inverse bind")?,true)?)}else{None},path)
+                wire_row(coords::<3>(&original["translation"])?,coords::<3>(&row["translation"])?,b,c)?;
+                wire_row(coords::<3>(&original["scale"])?,coords::<3>(&row["scale"])?,b,c)?;
+                wire_row(coords::<4>(&original["rotation"])?,coords::<4>(&row["rotation"])?,b,c)?;
+                let inverse=if bind{
+                    let actual=matrix(inverses.get(index).ok_or("E_EXPORT: actual diagonal joint inverse bind")?,true)?;
+                    let native=matrix(rows(&asset["inverse_bind_matrices"])?.get(index)
+                        .ok_or("E_BINDING: original diagonal inverse bind")?,false)?;
+                    for (a,z) in native.into_iter().zip(actual){wire_row(a,z,b,c)?;}
+                    Some(actual)
+                }else{None};
+                (row,inverse,path)
             }
         };
         let translation=coords(&row["translation"])?;let scale:Vec3=coords(&row["scale"])?;let rotation:[f64;4]=coords(&row["rotation"])?;
@@ -512,6 +532,23 @@ mod fixtures{
         asset["timeline"]["channels"][1]["samples"][1][0]=json!(0.);
         assert!(native(&asset,&part,quad,&mut b,&c).is_err());
     }
+    #[test]
+    fn protected_joint_checks_do_not_certify_an_invertible_but_substituted_static_rig(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut asset=json!({"joints":[{"id":"root","parent":null,"translation":[0.1,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]}],
+            "inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]]});
+        let mut glb=json!({"nodes":[{"index":0,"name":"root","children":[],"translation":[f64::from(0.1f32),0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]}],"document":{"nodes":[{}]},
+            "skins":[{"joints":[0],"inverseBindMatrices":[[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.]]}]});
+        assert!(decoded_rig(&asset,&glb).unwrap().joint(0,true,&mut b,&c).is_ok());
+        glb["nodes"][0]["translation"][0]=json!(0.125);
+        assert!(decoded_rig(&asset,&glb).unwrap().joint(0,true,&mut b,&c).is_err());
+        asset["joints"][0]["translation"][0]=json!(0.125);
+        glb["skins"][0]["inverseBindMatrices"][0][12]=json!(0.5);
+        assert!(decoded_rig(&asset,&glb).unwrap().joint(0,true,&mut b,&c).is_err());
+    }
+
     #[test]
     fn protected_uniform_palette_readback_accepts_exact_wire_roundoff_but_not_substituted_weights(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);let quad=[0,1,2,3];
