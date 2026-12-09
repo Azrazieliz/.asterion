@@ -61,7 +61,7 @@ fn boundary(faces:impl Iterator<Item=[usize;3]>,b:&mut Budget,c:&AtomicBool)->Re
     })
 }
 
-fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:usize,max_depth:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)
+fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:usize,max_depth:usize,minimum_normalized_volume:f64,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<(Vec<Shell>,Vec<usize>)>>{
     let capacity=u64::try_from(points.len())?.checked_mul(32)
         .and_then(|v|v.checked_add(u64::try_from(faces.len()).ok()?.checked_mul(96)?))
@@ -107,7 +107,7 @@ fn connected_shells(points:&[Point],faces:&[[usize;3]],domain:Domain,expected:us
         s.faces.push(i);face_shells.push(shell);
     }
     if shells.len()!=expected{return Err("E_TOPOLOGY: independently derived separate solid count differs".into());}
-    if shells.iter().any(|s|s.normalized_volume.abs()<p.minimum_component_volume){return Ok(None);}
+    if shells.iter().any(|s|s.normalized_volume.abs()<minimum_normalized_volume){return Ok(None);}
     // The full BVH already ruled out crossing and contact. With connected
     // disjoint shells, one exact strict query then determines containment.
     // Box comparisons are broad-phase rejection only, never a void proof.
@@ -205,6 +205,53 @@ fn forest_signature(shells:&[Shell],faces:&[[usize;3]],b:&mut Budget,c:&AtomicBo
         b.charge(u64::try_from(roots.len())?.checked_mul(1024).ok_or("E_LIMIT: canonical shell roots")?,c)?;
         roots.sort_unstable();
         crate::operative::digest("K01-measured-laminar-topology-forest/v1",&json!(roots))
+    })
+}
+
+/// Rebuild incidence from actual decoded coordinates, not retained producer
+/// indices. Exact equal points weld render seam duplicates; rounding or
+/// tolerance-based welding could conceal a split or changed material wall.
+pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],decoded:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if spec["schema"]!="asterion.k01-original-laminar-topology/1"||spec.as_object().is_none_or(|v|v.len()!=6){
+        return Err("E_EVIDENCE: exact retained K01 laminar topology scope".into());
+    }
+    let expected=digest(&spec["laminarTopologyDigest"])?;
+    let shell_count=count(&spec["closedShellCount"])?;
+    let pairs=count(&spec["maximumIndependentFacePairChecks"])?;
+    let minimum=positive(&spec["minimumNormalizedShellVolume"])?;
+    let domain=Domain::read(&spec["coordinateDomain"])?;
+    if shell_count==0||pairs==0||triangles.is_empty(){
+        return Err("E_EVIDENCE: actual laminar geometry and original pair budget required".into());
+    }
+    b.with_live_scope(|b|{
+        let capacity=u64::try_from(triangles.len())?.checked_mul(512)
+            .ok_or("E_LIMIT: decoded exact laminar incidence workspace")?;
+        b.reserve(capacity)?;
+        let mut positions=Vec::new();let mut faces=Vec::new();let mut indices=BTreeMap::new();
+        faces.try_reserve_exact(triangles.len())?;
+        for triangle in triangles{
+            b.charge(96,c)?;
+            let mut face=[0;3];
+            for (i,p) in triangle.iter().enumerate(){
+                if p.iter().any(|x|!x.is_finite()){return Err("E_EVIDENCE: finite exact decoded laminar coordinates".into());}
+                let key=p.map(|x|if x==0.{0}else{x.to_bits()});
+                face[i]=*indices.entry(key).or_insert_with(||{
+                    let ordinal=positions.len();positions.push(*p);ordinal
+                });
+            }
+            faces.push(face);
+        }
+        let topology=crate::owned_surface_edit::inspect_closed_topology(&faces,b,c)?;
+        if topology[0]!=shell_count||topology[1]!=0{
+            return Err("E_UNACCEPTED: actual decoded geometry changed the retained closed shell set".into());
+        }
+        let (tested,hits)=decoded.surface_intersections(&faces,pairs,1,b,c)?;
+        if !hits.is_empty(){return Err("E_UNACCEPTED: actual decoded laminar boundaries touch or intersect".into());}
+        let (shells,_)=connected_shells(&positions,&faces,domain,shell_count,usize::MAX,minimum,b,c)?
+            .ok_or("E_UNACCEPTED: actual decoded laminar containment or alternating winding changed")?;
+        let actual=forest_signature(&shells,&faces,b,c)?;
+        if actual!=expected{return Err("E_UNACCEPTED: actual decoded shell genus or canonical containment forest changed".into());}
+        Ok(json!({"laminarTopologyDigest":actual,"verifiedShells":shells.len(),"decodedFacePairChecks":tested}))
     })
 }
 
@@ -385,7 +432,7 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
     let (pairs,hits)=mesh.surface_intersections(&incidence,p.pairs,1,b,c)?;
     b.release(mesh.resident_bytes());drop(mesh);
     if !hits.is_empty(){return Ok(None);}
-    let Some((shells,face_shells))=connected_shells(&compact,&incidence,domain,topology[0],max_depth,p,b,c)? else{return Ok(None);};
+    let Some((shells,face_shells))=connected_shells(&compact,&incidence,domain,topology[0],max_depth,p.minimum_component_volume,b,c)? else{return Ok(None);};
     let volume=finite(shells.iter().map(|s|s.normalized_volume).sum::<f64>())?;
     if volume<p.minimum_component_volume{return Ok(None);}
     let forest_digest=if max_depth>1{forest_signature(&shells,&incidence,b,c)?}else{String::new()};
@@ -493,6 +540,13 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         });
         let selected=if distinguish{
             let (id,mesh,mut common,mut extra,support,interior,_)=winner.ok_or("E_INVARIANT: directly distinguished hidden topology")?;
+            if !mesh.forest_digest.is_empty(){
+                b.reserve(1024)?;
+                common["originalLaminarTopology"]=json!({"schema":"asterion.k01-original-laminar-topology/1",
+                    "laminarTopologyDigest":mesh.forest_digest,"closedShellCount":mesh.shells.len(),
+                    "maximumIndependentFacePairChecks":p.pairs,"minimumNormalizedShellVolume":p.minimum_component_volume,
+                    "coordinateDomain":{"origin":domain.origin,"size":domain.size}});
+            }
             if mesh.cavities()>0{
                 b.reserve(crate::native_program::value_bytes(&interior,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
                 common["originalCavityInteriorWitnesses"]=interior["cavities"].clone();
@@ -632,7 +686,7 @@ mod future_distinct_topology_fixtures{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let mut p=Policy::read(&tests::policy())?;p.minimum_component_volume=1e-8;
         let domain=Domain{origin:[0.;3],size:1.};
-        let (shells,face_shells)=connected_shells(&points,&faces,domain,2,0,&p,&mut b,&c)?
+        let (shells,face_shells)=connected_shells(&points,&faces,domain,2,0,p.minimum_component_volume,&mut b,&c)?
             .ok_or("E_FIXTURE: two independently separated shells")?;
         assert_eq!(face_shells,[0,0,0,0,1,1,1,1]);
         let mesh=Mesh{vertices:points,faces:faces.clone(),face_sources:(0..8).map(Some).collect(),
@@ -649,7 +703,7 @@ mod future_distinct_topology_fixtures{
         assert_eq!(sources[1],(BTreeSet::from([2]),BTreeSet::from([3])));
         let mut nested=tetra([0.1,0.1,0.1],0.7).to_vec();
         nested.extend(tetra([0.24,0.23,0.22],0.09));
-        assert!(connected_shells(&nested,&faces,domain,2,0,&p,&mut b,&c)?.is_none());
+        assert!(connected_shells(&nested,&faces,domain,2,0,p.minimum_component_volume,&mut b,&c)?.is_none());
         Ok(())
     }
 
@@ -786,13 +840,23 @@ mod future_distinct_topology_fixtures{
         let reopened=extract::observe_reopened_depth(witness,&decoded,&mut b,&c)?;
         assert_eq!(reopened["verifiedOriginalCavityCameraLocations"],2);
         assert_eq!(reopened["verifiedOriginalIslandCameraLocations"],2);
+        assert_eq!(reopened["verifiedLaminarTopology"]["verifiedShells"],3);
+        assert_eq!(reopened["verifiedLaminarTopology"]["laminarTopologyDigest"],assembly["laminarTopologyDigest"]);
+        let mut reordered=decoded.clone();reordered.reverse();
+        assert_eq!(extract::observe_reopened_depth(witness,&reordered,&mut b,&c)?["verifiedLaminarTopology"]["verifiedShells"],3);
+        let mut open=decoded.clone();
+        open.remove(28); // lateral island face, not either original axial hit
+        assert!(extract::observe_reopened_depth(witness,&open,&mut b,&c).is_err());
+        let mut changed=witness.clone();
+        changed["originalLaminarTopology"]["laminarTopologyDigest"]=json!("0".repeat(64));
+        assert!(extract::observe_reopened_depth(&changed,&decoded,&mut b,&c).is_err());
         decoded.truncate(24);
         assert!(extract::observe_reopened_depth(witness,&decoded,&mut b,&c).is_err());
         parsed.reverse();
-        let (shells,_)=connected_shells(&points,&parsed,domain,3,usize::MAX,&p,&mut b,&c)?
+        let (shells,_)=connected_shells(&points,&parsed,domain,3,usize::MAX,p.minimum_component_volume,&mut b,&c)?
             .ok_or("E_FIXTURE: exact reordering of the laminar shell set")?;
         assert_eq!(assembly["laminarTopologyDigest"],json!(forest_signature(&shells,&parsed,&mut b,&c)?));
-        assert!(connected_shells(&points,&parsed,domain,3,1,&p,&mut b,&c)?.is_none());
+        assert!(connected_shells(&points,&parsed,domain,3,1,p.minimum_component_volume,&mut b,&c)?.is_none());
         Ok(())
     }
 

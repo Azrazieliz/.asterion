@@ -103,6 +103,11 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
         let all=rays.len().checked_add(free.len()).ok_or("E_LIMIT: reopened original depth and free-space witnesses")?;
         b.reserve(u64::try_from(all)?.checked_mul(128).ok_or("E_LIMIT: decoded depth observation uniqueness")?)?;
         let h=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
+        let decoded_laminar=if let Some(spec)=witness.get("originalLaminarTopology"){
+            let checked=completion::observe_reopened_laminar(spec,triangles,&h,b,c)?;
+            b.reserve(crate::native_program::value_bytes(&checked,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            checked
+        }else{Value::Null};
         let mut retained=BTreeMap::new();
         let mut worst=0f64;
         for ray in rays{
@@ -162,7 +167,7 @@ pub(super) fn observe_reopened_depth(witness:&Value,triangles:&[[Point;3]],b:&mu
         }
         Ok(json!({"verifiedHits":rays.len(),"maximumErrorSigma":worst,"allowedErrorSigma":limit,"verifiedFreeSpaceRays":free.len(),
             "verifiedOriginalCavityCameraLocations":cavity_origins,"verifiedOriginalIslandCameraLocations":island_origins,
-            "scope":"actual reopened visible triangles compared to original held-out depths"}))
+            "verifiedLaminarTopology":decoded_laminar,"scope":"actual reopened visible triangles compared to original held-out depths"}))
     })
 }
 

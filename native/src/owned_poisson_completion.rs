@@ -11,6 +11,10 @@ pub(super) const SHELL_RAYS:[Point;6]=[[1.,0.4375,0.3125],[0.25,1.,-0.1875],[-0.
     [-1.,0.1875,-0.3125],[0.3125,-1.,0.5625],[0.1875,0.625,-1.]];
 #[path="owned_poisson_completion_topology.rs"]mod topology;
 
+pub(super) fn observe_reopened_laminar(spec:&Value,triangles:&[[Point;3]],h:&Bvh,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    topology::observe_reopened_laminar(spec,triangles,h,b,c)
+}
+
 pub(super) fn resolved(study:&Value)->bool{
     if study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"||
         study["mode"]=="local-hidden-topology-patches-with-fixed-measured-faces"{
