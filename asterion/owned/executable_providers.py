@@ -1725,7 +1725,7 @@ class ExecutableNativeConstructor:
                 from .knowledge_reconstruction_native import reconstruction_contract, reconstruction_policy
                 from ..knowledge_character_metric_surface import install_creator_metric_surface
                 character_metric=install_creator_metric_surface(assembly,prefix,assets.get("character_metric_acquisition"),
-                    set(item.evidence_roots),codec)
+                    set(item.evidence_roots))
                 if character_metric:
                     assembly.data.setdefault("characterMetricAcquisitionScopes",{})[label]={
                         identity:list(scopes) for identity,scopes in character_metric.items()}

@@ -158,3 +158,33 @@ def test_k01_metric_appearance_preview_and_rig_operations_enter_the_portable_val
             "policy":C(None),"request":C(None)}),set())
     with pytest.raises(OwnedFault,match="unknown generic instruction"):
         _validate_program(Program({"op":"geometry.nonexistent-metric-action"}),set())
+
+
+def test_creator_metric_originals_use_the_same_real_solver_without_a_target_package():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.owned.character_reconstruction_native import (
+        METRIC_FIT, METRIC_OPERATION, metric_fit_program, metric_reconstruction_operation)
+    assembly=Enrollment()
+    profile,_=setup_profile()
+    source=profile["nativeMetricSurface"]
+    source["canonicalForm"]="base"
+    scopes=install_creator_metric_surface(assembly,"creator/K01/source/",{"CH000123":source},{"fit-root","check-root"})
+    entry=scopes["CH000123"]["body"]
+    actual=assembly.programs[entry["operation"]]
+    observer=list(walk(actual))
+    assert set(entry["sourceRoots"])=={"fit-root","check-root"}
+    assert "exact-Creator-K01-target-and-original-capture-roster" in observer
+    assert "require-actual-independent-metric-mesh-and-closed-topology" in observer
+    assert len([node for node in observer if isinstance(node,dict) and node.get("op")=="geometry.reconstruct-solid"])==1
+    assert "/components/0/surface/independentOriginalFirstHitDepth/verifiedHits" in observer
+    reconstruction=list(walk(metric_reconstruction_operation("creator",{"character_metric":scopes},{})))
+    assert METRIC_FIT in reconstruction
+    assert entry["operation"] in reconstruction
+    assert "actual-authorized-metric-scope-and-source-roster" in reconstruction
+    assert "/nativeInputs/characterMetricScope" in reconstruction
+    portable=list(walk(metric_fit_program()))
+    assert METRIC_OPERATION=="character.surface.read-reconstruction"
+    assert METRIC_FIT in portable and "K01-retained-measured-metric-surface/v1" in portable
+    assert not any(isinstance(node,dict) and node.get("op") in ("native.invoke","native.query","geometry.reconstruct-solid") for node in portable)
+    with pytest.raises(OwnedFault,match="authorized"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},{"fit-root"})

@@ -412,8 +412,16 @@ class OwnedNeutralMaterializer:
                 descriptor = {**descriptor, "mechanism_identity": identity}
                 program = compile_production(item.derivative, self.namespace, descriptor, operations)
                 operations[descriptor["operation"]] = mechanism(program, "native.program", descriptor["contract"], descriptor["max_input_bytes"], identity=identity)
+                dependencies=[]
+                if descriptor.get("kind")=="native-character-reconstruction":
+                    for scopes in descriptor.get("character_metric",{}).values():
+                        for row in scopes.values():
+                            if row["operation"] not in native["operations"].values():
+                                raise OwnedFault("incomplete_candidate","Creator metric acquisition operation lacks its exact owned program")
+                            dependencies.append({"table":"mechanisms","id":row["operation"]})
+                    records["mechanisms"][identity]["payload"]["dependencies"]=[root["id"] for root in dependencies]
                 operation_exports[descriptor["operation"]] = {"object": operations[descriptor["operation"]], "contract": descriptor["contract"],
-                    "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]}]}
+                    "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]},*dependencies]}
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["mode"] = descriptor.get("mode", "creative")
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["inputDefaults"] = descriptor.get("input_defaults", {})
                 if descriptor.get("continuation_protocol") is not None:

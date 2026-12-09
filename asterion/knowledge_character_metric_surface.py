@@ -368,7 +368,7 @@ def install_metric_surface(assembly, character, authorized):
     install_matched_metric_body(assembly,source,prepared,authorized)
 
 
-def install_creator_metric_surface(assembly, prefix, enrollment, authorized, make_codec):
+def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
     """Compile the real measured reconstruction before the target K01 exists."""
     if enrollment is None:
         return {}
@@ -382,7 +382,9 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized, mak
         if not isinstance(row,dict):
             fail("invalid_character_metric_surface","Each Creator metric enrollment must pin its Character target")
         prepared,p,largest=prepare_metric_surface(row,identity,row.get("canonicalForm"),authorized)
-        decode=make_codec(prefix+"K01-metric-original-"+str(index),"json",kernel="media.decode",maximumBytes=largest)
+        decode=prefix+"K01-metric-original-"+str(index)
+        assembly.program(decode,{"schema":"asterion.codec/1","format":"json","maximumBytes":largest},
+            ordinary_contract("creator","K01-decode-metric-original",["bytes"],["value","sourceSha256"]),kernel="media.decode")
         for scope_index,(key,entry) in enumerate(prepared.items()):
             # Registered source scopes are compiler data, not caller-supplied arrays.
             roots={r["evidenceRoot"]:r["sha256"] for r in entry["originals"]}
@@ -441,6 +443,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized, mak
                 L(bindings,result),"exact-Creator-K01-target-and-original-capture-roster")
             assembly.program(name,Program(body,program["functions"]),ordinary_contract("creator","K01-measured-surface",
                 ["identity","request","evidence"],["schema","state","scope","representation","diagnostics","candidateDigest",
-                    "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial"],nullable=["independentMaterial"]))
+                    "rigBindingGeometryDigest","canonicalMutation","empiricalAcceptance","independentMaterial"],nullable=["independentMaterial"]),
+                dependencies=[{"table":"mechanisms","id":assembly.operation(decode)}])
             catalog.setdefault(identity,{})[key]={"operation":assembly.operation(name),"sourceRoots":list(roots)}
     return catalog
