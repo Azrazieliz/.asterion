@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
+  "sourceAnchor": "6d80daafa2c067145469345085518a4ae23cb7a4",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -22,7 +22,7 @@
   "pending": {
     "wp04": {
       "branch": "implementation/wp04-geometry-motion",
-      "observedHead": "7228258283ecce3eab87359d74c1f506be22c20a",
+      "observedHead": "4894d70dd15bc62167086a3f278dd6c13d005e2a",
       "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
       "pathsChanged": 322,
       "uniquePaths": 303,
@@ -44,13 +44,13 @@
         "native/src/native_program.rs",
         "native/src/operative/tasks.rs",
         "native/src/owned_codec.rs",
-        "native/src/owned_image_stream.rs",
         "native/src/owned_image_stream_tests.rs",
+        "native/src/owned_image_stream.rs",
         "native/src/owned_video.rs"
       ],
       "handoff": false,
       "source": "implementation/checkpoint19_wp04_continuation.md",
-      "observedSourceTail": "ixed skin and conflict readback fixture authored. See `native/src/owned_character_attached_rig.rs`.\n- `2805c9651f0ad2b47ca5be94432d73b6a19d135c`: Use separate signed continuous sweep pair budget. See `native/src/owned_character_attached_rig.rs`.\n- `663475cd97dcb2ce6a998723e4864d0fd36e9d4f`: Future independent timed moving-joint mounted equipment readback and adverse disagreement fixture authored. See `native/src/owned_character_carried_equipment.rs`.\n- `ee17d9f6516a862698098d4bf57a6de5e3030f81`: D08 visible and occluded study verification reopens actual signed original independently of staged before art; scoped anatomical side and orientation participate in the trigger and native target checks. See `asterion/knowledge_character_studies.py`.\n- `a358d1a0807bbb3a5b4defd91f1dbe4005e10e32`: Future adverse regression rejects identical forged artwork in both staged snapshots and mirrored native visible anchor. See `tests/test_character_native_studies.py`.\n- `0b7a9b3849b0bdfd6b8c5dd8ceeb2418d191e274`: E04 exact unchanged frame shortcut now checks actual ambiguous-depth rays once where necessary, instead of skipping geometry authority; static and conflicting cases authored. See `native/src/owned_artwork_raster.rs`.\n- `86f2be1ee7eb2de6c67226969069fc91fcc570b6`: Use actual unittest assertion API in future D08 fixture. See `tests/test_character_native_studies.py`.\n- `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`: Preserve enrolled anatomical side vocabularies instead of introducing additional fixed side categories. See `asterion/knowledge_character_studies.py`.\n\nRemaining assigned work (not a source-complete handoff):\n\n- K01: independently observed retained hierarchical articulation and mounted equipment sweeps now have a general directed local TRS path in the admitted finite source domain. Independent full-body/equipment acquisition, multiple inferred regions, uncertain/noncoincident semantic correspondence, pose-dependent material and broader reusable representation binding still require source closure.\n- E03: general protected articulated retessellation, nonlinear constitutive geometry and independently reopened material/geometry equivalence beyond existing admitted paths remain source-open.\n- K06/E04: state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, required moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain source-open.\n- E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open. Exact observed layered reuse is not proof of unseen content.\n- ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work.\n\nNo product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations. Authored fixtures require subsequent authorization; this checkpoint is not a runtime or quality verdict.\n"
+      "observedSourceTail": "st match exactly. See `native/src/owned_animation_material_continuity.rs`.\n- `131bfd055344a919bf62081ea0eb77b35c8f7364`: Spatial aggregate actions reject duplicate matching groups regardless of amount and release per-group scratch on every outcome. See `native/src/owned_spatial_action_program.rs`.\n- `0a1e59761c5e902e602ef3b009158bafed1537fd`: Liquid journal independently requires actual enrolled subarea-energy observations and rejects a substituted flat-cell energy receipt. See `native/src/owned_mechanics_fluid_stage.rs`.\n\nSource closure is not established by the admitted routes above. Open next source obligations: relative changing-axis Character articulation and independently reusable equipment/materials, continuing E03 arbitrary articulated shading/export beyond the current control domains, rotating/deforming and frictional load with general collision schedules, time-varying/coupled multibody replay and arbitrary immersed hull/flow, and autonomous broad native 2D dynamic layered reconstruction and continuity. D08–D10/D24 frozen scenarios and applicable independent G gate source still require integration beyond scope-specific fixtures. No builds, tests, CI, product execution, acquisition, training, or device operations were performed. WP09 remains at 1682607deec030a3fd6dbe8dabcad02765bf2fdc.\n\n### Assigned WP04 continuation — general retained articulation and actual independent media authority\n\nParallel ownership: WP04 only (K01, K06, E03, E04 and their specific D/G/ASRC work). WP09 and remaining derivatives are assigned to a separate conversation; no modifications there by this session.\n\nSource-only checkpoint: `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`. Fifteen commits beyond `68ae4ed9ad020645f9cca288d217226333ba40a5`; previous nine-commit E04 batch is also recorded below. Exact committed source cuts:\n\n- `68ae4ed9ad020645f9cca288d217226333ba40a5`: E04 nine-commit batch since ebf543703b278c3939c66333cc975267a9240da1: actual ordered multilayer raster composition, exact unchanged rays, alpha-bearing source-material isolation and independent conventional readback fixtures. See `asterion/owned/artwork_motion_native.py`.\n- `29c7f829a913cacadd12fd94061ca4497d499910`: Reusable directed retained joint hierarchy using actual local shortest-arc rotation, positive scale, translation and inverse-bind composition; separately replay both endpoints. See `native/src/owned_skin_cap_direct.rs`.\n- `b1ad5499909f5bfef953308f31c401a6885cb661`: Native retained skin path integration. See `native/src/owned_skin.rs`.\n- `0a862bd5dbea998fea6b3a51bc1c428146833546`: K01 actual articulated local TRS sweep observes signed timed samples and checks directed full shell over admitted subdivisions. See `native/src/owned_character_attached_rig_sweep.rs`.\n- `765ef505ce5003ce05a650286f88e94290a5ca75`: Combined body independently binds actual changing joint axes, mixed influence rows, rational rest enclosures, measured timed vertices and each seam side. See `native/src/owned_character_attached_rig.rs`.\n- `cb6ef65501cac53409a148aa40fcd4c6cabacd21`: Structural fixed similarity-chain proof for independently admitted rigid equipment mounting. See `native/src/owned_skin_cap_direct.rs`.\n- `3c616472ca0e2920c72ed733efd8549cc1a024b9`: Independently enrolled carried equipment uses the same actual articulated path and mount law, with complete body/equipment shell observation. See `native/src/owned_character_carried_equipment.rs`.\n- `d5a30af109833cc7e1fef33102c39bfc51fa9b89`: Rigid mount Gram tolerance remains invariant under changing rotation axes. See `native/src/owned_character_carried_equipment.rs`.\n- `80a251035d0d5e8a269607d928b7b509eda90a6b`: Future independent changing-axis mixed skin and conflict readback fixture authored. See `native/src/owned_character_attached_rig.rs`.\n- `2805c9651f0ad2b47ca5be94432d73b6a19d135c`: Use separate signed continuous sweep pair budget. See `native/src/owned_character_attached_rig.rs`.\n- `663475cd97dcb2ce6a998723e4864d0fd36e9d4f`: Future independent timed moving-joint mounted equipment readback and adverse disagreement fixture authored. See `native/src/owned_character_carried_equipment.rs`.\n- `ee17d9f6516a862698098d4bf57a6de5e3030f81`: D08 visible and occluded study verification reopens actual signed original independently of staged before art; scoped anatomical side and orientation participate in the trigger and native target checks. See `asterion/knowledge_character_studies.py`.\n- `a358d1a0807bbb3a5b4defd91f1dbe4005e10e32`: Future adverse regression rejects identical forged artwork in both staged snapshots and mirrored native visible anchor. See `tests/test_character_native_studies.py`.\n- `0b7a9b3849b0bdfd6b8c5dd8ceeb2418d191e274`: E04 exact unchanged frame shortcut now checks actual ambiguous-depth rays once where necessary, instead of skipping geometry authority; static and conflicting cases authored. See `native/src/owned_artwork_raster.rs`.\n- `86f2be1ee7eb2de6c67226969069fc91fcc570b6`: Use actual unittest assertion API in future D08 fixture. See `tests/test_character_native_studies.py`.\n- `051d408b7d7b3ac1b68ffa4712e7489fec2dd99d`: Preserve enrolled anatomical side vocabularies instead of introducing additional fixed side categories. See `asterion/knowledge_character_studies.py`.\n\nRemaining assigned work (not a source-complete handoff):\n\n- K01: independently observed retained hierarchical articulation and mounted equipment sweeps now have a general directed local TRS path in the admitted finite source domain. Independent full-body/equipment acquisition, multiple inferred regions, uncertain/noncoincident semantic correspondence, pose-dependent material and broader reusable representation binding still require source closure.\n- E03: general protected articulated retessellation, nonlinear constitutive geometry and independently reopened material/geometry equivalence beyond existing admitted paths remain source-open.\n- K06/E04: state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, required moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain source-open.\n- E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open. Exact observed layered reuse is not proof of unseen content.\n- ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work.\n\nNo product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations. Authored fixtures require subsequent authorization; this checkpoint is not a runtime or quality verdict.\n"
     }
   },
   "mergeBases": {
@@ -150,6 +150,74 @@
     [
       "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
       "Correct future planar fixture binary signature."
+    ],
+    [
+      "80d035097af763c579941ed46f83e28067ad1282",
+      "[skip ci] WP09: authenticated bounded GIF still decoding, exact source tiles and visual conditioning; preserve binary64 roundtrip"
+    ],
+    [
+      "b801819861dadce65b9af03703b193490dce854d",
+      "[skip ci] WP09: stream original image observation and acquisition windows, verify actual paired source authority and live rights"
+    ],
+    [
+      "5b62257bc3e04c15dcb05de41d4a3f182afcced0",
+      "[skip ci] WP09: bounded authenticated BMP direct/bitfield/RLE4/RLE8 windows with actual embedded color authority"
+    ],
+    [
+      "176ca71dbaff60c4ed4b622034cf23f4c464d123",
+      "[skip ci] WP09: isolated actual native process trials with independent kernel CPU, RSS and wall evidence"
+    ],
+    [
+      "56aadee418a48ed2fc43a9e5465942b5a0ab1d47",
+      "[skip ci] Preserve current parallel source corrections and exact unfinished WP04 reconciliation frontier"
+    ],
+    [
+      "e24ce49a91e40b4a9c5cd76ab89c7ab646bed956",
+      "[skip ci] Bind offline and resource acceptance to measured kernel process evidence"
+    ],
+    [
+      "883aecdd97bdc0b178b59cd9edd64cfc5c4ffa55",
+      "[skip ci] Authenticate original resource slices and stream actual native audio acquisition windows"
+    ],
+    [
+      "57901fe4d43358e006d94d0d82a9f87daf6ec9ab",
+      "[skip ci] WP09 ASRC-012: preserve exact WorkItem evidence roots through original and paired-source acquisition and native candidate handoff"
+    ],
+    [
+      "6f7770a3d5e89a80cd32bdaf50114b24632c8270",
+      "[skip ci] Reconcile actual byte digest operands and admit source sizes before specialist reads"
+    ],
+    [
+      "e05d8087d407aa152caaf744637a0f4d30405df3",
+      "[skip ci] Connect exact source intervals to Sound conditioning and independent vocal evidence; enforce admitted metadata"
+    ],
+    [
+      "f3cc29aceda30cf983dab8abc483643d4d0974a5",
+      "[skip ci] Implement bounded authenticated packet-video frame visiting and exact source windows"
+    ],
+    [
+      "4e1922e027d50b55b1f922da580c8fece8112d30",
+      "[skip ci] Add transactional disposable native task cache eviction and preserve cold-reconstruction evidence"
+    ],
+    [
+      "a0671969b9cac21beab968219a32999153019bdb",
+      "[skip ci] Cover native cache eviction, reopening, exact reconstruction, and disagreement retention"
+    ],
+    [
+      "df22618d477b1a60fbd57359293d88390d3afbb1",
+      "[skip ci] Stream composited GIF/APNG and scheduled image archives from authenticated original ranges"
+    ],
+    [
+      "db3e08271b1c30a5a1ab60291d7a72651fb4c0e9",
+      "[skip ci] Connect authenticated bounded video windows to native acquisition and E09 observation"
+    ],
+    [
+      "fbd246d02475cbd288cb2eab940c3b05f3c70560",
+      "[skip ci] Independently admit exact embedded Library original stream identity and byte extent"
+    ],
+    [
+      "6d80daafa2c067145469345085518a4ae23cb7a4",
+      "[skip ci] Reobserve retained acceptance measurements and reject incomplete trial scope"
     ]
   ],
   "sourceAudit": {
@@ -184,11 +252,11 @@
     },
     "parallelCampaign": {
       "initialWP09": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
-      "sourceAnchor": "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
-      "observedWP04": "7228258283ecce3eab87359d74c1f506be22c20a",
+      "sourceAnchor": "6d80daafa2c067145469345085518a4ae23cb7a4",
+      "observedWP04": "4894d70dd15bc62167086a3f278dd6c13d005e2a",
       "base": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
       "comparison": "complete untruncated Git tree by path/blob/mode",
-      "wp09ChangedPaths": 222,
+      "wp09ChangedPaths": 243,
       "wp04ChangedPaths": 322,
       "wp04UniquePaths": 303,
       "identicalOverlaps": 0,
@@ -209,8 +277,8 @@
         "native/src/native_program.rs",
         "native/src/operative/tasks.rs",
         "native/src/owned_codec.rs",
-        "native/src/owned_image_stream.rs",
         "native/src/owned_image_stream_tests.rs",
+        "native/src/owned_image_stream.rs",
         "native/src/owned_video.rs"
       ],
       "authored": [
@@ -261,10 +329,395 @@
           "Concurrent actual isolated native process trial and protected CPU/RSS/wall observations."
         ]
       ],
-      "scope": "targeted source correction; not exhaustive all-derivative closure",
+      "scope": "Targeted connected source correction and retained independent concurrent implementation; incomplete global and all-derivative closure",
       "builds": false,
       "tests": false,
-      "productExecution": false
+      "productExecution": false,
+      "threeWayInputs": [
+        {
+          "path": "asterion/knowledge_motion.py",
+          "base": {
+            "sha": "b51adf90d6f8b633132d0690817b8fa2c5bbdc43",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "efb330e0c3b81e6c437ef223f80e1d53fba83adb",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "7754ce1c714b0962af722f7329dc898cc5d0ac69",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/knowledge_providers.py",
+          "base": {
+            "sha": "9c4ed853d8ef5884c7424644c47ea2934dd7b986",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "a158b5aac8d242edce5e5b030b9fdde8fc1d2045",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "6a94e13cd08dcc76940894bef57738ea3265aef3",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/owned/artwork_motion_native.py",
+          "base": {
+            "sha": "6f579b3ec29e026f87dcc7d033721f94da79f8f9",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "f6f5a6dad2783ff125e188624db3e152574d0b15",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "357ec4b7691a673b199d2547d3ce9cc9756a80c6",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/owned/closure_native.py",
+          "base": {
+            "sha": "b41e306648be1cfeceb6edc5bd67433024da19c0",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "057854bb38d438b5e907874c95bf63adce9f2bdf",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "9031ce294e5c21e0271c8868b29bede5828c7b4f",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/owned/construction_native.py",
+          "base": {
+            "sha": "b99fd31f219c461c7b7a4d1181d89dfa06f87a22",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "80e7135cbc986499dddd1b16def1fa7ea3f35e8e",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "7123a822e42f9e99b9a73cc6fa0151090ebfa61c",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/owned/executable_providers.py",
+          "base": {
+            "sha": "4e45edb6b21c569fb35382382ff6eac048bc7ea9",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "28d33015d1f9804e913f8e1f5ada1dfab6bd8d2d",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "c0d02c3afd9d4801d6f997c58798cb25c8b21c94",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/owned/motion_native.py",
+          "base": {
+            "sha": "a33615fecc7214bae2bb9c3e366f01ff659fdd0b",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "8aea4e00898a80772aa90d4cb86bd387f1b70832",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "85c7a9a53430f9d3cb0b8fc8a82a9b6700034e5e",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/owned/motion_verification_native.py",
+          "base": {
+            "sha": "8c0ee5fe56b07eb1a271fb20061d36bffba511fb",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "9ccb9d5694f459aebf865f3b780e450a4e9c9503",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "250ac2e55fb2dabc44e3116f341a8293e73c03e5",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "asterion/owned/production_native.py",
+          "base": {
+            "sha": "4dde71fecd62cf18e4add51cf27d1392119bdf91",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "1e4d99c045fa8860c2c148dbd8bdc062694a74c4",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "532d0e8dfe0c2bf4a6d2103d386ddd8beb238e8a",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "implementation/checkpoint19_coverage.json",
+          "base": {
+            "sha": "a0147386969c202b3d47da2d5876bced2a251670",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "379f23cfdda086773f656f33229c94d2e7dc99c9",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "658d73c38eb76fc130dc18663d1a624ee5d3ac4d",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "implementation/checkpoint19_remaining_source_defects.json",
+          "base": {
+            "sha": "020f65120d28208f9faf8f6ceb983ec626092715",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "b24c678e114ee97adae220b27fbf1a1b4bc43de0",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "52bfc0c320950c3ad36e072e5932dcc7cc704ed1",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/Cargo.toml",
+          "base": {
+            "sha": "d341bc451519995b8dd44f402e864649cce3e18b",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "9af93f07255feef89a5ca30fef582987ca3f06a3",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "b5935e9aa1f18d0f0d686f1c3358b7025efabddd",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/src/native_kernels.rs",
+          "base": {
+            "sha": "a476216225152c2841ef9f58243adf84343bb1d7",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "c26cbdc292ca72562601b3068085edfe05e3a47c",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "7840fca196df9ab37cdc0525b049f36212ba4369",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/src/native_program.rs",
+          "base": {
+            "sha": "13fce1cd49c10d214d2856d9cb9bd2f4d44bdcec",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "bd45176bb38a7d26631784ba5144b60ceac20587",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "564294af4e075d2d0cf3a4c7db42c079f55e821a",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/src/operative/tasks.rs",
+          "base": {
+            "sha": "9d95fb0c65f2b02de4f9d960f1b4516ae35792a3",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "abc088b46e8122ec933ecc63db3aeaf66bf3c7ef",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "4d10894c4716417c40609a16ff82cb97303064d7",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/src/owned_codec.rs",
+          "base": {
+            "sha": "188b762296899a56e306c07e0b4ce17641cd72ba",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "58ba36622cdac7a85e9cf69cbe949fa4705552ce",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "a9cc2c9390adb96ab713b509afe4a301407315b8",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/src/owned_image_stream_tests.rs",
+          "base": {
+            "sha": "6920f9fde5bb485ff0b50b1271c003ec4377e225",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "f2051d7d027f488bbbab95679ba245b1496f2d77",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "7cc29960686eb118b2b17688aca6bb070647bbfb",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/src/owned_image_stream.rs",
+          "base": {
+            "sha": "b468138c3054d66b54e627c1db5379e5b0169a5b",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "192e2cb695d94edcc793d715d78fef18c2ee2ea8",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "2e31231c93cd0d8d9315eafc2ee505dbea0842dd",
+            "mode": "100644"
+          }
+        },
+        {
+          "path": "native/src/owned_video.rs",
+          "base": {
+            "sha": "2bbda3bd44c7352db41453e11b252344efb24eaf",
+            "mode": "100644"
+          },
+          "wp09": {
+            "sha": "4c9efbbf6581aa20069a31031d72b78be7187f2c",
+            "mode": "100644"
+          },
+          "wp04": {
+            "sha": "6bdab1826e261c76f9662a5bb2cb158ea77faf7e",
+            "mode": "100644"
+          }
+        }
+      ],
+      "campaignHistory": [
+        [
+          "80d035097af763c579941ed46f83e28067ad1282",
+          "[skip ci] WP09: authenticated bounded GIF still decoding, exact source tiles and visual conditioning; preserve binary64 roundtrip"
+        ],
+        [
+          "915d9327b2c5af1cebef5271d20d3e2e561e87e1",
+          "[skip ci] WP09: unify direct and tiled image admission and independently cover GIF dictionary/range authority"
+        ],
+        [
+          "b801819861dadce65b9af03703b193490dce854d",
+          "[skip ci] WP09: stream original image observation and acquisition windows, verify actual paired source authority and live rights"
+        ],
+        [
+          "5b62257bc3e04c15dcb05de41d4a3f182afcced0",
+          "[skip ci] WP09: bounded authenticated BMP direct/bitfield/RLE4/RLE8 windows with actual embedded color authority"
+        ],
+        [
+          "34874aaeadcd6329cd61006474bece359f8a71b3",
+          "[skip ci] WP09: author bounded TIFF/BigTIFF strip and tile decoder and independent source fixtures"
+        ],
+        [
+          "3794a5fbb5fe286c39f8d92530aded04f8be83e6",
+          "[skip ci] WP09: connect TIFF originals to exact range queries, production and acquired image windows"
+        ],
+        [
+          "176ca71dbaff60c4ed4b622034cf23f4c464d123",
+          "[skip ci] WP09: isolated actual native process trials with independent kernel CPU, RSS and wall evidence"
+        ],
+        [
+          "65dccadaead32d8467522701208b9937a2be704d",
+          "[skip ci] WP09 ASRC-013: independently frozen applicable strata and exact observation scope admission"
+        ],
+        [
+          "b8da03a3d04efbc8b1e774666a8cc9f029174662",
+          "[skip ci] Reobserve retained complete-product trial bytes and enforce frozen independent receipt scope"
+        ],
+        [
+          "afef95516c25f64c9f35c148d70be90361b84b37",
+          "[skip ci] Decode TIFF plane-major strips and tiles under bounded joint row residency"
+        ],
+        [
+          "c2b4750b2af6d84a62ea6740e23f1fd9098a81d0",
+          "[skip ci] Correct future planar TIFF fixture binary signature"
+        ],
+        [
+          "56aadee418a48ed2fc43a9e5465942b5a0ab1d47",
+          "[skip ci] Preserve current parallel source corrections and exact unfinished WP04 reconciliation frontier"
+        ],
+        [
+          "e24ce49a91e40b4a9c5cd76ab89c7ab646bed956",
+          "[skip ci] Bind offline and resource acceptance to measured kernel process evidence"
+        ],
+        [
+          "883aecdd97bdc0b178b59cd9edd64cfc5c4ffa55",
+          "[skip ci] Authenticate original resource slices and stream actual native audio acquisition windows"
+        ],
+        [
+          "57901fe4d43358e006d94d0d82a9f87daf6ec9ab",
+          "[skip ci] WP09 ASRC-012: preserve exact WorkItem evidence roots through original and paired-source acquisition and native candidate handoff"
+        ],
+        [
+          "6f7770a3d5e89a80cd32bdaf50114b24632c8270",
+          "[skip ci] Reconcile actual byte digest operands and admit source sizes before specialist reads"
+        ],
+        [
+          "e05d8087d407aa152caaf744637a0f4d30405df3",
+          "[skip ci] Connect exact source intervals to Sound conditioning and independent vocal evidence; enforce admitted metadata"
+        ],
+        [
+          "f3cc29aceda30cf983dab8abc483643d4d0974a5",
+          "[skip ci] Implement bounded authenticated packet-video frame visiting and exact source windows"
+        ],
+        [
+          "4e1922e027d50b55b1f922da580c8fece8112d30",
+          "[skip ci] Add transactional disposable native task cache eviction and preserve cold-reconstruction evidence"
+        ],
+        [
+          "a0671969b9cac21beab968219a32999153019bdb",
+          "[skip ci] Cover native cache eviction, reopening, exact reconstruction, and disagreement retention"
+        ],
+        [
+          "df22618d477b1a60fbd57359293d88390d3afbb1",
+          "[skip ci] Stream composited GIF/APNG and scheduled image archives from authenticated original ranges"
+        ],
+        [
+          "db3e08271b1c30a5a1ab60291d7a72651fb4c0e9",
+          "[skip ci] Connect authenticated bounded video windows to native acquisition and E09 observation"
+        ],
+        [
+          "fbd246d02475cbd288cb2eab940c3b05f3c70560",
+          "[skip ci] Independently admit exact embedded Library original stream identity and byte extent"
+        ],
+        [
+          "6d80daafa2c067145469345085518a4ae23cb7a4",
+          "[skip ci] Reobserve retained acceptance measurements and reject incomplete trial scope"
+        ]
+      ]
     }
   },
   "defectsStillOpen": [
@@ -330,9 +783,19 @@
       }
     ],
     "resolved": false,
-    "staticRootDiscrepancyResolved": true
+    "staticRootDiscrepancyResolved": true,
+    "latestObserved": {
+      "sourceAnchor": "6d80daafa2c067145469345085518a4ae23cb7a4",
+      "manifestBlob": "9af93f07255feef89a5ca30fef582987ca3f06a3",
+      "lockBlob": "f937fc39af08312e95cf3f303ca262da44bc5840",
+      "packages": 251,
+      "serdeJsonFloatRoundtrip": true,
+      "moxcms": true,
+      "phoneQualificationFixtures": true,
+      "rootDependencies": 35
+    }
   },
-  "partner": "3e5e9a9f74646f722219d9058c336740d51f9540",
+  "partner": "5b99beee03af0dbe2bd364943f76a70617588f3d",
   "initialCompetence": {
     "strategy": "One comprehensive original Nexus Library pass then targeted owner-provided evidence. No compulsory repeated complete pass.",
     "sequence": [
@@ -351,5 +814,5 @@
     "Actual source acquisition and competence learning",
     "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
   ],
-  "remaining": "WP04 final source handoff is not available; cross-package geometry/Motion/K01 reconciliation and full normative review remain open. ASRC-007 unsupported media/representations and complete connected producer-consumer coverage; ASRC-008 independent collision/solid/contact scope; ASRC-012 full original authority/acquisition/calibration/provider/reviewer and partner enrollment; ASRC-013 all D/G recipes and protected observations remain source-open. Empirical acceptance and competence acquisition are deferred."
+  "remaining": "WP04 final source handoff not issued. All divergent overlaps remain for semantic reconciliation and final complete normative source review. ASRC-007 arbitrary compressed media beyond admitted still/audio/packet-animation paths, full production coverage and aggregate decoder accounting remain open. ASRC-008 remains WP04 integration-dependent. ASRC-012 full original authority/acquisition/calibration/provider/reviewer and partner enrollment remain open. ASRC-013 complete D/G recipes and independent instruments for all required observations, including D20 disposable bitmap/embedding/view caches, remain open. No source completeness claim."
 }

@@ -1,10 +1,10 @@
 {
   "schema": "asterion.wp09.nexus-partner-dependencies/1",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
-  "sourceAnchor": "6522c7ef406216d13d76e6efa53c6733eeded1c1",
+  "sourceAnchor": "6d80daafa2c067145469345085518a4ae23cb7a4",
   "partnerRepository": "Azrazieliz/AsterionNexus",
   "partnerBranch": "work/nexus-production-correction-20261206",
-  "partnerObservedCommit": "3e5e9a9f74646f722219d9058c336740d51f9540",
+  "partnerObservedCommit": "5b99beee03af0dbe2bd364943f76a70617588f3d",
   "status": "wp07-consumer-source-integrated-partner-adoption-and-qualification-open",
   "required": [
     {
@@ -37,7 +37,8 @@
       "asterion": [
         "native/android/nexus-corpus-contract-v1.json",
         "native/src/native_library_port.rs",
-        "native/src/native_corpus_acquisition.rs"
+        "native/src/native_corpus_acquisition.rs",
+        "native/android/src/org/asterion/runtime/NexusLibraryPort.java"
       ],
       "evidence": "Exact source pins, original length and SHA-256, resumed inventory/delta, revocation and stable ID observations."
     },
@@ -87,7 +88,7 @@
       "id": "NXP-05",
       "owner": "Nexus",
       "state": "open",
-      "requirement": "Replace the observed desktop-oriented build wrapper (NDK sdkmanager and rustup x86_64) with the authorized phone-native build route; preserve target SDK, ARM64, local QAIRT licensed assets and installed signer. Do not copy vendor system libraries.",
+      "requirement": "Adopt the authorized phone-native build route while retaining the now-explicit local SDK/NDK and licensed QAIRT prerequisites. Current wrapper still requires two cross-target Rust toolchains and invokes arm64-v8a and x86_64. Preserve target SDK, ARM64, local QAIRT licensed assets and installed signer; do not copy vendor system libraries.",
       "source": [
         "scripts/build_asterion_runtime.sh",
         "app/build.gradle.kts"
@@ -116,7 +117,7 @@
     {
       "id": "NXP-07",
       "owner": "Nexus",
-      "state": "open",
+      "state": "open-explicit-host-resource-adoption",
       "requirement": "Use NativeAcceleration.configureInferenceScratch for trusted compute opens with explicit private storage and cumulative write allowances; pass aggregate process/session memory, actual authority/grants, thermal notifications, cancellation, recovery and signed acceleration qualification receipts. No scratch path or resource grant controlled by file.",
       "source": [
         "app/src/main/java/com/asterion/nexus/NexusNativeHost.kt",
@@ -132,5 +133,16 @@
     }
   ],
   "partnerEndpointsVerified": false,
-  "execution": false
+  "execution": false,
+  "latestStaticObservation": {
+    "observedCommit": "5b99beee03af0dbe2bd364943f76a70617588f3d",
+    "vendorGitlink": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "sourceInspectionCommit": "5b99beee03af0dbe2bd364943f76a70617588f3d",
+    "notes": [
+      "Nexus wrapper now requires local SDK/NDK and explicit QAIRT license acknowledgment rather than auto-installing them; still invokes ARM64 and x86_64 cross-target build rather than demonstrating the phone-local route.",
+      "NexusNativeHost invokes NativeAcceleration.initialize and owns a process-lifetime embedded Library client; exact private inference scratch and aggregate process grant adoption not established in inspected host source.",
+      "NexusNativeTaskOptions admits exact bounded durable task journal and dependency descriptors; native acquisition uses openPreparedEmbedded and retained operation receipts. Full E09 producer/reviewer/score-free/calibration and canonical integration not established.",
+      "Main Nexus manifest does not prove merged AAR linker declarations or actual installed asset identity. Asterion original stream native receiver now independently checks exact reply scope and byte extents. Same-APK final upstream pin and source/runtime evidence remain open."
+    ]
+  }
 }
