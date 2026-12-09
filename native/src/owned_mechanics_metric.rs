@@ -102,6 +102,44 @@ impl Metric{
     }
 }
 
+pub(super) const NORMAL_DASHPOT:&str="normalDampingNewtonSecondsPerMetre";
+pub(super) fn declared_dashpot(constraint:&Value,program:&Value)->Result<Option<f64>>{
+    let Some(source)=super::optional(constraint,NORMAL_DASHPOT)else{return Ok(None);};
+    let coefficient=real(source)?;
+    let policy=&program["continuous"]["forceBalance"];
+    if coefficient<0.||super::optional(constraint,"friction").is_some()||constraint["unit"]!="m"||real(&constraint["compliance"])?<=0.||
+        !matches!(constraint["kind"].as_str(),Some("equal"|"nonnegative"))||
+        policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||policy["allowCompliantDashpot"]!=true{
+        return Err("E_SCOPE: signed metric compliant dashpot requires an independent admitted force observer".into());
+    }
+    Ok(Some(coefficient))
+}
+fn add_contact_damping(inputs:&Value,state:expression::State<'_>,program:&Value,output:&mut[f64],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for constraint in inputs["constraints"].as_array().into_iter().flatten(){
+        let Some(coefficient)=declared_dashpot(constraint,program)? else{continue;};
+        let expression=&constraint["expression"];let depth=super::size(&program["maximumExpressionDepth"])?;
+        no_velocity(expression,0,depth,b,c)?;
+        b.with_live_scope(|b|{
+            let (gap,gradient)=expression::sparse(expression,state,program,b,c)?;
+            let mut rate=gradient.time;
+            for &(i,direction) in &gradient.coordinates{
+                b.charge(16,c)?;rate+=direction*state.velocity[i];
+            }
+            if !rate.is_finite(){return Err("E_NUMERIC: actual signed material gap speed".into());}
+            let unilateral=constraint["kind"]=="nonnegative";
+            if !unilateral||gap<=0.&&rate<0.{
+                let load=-coefficient*rate;
+                for &(i,direction) in &gradient.coordinates{
+                    b.charge(16,c)?;output[i]+=load*direction;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) fn forces(inputs:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
     let n=state.coordinates.len();b.charge(n as u64,c)?;let mut result=if let Some(source)=inputs.get("forces"){vector(source,n,b)?}else{
         if super::optional(inputs,"forceExpressions").is_none()&&super::optional(inputs,"potentialExpression").is_none(){return Err("E_TYPE: actual native force authority is absent".into());}b.reserve(bytes(n,8)?)?;vec![0.;n]};
@@ -111,5 +149,6 @@ pub(super) fn forces(inputs:&Value,state:expression::State<'_>,program:&Value,b:
         if !gradient.velocity.is_empty(){return Err("E_TYPE: velocity-dependent potential requires an explicit generalized force law".into());}
         for(index,value)in &gradient.coordinates{b.charge(1,c)?;result[*index]-=value;}let held=gradient.bytes()?;drop(gradient);b.release(held);
     }
+    add_contact_damping(inputs,state,program,&mut result,b,c)?;
     if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: same-state coupled force sum overflow".into());}Ok(result)
 }

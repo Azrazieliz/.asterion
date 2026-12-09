@@ -67,6 +67,7 @@ def mechanical_schema(limits):
     friction["required"].remove("geometryAnchors")
     constraint=object_schema({"id":label,"kind":{"enum":["equal","nonnegative"]},"compliance":nonnegative,"unit":label,
         "residualScale":positive,"continuousTolerance":nonnegative,"root":node,"friction":{"oneOf":[{"type":"null"},friction]}})
+    constraint["properties"]["normalDampingNewtonSecondsPerMetre"]=nonnegative
     view=object_schema({"camera":object_schema({"projection":{"const":"perspective"},"position":vector(3),"target":vector(3),"up":vector(3),
         "near":positive,"far":positive,"verticalFovDegrees":{**positive,"maximum":179}}),
         "lighting":object_schema({"ambient":vector(3),"directional":arr(object_schema({"direction":vector(3),"radiance":vector(3)}),limits["lights"]),
@@ -204,6 +205,7 @@ def equation_functions(namespace,plan,entries):
                 ("bound",compare("ne",get(var("friction"),"/geometryBinding",None),const(None)))],
                 record(id=get(var("constraint"),"/id"),kind=get(var("constraint"),"/kind"),compliance=get(var("constraint"),"/compliance"),
                     residualScale=get(var("constraint"),"/residualScale"),continuousTolerance=get(var("constraint"),"/continuousTolerance"),
+                    normalDampingNewtonSecondsPerMetre=get(var("constraint"),"/normalDampingNewtonSecondsPerMetre",None),
                     unit=require(branch(var("bound"),compare("eq",get(var("constraint"),"/unit"),const("m")),const(True)),
                         get(var("constraint"),"/unit"),"actual-world-surface-contact-metres"),friction=var("friction"),
                     expression=branch(var("bound"),record(op=const("add"),args=array(

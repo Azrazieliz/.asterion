@@ -126,10 +126,16 @@ pub(in crate::owned_mechanics) fn predicate(value:&Value,path:&Path<'_>,start:f6
 struct Tangent{affine:[Affine;2],path:[AffinePath;2],coefficient:f64,basis_error:f64}
 struct MovingTangent<'a>{frame:super::super::friction::MovingMaterialFrame<'a>,support:[Vec<usize>;2]}
 enum Normal<'a>{Affine(Affine,AffinePath),Nonlinear{expression:&'a Value,coordinates:Vec<usize>}}
-struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,unilateral:bool,tangent:Option<Tangent>,moving_tangent:Option<MovingTangent<'a>>}
+struct ForceLaw<'a>{id:&'a str,normal:Normal<'a>,compliance:f64,normal_damping:f64,unilateral:bool,tangent:Option<Tangent>,moving_tangent:Option<MovingTangent<'a>>}
 impl ForceLaw<'_>{
     fn gap(&self,u:Range,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         match &self.normal{Normal::Affine(_,path)=>Ok(path.range(u)),Normal::Nonlinear{expression,..}=>evaluate(expression,state,program,b,c)}
+    }
+    fn rate(&self,u:Range,state:&State<'_>,path:&Path<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        match &self.normal{
+            Normal::Affine(_,curve)=>Ok(curve.speed(u)),
+            Normal::Nonlinear{expression,..}=>Ok(evaluate_with_rate(expression,state,&|i|path.acceleration(i,u),program,b,c)?.1),
+        }
     }
     fn partial(&self,i:usize,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
         match &self.normal{Normal::Affine(affine,_)=>Ok(exact(affine.coefficients[i])),
@@ -506,7 +512,18 @@ impl Problem<'_,'_>{
             let numerator=gap.neg();
             let numerator=if law.unilateral{Range::interval(numerator.low.max(0.),numerator.high.max(0.))}
                 else{numerator};
-            let load=numerator.div(exact(law.compliance));
+            let spring=numerator.div(exact(law.compliance));
+            let dashpot=if law.normal_damping==0.||law.unilateral&&gap.low>0.{exact(0.)}
+                else{
+                    // Independently differentiate the original signed
+                    // material gap; no discrete XPBD multiplier is used.
+                    let speed=law.rate(u,&state,self.path,program,b,c)?;
+                    let force=speed.neg().mul(exact(law.normal_damping));
+                    if !force.defined{return Ok(Local::early(Status::Unknown,gaps));}
+                    if law.unilateral{Range::interval(if gap.high>0.{0.}else{force.low.max(0.)},force.high.max(0.))}
+                    else{force}
+                };
+            let load=spring.add(dashpot);
             let load=if load.defined&&law.unilateral{Range::interval(load.low.max(0.),load.high.max(0.))}else{load};
             if !load.defined{return Ok(Local::early(Status::Unknown,gaps));}
             loads[i]=load;
@@ -734,6 +751,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             let unilateral=match source["kind"].as_str(){Some("nonnegative")=>true,Some("equal")=>false,
                 _=>return Err("E_TYPE: actual unilateral or bilateral manifold relation".into())};
             let compliance=real(&source["compliance"])?;
+            let normal_damping=super::super::metric::declared_dashpot(source,program)?.unwrap_or(0.);
             if source["unit"]!="m"||compliance<0.{
                 return unresolved("unadmitted-compliant-or-nonmetric-load",b);
             }
@@ -769,7 +787,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             if tangent.is_some()&&(rigid_active||compliance>0.){
                 directions.extend([Axis{law,tangent:Some(0)},Axis{law,tangent:Some(1)}]);
             }
-            laws.push(ForceLaw{id,normal,compliance,unilateral,tangent,moving_tangent});
+            laws.push(ForceLaw{id,normal,compliance,normal_damping,unilateral,tangent,moving_tangent});
         }
         let dual=if directions.is_empty(){None}else{gram(&laws,&directions,b,c)?};
         let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance};
@@ -781,7 +799,7 @@ pub(super) fn observe(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,polic
             .map(|r|r.id).collect::<Vec<_>>();
         let nonlinear_rigid_laws=problem.laws.iter().filter(|r|r.compliance==0.&&matches!(&r.normal,Normal::Nonlinear{..})).map(|r|r.id).collect::<Vec<_>>();
         let compliant_rows=problem.laws.iter().filter(|r|r.compliance>0.).map(|r|
-            json!({"constraint":r.id,"complianceMetresPerNewton":r.compliance,
+            json!({"constraint":r.id,"complianceMetresPerNewton":r.compliance,"normalDampingNewtonSecondsPerMetre":r.normal_damping,
                 "mode":if r.unilateral{"compression-only"}else{"bilateral"},
                 "gapGradient":if matches!(&r.normal,Normal::Affine(..)){"exact-affine"}else{"independent-directed-coordinate-partials"}}))
             .collect::<Vec<_>>();
@@ -921,6 +939,30 @@ mod tests{
         assert_ne!(observe(&inputs,&mut b).unwrap()["state"],"proved");
         inputs["constraints"][0]["expression"]=json!({"op":"velocity","index":0});
         assert_ne!(observe(&inputs,&mut b).unwrap()["state"],"proved");
+    }
+
+    #[test]
+    fn genuine_compliant_dashpot_load_needs_actual_closing_gap_rate(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<27);let (mut program,mut inputs)=data();
+        program["continuous"]["forceBalance"]["allowCompliantDashpot"]=json!(true);
+        program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.02);
+        program["continuous"]["maximumIntervals"]=json!(1024);
+        program["continuous"]["maximumDepth"]=json!(12);
+        program["continuous"]["minimumParameterWidth"]=json!(0.0001);
+        inputs["constraints"]=json!([{"id":"absorbing-contact","kind":"nonnegative","unit":"m","compliance":1.,
+            "residualScale":1.,"normalDampingNewtonSecondsPerMetre":2.,"expression":{"op":"coordinate","index":0}}]);
+        inputs["forces"]=json!([-3.,0.,0.]);
+        inputs["forceExpressions"]=json!([{"op":"neg","args":[{"op":"time"}]},0.,0.]);
+        let from=[-1.,0.,0.];let to=[-2.,0.,0.];let velocity=[-1.,0.,0.];
+        let nominal=super::super::super::metric::forces(&inputs,super::super::super::expression::State{
+            coordinates:&from,velocity:&velocity,time:Some(0.)},&program,&mut b,&c).unwrap();
+        assert_eq!(nominal,vec![-1.,0.,0.]); // -3 external, +2 viscous, elastic via contact
+        let path=Path{previous:&from,previous_velocity:&velocity,current:&to,current_velocity:&velocity,dt:1.,cubic:false};
+        let observe_load=|inputs:&Value,b:&mut Budget|observe(&program,inputs,&path,0.,&program["continuous"]["forceBalance"],b,&c);
+        let actual=observe_load(&inputs,&mut b).unwrap().unwrap();
+        assert_eq!(actual["state"],"proved");
+        inputs["forces"][0]=json!(-1.);
+        assert_ne!(observe_load(&inputs,&mut b).unwrap().unwrap()["state"],"proved");
     }
 
     #[test]

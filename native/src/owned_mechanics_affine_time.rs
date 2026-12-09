@@ -44,6 +44,7 @@ impl<'a> ForceLaw<'a>{
         if program["continuous"]["allowAffineTimeForceIntegration"]!=true||damping!=0.||inputs["trajectory"]["interpolation"]!="cubic-hermite"
             ||optional(inputs,"potentialExpression").is_some()||
             inputs["signedBallisticFlight"]==true||!inputs["clock"].is_object()||
+            inputs["constraints"].as_array().is_some_and(|rows|rows.iter().any(|r|optional(r,super::metric::NORMAL_DASHPOT).is_some()))||
             ["coordinateUnits","forceUnits"].into_iter().zip(["m","N"]).any(|(key,unit)|
                 inputs[key].as_array().is_none_or(|rows|rows.len()!=n||rows.iter().any(|v|v!=unit))){
             return Ok(None);

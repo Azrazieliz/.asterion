@@ -3493,3 +3493,17 @@ The native selective phase-decode record now keeps one complete source
 position, duration and declared-duration record per displayed source
 frame. Pixel offsets remain explicitly scoped. The phase consumer
 rejects timing catalogs that were reduced to the pixel window.
+
+### Actual compliant contact damping with independent relative load proof
+
+Signed metric compliant contacts can now add a normal dashpot to the
+actual coupled mechanics solver. Its generalized force is bound to
+the actual gap derivative, original velocity and gap gradient. A
+unilateral dashpot only opposes closing compressed motion; a
+bilateral one opposes either direction of relative motion. The
+independent manifold observer derives that rate and load again from
+the retained source trajectory, not discrete solver multipliers,
+and checks the complete dimensional force balance. This typed path
+does not authorize a new geometric contact or a friction/dashpot
+coupling. Future source compares the real solver force with the
+independent expected load and a forged external-force rival.

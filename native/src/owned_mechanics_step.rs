@@ -209,7 +209,8 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         }
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral});
     }
-    let dependent=super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||super::optional(inputs,"massMatrix").is_some();
+    let dependent=super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||
+        super::optional(inputs,"massMatrix").is_some()||source.iter().any(|constraint|super::optional(constraint,metric::NORMAL_DASHPOT).is_some());
     let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,damping,b,c)?;
     let coupled=dependent&&affine_time.is_none();
     let requires_state_iteration=coupled&&super::optional(inputs,"massMatrix").is_some();
