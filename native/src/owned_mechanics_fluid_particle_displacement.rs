@@ -357,13 +357,7 @@ impl Proof{
     pub(super) fn represented_bed(&self,datum:f64)->Result<f64>{
         if datum!=self.datum{return Err("E_BINDING: original displaced solid floor datum changed".into());}
         let gain=self.head_bound.ok_or("E_BINDING: exact independently admitted immersed volume and cell area")?;
-        let bed=datum+(gain.low*0.5+gain.high*0.5);
-        let represented=Range::exact(bed).sub(Range::exact(datum));
-        let residual=represented.sub(gain);
-        if !residual.defined||represented.low<=0.||residual.low< -self.maximum_head_error||residual.high>self.maximum_head_error{
-            return Err("E_EVIDENCE: actual hydraulic column representation cannot retain independently measured positive solid volume".into());
-        }
-        Ok(bed)
+        occupancy::represented_column_floor(datum,gain,self.maximum_head_error)
     }
     pub(super) fn receipt(&self)->Result<Value>{
         let gain=self.head_bound.ok_or("E_BINDING: actual solid column projection")?;

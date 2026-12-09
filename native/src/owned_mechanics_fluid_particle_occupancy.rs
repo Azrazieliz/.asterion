@@ -232,6 +232,92 @@ pub(super) fn swept(triangles:&[Triangle],column:Column,axis:usize,position:Rang
     Ok(result)
 }
 
+/// A fixed-water split of a column while an outside actuator moves the
+/// complete submerged solid horizontally. The positive displacement can
+/// move between columns; water masses must not be changed by this split.
+#[derive(Clone,Copy)]
+pub(super) struct WaterColumn {
+    pub area:f64,
+    pub original_floor:f64,
+    pub water_depth:f64,
+}
+pub(super) fn represented_column_floor(datum:f64,gain:Range,maximum_error:f64)->Result<f64>{
+    if !datum.is_finite()||!gain.defined||gain.low<0.||!maximum_error.is_finite()||maximum_error<=0.{
+        return Err("E_BINDING: actual finite solid gain and explicitly bounded hydraulic projection".into());
+    }
+    let bed=datum+(gain.low*0.5+gain.high*0.5);
+    let represented=Range::exact(bed).sub(Range::exact(datum));
+    let residual=represented.sub(gain);
+    if !residual.defined||gain.low>0.&&represented.low<=0.||residual.low< -maximum_error||residual.high>maximum_error{
+        return Err("E_EVIDENCE: actual hydraulic column representation cannot retain independently measured positive solid volume".into());
+    }
+    Ok(bed)
+}
+pub(super) struct Exchange {
+    pub represented_before:Vec<f64>,
+    pub represented_after:Vec<f64>,
+    pub total_body_volume_before:Range,
+    pub total_body_volume_after:Range,
+    pub net_body_volume_change:Range,
+    pub moved_volume:Range,
+    pub prescribed_work:Range,
+}
+/// Observe the pressure-work exchange associated with conservative body
+/// occupancy repartition at fixed water volume. With an entirely submerged
+/// rigid body translated horizontally, its *total* vertical moment is
+/// constant, so the change in water's true gravitational potential over the
+/// entire domain is the difference of the full-column head squares. It is
+/// NOT generally the change of a fictitious raised-bed potential. This is
+/// actuator work, and must not be booked as numerical advection or as a
+/// reciprocal rigid-body force solve.
+pub(super) fn exchange(before:&[Range],after:&[Range],columns:&[WaterColumn],whole:Range,
+    density:f64,gravity:f64,maximum_volume_residual:f64,maximum_head_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Exchange>{
+    if columns.is_empty()||columns.len()!=before.len()||columns.len()!=after.len()||!whole.defined||whole.low<=0.
+        ||[density,gravity,maximum_volume_residual,maximum_head_error].into_iter().any(|v|!v.is_finite()||v<=0.){
+        return Err("E_BINDING: complete actual moving-solid water and occupancy partition".into());
+    }
+    let e=Range::exact;
+    let datum=columns.iter().map(|z|z.original_floor).fold(f64::INFINITY,f64::min);
+    b.reserve(bytes(columns.len(),2*std::mem::size_of::<f64>())?)?;
+    let mut before_beds=Vec::with_capacity(columns.len());
+    let mut after_beds=Vec::with_capacity(columns.len());
+    let (mut va,mut vz,mut moved,mut work)=(e(0.),e(0.),e(0.),e(0.));
+    for ((&a,&z),&col) in before.iter().zip(after).zip(columns){
+        b.charge(250,c)?;
+        if !a.defined||!z.defined||a.low<0.||z.low<0.||!col.area.is_finite()||col.area<=0.
+            ||!col.original_floor.is_finite()||!col.water_depth.is_finite()||col.water_depth<0.{
+            return Err("E_NUMERIC: valid observed water-only column and actual displaced solid mass".into());
+        }
+        let area=e(col.area);
+        let rise=|volume:Range|->Result<Range>{
+            let v=volume.div(area);
+            if !v.defined||v.high<0.{return Err("E_NUMERIC: directed originally nonnegative solid volume per column".into());}
+            Ok(Range::interval(v.low.max(0.),v.high))
+        };
+        let x=rise(a)?;let y=rise(z)?;
+        before_beds.push(represented_column_floor(col.original_floor,x,maximum_head_error)?);
+        after_beds.push(represented_column_floor(col.original_floor,y,maximum_head_error)?);
+        va=va.add(a);vz=vz.add(z);
+        let delta=z.sub(a);
+        let positive=Range::interval(delta.low.max(0.),delta.high.max(0.));
+        moved=moved.add(positive);
+        // Algebraically factor the two squares around a shared physical
+        // datum; A*delta_head equals the independently clipped volume change.
+        let relative=e(col.original_floor).sub(e(datum)).add(e(col.water_depth));
+        let full_head_sum=e(2.).mul(relative).add(x).add(y);
+        work=work.add(e(0.5).mul(delta).mul(full_head_sum));
+    }
+    let close=|r:Range|r.defined&&r.low>= -maximum_volume_residual&&r.high<=maximum_volume_residual;
+    let delta=vz.sub(va);
+    if !close(va.sub(whole))||!close(vz.sub(whole))||!close(delta)||!moved.defined{
+        return Err("E_EVIDENCE: actual moving solid gained or lost occupied volume between water columns".into());
+    }
+    let work=work.mul(e(density)).mul(e(gravity));
+    if !work.defined{return Err("E_EVIDENCE: finite independently observed physical body-actuator work".into());}
+    Ok(Exchange{represented_before:before_beds,represented_after:after_beds,total_body_volume_before:va,total_body_volume_after:vz,
+        net_body_volume_change:delta,moved_volume:moved,prescribed_work:work})
+}
+
 #[cfg(test)]
 mod fixtures{
     use super::*;
@@ -263,6 +349,30 @@ mod fixtures{
         assert!(swept_volume.low<=lower&&swept_volume.high>=upper);
         let middle=0.5f64.powi(3)/6.;
         assert!(swept_volume.low<middle&&swept_volume.high>middle);
+    }
+    #[test]
+    fn exact_cross_cell_translation_conserves_solid_and_measures_actuator_work_without_adding_water(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<29);
+        let original=body();
+        let shifted=original.map(|face|face.map(|p|[p[0]+0.5,p[1],p[2]]));
+        let columns=[Column{axes:[0,2],extents:[[-1.,0.75],[-1.,1.]]},
+            Column{axes:[0,2],extents:[[0.75,2.],[-1.,1.]]}];
+        let whole=super::super::volume(&original,&mut b,&c).unwrap();
+        let before=partition(&original,&columns,whole,1e-12,&mut b,&c).unwrap();
+        let after=partition(&shifted,&columns,whole,1e-12,&mut b,&c).unwrap();
+        let water=[WaterColumn{area:2.,original_floor:-1.,water_depth:2.5},
+            WaterColumn{area:2.,original_floor:-1.,water_depth:3.}];
+        let flow=exchange(&before,&after,&water,whole,1000.,8.,1e-12,1e-12,&mut b,&c).unwrap();
+        let old_right=0.25f64.powi(3)/6.;let new_right=0.75f64.powi(3)/6.;
+        let moved=new_right-old_right;
+        assert!(flow.moved_volume.low<=moved&&moved<=flow.moved_volume.high);
+        let expected_work=8000.*moved*(0.5+(new_right+old_right-1./6.)/2.);
+        assert!(flow.prescribed_work.low-1e-9<=expected_work&&expected_work<=flow.prescribed_work.high+1e-9);
+        assert!(flow.net_body_volume_change.low<=0.&&0.<=flow.net_body_volume_change.high);
+        assert!(flow.total_body_volume_before.low<=1./6.&&1./6.<=flow.total_body_volume_before.high);
+        assert!(flow.total_body_volume_after.low<=1./6.&&1./6.<=flow.total_body_volume_after.high);
+        assert!(flow.represented_before[0]>flow.represented_after[0]&&flow.represented_before[1]<flow.represented_after[1]);
+        assert!(exchange(&before,&[Range::exact(0.),after[1]],&water,whole,1000.,8.,1e-12,1e-12,&mut b,&c).is_err());
     }
     #[test]
     fn orthogonal_clip_forms_two_actual_caps_and_resolves_nondyadic_crossings(){
