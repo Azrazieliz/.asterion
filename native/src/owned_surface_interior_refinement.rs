@@ -197,9 +197,21 @@ fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n
                 }
                 Ok(false)=>return Err("E_INVARIANT: varying original interior supports were treated as uniform".into()),
                 Err(error) if diagonal_skin::interior_relative_translation_possible(&error.to_string())=>{
-                    diagonal_skin::native_interior_relative_translation(source,part,support,b,c)?;
+                    let law=match diagonal_skin::native_interior_relative_translation(source,part,support,b,c){
+                        Ok(())=>"certified-common-linear-with-independent-translations",
+                        Err(error) if diagonal_skin::interior_grouped_possible(&error.to_string())=>{
+                            diagonal_skin::native_interior_grouped(source,part,support,b,c)?;
+                            "certified-grouped-linear-over-independent-articulated-hierarchies"
+                        },
+                        Err(error)=>return Err(error),
+                    };
                     palette=interpolated_palette(&palettes,w,b,c)?;
-                    skin_law=Some("certified-common-linear-with-independent-translations");
+                    skin_law=Some(law);
+                }
+                Err(error) if diagonal_skin::interior_grouped_possible(&error.to_string())=>{
+                    diagonal_skin::native_interior_grouped(source,part,support,b,c)?;
+                    palette=interpolated_palette(&palettes,w,b,c)?;
+                    skin_law=Some("certified-grouped-linear-over-independent-articulated-hierarchies");
                 }
                 Err(error)=>return Err(error),
             }
@@ -417,7 +429,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
             }
         }
     }
-    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;
+    let mut seen=BTreeSet::new();let mut common_skin_domains=0usize;let mut moving_skin_domains=0usize;let mut grouped_skin_domains=0usize;let mut grouped_cells=0usize;
     for row in history{
         b.charge(128,c)?;b.reserve(96)?;
         if row["schema"]!="asterion.surface-interior-subdivision/1"{return Err("E_BINDING: actual interior history schema".into());}
@@ -455,12 +467,18 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                 diagonal_skin::reopen(asset,glb,decoded,corners,b,c)?;
                 common_skin_domains=common_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened interior common-affine domains")?;
             },
-            Some("certified-common-linear-with-independent-translations")=>{
-                let (asset,glb)=scene.ok_or("E_EXPORT: relative translating interior refinement requires the actual reopened scene")?;
+            Some(law @ ("certified-common-linear-with-independent-translations"|
+                "certified-grouped-linear-over-independent-articulated-hierarchies"))=>{
+                let (asset,glb)=scene.ok_or("E_EXPORT: moving interior refinement requires the actual reopened scene")?;
                 if joints.is_empty(){return Err("E_EXPORT: independently reopened moving-interior lost original supports".into());}
                 let corners=[ids[0],ids[1],ids[2],m];
                 diagonal_skin::bind_wire_palette(component,decoded,corners,b,c)?;
-                diagonal_skin::reopen_interior_relative_translation(asset,glb,decoded,corners,b,c)?;
+                let grouped=law=="certified-grouped-linear-over-independent-articulated-hierarchies";
+                if grouped{
+                    let cells=diagonal_skin::reopen_interior_grouped(asset,glb,decoded,corners,b,c)?;
+                    grouped_skin_domains=grouped_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened grouped interior domains")?;
+                    grouped_cells=grouped_cells.checked_add(cells).ok_or("E_LIMIT: reopened grouped interior rank cells")?;
+                }else{diagonal_skin::reopen_interior_relative_translation(asset,glb,decoded,corners,b,c)?;}
                 b.with_live_scope(|b|{
                     let source=[actual_palette(&joints[ids[0]],&skin[ids[0]],b,c)?,
                         actual_palette(&joints[ids[1]],&skin[ids[1]],b,c)?,actual_palette(&joints[ids[2]],&skin[ids[2]],b,c)?];
@@ -470,7 +488,7 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                     }
                     Ok(())
                 })?;
-                moving_skin_domains=moving_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened translating interior domains")?;
+                if !grouped{moving_skin_domains=moving_skin_domains.checked_add(1).ok_or("E_LIMIT: reopened translating interior domains")?;}
             },
             None if row["skinLaw"].is_null()=>{
                 if !joints.is_empty()&&ids.iter().any(|&v|joints[v]!=joints[m]||skin[v]!=skin[m]){
@@ -484,7 +502,8 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
     Ok(json!({"schema":"asterion.reopened-interior-subdivision-observation/1","actualSubdivisions":history.len(),
         "decodedUvSets":tex.len(),"decodedColorSets":colors.len(),"decodedMorphTargets":targets.len(),
         "effectiveSkinCompared":!joints.is_empty(),"actualCommonAffineInteriorDomains":common_skin_domains,
-        "actualCommonLinearIndependentTranslationInteriorDomains":moving_skin_domains}))
+        "actualCommonLinearIndependentTranslationInteriorDomains":moving_skin_domains,
+        "actualGroupedIndependentArticulationInteriorDomains":grouped_skin_domains,"actualGroupedInteriorRankCells":grouped_cells}))
 }
 
 #[cfg(test)]
@@ -605,6 +624,62 @@ mod tests{
         let read=observe(stretching_part,&decoded,&ids,&weights,Some((&stretching["asset"],&glb)),&mut b,&c).unwrap();
         assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
         source["timeline"]["channels"][5]["samples"][1][0]=json!(2.625);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn protected_interior_keeps_actual_independent_rotating_hierarchies_and_checks_grouped_rank(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<30);
+        let mut source=fixture();
+        let joint=|name:&str,parent:Value|json!({"id":name,"parent":parent,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        source["joints"]=json!([joint("left",Value::Null),joint("right",Value::Null),joint("a",json!(0)),
+            joint("a-lateral",json!(0)),joint("b",json!(1))]);
+        let bind=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        source["inverse_bind_matrices"]=json!(vec![bind;5]);
+        source["components"][0]["joint_indices"]=json!([[2,4],[3,4],[2,3,4],[0]]);
+        source["components"][0]["weights"]=json!([[0.875,0.125],[0.875,0.125],[0.5,0.375,0.125],[1.]]);
+        let control=|id:&str,path:&str,end:f64,samples:Value|
+            json!({"target":{"kind":"joint","id":id},"path":path,"times":[0.,end],"interpolation":"LINEAR","samples":samples});
+        source["timeline"]["channels"]=json!([
+            control("left","rotation",1.,json!([[0.,0.,0.,1.],[0.,0.,1.,0.]])),
+            control("b","rotation",2.,json!([[0.,0.,0.,1.],[1.,0.,0.,0.]])),
+            control("a-lateral","translation",0.5,json!([[0.,0.,0.],[0.,0.125,0.]]))
+        ]);
+        let edited=apply(&source,&scope(),&mut b,&c).unwrap();
+        let part=&edited["asset"]["components"][0];
+        assert_eq!(part["joint_indices"][4],json!([2,3,4]));
+        assert_eq!(part["weights"][4],json!([0.5625,0.3125,0.125]));
+        assert_eq!(part["surfaceInteriorSubdivisions"][0]["skinLaw"],"certified-grouped-linear-over-independent-articulated-hierarchies");
+
+        let mut decoded=part.clone();decoded["texcoords"]["0"]=part["uv"].clone();
+        decoded["jointSets"]=json!({"0":[[2,4,0,0],[3,4,0,0],[2,3,4,0],[0,0,0,0],[2,3,4,0]]});
+        decoded["weightSets"]=json!({"0":[[0.875,0.125,0.,0.],[0.875,0.125,0.,0.],
+            [0.5,0.375,0.125,0.],[1.,0.,0.,0.],[0.5625,0.3125,0.125,0.]]});
+        let ids=vec![vec![2,4],vec![3,4],vec![2,3,4],vec![0],vec![2,3,4]];
+        let weights=vec![vec![0.875,0.125],vec![0.875,0.125],vec![0.5,0.375,0.125],vec![1.],vec![0.5625,0.3125,0.125]];
+        let node=|idx:usize,id:&str,children:Value|json!({"name":id,"index":idx,"children":children,
+            "translation":[0.,0.,0.],"scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        let ids_by_name=[0usize,4,3];
+        let tracks=source["timeline"]["channels"].as_array().unwrap().iter().zip(ids_by_name).map(|(row,n)|{
+            json!({"target":{"node":n,"path":row["path"]},"times":row["times"],"interpolation":row["interpolation"],
+                "sampleWidth":if row["path"]=="rotation"{4}else{3},"samples":row["samples"]})
+        }).collect::<Vec<_>>();
+        let flat=(0..4).flat_map(|j|(0..4).map(move|i|bind[i][j])).collect::<Vec<_>>();
+        let mut glb=json!({"nodes":[node(0,"left",json!([2,3])),node(1,"right",json!([4])),
+            node(2,"a",json!([])),node(3,"a-lateral",json!([])),node(4,"b",json!([]))],
+            "document":{"nodes":[{},{},{},{},{}]},
+            "skins":[{"joints":[0,1,2,3,4],"inverseBindMatrices":vec![flat;5]}],
+            "animations":[{"channels":tracks}]});
+        let read=observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).unwrap();
+        assert_eq!(read["actualGroupedIndependentArticulationInteriorDomains"],1);
+        assert!(read["actualGroupedInteriorRankCells"].as_u64().unwrap()>1);
+        glb["animations"][0]["channels"][1]["times"][1]=json!(2.25);
+        assert!(observe(part,&decoded,&ids,&weights,Some((&edited["asset"],&glb)),&mut b,&c).is_err());
+        source["components"][0]["weights"][0]=json!([0.75,0.25]);
+        assert!(apply(&source,&scope(),&mut b,&c).is_err());
+        source["components"][0]["weights"]=json!([[0.5,0.5],[0.5,0.5],[0.25,0.25,0.5],[1.]]);
+        source["joints"][4]["rotation"]=json!([0.,0.,1.,0.]);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
     }
 

@@ -395,22 +395,23 @@ fn admit_partition(weights:&BTreeMap<usize,f64>,b:&mut Budget,c:&AtomicBool)->Re
     })
 }
 
+fn exact_interior_partition(row:&BTreeMap<usize,f64>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    // Mixing normalized vertex palettes requires a provably common
+    // denominator in original and decoded coordinates, not rounded totals.
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(row.len())?.checked_mul(24).ok_or("E_LIMIT: exact moving-interior partition")?)?;
+        let values=row.values().copied().collect::<Vec<_>>();
+        if exact_affine_enclosure(&vec![1.;values.len()],&values,-1.,b,c)?!=[0.,0.]{
+            return Err("E_UNIDENTIFIED: grouped or common-linear interior weights need an exact native and wire partition".into());
+        }
+        Ok(())
+    })
+}
 fn certify_support_law(rig:Rig<'_>,palette:&Palette,allow_relative_translation:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let mut support=BTreeSet::new();
     for row in palette{
         admit_partition(row,b,c)?;
-        if allow_relative_translation{
-            // Interpolating different normalized palettes needs the actual
-            // common denominator. Do not mix independently rounded totals.
-            b.with_live_scope(|b|{
-                b.reserve(u64::try_from(row.len())?.checked_mul(24).ok_or("E_LIMIT: exact moving-interior partition")?)?;
-                let values=row.values().copied().collect::<Vec<_>>();
-                if exact_affine_enclosure(&vec![1.;values.len()],&values,-1.,b,c)?!=[0.,0.]{
-                    return Err("E_UNIDENTIFIED: common-linear interior weights need an exact native and wire partition".into());
-                }
-                Ok(())
-            })?;
-        }
+        if allow_relative_translation{exact_interior_partition(row,b,c)?;}
         b.reserve(u64::try_from(row.len())?.checked_mul(64).ok_or("E_LIMIT: exact protected skin support set")?)?;
         support.extend(row.keys().copied());
     }
@@ -457,6 +458,92 @@ pub(crate) fn reopen_interior_relative_translation(asset:&Value,glb:&Value,part:
     b.with_live_scope(|b|{
         let palette=actual_palette(part,corners,b,c)?;
         certify_support_law(decoded_rig(asset,glb)?,&palette,true,b,c)
+    })
+}
+
+// Two source joints can use one representative for their linear action but
+// retain different translations and positional inverse-bind pivots. A group
+// has one exact parent law; distinct groups can have entirely independent
+// ancestry, angular channels, controls and scales.
+fn same_direction_group(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if a.parent!=z.parent{return Ok(false);}
+    let observe=(||->Result<()>{
+        common_linear(a,z,b,c)?;
+        same_rotation_law(a,z,b,c)?;
+        same_stretch_law(a,z,b,c)
+    })();
+    match observe{
+        Ok(())=>Ok(true),
+        Err(error) if error.to_string().starts_with("E_UNIDENTIFIED:")=>Ok(false),
+        Err(error)=>Err(error),
+    }
+}
+fn certify_interior_grouped(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let mut support=BTreeSet::new();
+    for row in palette{
+        exact_interior_partition(row,b,c)?;
+        b.reserve(u64::try_from(row.len())?.checked_mul(128).ok_or("E_LIMIT: grouped articulated interior support")?)?;
+        support.extend(row.keys().copied());
+    }
+    let mut representatives:Vec<(usize,Joint<'_>)>=Vec::new();
+    let mut groups=BTreeMap::<usize,usize>::new();
+    b.reserve(u64::try_from(support.len())?.checked_mul(1024).ok_or("E_LIMIT: actual independent articulated group controls")?)?;
+    representatives.try_reserve_exact(support.len())?;
+    for id in support{
+        let joint=rig.read_joint_policy(id,true,true,true,b,c)?;
+        let mut belongs=None;
+        for (reference,original) in &representatives{
+            b.charge(32,c)?;
+            if same_direction_group(original,&joint,b,c)?{belongs=Some(*reference);break;}
+        }
+        let reference=match belongs{Some(i)=>i,None=>{representatives.push((id,joint));id}};
+        groups.insert(id,reference);
+    }
+    let mut grouped=BTreeMap::<usize,f64>::new();
+    for (reference,_) in &representatives{
+        let mut fixed=None;
+        for row in palette{
+            let exact_total=b.with_live_scope(|b|{
+                b.reserve(u64::try_from(row.len())?.checked_mul(24).ok_or("E_LIMIT: actual group influence roster")?)?;
+                let mut weights=Vec::new();weights.try_reserve_exact(row.len())?;
+                for (&id,&weight) in row{
+                    b.charge(16,c)?;
+                    if groups.get(&id)==Some(reference){weights.push(weight);}
+                }
+                exact_affine_enclosure(&vec![1.;weights.len()],&weights,0.,b,c)
+            })?;
+            let [lo,hi]=exact_total;
+            if lo!=hi||lo<=0.||fixed.is_some_and(|prior|prior!=lo){
+                return Err("E_UNIDENTIFIED: protected interior linear group weight varies over the actual face or is not representable".into());
+            }
+            fixed=Some(lo);
+        }
+        b.reserve(96)?;
+        grouped.insert(*reference,fixed.ok_or("E_INVARIANT: actual grouped interior weight")?);
+    }
+    // Each corner and the inserted point see the same convex matrix sum.
+    // Certify its rank directly over all committed ancestor controls and
+    // unrelated clocks, rather than demanding a single ancestor or axis.
+    b.reserve(u64::try_from(grouped.len())?.checked_mul(384).ok_or("E_LIMIT: actual representative rank proof")?)?;
+    let rank_palette=std::array::from_fn(|_|grouped.clone());
+    uniform::certify(rig,&rank_palette,b,c)
+}
+pub(crate) fn interior_grouped_possible(message:&str)->bool{
+    message.starts_with("E_SCOPE: independently weighted diagonal joints do not travel as siblings")||
+        message.starts_with("E_UNIDENTIFIED: sibling effective linear maps differ")||
+        message.starts_with("E_UNIDENTIFIED: different supporting ")||
+        message.starts_with("E_UNIDENTIFIED: a supporting interior joint does not share the actual ")
+}
+pub(crate) fn native_interior_grouped(asset:&Value,part:&Value,corners:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=native_palette(part,corners,b,c)?;
+        certify_interior_grouped(Rig::Native(asset),&palette,b,c)
+    })
+}
+pub(crate) fn reopen_interior_grouped(asset:&Value,glb:&Value,part:&Value,corners:[usize;4],b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    b.with_live_scope(|b|{
+        let palette=actual_palette(part,corners,b,c)?;
+        certify_interior_grouped(decoded_rig(asset,glb)?,&palette,b,c)
     })
 }
 
