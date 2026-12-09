@@ -444,62 +444,171 @@ fn actual_edit(mesh:&Mesh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->
 // A GLB can retain all mesh accessors yet render nothing (a missing scene
 // binding), render an extra instance, place a component elsewhere, or omit
 // its skin. Inspect the decoded active scene, not just the mesh catalog.
-fn active_scene_instances(decoded:&Value,components:&[Value],joint_count:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+type SceneMatrix=[[f64;4];4];
+const IDENTITY_SCENE:SceneMatrix=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+#[derive(Debug)]
+struct SceneInstances{worlds:Vec<SceneMatrix>,world_roots:usize}
+
+fn scene_matrix(value:&Value)->Result<SceneMatrix>{
+    let rows=array(value)?;
+    if rows.len()!=4{return Err("E_EXPORT: exact decoded 4 by 4 transform".into());}
+    let matrix=[vector(&rows[0])?,vector(&rows[1])?,vector(&rows[2])?,vector(&rows[3])?];
+    if [matrix[0][3],matrix[1][3],matrix[2][3],matrix[3][3]]!=[0.,0.,0.,1.]{
+        return Err("E_EXPORT: independently observed rest geometry requires an affine node frame".into());
+    }
+    Ok(matrix)
+}
+fn compose_scene_matrix(parent:SceneMatrix,child:SceneMatrix)->Result<SceneMatrix>{
+    let world:SceneMatrix=std::array::from_fn(|column|std::array::from_fn(|row|
+        (0..4).map(|i|parent[i][row]*child[column][i]).sum()));
+    for value in world.iter().flatten(){if !value.is_finite()||value.abs()>f64::from(f32::MAX){
+        return Err("E_EXPORT: nonrepresentable decoded composed rest transform".into());
+    }}
+    let axis=|i:usize|[world[i][0],world[i][1],world[i][2]];
+    let orientation=dot(axis(0),cross(axis(1),axis(2)));
+    if !orientation.is_finite()||orientation==0.{return Err("E_EXPORT: singular active decoded rest geometry".into());}
+    Ok(world)
+}
+
+fn scene_position(world:&SceneMatrix,point:Point)->Result<Point>{
+    let [x,y,z]=point;
+    let result:Point=std::array::from_fn(|row|world[0][row]*x+world[1][row]*y+world[2][row]*z+world[3][row]);
+    if result.iter().any(|v|!v.is_finite()||v.abs()>f64::from(f32::MAX)){
+        return Err("E_EXPORT: active decoded rest geometry exceeds the represented frame".into());
+    }
+    Ok(result)
+}
+
+fn qualified_component_frame(expected:&Value,node:&Value,wire:&Value,ordinary:bool,b:&mut Budget,c:&AtomicBool)->Result<SceneMatrix>{
+    let used=scene_matrix(&node["matrix"])?;
+    if !ordinary{
+        if used!=IDENTITY_SCENE{return Err("E_EXPORT: decoded world-root base frame changed".into());}
+        return Ok(used);
+    }
+    if node["matrixLayout"]!="column-major"{return Err("E_EXPORT: explicit conventional frame axis convention".into());}
+    if let Some(value)=crate::scene_asset::component_pose::Trs::rest(expected)?{
+        if !wire["matrix"].is_null(){return Err("E_EXPORT: ordinary retained local TRS replaced by a matrix".into());}
+        for (key,values,default) in [("translation",&value.translation[..],&[0f32,0.,0.][..]),
+            ("rotation",&value.rotation[..],&[0f32,0.,0.,1.][..]),("scale",&value.scale[..],&[1f32,1.,1.][..])]{
+            b.charge(32,c)?;
+            if wire[key].is_null(){
+                if values!=default{return Err("E_EXPORT: authored local TRS disappeared from the conventional node".into());}
+            }else{
+                let got=array(&wire[key])?;
+                if got.len()!=values.len()||got.iter().zip(values).any(|(actual,expected)|actual.as_f64().map(|n|n as f32)!=Some(*expected)){
+                    return Err("E_EXPORT: authored local TRS differs from the actual conventional node".into());
+                }
+            }
+            equal_numbers(&node[key],&json!(values),0.,b,c)?;
+        }
+        let direct=gltf::scene::Transform::Decomposed{translation:value.translation,rotation:value.rotation,scale:value.scale}.matrix();
+        if used.map(|col|col.map(|v|v as f32))!=direct{
+            return Err("E_EXPORT: active local matrix disagrees with actual verified standard TRS".into());
+        }
+    }else if !expected["transform"].is_null(){
+        let rows=array(&expected["transform"])?;
+        if rows.len()!=4{return Err("E_EXPORT: native authored matrix extent".into());}
+        let parsed:SceneMatrix=[vector(&rows[0])?,vector(&rows[1])?,vector(&rows[2])?,vector(&rows[3])?];
+        let authored=if expected["matrixConvention"]=="column-major"{parsed}else{
+            std::array::from_fn(|i|std::array::from_fn(|j|parsed[j][i]))
+        }.map(|col|col.map(|v|f64::from(v as f32)));
+        // A decoded TRS decomposition is not the original editable affine
+        // matrix authority. Compare both exact source wire and readback.
+        if used!=authored{return Err("E_EXPORT: independently decoded authored local affine frame changed".into());}
+        let entries=array(&wire["matrix"])?;
+        if entries.len()!=16{return Err("E_EXPORT: original local affine matrix record missing".into());}
+        for (actual,expected) in entries.iter().zip(authored.iter().flatten()){
+            b.charge(4,c)?;
+            if actual.as_f64().map(|v|f64::from(v as f32))!=Some(*expected){return Err("E_EXPORT: actual authored affine wire differs".into());}
+        }
+    }else{
+        if used!=IDENTITY_SCENE{return Err("E_EXPORT: unattested ordinary component rest override".into());}
+        if !wire["matrix"].is_null(){
+            let entries=array(&wire["matrix"])?;
+            if entries.len()!=16||entries.iter().zip(IDENTITY_SCENE.iter().flatten()).any(|(v,n)|v.as_f64()!=Some(*n)){
+                return Err("E_EXPORT: unattested ordinary component on-wire matrix".into());
+            }
+        }else{
+            for (key,default) in [("translation",json!([0,0,0])),("rotation",json!([0,0,0,1])),("scale",json!([1,1,1]))]{
+                if !wire[key].is_null(){equal_numbers(&wire[key],&default,0.,b,c)?;}
+            }
+        }
+    }
+    Ok(used)
+}
+
+fn active_scene_instances(decoded:&Value,components:&[Value],joint_count:usize,b:&mut Budget,c:&AtomicBool)->Result<SceneInstances>{
     let nodes=array(&decoded["nodes"])?;
     let document=&decoded["document"];
     let scene_index=count(&document["scene"])?;
     let scene=array(&document["scenes"])?.get(scene_index).ok_or("E_EXPORT: active scene index")?;
     let roots=array(&scene["nodes"])?;
     let expected_nodes=components.len().checked_add(joint_count).ok_or("E_LIMIT: decoded scene instance count")?;
-    if nodes.len()!=expected_nodes||roots.len()>nodes.len(){return Err("E_EXPORT: extra or missing decoded scene node".into());}
-    let scratch=bytes(nodes.len(),48)?.checked_add(bytes(components.len(),8)?).ok_or("E_LIMIT: decoded scene traversal scratch")?;
+    let ordinary=components.iter().any(|v|!v["parentComponent"].is_null()||!v["nodeTransform"].is_null()||!v["transform"].is_null());
+    if nodes.len()<expected_nodes||roots.len()>nodes.len()||!ordinary&&nodes.len()!=expected_nodes{
+        return Err("E_EXPORT: extra or missing decoded scene node".into());
+    }
+    let scratch=bytes(nodes.len(),256)?.checked_add(bytes(components.len(),512)?).ok_or("E_LIMIT: decoded scene traversal scratch")?;
     b.reserve(scratch)?;
-    let result=(||->Result<usize>{
+    let result=(||->Result<SceneInstances>{
         let mut stack=Vec::new();stack.try_reserve_exact(nodes.len())?;
-        let mut seen=vec![false;nodes.len()];let mut instances=vec![false;components.len()];
-        let enqueue=|index:usize,root:bool,stack:&mut Vec<(usize,bool)>,seen:&mut[bool]|->Result<()>{
+        let mut seen=vec![false;nodes.len()];let mut instances=vec![None;components.len()];
+        let graph=if ordinary{crate::scene_asset::component_pose::Hierarchy::read(&components.iter().collect::<Vec<_>>(),|n|b.charge(n,c))?}else{None};
+        let enqueue=|index:usize,parent:Option<usize>,world:SceneMatrix,stack:&mut Vec<(usize,Option<usize>,SceneMatrix)>,seen:&mut[bool]|->Result<()>{
             let visited=seen.get_mut(index).ok_or("E_EXPORT: active scene references missing node")?;
             if *visited{return Err("E_EXPORT: active scene repeats or cyclically instances a node".into());}
-            *visited=true;stack.push((index,root));Ok(())
+            *visited=true;stack.push((index,parent,world));Ok(())
         };
-        for root in roots{b.charge(1,c)?;enqueue(count(root)?,true,&mut stack,&mut seen)?;}
-        while let Some((index,root))=stack.pop(){
-            b.charge(32,c)?;
-            let node=&nodes[index];
+        let mut world_roots=0;
+        for root in roots{b.charge(1,c)?;enqueue(count(root)?,None,IDENTITY_SCENE,&mut stack,&mut seen)?;}
+        while let Some((index,parent,parent_world))=stack.pop(){
+            b.charge(240,c)?;
+            let node=&nodes[index];let wire=&document["nodes"][index];
             if node["index"].as_u64()!=Some(index as u64){return Err("E_EXPORT: decoded scene node index mismatch".into());}
-            if !node["mesh"].is_null(){
+            let world=if !node["mesh"].is_null(){
                 let mesh=count(&node["mesh"])?;
                 let expected=components.get(mesh).ok_or("E_EXPORT: active scene references a foreign mesh")?;
-                if !root||instances[mesh]||node["name"]!=expected["id"]{
-                    return Err("E_EXPORT: decoded component must have exactly one stable world-root instance".into());
+                let expected_parent=graph.as_ref().and_then(|v|v.parents[mesh]);
+                if parent!=expected_parent||instances[mesh].is_some()||node["name"]!=expected["id"]||
+                    ordinary&&(index!=mesh||wire["mesh"]!=node["mesh"]){
+                    return Err("E_EXPORT: actual decoded component placement or stable identity differs".into());
                 }
-                // This E03 output contract owns world-frame surface coordinates.
-                // A node transform would alter them without changing accessors.
-                if expected.get("transform").is_some_and(|v|!v.is_null()){
-                    return Err("E_CAPABILITY: E03 world-root export needs explicit materialization of component transforms".into());
-                }
-                let identity=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
-                equal_numbers(&node["matrix"],&identity,0.,b,c)?;
-                // The owned encoder publishes morph defaults on the mesh.
-                // A legal glTF node override can change the active default
-                // without changing any mesh accessor or certified morph row.
-                if !node["weights"].is_null()||!document["nodes"][index]["weights"].is_null(){
+                let local=qualified_component_frame(expected,node,wire,ordinary,b,c)?;
+                let world=compose_scene_matrix(parent_world,local)?;
+                if parent.is_none(){world_roots+=1;}
+                if !node["weights"].is_null()||!wire["weights"].is_null(){
                     return Err("E_EXPORT: active scene overrides the owned mesh morph defaults".into());
                 }
                 let skinned=array(&expected["joint_indices"])?.iter().any(|row|row.as_array().is_some_and(|r|!r.is_empty()));
-                if (skinned&&(joint_count==0||node["skin"].as_u64()!=Some(0)))||(!skinned&&!node["skin"].is_null()){
-                    return Err("E_EXPORT: actual scene instance skin ownership differs".into());
+                if (skinned&&(joint_count==0||node["skin"].as_u64()!=Some(0)))||(!skinned&&!node["skin"].is_null())||
+                    skinned&&(world!=IDENTITY_SCENE||parent.is_some()){
+                    return Err("E_EXPORT: actual scene instance competes with the owned skin frame".into());
                 }
-                instances[mesh]=true;
-            }else if !node["skin"].is_null(){return Err("E_EXPORT: skin on non-mesh scene node".into());}
-            for child in array(&node["children"])?{b.charge(1,c)?;enqueue(count(child)?,false,&mut stack,&mut seen)?;}
+                instances[mesh]=Some(world);world
+            }else{
+                if !node["skin"].is_null(){return Err("E_EXPORT: skin on non-mesh scene node".into());}
+                if index>=expected_nodes&&(!ordinary||parent.is_some()||
+                    wire["camera"].is_null()&&wire.pointer("/extensions/KHR_lights_punctual/light").is_none()){
+                    return Err("E_EXPORT: extra active node has no admitted conventional view or lighting role".into());
+                }
+                parent_world
+            };
+            let children=array(&node["children"])?;
+            if ordinary{
+                let encoded=if wire["children"].is_null(){&[][..]}else{array(&wire["children"])?.as_slice()};
+                if children.as_slice()!=encoded{return Err("E_EXPORT: encoded scene links differ from their active traversal".into());}
+            }
+            for child in children{b.charge(1,c)?;enqueue(count(child)?,Some(index),world,&mut stack,&mut seen)?;}
         }
-        if seen.iter().any(|v|!*v)||instances.iter().any(|v|!*v){
+        if seen.iter().any(|v|!*v)||instances.iter().any(Option::is_none){
             return Err("E_EXPORT: prepared components or rig are unreachable from the decoded active scene".into());
         }
-        Ok(instances.len())
+        let worlds=instances.into_iter().collect::<Option<Vec<_>>>().ok_or("E_EXPORT: independently composed rest worlds")?;
+        Ok(SceneInstances{worlds,world_roots})
     })();
-    b.release(scratch);result
+    b.release(scratch);
+    if let Ok(value)=&result{b.reserve(bytes(value.worlds.capacity(),std::mem::size_of::<SceneMatrix>())?)?;}
+    result
 }
 
 type SceneTriangle=([[f64;3];3],[usize;3],usize,usize);
@@ -520,7 +629,7 @@ fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,b:&mut Budget,c:&A
         Ok(json!({"state":if witness.is_some(){"interaction-observed"}else{"no-boundary-intersection-observed"},
             "testedPairs":tested,"boundaryEnumerationComplete":witness.is_none(),
             "firstWitnessComponentAndFaceIndices":witness,
-            "scope":"decoded active world-root base triangles; no solid containment, pose, or intent claim"}))
+            "scope":"independently decoded active base triangles in the actual composed rest-scene frame; no pose, intent or solid containment claim"}))
     })();
     b.release(memory);result
 }
@@ -778,7 +887,8 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         if corrective_count!=usize::from(!corrective.is_null()){return Err("E_BINDING: unique actual cap corrective component".into());}
         let mut decoded_pose_target=None;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
-        let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
+        let instance_frames=active_scene_instances(decoded,components,joints.len(),b,c)?;
+        let active_instances=instance_frames.worlds.len();
         let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
         b.reserve(bytes(components.len(),128)?)?;let mut scene_domains=Vec::with_capacity(components.len());
         for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
@@ -861,8 +971,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                     b.charge(16,c)?;
                     let[a,z,q]=face.vertices;
                     let global=|vertex:usize|vertex_base.checked_add(vertex).ok_or("E_LIMIT: decoded independent global topology identity");
-                    scene_triangles.push((face.vertices.map(|id|mesh.vertices[id].position),
-                        [global(a)?,global(z)?,global(q)?],index,face_index));
+                    let world=&instance_frames.worlds[index];
+                    let points=[a,z,q].map(|id|scene_position(world,mesh.vertices[id].position));
+                    let [a_point,z_point,q_point]=points;
+                    let points=[a_point?,z_point?,q_point?];
+                    scene_triangles.push((points,[global(a)?,global(z)?,global(q)?],index,face_index));
                 }
                 vertex_base=vertex_base.checked_add(mesh.vertices.len()).ok_or("E_LIMIT: decoded scene topology extent")?;
                 scene_domains.push(decoded_domain(&mesh,&topology,first,scene_triangles.len(),b,c)?);
@@ -1050,7 +1163,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         }
         let radial=super::radial_interface::observe(&requirements["radialInterfaces"],components,p.pairs,
             |component,observe,b|{
-                let domain=scene_domains.get(component).ok_or("E_EXPORT: distinct actual world-root radial interface domains")?;
+                let domain=scene_domains.get(component).ok_or("E_EXPORT: distinct actual composed rest-scene radial interface domains")?;
                 let rows=scene_triangles.get(domain.first..domain.end).ok_or("E_EXPORT: actual decoded radial interface triangles")?;
                 for row in rows{
                     if row.2!=component{return Err("E_EXPORT: exact component identity of decoded radial interface".into());}
@@ -1065,7 +1178,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         let containment=if active_instances>1{decoded_containment(&scene_triangles,&scene_domains,&interaction,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
-        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,
+        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":instance_frames.world_roots,"activeMeshInstances":active_instances,"crossComponentBoundaryObservation":interaction,
             "crossComponentContainmentObservation":containment,"independentDecodedCapPoseObservation":decoded_poses,
             "independentDecodedRadialInterfaceObservation":radial,"independentDecodedHingeObservation":hinge,"explicitGeometryReopened":true,"materialObservation":material_observation,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
@@ -1192,6 +1305,40 @@ mod wp04_scene_source_tests{
     }
 
     #[test]
+    fn actual_reopened_attachment_frame_drives_world_boundary_pairs(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"joints":[],"materials":[],
+            "components":[
+                {"id":"child","parentComponent":"parent","nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[-1.,0.,0.]},
+                    "vertices":[[1.5,0.5,-1.],[1.5,0.5,1.],[1.5,1.,1.]],"triangles":[[0,1,2]],"joint_indices":[]},
+                {"id":"parent","nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[1.,0.,0.]},
+                    "vertices":[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]],"triangles":[[0,1,2]],"joint_indices":[]}]});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let export=crate::owned_codec::encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+        let mut decoded=crate::owned_codec::decode(&codec,&json!({"bytes":export["bytes"]}),&mut b,&c).unwrap();
+        let components=array(&source["components"]).unwrap();
+        let worlds=active_scene_instances(&decoded,components,0,&mut b,&c).unwrap();
+        assert_eq!(worlds.world_roots,1);
+        assert_eq!(worlds.worlds[0][3],IDENTITY_SCENE[3]);
+        assert_eq!(worlds.worlds[1][3],[1.,0.,0.,1.]);
+        let reopened=array(&decoded["parts"]).unwrap();
+        let actual=(0..2).map(|i|{
+            let vertices=array(&reopened[i]["vertices"]).unwrap();
+            std::array::from_fn(|j|scene_position(&worlds.worlds[i],vector(&vertices[j]).unwrap()).unwrap())
+        }).collect::<Vec<_>>();
+        let tree=crate::native_geometry::Bvh::build(actual.len(),8,|i|Ok(actual[i]),&mut b,&c).unwrap();
+        let (_,pairs)=tree.cross_surface_intersections(&[[0,1,2],[3,4,5]],&[0,1],64,4,&mut b,&c).unwrap();
+        assert_eq!(pairs,vec![[0,1]]);
+        decoded["nodes"][0]["matrix"][3][0]=json!(2.);
+        assert!(active_scene_instances(&decoded,components,0,&mut b,&c).unwrap_err().to_string().contains("matrix disagrees"));
+        decoded["nodes"][0]["matrix"][3][0]=json!(-1.);
+        decoded["document"]["scenes"][0]["nodes"]=json!([0,1]);
+        decoded["nodes"][1]["children"]=json!([]);
+        decoded["document"]["nodes"][1]["children"]=json!([]);
+        assert!(active_scene_instances(&decoded,components,0,&mut b,&c).is_err());
+    }
+
+    #[test]
     fn catalog_geometry_is_not_proof_of_a_correct_active_instance(){
         let c=AtomicBool::new(false);
         let mut budget=Budget::new(1<<20,1<<20);
@@ -1199,7 +1346,7 @@ mod wp04_scene_source_tests{
         let mut decoded=json!({"document":{"scene":0,"scenes":[{"nodes":[0]}]},
             "nodes":[{"index":0,"name":"body","mesh":0,"skin":null,"children":[],
                 "matrix":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]}]});
-        assert_eq!(active_scene_instances(&decoded,&components,0,&mut budget,&c).unwrap(),1);
+        assert_eq!(active_scene_instances(&decoded,&components,0,&mut budget,&c).unwrap().worlds.len(),1);
         decoded["document"]["scenes"][0]["nodes"]=json!([]);
         assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).is_err());
         decoded["document"]["scenes"][0]["nodes"]=json!([0]);
@@ -1215,6 +1362,6 @@ mod wp04_scene_source_tests{
         decoded["nodes"][0]["weights"]=json!([1.]);
         assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).is_err());
         decoded["nodes"][0]["weights"]=Value::Null;
-        assert_eq!(active_scene_instances(&decoded,&components,0,&mut budget,&c).unwrap(),1);
+        assert_eq!(active_scene_instances(&decoded,&components,0,&mut budget,&c).unwrap().worlds.len(),1);
     }
 }
