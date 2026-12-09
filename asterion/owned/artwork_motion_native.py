@@ -841,7 +841,8 @@ def _raster_functions(functions, define, call, plan, policy):
                 T(Both(Q("lt",V("alpha"),C(1.)),Q("ne",V("originalHit"),C(None))),C("underlying-layer-not-observed"),C(None)))),
             revealedMaterial=T(V("revealedMaterial"),R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
                 sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
-                completionWasGenerated=C(True)),C(None)),
+                completionWasGenerated=C(True),completionSample=V("generated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),
+                pigmentOperationCount=Len(G(V("hit"),"/cell/pigment")),usesGeneratedBackground=Q("ne",V("originalHit"),C(None))),C(None)),
             sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
         ("point", xy), ("hit", call("hit", V("cells"), V("point"))), ("originalHit", call("hit", V("originalCells"), V("point"))),

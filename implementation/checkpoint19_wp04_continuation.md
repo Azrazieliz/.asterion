@@ -4258,3 +4258,8 @@ recomputes active face order and inverse triangle coordinates from
 native geometry and the exact original, then requires changed decoded
 ribbon pixels under the pinned edit mask in both playback exports.
 This is a separate witness from background newly uncovered by a warp.
+
+Each compact witness now also retains its actual native generator
+sample, relevant appearance factors and real underlying source choice.
+The D24 fixture independently converts and composites that sample,
+then reads the matching pixel from both separately decoded exports.

@@ -201,6 +201,26 @@ def _point_face_weights(point, triple):
     return (1-v-w, v, w)
 
 
+def decoded_inferred_rgba(witness, original):
+    # Independent native-to-RGBA8 arithmetic. D24's motion fixture does
+    # not apply pigment effects to the newly revealed ribbon material.
+    native=list(map(Fraction,witness["completionSample"]))
+    assert len(native) in (3,4) and all(-1<=v<=1 for v in native)
+    assert witness["pigmentOperationCount"]==0
+    foreground=[(v+1)/2 for v in native]
+    if len(foreground)==3:
+        foreground.append(Fraction(1))
+    underlying=foreground if witness["usesGeneratedBackground"] else [Fraction(v,255) for v in original]
+    surface_opacity=Fraction(witness["surfaceOpacity"])
+    assert 0<=surface_opacity<=1
+    alpha=surface_opacity*foreground[3]
+    fill=underlying[3]*(1-alpha)
+    denominator=alpha+fill
+    result=[Fraction(0)]*3 if not denominator else [
+        (foreground[k]*alpha+underlying[k]*fill)/denominator for k in range(3)]
+    return tuple(round(v*255) for v in [*result,denominator])
+
+
 def independent_revealed_material(motion, frame, receipt, case):
     regions=motion["artwork"]["regions"]
     original_points=[tuple(map(Fraction,row["position"])) for region in regions for row in region["points"]]
@@ -244,7 +264,8 @@ def independent_revealed_material(motion, frame, receipt, case):
     assert observed_layer>layer and observed_layer==receipt["sourceCoverLayer"]
     assert occluder["opacity"]==1 and occluder["id"]==receipt["originalOccluder"]
     assert receipt["completionWasGenerated"] is True
-    return (x,y),region["id"],occluder["id"]
+    assert receipt["usesGeneratedBackground"]==(foremost(original_points,(Fraction(x),Fraction(y))) is not None)
+    return (x,y),region["id"],occluder["id"],receipt
 
 
 def observe_motion(motion, observer, case, original_sha):
@@ -321,7 +342,7 @@ def qualified_source(library, constructed, target, maximum, input_sha, case):
                 witnesses=row["revealedMaterialWitnesses"]
                 assert witnesses and row["firstRevealedMaterial"]==witnesses[0]
                 verified=[independent_revealed_material(motion,row["frame"],receipt,case) for receipt in witnesses]
-                assert len({(region,occluder) for _,region,occluder in verified})==len(witnesses)
+                assert len({(region,occluder) for _,region,occluder,_ in verified})==len(witnesses)
                 assert len(witnesses)<=row["newlyRevealedMaterialPixels"]
                 independently_revealed[row["frame"]]=verified
             else:
@@ -379,8 +400,11 @@ def test_d24_preserves_original_pixels_and_exact_clock_in_actual_apng_and_ugoira
                     assert 0<=y<SIZE[1] and authorized.getpixel((x,y))==255
                 else:
                     assert row["firstNewlyUncovered"] is None
-                for point,region,occluder in material_witnesses.get(i,[]):
+                for point,region,occluder,witness in material_witnesses.get(i,[]):
                     assert authorized.getpixel(point)==255
                     if region==case["ribbonTip"]["region"] and occluder==case["hairTip"]["region"]:
-                        proved_ribbon_material|=frame.getpixel(point)!=original.getpixel(point)
+                        expected_pixel=decoded_inferred_rgba(witness,original.getpixel(point))
+                        assert frame.getpixel(point)==expected_pixel
+                        assert counterpart.getpixel(point)==expected_pixel
+                        proved_ribbon_material|=expected_pixel!=original.getpixel(point)
         assert proved_ribbon_material
