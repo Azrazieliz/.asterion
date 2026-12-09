@@ -137,7 +137,7 @@ def portable_metric_frozen_program():
             candidateDigest=G(candidate,"/candidateDigest"),bindingGeometryDigest=G(candidate,"/rigBindingGeometryDigest"),
             attachmentCorrespondenceDigest=no_attachments)),
         source=Merge(V("handle"),R(candidateDigest=G(candidate,"/candidateDigest"))),
-        receiverTrainingRequired=C(False),canonicalMutation=C(False)))
+        receiverTrainingRequired=C(False),canonicalMutation=C(False))))
 
 
 def metric_frozen_contract():
