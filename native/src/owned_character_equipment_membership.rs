@@ -740,6 +740,21 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
                 let output=independent_body::export_local_attachment(&assembled,policy,composition,b,c)?;
                 assembled["selectedLocalMeasuredAttachmentGlb"]=output;
             }
+            // The immutable retained body candidate must carry the actual
+            // original capture identities used by its measured construction.
+            // Subsequent independent material and pose acquisition may not
+            // unknowingly recycle a source under a different capture role.
+            let mut extent=0u64;
+            for pin in &seen{
+                b.charge(u64::try_from(pin.len())?+8,c)?;
+                extent=extent.checked_add(u64::try_from(pin.len())?+96).ok_or("E_LIMIT: retained measured body source pins")?;
+            }
+            b.reserve(extent.checked_mul(2).and_then(|v|v.checked_add(512)).ok_or("E_LIMIT: retained original body capture authority")?)?;
+            let pins=json!(seen);
+            assembled["originalCapturePins"]=pins.clone();
+            if !assembled["exactSeamJoinedBody"]["nativeBody"].is_null(){
+                assembled["exactSeamJoinedBody"]["originalCapturePins"]=pins;
+            }
             assembled
         }else{Value::Null};
         let appearance=independent_body_appearance::apply_composed(&body,request,&policy["independentBody"],policy,&seen,
