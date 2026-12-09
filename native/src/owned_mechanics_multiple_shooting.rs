@@ -4,6 +4,7 @@
 //! distinct. Finite-difference probes do not become accepted frames.
 use super::{back_substitute_row,bytes,dot,eliminate,eliminate_column,json,newton_journal,real,size,Budget,Result,Schedule,Value};
 use std::sync::atomic::AtomicBool;
+#[path="owned_mechanics_hybrid_blocks.rs"]mod hybrid_blocks;
 
 struct Policy{blocks:usize,variables:usize,iterations:usize,search:usize,damping:f64}
 fn policy(raw:&Value)->Result<Policy>{
@@ -196,6 +197,7 @@ pub(super) fn run(schedule:&Schedule<'_>,settings:&Value,start:&[f64],resume:Opt
         if resume.is_some(){return Err("E_BINDING: a multiple-shooting frontier needs its original exact block clock".into());}
         return Ok(Progress::Unresolved);
     }
+    if schedule.hybrid{return hybrid_blocks::run(schedule,settings,start,resume,staged,&policy,b,c);}
     let tolerance=real(&settings["residualTolerance"])?;
     if resume.is_none()&&globally_closed(schedule,start,tolerance,b,c)?{return Ok(Progress::Unresolved);}
     let scope=if staged{Some(checkpoint_scope(schedule,settings,start,b,c)?)}else{None};

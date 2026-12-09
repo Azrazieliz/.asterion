@@ -369,7 +369,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             }
         }
     }
-    let allow_boundary=multiple_shooting::allowed(settings)?&&!hybrid;
+    let allow_boundary=multiple_shooting::allowed(settings)?;
     let krylov=matrix_free::Policy::read(settings)?;
     if hybrid&&krylov.is_some(){return Err("E_SCOPE: a smooth matrix-free derivative cannot replace exact hybrid event replay".into());}
     let krylov_binding=if staged&&krylov.is_some(){Some(integration::journal_digest(program,inputs,b,c)?)}else{None};
@@ -394,7 +394,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         if rows.len()==iterations&&!finalize{return Err("E_SCOPE: periodic iteration grant exhausted".into());}
         if hybrid&&(frontier["hybridReplayBinding"].as_str()!=replay_binding.as_deref()
             ||!finalize||!rows.is_empty()||!frontier["newton"].is_null()||
-            !frontier["multipleShooting"].is_null()||!frontier["multipleShootingFrontier"].is_null()||
+            (!allow_boundary&&(!frontier["multipleShooting"].is_null()||!frontier["multipleShootingFrontier"].is_null()))||
             !frontier["hybridPatternFrontier"].is_null()){
             return Err("E_BINDING: exact hybrid replay cannot restore a smooth Newton frontier".into());
         }
@@ -410,7 +410,14 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             b.charge(16,c)?;
             let decoded=exact_float(value)?;
             if hybrid{
-                if let Some(policy)=&pattern{
+                if allow_boundary&&!frontier["multipleShooting"].is_null(){
+                    let receipt=&frontier["multipleShooting"];
+                    if receipt["state"]!="independent-hybrid-periodic-boundary-seed-found"||
+                        receipt["seedBits"]!=*candidate||
+                        schedule.fixed.iter().any(|&(index,pin)|index==i&&pin.to_bits()!=decoded.to_bits()){
+                        return Err("E_BINDING: hybrid boundary seed no longer matches the retained phase and signed gauges".into());
+                    }
+                }else if let Some(policy)=&pattern{
                     if !policy.admitted(&schedule,&initial,i,decoded){
                         return Err("E_BINDING: restored hybrid search candidate outside the signed native phase extent".into());
                     }
@@ -520,7 +527,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
                 return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
                     "candidateBits":initial.iter().map(|value|format!("{:016x}",value.to_bits())).collect::<Vec<_>>(),
                     "trace":inputs["frontier"]["trace"],"finalize":true,"replay":null,"multipleShootingFrontier":frontier,
-                    "matrixFreePhaseBinding":krylov_binding},
+                    "matrixFreePhaseBinding":krylov_binding,"hybridReplayBinding":replay_binding},
                     "solution":null}));
             },
             multiple_shooting::Progress::Unresolved=>{},
@@ -633,7 +640,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         output["continuousVerification"]["hybridSeam"]=json!({"state":if hybrid_seam{"exact-same-native-phase"}else{"unresolved"},
             "interiorImpactReplayEnabled":true,"terminalSeamJumpAllowed":false,"smoothNewtonTrialsUsed":false,
             "initialPhaseSource":if derived_elastic{"derived-from-actual-barrier-force-metric-and-period"}
-                else if pattern.is_some(){"bounded-derived-phase-candidate-with-exact-final-replay"}else{"supplied-native-phase"}});
+                else if !boundary_receipt.is_null(){"independent-nonsmooth-block-seed-with-exact-final-replay"}else if pattern.is_some(){"bounded-derived-phase-candidate-with-exact-final-replay"}else{"supplied-native-phase"}});
     }
     if let Some((_,witness))=winding{output["continuousVerification"]["liftedRotationSeam"]=witness;}
     if !boundary_receipt.is_null(){output["continuousVerification"]["multipleShooting"]=boundary_receipt;}
