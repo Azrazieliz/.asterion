@@ -78,7 +78,7 @@ fn material(coefficient:Point)->Value{
         "nativeVolumeAbsorption":{"schema":"asterion.native-homogeneous-absorption-coefficient/1",
             "inverseMetresLinearRGB":coefficient}})
 }
-fn parse_original(raw:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,String)>{
+pub(super) fn parse_original(raw:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,String)>{
     if let Some(bytes)=raw.pointer("/bytes/nativeBytes"){
         let data=rows(bytes)?;
         let extent=u64::try_from(data.len())?;

@@ -13,23 +13,38 @@ def measured_absorption_program(namespace, plan):
     ], R(handle=R(namespace=G(V("pin"), "/namespace"), revision=G(V("pin"), "/revision"),
                   object=G(V("pin"), "/object")),
          resourcePin=V("pin"), sha256=G(V("pin"), "/sha256"), bytes=G(V("raw"), "/bytes")))
+    thin = plan["kind"] == "native-measured-thin-sheet"
+    original_slot = "sheetOriginals" if thin else "absorptionOriginals"
+    if thin:
+        production = native_result("E03", namespace, plan,
+            payload=Merge(V("asset"), R(nativeStateRetained=C(True), conventionalExportAvailable=C(True))),
+            construction=R(asset=V("asset"), surfaceProducer=C(plan["operation"]),
+                exportVerification=G(V("measured"), "/exportVerification"),
+                exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
+            encoded=G(V("measured"), "/encoded"), format_="glb", medium="media:mesh",
+            acquisition_state=C("measured_portable_straight_alpha_sheet_candidate"))
+    else:
+        production = native_result("E03", namespace, plan,
+            payload=Merge(V("asset"), R(nativeStateRetained=C(True), conventionalExportAvailable=C(False),
+                nativeOpticalInspection=R(lighting=G(V("proof"), "/renderLighting"), measuredShell=G(V("proof"), "/component"),
+                    background=C([220, 220, 220, 255])))),
+            construction=R(asset=V("asset"), surfaceProducer=C(plan["operation"]), measuredNativeAbsorption=V("proof"),
+                conventionalExport=R(state=C("unavailable"), reason=G(V("proof"), "/conventionalReadback")),
+                exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
+            medium="media:mesh", acquisition_state=C("measured_original_transparent_absorption_candidate"))
+    choice = {"op": "geometry.acquire-thin-sheet" if thin else "geometry.acquire-volume-absorption",
+              "asset": G(V("source"), "/scene"), "sources": V("originals")}
+    if not thin:
+        choice.update(component=C(None), policy=C(None))
     body = L([
         ("source", Call("retained-scene.read", G(inputs, "/" + INPUT), G(inputs, "/" + OBJECT, C(None)))),
-        ("handles", Require(Both(Q("ge", Len(G(inputs, "/nativeInputs/absorptionOriginals", C([]))), C(3)),
-                                 Q("le", Len(G(inputs, "/nativeInputs/absorptionOriginals", C([]))), C(plan["maximum_absorption_originals"]))),
-                            G(inputs, "/nativeInputs/absorptionOriginals"), "bounded-complete-absorption-originals")),
+        ("handles", Require(Both(Q("ge", Len(G(inputs, "/nativeInputs/" + original_slot, C([]))), C(3)),
+                                 Q("le", Len(G(inputs, "/nativeInputs/" + original_slot, C([]))), C(plan["maximum_absorption_originals"]))),
+                            G(inputs, "/nativeInputs/" + original_slot), "bounded-complete-measured-optical-originals")),
         ("originals", Map(V("handles"), original)),
-        ("measured", {"op": "geometry.acquire-volume-absorption", "asset": G(V("source"), "/scene"),
-                      "component": C(None), "sources": V("originals"), "policy": C(None)}),
-        ("proof", G(V("measured"), "/independentObservation")),
+        ("measured", choice),
+        ("proof", G(V("measured"), "/independentObservation", C(None))),
         ("asset", G(V("measured"), "/asset")),
-    ], native_result("E03", namespace, plan,
-        payload=Merge(V("asset"), R(nativeStateRetained=C(True), conventionalExportAvailable=C(False),
-            nativeOpticalInspection=R(lighting=G(V("proof"), "/renderLighting"), measuredShell=G(V("proof"), "/component"),
-                background=C([220, 220, 220, 255])))),
-        construction=R(asset=V("asset"), surfaceProducer=C(plan["operation"]), measuredNativeAbsorption=V("proof"),
-            conventionalExport=R(state=C("unavailable"), reason=G(V("proof"), "/conventionalReadback")),
-            exactOriginalScene=G(V("source"), "/scene/nativeRetainedScene"), empiricalAcceptance=C("pending")),
-        medium="media:mesh", acquisition_state=C("measured_original_transparent_absorption_candidate")))
+    ], production)
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1",
         "functions": {**uuid_functions(), **resource_functions(), **source_functions()}, "body": body}

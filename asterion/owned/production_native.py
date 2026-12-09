@@ -141,7 +141,8 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
         dynamic_format = isinstance(format_, dict)
         filename = concat(const("Asterion-output."), format_) if dynamic_format else const(plan.get("filename", "Asterion-output." + format_))
         exports = array(record(format=format_ if dynamic_format else const(format_), resource=var("artifact_id"), filename=filename))
-        payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime")))
+        if not plan.get("independent_native_mesh_view"):
+            payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime")))
         artifacts = array(record(id=var("artifact_id"), bytes=get(encoded, "/bytes"), mime=get(encoded, "/mime"),
                                  sha256=get(encoded, "/sha256"), filename=filename, construction=var("construction_id")))
     for index, (extension, alternate) in enumerate(alternate_exports):
@@ -755,7 +756,7 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-editable-depth-task":
         from .geometry_depth_task_native import measured_depth_task_program
         return measured_depth_task_program(namespace,plan,operations)
-    if plan.get("kind") == "native-measured-volume-absorption":
+    if plan.get("kind") in ("native-measured-volume-absorption", "native-measured-thin-sheet"):
         from .geometry_absorption_native import measured_absorption_program
         return measured_absorption_program(namespace,plan)
     if plan.get("kind") == "native-editable-axis-assembly":

@@ -1749,6 +1749,28 @@ class ExecutableNativeConstructor:
                         "nativeRoles":["absorptionOriginals"]}],
                     "parameterControls":[],"inputDefaults":measured_defaults,"hideInstruction":True,"nativeStateRetained":True},
                     role="executable.production")
+                sheet_operation="produce/measured-portable-sheet/"+label
+                sheet_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"sheetOriginals":[]}}
+                sheet_contract=contract(sheet_operation,["revision","seed",*sheet_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                sheet_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":sheet_operation,"kind":"native-measured-thin-sheet",
+                    "output_title":"Measured portable thin sheet","entries":{},"mode":"deterministic",
+                    "independent_native_mesh_view":True,
+                    "input_defaults":sheet_defaults,"contract":sheet_contract,
+                    "maximum_absorption_originals":min(32,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-portable-sheet/"+label,"owned:production-interface",{
+                    "title":"Measured portable thin sheet",
+                    "description":"Recover an editable single-layer material from calibrated images over different solid backings. Native inspection and standard GLB.",
+                    "actions":{"produce":{"operation":sheet_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover portable sheet"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"sheetOriginals",
+                        "label":"Original thin-sheet calibrations","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["sheetOriginals"]}],
+                    "parameterControls":[],"inputDefaults":sheet_defaults,"hideInstruction":True,"nativeStateRetained":True},
+                    role="executable.production")
                 from .geometry_axis_assembly_native import enrolled_axis_assemblies
                 axis_assembly="produce/axis-assembly/"+label
                 axis_defaults={**base,"kind":"native-editable-axis-assembly",
