@@ -309,14 +309,32 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],materials:
         for(node,property)in track.joint_properties(){admit(32)?;if used.contains(&(node,property as u8)){return Err("E_CONFLICT: actual coordinate path and keyframe channel both own the same joint property".into());}}
         for(node,primitive)in &surface_ids{admit(32)?;if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
     }
+    let mut hierarchy_nodes=Vec::new();
+    if super::component_pose::Hierarchy::requested(parts){
+        reserve(bytes,joint_start,limit)?;
+        hierarchy_nodes.try_reserve_exact(joint_start)?;hierarchy_nodes.resize(joint_start,false);
+        for (index,node) in nodes.iter().take(joint_start).enumerate(){
+            admit(16)?;
+            if let Some(parent)=node.parent{
+                if parent>=joint_start{return Err("E_CONFLICT: explicit ordinary object hierarchy cannot bind a skeleton node".into());}
+                hierarchy_nodes[index]=true;hierarchy_nodes[parent]=true;
+            }
+        }
+    }
     for instance in instances{
         admit(48)?;
         let n=instance.node;
-        if [Property::Translation,Property::Rotation,Property::Scale].into_iter().any(|kind|used.contains(&(n,kind as u8)))&&
-            (surface_ids.contains(&(n,instance.primitive))||coordinate.as_ref().is_some_and(|track|track.surface(n,instance.primitive).is_some())){
-            return Err("E_CONFLICT: final world geometry and direct component TRS both own the same animated object".into());
+        if surface_ids.contains(&(n,instance.primitive))||coordinate.as_ref().is_some_and(|track|track.surface(n,instance.primitive).is_some()){
+            if hierarchy_nodes.get(n)==Some(&true){
+                return Err("E_CONFLICT: final world geometry cannot carry or follow an explicit ordinary object hierarchy".into());
+            }
+            if [Property::Translation,Property::Rotation,Property::Scale].into_iter().any(|kind|used.contains(&(n,kind as u8))){
+                return Err("E_CONFLICT: final world geometry and direct component TRS both own the same animated object".into());
+            }
         }
     }
+    *bytes-=hierarchy_nodes.len();
+    drop(hierarchy_nodes);
     let material=value.get("materialChannels").filter(|row|!row.is_null()).map(|row|
         material_timeline::Track::load(row,&times,&value["times"],&value["duration"],end,parts,instances,materials,bytes,limit,admit)).transpose()?;
     if channels.is_empty()&&surfaces.is_empty()&&coordinate.is_none()&&material.is_none()&&!owns_view_motion{

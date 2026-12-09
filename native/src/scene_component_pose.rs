@@ -124,10 +124,16 @@ impl Hierarchy{
             if let Some(parent)=parent{children[parent].push(i);}else{ready.push_back(i);}
             parents.push(parent);
         }
+        let mut depth=vec![0usize;parts.len()];
         while let Some(node)=ready.pop_front(){
             admit(96)?;
             order.push(node);
-            for &child in &children[node]{admit(48)?;ready.push_back(child);}
+            for &child in &children[node]{
+                admit(48)?;
+                // Match independent GLB scene-reader depth qualification.
+                depth[child]=depth[node].checked_add(1).filter(|n|*n<=256).ok_or("E_LIMIT: ordinary component hierarchy depth")?;
+                ready.push_back(child);
+            }
         }
         if order.len()!=parts.len(){return Err("E_CONFLICT: actual authored object component hierarchy is cyclic".into());}
         Ok(Some(Self{parents,order}))

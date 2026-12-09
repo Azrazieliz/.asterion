@@ -1236,7 +1236,8 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         timeline["cloth"].as_array().is_some_and(|v|!v.is_empty());
     let ordinary_clock=timeline["times"].as_array().is_some_and(|keys|keys.len()>=2&&keys.iter().all(|v|v.is_object()));
     let ordinary=original["components"].is_array()&&!mechanical&&
-        if core_curves{ordinary_clock}else{material_track||!camera["camera"].is_null()||!lights.is_null()};
+        if core_curves{ordinary_clock}else{material_track||!camera["camera"].is_null()||!lights.is_null()||
+            original["components"].as_array().is_some_and(|v|v.iter().any(|p|!p["parentComponent"].is_null()))};
     let mut observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}
         else if ordinary{mechanical_glb::observe_ordinary_scene_bytes(original,&out,b,c)?}
         else{mechanical_glb::observe_authored_cubic_bytes(original,&out,b,c)?};
@@ -1880,6 +1881,17 @@ mod wp04_glb_source_tests {
         let mut independent=source.clone();
         independent["components"][0].as_object_mut().unwrap().remove("parentComponent");
         assert!(mechanical_glb::observe_ordinary_scene_bytes(&independent,&bytes,&mut b,&c).is_err());
+        let mut staged=source.clone();
+        staged.as_object_mut().unwrap().remove("timeline");
+        let static_export=encode(&program,&json!({"scene":staged}),&mut b,&c).unwrap();
+        assert_eq!(static_export["metadata"]["activeNodes"],2);
+        assert_eq!(static_export["metadata"]["actualCoreAnimationObserved"],false);
+        let mut conflicting=source.clone();
+        conflicting["timeline"]["cloth"]=json!([{"component":"handle","space":"world","deformation":"final",
+            "positions":[[[-0.125,-0.125,0.],[0.125,-0.125,0.],[0.,0.125,0.]],
+                         [[-0.125,-0.125,0.],[0.125,-0.125,0.],[0.,0.125,0.]]]}]);
+        assert!(crate::scene_asset::NativeAsset::from_mesh(&conflicting,json!({}),&render_budget,&c).is_err());
+        assert!(encode(&program,&json!({"scene":conflicting}),&mut b,&c).is_err());
         let mut cyclic=source;
         cyclic["components"][1]["parentComponent"]=json!("handle");
         assert!(glb(&cyclic,&mut b,&c).unwrap_err().to_string().contains("cyclic"));
