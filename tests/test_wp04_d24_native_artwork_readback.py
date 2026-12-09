@@ -98,14 +98,118 @@ def compare_vec(actual,expected,atol):
     assert all(math.isclose(x,y,rel_tol=0.,abs_tol=atol) for x,y in zip(actual,expected,strict=True))
 
 
-def observe_motion(motion, observer, case):
+def _exact_hermite(a,z,va,vz,duration):
+    a,z,va,vz=map(Fraction,(a,z,va,vz))
+    return (a,duration*va,3*(z-a)-duration*(2*va+vz),2*(a-z)+duration*(va+vz))
+
+
+def _difference(a,z):
+    return tuple(x-y for x,y in zip(a,z,strict=True))
+
+
+def _power_product(a,z):
+    output=[Fraction(0)]*(len(a)+len(z)-1)
+    for i,x in enumerate(a):
+        for j,y in enumerate(z):
+            output[i+j]+=x*y
+    return tuple(output)
+
+
+def _positive_exact_polynomial(power,minimum=Fraction(0),maximum_depth=14,maximum_cells=2048):
+    from math import comb
+    degree=len(power)-1
+    controls=[sum(power[j]*Fraction(comb(i,j),comb(degree,j)) for j in range(i+1)) for i in range(degree+1)]
+    stack=[(controls,0)]
+    visited=0
+    while stack:
+        row,depth=stack.pop()
+        visited+=1
+        if visited>maximum_cells:
+            return False
+        if min(row)>minimum:
+            continue
+        if max(row)<=minimum or depth==maximum_depth:
+            return False
+        left=[row[0]];right=[row[-1]]
+        while len(row)>1:
+            row=[(a+z)/2 for a,z in zip(row,row[1:])]
+            left.append(row[0]);right.append(row[-1])
+        stack.append((right[::-1],depth+1));stack.append((left,depth+1))
+    return True
+
+
+def independently_observe_planar_geometry(artwork,solved,knots,case):
+    frames=solved["frames"]
+    ordered=[];original=[];anchors=[]
+    for region in artwork["regions"]:
+        base=len(original)
+        assert region["pointOffset"]==base
+        original.extend(tuple(map(Fraction,row["position"])) for row in region["points"])
+        ordered.extend(tuple(base+index for index in face) for face in region["faces"])
+        anchors.extend(base+index for index in region["anchors"])
+    assert ordered and anchors and len(knots)==len(frames)
+    minimum=Fraction(case.get("minimumOriginalDoubleAreaPixelsSquared",0))
+    maximum_depth=case.get("maximumIndependentFacetSubdivisionDepth",14)
+    maximum_cells=case.get("maximumIndependentFacetCells",2048)
+    assert minimum>=0 and type(maximum_depth) is int and 1<=maximum_depth<=30
+    assert type(maximum_cells) is int and maximum_cells>0
+    anchor_allowance=Fraction(case["anchorTolerancePixels"])
+    signs=[]
+    for a,y,z in ordered:
+        pa,pb,pc=original[a],original[y],original[z]
+        (bx,by),(cx,cy)=_difference(pb,pa),_difference(pc,pa)
+        area=bx*cy-by*cx
+        assert area
+        signs.append(1 if area>0 else -1)
+    native=solved["continuousContacts"]
+    assert native["passed"] and len(native["intervals"])==len(knots)-1
+    for i,left in enumerate(frames[:-1]):
+        end=frames[i+1];duration=knots[i+1]-knots[i]
+        assert duration>0 and len(left["coordinates"])==len(left["velocity"])==2*len(original)
+        assert len(end["coordinates"])==len(end["velocity"])==2*len(original)
+        curves=[_exact_hermite(a,z,va,vz,duration) for a,z,va,vz in zip(
+            left["coordinates"],end["coordinates"],left["velocity"],end["velocity"],strict=True)]
+        for vertex in anchors:
+            for k in (0,1):
+                a,b,c,d=curves[2*vertex+k]
+                controls=(a,a+b/3,a+(2*b+c)/3,a+b+c+d)
+                assert max(abs(value-original[vertex][k]) for value in controls)<=anchor_allowance
+        for (a,y,z),sign in zip(ordered,signs,strict=True):
+            x1,y1=(_difference(curves[2*y+k],curves[2*a+k]) for k in (0,1))
+            x2,y2=(_difference(curves[2*z+k],curves[2*a+k]) for k in (0,1))
+            area=_difference(_power_product(x1,y2),_power_product(y1,x2))
+            assert _positive_exact_polynomial(tuple(sign*value for value in area),minimum,maximum_depth,maximum_cells)
+        claimed=native["intervals"][i]
+        assert qtime(claimed["start"])==knots[i] and qtime(claimed["end"])==knots[i+1]
+        assert claimed["passed"] and claimed["topology"]["totalFacets"]==len(ordered)
+        assert claimed["topology"]["provedFacets"]==len(ordered)
+
+
+def test_future_d24_independent_geometry_observer_rejects_only_interior_fold():
+    # Endpoints are both valid; the independent determinant detects a fold.
+    assert _positive_exact_polynomial((Fraction(1),Fraction(0)))
+    assert not _positive_exact_polynomial((Fraction(1),Fraction(-8),Fraction(8)))
+
+
+def observe_motion(motion, observer, case, original_sha):
     assert observer["complete"] and observer["coherent"]
     before=motion["sampled"];actual=motion["solved"]
-    assert motion["artwork"]["frame"]=="original-pixels" and not motion["artwork"].get("dynamics")
+    assert motion["artwork"]["sourceSha256"]==original_sha and not motion["artwork"].get("dynamics")
+    domain=b"owned-artwork-frame/v1"
+    exact_source_frames=set()
+    for channels in (3,4):
+        canonical=json.dumps({"extent":[1,channels,SIZE[1],SIZE[0]],"source":original_sha},
+            sort_keys=True,separators=(",",":")).encode()
+        name=sha256(b"ASTERION/request/v1\x00"+len(domain).to_bytes(8,"little")+domain+
+            len(canonical).to_bytes(8,"little")+canonical).hexdigest()
+        exact_source_frames.add("artwork:"+name)
+    assert motion["artwork"]["frame"] in exact_source_frames
+    assert all(region["frame"]==motion["artwork"]["frame"] and region["units"]=="px" for region in motion["artwork"]["regions"])
     assert before["duplicatePlaybackEndpoint"] is False and before["frameCount"]==PLAYBACK_COUNT
     knots=list(map(qtime,before["times"]))
     assert knots==[i*FRAME_DURATION for i in range(PLAYBACK_COUNT+1)]
     assert len(actual["frames"])==len(knots) and actual["converged"]
+    independently_observe_planar_geometry(motion["artwork"],actual,knots,case)
     calls=before["calls"]
     assert len(calls)==2 and calls[0]["pin"]!=calls[1]["pin"]
     assert len(case["motionOwners"])==2
@@ -150,7 +254,7 @@ def qualified_source(library, constructed, target, maximum, input_sha, case):
         assert tuple(reversed(source["extent"]))==SIZE and qtime(source["delay"])==FRAME_DURATION
         motion=_value(session,constructed,"/payload/motionConstruction")
         observer=_value(session,constructed,"/payload/motionVerification")
-        observe_motion(motion,observer,case)
+        observe_motion(motion,observer,case,input_sha)
         provenance=[row for window in source["nativeWindows"] for row in window["artworkFrameProvenance"]]
         assert [item["frame"] for item in provenance]==list(range(PLAYBACK_COUNT))
         assert all(row["schema"]=="asterion.native-artwork-frame-provenance/1" and not row["completionIsCanonicalObservation"]

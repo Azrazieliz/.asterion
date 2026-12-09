@@ -3959,3 +3959,13 @@ Reopening also binds the appearance to the exact original measured
 primary depth pin and original pixel identities. An unchanged decoded
 vertex must still sample its original texel even when the generic UV
 export tolerance would have allowed a larger numeric difference.
+
+### Independent future D24 check on the actual continuous artwork path
+
+The E04 D24 readback fixture now independently reconstructs every
+original planar facet's continuous area from the delivered Hermite
+positions and velocities using exact rational arithmetic, and
+checks protected anchors between frames. It rebinds the delivered
+native artwork frame to the actual original bytes and extent instead
+of expecting a literal frame label. A counterfixture detects a fold
+between individually valid endpoints. The fixture is authored only.
