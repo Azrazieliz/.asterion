@@ -36,3 +36,23 @@ def test_e04_normal_decoder_accepts_the_same_pressure_bearing_fleet_for_direct_a
     assert not validate(bad,fleet)
     limits["surface_components"]=1
     assert "immersedFleet" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
+
+
+def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
+    limits=defaultdict(lambda:16,label_bytes=128,surface_components=3)
+    liquid=mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]
+    scope=liquid["immersedPlanarSolid"]
+    native={"schema":"asterion.native-reciprocal-immersed-planar-solid/1","component":"hull",
+            "cells":[0,1,4,5],"massKg":1.,"liquidDensityKgPerCubicMetre":1000.,
+            "dragKgPerSecond":.03,"minimumSubmersionMetres":.01,
+            "maximumSpeedMetresPerSecond":.2,"maximumPartitionErrorCubicMetres":1e-8,
+            "maximumUnresolvedPressureWorkJoules":1e-6,
+            "residentDisplacedSolid":{"schema":"asterion.native-resident-convex-solid-liquid-displacement/1",
+                "maximumEquivalentBedErrorMetres":1e-5},
+            "hydrostaticPressureRecovery":{"schema":"asterion.native-reciprocal-immersed-solid-pressure/1",
+                "maximumImpulseResidualNewtonSeconds":1e-6,"maximumHalfStepSeconds":.005,"maximumIterations":32}}
+    assert validate(native,scope)
+    assert not validate({**native,"cells":[0,1]},scope)
+    assert not validate({**native,"worldAxis":0},scope)
+    limits["coordinates"]=3
+    assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]

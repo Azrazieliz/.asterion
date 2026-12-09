@@ -188,6 +188,19 @@ def mechanical_schema(limits):
             "schema":{"const":"asterion.native-reciprocal-immersed-fleet/1"},
             "hulls":arr(fleet_hull,limits["surface_components"],2),
         })
+    if limits["coordinates"]>=4:
+        pressure=resident_displaced_solid["properties"]["reciprocalCrossColumn"]["properties"]["hydrostaticPressureRecovery"]
+        schema["properties"]["liquidChannel"]["properties"]["immersedPlanarSolid"]=object_schema({
+            "schema":{"const":"asterion.native-reciprocal-immersed-planar-solid/1"},
+            "component":label,"cells":arr(integer_,limits["coordinates"],4),
+            "massKg":positive,"liquidDensityKgPerCubicMetre":positive,"dragKgPerSecond":nonnegative,
+            "minimumSubmersionMetres":positive,"maximumSpeedMetresPerSecond":positive,
+            "maximumPartitionErrorCubicMetres":positive,"maximumUnresolvedPressureWorkJoules":positive,
+            "residentDisplacedSolid":object_schema({
+                "schema":{"const":"asterion.native-resident-convex-solid-liquid-displacement/1"},
+                "maximumEquivalentBedErrorMetres":positive,
+            }),"hydrostaticPressureRecovery":pressure,
+        })
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}
     bottom_footprint=object_schema({"cells":arr(integer_,limits["coordinates"],1),"triangles":arr(integer_,limits["coordinates"],1)})
     bottom_cells=arr(object_schema({"cell":integer_,"triangles":arr(integer_,2,2)}),limits["coordinates"],1)
