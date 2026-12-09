@@ -449,7 +449,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
             "independentlyObservedCavityShells":independently_observed_cavities}
 
 
-def observe_hidden_alternatives(native,reference,captures,budget):
+def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=None):
     """Distinguish a real provisional shape from a selected bounded alternative."""
     fields={"provisionalStep","provisional","resolved","component"}
     if not isinstance(reference,dict) or set(reference)!=fields or not isinstance(captures,list):
@@ -560,8 +560,26 @@ def observe_hidden_alternatives(native,reference,captures,budget):
         if not isinstance(pin,str) or pin not in verified or pin in pins or item.get("partition")!="heldout":
             fail("D09 selected interior original did not participate in independent conventional depth replay")
         pins.add(pin)
-    if topology is not None and topology[-1]>0 and len(pins)<2:
-        fail("D09 selected cavity requires more than one independently pinned original witness")
+    if topology is not None and topology[-1]>0:
+        if len(pins)<2:
+            fail("D09 selected cavity requires more than one independently pinned original witness")
+        if depth_report is not None:
+            rows=depth_report.get("independentlyObservedCavityShells")
+            if not isinstance(rows,list):
+                fail("D09 selected topology lacks an independent reopened cavity observation")
+            seen=set()
+            for row in rows:
+                budget.charge(work=64)
+                if row.get("component")!=component:
+                    continue
+                shell=row.get("decodedShellId")
+                pair=row.get("originals")
+                if (type(shell) is not int or shell in seen or not isinstance(pair,list) or len(pair)!=2
+                        or len(set(pair))!=2 or not set(pair)<=pins):
+                    fail("D09 independent actual cavity shell uses a different original selection partition")
+                seen.add(shell)
+            if len(seen)!=topology[-1]:
+                fail("D09 selecting an enclosed cavity requires independently reopening every actual signed void")
     report={"actualCompatibleBefore":len(before),"actualCompatibleAfter":len(after),
             "heldoutInteriorCaptureCount":len(pins),"unobservedGeometryPromotedToCanonical":False}
     if id_key=="offsetMetres":

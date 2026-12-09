@@ -1112,7 +1112,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
             hidden = (truth or {}).get("wp04HiddenDepthAlternatives")
             if hidden is not None:
                 from .wp04_depth_observation import observe_hidden_alternatives
-                depth_report["actualHiddenAlternatives"] = observe_hidden_alternatives(native_state,hidden,depth["captures"],budget)
+                depth_report["actualHiddenAlternatives"] = observe_hidden_alternatives(
+                    native_state,hidden,depth["captures"],budget,depth_report=depth_report)
         return {"geometry": observed,"actualRadialClearanceMetres":clearance,"actualEditableReimport":hinge,
                 "actualAdverseRejection": failure,"actualIndependentDepthReconstruction":depth_report}
     if fixture == "D10":

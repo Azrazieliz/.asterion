@@ -149,6 +149,11 @@ def test_d09_reconstructs_real_signed_topology_candidate_family_without_scalar_a
     if defect is None:
         result=observe_hidden_alternatives(native,truth,sources,Budget(1<<20,10_000,0))
         assert result["selectedBoundedCandidate"]=="void" and result["observedCandidateCavityCount"]==1
+        actual={"independentlyObservedCavityShells":[{"component":"eyelet","decodedShellId":4,"originals":["heldout-a","heldout-b"]}]}
+        assert observe_hidden_alternatives(native,truth,sources,Budget(1<<20,10_000,0),depth_report=actual)==result
+        actual["independentlyObservedCavityShells"][0]["originals"][1]="other-camera"
+        with pytest.raises(OwnedFault):
+            observe_hidden_alternatives(native,truth,sources,Budget(1<<20,10_000,0),depth_report=actual)
     else:
         with pytest.raises(OwnedFault):
             observe_hidden_alternatives(native,truth,sources,Budget(1<<20,10_000,0))
