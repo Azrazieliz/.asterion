@@ -4600,3 +4600,17 @@ model. Duplicate originals and acquisition work/group/lineage
 shared across roles are rejected, and inferred depth can never count
 as original held-out evidence. Legacy positional portfolios can
 remain readable when the explicit policy was not selected.
+
+### Emitted closed geometry is checked against held-out first-hit depth
+
+An enrolled E03 closed reconstruction can require a separate
+`maximumClosedHeldoutFirstHitSigma` bound with explicit independent
+original partitions and nonzero held-out sample support. The emitted
+triangle hierarchy must recover the calibrated first visible oriented
+surface hit; a missed pixel, nearer occluding face, opposite orientation,
+or a parameter interval outside the signed uncertainty bound vetoes the
+result, even when the frozen field metric is good. Exact original
+resource digests and revisions remain required for this profile.
+The pre-existing open-patch check is separate. The independent source
+fixture for exact hit, nearer occlusion and missing depth was authored,
+not executed; this does not qualify a real corpus or broad topology.

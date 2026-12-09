@@ -26,7 +26,7 @@ def poisson_policy(value):
         "absoluteResidualTolerance","maximumFitPotentialRms","maximumHeldoutPotentialRms","minimumConfidence","minimumFacingCosine",
         "maximumRelativeDepthJump","minimumPositiveDepth","minimumDoubleArea","cameraRankTolerance","barycentricTolerance",
         "freeSpaceSigmaMargin","maximumNormalizedSigma","minimumIsovalueSeparation","minimumComponentVolume")
-    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations","requireExplicitDepthPartition"}!=set(counts+zero_counts+reals):
+    if not isinstance(value,dict) or set(value)-{"openTextureRegistrations","requireExplicitDepthPartition","maximumClosedHeldoutFirstHitSigma"}!=set(counts+zero_counts+reals):
         raise OwnedFault("invalid_resource_profile","Solid reconstruction requires the complete actual adaptive, solver, evidence and extraction bounds")
     if any(type(value[k]) is not int or value[k]<=0 for k in counts) or any(type(value[k]) is not int or value[k]<0 for k in zero_counts):
         raise OwnedFault("invalid_resource_profile","Actual screened-Poisson counts must be explicit bounded integers")
@@ -38,6 +38,11 @@ def poisson_policy(value):
         raise OwnedFault("invalid_resource_profile","Actual observation and numerical acceptance domains")
     if "requireExplicitDepthPartition" in value and type(value["requireExplicitDepthPartition"]) is not bool:
         raise OwnedFault("invalid_resource_profile","Choose explicit boolean authority for original independent depth partitions")
+    if "maximumClosedHeldoutFirstHitSigma" in value:
+        sigma=value["maximumClosedHeldoutFirstHitSigma"]
+        if (type(sigma) not in (int,float) or not math.isfinite(sigma) or sigma<=0
+                or not value.get("requireExplicitDepthPartition") or value["minimumHeldoutSamples"]==0):
+            raise OwnedFault("invalid_resource_profile","Closed first-hit verification requires a positive uncertainty bound and an explicit, nonempty original held-out partition")
     if "openTextureRegistrations" in value:
         registrations=value["openTextureRegistrations"]
         if not isinstance(registrations,dict) or len(registrations)>value["maximumComponents"]:

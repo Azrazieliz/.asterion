@@ -12,7 +12,7 @@ pub(super) fn policy()->Value{json!({"maximumSources":16,"maximumDepthPixels":65
     "maximumNormalizedSigma":0.1,"minimumIsovalueSeparation":1e-12,"minimumComponentVolume":1e-8})}
 fn budget()->Budget{Budget::new(8<<30,10_000_000_000)}
 fn samples()->Vec<Sample>{(0..192).map(|i|{let z=1.-2.*(i as f64+0.5)/192.;let phi=i as f64*std::f64::consts::PI*(3.-5f64.sqrt());let r=(1.-z*z).sqrt();let normal=[r*phi.cos(),r*phi.sin(),z];
-    Sample{point:add([0.5;3],scale(normal,0.27)),normal,area:4.*std::f64::consts::PI*0.27f64.powi(2)/192.,sigma:0.001,weight:1.,source:i%6,pixel:i,heldout:i%12==11}}).collect()}
+    Sample{depth_camera:None,point:add([0.5;3],scale(normal,0.27)),normal,area:4.*std::f64::consts::PI*0.27f64.powi(2)/192.,sigma:0.001,weight:1.,source:i%6,pixel:i,heldout:i%12==11}}).collect()}
 
 #[test]
 fn actual_adaptive_partition_has_shared_faces_and_preserves_the_full_cube()->Result<()>{

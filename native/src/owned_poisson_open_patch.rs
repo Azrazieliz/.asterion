@@ -639,7 +639,7 @@ mod tests{
     #[test]
     fn actual_distinct_fitting_view_adjusts_the_primary_depth_but_not_to_unrelated_geometry(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
-        let sample=|point|Sample{point,pixel:0,source:1,heldout:false,normal:[0.,0.,-1.],area:0.01,sigma:0.01,weight:1.};
+        let sample=|point|Sample{point,depth_camera:None,pixel:0,source:1,heldout:false,normal:[0.,0.,-1.],area:0.01,sigma:0.01,weight:1.};
         let primary=sample([0.2,0.2,0.5]);let observed=sample([0.2,0.2,0.51]);
         let different=sample([0.2,0.2,0.7]);
         let make=|row|FitView{projection:[[100.,0.,0.,-20.],[0.,100.,0.,-20.],[0.,0.,1.,0.]],
@@ -654,7 +654,7 @@ mod tests{
     #[test]
     fn actual_thin_native_surface_has_no_closed_back_and_requires_independent_first_hits(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
-        let sample=|point,pixel,source,heldout|Sample{point,pixel,source,heldout,normal:[0.,0.,-1.],area:0.01,sigma:0.01,weight:1.};
+        let sample=|point,pixel,source,heldout|Sample{point,depth_camera:None,pixel,source,heldout,normal:[0.,0.,-1.],area:0.01,sigma:0.01,weight:1.};
         let mut evidence=Evidence{samples:vec![
             sample([0.2,0.2,0.5],0,0,false),sample([0.4,0.2,0.5],1,0,false),
             sample([0.2,0.4,0.5],3,0,false),sample([0.4,0.4,0.5],4,0,false),

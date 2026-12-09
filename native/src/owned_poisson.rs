@@ -44,7 +44,7 @@ fn digest(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().al
     iterations:usize,levels:usize,smoothing:usize,coarse_sweeps:usize,label_bytes:usize,holdout_stride:usize,minimum_fit:usize,minimum_heldout:usize,
     iso:f64,screen:f64,support_scale:f64,resolution_sigma:f64,normal_scale:f64,residual:f64,absolute_residual:f64,
     fit_rms:f64,heldout_rms:f64,min_confidence:f64,min_normal:f64,max_depth_jump:f64,min_depth:f64,min_area:f64,
-    rank:f64,barycentric:f64,free_sigma:f64,maximum_sigma:f64,field_separation:f64,minimum_component_volume:f64,explicit_depth_partition:bool,
+    rank:f64,barycentric:f64,free_sigma:f64,maximum_sigma:f64,field_separation:f64,minimum_component_volume:f64,explicit_depth_partition:bool,closed_heldout_first_hit_sigma:Option<f64>,
 }
 impl Policy{
     fn read(v:&Value)->Result<Self>{let p=Self{
@@ -59,8 +59,10 @@ impl Policy{
         min_confidence:positive(&v["minimumConfidence"])?,min_normal:positive(&v["minimumFacingCosine"])?,max_depth_jump:positive(&v["maximumRelativeDepthJump"])?,min_depth:positive(&v["minimumPositiveDepth"])?,min_area:positive(&v["minimumDoubleArea"])?,
         rank:positive(&v["cameraRankTolerance"])?,barycentric:positive(&v["barycentricTolerance"])?,free_sigma:positive(&v["freeSpaceSigmaMargin"])?,maximum_sigma:positive(&v["maximumNormalizedSigma"])?,
         field_separation:positive(&v["minimumIsovalueSeparation"])?,minimum_component_volume:positive(&v["minimumComponentVolume"])?,
-        explicit_depth_partition:v.get("requireExplicitDepthPartition").map(|v|v.as_bool().ok_or("E_SCOPE: typed original depth partition policy")).transpose()?.unwrap_or(false),};
+        explicit_depth_partition:v.get("requireExplicitDepthPartition").map(|v|v.as_bool().ok_or("E_SCOPE: typed original depth partition policy")).transpose()?.unwrap_or(false),
+        closed_heldout_first_hit_sigma:v.get("maximumClosedHeldoutFirstHitSigma").map(positive).transpose()?,};
         if [p.sources,p.pixels,p.samples,p.components,p.cells,p.nodes,p.tetrahedra,p.nonzeros,p.stencil,p.vertices,p.faces,p.pairs,p.support,p.free_cells,p.balance,p.iterations,p.levels,p.smoothing,p.coarse_sweeps,p.label_bytes,p.minimum_fit].contains(&0)
+            ||p.closed_heldout_first_hit_sigma.is_some()&&(!p.explicit_depth_partition||p.minimum_heldout==0)
             ||p.depth==0||p.depth>20||p.minimum_depth>p.depth||p.holdout_stride<2||p.iso>=1.||p.min_confidence>1.||p.min_normal>1.||p.rank>=1.||p.barycentric>=0.01||p.residual>=1.||p.field_separation>=p.iso{
             return Err("E_TYPE: complete bounded screened Poisson policy".into());}Ok(p)
     }
@@ -72,7 +74,7 @@ impl Policy{
             .and_then(|n|n.checked_add((self.nodes as u64).checked_mul(levels)?.checked_mul(192)?)).and_then(|n|n.checked_add(4<<20)).ok_or_else(||"E_LIMIT: complete screened Poisson workspace".into())
     }
 }
-#[derive(Clone)]struct Sample{point:Point,normal:Point,area:f64,sigma:f64,weight:f64,source:usize,pixel:usize,heldout:bool}
+#[derive(Clone)]struct Sample{point:Point,depth_camera:Option<Point>,normal:Point,area:f64,sigma:f64,weight:f64,source:usize,pixel:usize,heldout:bool}
 #[derive(Clone)]struct Ray{origin:Point,end:Point,source:usize,pixel:usize,heldout:bool}
 struct Evidence{samples:Vec<Sample>,rays:Vec<Ray>,reports:Vec<Value>}
 #[derive(Clone,Copy)]struct Domain{origin:Point,size:f64}
@@ -228,7 +230,7 @@ fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,one_sided_sig
             let direction=sub(local_origin,point);let distance=norm(direction);if distance==0.||!distance.is_finite(){return Err("E_CAMERA: surface at the depth camera center".into());}
             let facing=dot(normal,scale(direction,1./distance));if facing<0.{normal=scale(normal,-1.);}if facing.abs()<p.min_normal{*rejected.entry("grazing-normal-support".into()).or_default()+=1;continue;}
             if used_asymmetric{asymmetric+=1;}
-            samples.push(Sample{point,normal,area,sigma:uncertainties[i],weight:probabilities[i],source:id,pixel:i,heldout});
+            samples.push(Sample{point,depth_camera:heldout.then_some(origin),normal,area,sigma:uncertainties[i],weight:probabilities[i],source:id,pixel:i,heldout});
             if samples.len()>p.samples{return Err("E_LIMIT: complete oriented source sample set".into());}
         }}
         reports.push(json!({"source":id,"handle":source["handle"],"resourcePin":source["resourcePin"],"sha256":hash,"sourceGroup":group,"frame":frame,"state":state,
@@ -314,6 +316,10 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             let evidence=evidence(&row["depthSources"],sources,domain,&remaining,one_sided,b,c)?;
             for source in array(&row["depthSources"])?{consumed.insert(count(source)?);}
             if evidence.reports[0]["frame"]!=asset["frame"]{return Err("E_FRAME: original depth and native asset frames require an explicit transformation".into());}
+            if !open&&p.closed_heldout_first_hit_sigma.is_some()&&evidence.reports.iter().any(|r|
+                r["resourcePin"]["sha256"]!=r["sha256"]||r["resourcePin"]["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")){
+                return Err("E_EVIDENCE: independent first-hit depth needs exact pinned originals".into());
+            }
             let (mut extracted,details)=if open{
                 if evidence.reports.iter().any(|r|r["resourcePin"]["sha256"]!=r["sha256"]||r["resourcePin"]["revision"].as_str().is_none_or(|v|v.is_empty()||v=="self")){
                     return Err("E_EVIDENCE: open-surface source evidence requires exact pinned original calibrated captures".into());
