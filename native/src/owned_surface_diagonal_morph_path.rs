@@ -202,16 +202,16 @@ fn split(mut control:[Range;7],degree:usize)->([Range;7],[Range;7]){
     }
     (left,right)
 }
-fn prove(mut root:Minors,degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
-    type Cell=(f64,f64,Minors);
-    let cell_bytes=u64::try_from(std::mem::size_of::<Cell>())?.checked_mul(2).ok_or("E_LIMIT: diagonal finite curve frontier")?;
+fn prove<const N:usize>(mut root:[[Range;7];N],degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    type Cell<const N:usize>=(f64,f64,[[Range;7];N]);
+    let cell_bytes=u64::try_from(std::mem::size_of::<Cell<N>>())?.checked_mul(2).ok_or("E_LIMIT: diagonal finite curve frontier")?;
     b.with_live_scope(|b|->Result<usize>{
         b.reserve(cell_bytes.checked_mul(3).ok_or("E_LIMIT: diagonal curve scratch")?)?;
         // DFS retains at most one waiting sibling per representable bisection.
         // Popping does not release its Vec capacity: charge growth only.
         let mut stack=vec![(0f64,1f64,root)];let mut leaves=0usize;
         while let Some((lo,hi,controls))=stack.pop(){
-            b.charge(192,c)?;
+            b.charge(64*u64::try_from(N)?,c)?;
             if controls.iter().any(|a|a[..=degree].iter().all(|v|v.defined&&v.low>0.)||
                 a[..=degree].iter().all(|v|v.defined&&v.high<0.)){
                 leaves=leaves.checked_add(1).ok_or("E_LIMIT: actual diagonal curve proof leaf count")?;
@@ -227,8 +227,8 @@ fn prove(mut root:Minors,degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize
                 b.reserve(cell_bytes.checked_mul(u64::try_from(growth)?).ok_or("E_LIMIT: diagonal curve frontier")?)?;
                 stack.try_reserve_exact(2)?;
             }
-            let mut right=[[ZERO;7];3];
-            for i in 0..3{let (left,z)=split(controls[i],degree);root[i]=left;right[i]=z;}
+            let mut right=[[ZERO;7];N];
+            for i in 0..N{let (left,z)=split(controls[i],degree);root[i]=left;right[i]=z;}
             stack.push((mid,hi,right));stack.push((lo,mid,root));
         }
         Ok(leaves)
@@ -237,10 +237,10 @@ fn prove(mut root:Minors,degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize
 
 /// A vector is proved nonzero when some component hull has one strict
 /// sign in each directed time cell; no endpoint-only normalization bypass.
-pub(super) fn prove_direction(controls:[[Range;3];4],degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+pub(super) fn prove_direction<const N:usize>(controls:[[Range;N];4],degree:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
     if !matches!(degree,1|3){return Err("E_TYPE: actual diagonal direction curve degree".into());}
-    let mut components=[[ZERO;7];3];
-    for axis in 0..3{for k in 0..=degree{components[axis][k]=controls[k][axis];}}
+    let mut components=[[ZERO;7];N];
+    for axis in 0..N{for k in 0..=degree{components[axis][k]=controls[k][axis];}}
     prove(components,degree,b,c)
 }
 

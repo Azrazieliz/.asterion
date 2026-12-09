@@ -1,9 +1,10 @@
 //! Common affine skin effect for independently weighted diagonal corners.
 //! The admitted joints are co-driven siblings. Their distinct bind pivots
 //! may cancel exactly against authored translation controls. A shared
-//! translation-only ancestor chain cannot collapse the common linear map.
+//! ancestor chain cannot collapse the common linear map if all of its
+//! actual local TRS paths remain invertible.
 use super::morph_path::{compare_reopened,Track};
-use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,Result};
+use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::Value;
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_diagonal_relative_skin.rs"]mod relative;
@@ -64,34 +65,98 @@ fn actual_palette(part:&Value,quad:[usize;4],b:&mut Budget,c:&AtomicBool)->Resul
 enum Rig<'a>{Native(&'a Value),Decoded{native:&'a Value,glb:&'a Value,ids:&'a [Value],inverses:&'a [Value]}}
 struct Joint<'a>{parent:Option<usize>,inverse:Option<Matrix>,translation:Vec3,scale:Vec3,rotation:[f64;4],path:Option<Track<'a>>}
 
-fn native_path<'a>(asset:&'a Value,id:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Track<'a>>>{
+type Paths<'a>=[Option<Track<'a>>;3];
+fn path_index(path:&Value,support:bool)->Option<(usize,usize)>{
+    match path.as_str()?{
+        "translation"=>Some((0,3)),
+        "scale" if !support=>Some((1,3)),
+        "rotation" if !support=>Some((2,4)),
+        _=>None,
+    }
+}
+fn native_paths<'a>(asset:&'a Value,id:&Value,support:bool,b:&mut Budget,c:&AtomicBool)->Result<Paths<'a>>{
     let timeline=&asset["timeline"];
-    if timeline["channels"].is_null(){return Ok(None);}
-    let mut found=None;
+    let mut found=[None,None,None];
+    if timeline["channels"].is_null(){return Ok(found);}
     for row in rows(&timeline["channels"])?{
         b.charge(24,c)?;
         if row["target"]["kind"]!="joint"||row["target"]["id"]!=*id{continue;}
-        if row["path"]!="translation"||found.is_some(){
-            return Err("E_SCOPE: common-affine diagonal skin needs a translation-only co-driven hierarchy".into());
-        }
-        found=Some(Track::read(row,row.get("times").unwrap_or(&timeline["times"]),true,3,b,c)?);
+        let (slot,width)=path_index(&row["path"],support)
+            .ok_or("E_SCOPE: actual diagonal support joints need translation-only motion")?;
+        if found[slot].is_some(){return Err("E_BINDING: duplicate actual diagonal joint property".into());}
+        found[slot]=Some(Track::read(row,row.get("times").unwrap_or(&timeline["times"]),true,width,b,c)?);
     }
     Ok(found)
 }
-fn actual_path<'a>(glb:&'a Value,node:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Track<'a>>>{
-    if glb["animations"].is_null(){return Ok(None);}
-    let mut found=None;
+fn actual_paths<'a>(glb:&'a Value,node:usize,support:bool,b:&mut Budget,c:&AtomicBool)->Result<Paths<'a>>{
+    let mut found=[None,None,None];
+    if glb["animations"].is_null(){return Ok(found);}
     for animation in rows(&glb["animations"])?{
         for row in rows(&animation["channels"])?{
             b.charge(24,c)?;
             if row["target"]["node"].as_u64()!=Some(u64::try_from(node)?){continue;}
-            if row["target"]["path"]!="translation"||found.is_some(){
-                return Err("E_EXPORT: actual common-affine diagonal hierarchy has another animated property".into());
-            }
-            found=Some(Track::read(row,&row["times"],false,3,b,c)?);
+            let (slot,width)=path_index(&row["target"]["path"],support)
+                .ok_or("E_EXPORT: actual diagonal joint hierarchy has an unsupported animated property")?;
+            if found[slot].is_some(){return Err("E_EXPORT: duplicate actual protected diagonal joint property".into());}
+            found[slot]=Some(Track::read(row,&row["times"],false,width,b,c)?);
         }
     }
     Ok(found)
+}
+fn control<const N:usize>(path:&Track<'_>,k:usize,slot:usize)->Result<[Range;N]>{
+    let row=path.sample(k,slot)?;
+    let mut result=[Range::exact(0.);N];
+    for (out,value) in result.iter_mut().zip(row){*out=Range::exact(finite(value)?);}
+    Ok(result)
+}
+fn cubic<const N:usize>(path:&Track<'_>,k:usize,a:[Range;N],z:[Range;N])->Result<[[Range;N];4]>{
+    let dt=path.time(k+1)?.sub(path.time(k)?).div(Range::exact(3.));
+    let out=control::<N>(path,k,2)?;let incoming=control::<N>(path,k+1,0)?;
+    let x=std::array::from_fn(|i|a[i].add(out[i].mul(dt)));
+    let y=std::array::from_fn(|i|z[i].sub(incoming[i].mul(dt)));
+    Ok([a,x,y,z])
+}
+fn certify_common_ancestor(scale:Option<&Track<'_>>,rotation:Option<&Track<'_>>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use super::morph_path::prove_direction;
+    if let Some(scale)=scale{
+        let slot=scale.value_slot();let mut a=control::<3>(scale,0,slot)?;
+        for k in 0..scale.clock.len(){
+            b.charge(48,c)?;
+            if a.iter().any(|v|!v.defined||v.low<=0.){
+                return Err("E_UNIDENTIFIED: actual common diagonal ancestor scale is not positive at a key".into());
+            }
+            if k+1==scale.clock.len(){break;}
+            let z=control::<3>(scale,k+1,slot)?;
+            if scale.mode=="CUBICSPLINE"{
+                let controls=cubic(scale,k,a,z)?;
+                // Strictly positive endpoint values and no intervening zero
+                // prove positivity continuously on each separate scale axis.
+                for axis in 0..3{prove_direction(controls.map(|row|[row[axis]]),3,b,c)?;}
+            }
+            a=z;
+        }
+    }
+    if let Some(rotation)=rotation{
+        let slot=rotation.value_slot();let mut a=control::<4>(rotation,0,slot)?;
+        for k in 0..rotation.clock.len(){
+            b.charge(64,c)?;
+            if a.iter().all(|v|v.low==0.){
+                return Err("E_UNIDENTIFIED: actual common diagonal ancestor quaternion vanishes at a key".into());
+            }
+            if k+1==rotation.clock.len(){break;}
+            let z=control::<4>(rotation,k+1,slot)?;
+            if rotation.mode=="CUBICSPLINE"{
+                // glTF CUBICSPLINE normalizes the four-component Hermite
+                // curve, not the controls independently. Prove that the
+                // actual pre-normalized quaternion never vanishes.
+                prove_direction(cubic(rotation,k,a,z)?,3,b,c)?;
+            }
+            // STEP uses the checked key; LINEAR quaternion interpolation
+            // follows the shortest unit arc and cannot pass through zero.
+            a=z;
+        }
+    }
+    Ok(())
 }
 fn matrix(value:&Value,flat:bool)->Result<Matrix>{
     let mut m=[[0.;4];4];
@@ -114,8 +179,8 @@ impl<'a> Rig<'a>{
         if original["id"].as_str().is_none_or(|id|id.is_empty()){return Err("E_BINDING: actual stable diagonal joint identity".into());}
         let parent=if original["parent"].is_null(){None}else{Some(count(&original["parent"])?)};
         if parent.is_some_and(|p|p>=index){return Err("E_BINDING: actual topologically ordered diagonal skin hierarchy".into());}
-        let original_path=native_path(asset,&original["id"],b,c)?;
-        let (row,inverse,path)=match self{
+        let original_path=native_paths(asset,&original["id"],bind,b,c)?;
+        let (row,inverse,paths)=match self{
             Self::Native(_)=>{
                 if !asset["matrixConvention"].is_null()&&asset["matrixConvention"]!="row-major"{
                     return Err("E_BINDING: actual native diagonal skin matrix convention".into());
@@ -143,8 +208,8 @@ impl<'a> Rig<'a>{
                 if actual_parent!=parent.map(|i|count(&ids[i])).transpose()?{
                     return Err("E_EXPORT: actual decoded diagonal joint parent changed".into());
                 }
-                let path=actual_path(glb,node,b,c)?;
-                compare_reopened(original_path.as_ref(),path.as_ref(),b,c)?;
+                let path=actual_paths(glb,node,bind,b,c)?;
+                for (native,reopened) in original_path.iter().zip(&path){compare_reopened(native.as_ref(),reopened.as_ref(),b,c)?;}
                 (row,if bind{Some(matrix(inverses.get(index).ok_or("E_EXPORT: actual diagonal joint inverse bind")?,true)?)}else{None},path)
             }
         };
@@ -153,6 +218,8 @@ impl<'a> Rig<'a>{
             bind&&([rotation[0],rotation[1],rotation[2]]!=[0.,0.,0.]||rotation[3].abs()!=1.){
             return Err("E_SCOPE: exact common-affine support needs identity sibling rotation and positive fixed local scale".into());
         }
+        let [path,scale_track,rotation_track]=paths;
+        certify_common_ancestor(scale_track.as_ref(),rotation_track.as_ref(),b,c)?;
         Ok(Joint{parent,inverse,translation,scale,rotation,path})
     }
 }
@@ -218,9 +285,8 @@ fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>
     while let Some(id)=parent{
         b.charge(64,c)?;
         let joint=rig.joint(id,false,b,c)?;
-        // A nonzero static quaternion defines a nonsingular rotation,
-        // positive static scale follows from admission. Translation is
-        // the only allowed animated channel on this common chain.
+        // The entire common parent chain factors out of both weighted
+        // surfaces. Each actual local TRS is proved invertible separately.
         if joint.rotation.iter().all(|x|*x==0.){return Err("E_RIG: invalid common diagonal ancestor rotation".into());}
         parent=joint.parent;
     }
@@ -326,6 +392,42 @@ mod fixtures{
         part["weightSets"]["0"][3][1]=json!(0.25);
         glb["nodes"][1]["children"]=json!([2]);
         assert!(reopen(&asset,&glb,&part,quad,&mut b,&c).is_err());
+        glb["nodes"][1]["children"]=json!([2,3]);
+
+        // Both independently weighted siblings inherit this actual rotating,
+        // asynchronously scaling root. These tracks factor out of the
+        // diagonal rather than becoming false mismatched sibling controls.
+        asset["timeline"]["channels"].as_array_mut().unwrap().extend([
+            json!({"target":{"kind":"joint","id":"root"},"path":"rotation","times":[0.,2.],
+                "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]}),
+            json!({"target":{"kind":"joint","id":"root"},"path":"scale","times":[0.,2.],
+                "interpolation":"CUBICSPLINE","samples":[[[0.,0.,0.],[1.,1.,1.],[0.25,0.,0.]],
+                    [[-0.25,0.,0.],[1.,1.,1.],[0.,0.,0.]]]})]);
+        glb["animations"][0]["channels"].as_array_mut().unwrap().extend([
+            json!({"target":{"node":1,"path":"rotation"},"times":[0.,2.],"sampleWidth":4,
+                "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,1.,0.]]}),
+            json!({"target":{"node":1,"path":"scale"},"times":[0.,2.],"sampleWidth":3,
+                "interpolation":"CUBICSPLINE","samples":[[0.,0.,0.],[1.,1.,1.],[0.25,0.,0.],
+                    [-0.25,0.,0.],[1.,1.,1.],[0.,0.,0.]]})]);
+        assert!(native(&asset,&part,quad,&mut b,&c).unwrap());
+        reopen(&asset,&glb,&part,quad,&mut b,&c).unwrap();
+        let mut bad_native=asset.clone();let mut bad_glb=glb.clone();
+        bad_native["timeline"]["channels"][3]["samples"][0][2][0]=json!(-2.);
+        bad_native["timeline"]["channels"][3]["samples"][1][0][0]=json!(2.);
+        bad_glb["animations"][0]["channels"][3]["samples"][2][0]=json!(-2.);
+        bad_glb["animations"][0]["channels"][3]["samples"][3][0]=json!(2.);
+        assert!(native(&bad_native,&part,quad,&mut b,&c).is_err());
+        assert!(reopen(&bad_native,&bad_glb,&part,quad,&mut b,&c).is_err());
+        bad_native=asset.clone();bad_glb=glb.clone();
+        bad_native["timeline"]["channels"][2]["interpolation"]=json!("CUBICSPLINE");
+        bad_native["timeline"]["channels"][2]["samples"]=json!([[[0.,0.,0.,0.],[0.,0.,0.,1.],[0.,0.,0.,-2.]],
+            [[0.,0.,0.,2.],[0.,0.,0.,1.],[0.,0.,0.,0.]]]);
+        bad_glb["animations"][0]["channels"][2]["interpolation"]=json!("CUBICSPLINE");
+        bad_glb["animations"][0]["channels"][2]["samples"]=json!([[0.,0.,0.,0.],[0.,0.,0.,1.],[0.,0.,0.,-2.],
+            [0.,0.,0.,2.],[0.,0.,0.,1.],[0.,0.,0.,0.]]);
+        assert!(native(&bad_native,&part,quad,&mut b,&c).is_err());
+        assert!(reopen(&bad_native,&bad_glb,&part,quad,&mut b,&c).is_err());
+
 
         asset["timeline"]["channels"][1]["samples"][0][2][0]=json!(0.5);
         assert!(native(&asset,&part,quad,&mut b,&c).is_err());
