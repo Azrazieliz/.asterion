@@ -1,4 +1,4 @@
-//! Fit a proper rigid motion from signed registered Character patch anchors.
+//! Fit a proper rigid or calibrated positive-similarity motion on original Character anchors.
 //! Held-out originals never contribute to the rotation normal matrix.
 use super::{count,norm,positive,Budget,Result,Value};
 use serde_json::json;
@@ -6,14 +6,14 @@ use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 type Point=[f64;3];
 
 #[derive(Clone,Copy)]
-struct Transform{rotation:[Point;3],translation:Point,angle:f64,eigen_gap:f64}
+struct Transform{rotation:[Point;3],translation:Point,scale:f64,angle:f64,eigen_gap:f64}
 impl Transform{
     fn apply(self,p:Point)->Point{
-        std::array::from_fn(|i|(0..3).map(|j|self.rotation[i][j]*p[j]).sum::<f64>()+self.translation[i])
+        std::array::from_fn(|i|self.scale*(0..3).map(|j|self.rotation[i][j]*p[j]).sum::<f64>()+self.translation[i])
     }
 }
 
-fn fit(source:&[Point],target:&[Point],anchors:&[usize],maximum:usize,epsilon:f64,separation:f64,b:&mut Budget,c:&AtomicBool)
+fn fit(source:&[Point],target:&[Point],anchors:&[usize],maximum:usize,epsilon:f64,separation:f64,similarity:bool,b:&mut Budget,c:&AtomicBool)
     ->Result<Option<Transform>>{
     if anchors.len()<3{return Ok(None);}
     let mut origin=[0.;3];let mut destination=[0.;3];
@@ -78,10 +78,36 @@ fn fit(source:&[Point],target:&[Point],anchors:&[usize],maximum:usize,epsilon:f6
         [2.*(x*y+z*w),1.-2.*(x*x+z*z),2.*(y*z-x*w)],
         [2.*(x*z-y*w),2.*(y*z+x*w),1.-2.*(x*x+y*y)],
     ];
-    let translation=std::array::from_fn(|i|destination[i]-(0..3).map(|j|rotation[i][j]*origin[j]).sum::<f64>());
+    let scale=if similarity{
+        // Rotate first, then take the covariance/variance ratio on the
+        // original fit anchors only. Per-bank normalization keeps the
+        // sums well conditioned without deriving scale from the checks.
+        let mut source_scale=0f64;let mut target_scale=0f64;
+        for &i in anchors{
+            b.charge(32,c)?;
+            for k in 0..3{
+                source_scale=source_scale.max((source[i][k]-origin[k]).abs());
+                target_scale=target_scale.max((target[i][k]-destination[k]).abs());
+            }
+        }
+        if !source_scale.is_finite()||!target_scale.is_finite()||source_scale==0.||target_scale==0.{return Ok(None);}
+        let mut dot=0.;let mut variance=0.;
+        for &i in anchors{
+            b.charge(96,c)?;
+            let a:[f64;3]=std::array::from_fn(|k|(source[i][k]-origin[k])/source_scale);
+            let z:[f64;3]=std::array::from_fn(|k|(target[i][k]-destination[k])/target_scale);
+            for k in 0..3{
+                variance+=a[k]*a[k]/n;
+                dot+=z[k]*(0..3).map(|j|rotation[k][j]*a[j]).sum::<f64>()/n;
+            }
+        }
+        (dot/variance)*(target_scale/source_scale)
+    }else{1.};
+    if !scale.is_finite()||scale<=0.{return Ok(None);}
+    let translation=std::array::from_fn(|i|destination[i]-scale*(0..3).map(|j|rotation[i][j]*origin[j]).sum::<f64>());
     let angle=2.*libm::atan2(x.hypot(y).hypot(z),w.abs());
     if translation.iter().any(|v|!v.is_finite())||!angle.is_finite(){return Ok(None);}
-    Ok(Some(Transform{rotation,translation,angle,eigen_gap:gap}))
+    Ok(Some(Transform{rotation,translation,scale,angle,eigen_gap:gap}))
 }
 
 pub(super) fn independent_sources<'a>(records:impl ExactSizeIterator<Item=&'a Value>,b:&mut Budget,c:&AtomicBool)->Result<usize>{
@@ -119,9 +145,16 @@ pub(super) fn independent_sources<'a>(records:impl ExactSizeIterator<Item=&'a Va
 
 pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&[bool],checks:&BTreeMap<usize,(Point,&str)>,independent_captures:usize,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
-    if policy["schema"]!="asterion.character-proper-rigid-differential-registration/1"{
-        return Err("E_SCOPE: separately signed proper rigid differential registration".into());
-    }
+    let similarity=match policy["schema"].as_str(){
+        Some("asterion.character-proper-rigid-differential-registration/1")=>false,
+        Some("asterion.character-positive-similarity-differential-registration/1")=>true,
+        _=>return Err("E_SCOPE: separately signed proper metric differential registration".into()),
+    };
+    let scale_band=if similarity{
+        let a=positive(policy,"minimumIsotropicScale")?;let z=positive(policy,"maximumIsotropicScale")?;
+        if a>z{return Err("E_SCOPE: ordered calibrated metric scale band".into());}
+        a..=z
+    }else{1.0..=1.0};
     let maximum=count(policy,"maximumJacobiRotations")?;
     let epsilon=positive(policy,"normalizedEigenTolerance")?;
     let separation=positive(policy,"minimumNormalizedEigenGap")?;
@@ -138,15 +171,23 @@ pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&
     if checks.len()<count(policy,"minimumIndependentAlignmentChecks")?||independent_captures<capture_floor{return Ok(None);}
     b.reserve(u64::try_from(reference.len())?.checked_mul(8).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: original metric registration")?)?;
     let anchors=outer.iter().enumerate().filter_map(|(i,&is_outer)|is_outer.then_some(i)).collect::<Vec<_>>();
-    let Some(model)=fit(reference,target,&anchors,maximum,epsilon,separation,b,c)?else{return Ok(None);};
-    if model.angle>maximum_angle||norm(model.translation)>maximum_translation{return Ok(None);}
+    let Some(model)=fit(reference,target,&anchors,maximum,epsilon,separation,similarity,b,c)?else{return Ok(None);};
+    if !scale_band.contains(&model.scale)||model.angle>maximum_angle||norm(model.translation)>maximum_translation{return Ok(None);}
+    use crate::owned_mechanics::interval::Range;
+    b.charge(256,c)?;
+    let [x,y,z]=model.rotation.map(|row|row.map(Range::exact));
+    let determinant=x[0].mul(y[1].mul(z[2]).sub(y[2].mul(z[1])))
+        .sub(x[1].mul(y[0].mul(z[2]).sub(y[2].mul(z[0]))))
+        .add(x[2].mul(y[0].mul(z[1]).sub(y[1].mul(z[0]))));
+    if !determinant.defined||determinant.low<=0.{return Ok(None);}
     let error=|source:Point,observed:Point,b:&mut Budget|->Result<Option<f64>>{
         use crate::owned_mechanics::interval::{Range,sqrt_range};
         let r=Range::exact;let mut sum=r(0.);
         for i in 0..3{
             b.charge(64,c)?;
-            let mut predicted=r(model.translation[i]);
-            for (a,&x) in source.iter().enumerate(){predicted=predicted.add(r(model.rotation[i][a]).mul(r(x)));}
+            let mut rotated=r(0.);
+            for (a,&x) in source.iter().enumerate(){rotated=rotated.add(r(model.rotation[i][a]).mul(r(x)));}
+            let predicted=r(model.translation[i]).add(r(model.scale).mul(rotated));
             sum=sum.add(predicted.sub(r(observed[i])).square());
         }
         let length=sqrt_range(sum,b,c)?;
@@ -163,12 +204,24 @@ pub(super) fn align(policy:&Value,reference:&mut [Point],target:&[Point],outer:&
         if e>check_limit{return Ok(None);}
         heldout_error=heldout_error.max(e);
     }
-    for point in reference{
-        b.charge(64,c)?;
-        *point=model.apply(*point);
-        if point.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: proper rigid reference transport".into());}
-    }
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(reference.len())?.checked_mul(std::mem::size_of::<Point>()as u64)
+            .ok_or("E_LIMIT: independently verified patch registration staging")?)?;
+        let mut staged=Vec::new();staged.try_reserve_exact(reference.len())?;
+        for point in reference.iter(){
+            b.charge(64,c)?;
+            let transformed=model.apply(*point);
+            if transformed.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: proper metric reference transport".into());}
+            staged.push(transformed);
+        }
+        b.charge(u64::try_from(reference.len())?,c)?;
+        reference.copy_from_slice(&staged);
+        Ok(())
+    })?;
     Ok(Some(json!({"rotation":model.rotation,"translationMetres":model.translation,"rotationRadians":model.angle,
+        "model":if similarity{"positive-isotropic-metric-similarity"}else{"proper-rigid"},
+        "isotropicScale":model.scale,"rotationDeterminantLowerBound":determinant.low,
+        "orientationPreservedByIndependentDeterminantAndPositiveScale":true,
         "normalizedFitEigenGap":model.eigen_gap,"fitMaximumErrorMetres":fit_error,"heldoutMaximumErrorMetres":heldout_error,
         "fitBoundaryAnchors":anchors.len(),"independentAlignmentChecks":checks.len(),
         "distinctHeldoutCaptureGroups":independent_captures,"heldoutUsedForFitting":false})))

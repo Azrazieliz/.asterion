@@ -455,10 +455,22 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     }else{None};
     let source_weights=geometry_operator.as_ref().and_then(|v|v.1.as_deref());
     let geometry_operator=geometry_operator.as_ref().map_or(adjacency.as_slice(),|v|v.0.as_slice());
-    let rigid_registration=if let (Some(prior),Some(model))=(&mut prior,policy["shapeReference"].get("rigidAlignment").filter(|v|!v.is_null())){
+    let scope=&policy["shapeReference"];
+    let rigid_model=scope.get("rigidAlignment").filter(|v|!v.is_null());
+    let metric_model=scope.get("metricAlignment").filter(|v|!v.is_null());
+    if rigid_model.is_some()&&metric_model.is_some(){
+        return Err("E_SCOPE: one signed differential registration model per retained patch".into());
+    }
+    for (model,schema) in [(rigid_model,"asterion.character-proper-rigid-differential-registration/1"),
+        (metric_model,"asterion.character-positive-similarity-differential-registration/1")]{
+        if model.is_some_and(|m|m["schema"]!=schema){return Err("E_SCOPE: exact signed Character registration field/model pairing".into());}
+    }
+    let differential_registration=if let (Some(prior),Some(model))=(&mut prior,rigid_model.or(metric_model)){
         let original_capture_groups=registration::independent_sources(check.keys().map(|&i|&vertices[i]),b,c)?;
         let result=b.with_live_scope(|b|registration::align(model,&mut prior.positions,&positions,&outer,&check,original_capture_groups,b,c))?;
-        let Some(receipt)=result else{return Ok(pending("proper-rigid-reference-alignment-not-supported-by-originals",Value::Null));};
+        let Some(receipt)=result else{return Ok(pending(if metric_model.is_some(){
+            "positive-metric-reference-alignment-not-supported-by-originals"
+        }else{"proper-rigid-reference-alignment-not-supported-by-originals"},Value::Null));};
         let held=crate::native_program::value_bytes(&receipt,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(held)?;receipt
     }else{Value::Null};
@@ -616,7 +628,8 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
             "originalSha256":prior.source["sourceMediaSha256"],"revision":prior.source["acquisitionRevision"],
             "registeredReferenceStateSha256":prior.source["registeredStateSha256"],
             "maximumActualCorrectionMetres":worst_correction,"heldoutUsedForFitting":false,"targetInteriorInferred":true,
-            "properRigidAlignment":rigid_registration});
+            "properRigidAlignment":if rigid_model.is_some(){&differential_registration}else{&Value::Null},
+            "positiveMetricSimilarityAlignment":if metric_model.is_some(){&differential_registration}else{&Value::Null}});
     }
     out["representation"]["hiddenTexture"]=hidden_texture;
     out["representation"]["hiddenTexturePreview"]=hidden_texture_preview;
@@ -843,6 +856,27 @@ mod tests{
         assert_eq!(accepted["state"],"inferred-supported-candidate");
         assert_eq!(accepted["representation"]["vertices"][3][2],1.25);
         assert_eq!(accepted["representation"]["directlyMeasuredOrAnchored"][3],false);
+        let mut scaled=input.clone();
+        for (i,(_,_,point)) in original.iter().enumerate(){
+            scaled["vertices"][i]["position"]=json!([point[0]*1.125+0.25,point[1]*1.125-0.125,point[2]*1.125]);
+        }
+        let mut metric_policy=policy.clone();
+        metric_policy["shapeReference"]["metricAlignment"]=json!({
+            "schema":"asterion.character-positive-similarity-differential-registration/1",
+            "minimumIsotropicScale":1.05,"maximumIsotropicScale":1.2,"maximumRotationRadians":0.1,
+            "maximumTranslationMetres":0.5,"maximumFitErrorMetres":1e-8,"maximumHeldoutErrorMetres":1e-8,
+            "maximumJacobiRotations":96,"normalizedEigenTolerance":1e-12,"minimumNormalizedEigenGap":0.001,
+            "minimumIndependentAlignmentChecks":1,"minimumIndependentAlignmentCaptures":1});
+        let registered=complete(&scaled,&metric_policy,&mut b,&c).unwrap();
+        assert_eq!(registered["state"],"inferred-supported-candidate");
+        let receipt=&registered["shapeReferenceVerification"]["positiveMetricSimilarityAlignment"];
+        assert!((receipt["isotropicScale"].as_f64().unwrap()-1.125).abs()<1e-8);
+        assert_eq!(receipt["heldoutUsedForFitting"],false);
+        assert_eq!(registered["representation"]["directlyMeasuredOrAnchored"][3],false);
+        assert!((registered["representation"]["vertices"][3][2].as_f64().unwrap()-1.40625).abs()<1e-8);
+        scaled["vertices"][3]["position"][2]=json!(1.5);
+        assert_eq!(complete(&scaled,&metric_policy,&mut b,&c).unwrap()["reason"],
+            "positive-metric-reference-alignment-not-supported-by-originals");
         input["vertices"][3]["position"][2]=json!(1.5);
         assert_eq!(complete(&input,&policy,&mut b,&c).unwrap()["reason"],"independent-surface-geometry-disagrees");
         input["shapeReference"]["captureLineage"]=json!(["check"]);

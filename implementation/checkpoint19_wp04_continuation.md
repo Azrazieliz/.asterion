@@ -4903,3 +4903,14 @@ continuous linear surfaces retain the independent normal proof.
 Only adjacent authored frames are duplicated during verification.
 Mixed authorities on one component still fail. Future source fixtures
 cover step vs. continuous parity, changed original geometry, and overlap.
+
+K01 may now enroll a separately granted same-form positive-similarity
+registration for an existing metric differential reference. The native
+fit estimates a proper orientation and observed isotropic scale from
+fit anchors alone, independently proves positive determinant and
+checks the physically signed scale band and original held-out fit.
+Transformed positions are staged before replacement. The reconstructed
+target interior remains inferred and no canonical identity is mutated.
+The source fixture checks a scale change on an actual retained bulge
+and rejects a contradictory independently observed interior; no
+general unregistered topology or arbitrary deformation is inferred.
