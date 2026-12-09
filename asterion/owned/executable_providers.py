@@ -777,7 +777,7 @@ class ExecutableNativeConstructor:
                             "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel"},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["mechanical_fluid"],
-                                ["channel","times","trajectory","periodic","coordinates","bindings","initial","collisionGeometry","collidingNativeSurface"],
+                                ["channel","times","trajectory","periodic","coordinates","bindings","initial","collisionGeometry","collidingNativeSurface","clippedForceWindows"],
                                 ["state","initial","frames","converged","conservation"])})
                         native_entries["spatial_action_schedule"]=prefix+"schedule-spatial-actions"
                         codecs.append({"operation":native_entries["spatial_action_schedule"],"program":{**spatial["mechanics"],

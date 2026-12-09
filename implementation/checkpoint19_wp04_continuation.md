@@ -5058,3 +5058,16 @@ replay. Complete-stage candidates are distinct from the ordinary dense
 Newton checkpoint and cannot be restored under a changed phase input.
 The authored future bootstrap test rejects deliberately substituted
 initial coordinates. No intermediate candidate constitutes acceptance.
+
+E04 now consumes compatible clipped K06 constant horizontal force
+laws in both direct and journaled conserved-liquid production. The
+pinned receiver-scoped field and exact interval go to the native
+solver. A file-owned route admits the pin, driver, native coordinate,
+force limit and effective mass; fixed-world acceleration enters the
+actual finite-volume source and independent momentum/energy checks.
+The retained per-interval evidence distinguishes force, effective
+mass and actual acceleration. Scope is one-way fixed-grid forcing,
+not moving-body reaction, nonconstant fluid loads or inferred mass.
+The future source fixture covers actual flow divergence and direct/
+resumed equivalence, changed law on restart, foreign pin, and
+rejection of time-dependent substitutions. Nothing was run.

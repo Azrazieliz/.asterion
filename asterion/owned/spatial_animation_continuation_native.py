@@ -1,7 +1,7 @@
 """Advance bounded native E04 mechanics and raster work through authenticated stages."""
 from __future__ import annotations
 
-from ..knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
+from ..knowledge_providers import (At, Both, C, Call, Concat, Either, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
     Require, T, V, Z)
 from .contracts import OwnedFault
 from .production_native import native_invocation, native_result
@@ -136,7 +136,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             L([("setup",Merge(base,R(eventRequirements=Call("motion.schedule-events",G(base,"/motion"),G(base,"/eventRequirements",C(None)))))),
                ("admitted",Call("motion.validate",G(base,"/scene"),
                 Call("spatial.action.bind-plan",G(base,"/motion"),G(base,"/eventRequirements",C(None))))),
-               ("ready",T(G(V("admitted"),"/periodic"),
+               ("ready",T(Either(G(V("admitted"),"/periodic"),Both(
+                    Q("ne",G(V("admitted"),"/liquidChannel",C(None)),C(None)),Q("gt",Len(G(base,"/observations")),C(0)))),
                     Call("motion.prepare-solve",G(base,"/scene"),V("admitted"),G(base,"/observations")),
                     Call("motion.prepare-receiver",G(base,"/scene"),V("admitted"),G(base,"/observations"))))],
               T(Q("ne",G(V("admitted"),"/liquidChannel",C(None)),C(None)),

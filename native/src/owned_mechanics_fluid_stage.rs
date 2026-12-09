@@ -53,6 +53,16 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         return Err("E_CLOCK: native liquid window cannot skip or duplicate an actual key".into());
     }
     old.push(super::super::copy(&end,b,c)?);
+    let win_drive=win["clippedForceEvidence"].take();
+    if before["clippedForceEvidence"].is_null()!=win_drive.is_null(){return Err("E_BINDING: resumed clipped-force liquid coverage changed".into());}
+    if !win_drive.is_null(){
+        let next=array(&win_drive)?;
+        if next.len()!=1||next[0]["start"]!=win["exactSourceClock"][0]||next[0]["end"]!=end{
+            return Err("E_CLOCK: resumed clipped force must cover the real fluid interval".into());
+        }
+        before["clippedForceEvidence"].as_array_mut().filter(|rows|rows.len()==step)
+            .ok_or("E_BINDING: complete prior clipped-force liquid coverage")?.push(super::super::copy(&next[0],b,c)?);
+    }
     let material=&mut before["dyeMaterialChannels"];let current=&mut win["dyeMaterialChannels"];
     if material.is_null()!=current.is_null(){return Err("E_BINDING: native liquid material channel presence changed".into());}
     if !current.is_null(){
@@ -190,6 +200,8 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         !source["channel"]["grid"].is_null()&&array(&source["channel"]["grid"]["accelerationAcrossMetresPerSecondSquared"])?.len()+1!=times.len(){
         return Err("E_SCOPE: original authored nonperiodic liquid clock and complete source forcing".into());
     }
+    let clipped=if source["clippedForceWindows"].is_null(){&[][..]}else{array(&source["clippedForceWindows"])?};
+    if !clipped.is_empty()&&clipped.len()+1!=times.len(){return Err("E_CLOCK: complete original clipped-force liquid schedule".into());}
     let plan=super::super::integration::journal_digest(program,source,b,c)?;
     let axes=if source["channel"]["grid"].is_null(){1}else{2};
     let (step,used)=if prior.is_null(){(0,0)}else{
@@ -202,7 +214,10 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
             prior["conservation"]["discardedWarmVerifiedSubsteps"]!=0||
             prior["conservation"]["exactSourceClock"].as_array().is_none_or(|v|v.as_slice()!=&times[..=step])||
             prior["conservation"]["frames"].as_array().is_none_or(|v|v.len()!=step)||
-            prior["conservation"]["frames"][step-1]["time"]!=prior["clock"]{
+            prior["conservation"]["frames"][step-1]["time"]!=prior["clock"]||
+            if clipped.is_empty(){!prior["conservation"]["clippedForceEvidence"].is_null()}else{
+                prior["conservation"]["clippedForceEvidence"].as_array().is_none_or(|rows|rows.len()!=step)
+            }{
             return Err("E_BINDING: stale or incomplete original native liquid checkpoint".into());
         }
         momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
@@ -220,6 +235,9 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         actual["channel"]["accelerationMetresPerSecondSquared"]=json!([source["channel"]["accelerationMetresPerSecondSquared"][step]]);
         if !actual["channel"]["grid"].is_null(){
             actual["channel"]["grid"]["accelerationAcrossMetresPerSecondSquared"]=json!([source["channel"]["grid"]["accelerationAcrossMetresPerSecondSquared"][step]]);
+        }
+        if let Some(window)=clipped.get(step){
+            actual["clippedForceWindows"]=Value::Array(vec![super::super::copy(window,b,c)?]);
         }
         crest::slice_for_stage(&mut actual,step)?;
         if step!=0{
@@ -332,6 +350,37 @@ mod future_source_window_fixtures{
         assert!(real(&momentum["bodyDriveImpulsePerDensity"][0][0]).unwrap()>0.);
         let mut changed=restart;changed["source"]["channel"]["accelerationMetresPerSecondSquared"][1]=json!(0.4);
         assert!(run(&changed,&c).is_err());
+
+        // A pinned K06 force expressed in N is not an alias for the
+        // displacement coordinate: it contributes actual body impulse.
+        let pin=json!({"namespace":"urn:K06:water-work","revision":"owner-revision","object":"native-profile"});
+        let mut signed=program.clone();
+        signed["fluid"]["clippedForcePolicy"]=json!({"schema":"asterion.native-liquid-clipped-constant-force/1",
+            "routes":[{"source":pin,"driver":"pump","coordinate":0,"effectiveMassKg":2.,"maximumAbsoluteForceNewtons":1.}]});
+        let mut driven=source.clone();
+        driven["clippedForceWindows"]=json!((0..2).map(|i|json!({
+            "clock":{"start":times[i],"end":times[i+1],"units":"s"},
+            "forces":[{"source":pin,"driver":"pump","coordinate":0,"forceUnit":"N",
+                "expression":{"op":"constant","value":0.5}}]})).collect::<Vec<_>>());
+        let driven_whole=animate(&signed,&driven,&mut make_budget(),&c).unwrap();
+        let expected=driven_whole["conservation"]["clippedForceEvidence"].clone();
+        assert_eq!(expected[0]["effectiveAlongAcrossAcceleration"],json!([0.25,0.]));
+        assert_eq!(expected[1]["effectiveAlongAcrossAcceleration"],json!([0.45,0.]));
+        assert_ne!(driven_whole["conservation"]["frames"],whole["conservation"]["frames"]);
+        let first_drive=stage(&signed,&json!({"source":driven,"frontier":null}),&mut make_budget(),&c).unwrap();
+        let resume=json!({"source":driven,"frontier":first_drive["frontier"]});
+        let completed=stage(&signed,&resume,&mut make_budget(),&c).unwrap();
+        assert_eq!(completed["conservation"]["clippedForceEvidence"],expected);
+        assert_eq!(completed["frame"],driven_whole["frames"][1]);
+        let mut substitute=resume.clone();
+        substitute["source"]["clippedForceWindows"][1]["forces"][0]["expression"]["value"]=json!(0.75);
+        assert!(stage(&signed,&substitute,&mut make_budget(),&c).unwrap_err().to_string().contains("stale"));
+        let mut unrelated=driven.clone();
+        unrelated["clippedForceWindows"][0]["forces"][0]["source"]["revision"]=json!("other");
+        assert!(animate(&signed,&unrelated,&mut make_budget(),&c).unwrap_err().to_string().contains("unadmitted pinned"));
+        let mut changing=driven.clone();
+        changing["clippedForceWindows"][0]["forces"][0]["expression"]=json!({"op":"time"});
+        assert!(animate(&signed,&changing,&mut make_budget(),&c).unwrap_err().to_string().contains("entire interval"));
 
         let mut periodic=source.clone();
         periodic["periodic"]=json!(true);

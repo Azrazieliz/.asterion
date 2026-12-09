@@ -372,12 +372,37 @@ def realization_functions(namespace,plan,entries):
     functions["motion.flatten-solver-frames"] = function(["frames"],fold(var("frames"),"frame",const([]),
         concat(var("acc"),branch(compare("eq",get(var("frame"),"/segmentFrames",None),const(None)),
             array(var("frame")),get(var("frame"),"/segmentFrames")))))
+    # Send the actual pinned, retargeted force laws, never caller- or
+    # endpoint-sampled values. motion.step-definition has already run
+    # motion.combine-fields, including the receiver/q digest and unit checks.
+    liquid_field=var("liquidField")
+    liquid_indices=get(liquid_field,"/coordinateBinding/indices")
+    liquid_window=record(clock=get(var("definition"),"/clock"),forces=flat(map_(
+        get(var("definition"),"/controlReceipts"),"control",bind([
+            ("controlResult",require(and_(
+                compare("eq",get(var("control"),"/result/state"),const("native-continuous-fields")),
+                *[compare("eq",get(var("control"),"/result/clock/"+key),get(var("definition"),"/clock/"+key))
+                    for key in ("start","end","units")]),
+                get(var("control"),"/result"),"liquid-drive-requires-exact-pinned-Motion-control-interval")),
+        ],flat(map_(require(compare("gt",length(get(var("controlResult"),"/fields")),const(0)),
+            get(var("controlResult"),"/fields"),"liquid-drive-requires-an-actual-selected-Motion-law"),"liquidField",
+            require(and_(compare("eq",get(liquid_field,"/effect"),const("force")),
+                compare("eq",get(liquid_field,"/source"),get(var("controlResult"),"/source")),
+                compare("eq",length(get(liquid_field,"/constraints")),const(0)),
+                compare("eq",length(get(liquid_field,"/forceExpressions")),length(liquid_indices))),
+                map_(range_(length(liquid_indices)),"lane",record(
+                    source=get(liquid_field,"/source"),driver=get(liquid_field,"/id"),coordinate=at(liquid_indices,var("lane")),
+                    forceUnit=at(get(liquid_field,"/coordinateBinding/sourceBinding/forceUnits"),var("lane")),
+                    expression=at(get(liquid_field,"/forceExpressions"),var("lane")))),
+                "liquid-drive-cannot-discard-non-force-Motion-authority")))))))
     liquid_source=record(
+        clippedForceWindows=branch(compare("eq",length(var("sources")),const(0)),const([]),
+            map_(get(var("prepared"),"/definitions"),"definition",liquid_window)),
         channel=get(motion,"/liquidChannel"),times=concat(array(const({"numerator":0,"denominator":1})),
             map_(get(motion,"/steps"),"step",get(var("step"),"/time"))),
         trajectory=get(motion,"/trajectory"),periodic=get(motion,"/periodic"),coordinates=length(get(motion,"/bindings")),
         bindings=get(motion,"/bindings"),initial=initial,collisionGeometry=get(var("prepared"),"/collisionGeometry"),collidingNativeSurface=const(True))
-    liquid_admission=require(and_(compare("eq",length(var("sources")),const(0)),compare("eq",length(get(motion,"/constraints")),const(0)),
+    liquid_admission=require(and_(compare("eq",length(get(motion,"/constraints")),const(0)),
         compare("eq",length(get(motion,"/spatialActionPrograms",[])),const(0)),
         compare("eq",get(motion,"/initialContactImpact",None),const(None)),
         compare("eq",get(motion,"/potentialExpression",None),const(None)),

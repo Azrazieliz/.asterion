@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_fluid_crest.rs"]mod crest;
 #[path="owned_mechanics_fluid_energy.rs"]mod energy;
 #[path="owned_mechanics_fluid_momentum.rs"]mod momentum;
+#[path="owned_mechanics_fluid_drive.rs"]mod drive;
 type State=[f64;3]; // depth, discharge density, passive volume fraction × depth
 fn read(v:&Value)->Result<State>{
     let v=v.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual fluid depth, discharge and tracer mass")?;
@@ -331,8 +332,7 @@ impl RunEvidence{
     }
 }
 
-fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let config=&input["channel"];
+fn channel(program:&Value,input:&Value,config:&Value,baffles:&grid::BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,one_trial:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
         return Err("E_SCOPE: actual file-owned finite-volume liquid domain".into());
     }
@@ -633,7 +633,10 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
     }else{grid::BarrierMap::new()};
     crests.validate_geometry(&baffles,b,c)?;
     let material_incidence=verify_material_incidence(input,b,c)?;
-    let mut water=channel(program,input,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
+    let resolved=drive::resolve(program,input,b,c)?;
+    let config=resolved.as_ref().map_or(&input["channel"],|(config,_)|config);
+    let mut water=channel(program,input,config,&baffles,Some(&crests),reference,warm_trial.is_some(),b,c)?;
+    if let Some((_,receipts))=resolved{water["clippedForceEvidence"]=receipts;}
     if water["state"]=="actual-unclosed-periodic-liquid-trial"{return Ok(water);}
     if let Some(prior_trials)=warm_trial{water["warmCycles"]=json!(prior_trials);}
     if !material_incidence.is_null(){water["materialIncidence"]=material_incidence;}
