@@ -1474,6 +1474,12 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             assembled["combinedRigPoseVerification"]=verified;
         }
         assembled["combinedMaterialAndRigVerified"]=json!(false);
+        if request["verifyAttachedBodyMaterial"]==true{
+            let correspondence=attached_rig::original_attachment_digest(&assembled,b,c)?;
+            let material=super::independent_body_appearance::verify_attached(&assembled,request,grant,&correspondence,b,c)?;
+            assembled["combinedMaterialAndRigVerified"]=material["combinedMaterialAndRigVerified"].clone();
+            assembled["combinedMaterialAndRig"]=material;
+        }
         assembled["measuredIdentityAuthorityUnchanged"]=json!(true);
         Ok(assembled)
     })?;
