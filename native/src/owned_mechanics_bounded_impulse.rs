@@ -73,7 +73,9 @@ fn rate(row:&[f64],incoming:&[Range],b:&mut Budget,c:&AtomicBool)->Result<Range>
     for (&g,&u) in row.iter().zip(incoming){b.charge(96,c)?;total=total.add(ex(g).mul(u));}
     Ok(total)
 }
-struct Joint {normals:Vec<Range>,tangents:Vec<Option<[Range;2]>>,proof:Value}
+#[path="owned_mechanics_bounded_coupled_slide.rs"]mod coupled_slide;
+
+struct Joint {normals:Vec<Range>,tangents:Vec<Option<([Range;2],Range)>>,proof:Value}
 fn joint_sticking(normals:&[Vec<f64>],tangents:&[Option<tangent_impulse::Chart>],active:&[usize],demand:&[Range],
     incoming:&[Range],representatives:&[&Value],mass:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Joint>{
     let maximum=active.len().checked_mul(3).ok_or("E_LIMIT: combined algebraic-contact row extent")?;
@@ -105,12 +107,12 @@ fn joint_sticking(normals:&[Vec<f64>],tangents:&[Option<tangent_impulse::Chart>]
     let every=(0..n).collect::<Vec<_>>();
     let load=interval_active_solve(&gram,n,&every,&rhs,b,c)?;
     let mut normal=vec![ex(0.);normals.len()];
-    let mut tangent=tangents.iter().map(|v|v.as_ref().map(|_|[ex(0.);2])).collect::<Vec<_>>();
+    let mut tangent=tangents.iter().map(|v|v.as_ref().map(|_|([ex(0.);2],ex(0.)))).collect::<Vec<_>>();
     let mut rows=Vec::new();rows.try_reserve_exact(n)?;
     for ((_,i,axis,rhs),load) in jacobians.into_iter().zip(load){
         b.charge(96,c)?;
         if let Some(axis)=axis{
-            tangent[i].as_mut().ok_or("E_INVARIANT: actual combined tangential impulse")?[axis]=load;
+            tangent[i].as_mut().ok_or("E_INVARIANT: actual combined tangential impulse")?.0[axis]=load;
         }else{normal[i]=load;}
         rows.push(json!({"sourceConstraintIndex":i,"tangentAxis":axis,"signedVelocityDemand":bounds(rhs),"actualImpulse":bounds(load)}));
     }
@@ -190,7 +192,9 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
         if tangent_count!=tangent_catalog.len(){
             return Err("E_BINDING: representative Coulomb tangent receipt outside actual bounded source roster".into());
         }
-        let joint=if independent_disks{None}else{Some(joint_sticking(normals,charts,&active,&demand,incoming,&representatives,mass,b,c)?)};
+        let joint=if independent_disks{None}else if active.iter().any(|&i|charts[i].is_some()&&representatives[i]["kind"]=="sliding"){
+            Some(coupled_slide::solve(normals,charts,&active,&demand,incoming,actual_after,&sampled_load,&representatives,mass,b,c)?)
+        }else{Some(joint_sticking(normals,charts,&active,&demand,incoming,&representatives,mass,b,c)?)};
         let candidate;
         let ideal=if let Some(joint)=joint.as_ref(){&joint.normals}else{
             candidate=interval_active_solve(&gram,n,&active,&demand,b,c)?;
@@ -206,7 +210,7 @@ pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart
             for j in 0..n{
                 b.charge(64,c)?;physical_slack=physical_slack.add(gram[i*n+j].mul(ideal[j]));
                 if let (Some(joint),Some(chart))=(joint.as_ref(),charts[j].as_ref()){
-                    let impulses=joint.tangents[j].ok_or("E_INVARIANT: actual combined contact tangents")?;
+                    let (impulses,_)=joint.tangents[j].ok_or("E_INVARIANT: actual combined contact tangents")?;
                     for axis in 0..2{
                         if impulses[axis].low==0.&&impulses[axis].high==0.{continue;}
                         let gain=column_pair(&normals[i],&chart.rows[axis],mass,b,c)?;

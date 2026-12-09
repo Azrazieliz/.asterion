@@ -147,7 +147,7 @@ fn disk(metric:[Range;3],slip:[Range;2],radius:Range,sliding:bool,b:&mut Budget,
 }
 
 pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],normal:Range,
-    nominal_normal:f64,representative:&Value,combined_stick:Option<[Range;2]>,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Resolved>{
+    nominal_normal:f64,representative:&Value,combined:Option<([Range;2],Range)>,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Resolved>{
     if nominal_normal==0.{
         if !representative.is_null()||!normal.defined||normal.low!=0.||normal.high!=0.{
             return Err("E_BINDING: inactive algebraic-root Coulomb row has a witnessed tangent or normal impulse".into());
@@ -188,15 +188,16 @@ pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],no
     if !cone_defect.defined||cone_defect.high>limits[1]||sliding&&cone_defect.low< -limits[1]{
         return Err("E_EVIDENCE: applied algebraic-root tangent violates the independent Coulomb disk".into());
     }
-    let (physical,eta)=if let Some(load)=combined_stick{
-        // The exact coupled normal/tangent linear system supplies the
-        // physical zero-slip solution. The separate disk then proves that
-        // this solution really lies in the original friction cone.
+    let (physical,eta)=if let Some((load,eta))=combined{
+        // A sticking load must stay inside the original disk. For sliding,
+        // positive multiplier and the exact cone equation were solved in
+        // the independently certified nonlinear active system.
         let magnitude=norm(load,b,c)?;
-        if sliding||!radius.defined||radius.low<=0.||!magnitude.defined||magnitude.high>radius.low{
-            return Err("E_EVIDENCE: exact-root coupled stick load is not proved in the actual Coulomb cone".into());
+        if !radius.defined||radius.low<=0.||!magnitude.defined||!eta.defined||
+            (sliding&&eta.low<=0.)||(!sliding&&(eta.low!=0.||eta.high!=0.||magnitude.high>radius.low)){
+            return Err("E_EVIDENCE: exact-root coupled contact load is not proved in the actual Coulomb mode".into());
         }
-        (load,ex(0.))
+        (load,eta)
     }else{disk(solve_metric,rate,radius,sliding,b,c)?};
     let mut work=ex(0.);
     for i in 0..2{
@@ -209,8 +210,8 @@ pub(super) fn observe(chart:&Chart,mass:&[f64],incoming:&[Range],after:&[f64],no
     }
     Ok(Resolved{physical,applied,work,proof:json!({
         "state":if sliding{"sliding"}else{"sticking"},"independentOriginalTangentJacobian":chart.rows,
-        "trueZeroVelocityTangentAxes":null,"exactMetricDecouplingProved":combined_stick.is_none(),
-        "jointNormalTangentStickSolve":combined_stick.is_some(),"originalProperWorldTangentFrameExact":true,
+        "trueZeroVelocityTangentAxes":null,"exactMetricDecouplingProved":combined.is_none(),
+        "jointNormalTangentStickSolve":combined.is_some()&&!sliding,"jointNormalTangentSlidingSolve":combined.is_some()&&sliding,"originalProperWorldTangentFrameExact":true,
         "tangentMetricPackedEnclosures":metric.map(bounds),"actualPhysicalConeRadiusEnclosure":bounds(radius),
         "physicalTangentImpulseEnclosureNewtonSeconds":physical.map(bounds),"physicalRootMultiplierEnclosure":bounds(eta),
         "physicalRootIncomingTangentSpeedBounds":rate.map(bounds),"representativeTangentImpulseNewtonSeconds":applied,

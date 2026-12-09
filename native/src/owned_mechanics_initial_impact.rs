@@ -955,7 +955,7 @@ mod fixtures{
     }
 
     #[test]
-    fn actual_algebraic_coulomb_stick_solves_joint_normal_and_tangent_wrench()->Result<()>{
+    fn actual_algebraic_coulomb_stick_and_slide_solve_joint_normal_and_tangent_wrench()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
         let(mut input,mut program)=restitution_fixture_with_native_shear(true,
             json!({"op":"constant","value":0.}),0.,false,0.25);
@@ -989,8 +989,21 @@ mod fixtures{
         assert_eq!(root["coupledPhysicalContactProofs"][0]["independentPhysicalCoulombTangentProof"]["jointNormalTangentStickSolve"],true);
         assert!(frames.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
         input["constraints"][0]["friction"]["coefficient"]=json!(0.25);
-        let error=super::super::execute(&program,&input,&mut b,&c).unwrap_err();
-        assert!(error.to_string().contains("jointly coupled algebraic Coulomb slip"));
+        let sliding=super::super::execute(&program,&input,&mut b,&c)?;
+        let frames=sliding["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual joint sliding flights")?;
+        let root=&frames[0]["integration"]["boundedInwardEvent"]["physicalRoot"];
+        let combined=&root["combinedPhysicalNormalTangentSolve"];
+        assert_eq!(combined["state"],"exact-root-coupled-coulomb-fixed-point");
+        assert!(real(&combined["directedWeightedContractionUpper"])?<1.);
+        assert_eq!(root["coupledPhysicalContactProofs"][0]["independentPhysicalCoulombTangentProof"]["jointNormalTangentSlidingSolve"],true);
+        let applied=&frames[1]["integration"]["initialContactImpact"];
+        let normal=real(&applied["impulseNewtonSeconds"])?;
+        let tangent=real(&applied["coulombTangentialImpulse"]["actualTangentImpulseNewtonSeconds"][0])?;
+        assert!((normal-(48./17.)*2f64.sqrt()).abs()<1e-9);
+        assert!((tangent-(12./17.)*2f64.sqrt()).abs()<1e-9);
+        assert!(frames.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
+        program["continuous"]["boundedInwardEventExecution"]["maximumVelocityErrorMetresPerSecond"]=json!(1e-17);
+        assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
         Ok(())
     }
 

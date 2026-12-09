@@ -588,7 +588,7 @@ impl Event{
             "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":gauge_indices.is_empty(),
             "sameFiniteRelativeContactGeometryAtPhysicalRoot":true,
-            "scope":"multi-coordinate position-driven finite contact; exact coupled normal support, joint sticking or independently decoupled sliding where authorized, and local full-state event errors, not a global trajectory bound",
+            "scope":"multi-coordinate position-driven finite contact; exact coupled normal support, independently certified coupled stick/slide branches, and local full-state event errors, not a global trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
     pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
