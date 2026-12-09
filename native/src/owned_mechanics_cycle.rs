@@ -288,6 +288,9 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
     }
     let derived_elastic=settings["deriveElasticAffineOrbitSeed"]==true;
     let pattern=hybrid_pattern::Policy::read(settings)?;
+    if pattern.is_none()&&super::optional(&inputs["frontier"],"hybridPatternFrontier").is_some(){
+        return Err("E_BINDING: no signed native hybrid search authority for this resumed checkpoint".into());
+    }
     if pattern.is_some()&&(!hybrid||derived_elastic){
         return Err("E_SCOPE: signed hybrid pattern search requires actual repeating impacts and no competing seed authority".into());
     }
@@ -305,16 +308,42 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         .ok_or("E_LIMIT: actual signed phase gauge ordering")?,c)?;
     fixed_values.sort_unstable_by_key(|row|row.0);
     let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks,hybrid,windings};
-    if let Some(policy)=pattern.as_ref().filter(|_|!staged||inputs["frontier"].is_null()){
-        let retained=hybrid_pattern::select(policy,&schedule,&initial,b,c)?;
-        let released=bytes(initial.capacity(),8)?;
-        initial=retained;b.release(released);
+    let replay_binding=if staged&&hybrid{Some(integration::journal_digest(program,inputs,b,c)?)}else{None};
+    if let Some(policy)=&pattern{
+        let frontier=&inputs["frontier"];
+        let search=super::optional(frontier,"hybridPatternFrontier");
+        if !staged||frontier.is_null()||search.is_some(){
+            if search.is_some()&&(!staged||frontier["schema"]!="asterion.native-periodic-shooting-frontier/1"
+                ||frontier["hybridReplayBinding"].as_str()!=replay_binding.as_deref()||
+                frontier["finalize"]!=false||!frontier["replay"].is_null()||!frontier["newton"].is_null()
+                ||!frontier["multipleShooting"].is_null()||!frontier["multipleShootingFrontier"].is_null()){
+                return Err("E_BINDING: a resumable hybrid phase search cannot masquerade as a final replay".into());
+            }
+            let limit=if staged{policy.stage_probes}else{None};
+            match hybrid_pattern::select(policy,&schedule,&initial,search.unwrap_or(&Value::Null),limit,b,c)?{
+                hybrid_pattern::Progress::Candidate(retained)=>{
+                    let released=bytes(initial.capacity(),8)?;
+                    initial=retained;b.release(released);
+                    if staged&&!frontier.is_null(){
+                        b.reserve(bytes(variables,96)?.checked_add(8192).ok_or("E_LIMIT: exact hybrid replay frontier")?)?;
+                        return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
+                            "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
+                            "trace":[],"finalize":true,"hybridReplayBinding":replay_binding,"replay":null},"solution":null}));
+                    }
+                },
+                hybrid_pattern::Progress::Yielded(search)=>{
+                    b.reserve(8192)?;
+                    return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
+                        "hybridPatternFrontier":search,"trace":[],"finalize":false,"hybridReplayBinding":replay_binding,
+                        "replay":null},"solution":null}));
+                }
+            }
+        }
     }
     let allow_boundary=multiple_shooting::allowed(settings)?&&!hybrid;
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
-    let replay_binding=if staged&&hybrid{Some(integration::journal_digest(program,inputs,b,c)?)}else{None};
     let mut finalize=hybrid;
     if staged&&!inputs["frontier"].is_null(){
         let frontier=&inputs["frontier"];
@@ -329,7 +358,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         if rows.len()==iterations&&!finalize{return Err("E_SCOPE: periodic iteration grant exhausted".into());}
         if hybrid&&(frontier["hybridReplayBinding"].as_str()!=replay_binding.as_deref()
             ||!finalize||!rows.is_empty()||!frontier["newton"].is_null()||
-            !frontier["multipleShooting"].is_null()||!frontier["multipleShootingFrontier"].is_null()){
+            !frontier["multipleShooting"].is_null()||!frontier["multipleShootingFrontier"].is_null()||
+            !frontier["hybridPatternFrontier"].is_null()){
             return Err("E_BINDING: exact hybrid replay cannot restore a smooth Newton frontier".into());
         }
         for (index,row) in rows.iter().enumerate(){

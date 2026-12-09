@@ -3824,3 +3824,10 @@ The future fixture starts from a phase with no representable event and
 finds an exact closed elastic orbit under a fixed coordinate. This is
 not universal nonsmooth shooting, and the initial search itself still
 uses one bounded native stage.
+
+An explicit per-stage probe grant now preserves the actual hybrid
+search frontier between completed candidate probes, with native
+candidate bits, signed source bindings, exact iteration cursors and
+work bounds. It cannot be resumed as final replay without candidate
+selection. One probe still performs its complete exact-event replay
+atomically; independent empirical qualification remains deferred.

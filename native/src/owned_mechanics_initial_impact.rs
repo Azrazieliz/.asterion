@@ -547,6 +547,19 @@ mod fixtures{
         let result=super::super::execute(&program,&input,&mut b,&c).unwrap();
         assert_eq!(result["solution"]["converged"],true);
         assert_eq!(result["solution"]["continuousVerification"]["hybridSeam"]["state"],"exact-same-native-phase");
+        program["shooting"]["hybridPattern"]["maximumProbesPerStage"]=json!(1);
+        input["frontier"]=Value::Null;
+        let resumed_seed=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(resumed_seed["frontier"]["finalize"],false);
+        assert_eq!(resumed_seed["frontier"]["hybridPatternFrontier"]["used"],1);
+        input["frontier"]=resumed_seed["frontier"].clone();
+        let mut forged=input.clone();
+        forged["frontier"]["hybridPatternFrontier"]["used"]=json!(100);
+        assert!(super::super::execute(&program,&forged,&mut b,&c).is_err());
+        let nominated=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(nominated["frontier"]["finalize"],true);
+        assert_eq!(nominated["frontier"]["candidateBits"][1],json!(format!("{:016x}",(-1f64).to_bits())));
+
     }
 
     #[test]

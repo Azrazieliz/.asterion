@@ -124,6 +124,8 @@ def validate_hybrid_pattern(shooting):
     if (not isinstance(value, dict) or value.get("schema") != "asterion.native-hybrid-pattern-shooting/1"
             or shooting.get("allowExactHybridCycle") is not True or shooting.get("deriveElasticAffineOrbitSeed") is True
             or any(type(value.get(key)) is not int or value[key] < 1 for key in ("maximumRounds", "maximumProbes"))
+            or value.get("maximumProbesPerStage") is not None
+            and (type(value["maximumProbesPerStage"]) is not int or value["maximumProbesPerStage"] < 1)
             or not 0 < finite(value.get("initialScaledStep")) <= finite(value.get("maximumScaledDisplacement"))):
         fail("invalid_motion_dynamics", "Hybrid candidate discovery needs actual separately signed phase and work bounds")
 
