@@ -47,6 +47,7 @@ pub mod owned_mechanics;
 pub mod owned_transport;
 pub mod owned_inverse_transport;
 pub mod owned_surface;
+mod owned_spatial_corpus_patch;
 pub mod owned_poisson;
 mod owned_skin;
 mod owned_element;

@@ -33,13 +33,45 @@ def tokenizer_from_context(context, *, maximum_tokens):
         "context_encode": {"input": "text", "textOnly": True}, "tokenizer": deepcopy(context["tokenizer"])}
 
 
+_SPATIAL_FIELDS=("positions","normals","texcoords","topology","faceArea","positionValid","normalValid","texcoordValid","faceValid")
+
+
+def spatial_patch_policy(value):
+    required={"maximumVertices","maximumFaces","maximumNodes"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or not 1<=n<=2**31 for n in value.values()) or
+            not 3<=value["maximumVertices"]<=2**24):
+        raise OwnedFault("invalid_geometry_preparation","Geometry curriculum needs signed vertex, face and scene grants; retained indices must be exactly representable")
+    return deepcopy(value)
+
+
+def spatial_patch_preparation(operation,source,*,node,primitive,first_face,face_count,frame,field_prefix="geometry"):
+    """Build an actual corpus preparation, not authored values for its tensors."""
+    if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/geometry/")
+            or any(type(n) is not int or n<0 for n in (node,primitive,first_face,face_count)) or not face_count
+            or frame not in ("original-accessor","original-active-world-metres")):
+        raise OwnedFault("invalid_geometry_preparation","Select an actual signed original GLB source and finite face window")
+    return {"operation":operation,"source":source,"selection":{"geometryPatch":{
+            "schema":"asterion.original-spatial-patch/1","node":node,"primitive":primitive,
+            "firstFace":first_face,"faceCount":face_count,"frame":frame}},
+        "fields":{field_prefix+"."+name:"/"+name for name in _SPATIAL_FIELDS}}
+
+
 def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):
     modality = plan["modality"]
     inputs = {"op": "input", "path": ""}
     handle, selection = get(inputs, "/resource"), get(inputs, "/selection")
     functions = resource_functions()
-    prefix = [("read", call("read_resource", handle)),
-        ("bounded", require(compare("le", get(var("read"), "/metadata/size"), const(plan["maximum_source_bytes"])), const(True), "actual-acquisition-source-extent")),
+    info={"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),id=get(handle,"/object"))}
+    prefix = [("original_info",get(info,"/info")),
+        ("bounded", require(and_(compare("gt", get(var("original_info"), "/size"), const(0)),
+            compare("le",get(var("original_info"),"/size"),const(plan["maximum_source_bytes"]))),
+            const(True),"actual-acquisition-source-extent-before-byte-materialization")),
+        ("read",call("read_animation_original",handle)),
+        ("consistent",require(and_(compare("eq",get(var("read"),"/resourcePin/sha256"),get(var("original_info"),"/sha256")),
+            compare("eq",get(var("read"),"/metadata/size"),get(var("original_info"),"/size"))),
+            const(True),"actual-original-geometry-or-media-source-must-stay-pinned-through-preparation")),
         ("decoded", get(native_invocation(namespace, operations[plan["entries"]["decode"]], record(bytes=get(var("read"), "/bytes"),
             **({"track": get(selection, "/track", None)} if modality in ("audio", "video") else {}),
             **({"schedule": get(selection, "/schedule", None)} if modality == "video" else {}))), "/result"))]
@@ -85,7 +117,21 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
     elif modality == "geometry":
         # Exact decoded geometry remains native: point/face/rig fields can be
         # selected directly or projected by an owned fitted construction graph.
-        fields = record(native=var("decoded"))
+        patch=get(selection,"/geometryPatch",None)
+        if plan.get("geometry_patch") is not None:
+            prefix.extend([
+                ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
+                    const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
+                ("patch",branch(compare("ne",patch,const(None)),
+                    {"op":"geometry.prepare-acquisition-patch","decoded":var("decoded"),"selection":patch,
+                        "policy":const(spatial_patch_policy(plan["geometry_patch"]))},const(None))),
+            ])
+            fields=branch(compare("ne",var("patch"),const(None)),get(var("patch"),"/fields"),record(native=var("decoded")))
+            source=merge(source,record(spatialPatch=branch(compare("ne",var("patch"),const(None)),get(var("patch"),"/source"),const(None))))
+        else:
+            prefix.append(("withoutPatch",require(compare("eq",patch,const(None)),const(True),
+                "requested geometry patch requires an actual signed bounded preparation profile")))
+            fields = record(native=var("decoded"))
     else:
         raise OwnedFault("unavailable_preparation", "Actual native source modality has no preparation mechanism")
     body = bind(prefix, record(fields=fields, source=source, sourceRevision=get(inputs, "/revision"),
