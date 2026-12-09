@@ -219,11 +219,14 @@ pub(super) fn exact_conventional_clock(value:&Value,projected:f32,b:&mut Budget,
 
 type AuthoredChannels<'a>=BTreeMap<(&'a str,&'a str),&'a Value>;
 fn authored_joint_channels<'a>(timeline:&'a Value,bindings:&[Value],b:&mut Budget,c:&AtomicBool)->Result<AuthoredChannels<'a>>{
-    let authored=row(&timeline["channels"])?;
-    b.reserve(u64::try_from(byte_extent(&[authored.len(),160])?)?)?;
+    let authored=if timeline["channels"].is_null(){&[][..]}else{row(&timeline["channels"])?};
     let mut result=BTreeMap::new();
     for channel in authored{
         b.charge(32,c)?;
+        if channel["target"]["kind"]=="component"&&
+            matches!(channel["path"].as_str(),Some("weights"|"translation"|"rotation"|"scale")){
+            continue; // handled by the separately scoped component domain
+        }
         let id=channel["target"]["id"].as_str().filter(|id|!id.is_empty())
             .ok_or("E_BINDING: independently authored joint identity")?;
         let property=channel["path"].as_str().filter(|property|matches!(*property,"rotation"|"translation"|"scale"))
@@ -231,6 +234,7 @@ fn authored_joint_channels<'a>(timeline:&'a Value,bindings:&[Value],b:&mut Budge
         if channel["target"]["kind"]!="joint"||result.insert((id,property),channel).is_some(){
             return Err("E_CONFLICT: a retained joint property needs one independent authored channel".into());
         }
+        b.reserve(160)?;
     }
     for binding in bindings{
         b.charge(32,c)?;
@@ -246,6 +250,36 @@ fn authored_joint_channels<'a>(timeline:&'a Value,bindings:&[Value],b:&mut Budge
             return Err("E_CONFLICT: independently authored and mechanical tracks both drive the same joint property".into());
         }
     }
+    Ok(result)
+}
+
+fn authored_component_channels<'a>(timeline:&'a Value,bindings:&[Value],surfaces:&BTreeMap<&str,&Value>,
+    b:&mut Budget,c:&AtomicBool)->Result<AuthoredChannels<'a>>{
+    let rows=if timeline["channels"].is_null(){&[][..]}else{row(&timeline["channels"])?};
+    let mut result=BTreeMap::new();let mut owned_world=std::collections::BTreeSet::new();
+    for bind in bindings{
+        b.charge(40,c)?;
+        if bind["kind"]=="component"{
+            let id=bind["id"].as_str().ok_or("E_BINDING: actual solved mechanical surface identity")?;
+            if owned_world.insert(id){b.reserve(96)?;}
+        }
+    }
+    for channel in rows{
+        b.charge(64,c)?;
+        if channel["target"]["kind"]!="component"{continue;}
+        let id=channel["target"]["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual independent component motion identity")?;
+        let path=channel["path"].as_str().filter(|v|matches!(*v,"weights"|"translation"|"rotation"|"scale"))
+            .ok_or("E_BINDING: actual independent component motion property")?;
+        if owned_world.contains(id)||surfaces.contains_key(id){
+            return Err("E_CONFLICT: independent object motion cannot compete with final world authority on its own component".into());
+        }
+        if result.insert((id,path),channel).is_some(){
+            return Err("E_CONFLICT: duplicate independent component motion authority".into());
+        }
+        b.reserve(160)?;
+    }
+    let bytes=u64::try_from(owned_world.len())?.checked_mul(96).ok_or("E_LIMIT: mechanical world scope lookup")?;
+    drop(owned_world);b.release(bytes);
     Ok(result)
 }
 
@@ -361,7 +395,7 @@ fn verify_authored_transform<'a>(source:&Value,timeline:&Value,received:gltf::an
 }
 
 fn authored_surface_tracks<'a>(timeline:&'a Value,bindings:&[Value],b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<&'a str,&'a Value>>{
-    let authored=row(&timeline["cloth"])?;
+    let authored=if timeline["cloth"].is_null(){&[][..]}else{row(&timeline["cloth"])?};
     b.reserve(u64::try_from(byte_extent(&[authored.len(),160])?)?)?;
     let mut result=BTreeMap::new();
     for track in authored{
@@ -488,6 +522,7 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     }
     let authored=authored_joint_channels(timeline,bindings,b,c)?;
     let authored_surfaces=authored_surface_tracks(timeline,bindings,b,c)?;
+    let authored_components=authored_component_channels(timeline,bindings,&authored_surfaces,b,c)?;
     admit_one_sided_export(states,bindings,cubic,b,c)?;
     b.reserve(u64::try_from(byte_extent(&[source_times.len(),32])?)?)?;
     b.charge(u64::try_from(byte_extent(&[source_times.len(),128])?)?,c)?;
@@ -515,14 +550,6 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     if mesh["matrixConvention"]!="row-major"||mesh["skinConvention"]!="world-joint-times-inverse-bind"
         ||mesh["componentCoordinates"]!="bind-world"{
         return Err(unsupported("the source frame, inverse-bind and skin conventions are not admitted"));
-    }
-    for component in row(&mesh["components"])?{
-        b.charge(32,c)?;
-        if component.get("transform").is_some_and(|v|!v.is_null())
-            ||component["morphTargets"].as_array().is_some_and(|v|!v.is_empty())
-            ||component["morph_targets"].as_array().is_some_and(|v|!v.is_empty()){
-            return Err(unsupported("base component transform or morph must be represented before offering an alternate"));
-        }
     }
     let joints=row(&mesh["joints"])?;
     for (i,joint) in joints.iter().enumerate(){
@@ -579,6 +606,16 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
         if ids.next().is_some(){return Err("E_SCOPE: ambiguous mechanical GLB joint identity".into());}
         let axes=groups.entry((joint,property)).or_insert([None;4]);
         if axes[axis].replace(coordinate).is_some(){return Err("E_CONFLICT: repeated mechanical GLB joint axis".into());}
+    }
+    for component in row(&mesh["components"])?{
+        b.charge(48,c)?;
+        let id=component["id"].as_str().ok_or("E_BINDING: actual animated native component identity")?;
+        if (surfaces.contains(id)||authored_surfaces.contains_key(id))&&
+            (!component["transform"].is_null()||!component["nodeTransform"].is_null()||
+                component["morphTargets"].as_array().is_some_and(|v|!v.is_empty())||
+                component["morph_targets"].as_array().is_some_and(|v|!v.is_empty())){
+            return Err(unsupported("final world geometry competes with the object's own retained transform or intrinsic morph"));
+        }
     }
     if lifts.keys().any(|joint|groups.contains_key(&(*joint,"rotation"))||log_joints.contains(joint))
         ||log_joints.iter().any(|joint|groups.contains_key(&(*joint,"rotation"))){
@@ -719,10 +756,11 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     }
     // Preserve complete original channel records, including exact clock
     // overrides; reserve each copy before cloning it into the result.
-    let authored_map_bytes=u64::try_from(byte_extent(&[authored.len(),160])?)?;
-    b.reserve(u64::try_from(byte_extent(&[authored.len(),2*std::mem::size_of::<Value>()])?)?)?;
-    channels.try_reserve_exact(authored.len())?;
-    for source in authored.into_values(){
+    let authored_count=authored.len().checked_add(authored_components.len()).ok_or("E_LIMIT: independently authored mixed animation channels")?;
+    let authored_map_bytes=u64::try_from(byte_extent(&[authored_count,160])?)?;
+    b.reserve(u64::try_from(byte_extent(&[authored_count,2*std::mem::size_of::<Value>()])?)?)?;
+    channels.try_reserve_exact(authored_count)?;
+    for source in authored.into_values().chain(authored_components.into_values()){
         let held=crate::native_program::value_bytes(source,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(held)?;b.charge(held.div_ceil(16),c)?;
         channels.push(source.clone());
@@ -2082,7 +2120,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         b.charge(extent.checked_mul(4).ok_or("E_LIMIT: GLB animation byte verification work")?,c)?;
         let decoded=gltf::Gltf::from_slice(bytes)?;
         let binary=decoded.blob.as_deref().ok_or("E_EXPORT: verified GLB animation has no binary samples")?;
-        let active=active_geometry(source,&decoded.document,binary,b,c)?;
+        let active=active_geometry_domain(source,&decoded.document,binary,true,b,c)?;
         let material_observation=observe_material_payloads(source,&decoded.document,bytes,binary,b,c)?;
         let timeline=&source["timeline"];let track=&timeline["coordinatePath"];
         let bindings=row(&track["bindings"])?;let states=row(&track["states"])?;
@@ -2090,6 +2128,8 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let cubic=track["interpolation"]=="cubic-hermite";
         let mut authored=authored_joint_channels(timeline,bindings,b,c)?;let authored_count=authored.len();
         let mut authored_surfaces=authored_surface_tracks(timeline,bindings,b,c)?;
+        let mut authored_components=authored_component_channels(timeline,bindings,&authored_surfaces,b,c)?;
+        let authored_component_count=authored_components.len();
         admit_one_sided_export(states,bindings,cubic,b,c)?;
         let mut animations=decoded.animations();
         let animation=animations.next().ok_or("E_EXPORT: actual decoded mechanical GLB has no animation")?;
@@ -2102,13 +2142,24 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             if !active.contains(&node.index()){return Err("E_EXPORT: animation channel is not in the active decoded scene".into());}
             let id=node.name().ok_or("E_EXPORT: decoded joint or surface name")?;
             if target.property()==Property::MorphTargetWeights{
-                if !channel_ids.insert((id,"weights")){return Err("E_EXPORT: duplicate decoded driven surface channel".into());}
-                normal_bounds.push(verify_world_surface(source,authored_surfaces.remove(id),channel,binary,&mut used,b,c)?);
+                if !channel_ids.insert(("component",id,"weights")){return Err("E_EXPORT: duplicate decoded driven surface channel".into());}
+                if let Some(authored)=authored_components.remove(&(id,"weights")){
+                    let width=node.mesh().and_then(|mesh|mesh.weights().map(<[f32]>::len)).ok_or("E_EXPORT: actual mixed-clip intrinsic morph basis")?;
+                    verify_ordinary_morph_curve(authored,timeline,channel,binary,width,b,c)?;
+                }else{normal_bounds.push(verify_world_surface(source,authored_surfaces.remove(id),channel,binary,&mut used,b,c)?);}
                 continue;
             }
             let property=match target.property(){Property::Translation=>"translation",Property::Scale=>"scale",Property::Rotation=>"rotation",
                 _=>return Err("E_EXPORT: unexpected decoded mechanical animation property".into())};
-            if !channel_ids.insert((id,property))||node.mesh().is_some(){return Err("E_EXPORT: duplicate or non-joint decoded animation target".into());}
+            let role=if node.mesh().is_some(){"component"}else{"joint"};
+            if !channel_ids.insert((role,id,property)){return Err("E_EXPORT: duplicate decoded animation target".into());}
+            if role=="component"{
+                let track=authored_components.remove(&(id,property)).filter(|_|node.skin().is_none()&&
+                    matches!(node.transform(),gltf::scene::Transform::Decomposed{..}))
+                    .ok_or("E_EXPORT: actual conventional component transform has no independent unskinned authority")?;
+                verify_authored_transform(track,timeline,channel,binary,property,true,b,c)?;
+                continue;
+            }
             let mut matching=joints.iter().filter(|joint|joint["id"]==id);
             let joint=matching.next().ok_or("E_EXPORT: decoded channel does not target a retained joint")?;
             if matching.next().is_some(){return Err("E_EXPORT: decoded joint identity is ambiguous".into());}
@@ -2271,7 +2322,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
                 }
             }
         }
-        if used.len()!=bindings.len()||!authored.is_empty()||!authored_surfaces.is_empty(){
+        if used.len()!=bindings.len()||!authored.is_empty()||!authored_surfaces.is_empty()||!authored_components.is_empty(){
             return Err("E_EXPORT: decoded animation dropped a retained mechanical coordinate or independent authored joint channel".into());
         }
         let complete_bound_coverage=!normal_bounds.is_empty()&&normal_bounds.iter()
@@ -2283,6 +2334,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
             "componentBounds":normal_bounds,"independentLiftedAxisRotationBounds":axis_observations,
             "independentLocalRotationChartBounds":log_observations,
             "independentlyReopenedAuthoredJointChannels":authored_count,
+            "independentlyReopenedAuthoredComponentChannels":authored_component_count,
             "independentRawQuaternionBounds":(quaternion_intervals>0).then(||json!({
                 "coveredIntervals":quaternion_intervals,"minimumNormalizationNorm":quaternion_floor,
                 "maximumNormalizedDifference":quaternion_error,"method":"outward Bernstein supporting planes over both curves"})),

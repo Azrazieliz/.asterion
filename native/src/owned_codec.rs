@@ -1788,6 +1788,30 @@ mod wp04_glb_source_tests {
         let native=crate::scene_asset::rasterize_native_scene(&source,&native_view,32,32,&render_budget,
             &|_,_,_|Err("E_DEPENDENCY: unexpected object fixture media read".into()),&c).unwrap();
         assert_eq!(native.face_ids.as_slice(),mid.face_ids());
+        // The mechanical body uses a real final-world solved surface.
+        // Ordinary TRS and its intrinsic corrective remain independently
+        // editable on the other actor in the very same conventional clip.
+        let mut hybrid=source.clone();
+        let physical=[[-0.75,-1.,-0.25],[0.75,-1.,-0.25],[0.,-0.125,-0.25]];
+        hybrid["components"].as_array_mut().unwrap().push(json!({"id":"simulated-panel","vertices":physical,
+            "triangles":[[0,1,2]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}));
+        hybrid["matrixConvention"]=json!("row-major");hybrid["skinConvention"]=json!("world-joint-times-inverse-bind");
+        hybrid["componentCoordinates"]=json!("bind-world");
+        let bindings=(0..3).flat_map(|vertex|(0..3).map(move|axis|
+            json!({"kind":"component","id":"simulated-panel","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))).collect::<Vec<_>>();
+        let first=physical.into_iter().flatten().collect::<Vec<_>>();
+        let last=physical.into_iter().flat_map(|[x,y,z]|[x,y,z+0.125]).collect::<Vec<_>>();
+        hybrid["timeline"]["coordinatePath"]=json!({"schema":"asterion.mechanical-coordinate-trajectory/1",
+            "interpolation":"linear","bindings":bindings,"states":[{"coordinates":first,"velocity":vec![0.;9]},{"coordinates":last,"velocity":vec![0.;9]}],
+            "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]});
+        let mixed_codec=json!({"schema":"asterion.codec/1","format":"glb","input":"scene","optionalMechanicalExport":true});
+        let mixed=encode(&mixed_codec,&json!({"scene":hybrid}),&mut b,&c).unwrap();
+        assert_eq!(mixed["state"],"available");
+        let mechanical=&mixed["status"]["morphShading"];
+        assert_eq!(mechanical["independentlyReopenedAuthoredComponentChannels"],4);
+        assert_eq!(mechanical["componentBounds"][0]["component"],"simulated-panel");
+        hybrid["timeline"]["channels"][0]["target"]["id"]=json!("simulated-panel");
+        assert!(encode(&mixed_codec,&json!({"scene":hybrid}),&mut b,&c).is_err());
         let mut wrong=source;
         wrong["timeline"]["channels"][2]["samples"][1][1][0]=json!(1.25);
         assert!(glb(&wrong,&mut b,&c).unwrap_err().to_string().contains("singularity"));
