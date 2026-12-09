@@ -82,9 +82,9 @@ impl Law{
 }
 
 #[derive(Clone,Copy)]struct Surface{instance:usize,triangle:usize,medium:usize,edge_mates:[usize;3],vertices:[u32;3],degrees:[usize;3]}
-pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<Law>,policy:Policy}
+pub(super) struct Volumes{tree:Bvh,faces:Vec<Surface>,media:Vec<(Law,f32)>,policy:Policy}
 #[derive(Clone,Copy)]struct Crossing{medium:usize,parameter:Range,face:usize,mate:Option<usize>,front_facing:bool,vertex:Option<(u32,usize,usize)>}
-#[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:Law}
+#[derive(Clone,Copy)]struct Segment{start:Range,end:Range,coefficient:Law,density:f32}
 pub(super) struct Path{segments:Vec<Segment>,metric:Range,uncertainty:f64,optical:Option<f64>,ray:Ray}
 
 fn verify_closed(instance:&super::Instance,grant:usize,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<[usize;3]>>{
@@ -145,8 +145,10 @@ impl Volumes{
                 if material.base[3]!=0.||!material.blend{
                     return Err("E_SCOPE: material animation cannot give an enrolled clear volume boundary a competing surface opacity".into());
                 }
-                if law.is_some_and(|v|v!=coefficient){return Err("E_SCOPE: one homogeneous absorbing law per closed native instance".into());}
-                law=Some(coefficient);found+=1;
+                let density=material.volume_density;
+                if !density.is_finite()||density<0.{return Err("E_SCOPE: actual sampled volume density must be passive".into());}
+                if law.is_some_and(|v|v!=(coefficient,density)){return Err("E_SCOPE: one actual absorbing density law per closed native instance".into());}
+                law=Some((coefficient,density));found+=1;
             }
             if let Some(law)=law{
                 if policy.is_none(){return Err("E_SCOPE: actual absorbing geometry needs explicitly admitted native volume transport".into());}
@@ -165,7 +167,7 @@ impl Volumes{
         for (index,law) in active{
             let instance=&asset.instances[index];
             let mates=verify_closed(instance,policy.pairs,&mut remaining,b,c)?;
-            law.admit(instance,policy,b,c)?;
+            law.0.admit(instance,policy,b,c)?;
             let retained=u64::try_from(mates.capacity())?.checked_mul(24).ok_or("E_LIMIT: actual checked volume adjacency bytes")?;
             let medium=media.len();media.push(law);let first=faces.len();
             let scratch=u64::try_from(instance.geometry.positions.len())?.checked_mul(16).ok_or("E_LIMIT: actual original volume vertex degrees")?;
@@ -286,12 +288,12 @@ impl Volumes{
                 b.charge(144,c)?;
                 if !keep{continue;}
                 if let Some(other)=open.remove(&entry.medium){
-                    segments.push(Segment{start:entry.parameter,end:other.parameter,coefficient:self.media[entry.medium]});
+                    segments.push(Segment{start:entry.parameter,end:other.parameter,coefficient:self.media[entry.medium].0,density:self.media[entry.medium].1});
                 }else{open.insert(entry.medium,entry);}
             }
             for entry in open.into_values(){
                 b.charge(48,c)?;
-                segments.push(Segment{start:Range::exact(0.),end:entry.parameter,coefficient:self.media[entry.medium]});
+                segments.push(Segment{start:Range::exact(0.),end:entry.parameter,coefficient:self.media[entry.medium].0,density:self.media[entry.medium].1});
             }
             Ok(Path{segments,metric,uncertainty:self.policy.uncertainty,optical:self.policy.optical,ray})
         })?;
@@ -325,7 +327,7 @@ impl Path{
             }else{[Range::exact(0.);3]};
             // The mean of an affine law along a straight segment is its
             // exact law at the midpoint. No sampling/step bias is hidden.
-            for (k,section) in depth.iter_mut().enumerate(){*section=section.add(length.mul(segment.coefficient.at(k,point)?));}
+            for (k,section) in depth.iter_mut().enumerate(){*section=section.add(length.mul(segment.coefficient.at(k,point)?).mul(Range::exact(f64::from(segment.density))));}
         }
         for range in &depth{
             if !range.defined{return Err("E_NUMERIC: finite accumulated native absorption".into());}

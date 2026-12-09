@@ -28,7 +28,7 @@ impl Law{
     }
     pub(super) fn read(row:&Value,property:Property,mut admit:impl FnMut(u64)->Result<()>)->Result<Self>{
         if !matches!(property,Property::Color|Property::Emissive|Property::Metallic|Property::Roughness|Property::Ior|
-            Property::NormalMapScale|Property::OcclusionMapStrength){
+            Property::NormalMapScale|Property::OcclusionMapStrength|Property::VolumeDensity){
             return Err("E_SCOPE: harmonic material profile does not own visibility or atlas addressing".into());
         }
         let count=Self::len(row)?;
@@ -66,7 +66,7 @@ impl Law{
         admit(u64::try_from(count)?.checked_mul(levels).and_then(|v|v.checked_mul(32)).ok_or("E_LIMIT: harmonic material sorting work")?)?;
         terms.sort_unstable_by_key(|term|term.order);
         let wide=f64::from(f32::MAX);
-        let (min,max)=match property{Property::Emissive=>(0.,wide),Property::Ior=>(1.,wide),Property::NormalMapScale=>(-wide,wide),_=>(0.,1.)};
+        let (min,max)=match property{Property::Emissive|Property::VolumeDensity=>(0.,wide),Property::Ior=>(1.,wide),Property::NormalMapScale=>(-wide,wide),_=>(0.,1.)};
         let mut maximum=0f64;
         for k in 0..width{
             let bound=Range::exact(offset[k]).add(Range::interval(-radius[k].high,radius[k].high));

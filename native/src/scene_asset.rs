@@ -146,7 +146,7 @@ struct RoughAxes{world:V3,alpha:[f32;2]}
 #[derive(Clone)]
 struct Material{base:[f32;4],metallic:f32,roughness:f32,dielectric_ior:f32,dielectric_f0:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
-    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>}
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>,volume_density:f32}
 #[derive(Clone)]
 struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value,rig:Option<Arc<dynamic::Rig>>}
 
@@ -308,7 +308,7 @@ fn material(m:gltf::Material)->Result<Material>{
     let base=p.base_color_factor();let metallic=p.metallic_factor();let roughness=p.roughness_factor();
     if base.iter().chain([&metallic,&roughness]).any(|n|!n.is_finite()||!(0.0..=1.0).contains(n)){return Err("E_RANGE: GLB material factors".into());}
     let mask=if m.alpha_mode()==gltf::material::AlphaMode::Mask{let cutoff=m.alpha_cutoff().unwrap_or(0.5);if !cutoff.is_finite()||cutoff<0.{return Err("E_RANGE: GLB alpha cutoff".into());}Some(cutoff)}else{None};
-    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,
+    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.,
         base_texture:p.base_color_texture().map(texture_info).transpose()?,metal_texture:p.metallic_roughness_texture().map(texture_info).transpose()?,
         normal_texture:m.normal_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let scale=t.scale();
             if !scale.is_finite(){return Err("E_RANGE: GLB normal scale".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,scale))}).transpose()?,
@@ -529,7 +529,7 @@ impl Asset{
         let (images,image_bytes,image_work)=load_images(doc,blob,budget,c,observed)?;
         let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
-            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None});
+            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;

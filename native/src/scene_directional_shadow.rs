@@ -821,6 +821,28 @@ mod future_directional_shadow_source{
         assert!((cam[0]-libm::exp(-0.5) as f32).abs()<1e-6);
         let inside=shadow.camera_transmission([0.25,0.125,2.],[0.,0.,1.],4.,&mut work,1<<29,&c).unwrap();
         assert!(inside.into_iter().zip(cam).all(|(a,z)|(a-z).abs()<1e-6));
+        let mut dynamic=mesh.clone();
+        let start=json!({"numerator":0,"denominator":1});
+        let end=json!({"numerator":1,"denominator":1});
+        dynamic["timeline"]=json!({"times":[start,end],"duration":end,"channels":[],"materialChannels":{
+            "schema":"asterion.native-material-timeline/1","times":[start,end],"channels":[{
+                "component":"clear-absorber","material":1,"property":"volume-density-scale",
+                "interpolation":"linear","values":[[0.5],[2.0]]}]}});
+        let timed=NativeAsset::from_mesh(&dynamic,Value::Null,&budget,&c).unwrap();
+        let mut camera=view.value();
+        camera["camera"]=json!({"position":[0.25,0.125,0.],"target":[0.25,0.125,1.],"up":[0.,1.,0.],
+            "projection":"perspective","verticalFovDegrees":45.,"near":0.01,"far":4.});
+        camera["background"]=json!([255,255,255,255]);
+        camera["lighting"]["directionalShadow"]["attenuateCameraBackground"]=json!(true);
+        camera["animation"]=json!(0);camera["loopAnimation"]=json!(false);
+        let srgb=|depth:f64|((1.055*libm::pow(libm::exp(-depth),1./2.4)-0.055)*255.).round()as u8;
+        for (seconds,ratio,density) in [(0.,start,0.5),(0.5,json!({"numerator":1,"denominator":2}),1.25),(1.,end,2.)]{
+            camera["time"]=json!(seconds);camera["cameraSourceTime"]=ratio;
+            let rendered=timed.render(1,1,&NativeView::from_value(&camera).unwrap(),&budget,&c).unwrap();
+            assert_eq!(rendered.rgba(),&[srgb(density),srgb(2.*density),255,255]);
+        }
+        dynamic["timeline"]["materialChannels"]["channels"][0]["values"][1][0]=json!(-1.0);
+        assert!(NativeAsset::from_mesh(&dynamic,Value::Null,&budget,&c).is_err());
         let mut affine=mesh.clone();
         affine["materials"][1]["nativeVolumeAbsorption"]=json!({
             "schema":"asterion.native-world-affine-absorption-coefficient/1","inverseMetresLinearRGB":[-1.,1.5,0.],
