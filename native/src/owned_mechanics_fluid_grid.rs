@@ -151,7 +151,8 @@ pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_a
     let result=b.with_live_scope(|b|->Result<BarrierMap>{
     let mut result=BarrierMap::new();
     let rows=size(&domain["rows"])?;let columns=size(&domain["columns"])?;
-    let n=rows.checked_mul(columns).filter(|n|*n<=4096).ok_or("E_LIMIT: signed baffle grid")?;
+    let n=rows.checked_mul(columns).ok_or("E_LIMIT: signed baffle grid")?;
+    if n>size(&program["fluid"]["maximumCells"])?{return Err("E_LIMIT: signed baffle grid exceeds admitted actual cells".into());}
     let rows_in=baffles.as_array().filter(|v|!v.is_empty()&&v.len()<=n).ok_or("E_LIMIT: signed original baffle faces")?;
     let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: original baffle triangle catalog")?;
     let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: original baffle vertex catalog")?;
@@ -318,7 +319,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
         return Err("E_SCOPE: actual native rectangular liquid grid scope".into());
     }
     let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
-    let n=columns.checked_mul(rows).filter(|n|*n<=4096&&rows>=2&&columns>=2).ok_or("E_LIMIT: complete rectangular liquid cell domain")?;
+    let n=columns.checked_mul(rows).filter(|_|rows>=2&&columns>=2).ok_or("E_LIMIT: complete rectangular liquid cell domain")?;
     if n!=bed.len()||n>size(&program["fluid"]["maximumCells"])?{
         return Err("E_BINDING: actual rectangular liquid grid and bed extents".into());
     }
@@ -337,9 +338,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
     let wrapped=config["boundary"]=="periodic";
     let max_steps=size(&program["fluid"]["maximumSubsteps"])?;
     let warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
-    if !wrapped&&config["boundary"]!="reflecting"||dx<=0.||dz<=0.||area<=0.||!area.is_finite()||
+    if clock.len().saturating_sub(1)>max_steps||
+        !wrapped&&config["boundary"]!="reflecting"||dx<=0.||dz<=0.||area<=0.||!area.is_finite()||
         gravity<=0.||admitted_depth<=0.||drag<0.||!(0.<cfl&&cfl<=0.45)||conservation.iter().chain(&tolerance).any(|v|*v<=0.)||max_steps==0||
-        warm>64||!periodic&&warm!=0{
+        !periodic&&warm!=0{
         return Err("E_SCOPE: admitted conservative rectangular liquid numerics".into());
     }
     b.reserve(bytes(n,1024)?.checked_add(8192).ok_or("E_LIMIT: simultaneously retained actual liquid grid fluxes")?)?;
@@ -595,6 +597,30 @@ mod future_grid_channel_fixtures{
         assert_eq!(evidence["independentMomentum"]["axes"],2);
         assert_eq!(evidence["independentMomentum"]["observedSubsteps"],evidence["verifiedSubsteps"]);
     }
+    #[test]
+    fn conserved_rectangular_solver_uses_its_signed_cell_grant_not_a_legacy_4096_limit(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let clock=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":64})];
+        let n=65usize*65;
+        let mut cells=vec![[0.25,0.,0.,0.];n];
+        cells[32*65+32]=[0.5,0.,0.25,0.];
+        let config=json!({"grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1",
+                "rows":65,"columns":65,"maximumPlanarCellBindingErrorMetres":0.001,"accelerationAcrossMetresPerSecondSquared":[0.]},
+            "boundary":"reflecting","minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":65.,
+            "gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,"courantLimit":0.4,
+            "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+            "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,"maximumPeriodicDyeDifference":1e-6,
+            "accelerationMetresPerSecondSquared":[0.],"initialState":cells});
+        let mut policy=json!({"fluid":{"maximumCells":n,"maximumSubsteps":64}});
+        let beds=vec![0.;n];
+        let (_,frames,receipt)=solve(&policy,&config,&clock,&beds,false,&BarrierMap::new(),None,None,&mut b,&c).unwrap();
+        assert_eq!(frames[0]["state"].as_array().unwrap().len(),n);
+        assert!(frames[0]["state"][32*65+33][2].as_f64().unwrap()>0.);
+        assert!(receipt["observedVolumeAndTracerResidualCubicMetres"][0].as_f64().unwrap()<1e-8);
+        policy["fluid"]["maximumCells"]=json!(n-1);
+        assert!(solve(&policy,&config,&clock,&beds,false,&BarrierMap::new(),None,None,&mut b,&c).is_err());
+    }
+
     #[test]
     fn verified_static_panel_blocks_mass_and_dye_in_the_actual_flux(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<26);

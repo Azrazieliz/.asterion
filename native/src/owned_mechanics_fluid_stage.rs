@@ -101,14 +101,13 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
     const FRONTIER:&str="asterion.native-periodic-liquid-pass-frontier/1";
     let source=&inputs["source"];let prior=&inputs["frontier"];let config=&source["channel"];
     let times=array(&source["times"])?;
-    if times.len()<2||times.len()>4097||cycle::rational(&times[0])?.numerator!=0{
+    let maximum=size(&program["fluid"]["maximumSubsteps"])?;
+    if times.len()<2||times.len()-1>maximum||cycle::rational(&times[0])?.numerator!=0{
         return Err("E_SCOPE: actual native periodic preparation begins on the original signed phase clock".into());
     }
     let max_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
-    if max_warm>64{return Err("E_SCOPE: bounded actual periodic liquid preparation".into());}
     let axes=if config["grid"].is_null(){1}else{2};
     let fields=if axes==1{3}else{4};
-    let maximum=size(&program["fluid"]["maximumSubsteps"])?;
     let plan=super::super::integration::journal_digest(program,source,b,c)?;
     let (attempts,used,mut aggregate)=if prior.is_null(){(0,0,RunEvidence::default())}else{
         let attempts=size(&prior["completedWarmPasses"])?;
@@ -184,7 +183,8 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     if source["periodic"]==true{return periodic_stage(program,inputs,b,c);}
     let prior=&inputs["frontier"];
     let times=array(&source["times"])?;
-    if source["periodic"]!=false||times.len()<2||times.len()>4097||cycle::rational(&times[0])?.numerator!=0||
+    let maximum=size(&program["fluid"]["maximumSubsteps"])?;
+    if source["periodic"]!=false||times.len()<2||times.len()-1>maximum||cycle::rational(&times[0])?.numerator!=0||
         source["channel"]["maximumWarmCycles"].as_u64().unwrap_or(0)!=0||
         array(&source["channel"]["accelerationMetresPerSecondSquared"])?.len()+1!=times.len()||
         !source["channel"]["grid"].is_null()&&array(&source["channel"]["grid"]["accelerationAcrossMetresPerSecondSquared"])?.len()+1!=times.len(){
@@ -209,7 +209,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         (step,used)
     };
-    let bound=size(&program["fluid"]["maximumSubsteps"])?;
+    let bound=maximum;
     let remaining=bound.checked_sub(used).filter(|v|*v>0).ok_or("E_LIMIT: original cumulative liquid substep grant")?;
     let mut solved=b.with_live_scope(|b|->Result<_>{
         let mut actual=super::super::copy(source,b,c)?;

@@ -5031,3 +5031,12 @@ bank and are independently reopened in their correct partition. Complete
 per-cell pair counters cannot wrap at the old byte extent. The authored
 future fixture exercises ordinals 17 and 23, duplicate suppression and
 missing aggregate admission. No physical capture or acquisition ran.
+
+The native conserved-liquid solver and durable journals now use their
+actual signed cell, coordinate-incidence and aggregate substep grants,
+not the old fixed 4096-cell / 64-warm-pass constants. A clock interval
+still requires real numerical work and every additional warm pass
+spends the shared total. Per-slot retained dye/wetness evidence remains
+metered. The authored larger grid fixture checks tracer transfer and
+volume conservation and rejects its intentionally undersized cell grant.
+This does not authorize solving unmodeled 3D or moving-body hydraulics.

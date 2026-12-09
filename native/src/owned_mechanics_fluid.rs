@@ -176,7 +176,7 @@ fn visual_state(v:&Value)->Result<[f64;3]>{
 }
 fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let Some(targets)=config.get("dyeMaterialTargets")else{return Ok(Value::Null)};
-    let targets=targets.as_array().filter(|v|v.len()<=4096).ok_or("E_LIMIT: actual liquid dye material slots")?;
+    let targets=targets.as_array().ok_or("E_TYPE: actual liquid dye material slots")?;
     if targets.is_empty(){return Ok(Value::Null);}
     let component=config["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: actual liquid dye surface")?;
     let palette=|row:&Value|->Result<[f64;3]>{
@@ -189,6 +189,7 @@ fn dye_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:&[Va
         b.charge(64,c)?;
         let cell=size(&target["cell"])?;let material=size(&target["material"])?;
         if !used.insert(material){return Err("E_BINDING: exclusive actual liquid dye authority per material slot".into());}
+        b.reserve(96)?;
         let clear=palette(&target["clearLinearRGB"])?;let dye=palette(&target["fullLinearRGB"])?;
         let color=|state:&Value|->Result<Value>{
             let [h,_,density]=visual_state(state.as_array().and_then(|v|v.get(cell)).ok_or("E_BINDING: actual native liquid tracer cell")?)?;
@@ -208,7 +209,7 @@ fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:
         return if config["allowDryCells"]==true{Err("E_SCOPE: opted-in dry liquid needs native per-cell surface MASK targets".into())}
             else{Ok(Value::Null)};
     };
-    let targets=targets.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=4096)
+    let targets=targets.as_array().filter(|rows|!rows.is_empty())
         .ok_or("E_LIMIT: actual cell-local wetness controls")?;
     let component=config["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: visible liquid wetness component")?;
     let cells=array(initial)?.len();
@@ -217,7 +218,7 @@ fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:
         b.charge(48,c)?;
         let cell=size(&target["cell"])?;let material=size(&target["material"])?;
         if cell>=cells||!used.insert(material){return Err("E_BINDING: each actual wetness material slot has one liquid cell".into());}
-        covered.insert(cell);
+        b.reserve(192)?;covered.insert(cell);
         b.reserve(bytes(clock.len(),192)?.checked_add(2048).ok_or("E_LIMIT: separately retained wetness mask clock")?)?;
         let mask=|values:&Value|->Result<Value>{
             let [h,_,_]=visual_state(array(values)?.get(cell).ok_or("E_BINDING: actual wetness cell state")?)?;
@@ -335,16 +336,19 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
         return Err("E_SCOPE: actual file-owned finite-volume liquid domain".into());
     }
-    let cells=config["initialState"].as_array().filter(|v|v.len()>=3&&v.len()<=4096)
-        .ok_or("E_LIMIT: actual spatial liquid cell catalog")?;
-    if cells.len()>size(&program["fluid"]["maximumCells"])?{return Err("E_LIMIT: actual owned liquid cell admission".into());}
-    let clock=input["times"].as_array().filter(|v|v.len()>=2&&v.len()<=4097).ok_or("E_CLOCK: exact native liquid animation times")?;
+    let maximum_cells=size(&program["fluid"]["maximumCells"])?;
+    let maximum_substeps=size(&program["fluid"]["maximumSubsteps"])?;
+    let cells=config["initialState"].as_array().filter(|v|(3..=maximum_cells).contains(&v.len()))
+        .ok_or("E_LIMIT: actual spatial liquid cells exceed the signed admission")?;
+    let clock=input["times"].as_array().filter(|v|v.len()>=2&&v.len()-1<=maximum_substeps)
+        .ok_or("E_CLOCK: exact liquid intervals have at least one substep each within their total grant")?;
     if reference.is_none()&&cycle::rational(&clock[0])?.numerator!=0||
         config["accelerationMetresPerSecondSquared"].as_array().is_none_or(|v|v.len()+1!=clock.len()){
         return Err("E_CLOCK: complete exact liquid forcing and phase schedule".into());
     }
-    let channels=config["coordinateTargets"].as_array().filter(|v|!v.is_empty()&&v.len()<=12288)
-        .ok_or("E_BINDING: actual liquid-to-visible coordinate map")?;
+    let dimension=size(&input["coordinates"])?;
+    let channels=config["coordinateTargets"].as_array().filter(|v|!v.is_empty()&&v.len()<=dimension)
+        .ok_or("E_BINDING: actual liquid-to-visible coordinate map has no more entries than the signed original surface layout")?;
     let mut seen=std::collections::BTreeSet::new();
     b.reserve(bytes(cells.len(),512)?.checked_add(bytes(channels.len(),1024)?).ok_or("E_LIMIT: retained liquid grid and coordinate binding")?)?;
     let mut bed=vec![None;cells.len()];
@@ -363,10 +367,10 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
-        if maximum_warm>64||!periodic&&maximum_warm!=0{return Err("E_SCOPE: bounded warm starts belong to a signed periodic liquid request".into());}
+        if !periodic&&maximum_warm!=0{return Err("E_SCOPE: bounded warm starts belong to a signed periodic liquid request".into());}
         let tolerance=[real(&config["maximumPeriodicDepthDifferenceMetres"])?,real(&config["maximumPeriodicDischargeDifference"])?,real(&config["maximumPeriodicDyeDifference"])?];
         if tolerance.iter().any(|v|*v<=0.){return Err("E_RANGE: independently declared positive liquid closure tolerances".into());}
-        let max_substeps=size(&program["fluid"]["maximumSubsteps"])?;
+        let max_substeps=maximum_substeps;
         let area=real(&config["cellLengthMetres"])?*real(&config["channelWidthMetres"])?;
         let ledger_tolerance=[real(&config["maximumVolumeResidualCubicMetres"])?,real(&config["maximumTracerResidualCubicMetres"])?];
         let reference_state=if let Some(source)=reference{

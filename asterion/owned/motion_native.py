@@ -172,7 +172,7 @@ def mechanical_schema(limits):
     schema["properties"]["liquidChannel"]["properties"]["allowDryCells"]={"type":"boolean"}
     schema["properties"]["liquidChannel"]["properties"]["wetnessMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_}),limits["coordinates"])
-    schema["properties"]["liquidChannel"]["properties"]["maximumWarmCycles"]={**integer_,"maximum":64}
+    schema["properties"]["liquidChannel"]["properties"]["maximumWarmCycles"]=integer_
     schema["properties"]["liquidChannel"]["properties"]["dyeMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_,"clearLinearRGB":liquid_palette,"fullLinearRGB":liquid_palette}),limits["coordinates"])
     impact_contact={"constraint":label,"restitution":{**nonnegative,"maximum":1}}
