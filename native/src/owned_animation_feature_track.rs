@@ -93,10 +93,19 @@ impl<'a> Track<'a>{
             subdivisions,minimum,maximum,affine,affine_step,contrast,limit,margin,alpha})
     }
 }
-struct Raster<'a>{values:&'a[Value],channels:usize,frames:usize,width:usize,height:usize}
+#[derive(Clone,Copy)]
+enum RasterStorage<'a>{SignedUnit(&'a[Value]),OriginalRgba(&'a image::RgbaImage)}
+struct Raster<'a>{values:RasterStorage<'a>,channels:usize,frames:usize,width:usize,height:usize}
 impl Raster<'_>{
     fn sample(&self,ch:usize,frame:usize,xy:Pixel)->Result<f64>{
-        finite(&self.values[(ch*self.frames+frame)*self.width*self.height+xy[1]*self.width+xy[0]])
+        match self.values{
+            RasterStorage::SignedUnit(values)=>finite(&values[(ch*self.frames+frame)*self.width*self.height+xy[1]*self.width+xy[0]]),
+            RasterStorage::OriginalRgba(image)=>{
+                if frame!=0{return Err("E_CLOCK: selected original raster cannot substitute another frame".into());}
+                let p=image.get_pixel(u32::try_from(xy[0])?,u32::try_from(xy[1])?);
+                Ok(f64::from(f32::from(p.0[ch])/127.5-1.0))
+            }
+        }
     }
     fn sample_lattice(&self,ch:usize,frame:usize,at:Pixel,q:usize)->Result<Range>{
         let [x,y]=at.map(|n|n/q);
@@ -263,17 +272,24 @@ pub(super) fn observe(
 pub(super) fn observe_with_flow(
     policy:&Value,flow:Option<&Value>,samples:&[Value],prior:&Value,shape:[usize;4],clock:[usize;3],b:&mut Budget<'_>,
 )->Result<(Value,Value)>{
-    observe_flow(policy,flow,samples,prior,shape,clock,false,b)
-}
-pub(super) fn observe_flow(
-    policy:&Value,flow:Option<&Value>,samples:&[Value],prior:&Value,shape:[usize;4],clock:[usize;3],
-    original_capture:bool,b:&mut Budget<'_>,
-)->Result<(Value,Value)>{
     let [channels,frames,width,height]=shape;
+    if samples.len()!=product(&[channels,frames,width,height])?{
+        return Err("E_BINDING: actual raster extent for committed local feature monitoring".into());
+    }
+    observe_raster(policy,flow,&Raster{values:RasterStorage::SignedUnit(samples),channels,frames,width,height},prior,clock,false,b)
+}
+pub(super) fn observe_original_frame(policy:&Value,flow:&Value,frame:usize,rgba:&image::RgbaImage,
+    prior:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let raster=Raster{values:RasterStorage::OriginalRgba(rgba),channels:4,frames:1,
+        width:rgba.width().try_into()?,height:rgba.height().try_into()?};
+    observe_raster(policy,Some(flow),&raster,prior,[frame,0,1],true,b)
+}
+fn observe_raster(policy:&Value,flow:Option<&Value>,raster:&Raster<'_>,prior:&Value,clock:[usize;3],
+    original_capture:bool,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    let (channels,frames,width,height)=(raster.channels,raster.frames,raster.width,raster.height);
     let [offset,skip,append]=clock;
     let rows=policy.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: signed nonempty committed feature observation set")?;
-    let raster=Raster{values:samples,channels,frames,width,height};
-    if samples.len()!=product(&[channels,frames,width,height])?||append==0||skip.checked_add(append).is_none_or(|n|n>frames){
+    if width==0||height==0||append==0||skip.checked_add(append).is_none_or(|n|n>frames){
         return Err("E_BINDING: actual raster extent for committed local feature monitoring".into());
     }
     let prior_rows=if offset==0{
@@ -307,7 +323,7 @@ pub(super) fn observe_flow(
         let mut original_flow=super::temporal_flow::Trace::start(flow,t.label,offset,append,original_capture,b)?;
         expected_temporal=expected_temporal.checked_add(original_flow.expected()).ok_or("E_LIMIT: per-window original flow witness coverage")?;
         if let Some(limits)=gap::Limits::read(row)?{
-            let (next,receipt)=gap::observe(&raster,&t,&anchor,prior_rows.map(|rows|&rows[index]),
+            let (next,receipt)=gap::observe(raster,&t,&anchor,prior_rows.map(|rows|&rows[index]),
                 [offset,skip,append],&limits,&mut occupied,&mut original_flow,b)?;
             frontier.push(next);receipts.push(receipt);continue;
         }
@@ -325,7 +341,7 @@ pub(super) fn observe_flow(
             // Admission requires that this appearance is initially unique
             // in the actual permitted neighborhood, not only high contrast.
             let seed=Pose{center:t.seed,transform:t.affine[0]};
-            let (best,_,_)=select(&raster,skip,&t,&anchor,None,seed,b)?;
+            let (best,_,_)=select(raster,skip,&t,&anchor,None,seed,b)?;
             if best!=seed{return Err("E_UNACCEPTED: feature seed and original frame not unique in actual initial raster".into());}
             checked_occupancy(&mut occupied,skip,t.seed)?;
             (None,seed,skip+1)
@@ -336,7 +352,7 @@ pub(super) fn observe_flow(
         let mut worst=0f64;
         let mut smallest=f64::INFINITY;
         for frame in from..skip+append{
-            let (point,error,gap)=select(&raster,frame,&t,&anchor,older,last,b)?;
+            let (point,error,gap)=select(raster,frame,&t,&anchor,older,last,b)?;
             checked_occupancy(&mut occupied,frame,point.center)?;
             let absolute=offset.checked_add(frame-skip).ok_or("E_LIMIT: committed temporal witness clock")?;
             original_flow.advance(absolute.checked_sub(1).ok_or("E_EVIDENCE: prior committed temporal sample")?,absolute,last.center,point.center,b)?;
@@ -508,8 +524,9 @@ mod future_local_feature_fixtures{
             }}rgba
         }).collect::<Vec<_>>();
         let mut codec=crate::owned_inference::Budget::new(32<<20,30_000_000);
-        let mov=crate::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"mov","layout":"RGBA8","input":"media","plays":1}),
-            &json!({"media":{"width":15,"height":9,"frames":frames},"durations":vec![delay.clone();4]}),&mut codec,&c)?;
+        let encode_program=json!({"schema":"asterion.codec/1","format":"mov","layout":"RGBA8","input":"media","plays":1});
+        let mut original=json!({"media":{"width":15,"height":9,"frames":frames},"durations":vec![delay.clone();4]});
+        let mov=crate::owned_codec::encode(&encode_program,&original,&mut codec,&c)?;
         let mut tracks=policy();
         tracks[0]["observedOriginalPatch"]=json!({"shape":[3,3,3],
             "samples":pattern.repeat(3).into_iter().map(|value|f32::from(value)/127.5-1.).collect::<Vec<_>>()});
@@ -522,18 +539,31 @@ mod future_local_feature_fixtures{
                     "role":"retained-field-mark","fromFrame":1,"toFrame":2,
                     "priorLattice":[4,4],"nextLattice":[5,4],"maximumDisplacementErrorTicks":1}]}]});
         let request=json!({"bytes":mov["bytes"],"witnessId":"separate-capture","mime":"video/quicktime","track":null});
-        let mut dec=crate::owned_inference::Budget::new(32<<20,30_000_000);
-        let actual=crate::owned_codec::decode(&program,&request,&mut dec,&c)?;
-        let mut b=Budget::new(crate::operative::Limits{work:50_000_000,memory_bytes:32<<20,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000},&c);
-        let receipt=super::super::observe_original_temporal_capture(&program,&actual,&request,&mut b)?;
+        let limits=crate::operative::Limits{work:50_000_000,memory_bytes:32<<20,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000};
+        let run=|p:&Value,request:&Value|{
+            let mut dec=crate::owned_inference::Budget::new(32<<20,30_000_000);
+            super::super::observe_original_temporal_capture(p,request,&limits,&mut dec,&c)
+        };
+        let receipt=run(&program,&request)?;
         assert_eq!(receipt["sourceSha256"],mov["sha256"]);
+        assert_eq!(receipt["streamedSourcePrefixFrames"],3);
+        assert_eq!(receipt["frameCount"],4);
+        assert_eq!(receipt["completeOriginalPacketClockVerified"],true);
         assert_eq!(receipt["actualSourceEndpointObservation"]["observedTransitions"],1);
+        // Last picture never enters the tracker. Nonetheless, the exact
+        // independent original packet clock after the last witness is checked.
+        original["durations"][3]=json!({"numerator":1,"denominator":8});
+        let mut rewrite=crate::owned_inference::Budget::new(32<<20,30_000_000);
+        let alternative=crate::owned_codec::encode(&encode_program,&original,&mut rewrite,&c)?;
+        let mut altered=program.clone();
+        altered["heldOutTemporalFlow"][0]["original"]["mediaSha256"]=alternative["sha256"].clone();
+        let mut alternate_request=request.clone();alternate_request["bytes"]=alternative["bytes"].clone();
+        assert!(run(&altered,&alternate_request).unwrap_err().to_string().contains("signed clock"));
         // A signed but translated pair would pass a displacement-only check;
         // it must fail direct observation against the pinned original pixels.
         let row=&mut program["heldOutTemporalFlow"][0]["witnesses"][0];
         row["priorLattice"]=json!([5,4]);row["nextLattice"]=json!([6,4]);
-        assert!(super::super::observe_original_temporal_capture(&program,&actual,&request,&mut b)
-            .unwrap_err().to_string().contains("both signed endpoint coordinates"));
+        assert!(run(&program,&request).unwrap_err().to_string().contains("both signed endpoint coordinates"));
         Ok(())
     }
 

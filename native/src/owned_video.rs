@@ -1114,7 +1114,16 @@ fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>
     Ok(result)
 }
 
-fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(crate) type FrameVisitor<'a>=dyn FnMut(usize,&RgbaImage,&mut Budget)->Result<()>+'a;
+struct StreamPrefix<'a>{
+    selection:std::ops::Range<usize>,expected_frames:usize,delay:Time,visit:&'a mut FrameVisitor<'a>,
+}
+fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool,stream:Option<StreamPrefix<'_>>)->Result<Value>{
+    let mut stream=stream;
+    if stream.is_some()&&(program.get("phaseAcquisition").is_some()||program.get("motionObservation").is_some()
+        ||bytes.starts_with(b"GIF")||bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"PK")){
+        return Err("E_TYPE: actual independent original packet-timed raster prefix".into());
+    }
     let mut observation=program.get("motionObservation")
         .map(|policy|motion_observation::Observation::admit(policy,inputs,b,c)).transpose()?;
     if let Some(probe)=observation.as_mut(){
@@ -1140,7 +1149,8 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
         let(images,clocks,metadata,total)=ugoira(bytes,inputs,program,b,c,None)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
     }
-    let selection=if let Some(probe)=&observation{Some(probe.range()?)}else{phase_pixel_window(program,inputs)?};
+    let selection=if let Some(source)=&stream{Some(source.selection.clone())}
+        else if let Some(probe)=&observation{Some(probe.range()?)}else{phase_pixel_window(program,inputs)?};
     let maximum=required(program,"maximumFrames")?;
     let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
@@ -1164,7 +1174,7 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     let mut decoder=vp8_decoder::Decoder::new();
     decoder.set_max_pixels(maximum_frame.try_into()?);
     if selection.as_ref().is_some_and(|span|span.end>packets.len()){return Err("E_CLOCK: actual source cannot contain the requested displayed window".into());}
-    let retained_extent=if observation.is_some(){0}else{selection.as_ref().map_or(packets.len(),|span|span.len())};
+    let retained_extent=if observation.is_some()||stream.is_some(){0}else{selection.as_ref().map_or(packets.len(),|span|span.len())};
     let mut images=vector::<RgbaImage>(retained_extent,b)?;
     let mut clocks=vector(packets.len(),b)?;
     let(mut total,mut decoded_work_pixels,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0usize,0u64);
@@ -1239,7 +1249,10 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
         if images.first().is_some_and(|first|first.dimensions()!=image.dimensions()){
             return Err("E_CAPABILITY: changing video display extent requires independent native segments".into());
         }
-        if let Some(probe)=observation.as_mut(){
+        if let Some(source)=stream.as_mut(){
+            (source.visit)(clocks.len(),&image,b)?;
+            drop(image);b.release(u64::try_from(amount(count,4)?)?);
+        }else if let Some(probe)=observation.as_mut(){
             probe.visit(clocks.len(),&image,b,c)?;
             drop(image);b.release(u64::try_from(amount(count,4)?)?);
         }else{images.push(image);}
@@ -1254,6 +1267,27 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     }
     drop(decoder);b.release(decoder_storage+8192);
     let packet_memory=held(&packets)?;drop(packets);b.release(packet_memory);
+    if let Some(source)=stream{
+        if clocks.len()!=source.expected_frames||clocks.first().is_none_or(|timed|timed.0.n!=0)
+            ||source.selection.end>clocks.len(){
+            return Err("E_CLOCK: complete independent original clock does not match the signed retained-motion domain".into());
+        }
+        for (i,&(time,declared)) in clocks.iter().enumerate(){
+            b.charge(64,c)?;
+            let actual=if let Some(next)=clocks.get(i+1){next.0.sub(time)?}
+                else{declared.ok_or("E_CLOCK: actual final source raster has no signed-clock duration")?};
+            if actual.n!=source.delay.n||actual.d!=source.delay.d{
+                return Err("E_CLOCK: actual independent original presentation interval differs from the signed clock".into());
+            }
+        }
+        let source_sha256=sha256(bytes,b,c)?;
+        b.reserve(32768)?;
+        return Ok(json!({"sourceSha256":source_sha256,"source":{"container":metadata["container"],"track":metadata["track"],
+            "codec":metadata["codec"],"dependencyPacketWindow":metadata["phaseDependencyPacketWindow"]},
+            "width":declared_width,"height":declared_height,
+            "frameCount":clocks.len(),"frameDelay":source.delay.value()?,"streamedPrefixFrames":source.selection.len(),
+            "completePacketClockVerified":true,"pixelRepresentation":"straight-alpha-rgba8-derived-from-actual-codec"}));
+    }
     if let Some(probe)=observation{
         return probe.finish(clocks,metadata,bytes,b,c);
     }
@@ -1267,9 +1301,19 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
 /// The returned native value transfers its exact retained tree to the caller;
 /// scratch reservations die with the local operation, including on failure.
 pub fn decode(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    decode_with_stream(program,inputs,bytes,b,c,None)
+}
+pub(crate) fn visit_packet_raster_prefix<'a>(program:&Value,inputs:&Value,bytes:&[u8],prefix:usize,expected_frames:usize,
+    delay:[u64;2],visit:&'a mut FrameVisitor<'a>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if prefix<2||prefix>expected_frames||delay[0]==0{return Err("E_CLOCK: bounded actual original streaming raster prefix".into());}
+    let delay=Time::new(i128::from(delay[0]),u128::from(delay[1]))?;
+    decode_with_stream(program,inputs,bytes,b,c,Some(StreamPrefix{selection:0..prefix,expected_frames,delay,visit}))
+}
+fn decode_with_stream(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool,
+    stream:Option<StreamPrefix<'_>>)->Result<Value>{
     let before=b.live_bytes;
     let mut local=Budget::new(b.max_bytes.saturating_sub(before),b.max_work.saturating_sub(b.work));
-    let result=decode_inner(program,inputs,bytes,&mut local,c);
+    let result=decode_inner(program,inputs,bytes,&mut local,c,stream);
     observe_video_scope(b,&local,before,c)?;
     let result=result?;
     let output=crate::native_program::value_bytes(&result,local.max_bytes,0)?;

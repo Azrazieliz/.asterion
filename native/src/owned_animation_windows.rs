@@ -1002,52 +1002,96 @@ pub(crate) fn project_retained_frame(program:&Value,request:&Value,binding:&Task
     result
 }
 
-/// Reobserve the protected holdout from actual bounded packet-decoded pixels.
-/// Signed coordinates nominate what is to be checked; they never become a pixel observation.
-pub(crate) fn observe_original_temporal_capture(program:&Value,decoded:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
-    let id=request["witnessId"].as_str().filter(|id|!id.is_empty()).ok_or("E_EVIDENCE: exact original motion witness identity")?;
-    let roster=program["heldOutTemporalFlow"].as_array().ok_or("E_EVIDENCE: admitted independent original temporal roster")?;
-    b.charge(u64::try_from(roster.len())?+2,0)?;
-    let row=roster.iter().find(|v|v["id"]==id).ok_or("E_EVIDENCE: no such independent original motion witness")?;
-    let tensor=&decoded["frames"];
-    let shape=tensor["shape"].as_array().filter(|s|s.len()==5&&s[0]==1&&s[1]==4).ok_or("E_MEDIA: exact decoded original RGBA temporal source")?;
-    let frames=count(&shape[2])?;let height=count(&shape[3])?;let width=count(&shape[4])?;
-    let source=&decoded["native"]["source"];
-    let mime=request["mime"].as_str().ok_or("E_TYPE: actual authorized video descriptor MIME")?;
-    let permitted=match source["container"].as_str(){
-        Some("quicktime")=>matches!(mime,"video/mp4"|"video/quicktime"),
-        Some("webm")=>mime=="video/webm",
-        Some("ivf")=>mime=="video/x-ivf",
-        _=>false,
-    };
-    if !permitted||(!request["track"].is_null()&&request["track"]!=source["track"])||
-        row["original"]["mediaSha256"]!=decoded["sourceSha256"]||row["original"]["partition"]!="protected-independent"||
-        width!=count(&program["width"])?||height!=count(&program["height"])?||frames!=count(&row["frameCount"])?{
-        return Err("E_BINDING: independently enrolled original video digest, native track, canvas or frame count differs".into());
+/// Reobserve the protected original through borrowed actual decoder pictures,
+/// retaining only the bounded feature frontier. Physical evidence is not the
+/// independently signed expected coordinates or the packet clock by itself.
+pub(crate) fn observe_original_temporal_capture(program:&Value,request:&Value,limits:&crate::operative::Limits,
+    numeric:&mut crate::owned_inference::Budget,c:&std::sync::atomic::AtomicBool)->Result<Value>{
+    if program["schema"]!="asterion.codec/1"||program["format"]!="video"{
+        return Err("E_TYPE: actual original temporal capture codec declaration".into());
     }
-    let delay=&row["frameDelay"];
-    let times=decoded["positions"].as_array().filter(|v|v.len()==frames).ok_or("E_CLOCK: complete original packet presentation clock")?;
-    let durations=decoded["durations"].as_array().filter(|v|v.len()==frames).ok_or("E_CLOCK: complete measured source durations")?;
-    b.charge(u64::try_from(frames)?.checked_mul(8).ok_or("E_LIMIT: exact source clock checks")?,0)?;
-    if frames<2||times[0]!=json!({"numerator":0,"denominator":1})||durations.iter().any(|v|v!=delay)||
-        crate::owned_codec::rational(delay).is_err(){
-        return Err("E_CLOCK: actual decoded original is not on the signed complete retained-motion clock".into());
-    }
-    let tracks=program.get("committedFeatureTracking").ok_or("E_EVIDENCE: original independent calibration patches")?;
-    let selection=json!({"temporalFlowWitness":id,"conditioningSha256":row["conditioningSha256"],"frameDelay":delay});
-    let flow=temporal_flow::selected(program.get("heldOutTemporalFlow"),Some(tracks),&selection,&Value::Null,frames,0,b)?
-        .ok_or("E_EVIDENCE: actual independent original temporal witness")?;
-    let workspace=feature_track::workspace(tracks,4,frames,b)?;
-    if workspace>b.limits.memory_bytes{
-        return Err("E_RESOURCE_EXHAUSTED: original raster pose and correspondence working set".into());
-    }
-    let samples=tensor["values"].as_array().ok_or("E_MEDIA: actual decoded original raster observations")?;
-    let (_,receipt)=feature_track::observe_flow(tracks,Some(flow),samples,&Value::Null,[4,frames,width,height],[0,0,frames],true,b)?;
-    Ok(json!({"schema":"asterion.native-original-raster-temporal-flow-observation/1",
-        "sourceSha256":decoded["sourceSha256"],"witnessId":id,"frameCount":frames,"frameDelay":delay,
-        "container":source["container"],"track":source["track"],"actualSourceEndpointObservation":receipt["heldOutTemporalFlow"],
-        "pixelRepresentation":decoded["native"]["pixelRepresentation"],"hiddenTrajectoryProved":false,
-        "sourceEndpointAuthorityCreated":false,"empiricalGateQualified":false}))
+    numeric.with_live_scope(|numeric|{
+        let id=request["witnessId"].as_str().filter(|id|!id.is_empty()).ok_or("E_EVIDENCE: exact original motion witness identity")?;
+        let roster=program["heldOutTemporalFlow"].as_array().ok_or("E_EVIDENCE: admitted independent original temporal roster")?;
+        numeric.charge(u64::try_from(roster.len())?+2,c)?;
+        let row=roster.iter().find(|v|v["id"]==id).ok_or("E_EVIDENCE: no such independent original motion witness")?;
+        let frames=count(&row["frameCount"])?;let height=count(&program["height"])?;let width=count(&program["width"])?;
+        let delay=&row["frameDelay"];
+        let (n,d)=crate::owned_codec::rational(delay)?;
+        let tracks=program.get("committedFeatureTracking").ok_or("E_EVIDENCE: original independent calibration patches")?;
+        numeric.reserve(32768)?;
+        let selection=json!({"temporalFlowWitness":id,"conditioningSha256":row["conditioningSha256"],"frameDelay":delay});
+        let scoped=|b:&crate::owned_inference::Budget,memory_bytes:u64|{
+            let mut admit=limits.clone();admit.work=b.max_work.saturating_sub(b.work);admit.memory_bytes=memory_bytes;
+            Budget::new(admit,c)
+        };
+        let settle=|b:&mut crate::owned_inference::Budget,observed:&Budget<'_>|->Result<()>{
+            // Work was already done even when a later match rejects the
+            // evidence or cancellation prevents publication of its receipt.
+            b.work=b.work.checked_add(observed.work).filter(|v|*v<=b.max_work)
+                .ok_or("E_LIMIT: combined original decode and planar matching work")?;
+            Ok(())
+        };
+        let mut preflight=scoped(numeric,numeric.max_bytes.saturating_sub(numeric.live_bytes));
+        let setup=(||->Result<_>{
+            let flow=temporal_flow::selected(program.get("heldOutTemporalFlow"),Some(tracks),&selection,&Value::Null,frames,0,&mut preflight)?
+                .ok_or("E_EVIDENCE: actual independent original temporal witness")?;
+            let witnesses=flow["witnesses"].as_array().ok_or("E_EVIDENCE: actual signed temporal witnesses")?;
+            let mut end=0usize;
+            for witness in witnesses{preflight.charge(1,0)?;end=end.max(count(&witness["toFrame"])?);}
+            // One stored frontier, one replacement frontier, receipt and the
+            // current match workspace are simultaneously alive.
+            let workspace=feature_track::workspace(tracks,4,1,&mut preflight)?.checked_mul(3)
+                .ok_or("E_LIMIT: simultaneously live original feature frontiers")?;
+            Ok((flow,witnesses.len(),end.checked_add(1).ok_or("E_LIMIT: temporal source prefix clock")?,workspace))
+        })();
+        settle(numeric,&preflight)?;
+        let (flow,expected,prefix,workspace)=setup?;
+        numeric.reserve(workspace)?;
+        let bytes=crate::owned_codec::checked_source_bytes(request,numeric,c)?;
+        let mut observed=0u64;let mut reacquired=0u64;let mut visited=0usize;let mut frontier=Value::Null;
+        let media={
+            let mut visit=|frame:usize,rgba:&image::RgbaImage,scope:&mut crate::owned_inference::Budget|->Result<()>{
+                if frame!=visited||usize::try_from(rgba.width())?!=width||usize::try_from(rgba.height())?!=height{
+                    return Err("E_BINDING: actual packet-decoded original feature clock or oriented raster extent".into());
+                }
+                let mut local=scoped(scope,workspace);
+                let matched=feature_track::observe_original_frame(tracks,flow,frame,rgba,&frontier,&mut local);
+                settle(scope,&local)?;
+                let (next,receipt)=matched?;
+                let result=&receipt["heldOutTemporalFlow"];
+                let local_observed=result["observedTransitions"].as_u64().ok_or("E_EVIDENCE: independently observed original transition count")?;
+                let local_recovered=result["observedReacquisitionIntervals"].as_u64().ok_or("E_EVIDENCE: genuinely reacquired observed endpoints")?;
+                observed=observed.checked_add(local_observed).ok_or("E_LIMIT: checked original temporal transitions")?;
+                reacquired=reacquired.checked_add(local_recovered).ok_or("E_LIMIT: checked original temporal reacquisitions")?;
+                frontier=next;visited=visited.checked_add(1).ok_or("E_LIMIT: verified original prefix clock")?;
+                Ok(())
+            };
+            crate::owned_video::visit_packet_raster_prefix(program,request,&bytes,prefix,frames,[n,d],&mut visit,numeric,c)?
+        };
+        let source=&media["source"];
+        let mime=request["mime"].as_str().ok_or("E_TYPE: actual authorized video descriptor MIME")?;
+        let permitted=match source["container"].as_str(){
+            Some("quicktime")=>matches!(mime,"video/mp4"|"video/quicktime"),
+            Some("webm")=>mime=="video/webm",
+            Some("ivf")=>mime=="video/x-ivf",
+            _=>false,
+        };
+        if !permitted||(!request["track"].is_null()&&request["track"]!=source["track"])||
+            row["original"]["mediaSha256"]!=media["sourceSha256"]||row["original"]["partition"]!="protected-independent"||
+            u64::try_from(expected)?!=observed||visited!=prefix{
+            return Err("E_BINDING: independently enrolled original video digest, track or actual observed transition coverage differs".into());
+        }
+        let proof=json!({"schema":"asterion.native-original-raster-temporal-flow-observation/1",
+            "sourceSha256":media["sourceSha256"],"witnessId":id,"frameCount":frames,"frameDelay":delay,
+            "container":source["container"],"track":source["track"],"streamedSourcePrefixFrames":visited,
+            "completeOriginalPacketClockVerified":media["completePacketClockVerified"],
+            "actualSourceEndpointObservation":{"id":id,"original":row["original"],"conditioningSha256":row["conditioningSha256"],
+                "expectedTransitions":expected,"observedTransitions":observed,"observedReacquisitionIntervals":reacquired},
+            "pixelRepresentation":media["pixelRepresentation"],"hiddenTrajectoryProved":false,
+            "sourceEndpointAuthorityCreated":false,"empiricalGateQualified":false});
+        Ok(proof)
+    })
 }
 
 /// Observe an independently retained original capture, not a playback loop.

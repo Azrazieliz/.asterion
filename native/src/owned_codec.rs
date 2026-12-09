@@ -1487,10 +1487,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 #[path="owned_stereo_surface.rs"]
 mod stereo_surface;
 
-pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
-    if program["format"]=="stereo-surface"{return stereo_surface::reconstruct(inputs,&program["stereo"],b,c);}
-    if program["format"]=="stereo-depth-reopen"{return stereo_surface::observe_export(inputs,&program["stereo"],b,c);}
+pub(crate) fn checked_source_bytes(inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let encoded=&inputs["bytes"];
     let encoded=encoded.get("nativeBytes").unwrap_or(encoded).as_array().ok_or("E_TYPE: native encoded byte string")?;
     b.reserve(u64::try_from(encoded.len())?)?;
@@ -1498,6 +1495,13 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     let mut bytes=Vec::with_capacity(encoded.len());
     for item in encoded{bytes.push(u8::try_from(item.as_u64().ok_or("E_TYPE: encoded byte")?)?);}
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
+    Ok(bytes)
+}
+pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
+    if program["format"]=="stereo-surface"{return stereo_surface::reconstruct(inputs,&program["stereo"],b,c);}
+    if program["format"]=="stereo-depth-reopen"{return stereo_surface::observe_export(inputs,&program["stereo"],b,c);}
+    let bytes=checked_source_bytes(inputs,b,c)?;
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
         "png-pixels"=>{
             let maximum=usize::try_from(program["maximumPixels"].as_u64().filter(|n|*n>0)
