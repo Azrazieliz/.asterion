@@ -505,3 +505,20 @@ def test_k01_harmonic_hypotheses_admit_only_actual_independent_selection_roots()
         {"alternatives":[{"id":"forced"}]}]:
         with pytest.raises(Exception,match="(?i)(enroll|selection|hidden continuation)"):
             prepare_metric_hidden_completions({**enrolled,**invalid},originals,[0.,0.,0.],1.,128)
+
+
+def test_k01_channel_proposals_bind_the_real_baseline_and_independent_originals():
+    from asterion.knowledge_character_metric_surface import prepare_metric_hidden_completions
+
+    originals=[{"evidenceRoot":"a","role":"fit"},{"evidenceRoot":"b","role":"heldout"},
+        {"evidenceRoot":"c","role":"heldout"}]
+    enrolled={"schema":"asterion.character-hidden-metric-channel-families/1","baseBindingGeometryDigest":"d"*64,
+        "replaceFaces":[4,5,8,9],"insetFraction":0.5,"maximumConnectorChordMetres":0.8,"selectionOriginalRoots":["c"]}
+    wire=prepare_metric_hidden_completions(enrolled,originals,[0.,0.,0.],1.,128)
+    assert wire["schema"]=="asterion.hidden-solid-channel-families/1"
+    assert wire["selectionDepthSources"]==[2]
+    assert "alternatives" not in wire
+    for invalid in [{"selectionOriginalRoots":[]},{"replaceFaces":[4,4]},{"insetFraction":1.},
+        {"maximumConnectorChordMetres":0.},{"alternatives":[{"id":"forced"}]}]:
+        with pytest.raises(Exception,match="(?i)(enroll|hidden channel|signed baseline)"):
+            prepare_metric_hidden_completions({**enrolled,**invalid},originals,[0.,0.,0.],1.,128)

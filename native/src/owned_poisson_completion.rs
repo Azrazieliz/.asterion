@@ -5,6 +5,7 @@ use super::*;
 use sha2::{Digest,Sha256};
 const HARMONIC_FAMILY:&str="asterion.hidden-solid-harmonic-families/1";
 const LOCAL_VECTOR_FAMILY:&str="asterion.hidden-solid-displacement-families/1";
+const HIDDEN_CHANNEL_FAMILY:&str="asterion.hidden-solid-channel-families/1";
 const HIDDEN_TOPOLOGY_FAMILY:&str="asterion.hidden-solid-topology-families/1";
 const HIDDEN_CAVITY_FAMILY:&str="asterion.hidden-solid-cavity-families/1";
 const HIDDEN_LAMINAR_FAMILY:&str="asterion.hidden-solid-laminar-families/1";
@@ -34,13 +35,13 @@ use extract::{checked_depth_hit,closed_free_interval,DepthHit,FreeInterval};
 pub(super) fn split(
     evidence:&mut Evidence,spec:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Evidence>{
-    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HARMONIC_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY&&spec["schema"]!=HIDDEN_LAMINAR_FAMILY)
+    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY&&spec["schema"]!=HARMONIC_FAMILY&&spec["schema"]!=HIDDEN_TOPOLOGY_FAMILY&&spec["schema"]!=HIDDEN_CHANNEL_FAMILY&&spec["schema"]!=HIDDEN_CAVITY_FAMILY&&spec["schema"]!=HIDDEN_LAMINAR_FAMILY)
         ||p.closed_heldout_first_hit_sigma.is_none(){
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
     let indices=array(&spec["selectionDepthSources"])?;
-    if spec["schema"]==HARMONIC_FAMILY&&indices.is_empty(){
-        return Err("E_EVIDENCE: generated hidden continuation requires separate original selection evidence".into());
+    if (spec["schema"]==HARMONIC_FAMILY||spec["schema"]==HIDDEN_CHANNEL_FAMILY)&&indices.is_empty(){
+        return Err("E_EVIDENCE: generated hidden geometry requires separate original selection evidence".into());
     }
     if (spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY)&&indices.len()<2{
         return Err("E_EVIDENCE: enclosed void comparison requires two separately enrolled selecting originals".into());
@@ -257,7 +258,7 @@ pub(super) fn apply(
     extracted:&mut Value,spec:&Value,base_evidence:&Evidence,selection:&Evidence,domain:Domain,frame:&Value,
     p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Value>{
-    if spec["schema"]==HIDDEN_TOPOLOGY_FAMILY||spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY{return topology::apply(extracted,spec,base_evidence,selection,domain,frame,p,b,c);}
+    if spec["schema"]==HIDDEN_TOPOLOGY_FAMILY||spec["schema"]==HIDDEN_CHANNEL_FAMILY||spec["schema"]==HIDDEN_CAVITY_FAMILY||spec["schema"]==HIDDEN_LAMINAR_FAMILY{return topology::apply(extracted,spec,base_evidence,selection,domain,frame,p,b,c);}
     b.with_live_scope(|b|{
         let component=&extracted["component"];
         let baseline_rows=array(&component["vertices"])?;

@@ -1,6 +1,7 @@
 //! Compare complete alternate hidden patch topologies at an exact fitted shell.
 //! Measured triangles keep their actual positions and source-face correspondence.
 use super::*;
+#[path="owned_poisson_completion_channel.rs"]mod channel;
 use crate::native_geometry::{shell_orientation,ShellLocation};
 use std::cmp::Ordering;
 
@@ -527,7 +528,7 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
     let Some((shells,face_shells))=connected_shells(&compact,&incidence,domain,topology[0],max_depth,p.minimum_component_volume,b,c)? else{return Ok(None);};
     let volume=finite(shells.iter().map(|s|s.normalized_volume).sum::<f64>())?;
     if volume<p.minimum_component_volume{return Ok(None);}
-    let forest_digest=if max_depth>0{forest_signature(&shells,&incidence,b,c)?}else{String::new()};
+    let forest_digest=forest_signature(&shells,&incidence,b,c)?;
     b.reserve(u64::try_from(forest_digest.len())?.checked_add(128).ok_or("E_LIMIT: actual shell topology digest retention")?)?;
     Ok(Some(Mesh{vertices:compact,faces:incidence,face_sources:origin,normals,topology,pairs,shells,face_shells,forest_digest,
         volume:finite(volume*domain.size*domain.size*domain.size)?,normalized_volume:volume}))
@@ -536,7 +537,13 @@ fn proposed(row:&Value,base_points:&[Point],base_faces:&[[usize;3]],replacement:
 pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&Evidence,domain:Domain,frame:&Value,
     p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
-        if spec.as_object().is_none_or(|x|x.len()!=5){return Err("E_SCOPE: exact source-bound hidden topology family".into());}
+        let generated=spec["schema"]==HIDDEN_CHANNEL_FAMILY;
+        if spec.as_object().is_none_or(|x|x.len()!=if generated{6}else{5}){
+            return Err("E_SCOPE: exact source-bound hidden topology family".into());
+        }
+        if generated&&selection.samples.is_empty()&&selection.rays.is_empty(){
+            return Err("E_EVIDENCE: generated hidden channel requires separate original selection evidence".into());
+        }
         let max_depth=if spec["schema"]==HIDDEN_LAMINAR_FAMILY{usize::MAX}
             else if spec["schema"]==HIDDEN_CAVITY_FAMILY{1}else{0};
         let component=&extracted["component"];
@@ -547,8 +554,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         let old_faces=array(&component["triangles"])?;
         if states.len()!=old_faces.len(){return Err("E_INVARIANT: actual native hidden face evidence".into());}
         let count=array(&spec["replaceFaces"])?;
-        let variants=array(&spec["alternatives"])?;
-        if count.is_empty()||variants.len()<2{return Err("E_SCOPE: enumerate actual hidden patches and alternative topologies".into());}
+        if count.is_empty(){return Err("E_SCOPE: enroll actual hidden patches for alternative topologies".into());}
         b.reserve(u64::try_from(old_vertices.len())?.checked_mul(48)
             .and_then(|n|n.checked_add(u64::try_from(old_faces.len()).ok()?.checked_mul(192)?))
             .ok_or("E_LIMIT: exact reference topology data")?)?;
@@ -569,6 +575,23 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         let seam=boundary(replacement.iter().map(|&i|base_faces[i]),b,c)?;
         b.reserve(u64::try_from(seam.len())?.checked_mul(112).ok_or("E_LIMIT: retained hidden boundary")?)?;
         if seam.is_empty(){return Err("E_SCOPE: a hidden edit needs an unchanged fitted boundary collar".into());}
+        let generated_rows;
+        let producer;
+        let variants:&[Value]=if generated{
+            let Some((rows,report))=channel::candidates(spec,&seam,&replacement,&base_points,&base_faces,p,b,c)?else{
+                return Ok(json!({"mode":"local-hidden-topology-patches-with-fixed-measured-faces","selectedCandidate":null,
+                    "compatibleCount":0,"selectionAuthority":"unresolved","canonicalFact":false,"recipe":spec,
+                    "reason":"no-two-oriented-hidden-collars-with-an-admitted-channel","candidateAlternatives":[],
+                    "selectionCaptures":selection.reports}));
+            };
+            generated_rows=rows;producer=report;
+            &generated_rows
+        }else{
+            producer=Value::Null;
+            array(&spec["alternatives"])?
+        };
+        if variants.len()<2{return Err("E_SCOPE: enumerate independently distinguishable alternative topologies".into());}
+
         let reference=Bvh::build(base_faces.len(),8,|i|Ok(base_faces[i].map(|v|base_points[v])),b,c)?;
         let limit=p.closed_heldout_first_hit_sigma.ok_or("E_EVIDENCE: exact original first-hit support")?;
         let mut seen=BTreeSet::new();let mut outcomes=Vec::new();let mut valid_topologies=BTreeSet::new();
@@ -676,7 +699,7 @@ pub(super) fn apply(extracted:&mut Value,spec:&Value,base:&Evidence,selection:&E
         let selected_by_original=selected.is_some();
         Ok(json!({"mode":"local-hidden-topology-patches-with-fixed-measured-faces","selectedCandidate":selected,
             "compatibleCount":accepted,"comparedDistinctBaseTopologies":valid_topologies.len(),"unresolvedOriginalComparisons":unresolved_count,
-            "selectionCaptures":selection.reports,"candidateAlternatives":outcomes,"recipe":spec,
+            "selectionCaptures":selection.reports,"candidateAlternatives":outcomes,"recipe":spec,"producer":producer,
             "selectionAuthority":if selected_by_original{"bounded-original-selection-comparison"}else{"unresolved"},
             "comparisonScope":"finite independently compared hidden patch topologies; never a canonical fact","canonicalFact":false}))
     })
@@ -1057,6 +1080,27 @@ mod future_distinct_topology_fixtures{
         let witness=&actual["closedDepthWitness"];
         assert_eq!(extract::observe_reopened_depth(witness,&parsed,&mut b,&c)?["verifiedFreeSpaceRays"],1);
         assert!(extract::observe_reopened_depth(witness,&wrong,&mut b,&c).is_err());
+        let auto=json!({"schema":HIDDEN_CHANNEL_FAMILY,"baseBindingGeometryDigest":pin,"replaceFaces":[4,5,8,9],
+            "selectionDepthSources":[2],"insetFraction":2./3.,"maximumConnectorChordMetres":0.65});
+        let mut generated=original.clone();
+        let decision=apply(&mut generated,&auto,&combined,&selecting,domain,&frame,&p,&mut b,&c)?;
+        assert_eq!(decision["selectedCandidate"],"native-channel");
+        assert_eq!(decision["producer"]["selectionOriginalsUsedForProposal"],false);
+        assert_eq!(generated["report"]["genusSum"],1);
+        let read_points=array(&generated["component"]["vertices"])?;
+        let idx=array(&generated["component"]["triangles"])?;
+        let actual=idx.iter().map(|v|->Result<[Point;3]>{
+            let i=indices(v,read_points.len())?;
+            Ok([vector(&read_points[i[0]])?,vector(&read_points[i[1]])?,vector(&read_points[i[2]])?])
+        }).collect::<Result<Vec<_>>>()?;
+        let proof=extract::observe_reopened_depth(&generated["closedDepthWitness"],&actual,&mut b,&c)?;
+        assert_eq!(proof["verifiedFreeSpaceRays"],1);
+        assert_eq!(proof["verifiedLaminarTopology"]["verifiedShells"],1);
+        let mut too_short=auto.clone();too_short["maximumConnectorChordMetres"]=json!(0.59);
+        let mut no_channel=original.clone();
+        assert_eq!(apply(&mut no_channel,&too_short,&combined,&selecting,domain,&frame,&p,&mut b,&c)?["reason"],
+            "no-two-oriented-hidden-collars-with-an-admitted-channel");
+        assert_eq!(no_channel,original);
         let mut tampered=spec.clone();tampered["baseBindingGeometryDigest"]=json!("0".repeat(64));
         assert!(apply(&mut original.clone(),&tampered,&base,&selecting,domain,&frame,&p,&mut b,&c).is_err());
         Ok(())

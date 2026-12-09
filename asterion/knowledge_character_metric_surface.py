@@ -268,9 +268,12 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
     harmonic_keys={"schema","centreMetres","fullOffsetRadiusMetres","fixedRimRadiusMetres",
         "maximumDisplacementMetres","maximumIterations","selectionOriginalRoots"}
     topology_keys={"schema","baseBindingGeometryDigest","replaceFaces","alternatives","selectionOriginalRoots"}
+    channel_schema="asterion.character-hidden-metric-channel-families/1"
+    channel_keys={"schema","baseBindingGeometryDigest","replaceFaces","selectionOriginalRoots",
+        "insetFraction","maximumConnectorChordMetres"}
     if not isinstance(raw,dict):
         fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
-    schemas={"asterion.character-hidden-metric-displacement-families/1":vector_keys,
+    schemas={"asterion.character-hidden-metric-displacement-families/1":vector_keys,channel_schema:channel_keys,
         "asterion.character-hidden-metric-harmonic-families/1":harmonic_keys,
         "asterion.character-hidden-metric-topology-families/1":topology_keys,
         "asterion.character-hidden-metric-cavity-families/1":topology_keys,
@@ -311,21 +314,32 @@ def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_labe
         "asterion.character-hidden-metric-topology-families/1":"asterion.hidden-solid-topology-families/1",
         "asterion.character-hidden-metric-cavity-families/1":"asterion.hidden-solid-cavity-families/1",
         "asterion.character-hidden-metric-laminar-families/1":"asterion.hidden-solid-laminar-families/1"}
-    if schema in topology_schemas:
-        nested=schema!="asterion.character-hidden-metric-topology-families/1"
+    if schema in topology_schemas or schema==channel_schema:
+        nested=schema in ("asterion.character-hidden-metric-cavity-families/1",
+            "asterion.character-hidden-metric-laminar-families/1")
         if nested and len(depth_indices)<2:
             fail(fault,"Nested material comparison requires at least two separately enrolled selecting originals")
         pin=raw["baseBindingGeometryDigest"]
         indices=raw["replaceFaces"]
-        rows=raw["alternatives"]
         def index(value):
             return type(value) is int and 0<=value<2**63
         def identifier(value):
             return isinstance(value,str) and 0<len(value.encode("utf-8"))<=maximum_label_bytes
         if (not isinstance(pin,str) or len(pin)!=64 or any(c not in "0123456789abcdef" for c in pin)
                 or not isinstance(indices,list) or not indices or any(not index(i) for i in indices)
-                or len(set(indices))!=len(indices) or not isinstance(rows,list) or len(rows)<2):
-            fail(fault,"An exact signed baseline, hidden face patch and competing topologies are mandatory")
+                or len(set(indices))!=len(indices)):
+            fail(fault,"An exact signed baseline and distinct hidden face scope are mandatory")
+        if schema==channel_schema:
+            inset=scalar(raw["insetFraction"])
+            chord=scalar(raw["maximumConnectorChordMetres"])
+            if not depth_indices or not 0.<inset<1. or not 0.<chord:
+                fail(fault,"Generated hidden channel needs a finite inset scope, metric connector bound and original held-out selection")
+            return {"schema":"asterion.hidden-solid-channel-families/1","baseBindingGeometryDigest":pin,
+                "replaceFaces":indices[:],"insetFraction":inset,"maximumConnectorChordMetres":chord,
+                "selectionDepthSources":depth_indices}
+        rows=raw["alternatives"]
+        if not isinstance(rows,list) or len(rows)<2:
+            fail(fault,"Genuinely competing topologies are mandatory")
         alternatives=[]
         seen=set()
         for row in rows:
@@ -468,7 +482,7 @@ def prepare_metric_surface(source, identity, form, authorized):
             scope["registeredConfigurationSha256"]=configuration
         completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size,p["maximumLabelBytes"])
         if (completion is not None and completion["schema"] in ("asterion.hidden-solid-topology-families/1","asterion.hidden-solid-cavity-families/1",
-                    "asterion.hidden-solid-laminar-families/1") and (components is not None or genus is not None)):
+                     "asterion.hidden-solid-laminar-families/1","asterion.hidden-solid-channel-families/1") and (components is not None or genus is not None)):
             fail(fault,"Do not assert a topology before comparing independently evidenced hidden alternatives")
         prepared[key]={"scope":scope,"originals":entries,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
