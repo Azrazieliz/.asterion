@@ -1,4 +1,5 @@
 """Independent original calibrated depth-to-conventional-geometry readback."""
+from contextlib import ExitStack
 from fractions import Fraction
 from hashlib import sha256
 import math
@@ -206,42 +207,45 @@ def _original_topology_digest(label,value):
 
 def _laminar_shell_forest(shells,charge,budget):
     """Derive ancestry, orientation parity and genus from actual reopened shell faces."""
-    containing={}
-    parents={}
-    hashes={}
-    children={i:[] for i in shells}
-    for shell,(_,faces) in shells.items():
-        vertex=faces[0][0]
-        containing[shell]={i for i,(_,triangles) in shells.items() if shell!=i and _inside_shell(vertex,triangles,charge)}
-    for shell,ancestors in containing.items():
-        budget.charge(work=64+16*len(ancestors))
-        depth=len(ancestors)
-        sign=shells[shell][0]
-        if sign!=(1 if depth%2==0 else -1):
-            fail("D09 actual reopened shell orientation does not alternate through containment")
-        parent=None
-        if ancestors:
-            near=[i for i in ancestors if len(containing[i])==depth-1]
-            if len(near)!=1 or containing[near[0]]!=ancestors-{near[0]}:
-                fail("D09 actual reopened shell ancestry does not form a strict laminar forest")
-            parent=near[0]
-            children[parent].append(shell)
-        parents[shell]=parent
-    for shell in sorted(shells,key=lambda i:-len(containing[i])):
-        _,faces=shells[shell]
-        vertices=set()
-        for face in faces:
-            budget.charge(work=32)
-            vertices.update(face)
-        double_genus=2-(len(vertices)-(3*len(faces)//2)+len(faces))
-        if double_genus<0 or double_genus%2:
-            fail("D09 actual reopened closed shell has invalid Euler genus")
-        hashes[shell]=_original_topology_digest("K01-measured-laminar-topology-node/v1",
-            {"genus":double_genus//2,"children":sorted(hashes[i] for i in children[shell])})
-    roots=sorted(hashes[i] for i in shells if parents[i] is None)
-    if not roots:
-        fail("D09 actual reopened hierarchy has no material exterior")
-    return parents,_original_topology_digest("K01-measured-laminar-topology-forest/v1",roots)
+    with ExitStack() as live:
+        containing={}
+        parents={}
+        hashes={}
+        children={i:[] for i in shells}
+        for shell,(_,faces) in shells.items():
+            vertex=faces[0][0]
+            ancestors={i for i,(_,triangles) in shells.items() if shell!=i and _inside_shell(vertex,triangles,charge)}
+            live.enter_context(reserved(budget,192+96*len(ancestors)))
+            containing[shell]=ancestors
+        for shell,ancestors in containing.items():
+            budget.charge(work=64+16*len(ancestors))
+            depth=len(ancestors)
+            sign=shells[shell][0]
+            if sign!=(1 if depth%2==0 else -1):
+                fail("D09 actual reopened shell orientation does not alternate through containment")
+            parent=None
+            if ancestors:
+                near=[i for i in ancestors if len(containing[i])==depth-1]
+                if len(near)!=1 or containing[near[0]]!=ancestors-{near[0]}:
+                    fail("D09 actual reopened shell ancestry does not form a strict laminar forest")
+                parent=near[0]
+                children[parent].append(shell)
+            parents[shell]=parent
+        for shell in sorted(shells,key=lambda i:-len(containing[i])):
+            _,faces=shells[shell]
+            vertices=set()
+            for face in faces:
+                budget.charge(work=32)
+                vertices.update(face)
+            double_genus=2-(len(vertices)-(3*len(faces)//2)+len(faces))
+            if double_genus<0 or double_genus%2:
+                fail("D09 actual reopened closed shell has invalid Euler genus")
+            hashes[shell]=_original_topology_digest("K01-measured-laminar-topology-node/v1",
+                {"genus":double_genus//2,"children":sorted(hashes[i] for i in children[shell])})
+        roots=sorted(hashes[i] for i in shells if parents[i] is None)
+        if not roots:
+            fail("D09 actual reopened hierarchy has no material exterior")
+        return parents,_original_topology_digest("K01-measured-laminar-topology-forest/v1",roots)
 
 
 def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge,role="negative-cavity",parents=None):
@@ -325,7 +329,7 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     face_count=sum(len(row["actualIndices"])//3 for row in primitives)
     if not 0<face_count<=bounds["maximumTriangles"]:
         fail("D09 actual reopened triangle roster exceeds the independent observation grant")
-    with reserved(budget,face_count*4096+len(captures)*1536):
+    with reserved(budget,face_count*4096+len(captures)*1536), ExitStack() as witness_memory:
         geometry=[]
         cavity_shell_cache={}
         for row in primitives:
@@ -419,7 +423,9 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                             if abs(observed-depth)>multiplier*sigma:
                                 fail("D09 actual original cavity first hit differs from its calibrated return")
                             previous=observed_cavities.setdefault((target,shell,role),{})
-                            previous.setdefault(item["sha256"],(origin,scope))
+                            if item["sha256"] not in previous:
+                                witness_memory.enter_context(reserved(budget,832+96*len(scope)))
+                                previous[item["sha256"]]=(origin,scope)
                 if "freeSpacePixels" in item:
                     pixels=item["freeSpacePixels"]
                     if (free_margin is None or not isinstance(pixels,list) or not pixels
@@ -497,26 +503,26 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                         worst=max(worst,residual)
     if fit_case is None or not heldout_rays or not any(dot(a,b)<0 for a in fit_axes for b in heldout_axes):
         fail("D09 reconstruction lacks both the worked original pixel and opposite-direction held-out ray evidence")
-    independently_observed_cavities=[]
-    independently_observed_islands=[]
-    for (name,shell,role),views in sorted(observed_cavities.items()):
-        chosen=None
-        items=list(views.items())
-        for i,(a,(camera,scope)) in enumerate(items):
-            for z,(other,other_scope) in items[i+1:]:
-                budget.charge(work=32)
-                if camera!=other and scope.isdisjoint(other_scope):
-                    chosen=[a,z]
+        independently_observed_cavities=[]
+        independently_observed_islands=[]
+        for (name,shell,role),views in sorted(observed_cavities.items()):
+            chosen=None
+            items=list(views.items())
+            for i,(a,(camera,scope)) in enumerate(items):
+                for z,(other,other_scope) in items[i+1:]:
+                    budget.charge(work=32)
+                    if camera!=other and scope.isdisjoint(other_scope):
+                        chosen=[a,z]
+                        break
+                if chosen:
                     break
-            if chosen:
-                break
-        if not chosen:
-            fail("D09 actual reopened cavity needs two suitably independent original interior origins",component=name)
-        row={"component":name,"decodedShellId":shell,"originals":chosen}
-        if role=="negative-cavity":
-            independently_observed_cavities.append(row)
-        else:
-            independently_observed_islands.append(row)
+            if not chosen:
+                fail("D09 actual reopened cavity needs two suitably independent original interior origins",component=name)
+            row={"component":name,"decodedShellId":shell,"originals":chosen}
+            if role=="negative-cavity":
+                independently_observed_cavities.append(row)
+            else:
+                independently_observed_islands.append(row)
     if free_margin is not None and not free_heldout:
         fail("D09 requested original free-space replay lacks independently held-out certified rays")
     return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
