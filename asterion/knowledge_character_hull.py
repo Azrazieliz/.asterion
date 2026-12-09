@@ -35,7 +35,7 @@ def _measured_body_digest(value):
 
 
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None,
-        membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None, metric_preview_ops=None):
+        membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None, metric_preview_ops=None, editable_semantic_operation=None):
     request = I("/request")
     item = V("source")
     functions={**resource_functions()}
@@ -139,6 +139,18 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ("views",Map(Range(C(0),Len(V("signedViews"))),Call("hull.read-depth",
             Call("hull.read-mask",At(V("maskPins"),V("item"))),At(V("depthPins"),V("item"))))),
     ]
+    if editable_semantic_operation is not None:
+        capture=policy["editableSemanticSurface"]
+        expected_scope=G(V("candidate"),"/reconstructionIdentity")
+        return Program(L([
+            ("candidate",G(native_invocation(namespace,editable_semantic_operation,R(request=R())),"/result")),
+            ("request",R(frame=G(expected_scope,"/frame"),component=C(capture["captureComponent"]),
+                witnesses=C(capture["witnesses"]))),
+            *signed_inputs,*read_inputs,
+            ("observed",{"op":"geometry.measure-character-metric-appearance","candidate":V("candidate"),
+                "request":R(schema=C("asterion.character-reconstructed-semantic-correspondence/1"),views=V("views"),
+                    semanticLayer=G(request,"/layer")),"policy":C(policy)}),
+        ],V("observed")),functions)
     if metric_appearance_operation is not None:
         export_texture=G(V("request"),"/includePreviewGlb")
         preview=G(V("observed"),"/texturePreview")
@@ -912,6 +924,31 @@ def install_silhouette_hull(assembly, character, authorized):
     assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,
         study_binding=study_binding,membership_pairs=pairs,membership_rig=rig_sources,membership_appearance=appearance_sources,namespace=assembly.namespace),
         ordinary_contract("character","surface-infer-silhouette-hull",["request"],["state","representation","diagnostics","canonicalMutation"]))
+    reconstruction_semantics=source.get("editableSemanticSurface")
+    if reconstruction_semantics is not None:
+        operation="character.surface.read-editable-reconstruction"
+        semantic=policy.get("appearance",{}).get("semanticRegions",{})
+        if (not assembly.has_operation(operation) or not semantic.get("corroborateLocalizedFeatureAnchors")
+                or "originalDepth" not in policy or not isinstance(reconstruction_semantics,dict)
+                or reconstruction_semantics.get("schema")!="asterion.character-editable-semantic-capture-policy/1"
+                or not isinstance(reconstruction_semantics.get("captureComponent"),str)
+                or not 1<=len(reconstruction_semantics["captureComponent"])<=256):
+            fail("unscoped_character_hull","Automatic semantic correspondence needs an exact reconstructed body and calibrated original registered semantic views")
+        rows=reconstruction_semantics.get("witnesses")
+        if (not isinstance(rows,list) or not semantic["minimumFitViews"]+semantic["minimumHeldoutViews"]<=len(rows)<=policy["maximumViews"]
+                or any(not isinstance(row,dict) or set(row)!={"evidence","partition"}
+                       or not isinstance(row["evidence"],str) or row["evidence"] not in witnesses
+                       or row["partition"] not in ("fit","heldout") for row in rows)
+                or len({row["evidence"] for row in rows})!=len(rows)
+                or sum(row["partition"]=="fit" for row in rows)<semantic["minimumFitViews"]
+                or sum(row["partition"]=="heldout" for row in rows)<semantic["minimumHeldoutViews"]):
+            fail("unscoped_character_hull","Bind one predefined disjoint fit and held-out semantic original cohort, not manual face correspondences")
+        scoped={**policy,"editableSemanticSurface":{"captureComponent":reconstruction_semantics["captureComponent"],"witnesses":rows}}
+        assembly.program("character.surface.correspond-reconstructed-features",
+            hull_program(scoped,witnesses,originals=originals,depth_originals=depth_originals,namespace=assembly.namespace,
+                editable_semantic_operation=assembly.operation(operation)),
+            ordinary_contract("character","surface-correspond-reconstructed-features",["request"],
+                ["state","scope","source","regions","faceBindings","sourceObservations","receiverTrainingRequired","canonicalMutation"]))
     attach=source.get("appearanceOnRetainedMetricSurface",False)
     if type(attach) is not bool:
         fail("invalid_character_hull","Choose typed retained metric appearance authority")

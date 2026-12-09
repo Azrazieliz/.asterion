@@ -146,7 +146,7 @@ fn digest_pin(v:&Value)->Result<&str>{
         .ok_or_else(||"E_EVIDENCE: exact original calibrated appearance digest".into())
 }
 fn load_pixels<'a>(v:&Value,view:&View<'_>,settings:&Settings,semantic:Option<&semantic_regions::Settings<'a>>,
-    measured_channel:Option<&str>,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<usize,Vec<Pixel<'a>>>>{
+    measured_channel:Option<&str>,require_observed_native_depth:bool,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<usize,Vec<Pixel<'a>>>>{
     let samples=v["samples"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual calibrated depth and diffuse samples")?;
     *remaining=remaining.checked_sub(samples.len()).ok_or("E_LIMIT: aggregate Character appearance sample grant")?;
     let per_pixel=u64::try_from(std::mem::size_of::<Pixel<'_>>())?.checked_mul(4)
@@ -166,12 +166,14 @@ fn load_pixels<'a>(v:&Value,view:&View<'_>,settings:&Settings,semantic:Option<&s
             Interval::exact(depth[1]).sub(Interval::exact(depth[0])).hi>settings.observation_width{
             return Err("E_EVIDENCE: narrow calibrated metric first-hit interval and bounded linear RGB".into());
         }
-        if let Some([lower,upper])=view.front_depth.as_ref().and_then(|field|field.metric_bounds(y*view.width+x)){
+        let actual_depth=view.front_depth.as_ref().and_then(|field|field.metric_bounds(y*view.width+x));
+        last=Some((y,x));
+        if require_observed_native_depth&&actual_depth.is_none(){continue;}
+        if let Some([lower,upper])=actual_depth{
             if depth[1]<lower||depth[0]>upper{return Err("E_EVIDENCE: registered diffuse first hit disagrees with the same capture's metric depth interval".into());}
             depth[0]=depth[0].max(lower);depth[1]=depth[1].min(upper);
         }
         pixels.entry(y).or_default().push(Pixel{x,depth,rgb,semantic,nearest:None,other_lower:f64::INFINITY});
-        last=Some((y,x));
     }
     Ok(pixels)
 }
@@ -388,7 +390,8 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
         }else{None};
         let oriented=reflectance.as_ref().is_some_and(|r|r.settings().uses_oriented());
         let measured_channel=if use_reflectance{Some("linearRadianceRgb")}else if use_color{Some("linearRgb")}else{None};
-        let mut rows=load_pixels(v,view,&settings,use_settings,measured_channel,&mut remaining,b,c)?;
+        let mut rows=load_pixels(v,view,&settings,use_settings,measured_channel,
+            use_semantic&&policy["requireNativeDepthForSemanticSamples"]==true,&mut remaining,b,c)?;
         if view.width>(1usize<<30)||view.height>(1usize<<30){return Err("E_LIMIT: representable appearance raster coordinates".into());}
         let mut projected=Vec::with_capacity(vertices.len());
         let sign=camera_sign(&view.matrix);
@@ -406,6 +409,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
         let mut texels=BTreeMap::new();let mut pending_texels=0usize;
         let mut light_rows=BTreeMap::<usize,Vec<reflectance::Sample>>::new();
         let mut accepted=0usize;
+        let mut accepted_semantics=0usize;
         for (&y,row) in &rows{for pixel in row{
             b.charge(32,c)?;
             let Some(hit)=pixel.nearest else{continue;};
@@ -437,6 +441,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
                 }
             }
             if let Some(observation)=pixel.semantic{
+                accepted_semantics+=1;
                 votes.add(hit.face,observation,hit.coverage,semantic_locator(hit,[pixel.x,y],pixel.depth),b,c)?;
             }
         }}
@@ -468,7 +473,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
         }else{drop(votes);}
         drop(rows);drop(projected);b.live_bytes=rows_before.checked_add(retained).ok_or("E_LIMIT: retained appearance ledger")?;
         b.reserve(512)?;diagnostics.push(json!({"source":view.source,"partition":if view.heldout{"heldout"}else{"fit"},
-            "state":"geometry-bound-first-hit-compared","admittedDepthAndColorPixels":accepted}));
+            "state":"geometry-bound-first-hit-compared","admittedDepthAndColorPixels":accepted,"admittedSemanticPixels":accepted_semantics}));
     }
     if let Some(visibility)=light_visibility{let resident=visibility.resident_bytes();drop(visibility);b.release(resident);}
     let mut materials=Vec::new();let mut assignments=Vec::new();let mut face_observations=Vec::new();
@@ -584,7 +589,7 @@ mod tests{
         let (a,av)=raw("fit-a",'1',"fit",0.,[0.4,0.2,0.1],[3.999,4.001]);
         let (z,zv)=raw("fit-z",'2',"fit",0.125,[0.4,0.2,0.1],[3.999,4.001]);
         let (check,cv)=raw("check",'3',"heldout",-0.125,[0.4,0.2,0.1],[3.999,4.001]);
-        let mut sources=[a,z,check];let views=[av,zv,cv];
+        let mut sources=[a,z,check];let mut views=[av,zv,cv];
         for source in &mut sources{
             let field=&mut source["surfaceAppearance"];
             field["kind"]=json!("opaque-first-hit-registered-semantics");field["characterForm"]=json!("form-a");
@@ -597,7 +602,7 @@ mod tests{
         }
         let vertices=[[-1.,-1.,4.],[-1.,1.,4.],[1.,-1.,4.],[-1.25,-1.25,5.],[-1.25,1.25,5.],[1.25,-1.25,5.]];
         let faces=[[0,1,2],[3,4,5]];let layer=json!("cloth");
-        let policy=json!({"maximumSamples":24,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
+        let mut policy=json!({"maximumSamples":24,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
             "maximumRegistrationErrorMetres":0.01,"maximumDepthIntervalMetres":0.02,
             "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01,
             "semanticRegions":{"characterForm":"form-a","minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
@@ -612,6 +617,17 @@ mod tests{
         let first=&peer["locator"]["barycentricEnclosure"][0];
         assert!((first[0].as_f64().unwrap()..=first[1].as_f64().unwrap()).contains(&0.625));
         assert_eq!(result["faceMaterials"],json!([]));
+        // A signed semantic annotation with no actual original depth sample
+        // must not localize a reconstructed feature by itself.
+        policy["requireNativeDepthForSemanticSamples"]=json!(true);
+        let without_depth=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,false,&layer,&mut b,&c).unwrap();
+        assert_eq!(without_depth["semanticRegions"]["faceAssignments"],json!([null,null]));
+        for view in &mut views{
+            view.front_depth=Some(super::super::DepthField::Registered(vec![Some([3.999,4.001]);view.width*view.height]));
+        }
+        let supported=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,false,&layer,&mut b,&c).unwrap();
+        assert_eq!(supported["semanticRegions"]["faceAssignments"][0]["feature"],"char:feature-cloak");
+        assert!(supported["semanticRegions"]["faceAssignments"][1].is_null());
         sources[2]["surfaceAppearance"]["characterForm"]=json!("other");
         assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,false,false,false,false,&layer,&mut b,&c).is_err());
     }

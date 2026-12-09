@@ -379,8 +379,13 @@ pub(crate) fn bind_metric_rig(candidate:&Value,request:&Value,policy:&Value,b:&m
     appearance::bind_metric_rig(candidate,request,policy,b,c)
 }
 
+#[path="owned_character_reconstructed_semantics.rs"]mod reconstructed_semantics;
+
 pub(crate) fn observe_metric_appearance(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
+    if request["schema"]=="asterion.character-reconstructed-semantic-correspondence/1"{
+        return reconstructed_semantics::bind(candidate,request,policy,b,c);
+    }
     if policy["schema"]=="asterion.creator-direct-character-metric-material/1"{
         return appearance::fit_creator_metric_appearance(candidate,request,policy,b,c);
     }
