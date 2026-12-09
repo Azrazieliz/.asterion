@@ -222,6 +222,34 @@ impl Cell{
         if !bound.defined||bound.high<0.{return Ok(None);}
         Ok(Some(([0.,bound.high],margin)))
     }
+    pub(super) fn moving_edge_endpoint_gap(&self,rates:&Cell,starts:[usize;2],sign:i8,starts_here:bool,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;2],f64)>>{
+        b.charge(320,c)?;
+        let [a,z]=starts;let j=z+3;
+        let x=self.delta[a][(a+1)%3];let y=self.delta[j][(z+1)%3+3];
+        let dx=rates.delta[a][(a+1)%3];let dy=rates.delta[j][(z+1)%3+3];
+        let orient=|v:Point|if sign>0{v}else{v.map(Range::neg)};
+        let normal=orient(cross(x,y));
+        let one=cross(dx,y);let two=cross(x,dy);
+        let dn=orient(std::array::from_fn(|k|one[k].add(two[k])));
+        // Because the same moving cross product is orthogonal to both
+        // actual finite edges, their endpoints share their own projections.
+        // Each off-edge corner must remain on its fixed open side.
+        let left=dot(normal,self.delta[a][(a+2)%3]);
+        let right=dot(normal,self.delta[j][(z+2)%3+3]);
+        if !left.defined||!right.defined||left.low<=0.||right.high>=0.{return Ok(None);}
+        let d=self.delta[j][a];let dd=rates.delta[j][a];
+        let rate=dot(dn,d).add(dot(normal,dd));
+        let minimum=if starts_here{rate.low}else{-rate.high};
+        if !rate.defined||minimum<=0.{return Ok(None);}
+        let norm2=normal.into_iter().fold(Range::exact(0.),|value,v|value.add(v.square()));
+        let norm=interval::sqrt_range(norm2,b,c)?;
+        if !norm.defined||norm.low<=0.{return Ok(None);}
+        let bound=dot(normal,d).div(norm);
+        if !bound.defined||bound.high<0.{return Ok(None);}
+        Ok(Some(([0.,bound.high],minimum)))
+    }
+
     /// The touching vertex itself is tied to the exact authored point.
     /// Both other original corners must stay strictly above the actual
     /// oriented opposing face, making this the only contact of the pair.

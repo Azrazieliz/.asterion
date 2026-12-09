@@ -269,7 +269,8 @@ fn geometric_cross(value:&Value,axis:usize,anchor:&Anchor<'_>,b:&mut Budget,c:&A
 fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(binding)=super::optional(law,"geometryBinding")else{return Ok(false);};
     if geometry["schema"]!="asterion.mechanical-collision-geometry/1"||geometry["frame"]!="world"||geometry["positionUnit"]!="m"||
-        binding["frame"]!="world"||binding["units"]!="m"||binding["normal"]!="oriented-second-face"{
+        binding["frame"]!="world"||binding["units"]!="m"||
+        binding["normal"]!="oriented-second-face"&&binding["normal"]!=super::edge_impact_binding::MOVING_EDGE_NORMAL{
         return Err("E_BINDING: actual geometry-scoped friction needs the world metre triangle universe".into());
     }
     let a=authority_anchor(geometry,&binding["first"],&binding["anchors"]["first"],b,c)?;
@@ -277,6 +278,23 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
     if std::ptr::eq(a.face,z.face){return Err("E_BINDING: two actual distinct source contact faces".into());}
     let displacement=law["relativeDisplacement"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual world contact displacement")?;
     let normal=law["normalVector"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual world contact normal")?;
+    if binding["normal"]==super::edge_impact_binding::MOVING_EDGE_NORMAL{
+        if real(&a.face["thickness"])?!=0.||real(&z.face["thickness"])?!=0.||
+            law["coefficient"].as_f64()!=Some(0.)||uses_incremental_transport(law)||
+            law["normalOffset"]["op"]!="constant"||real(&law["normalOffset"]["value"])?!=0.{
+            return Err("E_BINDING: generated moving edge only authorizes the original frictionless zero-offset normal".into());
+        }
+        let weights=[a.weights,z.weights].map(|row|[row[0].as_f64(),row[1].as_f64(),row[2].as_f64()]);
+        let [[Some(a0),Some(a1),Some(a2)],[Some(z0),Some(z1),Some(z2)]]=weights else{
+            return Err("E_TYPE: actual exact moving edge barycentrics".into());
+        };
+        for axis in 0..3{
+            let args=operation(&displacement[axis],"sub",2)?;
+            anchor_point(&args[0],axis,&a,b,c)?;anchor_point(&args[1],axis,&z,b,c)?;
+        }
+        return super::edge_impact_binding::verifies_normal(binding,[a.corners,z.corners],[[a0,a1,a2],[z0,z1,z2]],
+            &law["normalVector"],b,c);
+    }
     let denominator=&operation(&normal[0],"div",2)?[1];
     let norm_square=operation(denominator,"sqrt",1)?;
     for (i,d) in operation(&norm_square[0],"add",3)?.iter().enumerate(){
@@ -536,6 +554,15 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
         let mut predicates=Vec::new();predicates.try_reserve_exact(count.checked_mul(7).ok_or("E_LIMIT: material frame predicates")?)?;
         let mut originals=Vec::new();originals.try_reserve_exact(count)?;
         for(index,normal)in source.iter().enumerate(){let Some(law)=super::optional(normal,"friction")else{continue;};b.charge(1,c)?;
+            if super::edge_impact_binding::normal_only(normal,program){
+                if !independently_admits_boundary(normal,&inputs["collisionGeometry"],b,c)?{
+                    return Err("E_BINDING: original moving edge normal is not independently rebound".into());
+                }
+                b.reserve(1024)?;
+                originals.push(json!({"index":index,"id":normal["id"],"independentlyBoundToTriangleGeometry":true,
+                    "tangentFrameRequired":false,"scope":"frictionless computed moving-edge normal"}));
+                continue;
+            }
             let vectors=law["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual continuous tangent basis")?;
             let first=vectors[0].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual first tangent extent")?;
             let second=vectors[1].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual second tangent extent")?;
@@ -562,11 +589,16 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,previous:&[f64],pre
         }
         let mut subprogram=serde_json::Map::new();for key in["continuous","maximumExpressionDepth","maximumExpressionNodes"]{subprogram.insert(key.into(),super::copy(&program[key],b,c)?);}
         let mut subinput=serde_json::Map::new();for key in["trajectory","time","dt","coordinateUnits","clock"]{if let Some(value)=inputs.get(key){subinput.insert(key.into(),super::copy(value,b,c)?);}}
+        let tangents_present=!predicates.is_empty();
         subinput.insert("constraints".into(),Value::Array(predicates));
-        let proof=super::continuous::verify_basis(&Value::Object(subprogram),&Value::Object(subinput),previous,previous_velocity,current,current_velocity,b,c)?;
-        let state=proof["state"].as_str().ok_or("E_INVARIANT: actual frame proof state")?.to_owned();b.reserve(4096)?;
+        let proof=if tangents_present{
+            super::continuous::verify_basis(&Value::Object(subprogram),&Value::Object(subinput),previous,previous_velocity,current,current_velocity,b,c)?
+        }else{Value::Null};
+        let state=if tangents_present{proof["state"].as_str().ok_or("E_INVARIANT: actual frame proof state")?}else{"proved"};b.reserve(4096)?;
         let mut result=json!({"schema":"asterion.mechanical-friction-frame-verification/1","state":state,
-            "scope":"actual-material-frame-orthonormality-over-the-retained-coordinate-path","continuousFrictionForceBalance":"not-established-by-frame-proof"});
+            "scope":if tangents_present{"actual-material-frame-orthonormality-over-the-retained-coordinate-path"}
+                    else{"independently-bound-frictionless-moving-edge-normals-without-a-tangent-traction-law"},
+            "continuousFrictionForceBalance":"not-established-by-frame-proof"});
         let output=result.as_object_mut().ok_or("E_INVARIANT: actual material-frame certificate")?;output.insert("sourceContacts".into(),Value::Array(originals));output.insert("proof".into(),proof);Ok(result)
     })();
     b.live_bytes=baseline;if let Ok(value)=&result{let retained=super::held(value,b,c)?;b.reserve(retained)?;}result.map(Some)

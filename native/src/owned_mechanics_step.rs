@@ -161,6 +161,10 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         for(index,constraint)in constraints.iter().enumerate(){
             if !constraint.projection_active{b.charge(1,c)?;continue;}
             let Some(law)=super::optional(constraint.source,"friction")else{continue;};
+            if super::edge_impact_binding::normal_only(constraint.source,program){
+                if friction[index]!=[0.;2]{return Err("E_BINDING: frictionless moving edge retained tangent impulse".into());}
+                continue;
+            }
             let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
             let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
             let actual=super::friction::project(law,constraint.source,normal,friction[index],state,start,metric,dt,program,b,c)?;
@@ -175,7 +179,8 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             let value=expression::scalar(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},program,b,c)?;
             let compliant=value+constraint.alpha*multipliers[index];let residual=if constraint.unilateral&&multipliers[index]==0.{compliant.min(0.).abs()}else{compliant.abs()};let scaled=residual/constraint.scale;
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
-            let tangent=super::optional(constraint.source,"friction").map(|law|->Result<_>{
+            let tangent=super::optional(constraint.source,"friction")
+                .filter(|_|!super::edge_impact_binding::normal_only(constraint.source,program)).map(|law|->Result<_>{
                 let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
                 let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
                 super::friction::residual(law,constraint.source,normal,friction[index],state,start,dt,program,b,c)

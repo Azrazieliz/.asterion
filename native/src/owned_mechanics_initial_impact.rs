@@ -144,8 +144,14 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
         let (second,radius_z)=impact_surface(&binding["second"],geometry,original,exact_clock,program,b,c)?;
         let anchors=[anchor(&binding["anchors"]["first"])?,anchor(&binding["anchors"]["second"])?];
         let exact_surface=exact_triangle_envelopes(first,second,[radius_a,radius_z],None,Some(anchors),b,c)?;
-        if exact_surface.thickness!=Ordering::Equal||!exact_surface.author_anchors_at_minimum||
-            !oriented_exact_anchor(first,second,anchors,b,c)?{
+        let oriented=if let Some(edge)=super::edge_impact_binding::EdgeBinding::from_source(binding)?{
+            if coulomb||!super::edge_impact_binding::normal_only(constraint,program)||!exact_clock||radius_a!=0.||radius_z!=0.{
+                return Err("E_SCOPE: actual transient edge impulse needs its original exact frictionless finite source grant".into());
+            }
+            super::edge_impact_binding::exact_witness(first,second,edge.starts,b,c)?
+                .is_some_and(|proved|proved.binding==edge&&proved.weights==anchors)
+        }else{oriented_exact_anchor(first,second,anchors,b,c)?};
+        if exact_surface.thickness!=Ordering::Equal||!exact_surface.author_anchors_at_minimum||!oriented{
             return Err("E_EVIDENCE: actual enrolled impact anchors are not at an exact oriented finite surface envelope contact".into());
         }
         let equation=&constraint["expression"];

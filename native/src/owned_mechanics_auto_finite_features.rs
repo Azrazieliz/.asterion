@@ -4,18 +4,21 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub(super) struct Policy{pub maximum_features:usize,pub maximum_roots:usize}
+pub(super) struct Policy{pub maximum_features:usize,pub maximum_edges:usize,pub maximum_roots:usize}
 impl Policy{
     pub(super) fn read(program:&Value)->Result<Option<Self>>{
         let Some(row)=optional(&program["continuous"],"automaticFiniteFaceFeatures")else{return Ok(None);};
         let features=size(&row["maximumPointFeatures"])?;
         let roots=size(&row["maximumPlaneRoots"])?;
-        if row.as_object().is_none_or(|v|v.len()!=2)||features==0||features>12_288||roots==0||roots>73_728||
+        let edges=optional(row,"maximumEdgePairs").map(size).transpose()?.unwrap_or(0);
+        if row.as_object().is_none_or(|v|v.len()!=2+(v.contains_key("maximumEdgePairs") as usize))||
+            features==0||features>12_288||roots==0||roots>73_728||
+            row.get("maximumEdgePairs").is_some()&&!(1..=36_864).contains(&edges)||
             program["continuous"]["allowVariableContactNormalization"]!=true||
             program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
             return Err("E_SCOPE: signed independent finite-feature discovery needs bounded original plane isolation, not a simultaneous sustained clock policy".into());
         }
-        Ok(Some(Self{maximum_features:features,maximum_roots:roots}))
+        Ok(Some(Self{maximum_features:features,maximum_edges:edges,maximum_roots:roots}))
     }
 }
 
@@ -58,6 +61,9 @@ fn point(face:[&[Value];3],weights:[f64;3],axis:usize,b:&mut Budget,c:&AtomicBoo
 }
 fn displacement(corners:Corners<'_>,corner:usize,w:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut a=[0.;3];a[corner]=1.;
+    displacement_between(corners,[a,w],b,c)
+}
+fn displacement_between(corners:Corners<'_>,[a,w]:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
     let mut result=Vec::new();result.try_reserve_exact(3)?;
     for axis in 0..3{
         let first=point(corners[0],a,axis,b,c)?;
@@ -104,14 +110,14 @@ fn time_offset(start:&Value,at:&Value)->Result<(BigInt,BigInt)>{
     Ok((BigInt::from(z.numerator)*BigInt::from(a.denominator)-BigInt::from(a.numerator)*BigInt::from(z.denominator),
         BigInt::from(a.denominator)*BigInt::from(z.denominator)))
 }
-fn inward_derivative(p:&Polynomial,numerator:&BigInt,denominator:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+fn derivative_sign(p:&Polynomial,numerator:&BigInt,denominator:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<Sign>{
     let order=degree(p);
     let mut value=BigInt::from(0u8);
     for (i,coefficient) in p.iter().enumerate().take(order+1).skip(1){
         b.charge(768,c)?;
         value+=coefficient*BigInt::from(i)*numerator.pow((i-1)as u32)*denominator.pow((order-i)as u32);
     }
-    Ok(value.sign()==Sign::Minus)
+    Ok(value.sign())
 }
 fn native_exact_pose(preview:&Value,acceleration:&[f64],jerk:&[f64],start:&Value,at:&Value,b:&mut Budget,c:&AtomicBool)
     ->Result<(Vec<f64>,f64)>{
@@ -164,7 +170,7 @@ pub(super) struct Feature<'a>{pub clock:Value,pub request:&'a Value,pub constrai
 #[allow(clippy::too_many_arguments)]
 fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&Value,preview:&Value,
     acceleration:&[f64],jerk:&[f64],clock:[&Value;2],limits:[usize;2],plan:(usize,usize,usize),
-    roots:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
+    roots:&mut usize,also_edges:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
     let law=&source["friction"];let binding=&law["geometryBinding"];
     if binding["normal"]!="oriented-second-face"||binding["first"]["component"]==binding["second"]["component"]||
         real(&law["normalOffset"]["value"])?!=0.{
@@ -207,13 +213,14 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                     else{return Ok(None);};
                 *roots=roots.checked_sub(1).ok_or("E_LIMIT: signed automatic finite feature plane-root grant exhausted")?;
                 let (t,den)=time_offset(clock[0],&at)?;
-                if inward_derivative(&original,&t,&den,b,c)?{
+                if derivative_sign(&original,&t,&den,b,c)?==Sign::Minus{
                     let (q,time)=native_exact_pose(preview,acceleration,jerk,clock[0],&at,b,c)?;
                     let zeros=vec![0.;q.len()];b.reserve(bytes(q.len(),8)?)?;
                     let state=super::super::expression::State{coordinates:&q,velocity:&zeros,time:Some(time)};
                     let a=source_triangle(material[0],state,program,b,c)?;
                     let z=source_triangle(material[1],state,program,b,c)?;
-                    if let Some(bounds)=crate::native_geometry::exact_triangle_weights(a[corner],z,b,c)?{
+                    if let Some(bounds)=crate::native_geometry::exact_triangle_weights(a[corner],z,b,c)?
+                        .filter(|weights|!also_edges||weights.iter().all(|w|w[1]>0.)){
                         if bounds.iter().any(|v|v[0]<=0.||v[0]!=v[1]){
                             return Err("E_UNIDENTIFIED: finite feature changes to an edge/vertex or requires nonrepresentable original face weights".into());
                         }
@@ -231,7 +238,7 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                     // physical contact. Only independently separated
                     // entire finite sheets permit discarding this pass.
                     let envelope=crate::native_geometry::exact_triangle_envelopes(a,z,[0.;2],None,None,b,c)?;
-                    if envelope.thickness!=std::cmp::Ordering::Greater&&
+                    if !also_edges&&envelope.thickness!=std::cmp::Ordering::Greater&&
                         selected.as_ref().is_none_or(|proved|proved.clock!=at){
                         return Err("E_UNIDENTIFIED: actual sheets meet at an unsupported or ambiguous feature of the nominated plane pass".into());
                     }
@@ -257,6 +264,10 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
             }
         }
     }
+    if also_edges{
+        selected=nearest_edges(request,source,geometry,material,program,preview,acceleration,jerk,clock,
+            limits,plan,roots,selected,b,c)?;
+    }
     Ok(selected)
 }
 
@@ -266,6 +277,20 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
     policy:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Vec<Feature<'a>>>{
     if authored.len().checked_mul(3).is_none_or(|size|size>policy.maximum_features){
         return Err("E_LIMIT: complete original finite feature roster exceeds its signed work bound".into());
+    }
+    if policy.maximum_edges>0{
+        let mut applicable=0usize;
+        for &(request,_) in authored{
+            b.charge(16,c)?;
+            let id=request["constraint"].as_str().ok_or("E_BINDING: original finite material law id")?;
+            let source=*catalog.get(id).ok_or("E_BINDING: original finite material law")?;
+            if source["friction"]["coefficient"].as_f64()==Some(0.){
+                applicable=applicable.checked_add(9).ok_or("E_LIMIT: original signed edge-pair roster")?;
+            }
+        }
+        if applicable>policy.maximum_edges{
+            return Err("E_LIMIT: complete original finite edge-pair roster exceeds its signed work bound".into());
+        }
     }
     let current=cycle::rational(&interval["clock"]["start"])?;
     let forces=interval["forces"].as_array().ok_or("E_BINDING: actual finite contact force vector")?;
@@ -294,7 +319,8 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
         let id=request["constraint"].as_str().ok_or("E_BINDING: original finite material law id")?;
         let source=*catalog.get(id).ok_or("E_BINDING: original finite material law")?;
         nearest_feature(request,source,&interval["collisionGeometry"],program,preview,acceleration,jerk,
-            [&interval["clock"]["start"],end],limits,plan,&mut remaining,b,c)
+            [&interval["clock"]["start"],end],limits,plan,&mut remaining,
+            policy.maximum_edges>0&&source["friction"]["coefficient"].as_f64()==Some(0.),b,c)
     };
     for &(request,_) in authored{
         b.charge(64,c)?;
@@ -449,4 +475,181 @@ mod future_owned_workflow {
         assert!(super::super::super::execute(&program,&fabricated,&mut b,&cancel).is_err());
         Ok(())
     }
+
+    fn edge_workflow_fixture()->(Value,Value){
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let c=|value:f64|json!({"op":"constant","value":value});
+        let q=json!({"op":"coordinate","index":0});
+        let time=json!({"op":"time"});
+        let ax=e("add",vec![c(1.),e("mul",vec![c(0.25),time.clone()])]);
+        let by=e("add",vec![c(1.),e("mul",vec![c(0.125),time])]);
+        let a=[[e("neg",vec![ax.clone()]),c(0.),q.clone()],
+            [ax,c(0.),q.clone()],[c(0.),c(0.),e("add",vec![q,c(1.)])]];
+        let z=[[c(0.),e("neg",vec![by.clone()]),c(0.)],[c(0.),by,c(0.)],[c(0.),c(0.),c(-1.)]];
+        let (mut program,mut inputs)=source_fixture();
+        program["continuous"]["automaticFiniteFaceFeatures"]["maximumEdgePairs"]=json!(9);
+        let id=json!({"component":"body-0","triangle":0});let face=json!({"component":"support-0","triangle":0});
+        inputs["collisionGeometry"]["vertices"]=json!(a.iter().chain(&z).enumerate().map(|(i,p)|json!({
+            "id":i,"position":p,"source":{"component":if i<3{"body-0"}else{"support-0"}}})).collect::<Vec<_>>());
+        inputs["collisionGeometry"]["triangles"]=json!([{"id":0,"source":id,"vertices":[0,1,2],"thickness":0.},
+            {"id":1,"source":face,"vertices":[3,4,5],"thickness":0.}]);
+        inputs["collisionGeometry"]["surfacePhysics"]=json!({"body-0":{"domain":"surface"},"support-0":{"domain":"surface"}});
+        let mut original=inputs["constraints"][0].clone();
+        let delta=|i:usize,k:usize|e("sub",vec![z[i][k].clone(),z[0][k].clone()]);
+        let xyz=(0..3).map(|k|{let (i,j)=((k+1)%3,(k+2)%3);
+            e("sub",vec![e("mul",vec![delta(1,i),delta(2,j)]),e("mul",vec![delta(1,j),delta(2,i)])])
+        }).collect::<Vec<_>>();
+        let norm=e("sqrt",vec![e("add",xyz.iter().map(|v|e("mul",vec![v.clone(),v.clone()])).collect())]);
+        let normal=xyz.into_iter().map(|v|e("div",vec![v,norm.clone()])).collect::<Vec<_>>();
+        let a_point=|p:&[[Value;3];3],k:usize|e("add",(0..3).map(|i|
+            e("mul",vec![c(if i==0{1.}else{0.}),p[i][k].clone()])).collect());
+        let signed=(0..3).map(|k|e("sub",vec![a_point(&a,k),a_point(&z,k)])).collect::<Vec<_>>();
+        let dot=|x:&[Value]|e("add",(0..3).map(|k|e("mul",vec![x[k].clone(),signed[k].clone()])).collect());
+        let basis=[[c(0.),c(1.),c(0.)],[c(0.),c(0.),c(-1.)]];
+        original["expression"]=e("add",vec![dot(&normal),c(0.)]);
+        original["friction"]["normalVector"]=json!(normal);
+        original["friction"]["basisVectors"]=json!(basis);
+        original["friction"]["expressions"]=json!([dot(&basis[0]),dot(&basis[1])]);
+        original["friction"]["relativeDisplacement"]=json!(signed);
+        inputs["constraints"]=json!([original]);
+        inputs["discoverContactImpact"]=json!({"schema":"asterion.native-initial-frictionless-contact-impact/1","constraint":"signed-0",
+            "restitution":1.,"maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8});
+        (program,inputs)
+    }
+
+    #[test]
+    fn actual_deforming_crossed_edges_execute_original_inward_impulse_and_reopen_staged_edge_witness()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let (mut program,mut inputs)=edge_workflow_fixture();
+        let direct=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(direct["state"]["velocity"],json!([2.]));
+        let pieces=direct["segmentFrames"].as_array().unwrap();assert_eq!(pieces.len(),2);
+        let feature=&pieces[0]["integration"]["independentlyReboundFiniteContactFeatures"][0];
+        assert_eq!(feature["originalMovingEdgeStarts"],json!([0,0]));
+        assert_eq!(feature["exactMaterialWeights"],json!([[0.5,0.5,0.],[0.5,0.5,0.]]));
+        assert_eq!(feature["clock"],json!({"numerator":1,"denominator":2}));
+        assert_eq!(pieces[1]["integration"]["initialContactImpact"]["actualPostImpactVelocity"],json!([2.]));
+        for (i,piece) in pieces.iter().enumerate(){
+            let geometry=&piece["continuousVerification"]["geometry"];
+            assert_eq!(geometry["state"],"proved");
+            assert!(geometry["pairs"][0]["intervals"].as_array().unwrap().iter().any(|cell|
+                cell["exactZeroSheetEdgeEndpoint"]["atInitialBoundary"]==(i!=0)));
+        }
+        let mut disabled=program.clone();
+        disabled["continuous"]["automaticFiniteFaceFeatures"].as_object_mut().unwrap().remove("maximumEdgePairs");
+        assert!(super::super::super::execute(&disabled,&inputs,&mut b,&cancel).is_err());
+        program["operation"]=json!("constrained-step-stage");
+        let yielded=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(yielded["state"],"yielded");
+        inputs["frontier"]=yielded["frontier"].clone();
+        let resumed=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(resumed["state"],"completed");
+        assert_eq!(resumed["solution"]["segmentFrames"],direct["segmentFrames"]);
+        let mut corrupt=inputs.clone();
+        corrupt["frontier"]["frames"][0]["integration"]["independentlyReboundFiniteContactFeatures"][0]
+            ["orientation"]=json!(-1);
+        assert!(super::super::super::execute(&program,&corrupt,&mut b,&cancel).is_err());
+        Ok(())
+    }
+
+}
+
+fn rebound_edge(source:&Value,geometry:&Value,material:Corners<'_>,proved:super::super::edge_impact_binding::Witness,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use super::super::edge_impact_binding;
+    let delta=displacement_between(material,proved.weights,b,c)?;
+    let normal=edge_impact_binding::normalized(material,proved.binding,b,c)?;
+    let normal_projection=projected(&normal,&delta,b,c)?;
+    let mutable_offset=constant(0.,b)?;
+    let equation=arithmetic("add",vec![normal_projection,mutable_offset],b)?;
+    let mut actual=copy(source,b,c)?;
+    let law=&mut actual["friction"];
+    let terms=law["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual original material tangent contract")?;
+    let tangents=[projected(&terms[0],&delta,b,c)?,projected(&terms[1],&delta,b,c)?];
+    law["normalVector"]=normal;
+    law["relativeDisplacement"]=Value::Array(delta);
+    law["expressions"]=Value::Array(Vec::from(tangents));
+    law["geometryBinding"]["normal"]=json!(edge_impact_binding::MOVING_EDGE_NORMAL);
+    law["geometryBinding"]["firstEdgeStart"]=json!(proved.binding.starts[0]);
+    law["geometryBinding"]["secondEdgeStart"]=json!(proved.binding.starts[1]);
+    law["geometryBinding"]["orientation"]=json!(proved.binding.sign);
+    law["geometryBinding"]["anchors"]["first"]["barycentric"]=json!(proved.weights[0]);
+    law["geometryBinding"]["anchors"]["second"]["barycentric"]=json!(proved.weights[1]);
+    actual["expression"]=equation;
+    if !super::super::friction::independently_admits_boundary(&actual,geometry,b,c)?{
+        return Err("E_BINDING: original finite edge normal and contact law did not independently reopen".into());
+    }
+    Ok(actual)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn nearest_edges<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Corners<'_>,program:&Value,preview:&Value,
+    acceleration:&[f64],jerk:&[f64],clock:[&Value;2],limits:[usize;2],plan:(usize,usize,usize),
+    roots:&mut usize,mut selected:Option<Feature<'a>>,b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
+    use super::super::edge_impact_binding;
+    let old_binding=&source["friction"]["geometryBinding"];
+    for i in 0..3{for j in 0..3{
+        let prefix=selected.as_ref().map_or(clock[1],|one|&one.clock);
+        let candidate=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
+            b.reserve(98304)?;
+            let equation=edge_impact_binding::crossing_polynomial_source(material,[i,j],b,c)?;
+            let origin=cycle::rational(clock[0])?;
+            let mut visited=0usize;
+            // Do not divide by the moving cross product during isolation.
+            // Nonparallel finite support and its proper signed orientation
+            // are established later over the actual physical edge pair.
+            let original=along_jets(&equation,preview,acceleration,jerk,[2,6],Some(origin),limits,plan.2,0,&mut visited,b,c)?;
+            let mut remaining=original.clone();
+            let start_order=remaining.iter().position(|v|v.sign()!=Sign::NoSign);
+            let Some(start_order)=start_order else{return Ok(None);};
+            remaining.rotate_left(start_order);
+            while degree(&remaining)>0{
+                b.charge(512,c)?;
+                if remaining[0].sign()==Sign::Minus{for coefficient in &mut remaining{*coefficient=-std::mem::take(coefficient);}}
+                let Some(at)=b.with_live_scope(|b|polynomial_clock(clock[0],prefix,remaining.clone(),plan.0,plan.1,b,c))?
+                    else{return Ok(None);};
+                *roots=roots.checked_sub(1).ok_or("E_LIMIT: signed original moving edge pole-root grant exhausted")?;
+                let (t,d)=time_offset(clock[0],&at)?;
+                let rate=derivative_sign(&original,&t,&d,b,c)?;
+                if rate!=Sign::NoSign{
+                    let (q,time)=native_exact_pose(preview,acceleration,jerk,clock[0],&at,b,c)?;
+                    b.reserve(bytes(q.len(),8)?)?;
+                    let zeros=vec![0.;q.len()];
+                    let state=super::super::expression::State{coordinates:&q,velocity:&zeros,time:Some(time)};
+                    let a=source_triangle(material[0],state,program,b,c)?;
+                    let z=source_triangle(material[1],state,program,b,c)?;
+                    let inward_orientation=if rate==Sign::Minus{1}else{-1};
+                    if let Some(proved)=edge_impact_binding::exact_witness_with_orientation(a,z,[i,j],Some(inward_orientation),b,c)?{
+                        let constraint=rebound_edge(source,geometry,material,proved,b,c)?;
+                        let witness=json!({"constraint":request["constraint"],"clock":at,
+                            "first":old_binding["first"],"second":old_binding["second"],
+                            "originalMovingEdgeStarts":proved.binding.starts,"orientation":proved.binding.sign,
+                            "exactMaterialWeights":proved.weights,"strictInteriorBothFiniteEdges":true,
+                            "originalOpenTriangleSidesStrictlyOpposed":true,"originalSourceVerticesReopenedExactly":true});
+                        return Ok(Some(Feature{clock:at,request,constraint,witness}));
+                    }
+                    // An unsupported line root cannot authorize an event.
+                    // Independent whole-scene flight coverage still runs
+                    // before any later event or event-free result publishes.
+                }
+                let factor=RationalGap::sparse([(0,-t),(1,d)],BigInt::from(1u8)).numerators;
+                remaining=positive_divisor_quotient(&remaining,&factor,b,c)?
+                    .ok_or("E_INVARIANT: actual moving edge plane root failed exact positive deflation")?;
+            }
+            Ok(None)
+        })?;
+        if let Some(candidate)=candidate{
+            if let Some(current)=&selected{
+                match cycle::rational(&candidate.clock)?.compare(&cycle::rational(&current.clock)?)?{
+                    std::cmp::Ordering::Equal=>return Err("E_UNIDENTIFIED: same signed pair has simultaneous distinct finite impact features".into()),
+                    std::cmp::Ordering::Greater=>continue,
+                    std::cmp::Ordering::Less=>{},
+                }
+            }
+            b.reserve(super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
+                .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original moving edge witness")?)?;
+            selected=Some(candidate);
+        }
+    }}
+    Ok(selected)
 }

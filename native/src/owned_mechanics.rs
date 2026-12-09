@@ -22,6 +22,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_spatial_events.rs"]mod spatial_events;
 #[path="owned_mechanics_force_window.rs"]mod force_window;
 #[path="owned_mechanics_initial_impact.rs"]mod initial_impact;
+#[path="owned_mechanics_edge_impact_binding.rs"]mod edge_impact_binding;
 #[path="owned_mechanics_fluid.rs"]mod fluid;
 #[path="owned_mechanics_rotor_replay.rs"]pub(crate) mod rotor_replay;
 #[path="owned_mechanics_rotor_glb_keys.rs"]pub(crate) mod rotor_glb_keys;
