@@ -6361,3 +6361,18 @@ Remaining source obligations:
 - ASRC-008 and the WP04 components of ASRC-012/013 remain open. Named independent D01, D05, D24, D29 source traces do not replace all original cohorts, measured ability or G02/G06/G14/G17 acceptance. D29 K01 actually observes mesh, editable plate and palette, selected exact cross-representation feature, viewport and state; paired swatch, mesh pick, image pick, rotate and isolation stay in the matched signed card without claiming other derivatives or target Samsung approval.
 
 Verification: changed Python AST and JSON parsed statically; diff whitespace and guarded exact remote ancestry/trees inspected. No builds, tests, CI execution, product execution, acquisition, training, inference, migration, benchmarks or device operations.
+
+### WP04 branch-safe original contact and complete equipment legend readback
+
+4 additional source/fixture commits preserved after `1622b1cb31d8023843c8a259e3eb55fa6f60f398`. Exact last source checkpoint: `1aa8f166533de778fb0f1f929556ed65bafd1190`.
+
+- `46128e1583117fc9fc2d7ebe8833237b5c14adba`: Keep complete authored equipment legends readable through independent wrapped-line paging. Entry: `native/src/neutral_view.rs`.
+- `da7508a7d519c28384b3e04a739bc2c4d4a7c44a`: Exclude or retain competing original algebraic Coulomb branches. Entry: `native/src/owned_mechanics.rs`.
+- `2e4cdd75c68827f6db3b2a47c67085ea3b1d0b47`: Export the exact read-only Coulomb branch observer from staged E04 production. Entry: `asterion/knowledge_providers.py`.
+- `1aa8f166533de778fb0f1f929556ed65bafd1190`: Reuse one exact K01 calibration record across authorized capture ordinals without conflating provenance. Entry: `native/src/native_corpus_acquisition.rs`.
+
+The read-only staged E04 `observe-original-algebraic-coulomb-branches` export takes exactly the same typed original mechanics window and frontier, binds its retained equation digest, and never advances it. The accepted path requires independently certified all-regime uniqueness under the admitted original kinetic structure. If that proof fails, actual certified competing strict-sticking regimes are distinguishable from indeterminate alternatives; neither permits an impulse or replacement frontier. General nonlinear branch enumeration, irreducibly varying relative frames, sustained spatial contact and all prior unrelated source gaps remain open. The equipment pane now preserves actual original multiline legends with budgeted wrapping and exact active-asset paging.
+
+Calibrated K01 native-record inputs retain one exact signed original per immutable handle while separate admitted sample occurrences preserve original-source group and provenance evidence. A changed original or grant still conflicts; protected construction cohorts remain excluded.
+
+WP04 is not source-closed. No builds, tests, CI execution, product, training, acquisition, migration or device operations. WP09 and Nexus were not changed.
