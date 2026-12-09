@@ -1396,11 +1396,14 @@ pub(in crate::owned_mechanics) mod tests{
         let (a,z,normal,basis)=if oblique{
             // The orthogonal binary64 products cancel exactly even though
             // the normal's length rounds to one. The second material edge
-            // translates tangentially past the physical intersection.
+            // translates along both nonzero projected world axes. Closure
+            // needs source cancellation, not singleton world coordinates.
+            let translate=|k:f64|e("mul",vec![c(k),q(1)]);
             ([[c(-0.8),c(0.),e("add",vec![q(0),c(0.6)])],
                 [c(0.8),c(0.),e("sub",vec![q(0),c(0.6)])],[c(0.),c(0.),e("add",vec![q(0),c(1.)])]],
-             [[c(0.),e("sub",vec![q(1),c(0.5)]),c(0.)],
-                [c(0.),e("add",vec![q(1),c(0.5)]),c(0.)],[c(0.),q(1),c(-1.)]],
+             [[translate(0.8),c(-0.5),translate(-0.6)],
+                [translate(0.8),c(0.5),translate(-0.6)],
+                [translate(0.8),c(0.),e("add",vec![c(-1.),translate(-0.6)])]],
              [c(0.6),c(0.),c(0.8)],[[c(0.8),c(0.),c(-0.6)],[c(0.),c(1.),c(0.)]])
         }else{
             ([[c(-1.),c(0.),q(0)],[c(1.),c(0.),q(0)],[c(0.),c(0.),e("add",vec![q(0),c(1.)])]],
@@ -1477,6 +1480,11 @@ pub(in crate::owned_mechanics) mod tests{
             &program,value,&[normal_pose,0.],&[0.,offset],&[normal_pose,offset],&[0.,offset],b,&cancel);
         let result=run(&inputs,0.,0.125,&mut b)?;
         assert_eq!(result["state"],"proved");
+        let geometry=result["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
+        assert!(!geometry.is_empty());
+        for cell in geometry{
+            assert_eq!(cell["normalOnlySlidingEdgeContact"]["normalClosureProof"],"reduced-source-bases-on-retained-clock");
+        }
         let cells=result["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
         assert!(!cells.is_empty());
         for cell in cells{
@@ -1489,8 +1497,13 @@ pub(in crate::owned_mechanics) mod tests{
         }
         let no_touch=run(&inputs,0.0625,0.125,&mut b)?;
         assert_ne!(no_touch["state"],"proved");
-        let exit=run(&inputs,0.,0.75,&mut b)?;
+        let exit=run(&inputs,0.,1.25,&mut b)?;
         assert_ne!(exit["state"],"proved");
+
+        let mut untimed=program.clone();
+        untimed["collision"].as_object_mut().unwrap().remove("contactLawWindows");
+        assert!(super::super::super::continuous::verify(&untimed,&inputs,&[0.,0.],&[0.,0.125],&[0.,0.125],
+            &[0.,0.125],&mut b,&cancel).is_err());
 
         let direction=std::f64::consts::FRAC_1_SQRT_2;
         for bad in [[f64::from_bits(0.6f64.to_bits()+1),0.,0.8],[-0.6,0.,-0.8],[0.3,0.,0.4],

@@ -171,34 +171,51 @@ pub(super) fn closed_fixed_plane(first:[Point;3],second:[Point;3],anchors:Anchor
     Ok(true)
 }
 
-/// The named material edges may slide relative to each other only for an
-/// independently bound zero-offset, zero-friction normal gap. Exact
-/// equality of the signed normal projections of their four endpoints
-/// is checked for every actual source basis, not fitted at frame times.
-pub(super) fn normal_plane(first:&Triangle,second:&Triangle,anchors:Anchors,normal:[f64;3],
-    sources:&[Value],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-    if normal.iter().any(|v|!v.is_finite())||normal==[0.;3]{return Ok(false);}
-    b.with_live_scope(|b|{
+/// Reduce all four source endpoint projections in the same expression
+/// basis before intervaling any moving coordinate. A varying tangential
+/// term vanishes exactly; a remaining normal term must be independently
+/// held at exactly zero on the retained cell. This separates unconstrained
+/// generalized motion (which may open contact) from the actual phase.
+pub(super) fn plane_zero_terms<'a>(first:&Triangle,second:&Triangle,anchors:Anchors,normal:[f64;3],
+    sources:&'a [Value],maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<&'a Value>>>{
+    if normal.iter().any(|v|!v.is_finite())||normal==[0.;3]{return Ok(None);}
+    let terms=b.with_live_scope(|b|{
         let mut base=[[0.;3];6];let mut basis=Vec::new();
         let a=anchors.first.map(|v|first.vertices[v]);
         let z=anchors.second.map(|v|second.vertices[v]);
         for (row,id) in a.into_iter().chain(z).enumerate(){
             for axis in 0..3{
                 if !plane_terms(&sources[id]["position"][axis],1.,row,axis,0,maximum_depth,&mut base,&mut basis,b,c)?{
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
         }
-        let coefficient=[normal[0],normal[1],normal[2],-normal[0],-normal[1],-normal[2]];
-        for points in std::iter::once(base).chain(basis.into_iter().map(|(_,values,_)|values)){
-            for point in &points[1..4]{
-                let origin=points[0];
-                let pair=[point[0],point[1],point[2],origin[0],origin[1],origin[2]];
-                if exact_affine_enclosure(&coefficient,&pair,0.,b,c)?!=[0.,0.]{return Ok(false);}
+        let same_projection=|points:[[f64;3];6],b:&mut Budget|->Result<bool>{
+            for &point in &points[1..4]{
+                if projected_difference(points[0],point,normal,b,c)?!=[0.,0.]{return Ok(false);}
             }
+            Ok(true)
+        };
+        if !same_projection(base,b)?{return Ok(None);}
+        b.reserve(super::super::bytes(basis.len(),std::mem::size_of::<&Value>())?)?;
+        let mut terms=Vec::new();terms.try_reserve_exact(basis.len())?;
+        for (term,values,_) in basis{
+            if !same_projection(values,b)?{terms.push(term);}
         }
-        Ok(true)
-    })
+        Ok(Some(terms))
+    })?;
+    if let Some(terms)=&terms{b.reserve(super::super::bytes(terms.capacity(),std::mem::size_of::<&Value>())?)?;}
+    Ok(terms)
+}
+
+pub(super) fn zero_on_clock(model:&[&Value],b:&mut Budget,c:&AtomicBool,
+    mut observe:impl FnMut(&Value,&mut Budget)->Result<Range>)->Result<bool>{
+    for term in model{
+        b.charge(1,c)?;
+        let value=observe(term,b)?;
+        if !value.defined||value.low!=0.||value.high!=0.{return Ok(false);}
+    }
+    Ok(true)
 }
 
 // Keep a known sign on products that touch zero. Directed multiplication

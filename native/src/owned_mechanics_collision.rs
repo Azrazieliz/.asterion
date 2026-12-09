@@ -1402,7 +1402,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
     let affine=if local.is_none(){
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
-    let mut exact_sliding_edge=None;
+    let mut sliding_edge_zero_terms=None;
     let mut exact_collinear_anchor_coincidence=None;
     let mut affine_local_distance=None;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;let mut symbolic_patch_anchor=None;let mut normal_covector_axes=None;let mut oblique_model=None;let mut prescribed_model=None;
@@ -1587,19 +1587,30 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                             if anchored_edge.is_none(){
                                 if let Some(binding)=law.and_then(|law|law.sliding_normal){
                                     let normal=binding.direction;
-                                    let confined=match exact_sliding_edge{
-                                        Some(value)=>value,
-                                        None=>{
-                                            let value=anchored_edge_contact::normal_plane(&triangles[first],&triangles[second],anchors,
-                                                normal,sources,size(&program["maximumExpressionDepth"])?,b,c)?;
-                                            exact_sliding_edge=Some(value);value
+                                    if sliding_edge_zero_terms.is_none(){
+                                        sliding_edge_zero_terms=Some(anchored_edge_contact::plane_zero_terms(
+                                            &triangles[first],&triangles[second],anchors,normal,sources,
+                                            size(&program["maximumExpressionDepth"])?,b,c)?);
+                                    }
+                                    let terms=sliding_edge_zero_terms.as_ref().and_then(Option::as_deref);
+                                    let mut closure=terms.is_some_and(|terms|terms.is_empty()).then_some("all-source-bases");
+                                    if closure.is_none()&&law.is_some_and(|row|row.frictionless_finite_patch){
+                                        if let Some(terms)=terms{
+                                            let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+                                            let state=interval::State{coordinate:&coordinate,velocity:&velocity,
+                                                time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
+                                            if anchored_edge_contact::zero_on_clock(terms,b,c,|term,b|
+                                                interval::evaluate(term,&state,program,b,c))?{
+                                                closure=Some("reduced-source-bases-on-retained-clock");
+                                            }
                                         }
-                                    };
-                                    let closed=law.is_some_and(|row|row.frictionless_finite_patch)
-                                        &&anchored_edge_contact::closed_fixed_plane(world_a,world_z,anchors,normal,b,c)?;
-                                    if confined||closed{
+                                        if closure.is_none()&&anchored_edge_contact::closed_fixed_plane(world_a,world_z,anchors,normal,b,c)?{
+                                            closure=Some("exact-cell-coordinate-projections");
+                                        }
+                                    }
+                                    if let Some(closure)=closure{
                                         sliding_edge=anchored_edge_contact::sliding_contact(world_a,world_z,anchors,b,c)?
-                                            .map(|(limits,sides)|(anchors,limits,sides,binding,confined));
+                                            .map(|(limits,sides)|(anchors,limits,sides,binding,closure));
                                     }
                                 }
                             }
@@ -2027,12 +2038,13 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "firstEdge":anchors.first,"secondEdge":anchors.second,"actualMaterialBarycentric":anchors.weights,
                 "oppositeOpenFaceScalarTripleProducts":sides.map(|v|[v.low,v.high]),"admittedConstraint":admitted_constraint,
                 "scope":"unique exact zero-thickness contact of finite edges; no physical load proof or envelope exemption"})),
-            "normalOnlySlidingEdgeContact":sliding_edge.map(|(anchors,parameters,sides,binding,confined)|json!({
+            "normalOnlySlidingEdgeContact":sliding_edge.map(|(anchors,parameters,sides,binding,closure)|json!({
                 "firstEdge":anchors.first,"secondEdge":anchors.second,"materialEdgeParameterEnclosures":parameters.map(|v|[v.low,v.high]),
                 "oppositeOpenFaceScalarTripleProducts":sides.map(|v|[v.low,v.high]),"exactAuthoredNormal":binding.direction,
                 "finiteSupportIncludesOnlyProvedClosedEdges":true,
                 "allIntersectionParametersStrictlyInterior":parameters.iter().all(|v|v.low>0.&&v.high<1.),
-                "admittedConstraint":admitted_constraint,"sourceNormalProjectionIdenticalInEveryBasis":confined,
+                "admittedConstraint":admitted_constraint,"sourceNormalProjectionIdenticalInEveryBasis":closure=="all-source-bases",
+                "normalClosureProof":closure,
                 "exactNormalProjectionThroughoutRetainedCell":true,
                 "tangentialImpulseAuthorized":false,"continuousLoadTransferProved":false})),
             "joinedThicknessCollar":collar_proof.map(|(edge,gap,padding)|json!({
@@ -2259,7 +2271,11 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
     for constraint in constraints{
         if !super::friction::independently_admits_sustained_boundary(constraint,&inputs["collisionGeometry"],policy,b,c)?{continue;}
         let binding=&constraint["friction"]["geometryBinding"];
-        if binding["first"]["component"]==binding["second"]["component"]{continue;}
+        let signed_fixed_cross=super::friction::uses_edge_cross_binding(constraint);
+        if binding["first"]["component"]==binding["second"]["component"]{
+            if signed_fixed_cross{return Err("E_BINDING: signed crossed-edge load needs separate component surfaces".into());}
+            continue;
+        }
         let mut first=None;let mut second=None;
         for (i,triangle) in triangles.iter().enumerate(){
             let work=crate::native_program::value_bytes(&triangle["source"],b.max_bytes,0)?;
@@ -2277,14 +2293,19 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],b:&mut B
             .map(|(i,j)|if first<second{[i,j]}else{[j,i]});
         b.reserve(256)?;
         if !identities.insert(identity){return Err("E_SCOPE: duplicate actual allowed contact constraint identifier".into());}
-        let range=match windows.remove(identity){Some(Some(range))=>range,Some(None)=>continue,None=>[0.,1.]};
+        let range=match windows.remove(identity){
+            Some(Some(range))=>range,
+            Some(None)=>continue,
+            None if signed_fixed_cross=>return Err("E_SCOPE: signed crossed-edge load needs its finite clock".into()),
+            None=>[0.,1.],
+        };
         let sliding_normal=if policy["allowNormalOnlySlidingEdgeContact"]==true{
             let friction=&constraint["friction"];
             let constant=|v:&Value|if v["op"]=="constant"{v["value"].as_f64()}else{v.as_f64()};
             if friction["coefficient"].as_f64()==Some(0.)&&constant(&friction["normalOffset"])==Some(0.){
                 let normal=&friction["normalVector"];
                 if let [Some(a),Some(z),Some(w)]=[constant(&normal[0]),constant(&normal[1]),constant(&normal[2])]{
-                    Some(SlidingNormal{direction:[a,z,w],signed_fixed_cross:super::friction::uses_edge_cross_binding(constraint)})
+                    Some(SlidingNormal{direction:[a,z,w],signed_fixed_cross})
                 }else{None}
             }else{None}
         }else{None};
