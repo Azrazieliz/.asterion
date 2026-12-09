@@ -4188,3 +4188,16 @@ proposes a separating direction in the space of actual pose coordinates.
 Only outward projection bounds over every corner of the admissible
 weight simplex can prove exclusion. Future source checks incompatible
 weights required by two individually plausible poses.
+
+### E03 exact fractional edge refinement preserves real operative fields
+
+The existing scoped split accepts a reduced exact rational fraction
+along the owner's ordered edge. Native positions, both UV seam
+aliases, color, ancestry and affine morph coefficients are carried
+at that location only when their required representations are exact.
+The independent feature and decoded-morph checks read the same
+canonical fraction. Exact source barycentric arithmetic rebinds
+point selectors through either oriented child, then reconstructs
+their original material coordinates. Unrepresentable authored values
+abstain without changing the original. Future fixtures exercise a
+quarter point on both sheets and reject a wrong decoded feature point.

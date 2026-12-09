@@ -6,7 +6,8 @@ use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone,Copy)]
-pub(super) struct Children{pub first:usize,pub count:usize,pub edge_offset:Option<usize>}
+pub(super) struct Children{pub first:usize,pub count:usize,pub edge_offset:Option<usize>,
+    pub fraction:Option<crate::native_geometry::EdgeFraction>}
 
 fn carry_location(location:&Value,old:usize,range:Children,b:&mut Budget,c:&AtomicBool)->Result<(usize,Value)>{
     if location["kind"]!="triangle-barycentric"||location["triangle"].as_u64()!=Some(u64::try_from(old)?)||
@@ -20,24 +21,23 @@ fn carry_location(location:&Value,old:usize,range:Children,b:&mut Budget,c:&Atom
     for i in 0..3{coeff[i]=weights[i].as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v))
         .ok_or("E_BINDING: finite nonnegative original barycentric coordinate")?;}
     let weights=coeff;
-    let axis=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
-    let (child,resolved,simplex)=match (range.count,range.edge_offset){
-        (1,None)=>(range.first,weights,axis),
-        (2,Some(start)) if start<3=>{
-            let middle=(start+1)%3;let third=(start+2)%3;
-            let [a,z,q]=[weights[start],weights[middle],weights[third]];
-            let half=std::array::from_fn(|i|(axis[start][i]+axis[middle][i])*0.5);
-            if a>=z{(range.first,[a-z,2.*z,q],[axis[start],half,axis[third]])}
-            else{(range.first.checked_add(1).ok_or("E_LIMIT: semantic child face")?,[2.*a,z-a,q],[half,axis[middle],axis[third]])}
+    let (child,resolved)=match (range.count,range.edge_offset,range.fraction){
+        (1,None,None)=>{
+            let identity=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+            if !crate::native_geometry::exact_barycentric_point(weights,identity,weights,b,c)?{
+                return Err("E_UNIDENTIFIED: retained semantic point has no exact original source barycentric authority".into());
+            }
+            (range.first,weights)
+        },
+        (2,Some(start),Some(fraction)) if start<3=>{
+            let oriented=[weights[start],weights[(start+1)%3],weights[(start+2)%3]];
+            let (on_first,local)=fraction.child_barycentric(oriented,b,c)?
+                .ok_or("E_UNIDENTIFIED: semantic point cannot retain its exact original barycentric location after splitting")?;
+            let child=range.first.checked_add(if on_first{0}else{1}).ok_or("E_LIMIT: semantic child face")?;
+            (child,local)
         },
         _=>return Err("E_BINDING: actual child incidence for retained point locator".into()),
     };
-    // Reopen the independent exact affine predicate in an abstract
-    // parent simplex.  This proves identical material location even
-    // when its Cartesian point is not exactly representable as f64.
-    if !crate::native_geometry::exact_barycentric_point(weights,simplex,resolved,b,c)?{
-        return Err("E_UNIDENTIFIED: semantic point cannot retain its exact original barycentric location after splitting".into());
-    }
     let mut result=location.clone();result["triangle"]=json!(child);result["barycentric"]=json!(resolved);
     Ok((child,result))
 }
@@ -137,7 +137,8 @@ mod future_bound_semantics{
                 {"node":7,"primitive":0,"triangle":1,"target":"fold"},
                 {"component":"reference","triangle":0,"target":"unaltered"},
                 {"component":"coat","target":"whole"}]});
-        let children=[Children{first:0,count:2,edge_offset:Some(0)},Children{first:2,count:1,edge_offset:None}];
+        let children=[Children{first:0,count:2,edge_offset:Some(0),fraction:Some(crate::native_geometry::EdgeFraction::read(&Value::Null).unwrap())},
+            Children{first:2,count:1,edge_offset:None,fraction:None}];
         let (new,receipt)=triangle_bindings(&source,1,&children,&mut b,&c).unwrap();
         assert_eq!(new[0],source["semanticBindings"][0]);
         assert_eq!(new[1],json!({"component":"coat","triangle":1,"target":"seam","revision":"r0","authority":"owner"}));

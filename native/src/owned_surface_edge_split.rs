@@ -1,7 +1,7 @@
-//! An exact midpoint subdivision of an owned topology edge, not a local
+//! An exact fractional subdivision of an owned topology edge, not a local
 //! remesh. Render seams are separate; both incident sides use one geometry ID.
 use super::{id,push,rows,topology_edit,vertex};
-use crate::{native_geometry::{midpoint_with_error,orientation_2d},owned_inference::Budget,Result};
+use crate::{native_geometry::{EdgeFraction,orientation_2d},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 type Point=[f64;3];
@@ -23,25 +23,22 @@ fn finite<const N:usize>(v:&Value)->Result<[f64;N]>{
     let mut result=[0.;N];for k in 0..N{result[k]=v[k].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite retained vertex attribute")?;}
     Ok(result)
 }
-fn midpoint(a:Point,z:Point,b:&mut Budget,c:&AtomicBool)->Result<Point>{
-    let (value,error)=midpoint_with_error(a,z,b,c)?;
-    if error!=0.||value==a||value==z{return Err("E_UNIDENTIFIED: exact native edge midpoint not representable".into());}
+fn split_point(a:Point,z:Point,fraction:EdgeFraction,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+    let value=fraction.point(a,z,b,c)?.filter(|v|*v!=a&&*v!=z).ok_or("E_UNIDENTIFIED: exact native edge subdivision not representable")?;
     let encode=|p:Point|p.map(|x|f64::from(x as f32));
     let af=encode(a);let zf=encode(z);let mf=encode(value);
-    if mf.iter().any(|v|!v.is_finite())||af==mf||zf==mf{return Err("E_UNIDENTIFIED: conventional edge midpoint collapsed or nonfinite".into());}
-    let (check,error)=midpoint_with_error(af,zf,b,c)?;
-    if error!=0.||check!=mf{return Err("E_UNIDENTIFIED: conventional edge midpoint would change the retained straight field".into());}
+    if mf.iter().any(|v|!v.is_finite())||af==mf||zf==mf{return Err("E_UNIDENTIFIED: conventional split edge point collapsed or nonfinite".into());}
+    if fraction.point(af,zf,b,c)?!=Some(mf){return Err("E_UNIDENTIFIED: conventional subdivision would change the retained straight field".into());}
     Ok(value)
 }
-fn blend<const N:usize>(a:[f64;N],z:[f64;N],b:&mut Budget,c:&AtomicBool)->Result<[f64;N]>{
+fn blend<const N:usize>(a:[f64;N],z:[f64;N],fraction:EdgeFraction,b:&mut Budget,c:&AtomicBool)->Result<[f64;N]>{
     let mut result=[0.;N];
     for k in 0..N{
         if a[k]==z[k]{result[k]=a[k];continue;}
-        let (p,error)=midpoint_with_error([a[k],0.,0.],[z[k],0.,0.],b,c)?;
+        let p=fraction.point([a[k],0.,0.],[z[k],0.,0.],b,c)?.ok_or("E_UNIDENTIFIED: exact native affine attribute is unavailable")?;
         let af=f64::from(a[k] as f32);let zf=f64::from(z[k] as f32);let pf=f64::from(p[0]as f32);
-        let (encoded,encoded_error)=midpoint_with_error([af,0.,0.],[zf,0.,0.],b,c)?;
-        if error!=0.||encoded_error!=0.||encoded[0]!=pf{
-            return Err("E_UNIDENTIFIED: exactly affine native and conventional interpolation unavailable".into());
+        if fraction.point([af,0.,0.],[zf,0.,0.],b,c)?!=Some([pf,0.,0.]){
+            return Err("E_UNIDENTIFIED: exactly affine conventional interpolation unavailable".into());
         }
         result[k]=p[0];
     }
@@ -104,6 +101,10 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     let target=id(&edits[0],"component")?;
     if selection[0]["component"]!=target{return Err("E_SCOPE: actual topology edge is not in the authorized region".into());}
     let selected=pair(&edits[0]["topologyEdge"])?;
+    let fraction=EdgeFraction::read(&edits[0]["fraction"])?;
+    // Owner offsets follow the supplied edge direction. All native and
+    // portable receipts pin the same fraction from the canonical first ID.
+    let fraction=if exact_u64(&edits[0]["topologyEdge"][0])?==selected[0]{fraction}else{fraction.reverse()};
     let preserve_chain=match edits[0].get("preserveFeatureChain"){
         None=>false,Some(v)=>v.as_bool().ok_or("E_SCOPE: explicit native retained feature refinement")?,
     };
@@ -269,14 +270,17 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
     }
     if incidents.is_empty()||seen_roles!=allowed{return Err("E_SCOPE: exact selected topology edge and face roles were not all observed".into());}
     let [a,z]=canonical_positions.ok_or("E_INVARIANT: actual split endpoints")?;
-    let m=midpoint(a,z,b,c)?;
+    let m=split_point(a,z,fraction,b,c)?;
     let [a,z]=canonical_sources.ok_or("E_INVARIANT: actual split source ancestry")?;
     let mut split_sources=BTreeMap::<u64,f64>::new();
-    for row in [a,z]{for (origin,value) in row{
-        let half=value*0.5;
-        if value>0.&&half==0.{return Err("E_NUMERIC: original edge ancestry would vanish through underflow".into());}
-        if value>0.{*split_sources.entry(origin).or_default()+=half;}
-    }}
+    for origin in a.keys().chain(z.keys()){
+        if split_sources.contains_key(origin){continue;}
+        let left=a.get(origin).copied().unwrap_or(0.);let right=z.get(origin).copied().unwrap_or(0.);
+        if left==0.&&right==0.{continue;}
+        let split=fraction.point([left,0.,0.],[right,0.,0.],b,c)?.ok_or("E_NUMERIC: exact retained original ancestry is unavailable")?[0];
+        if split<=0.{return Err("E_NUMERIC: original edge ancestry would vanish".into());}
+        b.reserve(96)?;split_sources.insert(*origin,split);
+    }
     let uv_sets=|name:&str|->Result<Option<&serde_json::Map<String,Value>>>{
         part.get(name).filter(|v|!v.is_null()).map(|v|v.as_object().ok_or_else(||"E_TYPE: actual named vertex attribute sets".into())).transpose()
     };
@@ -304,7 +308,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         if normal!=finite::<3>(&vertex_normals[z])?{
             return Err("E_CAPABILITY: different endpoint normals cannot preserve their exact shaded affine field".into());
         }
-        let uv=blend(finite::<2>(&primary_uv[a])?,finite::<2>(&primary_uv[z])?,b,c)?;
+        let uv=blend(finite::<2>(&primary_uv[a])?,finite::<2>(&primary_uv[z])?,fraction,b,c)?;
         let uv_key=[new_uvs[a],new_uvs[z]];
         let uv_id=if let Some((id,retained))=uv_aliases.get(&uv_key){if *retained!=uv{
             return Err("E_INTEGRITY: one authored UV edge has conflicting duplicate coordinates".into());
@@ -328,13 +332,13 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         }
         let array_blend_2=|values:&Value,b:&mut Budget|->Result<Value>{
             let v=values.as_array().filter(|v|v.len()==n).ok_or("E_INTEGRITY: complete extra native UV incidence")?;
-            Ok(json!(blend(finite::<2>(&v[a])?,finite::<2>(&v[z])?,b,c)?))
+            Ok(json!(blend(finite::<2>(&v[a])?,finite::<2>(&v[z])?,fraction,b,c)?))
         };
         let array_blend_4=|values:&Value,b:&mut Budget|->Result<Value>{
             let v=values.as_array().filter(|v|v.len()==n).ok_or("E_INTEGRITY: complete native color incidence")?;
             let first=finite::<4>(&v[a])?;let second=finite::<4>(&v[z])?;
             if first.iter().chain(&second).any(|x|!(0. ..=1.).contains(x)){return Err("E_TYPE: valid linear color endpoint channels".into());}
-            Ok(json!(blend(first,second,b,c)?))
+            Ok(json!(blend(first,second,fraction,b,c)?))
         };
         for (name,sets) in [("texcoords",texcoords),("uvSets",uv_sets)]{
             if let Some(sets)=sets{for (key,values) in sets{
@@ -359,7 +363,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
                 if morph_witnesses[slot].replace(endpoints).is_some_and(|prior|prior!=endpoints){
                     return Err("E_BINDING: original native morph disagrees at an actual seam alias of the selected edge".into());
                 }
-                let midpoint=blend(endpoints[0],endpoints[1],b,c)?;
+                let midpoint=blend(endpoints[0],endpoints[1],fraction,b,c)?;
                 for &key in &morph_keys{
                     push(&mut output[key][slot],"positions",json!(midpoint))?;
                 }
@@ -422,7 +426,9 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
                 2
             }else{final_faces.push(triangle(&faces[index],n)?);retained_faces.push([index,child_first]);1};
             child_ranges.push(super::semantic_refinement::Children{first:child_first,count:copies,
-                edge_offset:incidents.get(&index).map(|(_,start,_)|*start)});
+                edge_offset:incidents.get(&index).map(|(_,start,_)|*start),
+                fraction:incidents.get(&index).map(|(tri,start,_)|
+                    if new_topologies[tri[*start]]==selected[0]{fraction}else{fraction.reverse()})});
             for _ in 0..copies{
                 final_sources.push(source_faces[index].clone());final_labels.push(face_labels[index].clone());new_chart.push(old_chart[index-first].clone());
                 if let Some(material)=material{final_materials.push(material[index].clone());}
@@ -468,7 +474,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         refinement=json!({"schema":"asterion.surface-feature-refinement/1","original":parent,"priorEdge":selected,
             "orderedChain":[selected[0],next_topology,selected[1]],"childEdges":segments,"originalEndpointsPreserved":true,
             "unchangedOrientedIncidentAreas":true,"originalIncidentSides":incidents.len(),
-            "coverage":"exact midpoint of each actual native and conventional segment"});
+            "coverage":"exact fractional point of each actual native and conventional segment","edgeFraction":fraction.value()});
         if output["surfaceFeatureRefinements"].is_null(){output["surfaceFeatureRefinements"]=json!([]);}
         push(output,"surfaceFeatureRefinements",refinement.clone())?;
     }
@@ -482,7 +488,7 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
         if output["surfacePositionMorphRefinements"].is_null(){output["surfacePositionMorphRefinements"]=json!([]);}
         let record=json!({"schema":"asterion.native-affine-position-morph-refinement/1","priorTopologyEdge":selected,
             "insertedTopologyVertex":next_topology,"targetCount":targets.len(),"actualRenderAliases":vertex_receipts,
-            "preservesExactDirectionalCoefficients":has_shading});
+            "preservesExactDirectionalCoefficients":has_shading,"edgeFraction":fraction.value()});
         push(output,"surfacePositionMorphRefinements",record)?;
     }
     let (semantic,semantic_receipt)=super::semantic_refinement::triangle_bindings(source,part_index,&child_ranges,b,c)?;
@@ -501,7 +507,8 @@ pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget
             row
         }).collect::<Vec<_>>()});
     Ok(json!({"asset":result,"changedVertices":0,"insertedVertices":aliases.len(),"topologyChanges":[
-        {"component":target,"operation":"exact-topology-edge-midpoint-subdivision","priorTopologyEdge":selected,"newTopologyVertex":next_topology,
+        {"component":target,"operation":if fraction.is_half(){"exact-topology-edge-midpoint-subdivision"}else{"exact-topology-edge-fractional-subdivision"},
+            "edgeFraction":fraction.value(),"priorTopologyEdge":selected,"newTopologyVertex":next_topology,
             "renderAliases":vertex_receipts,"changedFaceIncidence":edited_faces,"retainedFaceIndicesBeforeAfter":retained_faces,
             "actualSplitEdgeIncidences":[left,right],"positionField":"unchanged in native and conventional coordinates",
             "protectedFeatureRefinement":refinement,"exactPreservedPositionMorphTargets":position_count,
@@ -530,6 +537,33 @@ mod tests{
             "regions":[{"component":"coat","faceLabels":["outer","lining"]}],"edgeSplits":[{"component":"coat","topologyEdge":[11,10]}]},
         "proposal":null,"surfaceRequirements":{"components":[{"component":"coat","featureEdges":[]}]}})
     }
+    #[test]
+    fn rational_quarter_split_preserves_both_sheets_and_the_exact_original_pick_point(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let mut input=request();
+        // The owner addressed the topology edge from 11 to 10. A 3/4
+        // fraction on that oriented edge is 1/4 on the canonical edge.
+        input["scope"]["edgeSplits"][0]["fraction"]=json!({"numerator":3,"denominator":4});
+        input["source"]["semanticBindings"]=json!([{"component":"coat","triangle":0,"target":"left",
+            "locator":{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.625,0.125,0.25]}},
+            {"component":"coat","triangle":1,"target":"right",
+            "locator":{"kind":"triangle-barycentric","triangle":1,"barycentric":[0.125,0.625,0.25]}}]);
+        let result=super::super::apply(&input,&mut b,&c).unwrap();
+        let part=&result["asset"]["components"][1];
+        assert_eq!(result["topologyChanges"][0]["edgeFraction"],json!({"numerator":1,"denominator":4}));
+        assert_eq!(part["vertices"][6],json!([0.5,0.,0.]));
+        assert_eq!(part["vertices"][7],part["vertices"][6]);
+        assert_eq!(part["uv"][6],json!([0.25,0.]));
+        assert_eq!(part["uv"][7],json!([2.25,0.]));
+        assert_eq!(part["sourceVertexWeights"][6],json!([[20,0.75],[21,0.25]]));
+        let bindings=&result["asset"]["semanticBindings"];
+        assert_eq!(bindings[0]["locator"]["barycentric"],json!([0.25,0.5,0.25]));
+        assert_eq!(bindings[1]["triangle"],3);
+        assert_eq!(bindings[1]["locator"]["barycentric"],json!([0.5,0.25,0.25]));
+        input["scope"]["edgeSplits"][0]["fraction"]=json!({"numerator":2,"denominator":4});
+        assert!(super::super::apply(&input,&mut b,&c).unwrap_err().to_string().contains("already be reduced"));
+    }
+
     #[test]
     fn splits_all_actual_uv_aliases_and_keeps_scope_source_skin_and_materials(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);

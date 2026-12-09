@@ -58,9 +58,9 @@ pub(super) fn observe(component:&Value,positions:&[Value],indices:&[Value],b:&mu
             return Err("E_BINDING: one fresh midpoint and the two original feature segments".into());
         }
         let point=|id:usize|vertices.get(&id).copied().ok_or("E_EXPORT: actual decoded feature vertex missing");
-        let (expected,error)=crate::native_geometry::midpoint_with_error(point(key[0])?,point(key[1])?,b,c)?;
-        if error!=0.||expected!=point(middle)?{
-            return Err("E_EXPORT: actual decoded protected feature midpoint is no longer exact".into());
+        let fraction=crate::native_geometry::EdgeFraction::read(&row["edgeFraction"])?;
+        if fraction.point(point(key[0])?,point(key[1])?,b,c)?!=Some(point(middle)?){
+            return Err("E_EXPORT: actual decoded protected feature split point is no longer exact".into());
         }
         for edge in children{
             if current.insert(edge,(sides,original)).is_some()||replaced.contains(&edge){
@@ -121,6 +121,10 @@ mod future_feature_reopen_fixtures{
         positions[4][0]=json!(1.125);positions[5][0]=json!(1.125);
         assert!(observe(&component,&positions,indices,&mut b,&c).is_err());
         positions[4][0]=json!(1.);positions[5][0]=json!(1.);
+        component["surfaceFeatureRefinements"][0]["edgeFraction"]=json!({"numerator":1,"denominator":4});
+        assert!(observe(&component,&positions,indices,&mut b,&c).is_err());
+        positions[4][0]=json!(0.5);positions[5][0]=json!(0.5);
+        assert_eq!(observe(&component,&positions,indices,&mut b,&c).unwrap()["actualReopenedLeafEdges"],2);
         component["surfaceFeatures"][1]["identity"]=json!("substituted-rim");
         assert!(observe(&component,&positions,indices,&mut b,&c).is_err());
     }

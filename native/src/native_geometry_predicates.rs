@@ -3,6 +3,7 @@
 //! weld different vertices or authorize contact between independent surfaces.
 use super::{Arithmetic,Budget,Bvh,Point,Triangle,Result,EXACT_SCRATCH,exponent,next_up};
 use num_bigint::{BigInt,Sign};
+use serde_json::{json,Value};
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
 #[path="native_geometry_distance.rs"]mod distance;
 pub(crate) use distance::{exact_radius_distance_order,exact_triangle_envelopes};
@@ -419,6 +420,96 @@ pub fn midpoint_with_error(first:Point,second:Point,b:&mut Budget,c:&AtomicBool)
             if display.lower!=display.upper{let extent=next_up((display.value-display.lower).abs().max((display.upper-display.value).abs()));error=next_up(error+extent);}
         }if !error.is_finite(){return Err("E_NUMERIC: midpoint error bound".into());}Ok((position,error))
     })();b.release(EXACT_SCRATCH);result
+}
+/// Exact authored interior edge fraction; both geometry and independent
+/// conventional reopening consume the same canonical oriented wire value.
+#[derive(Clone,Copy)]
+pub(crate) struct EdgeFraction{numerator:u64,denominator:u64}
+impl EdgeFraction{
+    pub(crate) fn read(value:&Value)->Result<Self>{
+        if value.is_null(){return Ok(Self{numerator:1,denominator:2});}
+        if value.as_object().is_none_or(|v|v.len()!=2){return Err("E_SCOPE: typed exact interior edge fraction".into());}
+        let numerator=value["numerator"].as_u64().ok_or("E_TYPE: exact interior edge numerator")?;
+        let denominator=value["denominator"].as_u64().ok_or("E_TYPE: exact interior edge denominator")?;
+        if numerator==0||numerator>=denominator{return Err("E_RANGE: original edge fraction must be strictly interior".into());}
+        let (mut x,mut z)=(numerator,denominator);
+        while z!=0{(x,z)=(z,x%z);}
+        if x!=1{return Err("E_BINDING: exact edge fraction must already be reduced".into());}
+        Ok(Self{numerator,denominator})
+    }
+    pub(crate) fn reverse(self)->Self{Self{numerator:self.denominator-self.numerator,denominator:self.denominator}}
+    pub(crate) fn value(self)->Value{json!({"numerator":self.numerator,"denominator":self.denominator})}
+    pub(crate) fn is_half(self)->bool{self.denominator==2&&self.numerator==1}
+    pub(crate) fn point(self,first:Point,second:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<Point>>{
+        if first.iter().chain(&second).any(|v|!v.is_finite()){return Err("E_TYPE: finite actual fractional split edge".into());}
+        if self.is_half(){
+            let (mid,error)=midpoint_with_error(first,second,b,c)?;
+            return Ok((error==0.).then_some(mid));
+        }
+        b.reserve(EXACT_SCRATCH)?;
+        let result=(||->Result<Option<Point>>{
+            let mut a=Arithmetic{budget:b,cancel:c};
+            let e=exponent(first.into_iter().chain(second));
+            let left=BigInt::from(self.denominator-self.numerator);let right=BigInt::from(self.numerator);
+            let mut result=[0.;3];
+            for k in 0..3{
+                let x=a.scaled(first[k],e)?;let z=a.scaled(second[k],e)?;
+                let x=a.mul(&x,&left)?;let z=a.mul(&z,&right)?;
+                let weighted=a.add(&x,&z)?;let divisor=BigInt::from(self.denominator);
+                let (n,d)=if e<0{(weighted,a.shift(&divisor,e.unsigned_abs()as usize)?)}else{(a.shift(&weighted,e as usize)?,divisor)};
+                let bounds=a.display(&n,&d)?;
+                if bounds.lower!=bounds.upper{return Ok(None);}
+                result[k]=bounds.value;
+            }
+            Ok(Some(result))
+        })();
+        b.release(EXACT_SCRATCH);result
+    }
+    pub(crate) fn child_barycentric(self,weights:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<(bool,Point)>>{
+        if weights.iter().any(|v|!v.is_finite()||*v<0.||*v>1.){return Ok(None);}
+        b.reserve(EXACT_SCRATCH)?;
+        let result=(||->Result<Option<(bool,Point)>>{
+            let mut a=Arithmetic{budget:b,cancel:c};let e=exponent(weights.into_iter().chain([1.]));
+            let values=a.vector(weights,e)?;let one=a.scaled(1.,e)?;let edge=a.add(&values[0],&values[1])?;
+            if a.add(&edge,&values[2])?!=one{return Ok(None);}
+            let denominator=BigInt::from(self.denominator);let numerator=BigInt::from(self.numerator);
+            let before=BigInt::from(self.denominator-self.numerator);
+            let z=a.mul(&values[1],&denominator)?;
+            let t=a.mul(&edge,&numerator)?;
+            let lower=a.compare(&z,&t)?!=Ordering::Greater;
+            let (child_a,child_z,divisor)=if lower{
+                let left=a.mul(&values[0],&numerator)?;
+                let right=a.mul(&values[1],&before)?;
+                (a.sub(&left,&right)?,z,numerator)
+            }else{
+                let left=a.mul(&values[1],&before)?;
+                let right=a.mul(&values[0],&numerator)?;
+                (a.mul(&values[0],&denominator)?,a.sub(&left,&right)?,before)
+            };
+            let divisor=a.shift(&divisor,e.unsigned_abs()as usize)?;
+            let left=a.display(&child_a,&divisor)?;let right=a.display(&child_z,&divisor)?;
+            if left.lower!=left.upper||right.lower!=right.upper{return Ok(None);}
+            let local=[left.value,right.value,weights[2]];
+            // Independently reopen the proposed exact coordinates in the
+            // original simplex before moving its semantic attachment.
+            let e=exponent(weights.into_iter().chain(local).chain([1.]));
+            let [x,y,w]=a.vector(local,e)?;let original=a.vector(weights,e)?;
+            let one=a.scaled(1.,e)?;let sum=a.add(&x,&y)?;
+            if a.add(&sum,&w)?!=one||w!=original[2]{return Ok(None);}
+            let d=BigInt::from(self.denominator);let n=BigInt::from(self.numerator);
+            let l=BigInt::from(self.denominator-self.numerator);
+            let (aw,zw)=if lower{
+                let initial=a.mul(&x,&d)?;let arm=a.mul(&y,&l)?;
+                (a.add(&initial,&arm)?,a.mul(&y,&n)?)
+            }else{
+                let terminal=a.mul(&y,&d)?;let arm=a.mul(&x,&n)?;
+                (a.mul(&x,&l)?,a.add(&terminal,&arm)?)
+            };
+            if aw!=a.mul(&original[0],&d)?||zw!=a.mul(&original[1],&d)?{return Ok(None);}
+            Ok(Some((lower,local)))
+        })();
+        b.release(EXACT_SCRATCH);result
+    }
 }
 fn project(points:Triangle,a:&mut Arithmetic<'_>)->Result<usize>{
     let e=exponent(points.into_iter().flatten());let p0=a.vector(points[0],e)?;let p1=a.vector(points[1],e)?;let p2=a.vector(points[2],e)?;

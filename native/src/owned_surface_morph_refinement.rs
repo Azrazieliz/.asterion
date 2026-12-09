@@ -83,6 +83,7 @@ pub(super) fn observe(component:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBoo
             return Err("E_BINDING: actual affine position morph source incidence".into());
         }
         let wanted=[count(&pair[0])?,count(&pair[1])?];
+        let fraction=crate::native_geometry::EdgeFraction::read(&record["edgeFraction"])?;
         for alias in aliases{
             b.charge(64,c)?;b.reserve(96)?;
             let midpoint=count(&alias["renderVertex"])?;
@@ -104,9 +105,7 @@ pub(super) fn observe(component:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBoo
                 }
                 if morph["positions"].is_null(){continue;}
                 let v=array(&morph["positions"])?;
-                let (expected,error)=crate::native_geometry::midpoint_with_error(
-                    portable::<3>(&v[edge[0]])?,portable::<3>(&v[edge[1]])?,b,c)?;
-                if error!=0.||expected!=portable::<3>(&v[midpoint])?{
+                if fraction.point(portable::<3>(&v[edge[0]])?,portable::<3>(&v[edge[1]])?,b,c)?!=Some(portable::<3>(&v[midpoint])?){
                     return Err("E_EXPORT: reopened position morph no longer preserves the original affine edge".into());
                 }
             }
