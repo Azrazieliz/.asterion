@@ -4174,3 +4174,10 @@ never picks an alternative. The ordinary rigged body and its independent
 posed-surface checks consume the induced palette. Future source covers
 two plausible fits, a contradictory held-out pose, and the actual end
 path with a deliberately insufficient search grant.
+
+A weak or unidentifiable alternative no longer counts as excluded
+simply because fitting it returned no model. The native selector
+independently bounds its positive-weight convex envelope on the
+original fit poses. An alternative that cannot be disproved keeps
+the vertex unresolved. The authored negative source distinguishes
+a well-conditioned fit from an equally plausible weakly excited one.

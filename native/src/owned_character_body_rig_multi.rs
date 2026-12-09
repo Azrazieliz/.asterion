@@ -164,6 +164,44 @@ pub(super) fn verify(p:Point,id:usize,out:&mut Acquired,poses:&[Pose<'_>],s:&Set
     Ok(true)
 }
 
+// An unresolved/ill-conditioned candidate is not automatically disproved.
+// This independent convex envelope excludes a support only when its
+// positive-weight range cannot meet an actual fit pose measurement.
+pub(super) fn support_excluded(p:Point,id:usize,palette:&[usize],fit:&[Pose<'_>],minimum:f64,s:&Settings,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let minimum=Range::exact(minimum);
+    let rest=Range::exact(1.).sub(minimum.mul(Range::exact(palette.len() as f64)));
+    if !rest.defined{return Ok(false);}
+    if rest.high<0.{return Ok(true);}
+    let rest=Range::interval(rest.low.max(0.),rest.high);
+    for pose in fit{
+        b.charge(768,c)?;
+        let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(false);};
+        let mut sum=[Range::exact(0.);3];
+        let mut extremes=[[f64::INFINITY,f64::NEG_INFINITY];3];
+        for &joint in palette{
+            b.charge(384,c)?;
+            let points=world(&pose.bank[joint],p);
+            if points.iter().any(|v|!v.defined){return Ok(false);}
+            for k in 0..3{
+                sum[k]=sum[k].add(minimum.mul(points[k]));
+                extremes[k][0]=extremes[k][0].min(points[k].low);
+                extremes[k][1]=extremes[k][1].max(points[k].high);
+            }
+        }
+        let margin=Range::exact(s.fit).add(Range::exact(sample.error));
+        for k in 0..3{
+            let [a,z]=extremes[k];
+            let model=sum[k].add(rest.mul(Range::interval(a,z)));
+            let observed=Range::exact(sample.point[k]).add(Range::interval(-margin.high,margin.high));
+            if model.defined&&observed.defined&&(model.high<observed.low||observed.high<model.low){
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod future_original_multi_joint_rig_fixtures{
     use super::*;

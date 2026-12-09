@@ -21368,7 +21368,10 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "1e988c405fde5d73e766a0d79123a68abc5e9a15",
+      "current_verified_checkpoint_before_source_update": "cbf17abe4f1049f448be05d2c8c2552cfff66598",
+      "signed_animation_exact_production_transition_independence": "f4c618451b1fd9c9af7d4b768b605988f706b0e5",
+      "actual_fit_induced_character_joint_palettes": "cbf17abe4f1049f448be05d2c8c2552cfff66598",
+      "independent_character_palette_exclusion": "A failed or weakly excited fit does not rule out alternative positive support. An independently reconstructed convex range must disprove unresolved alternatives before freezing a unique palette.",
       "independent_animation_exact_decoded_transition_disjointness": "1e988c405fde5d73e766a0d79123a68abc5e9a15",
       "resumable_signed_independent_liquid_momentum_residual": "7cdb4ed31be02a3a6a4dc7270a4e01df6c99b7f9",
       "independent_production_transition_disjointness": "Signed fit exposure and actual production capture observations are rechecked against exact decoded transitions in both adjudication and the authorization consumer. General near-duplicate visual equivalence remains open.",
@@ -21458,6 +21461,9 @@
       "native/src/owned_character_bare_counterpart.rs",
       "native/src/owned_character_independent_body.rs",
       "native/src/owned_character_exact_body_seam.rs",
+      "native/src/owned_character_body_rig.rs",
+      "native/src/owned_character_body_rig_multi.rs",
+      "native/src/owned_animation_phase_acquisition.rs",
       "native/src/owned_character_independent_body_appearance.rs",
       "asterion/knowledge_character_membership.py",
       "native/src/scene_asset.rs",
