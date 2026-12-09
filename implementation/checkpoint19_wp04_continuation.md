@@ -6470,7 +6470,7 @@ Static source checks only: changed Python AST, JSON and Rust lexical delimiters 
 
 ### WP04 connected acquisition, native geometry, animation and independent acceptance
 
-223 additional source/fixture commits preserved after `87efe1ca694f99d8a4657f6caa344abfd908324c`. Exact last source checkpoint: `e24c959c8a357e01a5c6f8afb66986b6b709e12c`.
+224 additional source/fixture commits preserved after `87efe1ca694f99d8a4657f6caa344abfd908324c`. Exact last source checkpoint: `f1be012acd5597bfaa4ce3b56ba56aa5db0a6ce3`.
 
 All per-commit entry points are in the shared ledgers. Continue from `asterion/owned/geometry_character_native.py`, `asterion/owned/geometry_stereo_native.py`, `native/src/native_corpus_acquisition.rs`, `asterion/owned/animation_original_layers.py`, `native/src/owned_mechanics_fluid_planar_float.rs`, `asterion/owned/wp04_instrument_enrollment.py` and the remaining D/G independently instrumented scenario entries.
 
@@ -6540,3 +6540,9 @@ side for any of these files.
   raster/scratch at a time. Standard export consumes the exact ordered journal
   of verified PNGs; declared output budget still applies. Keep the normal
   direct edited-vector path and the separate raster/acquired temporal path.
+
+Final static audit: repaired unresolved constructor imports on the ordinary
+K01 measured surface and independently carried-element assembly paths, plus
+the exact semantic role and rational coordinate decoding for G02 compact
+held-out observations. Static AST, lexical Python global references,
+JavaScript syntax, JSON and Rust/Java delimiters passed. No test or build ran.

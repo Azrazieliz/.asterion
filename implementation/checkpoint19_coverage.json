@@ -22430,7 +22430,7 @@
     "deferred_integration_scope": "WP09 exclusively owned by parallel conversation; await independently justified WP04 source closure."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "e24c959c8a357e01a5c6f8afb66986b6b709e12c",
+    "preservedSourceCheckpoint": "f1be012acd5597bfaa4ce3b56ba56aa5db0a6ce3",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -25304,6 +25304,11 @@
         "sha": "e24c959c8a357e01a5c6f8afb66986b6b709e12c",
         "scope": "Connect authored native gloss animation to verified standard GLB playback",
         "entry": "native/src/owned_codec_material_glb.rs"
+      },
+      {
+        "sha": "f1be012acd5597bfaa4ce3b56ba56aa5db0a6ce3",
+        "scope": "Repair connected Character construction imports and exact held-out feature reprojection",
+        "entry": "asterion/knowledge_character_metric_surface.py"
       }
     ],
     "openDefects": [
@@ -25321,6 +25326,6 @@
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
     "latestBatchBase": "87efe1ca694f99d8a4657f6caa344abfd908324c",
-    "latestBatchSourceCommits": 223
+    "latestBatchSourceCommits": 224
   }
 }
