@@ -9,7 +9,7 @@ use std::collections::{BTreeMap,BTreeSet};
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
 struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
-struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>}
+struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>}
 impl Limits{
     fn read(value:&Value)->Result<Self>{
         let fields=value.as_object().map(|v|v.len());
@@ -17,13 +17,14 @@ impl Limits{
             (Some("asterion.native-revealed-material-continuity-policy/1"),Some(4))=>None,
             (Some("asterion.native-revealed-material-continuity-policy/2"),Some(7))|
             (Some("asterion.native-revealed-material-continuity-policy/3"),Some(9))|
-            (Some("asterion.native-revealed-material-continuity-policy/4"),Some(10))=>{
-                let alpha_nodes=if fields==Some(10){
+            (Some("asterion.native-revealed-material-continuity-policy/4"),Some(10))|
+            (Some("asterion.native-revealed-material-continuity-policy/5"),Some(12))=>{
+                let alpha_nodes=if matches!(fields,Some(10|12)){
                     let nodes=count(&value["maximumAlphaSearchNodes"])?;
                     if !(32..=4096).contains(&nodes){return Err("E_SCOPE: signed independent alpha inverse bounds".into());}
                     Some(nodes)
                 }else{None};
-                let linear=if matches!(fields,Some(9|10)){
+                let linear=if matches!(fields,Some(9|10|12)){
                     let output_error=finite(&value["maximumLinearOutputError"])?;
                     let nodes=count(&value["maximumLinearSearchNodes"])?;
                     if output_error<=0.||output_error>0.01||!(32..=4096).contains(&nodes){
@@ -41,8 +42,13 @@ impl Limits{
             },
             _=>return Err("E_SCOPE: signed revealed material continuity policy".into()),
         };
+        let neighbours=if fields==Some(12){
+            let limit=count(&value["maximumNeighbourCandidates"])?;
+            if !(1..=65536).contains(&limit){return Err("E_SCOPE: signed material neighbourhood search bound".into());}
+            Some(limit)
+        }else{None};
         let out=Self{atlas:count(&value["maximumAtlasSamples"])?,window:count(&value["maximumWindowSamples"])?,
-            difference:finite(&value["maximumAppearanceDifference"])?,composite};
+            difference:finite(&value["maximumAppearanceDifference"])?,composite,neighbours};
         if !(1..=1048576).contains(&out.atlas)||!(1..=1048576).contains(&out.window)||!(0. ..=2.).contains(&out.difference){
             return Err("E_SCOPE: bounded revealed material appearance and actual sample population".into());
         }Ok(out)
@@ -104,6 +110,111 @@ fn difference(a:&[Range],z:&[Range])->Result<f64>{
     }Ok(largest)
 }
 fn contains(r:Range,v:f64)->bool{r.defined&&r.low<=v&&v<=r.high}
+/// A chart is an independently acquired, convex area on just one original
+/// material/occluder identity. Its spatial bound is a signed premise, not
+/// something inferred from generated frames. L-infinity units are signed
+/// color-channel difference per original source pixel.
+struct Chart<'a>{region:&'a str,occluder:&'a str,artwork:&'a str,bounds:[f64;4],radius:f64,gradient:f64}
+impl<'a> Chart<'a>{
+    fn enrolled(value:&'a Value,width:usize,height:usize,b:&mut Budget<'_>)->Result<Vec<Self>>{
+        let rows=value.as_array().filter(|v|!v.is_empty()&&v.len()<=1024).ok_or("E_SCOPE: signed material charts")?;
+        let mut keys=BTreeSet::new();let mut result=Vec::with_capacity(rows.len());
+        for row in rows{
+            b.charge(96,0)?;
+            if row.as_object().is_none_or(|v|v.len()!=8)||!keys.insert(label(&row["chartId"])?) {
+                return Err("E_BINDING: exact independent original material chart identity".into());
+            }
+            let region=label(&row["region"])?;let occluder=label(&row["originalOccluder"])?;
+            let artwork=digest(&row["artworkSha256"])?;
+            let calibration=&row["independentCalibration"];
+            if calibration.as_object().is_none_or(|p|p.len()!=4)||calibration["partition"]!="protected-independent"
+                ||label(&calibration["evidenceRoot"])?=="self"||label(&calibration["revision"])?=="self"{
+                return Err("E_BINDING: protected independent material chart calibration".into());
+            }
+            if digest(&calibration["mediaSha256"])?==artwork{
+                return Err("E_BINDING: chart calibration is independent of the animated source original".into());
+            }
+            let coords=row["sourceBounds"].as_array().filter(|v|v.len()==4).ok_or("E_BINDING: signed convex material source box")?;
+            let bounds=[finite(&coords[0])?,finite(&coords[1])?,finite(&coords[2])?,finite(&coords[3])?];
+            let radius=finite(&row["maximumCoordinateDistance"])?;let gradient=finite(&row["maximumSourceGradient"])?;
+            if region==occluder||bounds[0]<0.||bounds[1]<0.||bounds[0]>bounds[2]||bounds[1]>bounds[3]||
+                bounds[2]>(width-1)as f64||bounds[3]>(height-1)as f64||bounds[..2]==bounds[2..]
+                ||radius<=0.||radius>width.max(height)as f64||gradient<0.{
+                return Err("E_BINDING: actual chart scope and finite measured same-material gradient".into());
+            }
+            result.push(Self{region,occluder,artwork,bounds,radius,gradient});
+        }Ok(result)
+    }
+    fn contains(&self,[x,y]:[f64;2])->bool{
+        self.bounds[0]<=x&&x<=self.bounds[2]&&self.bounds[1]<=y&&y<=self.bounds[3]
+    }
+}
+#[derive(Default)]
+struct NeighbourObservation{verified:usize,inconclusive:usize,bounded_out:usize,largest:f64}
+fn apparent_disagreement(before:&[Range],now:&[Range],spatial_cost:Range,bound:f64)->Result<Option<f64>>{
+    let mut upper=0f64;let mut lower=0f64;
+    for (&prior,&current) in before.iter().zip(now){
+        let diff=current.sub(prior);
+        if !diff.defined{return Err("E_NUMERIC: directed material neighbourhood comparison".into());}
+        upper=upper.max(diff.low.abs().max(diff.high.abs()));
+        let min=if diff.low>=0.{diff.low}else if diff.high<=0.{-diff.high}else{0.};
+        lower=lower.max(min);
+    }
+    // With only neighbour evidence the spatial allowance must be added to
+    // certify an upper bound and subtracted to certify a contradiction.
+    let upper=Range::exact(upper).add(spatial_cost);
+    let lower=Range::exact(lower).sub(spatial_cost);
+    if !upper.defined||!lower.defined{return Err("E_NUMERIC: directed original material neighbourhood envelope".into());}
+    if lower.low>bound{return Err("E_UNACCEPTED: actual committed nearby material contradicts independently enrolled spatial and temporal bounds".into());}
+    Ok((upper.high<=bound).then_some(upper.high))
+}
+impl NeighbourObservation{
+    fn observe(&mut self,charts:&[Chart<'_>],source:&str,atlas:&BTreeMap<Key,Entry>,id:&Key,frame:usize,now:&[Range],
+        max_candidates:usize,bound:f64,b:&mut Budget<'_>)->Result<()>{
+        if atlas.is_empty(){return Ok(());}
+        let [x,y]=id.position.map(f64::from_bits);
+        let mut candidates=0;let mut accepted=0;let mut unknown=0;let mut largest=0f64;
+        for chart in charts{
+            b.charge(16,0)?;
+            if chart.artwork!=source||chart.region!=id.region.as_str()||chart.occluder!=id.occluder.as_str()||!chart.contains([x,y]){continue;}
+            let radius=Range::exact(chart.radius);
+            let low=Range::exact(x).sub(radius).low.max(chart.bounds[0]).max(0.);
+            let high=Range::exact(x).add(radius).high.min(chart.bounds[2]);
+            let edge=|value:f64,y:u64|Key{region:id.region.clone(),occluder:id.occluder.clone(),
+                position:[if value==0.{0}else{value.to_bits()},y]};
+            for (other,entry) in atlas.range(edge(low,0)..=edge(high,u64::MAX)){
+                b.charge(64,0)?;
+                if other==id{continue;}
+                if candidates==max_candidates{self.bounded_out+=1;return Ok(());}
+                candidates+=1;
+                let [xx,yy]=other.position.map(f64::from_bits);
+                if !chart.contains([xx,yy]){continue;}
+                let dx=Range::exact(x).sub(Range::exact(xx));
+                let dy=Range::exact(y).sub(Range::exact(yy));
+                let distance=dx.low.abs().max(dx.high.abs()).max(dy.low.abs()).max(dy.high.abs());
+                if !distance.is_finite()||distance>chart.radius{continue;}
+                let spatial_cost=Range::exact(distance).mul(Range::exact(chart.gradient));
+                // Test actual same-frame observations against the independent
+                // spatial premise wherever observed; do not score them as a
+                // temporal match.
+                if entry.last==frame{
+                    apparent_disagreement(&entry.last_sample,now,spatial_cost,0.)?;
+                }
+                for (index,(observed,usage)) in [(entry.first,&entry.first_sample),(entry.last,&entry.last_sample)].into_iter().enumerate(){
+                    if observed>=frame{continue;}
+                    // When only a first sample exists it is also the latest.
+                    if index==1&&entry.first==entry.last{continue;}
+                    b.charge(96,0)?;
+                    match apparent_disagreement(usage,now,spatial_cost,bound)?{
+                        Some(value)=>{accepted+=1;largest=largest.max(value);},
+                        None=>unknown+=1,
+                    }
+                }
+            }
+        }
+        self.verified+=accepted;self.inconclusive+=unknown;self.largest=self.largest.max(largest);Ok(())
+    }
+}
 fn signed_unit(v:&Value)->Result<f64>{
     let v=finite(v)?;
     if !(-1. ..=1.).contains(&v){return Err("E_BINDING: signed-unit committed artwork raster".into());}
@@ -379,6 +490,11 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
         if !prior.is_null(){return Err("E_BINDING: artwork material frontier cannot disappear mid-sequence".into());}
         return Ok(0);
     }
+    let chart_bytes=if limits.neighbours.is_some(){
+        let charts=policy["coordinateCharts"].as_array().filter(|r|!r.is_empty()&&r.len()<=1024)
+            .ok_or("E_SCOPE: bounded signed material chart workspace")?;
+        u64::try_from(charts.len())?.checked_mul(1536).ok_or("E_LIMIT: material chart workspace")?
+    }else{0};
     let previous=if prior.is_null(){0}else{prior["entries"].as_array().filter(|v|v.len()<=limits.atlas)
         .ok_or("E_BINDING: bounded authentic prior material atlas")?.len()};
     let frames=input["frames"].as_array().ok_or("E_BINDING: complete material sample frame roster")?;
@@ -399,7 +515,8 @@ pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_
     }
     u64::try_from(previous.checked_add(samples).ok_or("E_LIMIT: material atlas workspace extent")?)?
         .checked_mul(4096).and_then(|n|n.checked_add(u64::try_from(pigment_laws).ok()?.checked_mul(768)?))
-        .and_then(|n|n.checked_add(65536)).ok_or_else(||"E_LIMIT: actual revealed material workspace".into())
+        .and_then(|n|n.checked_add(chart_bytes)).and_then(|n|n.checked_add(65536))
+        .ok_or_else(||"E_LIMIT: actual revealed material workspace".into())
 }
 
 /// Compare directly visible v1 completion samples or v2 source intervals
@@ -416,8 +533,10 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let v2=limits.composite.is_some();
     let v3=limits.composite.is_some_and(|v|v.linear.is_some());
     let v4=limits.composite.is_some_and(|v|v.alpha_nodes.is_some());
+    let v5=limits.neighbours.is_some();
     let sample_schema=if v2{"asterion.native-artwork-revealed-material-samples/2"}else{"asterion.native-artwork-revealed-material-samples/1"};
-    let frontier_schema=if v4{"asterion.native-committed-material-frontier/4"}
+    let frontier_schema=if v5{"asterion.native-committed-material-frontier/5"}
+        else if v4{"asterion.native-committed-material-frontier/4"}
         else if v3{"asterion.native-committed-material-frontier/3"}else if v2{
         "asterion.native-committed-material-frontier/2"
     }else{"asterion.native-committed-material-frontier/1"};
@@ -427,6 +546,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         return Err("E_BINDING: actual revealed artwork committed sample domain".into());
     }
     let source=digest(&input["sourceSha256"])?;
+    let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,b)?}else{Vec::new()};
+    let mut neighbours=NeighbourObservation::default();
     let plane=product(&[width,height])?;
     let original=if v2{
         if original["shape"]!=json!([1,channels,height,width]){
@@ -504,6 +625,9 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                         if v4&&channels==4{independently_observed_alpha+=1;}
                         // Keep the inverse enclosure, not the renderer's proposed raw colour.
                         comparable+=1;
+                        if let Some(max_candidates)=limits.neighbours{
+                            neighbours.observe(&charts,source,&atlas,&id,frame,&enclosure,max_candidates,limits.difference,b)?;
+                        }
                         retain_observation(&mut atlas,id,frame,enclosure,limits.atlas,limits.difference,
                             &mut largest,&mut repeated,&mut reappeared)?;
                     },
@@ -552,6 +676,15 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         observation["schema"]=json!("asterion.native-committed-material-continuity-observation/4");
         observation["recoveredIndependentAlphaSamples"]=json!(independently_observed_alpha);
         observation["rgbaAlphaUnobservableNotCompared"]=json!(true);
+    }
+    if v5{
+        observation["schema"]=json!("asterion.native-committed-material-continuity-observation/5");
+        if let Some(record)=observation.as_object_mut(){record.remove("noncoincidentCoordinatesNotProved");}
+        observation["unpairedOrOutOfChartCoordinatesNotProved"]=json!(true);
+        observation["localNoncoincidentNeighbourhood"]=json!({"verifiedPairs":neighbours.verified,"inconclusivePairs":neighbours.inconclusive,
+            "searchesBeyondSignedCandidateBudget":neighbours.bounded_out,"maximumDirectedDriftBound":neighbours.largest,
+            "premise":"same source artwork, original material/occluder chart and independently enrolled L-infinity spatial envelope",
+            "samplesNotEquatedAsSameExactCoordinate":true});
     }
     Ok((json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
         "extent":[channels,height,width],"policy":policy,"entries":entries}),observation))
@@ -738,6 +871,65 @@ mod compositor_tests{
         let (_,receipt)=observe(&policy,&next,&prior,pixels(1.).as_array().unwrap(),&original,[4,3,2,1],[2,2,1],&mut b).unwrap();
         assert_eq!(receipt["recoveredIndependentAlphaSamples"],0);
         assert_eq!(receipt["nonlinearOrNoninvertibleSamplesNotProved"],1);
+    }
+
+    #[test]
+    fn noncoincident_material_checks_use_only_observable_same_chart_neighbours(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/5",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.05,
+            "minimumEffectiveOpacity":0.1,"maximumSourceUncertainty":0.000001,
+            "maximumPigmentLawsPerSample":6,"maximumLinearOutputError":0.00000000001,
+            "maximumLinearSearchNodes":256,"maximumAlphaSearchNodes":512,"maximumNeighbourCandidates":16,
+            "coordinateCharts":[{"chartId":"independent-rear-strip","region":"rear","originalOccluder":"front",
+                "artworkSha256":"a".repeat(64),"sourceBounds":[0.,0.,1.,0.],
+                "maximumCoordinateDistance":0.5,"maximumSourceGradient":0.2,"independentCalibration":{
+                    "evidenceRoot":"calibration/independent-chart","revision":"independent-chart-revision",
+                    "mediaSha256":"b".repeat(64),"partition":"protected-independent"}}]});
+        let original=json!({"shape":[1,3,1,2],"values":[0.,0.,0.,0.,0.,0.]});
+        let sample=json!({"region":"rear","originalOccluder":"front","sourceCoordinate":[0.25,0.],
+            "pixelIndex":0,"completionWasGenerated":true,"completionSample":[0.25,0.25,0.25],
+            "surfaceOpacity":1.,"usesGeneratedBackground":false,"pigmentOperationCount":0,"pigmentLaws":[]});
+        let initial=json!({"schema":"asterion.native-artwork-revealed-material-samples/2",
+            "sourceSha256":"a".repeat(64),"frames":[
+            {"frame":0,"sampleCount":1,"samples":[sample.clone()]},
+            {"frame":1,"sampleCount":0,"samples":[]}]});
+        let first_pixels=json!([0.25,0.25,0.,0., 0.25,0.25,0.,0., 0.25,0.25,0.,0.]);
+        let (prior,_)=observe(&policy,&initial,&Value::Null,first_pixels.as_array().unwrap(),&original,[3,2,2,1],[0,0,2],&mut b).unwrap();
+        let pixels=|last:f64|json!([0.25,0.25,0.,0.,0.,last, 0.25,0.25,0.,0.,0.,last, 0.25,0.25,0.,0.,0.,last]);
+        let mut updated=sample.clone();
+        updated["pixelIndex"]=json!(1);
+        updated["sourceCoordinate"]=json!([0.375,0.]);
+        updated["completionSample"]=json!([0.26,0.26,0.26]);
+        let mut next=initial.clone();
+        next["frames"].as_array_mut().unwrap().push(json!({"frame":2,"sampleCount":1,"samples":[updated]}));
+        let (_,receipt)=observe(&policy,&next,&prior,pixels(0.26).as_array().unwrap(),&original,[3,3,2,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["localNoncoincidentNeighbourhood"]["verifiedPairs"],1);
+        assert_eq!(receipt["actualRepeatedSourceCoordinateComparisons"],0);
+        next["frames"][2]["samples"][0]["completionSample"]=json!([0.29,0.29,0.29]);
+        let (_,receipt)=observe(&policy,&next,&prior,pixels(0.29).as_array().unwrap(),&original,[3,3,2,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["localNoncoincidentNeighbourhood"]["inconclusivePairs"],1);
+        next["frames"][2]["samples"][0]["completionSample"]=json!([0.4,0.4,0.4]);
+        assert!(observe(&policy,&next,&prior,pixels(0.4).as_array().unwrap(),&original,[3,3,2,1],[2,2,1],&mut b).is_err());
+        next["frames"][2]["samples"][0]["originalOccluder"]=json!("another-original-occluder");
+        let (_,receipt)=observe(&policy,&next,&prior,pixels(0.4).as_array().unwrap(),&original,[3,3,2,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["localNoncoincidentNeighbourhood"]["verifiedPairs"],0);
+
+        let mut restricted=policy;
+        restricted["maximumNeighbourCandidates"]=json!(1);
+        let mut initial=initial;
+        let mut second=sample;
+        second["sourceCoordinate"]=json!([0.5,0.]);second["pixelIndex"]=json!(1);
+        initial["frames"][0]["samples"].as_array_mut().unwrap().push(second);
+        initial["frames"][0]["sampleCount"]=json!(2);
+        let (prior,_)=observe(&restricted,&initial,&Value::Null,first_pixels.as_array().unwrap(),&original,[3,2,2,1],[0,0,2],&mut b).unwrap();
+        next["frames"][2]["samples"][0]["originalOccluder"]=json!("front");
+        next["frames"][2]["samples"][0]["completionSample"]=json!([0.26,0.26,0.26]);
+        let (_,receipt)=observe(&restricted,&next,&prior,pixels(0.26).as_array().unwrap(),&original,[3,3,2,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["localNoncoincidentNeighbourhood"]["verifiedPairs"],0);
+        assert_eq!(receipt["localNoncoincidentNeighbourhood"]["searchesBeyondSignedCandidateBudget"],1);
     }
 
 }
