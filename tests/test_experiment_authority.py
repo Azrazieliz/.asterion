@@ -79,3 +79,21 @@ class FrozenExperimentAuthority(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_staged_patch_commit_receives_only_independent_publication_authority(tmp_path):
+    import pytest
+    trusted = ExperimentCapability("nativeCommitPatch", None, {"/publicationGrant": True}, 1)
+    request = {"method": "nativeCommitPatch", "patchId": "actual-prior-stage", "hostBinding": "publish"}
+    replay = {}
+    bound, name = operation_capability(request, {"publish": trusted}, replay, tmp_path)
+    assert name == "publish"
+    assert bound == {"method":"nativeCommitPatch","patchId":"actual-prior-stage","publicationGrant":True}
+    with pytest.raises(OwnedFault):
+        operation_capability({**request,"publicationGrant":True},{"publish":trusted},{},tmp_path)
+    with pytest.raises(OwnedFault):
+        operation_capability(request,{"publish":trusted},{},None)
+    with pytest.raises(OwnedFault):
+        operation_capability(request,{"publish":trusted},replay,tmp_path)
+    with pytest.raises(OwnedFault):
+        ExperimentCapability("nativeCommitPatch",None,{},1).validate(tmp_path)

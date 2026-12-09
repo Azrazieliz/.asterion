@@ -257,7 +257,7 @@ def _d08_actual_character_fixture():
                  "coveredNativePixelPatch":[[116,122],[20,24]],"underlying":{"index":0,"id":"underlying"},
                  "foreground":{"index":1,"id":"garment"},"studyPixelsEdited":False,"visibleMarkInferred":False}}
     truth={"pointers":{key:"/records/0/"+key for key in altered},
-           "clinicalPath":0,"clinicalCommand":1,"clinicalParameter":1.,"tolerance":1e-8}
+           "clinicalPath":0,"clinicalCommand":1,"clinicalParameter":1.,"tolerance":1e-8,"clinicalTolerancePixels":1e-8}
     return {"records":[original]},{"records":[altered]},truth
 
 

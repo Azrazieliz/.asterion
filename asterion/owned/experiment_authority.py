@@ -23,6 +23,7 @@ HOST_METHODS = {
     "nativeConstruct": CONSTRUCTION,
     "nativeStageCandidate": CONSTRUCTION | {"/stagingPath", "/baseFile"},
     "nativePublishCandidate": TRUST | {"/path", "/candidateFile", "/namespace", "/construct", "/edit", "/publicationGrant", "/maximumCandidateBytes"},
+    "nativeCommitPatch": frozenset({"/publicationGrant"}),
     "nativeTransaction": TRUST | {"/journal", "/coordinatorJournal", "/participant", "/files", "/participants",
         "/coordinators", "/independentEvaluators", "/transactionGrant", "/signingKeyFile"},
     "nativeEvolution": TRUST | {"/ledger", "/evaluatorNamespace", "/signingKeyFile", "/evaluationGrant", "/executionAuthorized",
@@ -40,7 +41,7 @@ HOST_METHODS = {
 OPERATIONS = {
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage",
         "submit", "pause", "cancel", "invalidate", "invalidateSource", "resume", "recover", "run"},
-    "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None},
+    "nativeConstruct": {None}, "nativeStageCandidate": {None}, "nativePublishCandidate": {None}, "nativeCommitPatch": {None},
     "nativeTransaction": {"coherentState", "state", "inspect", "proposalDigest", "prepared", "coordinatorDecision", "recordCoordinator",
         "initialize", "prepare", "decide", "recover", "signProposal", "signDecision", "signCoordinator"},
     "nativeEvolution": {"allocation", "inspect", "allocate", "evaluate", "review", "promotionWitness", "signPolicy", "signPartition", "signBatch"},
@@ -117,6 +118,8 @@ class ExperimentCapability:
             fail("An experiment capability must bind one implemented native operation")
         if type(self.maximum_calls) is not int or self.maximum_calls <= 0 or not isinstance(self.bindings, dict):
             fail("Each experiment capability needs an explicit bounded call allocation")
+        if self.method == "nativeCommitPatch" and self.bindings.get("/publicationGrant") is not True:
+            fail("Actual canonical patch publication needs the independently granted native publication effect")
         root = None if writable_root is None else Path(writable_root).resolve(strict=True)
         if self.mutates and (root is None or not root.is_dir()):
             fail("Owner and durable task effects require a host-created disposable fixture directory")

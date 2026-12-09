@@ -31,7 +31,7 @@ _STUDY = ("nativeInvoke", "derivativeInvoke")
 _RECIPES = {
     "D08": (
         ("before", "character", _QUERY, ()),
-        ("mirror", "character", ("conversationResolve",) + _STUDY, ("before",)),
+        ("mirror", "character", ("nativeStagePatch",), ("before",)),
         ("resolve", "character", ("conversationResolve",), ("before",)),
         ("stage", "character", ("nativeStagePatch",), ("resolve",)),
         ("commit", "character", ("nativeCommitPatch", "conversationCommit"), ("stage",)),
@@ -173,6 +173,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                     fail("Only the designated negative probe can expect rejection", stage=stage)
                 if not isinstance(row["expectedError"], str) or not row["expectedError"]:
                     fail("Negative rejection must bind an actual error code", stage=stage)
+            if stage == "mirror" and index == len(rows)-1 and "expectedError" not in row:
+                fail("D08 needs the actual native rejection of the staged mirrored correction")
             if stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
                 fail("D09 must actually reject the independently specified under-clearance candidate before export")
             identity = stage if index == len(rows)-1 else f"{stage}:{index}"
@@ -698,7 +700,7 @@ def _d08_observe_media(before, after, reference, budget):
     selectors = ("featureId","coordinate","uncertainty","side","orientation","chartFrame",
                  "attachment","attachmentPolicy","mesh","clinical","clothed","occlusion")
     if (not isinstance(reference,dict) or set(reference)!={"pointers","clinicalPath","clinicalCommand",
-            "clinicalParameter","tolerance"} or not isinstance(reference["pointers"],dict)
+            "clinicalParameter","tolerance","clinicalTolerancePixels"} or not isinstance(reference["pointers"],dict)
             or set(reference["pointers"])!=set(selectors)):
         fail("D08 needs independently frozen actual Character feature, mesh and study selectors")
     paths = reference["pointers"]
@@ -711,7 +713,8 @@ def _d08_observe_media(before, after, reference, budget):
     old = lambda field: exact_pointer(before,paths[field])
     new = lambda field: exact_pointer(after,paths[field])
     epsilon = _number(reference["tolerance"],"D08 independent chart tolerance",positive=True)
-    if epsilon > 1e-4:
+    clinical_epsilon = _number(reference["clinicalTolerancePixels"],"D08 independently calibrated clinical tolerance",positive=True)
+    if epsilon > 1e-4 or clinical_epsilon > 1.8:
         fail("D08 frozen tolerance does not resolve the actual worked edit")
     def near(value, expected):
         return type(value) in (int,float) and math.isfinite(value) and math.isclose(value, expected, rel_tol=0.,abs_tol=epsilon)
@@ -760,12 +763,20 @@ def _d08_observe_media(before, after, reference, budget):
     path_b,x_after=_d08_cubic_x(clinical_b,path,command,t)
     allowed={("paths",path,"commands",command,field) for field in ("control1","control2","point")}
     allowed.add(("paths",path,"commands",command-1,"point"))
-    _d08_unchanged_except(clinical_a,clinical_b,allowed,budget)
-    if not path_a or path_a!=path_b or not near(x_before,112.) or not near(x_after,119.2):
+    if "studyConstruction" in clinical_b:
+        if clinical_b["studyConstruction"].get("checks",{}).get("valid") is not True:
+            fail("D08 actual clinical study construction lacks its independent constraint witness")
+    _d08_unchanged_except({k:v for k,v in clinical_a.items() if k!="studyConstruction"},
+                          {k:v for k,v in clinical_b.items() if k!="studyConstruction"},allowed,budget)
+    if (not path_a or path_a!=path_b or abs(x_before-112.)>clinical_epsilon
+            or abs(x_after-119.2)>clinical_epsilon or abs((x_after-x_before)-7.2)>clinical_epsilon):
         fail("D08 actual independent clinical curve does not realize the revised 119.2 px anchor")
     clothed_a,clothed_b=old("clothed"),new("clothed")
-    _d08_unchanged_except(clothed_a,clothed_b,set(),budget)
+    _d08_unchanged_except({k:v for k,v in clothed_a.items() if k!="studyOcclusion"},
+                          {k:v for k,v in clothed_b.items() if k!="studyOcclusion"},set(),budget)
     occlusion = new("occlusion")
+    if clothed_b.get("studyOcclusion",occlusion)!=occlusion:
+        fail("D08 frozen occlusion selector is not the witness attached to the actual clothed study")
     proof = occlusion.get("proof") if isinstance(occlusion,dict) else None
     if (not isinstance(proof,dict) or occlusion.get("feature")!=new("featureId") or occlusion.get("side")!="left"
             or occlusion.get("orientation")!=new("orientation") or occlusion.get("visible") is not False
@@ -812,6 +823,19 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         staged = steps["staged-closure"]["result"]
         after = steps["published-closure"]["result"]
         commit = steps["commit"]["observation"]
+        bad_side = steps["mirror"]
+        failed = bad_side["result"]
+        if (bad_side["observation"].get("expectedFailureObserved") is not True
+                or bad_side["observation"].get("actualCode")!=failed.get("actualError")
+                or not any(tag in failed.get("message","").casefold() for tag in
+                           ("marking-side","mirror","occluded-study","dependent-native-reconstruction"))):
+            fail("D08 mirrored correction did not reach the actual wrong-side reconstruction rejection")
+        stage = steps["stage"]["result"]
+        patch_id = stage.get("patchId")
+        if (stage.get("status")!="staged" or stage.get("published") is not False
+                or not isinstance(patch_id,str) or not patch_id
+                or patch_id!=steps["commit"]["result"].get("patchId",steps["commit"]["result"].get("operation"))):
+            fail("D08 publication did not consume the actual independently reconciled atomic candidate")
         if before != mirror or before != staged or before.get("revision") == after.get("revision"):
             fail("Worked Character staging/mirror changed the canonical closure or publication did not")
         if commit.get("previousRevision") != before.get("revision") or commit.get("publishedRevision") != after.get("revision"):
