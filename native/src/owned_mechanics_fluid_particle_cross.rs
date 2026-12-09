@@ -213,7 +213,8 @@ impl Cross{
             let [mass,density,drag,maximum_momentum,maximum_energy]=physical;
             let mut observed=*ledger;
             let mut next=state;
-            let mut pairs=0usize;
+            b.reserve(bytes(occupied.len(),std::mem::size_of::<(usize,f64)>())?)?;
+            let mut changes=Vec::with_capacity(occupied.len());
             for k in 0..occupied.len(){
                 b.charge(390,c)?;
                 let k=if reverse{occupied.len()-1-k}else{k};
@@ -223,7 +224,8 @@ impl Cross{
                 if !w.defined||w.low<=0.{
                     return Err("E_EVIDENCE: unresolved positive original hull volume for reciprocal drag".into());
                 }
-                let row=water.get_mut(self.cells[k]).ok_or("E_BINDING: original occupied wet column")?;
+                let cell=self.cells[k];
+                let row=water.get(cell).ok_or("E_BINDING: original occupied wet column")?;
                 let depth=row[0];
                 if depth<=0.{return Err("E_EVIDENCE: original occupied column has no liquid mass for passive drag".into());}
                 let scale=density*self.area;
@@ -268,14 +270,18 @@ impl Cross{
                 observed.water_impulse=observed.water_impulse.add(momentum_water);
                 observed.solid_impulse=observed.solid_impulse.add(momentum_body);
                 observed.dissipation=observed.dissipation.add(energy);
-                pairs+=1;
-                next.velocity=after_speed;row[axis]=after_q;
+                changes.push((cell,after_q));
+                next.velocity=after_speed;
             }
-            if pairs==0||[observed.water_impulse,observed.solid_impulse,observed.dissipation].iter().any(|r|!r.defined){
+            if changes.is_empty()||[observed.water_impulse,observed.solid_impulse,observed.dissipation].iter().any(|r|!r.defined){
                 return Err("E_EVIDENCE: independently observed finite original wet-hull support and cumulative exchange".into());
             }
             observed.kicks=observed.kicks.checked_add(1).ok_or("E_LIMIT: actual hull kick population")?;
-            observed.pairs=observed.pairs.checked_add(pairs).ok_or("E_LIMIT: actual solid-fluid pairs")?;
+            observed.pairs=observed.pairs.checked_add(changes.len()).ok_or("E_LIMIT: actual solid-fluid pairs")?;
+            b.charge(bytes(changes.len(),16)?,c)?;
+            // Each admitted world column is distinct. Expose all
+            // independently verified discharges together, or none.
+            for (cell,q) in changes{water[cell][axis]=q;}
             *ledger=observed;
             Ok(next)
         })
@@ -490,7 +496,11 @@ mod reciprocal_fixture{
         assert_eq!([water[0][0],water[1][0],water[0][2],water[1][2]],[1.,1.,0.25,0.5]);
         assert!(((water[0][1]+water[1][1]-0.5)*2.+recovered.velocity).abs()<1e-11);
         assert!(ledger.dissipation.low>0.&&ledger.pairs==2&&ledger.kicks==1);
-        let mut dry=[[1.,1.,0.,0.],[0.;4]];
-        assert!(route.kick(&original,solid,initial,&mut dry,1,[1.,1.,1.,1e-9,1e-9],0.125,false,&mut Ledger::new(),&mut b,&c).is_err());
+        let dry_original=[[1.,1.,0.,0.],[0.;4]];
+        let mut dry=dry_original;
+        let mut rejected=Ledger::new();
+        assert!(route.kick(&original,solid,initial,&mut dry,1,[1.,1.,1.,1e-9,1e-9],0.125,false,&mut rejected,&mut b,&c).is_err());
+        assert_eq!(dry,dry_original);
+        assert!(rejected.kicks==0&&rejected.pairs==0);
     }
 }
