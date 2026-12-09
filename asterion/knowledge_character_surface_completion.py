@@ -233,6 +233,10 @@ def install_surface_completion(assembly, character, authorized):
         policy[key]=finite(source[key])
         if policy[key]<=0:
             fail("invalid_character_surface_completion", "An actual geometry fit needs positive calibrated tolerances")
+    if "geometryLinearSolver" in source:
+        if source["geometryLinearSolver"] != "metric-pcg":
+            fail("invalid_character_surface_completion", "Select the actual enrolled metric sparse geometry solver")
+        policy["geometryLinearSolver"] = source["geometryLinearSolver"]
     appearance=("maximumAppearanceEquationError","maximumHeldoutAppearanceError")
     if any(key in source for key in appearance):
         for key in appearance:

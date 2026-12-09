@@ -3780,3 +3780,15 @@ rejects a clip even when all original facets retain regular winding
 and the two end frames are separated. Cross-layer artistic overlap,
 shared edges, and pairs without a signed separation obligation are
 not treated as violations by this profile.
+
+### Sparse Character patch reconstruction from the actual metric operator
+
+K01 can now enroll a diagonally preconditioned sparse conjugate-gradient
+solve of its actual symmetric metric chart, avoiding repeated global
+relaxation sweeps where convergence would be slow. It operates only
+on the admitted patch and measured boundary, with separately charged
+sparse workspace. It re-evaluates the original linear equation on
+the final geometry before the existing independent held-out, physical
+surface and occluded-view gates. The prior ordered solver remains
+available; this profile does not invent unavailable evidence or infer
+new topology.

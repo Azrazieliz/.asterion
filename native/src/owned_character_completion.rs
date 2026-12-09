@@ -42,6 +42,96 @@ fn harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary:&BTree
     }
     Ok(None)
 }
+/// Symmetric positive metric chart extension using the actual sparse
+/// Dirichlet operator. No held-out or uncovered point is used as a target.
+fn sparse_harmonic<const N:usize>(values:&mut [[f64;N]],moving:&[usize],boundary:&BTreeSet<usize>,
+    adjacency:&[BTreeMap<usize,f64>],maximum:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    b.with_live_scope(|b|{
+        let count=moving.len();
+        let work=values.len().checked_mul(std::mem::size_of::<usize>()).and_then(|v|v.checked_add(count.checked_mul(8*7)?))
+            .ok_or("E_LIMIT: sparse native patch workspace")?;
+        b.reserve(u64::try_from(work)?)?;
+        let mut local=vec![usize::MAX;values.len()];
+        let mut diagonal=vec![0f64;count];
+        let mut center=[0.;N];
+        for &index in boundary{
+            b.charge(u64::try_from(N)?,c)?;
+            for k in 0..N{center[k]+=values[index][k]/boundary.len()as f64;}
+        }
+        for (row,&index) in moving.iter().enumerate(){
+            b.charge(u64::try_from(adjacency[index].len())?.saturating_mul(24),c)?;
+            if boundary.contains(&index)||local[index]!=usize::MAX{return Err("E_INVARIANT: repeated or locked sparse patch solve vertex".into());}
+            local[index]=row;
+            let mut sum=0.;
+            for (&neighbor,&weight) in &adjacency[index]{
+                if !weight.is_finite()||weight<=0.||adjacency[neighbor].get(&index)!=Some(&weight){
+                    return Err("E_INVARIANT: actual metric patch operator is not symmetric and positive".into());
+                }
+                sum+=weight;
+            }
+            if !sum.is_finite()||sum<=0.{return Err("E_NUMERIC: actual metric patch diagonal".into());}
+            diagonal[row]=sum;
+            values[index]=center;
+        }
+        let residual_at=|index:usize,axis:usize,field:&[[f64;N]],b:&mut Budget|->Result<f64>{
+            let mut total=0.;
+            for (&neighbor,&weight) in &adjacency[index]{
+                b.charge(16,c)?;
+                total+=weight*(field[neighbor][axis]-field[index][axis]);
+            }
+            if !total.is_finite(){return Err("E_NUMERIC: actual patch residual overflow".into());}
+            Ok(total)
+        };
+        let mut residual=vec![0.;count];let mut direction=vec![0.;count];let mut applied=vec![0.;count];
+        let threshold=tolerance/(N as f64).sqrt();
+        for axis in 0..N{
+            let mut norm=0.;
+            for (row,&index) in moving.iter().enumerate(){
+                residual[row]=residual_at(index,axis,values,b)?;
+                direction[row]=residual[row]/diagonal[row];
+                norm+=residual[row]*direction[row];
+            }
+            for iteration in 0..=maximum{
+                b.charge(u64::try_from(count)?.saturating_mul(12),c)?;
+                if residual.iter().zip(&diagonal).all(|(error,d)|error.abs()/d<=threshold){break;}
+                if iteration==maximum||!norm.is_finite()||norm<=0.{return Ok(None);}
+                let mut quadratic=0.;
+                for (row,&i) in moving.iter().enumerate(){
+                    let mut result=0.;
+                    for (&neighbor,&weight) in &adjacency[i]{
+                        b.charge(24,c)?;
+                        let column=local[neighbor];
+                        let next=if column==usize::MAX{0.}else{direction[column]};
+                        result+=weight*(direction[row]-next);
+                    }
+                    applied[row]=result;
+                    quadratic+=result*direction[row];
+                }
+                let alpha=norm/quadratic;
+                if !alpha.is_finite()||alpha<=0.{return Ok(None);}
+                let mut next_norm=0.;
+                for (row,&index) in moving.iter().enumerate(){
+                    values[index][axis]+=alpha*direction[row];
+                    residual[row]-=alpha*applied[row];
+                    next_norm+=residual[row]*(residual[row]/diagonal[row]);
+                }
+                let beta=next_norm/norm;
+                if !beta.is_finite()||beta<0.{return Ok(None);}
+                for row in 0..count{direction[row]=residual[row]/diagonal[row]+beta*direction[row];}
+                norm=next_norm;
+            }
+        }
+        // Re-evaluate the original metric equations on the final geometry.
+        // Iterated residuals or a solver stop flag cannot certify the patch.
+        let mut worst=0f64;
+        for (row,&index) in moving.iter().enumerate(){
+            let mut length=0f64;
+            for axis in 0..N{length=length.hypot(residual_at(index,axis,values,b)?/diagonal[row]);}
+            worst=worst.max(length);
+        }
+        Ok((worst<=tolerance).then_some(worst))
+    })
+}
 fn diffuse_albedo(v:&Value)->Result<[f64;3]>{
     let value=tuple::<3>(&v["rgb"])?;
     if v["schema"]!="asterion.character-calibrated-diffuse/1"||v["colorSpace"]!="linear-srgb"||
@@ -122,6 +212,11 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     }
     let vertices=rows(request,"vertices")?;let faces=rows(request,"faces")?;
     let max_steps=count(policy,"maximumIterations")?;
+    let sparse=match policy.get("geometryLinearSolver"){
+        None=>false,
+        Some(value) if value=="metric-pcg"=>true,
+        Some(_)=>return Err("E_SCOPE: exact enrolled Character geometry linear solver".into()),
+    };
     let residual_limit=positive(policy,"maximumEquationErrorMetres")?;
     let heldout_limit=positive(policy,"maximumHeldoutErrorMetres")?;
     let min_edge=positive(policy,"minimumChartEdge")?;
@@ -291,7 +386,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         }
     }
     let mut visited=vec![false;vertices.len()];
-    let mut checked_components=0usize;
+    let mut checked_components=0usize;let mut geometry_residual=0f64;
     for start in 0..vertices.len(){
         if visited[start]||locked[start]{continue;}
         let mut queue=vec![start];visited[start]=true;
@@ -319,9 +414,13 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         // Fitting and held-out verification use the same positive operator;
         // the independently observed check rows never become Dirichlet anchors.
         moving.sort_unstable();
-        if harmonic(&mut positions,&moving,&boundary,&adjacency,max_steps,residual_limit,b,c)?.is_none(){
+        let residual=if sparse{
+            sparse_harmonic(&mut positions,&moving,&boundary,&adjacency,max_steps,residual_limit,b,c)?
+        }else{harmonic(&mut positions,&moving,&boundary,&adjacency,max_steps,residual_limit,b,c)?};
+        let Some(error)=residual else{
             return Ok(pending("bounded-surface-equation-defect",json!({"start":start})));
-        }
+        };
+        geometry_residual=geometry_residual.max(error);
         if let Some((limit,_))=appearance_policy.filter(|_|appearance_ready){
             match harmonic(&mut appearance,&moving,&boundary,&adjacency,max_steps,limit,b,c)?{
                 Some(error)=>appearance_worst=appearance_worst.max(error),
@@ -409,6 +508,8 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         "measuredCounterpartSupport":revealed})}else{Value::Null};
     let mut out=json!({"state":"inferred-supported-candidate","method":if prior.is_some(){"observed-native-differential-with-bounded-Dirichlet-registration"}else{"positive-metric-chart-Dirichlet-extension"},
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
+        "nativeGeometryEquation":{"solver":if sparse{"metric-pcg"}else{"metric-ordered-relaxation"},
+            "maximumReevaluatedResidualMetres":geometry_residual,"heldoutUsedForFitting":false},
         "targetOcclusionVerification":trapped,"revealedCounterpartVertices":revealed,
         "inputAuthority":"arithmetic over supplied observations; exact signed record binding is checked by the enrolled K01 operation",
         "independentSurfaceObservation":{"nondegenerateFaces":faces.len(),"exactTestedPairs":tested,"selfIntersection":false},
@@ -435,6 +536,17 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn sparse_metric_extension_recovers_original_boundary_law_in_one_exact_axis_step(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<24);
+        let mut values=[[0.],[123.],[456.],[3.]];
+        let adjacency=[BTreeMap::from([(1,1.)]),BTreeMap::from([(0,1.),(2,1.)]),
+            BTreeMap::from([(1,1.),(3,1.)]),BTreeMap::from([(2,1.)])];
+        let result=sparse_harmonic(&mut values,&[1,2],&BTreeSet::from([0,3]),&adjacency,2,1e-9,&mut b,&c).unwrap().unwrap();
+        assert!(result<1e-9);
+        assert_eq!(values,[[0.],[1.],[2.],[3.]]);
+        assert_eq!(b.live_bytes,0);
+    }
     #[test]
     fn inferred_patch_does_not_use_heldout_geometry_to_move_the_prediction(){
         let cancel=AtomicBool::new(false);
