@@ -1,6 +1,7 @@
 """Future real native independent G06 enrollment source contracts."""
 import pytest
 
+from asterion.owned.native_experiments import exact_pointer
 from asterion.owned.checkpoint19_worked_fixtures import numerical_references
 from asterion.owned.contracts import OwnedFault
 from asterion.owned.wp04_spatial_qualification import compile_spatial_qualification
@@ -57,6 +58,12 @@ def test_d09_native_gate_binds_real_pose_uv_and_heldout_originals():
     enrollment=compile_spatial_qualification("D09",**_d09_case())
     specs={row["specification"]["metric"]:row["specification"] for row in enrollment["independent_measurements"]}
     assert len(specs)==8
+    for row in enrollment["independent_measurements"]:
+        spec=row["specification"]
+        branch=exact_pointer(enrollment["truth"],spec["truth"])
+        for check in spec.get("checks",()):
+            if "truth" in check:
+                assert exact_pointer(branch,check["truth"]) is not None
     assert enrollment["truth"]["wp04SpatialAdmission"]["heldoutOriginals"]==["a"*64]
     assert specs["G06/D09/held_out_views"]["checks"][1]["actual"].endswith("/independentlyVerifiedHeldoutOriginals")
     assert any("actualThicknessMetres" in p["actual"] for p in specs["G06/D09/thin_surfaces"]["checks"])
@@ -69,9 +76,15 @@ def test_d09_native_gate_binds_real_pose_uv_and_heldout_originals():
 def test_d15_native_gate_has_no_source_reuse_or_unearned_complete_k06_scope():
     enrollment=compile_spatial_qualification("D15",**_d15_case())
     assert len(enrollment["independent_measurements"])==5
+    for row in enrollment["independent_measurements"]:
+        spec=row["specification"]
+        branch=exact_pointer(enrollment["truth"],spec["truth"])
+        for check in spec.get("checks",()):
+            if "truth" in check:
+                assert exact_pointer(branch,check["truth"]) is not None
     gates=[row["specification"] for row in enrollment["independent_measurements"]
            if row["specification"]["metric"]=="G06/D15/new_rig_motion"]
-    assert gates[0]["checks"][1]["truth"]=="/wp04SpatialAdmission/heldout"
+    assert gates[0]["checks"][1]["truth"]=="/heldout"
     case=_d15_case()
     case["truth"]["wp04MotionAcquisition"]["heldoutViews"][0]["sha256"]="a"*64
     with pytest.raises(OwnedFault,match="independently withheld"):

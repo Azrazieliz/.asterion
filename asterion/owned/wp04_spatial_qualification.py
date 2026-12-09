@@ -33,7 +33,7 @@ def _fail(message,**details):
 
 
 def _assert(actual,relation,*,truth=None,literal=None):
-    return {"actual":actual,"relation":relation,**({"truth":"/wp04SpatialAdmission/"+truth} if truth is not None
+    return {"actual":actual,"relation":relation,**({"truth":"/"+truth} if truth is not None
                                                    else {"literal":literal})}
 
 

@@ -161,20 +161,20 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
     contact_checks=[]
     for i,name in enumerate(identities):
         at=f"/actualNativePeriodicDynamics/actualContinuousMaterialContact/observations/{i}"
-        contact_checks.extend((_assert(at+"/contact","equal",truth=f"/wp04D10Admission/contacts/{i}"),
+        contact_checks.extend((_assert(at+"/contact","equal",truth=f"/contacts/{i}"),
                                _assert(at+"/verifiedCells","greater-or-equal",literal=1)))
     for i,_ in enumerate(excluded):
         at=f"/actualNativePeriodicDynamics/actualContinuousClearance/pairs/{i}"
-        contact_checks.extend((_assert(at+"/negative","equal",truth=f"/wp04D10Admission/obstructions/{i}/0"),
-                               _assert(at+"/positive","equal",truth=f"/wp04D10Admission/obstructions/{i}/1"),
+        contact_checks.extend((_assert(at+"/negative","equal",truth=f"/obstructions/{i}/0"),
+                               _assert(at+"/positive","equal",truth=f"/obstructions/{i}/1"),
                                _assert(at+"/actualCellsProved","greater-or-equal",literal=1)))
     loop_root="/actualNativePeriodicDynamics"
-    loop=[_assert(loop_root+"/actualCoupledMaximumScaledSeam","less-or-equal",truth="/wp04D10Admission/seamTolerance")]
+    loop=[_assert(loop_root+"/actualCoupledMaximumScaledSeam","less-or-equal",truth="/seamTolerance")]
     for model in ("Mode","Breathing"):
         for suffix,threshold in (("PositionMetres","modePositionTolerance"),("RateMetresPerSecond","modeRateTolerance")):
             loop.append(_assert(loop_root+"/actualContinuousCalibratedDynamics/maximum"+model+suffix,
-                                "less-or-equal",truth="/wp04D10Admission/"+threshold))
-    playback=[_assert("/actualDecodedPlaybackAgreement/actualPairedPresentationTimes","equal",truth="/wp04D10Admission/times")]
+                                "less-or-equal",truth="/"+threshold))
+    playback=[_assert("/actualDecodedPlaybackAgreement/actualPairedPresentationTimes","equal",truth="/times")]
     for name in OUTPUTS:
         playback.extend((_assert("/actualPlaybackClocks/"+name+"/0","equal",literal=6),
                          _assert("/actualSampledPaintedTrack/samples/"+name+"/visible","greater-or-equal",literal=2),
@@ -186,7 +186,7 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
         admitted["regions"].append({"identity":region["identity"],"pixels":(rect[2]-rect[0])*(rect[3]-rect[1])*len(times),
                                     "video":region["maximumVideoPixel"]})
         at=f"/actualDecodedPlaybackAgreement/actualComparedRegions/{i}"
-        gate=f"/wp04D10Admission/regions/{i}"
+        gate=f"/regions/{i}"
         playback.extend((_assert(at+"/identity","equal",truth=gate+"/identity"),
                          _assert(at+"/actualLosslessRgbaComparedPixels","equal",truth=gate+"/pixels"),
                          _assert(at+"/actualMaximumVideoAbsoluteChannelError","less-or-equal",truth=gate+"/video")))

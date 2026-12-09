@@ -8,6 +8,7 @@ import tempfile
 
 import pytest
 
+from asterion.owned.native_experiments import exact_pointer
 from asterion.native_host import NativeLibrary
 from asterion.owned.checkpoint19_worked_fixtures import numerical_references
 from asterion.owned.contracts import Budget,NativeHandle,Offer,OwnedFault
@@ -64,6 +65,12 @@ def test_d05_workflow_does_not_accept_prepared_result_or_unrelated_negative_cont
     assert negative["inputs"]["nativeDynamics"]["motionCorrespondences"].pop()==kwargs["third_correspondence"]
     assert negative==solved["request"]
     assert len(compiled["independent_measurements"])==7
+    for row in compiled["independent_measurements"]:
+        spec=row["specification"]
+        branch=exact_pointer(compiled["truth"],spec["truth"])
+        for check in spec.get("checks",()):
+            if "truth" in check:
+                assert exact_pointer(branch,check["truth"]) is not None
     changed=_case()
     changed["third_correspondence"]["bindings"][0]["receiverChannels"]=[9]
     with pytest.raises(OwnedFault,match="same actual authored Character root"):

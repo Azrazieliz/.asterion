@@ -51,7 +51,7 @@ def _pins(value):
 
 
 def _check(actual,relation,*,truth=None,literal=None):
-    return {"actual":actual,"relation":relation,**({"truth":"/wp04D05Admission/"+truth} if truth is not None
+    return {"actual":actual,"relation":relation,**({"truth":"/"+truth} if truth is not None
                                                    else {"literal":literal})}
 
 

@@ -2,6 +2,7 @@
 from copy import deepcopy
 import pytest
 
+from asterion.owned.native_experiments import exact_pointer
 from asterion.owned.checkpoint19_worked_fixtures import numerical_references
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.wp04_d10_frame_projection import MODE,OUTPUTS
@@ -42,6 +43,12 @@ def test_d10_enrollment_uses_actual_worked_outputs_for_native_signed_metric_cons
     assert compiled["request"]["experiments"]["candidate"]["steps"][-1]["artifacts"][0]["id"]=="video"
     rows={row["specification"]["metric"]:row["specification"] for row in compiled["independent_measurements"]}
     assert len(rows)==7
+    for row in compiled["independent_measurements"]:
+        spec=row["specification"]
+        branch=exact_pointer(compiled["truth"],spec["truth"])
+        for check in spec.get("checks",()):
+            if "truth" in check:
+                assert exact_pointer(branch,check["truth"]) is not None
     assert rows["D10/brightness_endpoint_state"]["actual"].endswith("/brightness_endpoint_state")
     assert rows["G06/D10/between_sample_contact"]["checks"][0]["actual"].endswith("/observations/0/contact")
     assert compiled["truth"]["wp04D10Admission"]["regions"][0]["pixels"]==600

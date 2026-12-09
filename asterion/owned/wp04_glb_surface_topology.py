@@ -138,7 +138,8 @@ def _compare_curves(actual, enrolled, positions, tolerance, budget):
             fail("Independent GLB boundary or UV seam does not uniquely match measured original landmarks")
         index, worst = matches[0]
         used.add(index)
-        observed.append({"closed": fixture["closed"], "edges": fixture["edgeCount"],
+        closed,edges=actual[index]
+        observed.append({"closed": closed, "edges": len(edges),
                          "maximumLandmarkDistanceMetres": math.sqrt(float(worst))})
     return observed
 
@@ -202,7 +203,7 @@ def _inspect_component(geometry, faces, chart, topology, budget):
             boundary.append(edge)
         elif incidences[0][2] != incidences[1][2]:
             seams.append(edge)
-    return boundary, seams, area
+    return boundary, seams, area, components, euler
 
 
 def _thin_sheet(geometry, oriented_areas, thin, bound_curves, budget):
@@ -315,7 +316,7 @@ def observe_surface_topology(decoded, truth, budget):
                     fail("Independent GLB reopened UV chart collapses an actual surface triangle")
                 faces.append(tuple(addresses[i] for i in local))
                 face_uv.append(actual_uv)
-        boundary, seams, areas = _inspect_component(geometry, faces, face_uv, truth, budget)
+        boundary, seams, areas, components, euler = _inspect_component(geometry, faces, face_uv, truth, budget)
         boundary_curves = _curve_groups(boundary, budget)
         if any(not closed for closed, _ in boundary_curves):
             fail("Independent GLB oriented manifold boundary contains an open path")
@@ -325,8 +326,8 @@ def observe_surface_topology(decoded, truth, budget):
         return {"actualNamedComponent": truth["component"], "pose": truth["pose"], "uvSet": truth["uvSet"],
                 "usedWeldedVertices": len(geometry), "actualTriangles": len(faces),
                 "actualBoundaryGraph": boundary_report, "actualUvSeamGraph": seam_report, "actualThinSheet": thin,
-                "actualConnectedComponents": truth["connectedComponents"],
-                "actualEulerCharacteristic": truth["eulerCharacteristic"], "empiricalAcceptance": False}
+                "actualConnectedComponents": components,
+                "actualEulerCharacteristic": euler, "empiricalAcceptance": False}
 
 
 def observe_d09_surfaces(records, truth, budget):
