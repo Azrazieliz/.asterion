@@ -546,6 +546,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut partition_residual=[0f64;2];
             let mut maximum_crest_sweep=0f64;let mut hydraulic=HydraulicLedger::default();
             let mut tracer_state=particle.map(|plan|plan.entry);
+            let mut observed_partial_support=0usize;
             let mut bottom_state=bottom.map(bottom::Plan::entry);let mut bottom_ledger=bottom::Ledger::new();
             b.reserve(bytes(n,24)?)?;
             let mut tracer_impulse=interval::Range::exact(0.);let mut tracer_energy=interval::Range::exact(0.);
@@ -581,6 +582,18 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     let bottom_step=match (bottom,&bottom_state){(Some(p),Some(s))=>p.substep(s,&water,gravity,remaining,b,c)?,_=>remaining};
                     let dt=(cfl/rate).min(remaining).min(driven_step).min(particle_step).min(bottom_step);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
+                    // The particle is stationary through each split bed
+                    // update. Prove the pre-bed limit; during each linear bed
+                    // sweep both head and occupied floor are monotone in the
+                    // panel offset for a fixed liquid volume.
+                    if let (Some(p),Some(s),Some(t))=(bottom,&bottom_state,particle){
+                        for &cell in t.support_cells(){
+                            let depth=water.get(cell).ok_or("E_BINDING: original tracer-support cell")?[0];
+                            if let Some((head,floor))=p.particle_clearance(s,t,cell,depth,b,c)?{
+                                t.verify_clearance(head,floor,vertical_axis)?;
+                            }
+                        }
+                    }
                     let actual_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
                         p.half(s,&water,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds_for(s,|cell|Ok(water[cell][0]))?)
                     }else{None};
@@ -662,8 +675,11 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?;
                     }
                     if let (Some(plan),Some(previous))=(particle,tracer_state){
+                        let moving_clearance=|cell:usize,depth:f64,b:&mut Budget,c:&AtomicBool|match (bottom,&bottom_state){
+                            (Some(p),Some(s))=>p.particle_clearance(s,plan,cell,depth,b,c),_=>Ok(None),
+                        };
                         let (next,impulse,energy)=if plan.has_distributed_support(){
-                            let (result,cells)=plan.exchange_pair(previous,&mut updated,&water,bed,vertical_axis,area,dt,b,c)?;
+                            let (result,cells)=plan.exchange_pair_with_clearance(previous,&mut updated,&water,bed,&moving_clearance,vertical_axis,area,dt,b,c)?;
                             for cell in cells{
                                 primitive(axis(updated[cell],0),gravity,floor)?;primitive(axis(updated[cell],1),gravity,floor)?;
                             }
@@ -671,7 +687,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }else{
                             let old=water.get(plan.cell).ok_or("E_BINDING: original immersed tracer cell")?[0];
                             let output=updated.get_mut(plan.cell).ok_or("E_BINDING: actual updated immersed tracer cell")?;
-                            let result=plan.exchange(previous,output,old,bed[plan.cell],vertical_axis,area,dt,b,c)?;
+                            let proof=moving_clearance(plan.cell,old.min(output[0]),b,c)?;
+                            let result=plan.exchange_with_clearance(previous,output,old,bed[plan.cell],proof,vertical_axis,area,dt,b,c)?;
                             primitive(axis(*output,0),gravity,floor)?;primitive(axis(*output,1),gravity,floor)?;
                             result
                         };
@@ -680,7 +697,29 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     }
                     hydraulic.observe(&water,&updated,bed,active_baffles,&xflux,&zflux,rows,columns,wrapped,dt,[dx,dz],area,conservation,b,c)?;
                     let end_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
-                        p.half(s,&updated,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds_for(s,|cell|Ok(updated[cell][0]))?)
+                        let check=|s:&[bottom::State],b:&mut Budget|->Result<bool>{
+                            let mut observed=false;
+                            if let Some(t)=particle{
+                                for &cell in t.support_cells(){
+                                    // The transport path uses the smaller
+                                    // endpoint depth; head at fixed floor is
+                                    // monotone in actual cell liquid volume.
+                                    let d=updated.get(cell).ok_or("E_BINDING: actual tracer wet corridor cell")?[0].min(water[cell][0]);
+                                    if let Some((head,floor))=p.particle_clearance(s,t,cell,d,b,c)?{
+                                        t.verify_clearance(head,floor,vertical_axis)?;
+                                        observed=true;
+                                    }
+                                }
+                            }
+                            Ok(observed)
+                        };
+                        let admitted=check(s,b)?;
+                        p.half(s,&updated,gravity,dt*0.5,&mut bottom_ledger,b,c)?;
+                        if check(s,b)?!=admitted{return Err("E_BINDING: independently checked partial-floor support changed cell incidence".into());}
+                        if admitted{
+                            observed_partial_support=observed_partial_support.checked_add(1).ok_or("E_LIMIT: actual partial-floor tracer support population")?;
+                        }
+                        Some(p.beds_for(s,|cell|Ok(updated[cell][0]))?)
                     }else{None};
                     let bed=end_beds.as_deref().unwrap_or(bed);
                     for solid in active_baffles.values(){
@@ -737,13 +776,19 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             }}
             Ok((water,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,energy.map_or(Value::Null,energy::Ledger::receipt),
                 momentum.map_or(Value::Null,momentum::Ledger::receipt),maximum_crest_sweep,
-                particle.map(|plan|json!({"schema":"asterion.native-two-way-immersed-tracer-observation/1",
+                particle.map(|plan|{
+                    let mut out=json!({"schema":"asterion.native-two-way-immersed-tracer-observation/1",
                     "component":plan.name,"cell":plan.cell,"worldAxis":plan.world_axis,
                     "adjacentWetSupport":plan.adjacent_receipt(),
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false})).unwrap_or(Value::Null),
+                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false});
+                    if observed_partial_support>0{
+                        out["partialMovingFloorSupport"]=json!({"law":particle::PARTIAL_FLOOR_LAW,"observedSubsteps":observed_partial_support});
+                    }
+                    out
+                }).unwrap_or(Value::Null),
                 bottom.map(|p|p.receipt(bottom_ledger,b,c)).transpose()?.unwrap_or(Value::Null),hydraulic.receipt()))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;

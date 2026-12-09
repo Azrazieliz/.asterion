@@ -525,6 +525,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
     if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());result["initialActualBedLevelsMetres"]=json!(initial_beds);}
     bottom::bind_receipt(&result,config,size(&result["verifiedSubsteps"])?,b,c)?;
+    particle::bind_partial_support(config,&result["immersedParticleExchange"],size(&result["verifiedSubsteps"])?,b,c)?;
     Ok(result)
 }
 

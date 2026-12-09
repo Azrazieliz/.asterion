@@ -33,9 +33,10 @@ pub(super) fn read(raw:&Value,cells:usize,maximum_triangles:usize,b:&mut Budget,
 }
 
 pub(super) fn locate(body:&Body,map:&BTreeMap<(&str,usize),&Value>,vertices:&[Value],q:&[f64],axes:[usize;2],vertical:usize,
-    origin:[f64;2],spacing:[f64;2],columns:usize,base:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    origin:[f64;2],spacing:[f64;2],columns:usize,base:&[f64],support:&mut BTreeMap<usize,Vec<[[f64;2];2]>>,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
     for patch in &body.partial_faces{
-        b.with_live_scope(|b|{
+        let projected=b.with_live_scope(|b|{
             b.reserve(bytes(patch.triangles.len(),192)?)?;
             let plane=base[patch.cell]+body.entry.offset;
             let mut selected=Vec::with_capacity(patch.triangles.len());
@@ -53,8 +54,13 @@ pub(super) fn locate(body:&Body,map:&BTreeMap<(&str,usize),&Value>,vertices:&[Va
                 let Some((projected,elevations))=project_footprint(body,face,vertices,q,axes,vertical,b,c)?else{continue;};
                 if elevations==[plane;3]{footprint::reject_extra_in_cell(projected,patch.cell,columns,origin,spacing,b,c)?;}
             }
-            Ok(())
+            // Preserve a conservative projected bound per proven original
+            // triangle, not a whole-cell or a declared occupancy guess.
+            Ok::<_,Box<dyn std::error::Error>>(selected.iter().map(|tri|std::array::from_fn(|axis|
+                [tri.iter().map(|q|q[axis]).fold(f64::INFINITY,f64::min),
+                 tri.iter().map(|q|q[axis]).fold(f64::NEG_INFINITY,f64::max)])).collect::<Vec<_>>())
         })?;
+        if support.insert(patch.cell,projected).is_some(){return Err("E_BINDING: duplicate retained moving-floor particle support".into());}
     }
     Ok(())
 }

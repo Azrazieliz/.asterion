@@ -50,6 +50,15 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
                 return Err("E_BINDING: unchanged actual immersed tracer physical authority".into());
             }
         }
+        let last_support=&next_particle["partialMovingFloorSupport"];
+        if !first_particle["partialMovingFloorSupport"].is_null()||!last_support.is_null(){
+            let first_support=first_particle.get_mut("partialMovingFloorSupport").ok_or("E_BINDING: initial moving-floor tracer proof missing")?;
+            if first_support["law"]!=particle::PARTIAL_FLOOR_LAW||last_support["law"]!=particle::PARTIAL_FLOOR_LAW{
+                return Err("E_BINDING: unchanged partial moving-floor tracer proof law".into());
+            }
+            first_support["observedSubsteps"]=json!(size(&first_support["observedSubsteps"])?.checked_add(size(&last_support["observedSubsteps"])?)
+                .ok_or("E_LIMIT: accumulated independent tracer wet-support observations")?);
+        }
         let count=size(&first_particle["observedSubsteps"])?.checked_add(size(&next_particle["observedSubsteps"])?)
             .ok_or("E_LIMIT: retained total actual immersed tracer exchanges")?;
         for key in ["bodyMomentumTransferNewtonSeconds","dissipatedExchangeEnergyJoules"]{
@@ -283,6 +292,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         }
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
+        particle::bind_partial_support(&source["channel"],&prior["conservation"]["immersedParticleExchange"],used,b,c)?;
         bottom::bind_original(source,&prior["conservation"],b,c)?;
         (step,used)
     };
@@ -331,6 +341,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     }
     energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
     bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
+    particle::bind_partial_support(&source["channel"],&conservation["immersedParticleExchange"],total,b,c)?;
     bottom::bind_original(source,&conservation,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["publishedVerifiedSubsteps"]=json!(total);

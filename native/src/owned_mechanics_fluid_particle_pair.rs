@@ -92,6 +92,7 @@ impl Support{
             "spatialRule":"locally linear sampling of actual adjacent grid centres in one signed wet lane",
             "eachSubstepFreezesWeights":true,"displacedVolumeModel":false})
     }
+    pub(super) fn cells(&self)->&[usize]{&self.cells}
 
     fn active_pair(&self,displacement:f64,b:&mut Budget,c:&AtomicBool)->Result<([usize;2],Range)>{
         let s=Range::exact;
@@ -129,22 +130,26 @@ impl Support{
 
     pub(super) fn exchange(&self,plan:&Plan<'_>,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
         vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<((State,Range,Range),[usize;2])>{
+        self.exchange_with_clearance(plan,before,water,old,bed,&|_,_,_,_|Ok(None),vertical,area,dt,b,c)
+    }
+    pub(super) fn exchange_with_clearance(&self,plan:&Plan<'_>,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
+        clearance:&dyn Fn(usize,f64,&mut Budget,&AtomicBool)->Result<Option<(Range,Range)>>,
+        vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<((State,Range,Range),[usize;2])>{
         b.charge(1024,c)?;
         let s=Range::exact;
         let(cells,position)=self.active_pair(before.displacement,b,c)?;
         let [left,right]=cells;
-        let depth_at=|id:usize|->Result<[f64;4]>{
+        let depth_at=|id:usize,b:&mut Budget|->Result<[f64;4]>{
             let q=water.get(id).ok_or("E_BINDING: actual neighbouring wet reservoir")?;
             let old=old.get(id).ok_or("E_BINDING: actual earlier liquid stage")?;
             let bed=*bed.get(id).ok_or("E_BINDING: actual neighbouring liquid bed")?;
-            let clearance=s(bed).add(s(old[0].min(q[0]))).sub(s(plan.upper[vertical]));
-            let underside=s(plan.lower[vertical]).sub(s(bed));
-            if q[0]<=0.||!clearance.defined||clearance.low<plan.minimum_submersion||!underside.defined||underside.low<=0.{
-                return Err("E_EVIDENCE: actual wet-lane support must keep the original body fully submerged".into());
-            }
+            if q[0]<=0.{return Err("E_EVIDENCE: actual wet-lane drag needs a positive reservoir".into());}
+            let depth=old[0].min(q[0]);
+            let (head,floor)=clearance(id,depth,b,c)?.unwrap_or_else(||(s(bed).add(s(depth)),s(bed)));
+            plan.verify_clearance(head,floor,vertical)?;
             Ok(*q)
         };
-        let mut stages=[depth_at(left)?,depth_at(right)?];
+        let mut stages=[depth_at(left,b)?,depth_at(right,b)?];
         let w=position.low*0.5+position.high*0.5;
         let weights=[1.-w,w];
         let directed_weights=[s(1.).sub(position),position];
@@ -210,7 +215,7 @@ impl Support{
         if potential_footprint.iter().any(|r|!r.defined){return Err("E_NUMERIC: actual wet-lane body footprint".into());}
         let first=potential_footprint[0].low.max(0.).floor() as usize;
         let last=(potential_footprint[1].high.max(0.).floor() as usize).min(self.cells.len()-1);
-        for i in first..=last{b.charge(64,c)?;depth_at(self.cells[i])?;}
+        for i in first..=last{b.charge(64,c)?;depth_at(self.cells[i],b)?;}
         let energy_before=solid.mul(velocity.square()).add(mw[0].mul(u0[0].square())).add(mw[1].mul(u0[1].square())).mul(s(0.5));
         let energy_after=solid.mul(s(new_velocity).square()).add(mw[0].mul(u1[0].square())).add(mw[1].mul(u1[1].square())).mul(s(0.5));
         let dissipated=energy_before.sub(energy_after);

@@ -4,6 +4,44 @@
 use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
+pub(super) const PARTIAL_FLOOR_LAW:&str="independently proved original projected corridor beneath the two-subarea liquid head and above all relevant moving-floor bounds";
+pub(super) fn bind_partial_support(config:&Value,exchange:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let particle=&config["immersedParticle"];
+    let proof=&exchange["partialMovingFloorSupport"];
+    if particle.is_null(){
+        if !proof.is_null(){return Err("E_BINDING: no authored tracer partial-floor support".into());}
+        return Ok(());
+    }
+    let coupling=&config["movingBottomCoupling"];
+    let lanes=&particle["adjacentWetSupport"];
+    let primary=size(&particle["cell"])?;
+    let mut enrolled=false;
+    if !coupling.is_null(){
+        for body in array(&coupling["bodies"])?{
+            let raw=&body["partialFootprint"];
+            if raw.is_null(){continue;}
+            for patch in array(&raw["patches"])?{
+                b.charge(22,c)?;
+                let cell=size(&patch["cell"])?;
+                enrolled|=cell==primary||match lanes["schema"].as_str(){
+                    Some("asterion.native-two-cell-immersed-drag-support/1")=>size(&lanes["neighbourCell"])?==cell,
+                    Some("asterion.native-wet-lane-immersed-drag-support/1")=>{
+                        let rows=array(&lanes["cells"])?;
+                        b.charge(bytes(rows.len(),3)?,c)?;
+                        rows.iter().any(|v|v.as_u64()==Some(cell as u64))
+                    },
+                    _=>false,
+                };
+            }
+        }
+    }
+    if enrolled{
+        if proof["law"]!=PARTIAL_FLOOR_LAW||size(&proof["observedSubsteps"])?!=steps{
+            return Err("E_BINDING: retained tracer lacks all original partial-floor wet-support observations".into());
+        }
+    }else if !proof.is_null(){return Err("E_BINDING: unexpected retained partial moving-floor support".into());}
+    Ok(())
+}
 
 // Integral of the exponential speed relaxation, normalized to the whole
 // interval. The alternating series avoids subtracting two nearly equal
@@ -207,6 +245,27 @@ impl<'a> Plan<'a>{
 
     pub(super) fn has_distributed_support(&self)->bool{self.pair.is_some()}
     pub(super) fn adjacent_receipt(&self)->Option<Value>{self.pair.as_ref().map(|plan|plan.receipt())}
+    pub(super) fn support_cells(&self)->&[usize]{self.pair.as_ref().map_or(std::slice::from_ref(&self.cell),|p|p.cells())}
+    pub(super) fn corridor(&self,vertical:usize)->Result<[Range;2]>{
+        let mut out=[Range::exact(0.);2];let mut k=0;
+        if vertical>=3{return Err("E_TYPE: actual tracer corridor world axes".into());}
+        for axis in 0..3{
+            if axis==vertical{continue;}
+            let body=Range::interval(self.lower[axis],self.upper[axis]);
+            out[k]=if axis==self.world_axis{body.add(Range::interval(self.residence[0],self.residence[1]))}else{body};
+            if !out[k].defined{return Err("E_NUMERIC: valid original immersed body corridor".into());}
+            k+=1;
+        }
+        Ok(out)
+    }
+    pub(super) fn verify_clearance(&self,head:Range,floor:Range,vertical:usize)->Result<()>{
+        let clearance=head.sub(Range::exact(self.upper[vertical]));
+        let underside=Range::exact(self.lower[vertical]).sub(floor);
+        if !clearance.defined||clearance.low<self.minimum_submersion||!underside.defined||underside.low<=0.{
+            return Err("E_EVIDENCE: independently observed native wet corridor cannot clear the moving floor and liquid head".into());
+        }
+        Ok(())
+    }
     pub(super) fn tracer_substep_bound(&self,state:State,liquid_speed:f64,duration:f64)->f64{
         self.pair.as_ref().map_or(duration,|pair|pair.substep_bound(state.velocity,liquid_speed,duration))
     }
@@ -215,16 +274,23 @@ impl<'a> Plan<'a>{
         self.pair.as_ref().ok_or("E_INVARIANT: actual admitted adjacent wet tracer pair")?
             .exchange(self,before,water,old,bed,vertical,area,dt,b,c)
     }
+    pub(super) fn exchange_pair_with_clearance(&self,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
+        clearance:&dyn Fn(usize,f64,&mut Budget,&AtomicBool)->Result<Option<(Range,Range)>>,
+        vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<((State,Range,Range),[usize;2])>{
+        self.pair.as_ref().ok_or("E_INVARIANT: actual admitted adjacent wet tracer pair")?
+            .exchange_with_clearance(self,before,water,old,bed,clearance,vertical,area,dt,b,c)
+    }
 
     pub(super) fn exchange(&self,before:State,cell:&mut [f64;4],old_depth:f64,bed:f64,vertical:usize,area:f64,dt:f64,
         b:&mut Budget,c:&AtomicBool)->Result<(State,Range,Range)>{
+        self.exchange_with_clearance(before,cell,old_depth,bed,None,vertical,area,dt,b,c)
+    }
+    pub(super) fn exchange_with_clearance(&self,before:State,cell:&mut [f64;4],old_depth:f64,bed:f64,
+        proof:Option<(Range,Range)>,vertical:usize,area:f64,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<(State,Range,Range)>{
         b.charge(384,c)?;
-        let water_height=Range::exact(bed).add(Range::exact(old_depth.min(cell[0])));
-        let clearance=water_height.sub(Range::exact(self.upper[vertical]));
-        let underside=Range::exact(self.lower[vertical]).sub(Range::exact(bed));
-        if cell[0]<=0.||!clearance.defined||clearance.low<self.minimum_submersion||!underside.defined||underside.low<=0.{
-            return Err("E_EVIDENCE: actual coupled tracer must stay submerged above the original bed".into());
-        }
+        if cell[0]<=0.{return Err("E_EVIDENCE: actual coupled tracer has no liquid reservoir".into());}
+        let (head,floor)=proof.unwrap_or_else(||(Range::exact(bed).add(Range::exact(old_depth.min(cell[0]))),Range::exact(bed)));
+        self.verify_clearance(head,floor,vertical)?;
         let axis=if self.lane==0{1}else{3};
         let m=self.density*area*cell[0];
         let u=cell[axis]/cell[0];let v=before.velocity;
