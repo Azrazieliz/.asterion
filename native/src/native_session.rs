@@ -41,6 +41,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_nexus_receipt.rs"]mod nexus_receipt;
 #[path="native_experience.rs"]mod experience;
 #[path="native_direct_experience.rs"]mod direct_experience;
+#[path="native_creative_tasks.rs"]mod creative_tasks;
 #[path="native_quality_review.rs"]mod quality_review;
 #[path="native_text_selection.rs"]mod text_selection;
 #[path="native_experience_publish.rs"]mod experience_publish;
@@ -1531,10 +1532,9 @@ impl NativeSession {
                 return Ok(json!({"resolution":id,"record":result,"state":"constructing","result":started,"revision":self.source.revision(),
                     "answer":{"text":"Construction started from the selected authorized evidence and destination. The actual file must pass independent review before publication."}}));
             }else if let operative::conversation::Interpretation::Creative{operation,inputs,..}=operation{
-                let seed=context.creative_authorization.as_ref().map(|a|json!(a.seed));
-                let production=self.invoke_metered(&json!({"operation":operation,"inputs":inputs,"seed":seed}),budget,cancel.clone())?;
-                let produced=self.accept_production_metered(&production,budget,&cancel)?;
-                return Ok(json!({"resolution":id,"record":result,"state":"produced","result":produced,"revision":self.source.revision()}));
+                let submitted=self.submit_creative_set(&context,&operation,&inputs,budget,&cancel)?;
+                return Ok(json!({"resolution":id,"record":result,"state":"creative-tasks","result":submitted,"revision":self.source.revision(),
+                    "answer":{"text":"The authorized creative candidate obligations are recorded in the native task journal."}}));
             }
         }
         let alternatives=result["alternatives"].as_array().map(|a|a.iter().map(|v|Ok(json!({"id":operative::digest("resolved-operation",v)?,"intent":v}))).collect::<Result<Vec<_>>>()).transpose()?.unwrap_or_default();

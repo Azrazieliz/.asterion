@@ -89,7 +89,7 @@ fn remaining(b:&Budget<'_>)->Result<Limits>{
     limits.read_bytes=limits.read_bytes.checked_sub(b.read_bytes).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: action task reads")?;
     Ok(limits)
 }
-fn progress(journal:&Journal,id:&str,b:&mut Budget<'_>)->Result<Value>{
+pub(super) fn progress(journal:&Journal,id:&str,b:&mut Budget<'_>)->Result<Value>{
     let mut state=journal.state(id,b)?;
     let checkpoint=state.as_object_mut().ok_or("E_TYPE: actual task state")?.remove("checkpoint").ok_or("E_INCOMPLETE: actual checkpoint")?;
     let result=json!({"protocol":"asterion.action-task/1","task":state["task"],"dependencies":state["dependencies"],
@@ -400,7 +400,7 @@ impl NativeSession{
         b.output(&result)?;Ok(result)
     }
     fn action_task_owner_scope(&self,spec:&TaskSpec)->Result<()>{
-        if spec.context["schema"]!="asterion.action-task-context/1"||spec.context["caller"]!=self.caller||
+        if (spec.context["schema"]!="asterion.action-task-context/1"&&!super::creative_tasks::is_creative(spec))||spec.context["caller"]!=self.caller||
             spec.context["receiver"]["namespace"]!=self.source.namespace()||spec.context["receiver"]["revision"]!=self.source.revision(){
             return Err("E_PERMISSION: task belongs to another receiver, revision or host caller".into());
         }
@@ -408,6 +408,7 @@ impl NativeSession{
     }
     fn action_task_scope(&self,spec:&TaskSpec)->Result<()>{
         self.action_task_owner_scope(spec)?;
+        if super::creative_tasks::is_creative(spec){super::creative_tasks::binding(spec)?;}
         for pin in &spec.pins{let reader=self.source_at(&pin.namespace,&pin.revision)?;
             if reader.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_STALE: task source manifest changed".into());}}
         Ok(())
@@ -650,10 +651,11 @@ impl NativeSession{
             let mut rows=Vec::new();
             for row in page["tasks"].as_array().ok_or("E_TYPE: actual task page")?{
                 let spec=journal.specification(operative::field(row,"id")?,b)?;
-                if spec.context["schema"]=="asterion.action-task-context/1"&&spec.context["caller"]==self.caller&&
+                if (spec.context["schema"]=="asterion.action-task-context/1"||super::creative_tasks::is_creative(&spec))&&spec.context["caller"]==self.caller&&
                     spec.context["receiver"]["namespace"]==self.source.namespace()&&spec.context["receiver"]["revision"]==self.source.revision()&&
                     q.get("object").is_none_or(|object|object==&spec.context["object"]){
-                    rows.push(json!({"task":row,"object":spec.context["object"],"action":spec.context["action"],"instruction":spec.request["instruction"]}));
+                    rows.push(json!({"task":row,"object":spec.context["object"],"action":spec.context["action"],
+                        "instruction":if super::creative_tasks::is_creative(&spec){&spec.context["task"]["instruction"]}else{&spec.request["instruction"]}}));
                 }
             }
             let value=json!({"protocol":"asterion.action-task-list/1","tasks":rows,"after":page["after"],"complete":page["tasks"].as_array().is_some_and(Vec::is_empty)});
@@ -764,6 +766,10 @@ impl NativeSession{
         }
         let id=operative::field(q,"task")?;
         let spec=journal.specification(id,b)?;self.action_task_owner_scope(&spec)?;
+        if super::creative_tasks::is_creative(&spec){
+            super::creative_tasks::binding(&spec)?;
+            if matches!(operation,"variation"|"reinspect"){return Err("E_CONTEXT: a new conversational study set requires its own explicit creative authorization".into());}
+        }
         if operation=="variation"{
             if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"task"|"namespace"|"revision"|"expected"|"budget"))){
                 return Err("E_PERMISSION: variation accepts only the completed task identity, not replacement inputs".into());
@@ -985,6 +991,7 @@ impl NativeSession{
         let restored=self.restore_task_invocation(journal,spec,q,b,cancel)?;
         let candidates=self.methodology_candidate_handles(spec,&restored,b)?;
         let mut result=self.accept_restored_production_metered(&restored,b,cancel)?;
+        if super::creative_tasks::is_creative(spec){result["creativeTask"]=super::creative_tasks::binding(spec)?;}
         if spec.context["selection"]["retainedSpatialCorrection"]["schema"]=="asterion.retained-spatial-animation-correction/1"{
             let construction=operative::field(&result,"construction")?;
             let actual=self.generated.get(construction).ok_or("E_INTEGRITY: verified corrected spatial construction")?;
