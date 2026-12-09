@@ -5605,3 +5605,16 @@ fixture compares two budget-dependent representations against independently
 known depths, checks corrupt-input cleanup, and has not run. This does not
 replace native streaming beyond the current decoder envelope, nor complete
 general nonmatching or occluded Character reconstruction.
+
+### D24 native tiled artwork deocclusion receipts
+
+The actual E04 tiled raster backend now preserves the revealed-material
+proof expected by the D24 two-export independent fixture. It identifies the
+posed lower region and genuine original higher cover, checks the complete
+original inverse-sample footprint was opaque and assigned to that original
+occluder, and retains separately derived positions, authority and actual
+generated samples. Ambiguous source-filter footprints remain a distinct
+uncertainty; invalid/zero-opacity material does not become a visible reveal.
+The future native fixture exercises both cases without using the symbolic
+fallback. No fixture has run. The wider translucent multi-layer native
+composition path still needs implementation and independent readback.
