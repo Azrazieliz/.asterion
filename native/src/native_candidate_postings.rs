@@ -180,6 +180,40 @@ fn derive(rows:&[(String,Value)],family:&str,terms:&Value,cap:u64,b:&mut Budget<
     Ok(posting)
 }
 
+// Deliberately independent of the posting union. The exhaustive route
+// decides viability directly from each signed record, retaining unknown or
+// incompletely established alternatives. Its audit words are constructed
+// only after the record-level decisions have been made.
+fn sequential_words(rows:&[(String,Value)],family:&str,terms:&Value,ids:&BTreeSet<String>,b:&mut Budget<'_>)->Result<(Vec<u64>,Vec<u64>,Vec<u64>,Vec<u64>)>{
+    let words=rows.len().div_ceil(64);
+    let mut supported=vec![0;words];let mut unknown=vec![0;words];
+    let mut incomplete=vec![0;words];let mut possible=vec![0;words];
+    for (i,(_,a)) in rows.iter().enumerate(){
+        b.branch()?;
+        let values=a["values"].as_array();
+        let established=a["status"]=="known"&&a["evidence"].as_array().is_some_and(|e|!e.is_empty());
+        let missing=!established||values.is_none_or(Vec::is_empty);
+        let mut uncertain=missing;
+        let mut nonexact=missing||a["complete"]!=true||a["applicability"]!="applicable"||a["evidenceGrade"]!="exact";
+        let mut matches=false;
+        if established{
+            for t in values.into_iter().flatten(){
+                b.charge(1,0)?;
+                let id=t.as_str().ok_or("E_TYPE: canonical discrete term")?;
+                if terms[id]["family"]!=family||terms[id]["lifecycle"]=="retired"{
+                    uncertain=true;nonexact=true;
+                }else if ids.contains(id){matches=true;}
+            }
+        }
+        let viable=matches||uncertain||nonexact;
+        if matches{set(&mut supported,i);}
+        if uncertain{set(&mut unknown,i);}
+        if nonexact{set(&mut incomplete,i);}
+        if viable{set(&mut possible,i);}
+    }
+    Ok((supported,unknown,incomplete,possible))
+}
+
 pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::leases::Lease,now:u64,
     cache:Option<&ProjectionCache>,b:&mut Budget<'_>)->Result<Value>{
     lease.check(snapshot.namespace(),snapshot.revision(),"query",now)?;
@@ -191,6 +225,7 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
     let taxonomy=&profile["payload"]["data"]["taxonomy"];let terms=&taxonomy["terms"];
     // The exhaustive route reads the same authoritative candidates without
     // opening, trusting or rebuilding any cached projection on disk.
+    let sequential=q["mode"]=="sequential";
     let cache=match q.get("mode").and_then(Value::as_str){
         None|Some("indexed")=>cache,Some("sequential")=>None,
         _=>return Err("E_TYPE: candidate projection mode".into())};
@@ -265,10 +300,18 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
             let posting=derive(&rows,family,terms,working/2,b)?;
             if let Some(cache)=cache{cache.retain(&key,&posting,working/2,b)?;}
             posting
-        };drop(rows);
+        };
         if posting.unknown.len()!=words||posting.not_exact.len()!=words{return Err("E_INTEGRITY: attested posting word extent".into());}
-        let mut supported=vec![0u64;words];for term in &ids{if let Some(values)=posting.values.get(term){union(&mut supported,values,b)?;}}
-        let mut possible=supported.clone();union(&mut possible,&posting.unknown,b)?;union(&mut possible,&posting.not_exact,b)?;
+        let (supported,unknown,incomplete,possible)=if sequential{
+            let audit_bytes=(words as u64).checked_mul(32).ok_or("E_LIMIT: exhaustive audit words")?;
+            if audit_bytes>working/4{return Err("E_RESOURCE_EXHAUSTED: exhaustive audit words".into());}
+            sequential_words(&rows,family,terms,&ids,b)?
+        }else{
+            let mut supported=vec![0u64;words];for term in &ids{if let Some(values)=posting.values.get(term){union(&mut supported,values,b)?;}}
+            let mut possible=supported.clone();union(&mut possible,&posting.unknown,b)?;union(&mut possible,&posting.not_exact,b)?;
+            (supported,posting.unknown,posting.not_exact,possible)
+        };
+        drop(rows);
         let proof=proof(&profile,snapshot,q,family,observation,lease,b)?;
         if let Some(proof)=&proof{
             for (index,(id,_)) in actual.iter().enumerate(){
@@ -282,7 +325,7 @@ pub(super) fn project(snapshot:&PackageSnapshot,q:&Value,lease:&operative::lease
             }
         }
         let row=json!({"family":family,"key":key,"alternatives":alternatives,"supportedWords":supported,
-            "unknownWords":posting.unknown,"incompleteOrUncertifiedWords":posting.not_exact,"viableWords":possible,
+            "unknownWords":unknown,"incompleteOrUncertifiedWords":incomplete,"viableWords":possible,
             "intervalPostings":posting.intervals,"wordOrder":"first-candidate-is-bit-zero",
             "hardExclusionAuthorized":proof.is_some(),
             "semanticSource":"signed-K07-canonical-attributes"});
@@ -312,5 +355,25 @@ mod tests{
         let mut possible=posting.values["ET-heterochromia"].clone();
         union(&mut possible,&posting.unknown,&mut b).unwrap();union(&mut possible,&posting.not_exact,&mut b).unwrap();
         assert_eq!((0..4).filter(|i|has(&possible,*i)).collect::<Vec<_>>(),vec![0,2,3]);
+    }
+    #[test]fn exhaustive_record_decisions_match_indexed_union_across_word_boundary(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        let known=|values:Value,complete:bool|json!({"status":"known","values":values,"evidence":["signed"],"complete":complete,
+            "applicability":"applicable","evidenceGrade":"exact"});
+        let terms=json!({"H":{"family":"ET"},"U":{"family":"ET"},"R":{"family":"ET","lifecycle":"retired"}});
+        let rows=(0..137).map(|i|(i.to_string(),match i%7{
+            0=>known(json!(["H"]),true),1=>known(json!(["U"]),true),
+            2=>json!({"status":"unknown"}),3=>known(json!(["U"]),false),
+            4=>known(json!(["U","H"]),true),5=>known(json!(["R"]),true),
+            _=>known(json!([]),true)
+        })).collect::<Vec<_>>();
+        let ids=BTreeSet::from(["H".to_owned()]);
+        let p=derive(&rows,"ET",&terms,1<<20,&mut b).unwrap();
+        let mut viable=p.values["H"].clone();union(&mut viable,&p.unknown,&mut b).unwrap();
+        union(&mut viable,&p.not_exact,&mut b).unwrap();
+        let independent=sequential_words(&rows,"ET",&terms,&ids,&mut b).unwrap();
+        assert_eq!(independent,(p.values["H"].clone(),p.unknown,p.not_exact,viable));
+        assert_eq!((0..rows.len()).filter(|i|!has(&independent.3,*i)).collect::<Vec<_>>(),
+            (0..rows.len()).filter(|i|i%7==1).collect::<Vec<_>>());
     }
 }
