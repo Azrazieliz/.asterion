@@ -103,7 +103,7 @@ impl<'a> Scope<'a>{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum AlphaSupport{Solid,Hidden,Unresolved}
 #[derive(Clone,Copy)]
-enum BoundAlpha<'a>{Solid,Unresolved,Threshold{factor:f64,texture:[f64;2],inline:Option<&'a Value>,cutoff:f64}}
+enum BoundAlpha<'a>{Solid,Unresolved,Threshold{factor:f64,texture:[f64;2],inline:Option<&'a Value>,cutoff:f64,blend:bool}}
 fn exact_texture_alpha(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
     if texture.get("resource").is_some()||texture.get("bytes").is_some(){return Ok([0.,1.]);}
     let mut extrema=[255u8,0u8];
@@ -141,9 +141,11 @@ fn exact_texture_alpha(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;
 fn alpha_source<'a>(material:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<BoundAlpha<'a>>{
     let gltf=material.get("gltf").filter(|v|v.is_object());
     let scoped=gltf.unwrap_or(material);
-    if scoped["alphaMode"]=="BLEND"||!material["nativeRayTransmission"].is_null()
-        ||!material["nativeVolumeAbsorption"].is_null(){return Ok(BoundAlpha::Unresolved);}
-    if scoped["alphaMode"]!="MASK"{return Ok(BoundAlpha::Solid);}
+    if !material["nativeRayTransmission"].is_null()||!material["nativeVolumeAbsorption"].is_null(){
+        return Ok(BoundAlpha::Unresolved);
+    }
+    let blend=scoped["alphaMode"]=="BLEND";
+    if !blend&&scoped["alphaMode"]!="MASK"{return Ok(BoundAlpha::Solid);}
     let base=if gltf.is_some(){material.get("base_color").or_else(||scoped["pbrMetallicRoughness"].get("baseColorFactor"))}
         else{material.get("baseColor").or_else(||material.get("base_color"))};
     let factor=base.map_or(Ok(1.),|v|->Result<f64>{
@@ -158,7 +160,7 @@ fn alpha_source<'a>(material:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<Boun
     let texture=if let Some(inline)=inline{exact_texture_alpha(inline,b,c)?}
         else if gltf.is_some()&&!scoped["pbrMetallicRoughness"]["baseColorTexture"].is_null(){[0.,1.]}
         else{[1.,1.]};
-    Ok(BoundAlpha::Threshold{factor,texture,inline,cutoff:f64::from(cutoff as f32)})
+    Ok(BoundAlpha::Threshold{factor,texture,inline,cutoff:f64::from(cutoff as f32),blend})
 }
 #[derive(Clone,Copy)]
 enum Wrap{Clamp,Repeat,Mirror}
@@ -270,7 +272,7 @@ fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Optio
     face_alpha_at(owner,face,alpha,animated_offset,None,b,c)
 }
 fn face_alpha_at(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Option<[Range;2]>,weights:Option<[Range;3]>,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
-    let BoundAlpha::Threshold{factor,mut texture,inline,cutoff}=alpha else{
+    let BoundAlpha::Threshold{factor,mut texture,inline,cutoff,blend}=alpha else{
         return Ok(if matches!(alpha,BoundAlpha::Unresolved){AlphaSupport::Unresolved}else{AlphaSupport::Solid});
     };
     let mut vertex=[1.;2];
@@ -289,9 +291,9 @@ fn face_alpha_at(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Op
             if !(0. ..=1.).contains(&alpha){return Err("E_RANGE: actual native vertex alpha".into());}
             let alpha=f64::from(alpha as f32);
             if let Some(weights)=weights{local=local.add(Range::exact(alpha).mul(weights[i]));}
-            else{vertex[0]=vertex[0].min(alpha);vertex[1]=vertex[1].max(alpha);}
+            vertex[0]=vertex[0].min(alpha);vertex[1]=vertex[1].max(alpha);
         }
-        if weights.is_some(){
+        if weights.is_some()&&vertex[0]!=vertex[1]{
             if !local.defined{return Ok(AlphaSupport::Unresolved);}
             vertex=[local.low.max(0.),local.high.min(1.)];
         }
@@ -301,6 +303,14 @@ fn face_alpha_at(owner:&Value,face:usize,alpha:BoundAlpha<'_>,animated_offset:Op
             let local=b.with_live_scope(|b|localized_texture_alpha(owner,face,inline,animated_offset,weights,b,c))?;
             if let Some(local)=local{texture=local;}
         }
+    }
+    if blend{
+        // Blend is not a binary mask. Admit only genuinely zero source
+        // factors or a truly unit factor at all actual source contributors.
+        // Unknown/animated alpha and transmitting optics are not opaque.
+        return Ok(if factor==0.||vertex[1]==0.||texture[1]==0.{AlphaSupport::Hidden}
+            else if factor==1.&&vertex[0]==1.&&texture[0]==1.{AlphaSupport::Solid}
+            else{AlphaSupport::Unresolved});
     }
     let low=factor*vertex[0]*texture[0];let high=factor*vertex[1]*texture[1];
     // Widen for binary32 interpolation, filter and mipmap rounding.
@@ -360,6 +370,14 @@ impl<'a> MaskTimeline<'a>{
         let alpha_sources=materials.iter().map(|m|alpha_source(m,b,c)).collect::<Result<Vec<_>>>()?;
         let mut curves=BTreeMap::new();let mut applicable=BTreeSet::new();
         let mut moved_uv=BTreeMap::new();
+        let mut opacity_tracks=BTreeSet::new();
+        for row in channels.iter().filter(|row|row["property"]=="blend-opacity"){
+            b.charge(32,c)?;b.reserve(128)?;
+            let id=row["component"].as_str().ok_or("E_BINDING: actual animated opacity component")?;
+            if !opacity_tracks.insert((id,size(&row["material"])?)){
+                return Err("E_BINDING: duplicate animated opacity authority".into());
+            }
+        }
         for row in channels.iter().filter(|row|row["property"]=="base-color-uv-offset"){
             b.charge(32,c)?;b.reserve(128)?;
             let id=row["component"].as_str().ok_or("E_BINDING: actual sampled UV component")?;
@@ -432,7 +450,10 @@ impl<'a> MaskTimeline<'a>{
                 &owner["faceMaterials"].as_array().filter(|v|v.len()==count).ok_or("E_BINDING: complete actual face material assignment")?[face]
             };
             let target=optional_material(material)?;
-            let bound=if let Some(slot)=target{*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?}else{BoundAlpha::Solid};
+            let bound=if let Some(slot)=target{
+                let base=*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?;
+                if opacity_tracks.contains(&(name,slot)){BoundAlpha::Unresolved}else{base}
+            }else{BoundAlpha::Solid};
             double_sided.push(target.and_then(|slot|materials.get(slot)).is_some_and(|row|
                 row.get("gltf").filter(|v|v.is_object()).unwrap_or(row)["doubleSided"]==true));
             let track=target.and_then(|slot|moved_uv.get(&(name,slot)).copied());
@@ -859,6 +880,18 @@ mod tests{
 #[cfg(test)]
 mod actual_ray_mask_fixtures{
     use super::*;
+    #[test]
+    fn static_blend_proves_only_unit_and_zero_actual_alpha_contributors()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        for (opacity,outcome) in [(0.,AlphaSupport::Hidden),(0.5,AlphaSupport::Unresolved),(1.,AlphaSupport::Solid)]{
+            let material=json!({"alphaMode":"BLEND","base_color":[1.,1.,1.,opacity]});
+            assert_eq!(face_alpha(&Value::Null,0,alpha_source(&material,&mut b,&c)?,None,&mut b,&c)?,outcome);
+        }
+        let material=json!({"alphaMode":"BLEND","base_color":[1.,1.,1.,1.],"nativeRayTransmission":{"opaqueFlat":false}});
+        assert_eq!(face_alpha(&Value::Null,0,alpha_source(&material,&mut b,&c)?,None,&mut b,&c)?,AlphaSupport::Unresolved);
+        Ok(())
+    }
+
     #[test]
     fn texture_scroll_is_bounded_by_its_actual_two_retained_keys()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
