@@ -53,10 +53,14 @@ def _selected_frames(records, identity, times, extent, maximum_count, budget):
         if delay <= 0 or ("timestamp" in frame and _wire_time(frame["timestamp"]) != clock):
             _fail("D10 independent decode cannot establish actual presentation order", output=identity)
         if cursor < len(times) and clock == times[cursor]:
-            raster = frame.get("rgba")
-            if not isinstance(raster, (bytes, bytearray)) or len(raster) != extent[0]*extent[1]*4:
-                _fail("D10 paired phase has no actual independently decoded pixel raster", output=identity)
-            selected.append(raster)
+            raster=frame.get("rgba")
+            if isinstance(raster,(bytes,bytearray)) and len(raster)==extent[0]*extent[1]*4:
+                selected.append(raster)
+            else:
+                projection=frame.get("wp04D10Regions")
+                if not isinstance(projection,dict) or not projection:
+                    _fail("D10 paired phase has no actual independently decoded pixel raster",output=identity)
+                selected.append(projection)
             cursor += 1
         clock += delay
         if clock.denominator.bit_length() > 64 or clock > _DURATION:
@@ -113,11 +117,29 @@ def _observe_region(frames, times, area, extent, budget):
             (area["scope"]=="protected" and (min_motion or max_step or max_wrap)) or
             (area["scope"]=="moving" and (not 0 < max_wrap < min_motion or max_step <= 0))):
         _fail("D10 playback policy cannot distinguish protected content, actual motion and wrap")
-    first = frames["apng"][0]
+    first=frames["apng"][0]
+    packed=type(first) is dict
+    if packed:
+        width,height=rectangle[2]-rectangle[0],rectangle[3]-rectangle[1]
+        local=[0,0,width,height]
+        expected=width*height*4
+        def rgb(frame):
+            value=frame.get(area["identity"]) if isinstance(frame,dict) else None
+            if not isinstance(value,bytes) or len(value)!=expected:
+                _fail("D10 bounded independently decoded region does not retain every actual ROI pixel",region=area["identity"])
+            return value
+    else:
+        width,local=extent[0],rectangle
+        def rgb(frame):
+            if not isinstance(frame,(bytes,bytearray)):
+                _fail("D10 aligned artifacts disagree about the frozen projection and actual raster extent")
+            return frame
+    first=rgb(first)
     max_motion = max_mean = max_pixel = max_prior = wrap = 0
     previous = None
-    for index,(a,u,v) in enumerate(zip(*(frames[name] for name in _DECODERS),strict=True)):
-        mean, pixel, step, opening = _read_agreement(a,u,v,previous,first,extent[0],rectangle,budget)
+    for index,raw in enumerate(zip(*(frames[name] for name in _DECODERS),strict=True)):
+        a,u,v=map(rgb,raw)
+        mean,pixel,step,opening=_read_agreement(a,u,v,previous,first,width,local,budget)
         if mean > mean_limit or pixel > pixel_limit:
             _fail("D10 actual video color disagrees with same-clock lossless playback",
                   region=area["identity"], time=_ratio(times[index]))

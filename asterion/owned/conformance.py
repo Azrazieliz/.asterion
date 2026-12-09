@@ -97,7 +97,13 @@ class DecodedFrames(list):
             frame = self.projector(len(self), frame)
             if not isinstance(frame, dict):
                 fail("invalid_observation", "Independent frame projection did not return a named record")
-        size = len(frame.get("rgba", b"")) + 1024
+        if self.projector is None:
+            size = len(frame.get("rgba", b"")) + 1024
+        else:
+            from .ownership import inventory
+            actual = inventory(frame)
+            self.budget.charge(work=len(actual))
+            size = sum(actual.values())+1024
         self.budget.charge(reserve=size)
         self.retained += size
         self.append(frame)
@@ -470,7 +476,7 @@ def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels, projector=None
         raise
 
 
-def decode_video(raw, budget, *, maximum_frames, maximum_pixels):
+def decode_video(raw, budget, *, maximum_frames, maximum_pixels, projector=None):
     """Independently decode actual video frames and retain the container clock.
 
     Timestamps come from the decoder/container. Missing duration metadata is
@@ -481,7 +487,7 @@ def decode_video(raw, budget, *, maximum_frames, maximum_pixels):
         import av
     except ImportError as error:
         raise OwnedFault("unavailable_independent_reader", "PyAV/libav is required for independent conventional video decoding") from error
-    output = DecodedFrames(budget)
+    output = DecodedFrames(budget, projector)
     try:
         with av.open(io.BytesIO(raw), mode="r") as container:
             video = list(container.streams.video)

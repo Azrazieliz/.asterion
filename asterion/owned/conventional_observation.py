@@ -57,8 +57,12 @@ def _frames(raw, mime, request, budget, owner, projector=None):
         decoder, implementation = decode_video, "independent-libav/1"
     else:
         decoder, implementation = decode_images, "independent-pillow/1"
-    if projector is not None and decoder is decode_video:
-        fail("invalid_observation", "This raster projection is limited to the admitted lossless export readers")
+    if projector is not None and envelope and envelope["frames"]:
+        original_projector=projector
+        def projector(index,frame):
+            if index>=len(envelope["frames"]):
+                fail("incomplete_animation","Independent APNG decode exceeds its actual control clock")
+            return original_projector(index,{**frame,"duration":envelope["frames"][index]["duration"]})
     options = {} if projector is None else {"projector":projector}
     with decoder(raw, budget, maximum_frames=frames, maximum_pixels=pixels, **options) as actual:
         rows = [dict(frame) for frame in actual]

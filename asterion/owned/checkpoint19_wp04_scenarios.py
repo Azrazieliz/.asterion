@@ -424,19 +424,27 @@ def _d10_observe_highlight(records, reference, budget):
             if rational(row["time"]) != elapsed:
                 fail("D10 paint evidence does not bind to actual exact presentation time", output=name, frame=index)
             frame = frames[index]
-            width, height, rgba = frame["width"], frame["height"], frame["rgba"]
-            point = row["point"]
-            if (not isinstance(point, list) or len(point) != 2
-                    or any(type(v) is not int for v in point)
-                    or not 0 <= point[0] < width or not 0 <= point[1] < height
-                    or len(rgba) != width*height*4):
-                fail("D10 independent track coordinate is outside the actual decoded canvas", output=name, frame=index)
+            width,height=frame["width"],frame["height"]
+            point=row["point"]
+            if (not isinstance(point,list) or len(point)!=2 or any(type(v) is not int for v in point)
+                    or not 0<=point[0]<width or not 0<=point[1]<height):
+                fail("D10 independent track coordinate is outside the actual decoded canvas",output=name,frame=index)
             expected, excluded = _rgb_band(row["expectedRgb"]), _rgb_band(row["excludedRgb"])
             if not _bands_disjoint(expected, excluded):
                 fail("D10 independently frozen appearance does not distinguish highlight and occluder", output=name, frame=index)
             budget.charge(work=4)
-            offset = 4*(point[1]*width + point[0])
-            if rgba[offset+3] != 255 or any(not lo <= rgba[offset+k] <= hi for k, (lo, hi) in enumerate(expected)):
+            offset=4*(point[1]*width+point[0])
+            rgba=frame.get("rgba")
+            if isinstance(rgba,bytes) and len(rgba)==width*height*4:
+                actual=rgba[offset:offset+4]
+            else:
+                projected=frame.get("wp04D10PaintPixel")
+                if (not isinstance(projected,dict) or projected.get("offset")!=offset
+                        or not isinstance(projected.get("rgba"),list) or len(projected["rgba"])!=4
+                        or any(type(v) is not int or not 0<=v<=255 for v in projected["rgba"])):
+                    fail("D10 bounded reader lost the actual scoped painted pixel",output=name,frame=index)
+                actual=projected["rgba"]
+            if actual[3]!=255 or any(not lo<=actual[k]<=hi for k,(lo,hi) in enumerate(expected)):
                 fail("D10 actual exported paint differs at the independently tracked point", output=name, frame=index, visible=row["visible"])
             visible += row["visible"]
             occluded += not row["visible"]

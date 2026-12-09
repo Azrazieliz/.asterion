@@ -115,3 +115,33 @@ class D10DecodedPlaybackAgreement(unittest.TestCase):
         ):
             with self.subTest(case=case), self.assertRaisesRegex(OwnedFault,reason):
                 self.observe(case)
+
+
+def test_bounded_projection_observes_actual_three_format_clock_and_rois():
+    from asterion.owned.checkpoint19_wp04_scenarios import _d10_observe_highlight
+    from asterion.owned.wp04_d10_frame_projection import MODE, d10_frame_projection
+    imgs=make_pixels([10,30,50,45,25,11])
+    binary={"apng":(apng(imgs),"image/apng"),"ugoira":(ugoira(imgs),"application/x-ugoira"),
+            "video":(moving_png_stream(imgs),"video/quicktime")}
+    paint={name:[dict(frame=i,time=[i,1],point=[0,0],visible=(i!=1),
+                       expectedRgb=[[v,v]]*3,excludedRgb=[[99,99]]*3)
+                 for i,v in ((0,10),(1,30),(4,25))] for name in binary}
+    truth={"wp04PaintedTrack":{"surfaceRole":"fixture","track":"moving point","exports":paint},
+           "wp04DecodedPlaybackAgreement":frozen_truth()}
+    options={name:dict(maximumFrames=12,maximumPixels=96,retainFrames=MODE,maximumRetainedProjectionBytes=65536)
+             for name in binary}
+    budget=Budget(32<<20,2_000_000,32<<20)
+    project=d10_frame_projection(options,truth,budget)
+    with MemoryOwner(budget) as owner:
+        records={}
+        for name,(raw,mime) in binary.items():
+            with project(name,records) as projector:
+                records[name]={"decoded":_frames(raw,mime,options[name],budget,owner,projector)}
+            assert all("rgba" not in frame and "rgbaSha256" in frame and "duration" in frame
+                       for frame in records[name]["decoded"]["frames"])
+            assert "wp04D10PaintPixel" not in records[name]["decoded"]["frames"][2]
+        assert _d10_observe_highlight(records,truth["wp04PaintedTrack"],budget)["samples"]["video"]=={
+            "visible":2,"occluded":1}
+        measured=observe_decoded_playback(records,truth["wp04DecodedPlaybackAgreement"],budget)
+        assert measured["actualComparedRegions"][0]["actualMaximumDeviationFromStartRgb"]==[40,1]
+    assert budget.reservations==0

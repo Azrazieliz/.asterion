@@ -173,8 +173,13 @@ class FullProductValidation:
                             if side == "candidate" and result.profile != frozen["profile"]:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                             reader_requests = request.get("outputObservations", {}).get(side, {})
-                            projector = (d24_frame_projection(reader_requests, task["truth"], budget)
-                                if side == "candidate" and wp04_scenario is not None and wp04_scenario["fixture"] == "D24" else None)
+                            projector=None
+                            if side=="candidate" and wp04_scenario is not None:
+                                if wp04_scenario["fixture"]=="D24":
+                                    projector=d24_frame_projection(reader_requests,task["truth"],budget)
+                                elif wp04_scenario["fixture"]=="D10":
+                                    from .wp04_d10_frame_projection import d10_frame_projection
+                                    projector=d10_frame_projection(reader_requests,task["truth"],budget)
                             decoded = lifetime.enter_context(observe_outputs(result, reader_requests, budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector))
                             if side == "candidate" and wp04_scenario is not None:
