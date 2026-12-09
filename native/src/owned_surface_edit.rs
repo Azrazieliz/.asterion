@@ -4,6 +4,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_topology_edit.rs"]mod topology_edit;
+#[path="owned_surface_target_retriangulation.rs"]mod target_retriangulation;
 #[path="owned_surface_local_collapse.rs"]mod local_collapse;
 #[path="owned_surface_edge_split.rs"]mod edge_split;
 #[path="owned_surface_semantic_refinement.rs"]mod semantic_refinement;
@@ -427,6 +428,10 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     if scope["mode"]=="retriangulate"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local diagonal replacement cannot import replacement geometry".into());}
+        if !scope["retriangulationTargets"].is_null(){
+            if !scope["edgeFlips"].is_null(){return Err("E_CONFLICT: target triangulation and explicit flip sequence are independent edit requests".into());}
+            return target_retriangulation::apply(source,scope,&request["surfaceRequirements"],b,c);
+        }
         return topology_edit::flip(source,scope,&request["surfaceRequirements"],b,c);
     }
     if scope["mode"]=="refine"{
