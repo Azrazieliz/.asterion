@@ -65,3 +65,62 @@ pub(super) fn observe(expected:&Value,decoded:&Value,components:&[Value],scene:&
     Ok(json!({"schema":"asterion.independent-conventional-assembly-ports/1","attachments":report,
         "movingContactClaimed":false,"actualWorldMeshGrounding":true}))
 }
+
+
+// Use actual independent decoded world triangles and a separate two-tree
+// certificate; a native constructor's expected placement is not evidence.
+pub(super) fn observe_clearance(expected:&Value,decoded:&Value,requirements:&Value,components:&[Value],
+    scene:&[SceneTriangle],domains:&[DecodedDomain],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let path="/extras/asterionAxisAssembly/boundaryClearances";
+    let declared=expected.pointer(path);
+    if declared!=decoded["document"].pointer(path){
+        return Err("E_EXPORT: actual conventional file lost the owned design boundary-clearance scope".into());
+    }
+    let wanted=&requirements["boundaryClearances"];
+    let authority=declared.unwrap_or(wanted);
+    if !wanted.is_null()&&wanted!=authority{
+        return Err("E_BINDING: exact requested conventional boundary clearance authority".into());
+    }
+    if authority.is_null(){return Ok(Value::Null);}
+    let requested=array(authority)?;
+    if requested.is_empty(){return Ok(Value::Null);}
+    let result=b.with_live_scope(|b|{
+        b.reserve(bytes(components.len(),256)?.checked_add(bytes(requested.len(),4096)?)
+            .ok_or("E_LIMIT: actual scope-indexed component clearance trees")?)?;
+        let mut trees:Vec<Option<crate::native_geometry::Bvh>>=(0..components.len()).map(|_|None).collect();
+        let mut remaining=p.pairs;let mut answers=Vec::new();let mut consumed=BTreeSet::new();
+        for row in requested{
+            b.charge(128,c)?;
+            let names=[&row["firstComponent"],&row["secondComponent"]];
+            let mut ids=[0usize;2];
+            for (position,name) in names.iter().enumerate(){
+                b.charge(u64::try_from(components.len())?.saturating_mul(32),c)?;
+                let index=components.iter().position(|v|&v["id"]==*name)
+                    .ok_or("E_EXPORT: required actual clearance component missing")?;
+                ids[position]=index;
+                if trees[index].is_none(){
+                    let domain=domains.get(index).ok_or("E_EXPORT: required clearance part has no active world surface")?;
+                    let vertices=scene.get(domain.first..domain.end).ok_or("E_EXPORT: actual clearance part triangle bank")?;
+                    let tree=crate::native_geometry::Bvh::build(vertices.len(),8,|i|{
+                        let source=vertices[i];
+                        if source.2!=index||source.3!=i{return Err("E_EXPORT: complete actual clearance mesh incidence".into());}
+                        Ok(source.0)
+                    },b,c)?;
+                    trees[index]=Some(tree);
+                }
+            }
+            if ids[0]==ids[1]||!consumed.insert(super::edge(ids[0],ids[1])){
+                return Err("E_SCOPE: independently observed clearance needs unique distinct world parts".into());
+            }
+            let mut proof=trees[ids[0]].as_ref().ok_or("E_EXPORT: first actual clearance boundary")?
+                .prove_boundary_clearance(trees[ids[1]].as_ref().ok_or("E_EXPORT: second actual clearance boundary")?,
+                    positive(&row["minimumDistanceMetres"])?,&mut remaining,b,c)?;
+            proof["firstComponent"]=(*names[0]).clone();proof["secondComponent"]=(*names[1]).clone();
+            answers.push(proof);
+        }
+        Ok(json!({"schema":"asterion.independently-reopened-metric-boundary-clearance/1","actualDecodedWorldTriangles":true,
+            "checked":answers,"wholeShapeMotionClaimed":false}))
+    })?;
+    b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+    Ok(result)
+}

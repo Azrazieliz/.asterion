@@ -114,7 +114,7 @@ def axis_assembly_program(namespace,plan,operations):
         ("asset",Require(Both(Q("eq",G(V("prepared"),"/state"),C("prepared")),
             Q("eq",G(V("construction"),"/canonicalWrite"),C(False))),G(V("prepared"),"/asset"),
             "actual authorized metric editable assembly and original parts")),
-        ("requirements",Merge(G(V("prepared"),"/requirements"),R(radialInterfaces=G(V("construction"),"/radialInterfaces")))),
+        ("requirements",Merge(G(V("prepared"),"/requirements"),R(radialInterfaces=G(V("construction"),"/radialInterfaces"),boundaryClearances=G(V("construction"),"/boundaryClearances")))),
         ("clearance",{"op":"geometry.verify-radial-interfaces","asset":V("asset"),"requirements":V("requirements"),"policy":policy}),
         ("encoded",invoke("export",media=V("asset"))),
         ("decoded",invoke("export_decode",bytes=G(V("encoded"),"/bytes"))),

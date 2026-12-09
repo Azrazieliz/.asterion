@@ -224,11 +224,29 @@ pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool
             Ok(json!({"outerComponent":bore,"innerComponent":shaft,"axisOriginMetres":frame.origin,"axisDirection":frame.axis,
                 "minimumRadialClearanceMetres":positive(&row["minimumRadialClearanceMetres"])?}))
         }).collect::<Result<Vec<_>>>()?;
+        let clearance=match request.get("boundaryClearances"){
+            Some(rows)=>rows.as_array().map(Vec::as_slice).ok_or("E_TYPE: explicit actual design boundary constraints")?,
+            None=>&[],
+        };
+        if clearance.len()>parts.len().checked_mul(parts.len()).ok_or("E_LIMIT: actual design clearance pair population")?{
+            return Err("E_LIMIT: authored entire boundary constraint extent".into());
+        }
+        let mut seated=BTreeSet::new();
+        for row in clearance{
+            b.charge(64,c)?;
+            let a=row["firstComponent"].as_str().filter(|v|ids.contains(v)).ok_or("E_SCOPE: actual first independent clearance component")?;
+            let z=row["secondComponent"].as_str().filter(|v|ids.contains(v)).ok_or("E_SCOPE: actual second independent clearance component")?;
+            let pair=[a.min(z),a.max(z)];
+            if a==z||!seated.insert(pair)||row.as_object().is_none_or(|fields|fields.len()!=3){
+                return Err("E_SCOPE: distinct and complete actual authored component clearance relations".into());
+            }
+            positive(&row["minimumDistanceMetres"])?;
+        }
         Ok(json!({"asset":{"frame":scene_frame,"lengthUnit":"m","matrixConvention":"row-major","materials":materials,"components":assets,
             "joints":joint_rows,"inverse_bind_matrices":inverse,"extras":{"asterionAxisAssembly":{"frame":scene_frame,"axis":frame.axis,
-                "origin":frame.origin,"radialReference":frame.u,"inputSchema":request["schema"],"nativeInputs":request,"portPlacement":attachment_proof,
+                "origin":frame.origin,"radialReference":frame.u,"inputSchema":request["schema"],"nativeInputs":request,"portPlacement":attachment_proof,"boundaryClearances":clearance,
                 "manifestScope":"authored explicit primitive construction, not inferred original anatomy"}}},
-            "radialInterfaces":interfaces,"portPlacement":attachment_proof,"canonicalWrite":false,"actualFaces":counters}))
+            "radialInterfaces":interfaces,"portPlacement":attachment_proof,"boundaryClearances":clearance,"canonicalWrite":false,"actualFaces":counters}))
     })?;
     let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(out)
