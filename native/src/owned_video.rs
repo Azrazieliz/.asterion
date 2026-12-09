@@ -999,6 +999,14 @@ fn finish(images:Vec<RgbaImage>,clocks:Vec<(Time,Option<Time>)>,metadata:Value,t
     Ok(result)
 }
 
+fn observe_video_scope(b:&mut Budget,local:&Budget,baseline:u64,c:&AtomicBool)->Result<()>{
+    b.peak_bytes=b.peak_bytes.max(baseline.checked_add(local.peak_bytes).ok_or("E_LIMIT: actual scoped video allocation peak")?);
+    let total=b.work.checked_add(local.work).filter(|v|*v<=b.max_work).ok_or("E_LIMIT: actual scoped video work")?;
+    b.work=total;
+    // Cancellation denies new work, not the receipt for work already
+    // consumed by a parser or native decoder.
+    b.charge(0,c)
+}
 fn packet_index(bytes:&[u8],inputs:&Value,program:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
     let cap=(required(program,"maximumMetadataBytes")?as u64).min(b.max_bytes.saturating_sub(b.live_bytes));
     let before=b.live_bytes;
@@ -1006,12 +1014,49 @@ fn packet_index(bytes:&[u8],inputs:&Value,program:&Value,maximum:usize,b:&mut Bu
     let parsed=if bytes.starts_with(b"DKIF"){ivf_packets(bytes,maximum,&mut local,c)}
         else if bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]){webm_packets(bytes,inputs,maximum,&mut local,c)}
         else{movie_packets(bytes,inputs,maximum,&mut local,c)};
-    b.peak_bytes=b.peak_bytes.max(before.checked_add(local.peak_bytes).ok_or("E_LIMIT: actual video indexing peak")?);
-    b.charge(local.work,c)?;
+    observe_video_scope(b,&local,before,c)?;
     let(packets,metadata)=parsed?;
     let retained=held(&packets)?.checked_add(crate::native_program::value_bytes(&metadata,cap,0)?).ok_or("E_LIMIT: actual retained packet index")?;
     if retained>cap{return Err("E_BUDGET: actual retained packet metadata".into());}
     b.reserve(retained)?;Ok((packets,metadata))
+}
+
+// Phase acquisition retains only the admitted pixel window while the
+// actual packet index continues to establish the entire source clock.
+fn phase_pixel_window(program:&Value,inputs:&Value)->Result<Option<std::ops::Range<usize>>>{
+    let Some(policy)=program.get("phaseAcquisition")else{return Ok(None);};
+    let begin=usize::try_from(inputs["alignment"]["startFrame"].as_u64().ok_or("E_CLOCK: actual phase source window start")?)?;
+    let frames=required(policy,"windowFrames")?;
+    let end=begin.checked_add(frames).ok_or("E_LIMIT: actual selected phase frame extent")?;
+    Ok(Some(begin..end))
+}
+fn finish_phase_window(images:Vec<RgbaImage>,all_clocks:Vec<(Time,Option<Time>)>,metadata:Value,total:usize,bytes:&[u8],
+    selection:std::ops::Range<usize>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let actual=all_clocks.get(selection.clone()).filter(|v|!v.is_empty()&&v.len()==images.len())
+        .ok_or("E_CLOCK: actual source packet clock does not cover the selected phase pixels")?;
+    let mut kept=vector(selection.len(),b)?;kept.extend_from_slice(actual);
+    if let Some(next)=all_clocks.get(selection.end){
+        let last=kept.last_mut().ok_or("E_CLOCK: actual selected phase final picture")?;
+        last.1=Some(next.0.sub(last.0)?);
+    }
+    b.reserve(u64::try_from(amount(all_clocks.len(),1024)?)?)?;
+    let mut positions=Vec::new();positions.try_reserve_exact(all_clocks.len())?;
+    for (i,&(time,duration)) in all_clocks.iter().enumerate(){
+        b.charge(64,c)?;
+        let resulting_duration=match all_clocks.get(i+1){
+            Some((next,_))=>next.sub(time)?,
+            None=>duration.ok_or("E_CLOCK: original terminal packet requires a declared duration")?,
+        };
+        if resulting_duration.n<=0{return Err("E_CLOCK: complete native source presentation order and positive intervals".into());}
+        positions.push(time.value()?);
+    }
+    let count=all_clocks.len();let clocks_storage=held(&all_clocks)?;
+    drop(all_clocks);b.release(clocks_storage);
+    let mut result=finish(images,kept,metadata,total,bytes,b,c)?;
+    result["positions"]=Value::Array(positions);
+    result["native"]["frameCount"]=json!(count);
+    result["native"]["retainedPixelWindow"]=json!({"start":selection.start,"count":selection.len()});
+    Ok(result)
 }
 
 fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -1027,6 +1072,7 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
         let(images,clocks,metadata,total)=ugoira(bytes,inputs,program,b,c,None)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
     }
+    let selection=phase_pixel_window(program,inputs)?;
     let maximum=required(program,"maximumFrames")?;
     let maximum_pixels=required(program,"maximumPixels")?;
     let maximum_frame=required(program,"maximumFramePixels")?;
@@ -1040,12 +1086,22 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     b.reserve(8192)?;
     let mut decoder=vp8_decoder::Decoder::new();
     decoder.set_max_pixels(maximum_frame.try_into()?);
-    let mut images=vector::<RgbaImage>(packets.len(),b)?;
+    let retained_extent=selection.as_ref().map_or(packets.len(),|span|span.len());
+    if retained_extent>packets.len(){return Err("E_CLOCK: actual source cannot contain the declared phase window".into());}
+    let mut images=vector::<RgbaImage>(retained_extent,b)?;
     let mut clocks=vector(packets.len(),b)?;
-    let(mut total,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0u64);
+    let(mut total,mut decoded_work_pixels,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0usize,0u64);
     for packet in &packets{
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
         let raw=span(bytes,packet.start,packet.size)?;
+        let keep=selection.as_ref().is_none_or(|span|span.contains(&clocks.len()));
+        if !vp8&&!keep{
+            // PNG movie packets are independent. Check their span and
+            // retained header kind, but don't decode unrequested pixels.
+            b.charge(64,c)?;
+            if !raw.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("E_INTEGRITY: actual independent video packet is not PNG".into());}
+            clocks.push((packet.time,packet.duration));continue;
+        }
         b.charge(raw.len()as u64,c)?;
         let image=if vp8{
             if raw.len()<3{return Err("E_TRUNCATED: actual VP8 frame tag".into());}
@@ -1063,7 +1119,10 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
                 if required>decoder_storage{b.reserve(required)?;replacing_storage=Some(decoder_storage);decoder_storage=required;}
             }
             if decoder_pixels==0{return Err("E_MEDIA: VP8 source has no actual initial keyframe".into());}
-            if shown&&total.checked_add(decoder_pixels).is_none_or(|n|n>maximum_pixels){return Err("E_BUDGET: complete actual displayed VP8 pixels".into());}
+            if shown{
+                decoded_work_pixels=decoded_work_pixels.checked_add(decoder_pixels).filter(|n|*n<=maximum_pixels)
+                    .ok_or("E_BUDGET: complete actual displayed VP8 decode work pixels")?;
+            }
             b.charge((decoder_pixels as u64).checked_mul(512).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(16)?)).ok_or("E_LIMIT: VP8 work")?,c)?;
             let picture=decoder.decode(raw).map_err(|error|format!("E_MEDIA: actual VP8 decoding {error:?}"))?;
             b.charge(0,c)?;
@@ -1082,6 +1141,7 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
             if stride<width||chroma_stride<uv_width||pic.y.len()<y_end||pic.u.len()<uv_end||pic.v.len()<uv_end{
                 return Err("E_INTEGRITY: actual VP8 decoded plane extents".into());
             }
+            if !keep{clocks.push((packet.time,packet.duration));continue;}
             let rgba_size=amount(count,4)?;
             b.reserve(rgba_size as u64)?;let mut rgba=vec![0u8;rgba_size];
             for row in 0..height{
@@ -1114,7 +1174,8 @@ fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&Atomic
     }
     drop(decoder);b.release(decoder_storage+8192);
     let packet_memory=held(&packets)?;drop(packets);b.release(packet_memory);
-    finish(images,clocks,metadata,total,bytes,b,c)
+    if let Some(selection)=selection{finish_phase_window(images,clocks,metadata,total,bytes,selection,b,c)}
+    else{finish(images,clocks,metadata,total,bytes,b,c)}
 }
 
 /// All decoder-local allocations live beneath the caller's remaining grant.
@@ -1124,8 +1185,7 @@ pub fn decode(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBo
     let before=b.live_bytes;
     let mut local=Budget::new(b.max_bytes.saturating_sub(before),b.max_work.saturating_sub(b.work));
     let result=decode_inner(program,inputs,bytes,&mut local,c);
-    b.peak_bytes=b.peak_bytes.max(before.checked_add(local.peak_bytes).ok_or("E_LIMIT: actual video decoding peak")?);
-    b.charge(local.work,c)?;
+    observe_video_scope(b,&local,before,c)?;
     let result=result?;
     let output=crate::native_program::value_bytes(&result,local.max_bytes,0)?;
     if output>local.peak_bytes{return Err("E_BUDGET: actual returned video tree exceeded preflight admission".into());}
@@ -1135,6 +1195,15 @@ pub fn decode(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBo
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn revoked_child_decode_keeps_completed_packet_and_pixel_work_on_its_caller(){
+        let c=AtomicBool::new(false);let mut outer=Budget::new(4096,1024);let mut child=Budget::new(2048,1024);
+        outer.reserve(512).unwrap();child.reserve(128).unwrap();child.charge(47,&c).unwrap();
+        c.store(true,Ordering::Release);
+        assert!(observe_video_scope(&mut outer,&child,512,&c).is_err());
+        assert_eq!(outer.work,47);assert_eq!(outer.live_bytes,512);assert_eq!(outer.peak_bytes,640);
+    }
 
     fn ebml(id:&[u8],body:&[u8])->Vec<u8>{
         let length=body.len()as u64;

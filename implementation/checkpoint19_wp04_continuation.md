@@ -3467,3 +3467,17 @@ coincident unrelated faces never weld. Boundaries are retained without
 caps, each triangle retains the original face/subcell evidence ordinal,
 and equipment regions reopen through the real native isolation path.
 This is a consumable partial region, not fabricated complete anatomy.
+
+### Materialize only the requested original pixels for native phase acquisition
+
+The actual packet timed E04 decoder now retains only the admitted
+phase pixel window. It still verifies the complete displayed source
+clock, including phase landmarks outside that window, and hashes
+the original bytes. Independent QuickTime PNG packets outside the
+window do not enter the pixel decoder. Interdependent VP8 still
+decodes actual references under its existing work cap; outside-window
+frames are not converted or retained as RGBA. Decoder/index work
+already consumed remains charged on cancellation. Future source uses
+an actual PNG-track movie and validates a later terminal key without
+materializing that picture. This is not network-range acquisition of
+arbitrary codecs or an empirical training pass.

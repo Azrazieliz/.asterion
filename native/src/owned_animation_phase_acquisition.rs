@@ -46,7 +46,10 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
     let channels=positive(&p["channels"])?;
     if !matches!(channels,3|4)||expected%stride!=0{return Err("E_SHAPE: owned source codec phase window topology".into());}
     let decoded_count=positive(&decoded["native"]["frameCount"])?;
-    if decoded["frames"]["shape"]!=json!([1,4,decoded_count,h,w])||decoded["native"]["width"]!=w||decoded["native"]["height"]!=h{
+    let kept=&decoded["native"]["retainedPixelWindow"];
+    let (retained_first,retained_count)=if kept.is_null(){(0,decoded_count)}
+        else{(integer(&kept["start"])?,positive(&kept["count"])?)};
+    if decoded["frames"]["shape"]!=json!([1,4,retained_count,h,w])||decoded["native"]["width"]!=w||decoded["native"]["height"]!=h{
         return Err("E_SHAPE: actual source capture must agree with the enrolled codec canvas and complete window".into());
     }
     let declared=alignment["mime"].as_str().ok_or("E_TYPE: actual authorized capture MIME")?;
@@ -76,8 +79,14 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
             return Err("E_CLOCK: variable, missing or different source presentation samples cannot enter a fixed latent phase lattice".into());
         }
     }
+    if retained_first.checked_add(retained_count).is_none_or(|end|end>decoded_count){
+        return Err("E_CLOCK: actual retained pixels exceed their original presentation lattice".into());
+    }
+    let local_first=begin.checked_sub(retained_first)
+        .filter(|start|start.checked_add(expected).is_some_and(|end|end<=retained_count))
+        .ok_or("E_CLOCK: owned phase decode did not retain its admitted source window")?;
     let area=count(w,h)?;let frame_band=count(expected,area)?;
-    let decoded_extent=count(count(4,decoded_count)?,area)?;
+    let decoded_extent=count(count(4,retained_count)?,area)?;
     let values=decoded["frames"]["values"].as_array().filter(|v|v.len()==decoded_extent)
         .ok_or("E_SHAPE: complete decoded phase capture tensor")?;
     let extent=count(channels,frame_band)?;
@@ -85,7 +94,7 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
     let mut retained=Vec::new();retained.try_reserve_exact(extent)?;
     let mut varies=false;
     for channel in 0..channels{
-        let start=count(channel*decoded_count+begin,area)?;
+        let start=count(channel*retained_count+local_first,area)?;
         for chunk in values[start..start+frame_band].chunks(1024){
             b.charge(tariff(chunk.len(),4)?,c)?;
             retained.extend_from_slice(chunk);
@@ -107,7 +116,7 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
             "startFrame":begin,"endFrameInclusive":last,"phaseZeroFrame":zero,"terminalFrame":terminal,
             "startTime":source_positions[begin],"endTime":source_positions[last],"cadence":alignment["cadence"],
             "track":decoded["native"]["source"]["track"],"container":container,
-            "actualPacketClock":true,"temporalPixelsVary":varies,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
+            "actualPacketClock":true,"materializedSourcePixelFrames":retained_count,"temporalPixelsVary":varies,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
     result["media"]["values"]=Value::Array(retained);
     Ok(result)
 }

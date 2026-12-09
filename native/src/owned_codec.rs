@@ -1387,6 +1387,31 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 mod wp04_glb_source_tests {
     use super::*;
     #[test]
+    fn phase_decoder_projects_only_selected_original_movie_pixels_but_observes_later_exact_keys(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<26);
+        let t=|n,d|json!({"numerator":n,"denominator":d});
+        let frames=vec![vec![0,0,0,255],vec![32,0,0,255],vec![200,0,0,255],vec![255,0,0,255]];
+        let bytes=movie(&frames,1,1,&json!([t(1,4),t(1,4),t(1,4),t(1,4)]),&mut b,&c).unwrap();
+        let mut program=json!({"schema":"asterion.codec/1","format":"video","maximumFrames":8,"maximumPixels":2,
+            "maximumFramePixels":1,"maximumEncodedFrameBytes":4096,"maximumMetadataBytes":1<<20});
+        let mut input=json!({"bytes":{"nativeBytes":bytes},"alignment":{"mime":"video/quicktime","startFrame":1,
+            "phaseZeroFrame":1,"terminalFrame":3,"periodFrames":2,"cadence":t(1,4),"phaseZeroTime":t(1,4),
+            "terminalTime":t(3,4)}});
+        // A full decode has four actual pixels and must not silently
+        // reinterpret this allowance as two pixels.
+        assert!(decode(&program,&input,&mut b,&c).is_err());
+        program["phaseAcquisition"]=json!({"width":1,"height":1,"windowFrames":2,"codecFactor":1,"channels":3});
+        let admitted=decode(&program,&input,&mut b,&c).unwrap();
+        let first=admitted["media"]["values"][0].as_f64().unwrap();
+        let second=admitted["media"]["values"][1].as_f64().unwrap();
+        assert!((first-(32./127.5-1.)).abs()<1e-6&&(second-(200./127.5-1.)).abs()<1e-6);
+        assert_eq!(admitted["observation"]["materializedSourcePixelFrames"],2);
+        assert_eq!(admitted["observation"]["terminalFrame"],3);
+        assert_eq!(admitted["observation"]["endTime"],t(1,2));
+        input["alignment"]["terminalTime"]=t(5,8);
+        assert!(decode(&program,&input,&mut b,&c).is_err());
+    }
+    #[test]
     fn conventional_reader_reopens_the_actually_isolated_modern_rig_and_morph(){
         let cancel=AtomicBool::new(false);
         let mut budget=Budget::new(1<<24,1<<23);
