@@ -34,29 +34,48 @@ def read_functions():
     handle,selected=V("handle"),V("selected")
     row=V("result")
     reply=V("read")
-    source=G(row,"/payload/native")
+    source=G(row,"/value")
     def query(**fields):
-        return {"op":"native.query","request":scoped_request(handle,kind=C("objects"),limit=C(32),**fields)}
-    predicate=C({"op":"eq","left":{"path":"/type"},"right":{"literal":"owned:E01-construction"}})
-    admitted=Filter(G(reply,"/records"),_eligible(V("item")))
+        return {"op":"native.query","request":scoped_request(handle,kind=C("objects"),limit=C(4),**fields)}
+    predicate=C({"op":"and","terms":[
+        {"op":"eq","left":{"path":"/type"},"right":{"literal":"owned:E01-construction"}},
+        {"op":"eq","left":{"path":"/payload/native/nativeConstruction/schema"},"right":{"literal":"asterion.analytic-drawing-state/1"}}]})
+    admitted=Map(Filter(G(reply,"/records"),_eligible(V("item"))),R(id=G(V("item"),"/id")))
+    pinned=Both(Q("eq",G(reply,"/namespace"),G(handle,"/namespace")),Q("eq",G(reply,"/revision"),G(handle,"/revision")))
     page=L([("read",query(operation=C("scan"),cursor=V("cursor"),filter=predicate)),
-            ("matches",Concat(V("previous"),admitted))],
+            ("matches",Require(pinned,Concat(V("previous"),admitted),"actual original editable drawing discovery scope"))],
         T(Q("ge",Len(V("matches")),C(2)),R(records=V("matches"),complete=C(False)),
             T(G(reply,"/complete"),R(records=V("matches"),complete=C(True),namespace=G(reply,"/namespace"),
                     revision=G(reply,"/revision")),
                 Require(Q("gt",V("remaining"),C(1)),Call("vector.scan",handle,G(reply,"/next"),V("matches"),
                     Z("sub",V("remaining"),C(1))),"bounded-planar-source-discovery-needs-an-exact-drawing-object"))))
+    native_path=C("/payload/native")
+    proof=V("proof")
+    offer=L([("proof",{"op":"native.invoke","request":scoped_request(handle,operation=C(SOURCE_OPERATION),
+        expectedProfile=C("E01"),expectedRequiredContract=C(source_contract()),inputs=R(object=selected))})],
+        Require(Both(Q("eq",G(proof,"/namespace"),G(handle,"/namespace")),Q("eq",G(proof,"/revision"),G(handle,"/revision")),
+            Q("eq",G(proof,"/result/selection/object"),selected),Q("eq",G(proof,"/result/selection/nativePath"),native_path),
+            G(proof,"/result/selection/requiredQueryAuthority")),C(True),"exact signed E01 retained vector source offer"))
     read=L([
-        ("read",T(Q("eq",selected,C(None)),Call("vector.scan",handle,C(None),C([]),C(16)),
-            query(operation=C("get"),id=selected))),
-        ("eligible",Filter(G(reply,"/records"),_eligible(V("item")))),
-        ("result",At(Require(Both(G(reply,"/complete"),Q("eq",Len(V("eligible")),C(1)),
-            Q("eq",G(reply,"/namespace",C(None)),G(handle,"/namespace")),
-            Q("eq",G(reply,"/revision",C(None)),G(handle,"/revision"))),V("eligible"),
-            "one-exact-authorized-editable-E01-construction-is-required"),C(0))),
-    ],R(source=source,pin=R(namespace=G(reply,"/namespace"),revision=G(reply,"/revision"),object=G(row,"/id"),
+        ("scope",Require(Both(Q("eq",G(handle,"/operation"),C(SOURCE_OPERATION)),Q("gt",Len(G(handle,"/lease")),C(0)),
+            Q("ne",G(handle,"/revision"),C("self")),Q("ge",G(handle,"/lease_epoch"),C(0)),Q("ge",G(handle,"/generation"),C(0))),
+            C(True),"same exact signed editable artwork query and invoke grant")),
+        ("selected",T(Q("in",selected,C([None,""])),L([
+            ("found",Call("vector.scan",handle,C(None),C([]),C(16))),
+        ],G(At(Require(Both(G(V("found"),"/complete"),Q("eq",Len(G(V("found"),"/records")),C(1))),
+            G(V("found"),"/records"),"choose one saved editable artwork"),C(0)),"/id")),selected)),
+        ("offer",Call("vector.verify-offer",handle,selected)),
+        ("read",query(operation=C("get"),id=selected,pointer=native_path)),
+        ("result",At(Require(Both(pinned,G(reply,"/complete"),Q("eq",Len(G(reply,"/records")),C(1))),
+            G(reply,"/records"),"one exact authorized editable native path tree"),C(0))),
+        ("applicable",Require(Both(G(row,"/present"),Q("eq",G(row,"/pointer"),native_path),Q("eq",G(row,"/id"),selected),
+            Q("eq",G(source,"/nativeConstruction/schema",C(None)),C("asterion.analytic-drawing-state/1")),
+            Q("eq",Len(G(source,"/parts",C([]))),C(0)),Q("gt",Len(G(source,"/layers",C([]))),C(0))),
+            C(True),"actual authored planar paths, not the provider's other construction or evidence records")),
+    ],R(source=source,pin=R(namespace=G(reply,"/namespace"),revision=G(reply,"/revision"),object=selected,
             sourceDigest={"op":"digest","domain":"E01-direct-planar-source/v1","value":source})))
     return {"vector.scan":{"parameters":["handle","cursor","previous","remaining"],"body":page},
+        "vector.verify-offer":{"parameters":["handle","selected"],"body":offer},
         "vector.read":{"parameters":["handle","selected"],"body":read}}
 
 

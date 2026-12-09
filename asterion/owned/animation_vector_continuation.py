@@ -83,6 +83,7 @@ def vector_task_program(namespace,plan,operations):
         layer=G(V("item"),"/layer"),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
         correspondenceDigest=G(V("item"),"/correspondenceDigest")))
     define("live",["state","captured"],L([
+        ("offer",Call("vector.verify-offer",handle,G(pin,"/object"))),
         ("renew",scene_renew),
         ("actual",Require(Both(G(V("renew"),"/complete"),Q("eq",Len(G(V("renew"),"/records")),C(1)),
             Q("eq",G(V("renew"),"/namespace"),G(pin,"/namespace")),Q("eq",G(V("renew"),"/revision"),G(pin,"/revision")),

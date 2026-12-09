@@ -417,7 +417,7 @@ class ExecutableNativeConstructor:
                             ugoiraClock=plan["ugoira_clock"])
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
                         if extent[0]>=2:
-                            from .animation_vector_native import ROLE as vector_source_role, source_contract as vector_source_contract, vector_controls, vector_defaults
+                            from .animation_vector_native import ROLE as vector_source_role,SOURCE_OPERATION as vector_source_export,source_contract as vector_source_contract,vector_controls,vector_defaults
                             vector_kernel=prefix+"render-native-vector-timeline"
                             vector_operation="produce/planar-vector/"+label
                             vector_parameters=vector_controls(profile["duration"],artwork["numerics"]["maximumDisplacement"])
@@ -442,7 +442,8 @@ class ExecutableNativeConstructor:
                                 "actionLabels":{"produce":"Animate vector layers"},"inputSlots":[],"hideInstruction":True,
                                 "nativeVectorPrevious":True,
                                 "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
-                                    "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True,
+                                    "requiredContract":vector_source_contract(),"requiredProfile":"E01","operation":vector_source_export,
+                                    "requiresQuery":True,"multiple":False,"required":True,
                                     "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
                                     {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                                      "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False}],
@@ -535,7 +536,8 @@ class ExecutableNativeConstructor:
                                         "mode":"creative","continuationProtocol":"asterion.continuation/1"}},
                                     "actionLabels":{"produce":"Start recoverable vector animation"},"inputSlots":[],"hideInstruction":True,
                                     "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
-                                        "requiredContract":vector_source_contract(),"requiresQuery":True,"multiple":False,"required":True,
+                                        "requiredContract":vector_source_contract(),"requiredProfile":"E01","operation":vector_source_export,
+                                    "requiresQuery":True,"multiple":False,"required":True,
                                         "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
                                         {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                                          "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False}],
