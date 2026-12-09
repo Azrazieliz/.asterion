@@ -162,6 +162,8 @@ class FullProductValidation:
                 wp04_g02_geometry=validate_g02_geometry_request(request,frozen,task["truth"])
                 from .wp04_g13_learned_qualification import validate_g13_learned_request
                 wp04_g13_learned=validate_g13_learned_request(request,frozen,task["truth"])
+                from .wp04_g06_mechanics_qualification import validate_g06_mechanics_request
+                wp04_g06_mechanics=validate_g06_mechanics_request(request,frozen,task["truth"])
                 wp04_equipment = validate_equipment_request(request, frozen,
                     expected_binding=isinstance(task.get("truth"),dict) and "wp04EquipmentViews" in task["truth"])
                 equipment_edit=request.get("wp04EquipmentEdit")
@@ -218,6 +220,9 @@ class FullProductValidation:
                             if side=="candidate" and wp04_g13_learned is not None:
                                 from .wp04_g13_learned_observation import g13_frame_projection
                                 projector=g13_frame_projection(wp04_g13_learned,budget)
+                            if side=="candidate" and wp04_g06_mechanics is not None:
+                                from .wp04_g06_mechanics_qualification import wp04_g06_projection
+                                projector=wp04_g06_projection(wp04_g06_mechanics,budget)
                             decoded = lifetime.enter_context(observe_outputs(result, reader_requests, budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector))
                             if side == "candidate" and wp04_scenario is not None:
@@ -249,6 +254,14 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(measured)
                                 decoded.records[learned_output]=measured
+                            if side=="candidate" and wp04_g06_mechanics is not None:
+                                from .wp04_g06_mechanics_qualification import OUTPUT as mechanics_output,observe_g06_mechanics
+                                if mechanics_output in decoded.records or session.primary!="producer":
+                                    fail("invalid_observation","Actual conventional artifact cannot substitute the independent G06 mechanics observer")
+                                measured=observe_g06_mechanics(result.native_state,decoded.records,wp04_g06_mechanics,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(measured)
+                                decoded.records[mechanics_output]=measured
                             if side == "candidate" and wp04_equipment:
                                 observer_key = "wp04-d29-equipment-observation"
                                 if observer_key in decoded.records:
@@ -282,6 +295,7 @@ class FullProductValidation:
                         if request.get("wp04Qualification") is not None:
                             from .wp04_g02_geometry_qualification import SCHEMA as G02_BODY,g02_geometry_measurement_input
                             from .wp04_g13_learned_qualification import SCHEMA as G13_LEARNED,g13_learned_measurement_input
+                            from .wp04_g06_mechanics_qualification import SCHEMA as G06_MECHANICS,g06_mechanics_measurement_input
                             from .wp04_d01_qualification import SCHEMA as D01,d01_measurement_input
                             from .wp04_d05_qualification import SCHEMA as D05,d05_measurement_input
                             from .wp04_d08_qualification import SCHEMA as D08,d08_measurement_input
@@ -292,9 +306,9 @@ class FullProductValidation:
                             from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {G02_BODY,G13_LEARNED,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {G02_BODY,G13_LEARNED,G06_MECHANICS,D01,D05,D08,D10,D19,D23,D24,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={G02_BODY:g02_geometry_measurement_input,G13_LEARNED:g13_learned_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={G02_BODY:g02_geometry_measurement_input,G13_LEARNED:g13_learned_measurement_input,G06_MECHANICS:g06_mechanics_measurement_input,D01:d01_measurement_input,D05:d05_measurement_input,D08:d08_measurement_input,D10:d10_measurement_input,D19:d19_measurement_input,D23:d23_measurement_input,D24:d24_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:

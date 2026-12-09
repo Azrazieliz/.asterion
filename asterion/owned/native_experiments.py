@@ -626,6 +626,13 @@ class NativeExperimentSession:
                                 result,observation=run_durable(self,role,request,step["controller"],deadline,owner)
                             else:
                                 result,observation=bind_edited_plate(self,role,request,deadline,owner)
+                    elif kind == "g06Task":
+                        from .wp04_g06_native_task import run_g06
+                        if (set(step)!={"id","kind","file","recipe","artifacts"} or role!=self.primary
+                                or fixed!={role} or expected_error is not None or scope is not None
+                                or not isinstance(step["artifacts"],list)):
+                            fail("invalid_experiment", "G06 mechanics must remain in its exact signed native spatial task")
+                        result,observation=run_g06(self,role,step["recipe"],deadline,owner)
                     elif kind == "g13LearnedClosure":
                         from .wp04_g13_learned_closure import observe_owned_learned
                         if (set(step)!={"id","kind","file","operation","bindings","source","maximumInputBytes"}
@@ -808,6 +815,13 @@ class NativeExperimentSession:
                     identity = export["id"]
                     if identity in artifacts or not isinstance(identity, str) or not identity:
                         fail("invalid_artifact", "Trial export must select a unique actual native artifact identity")
+                    if export.get("kind")=="g06-task-codec":
+                        from .wp04_g06_native_task import capture_g06
+                        if kind!="g06Task":
+                            fail("invalid_artifact","Only an actual authenticated G06 task can supply its retained artifact")
+                        artifacts[identity]=capture_g06(self,role,result,handle,export,step["recipe"],deadline)
+                        owner.claim(artifacts)
+                        continue
                     if export.get("kind")=="d24-task-codec":
                         from .wp04_d24_task_runner import capture_durable
                         if kind!="d24Task" or scope!="asterion.d24-native-flat-experiment/1":

@@ -253,3 +253,70 @@ def test_future_ordinary_g06_spatial_journal_mechanics_and_actual_playback(varia
                 # Collision-safe native solving may replace the free path with
                 # an admissible contact response. It must be proved, not claimed.
                 assert _swept(negative["check"],case["sweptPolicy"],budget)["actualCheckedFacetIntervals"]>=1
+
+
+@pytest.mark.parametrize("variant",["SWEEP","WET"])
+def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
+    from asterion.owned.conventional_observation import observe_outputs
+    from asterion.owned.contracts import NativeHandle, Offer
+    from asterion.owned.experiment_authority import ExperimentCapability
+    from asterion.owned.full_product_validation import ObservedProduct
+    from asterion.owned.native_backend import SessionBackend
+    from asterion.owned.native_experiments import ExperimentFile, ExperimentGrant, NativeExperimentSession
+    from asterion.owned.wp04_g06_mechanics_qualification import (
+        OUTPUT, compile_g06_mechanics_qualification,g06_mechanics_measurement_input,observe_g06_mechanics,
+        seal_g06_mechanics_task,validate_g06_mechanics_request,wp04_g06_projection,
+    )
+    from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
+
+    path=os.environ.get("ASTERION_WP04_G06_PLAN_"+variant+"_CASE")
+    if not path:
+        raise OwnedFault("unacquired_acceptance_case","Enroll ordinary E04, actual scoped host journal capabilities and signed G06 operative instruments.")
+    case=json.loads(Path(path).read_text(encoding="utf-8"))
+    grants=frozenset(case.get("phaseGrants",()))
+    if (case.get("schema")!="asterion.wp04.g06-native-enrolled-product/1"
+            or not {"product_execution","independent_evaluation"}<=grants
+            or case["recipe"]["binding"]["kind"]!=variant.lower()):
+        raise OwnedFault("execution_not_authorized","G06 uses the actual later authorized signed procedure and original task recipe.")
+    library=NativeLibrary(case["nativeLibrary"])
+    budget=Budget(**case["observationBudget"])
+    compiled=compile_g06_mechanics_qualification(**case["recipe"])
+    evaluator=case["instrumentFile"]
+    producer=case["producer"]
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-g06-enrolled-") as folder, library.open(
+            evaluator["path"],**{**evaluator["openOptions"],"revision":evaluator["revision"]}) as inspection:
+        root=Path(folder)
+        capabilities={}
+        for identity,row in case["hostCapabilities"].items():
+            bindings={**row["bindings"]}
+            # Fixture configuration declares only a journal leaf, not arbitrary
+            # externally writable paths. Same signed controller IDs resolve to
+            # distinct disposable journals selected by the admitted host.
+            journal=bindings["/journal"]
+            assert isinstance(journal,str) and Path(journal).name==journal and journal not in ("",".","..")
+            bindings["/journal"]=str(root/journal)
+            capabilities[identity]=ExperimentCapability(row["method"],row["operation"],bindings,row["maximum_calls"])
+        file=ExperimentFile(Path(producer["path"]),producer["namespace"],producer["revision"],"E04",producer["options"],
+            writable_root=root,operation_capabilities=capabilities)
+        backend=SessionBackend(inspection,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])
+        offers=tuple(Offer(**{**row,"input_roles":tuple(row["input_roles"]),"output_roles":tuple(row["output_roles"]),
+                             "effects":frozenset(row.get("effects",()))}) for row in evaluator["offers"])
+        handle=NativeHandle(**evaluator["profileHandle"])
+        context=backend.context(pins={evaluator["namespace"]:evaluator["revision"]},handles=(handle,),offers=offers,grants=grants,budget=budget)
+        instruments=bind_wp04_instruments(compiled,context,handle,path=evaluator["path"],trust=evaluator["openOptions"],
+            candidates={(file.namespace,file.revision)},budget=budget,read_bytes=evaluator["independentReadBytes"])
+        row,task=seal_g06_mechanics_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
+        request=task["request"]
+        protected=validate_g06_mechanics_request(request,row,task["truth"])
+        capture=root/"conventional"
+        capture.mkdir()
+        with NativeExperimentSession(library,{"producer":file},primary="producer",grant=ExperimentGrant(**case["experimentGrant"]),
+                                     budget=budget,phase_grants=grants,capture_root=capture) as runner:
+            with runner.run(request["experiments"]["candidate"]) as native, observe_outputs(native,request["outputObservations"]["candidate"],
+                    budget,scratch_root=root,frame_projection=wp04_g06_projection(protected,budget)) as conventional:
+                measured=observe_g06_mechanics(native.native_state,conventional.records,protected,budget)
+                product=ObservedProduct(native.profile,native.native_state,native.outputs,native.receipts,{OUTPUT:measured})
+                scoped,observed=g06_mechanics_measurement_input(task,row,product)
+                for metric in row["instruments"].values():
+                    outcome=instruments[metric["identity"]].measure(scoped,None,observed,budget)
+                    assert outcome["verdict"]=="true" and outcome["receipt"]
