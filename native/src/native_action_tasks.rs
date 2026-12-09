@@ -199,7 +199,8 @@ impl NativeSession{
                 if slot["nativeVectorResultChoice"]==true{self.vector_result_options(slot,b,cancel.clone())?;}
             }
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
-                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
+                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],
+                "hideInstruction":payload["hideInstruction"]==true,"inputDefaults":defaults,
                 "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,"selection":self.view_state["selected"]}});
             b.output(&value)?;return Ok(value);
         }
