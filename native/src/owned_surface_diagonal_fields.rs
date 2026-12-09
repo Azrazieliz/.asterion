@@ -144,6 +144,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
     let mut rotating_groups=0usize;
     let mut cone_domains=0usize;
     let mut cone_groups=0usize;
+    let mut shared_cone_domains=0usize;
+    let mut shared_cone_groups=0usize;
     let native=array(&component["vertices"])?;let actual=array(&decoded["vertices"])?;
     for record in records{
         b.charge(24,c)?;
@@ -195,21 +197,30 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         curve_spans=curve_spans.checked_add(spans).ok_or("E_LIMIT: actual decoded diagonal morph spans")?;
         step_holds=step_holds.checked_add(holds).ok_or("E_LIMIT: actual decoded diagonal morph holds")?;
         morph_cells=morph_cells.checked_add(cells).ok_or("E_LIMIT: actual decoded diagonal morph cells")?;
-        let rotating=&record["dominantRelativeRotationSkin"];
-        let cone=&record["principalAxisRelativeRotationSkin"];
-        let valid_rotation=(rotating==true&&cone.is_null())||(cone==true&&rotating.is_null());
-        let no_rotation=rotating.is_null()&&cone.is_null();
-        if valid_rotation&&record["relativeAffineLinearSkin"].is_null()&&record["commonAffineLinearSkin"].is_null(){
-            let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for rotating diagonal skin proof")?;
-            let (groups,dominant)=diagonal_skin::reopen_rotating(native,glb,decoded,quad,track,authority,b,c)?;
-            if dominant!=(rotating==true){return Err("E_EXPORT: actual relative rotation certificate class changed after reopening".into());}
-            if dominant{
-                rotating_domains=rotating_domains.checked_add(1).ok_or("E_LIMIT: decoded rotating diagonal domains")?;
-                rotating_groups=rotating_groups.checked_add(groups).ok_or("E_LIMIT: decoded rotating diagonal groups")?;
-            }else{
-                cone_domains=cone_domains.checked_add(1).ok_or("E_LIMIT: decoded rotation cone diagonal domains")?;
-                cone_groups=cone_groups.checked_add(groups).ok_or("E_LIMIT: decoded rotation cone diagonal groups")?;
+        use diagonal_skin::RotationWitness;
+        let mut witness=None;
+        for kind in [RotationWitness::Dominant,RotationWitness::PrincipalCone,RotationWitness::SharedCone]{
+            let field=&record[kind.field()];
+            if field.is_null(){continue;}
+            if field!=true||witness.replace(kind).is_some(){
+                return Err("E_BINDING: invalid retained diagonal rotation witness".into());
             }
+        }
+        let no_rotation=witness.is_none();
+        if let Some(expected)=witness{
+            if !record["relativeAffineLinearSkin"].is_null()||!record["commonAffineLinearSkin"].is_null(){
+                return Err("E_BINDING: competing retained diagonal skin authority".into());
+            }
+            let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for rotating diagonal skin proof")?;
+            let (groups,observed)=diagonal_skin::reopen_rotating(native,glb,decoded,quad,track,authority,b,c)?;
+            if observed!=expected{return Err("E_EXPORT: actual relative rotation certificate class changed after reopening".into());}
+            let (domain_count,group_count)=match observed{
+                RotationWitness::Dominant=>(&mut rotating_domains,&mut rotating_groups),
+                RotationWitness::PrincipalCone=>(&mut cone_domains,&mut cone_groups),
+                RotationWitness::SharedCone=>(&mut shared_cone_domains,&mut shared_cone_groups),
+            };
+            *domain_count=domain_count.checked_add(1).ok_or("E_LIMIT: decoded rotating diagonal domains")?;
+            *group_count=group_count.checked_add(groups).ok_or("E_LIMIT: decoded rotating diagonal groups")?;
         }else if record["relativeAffineLinearSkin"]==true&&record["commonAffineLinearSkin"].is_null()&&no_rotation{
             let (native,glb)=scene.ok_or("E_BINDING: independent active scene required for relative diagonal skin proof")?;
             let spans=diagonal_skin::reopen_relative(native,glb,decoded,quad,track,authority,b,c)?;
@@ -250,7 +261,8 @@ pub(super) fn observe(envelope:&Value,component:&Value,decoded:&Value,requiremen
         "actualDecodedRelativeSkinAndDirectionMorphDomains":verified_direction_morph_domains,
         "actualDecodedDominantRelativeRotationDomains":rotating_domains,"actualDecodedDominantRelativeRotationGroups":rotating_groups,
         "actualDecodedPrincipalAxisRelativeRotationDomains":cone_domains,"actualDecodedPrincipalAxisRelativeRotationGroups":cone_groups,
-        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance or a shared positive-cosine cone"}),domains))
+        "actualDecodedSharedQuaternionConeRotationDomains":shared_cone_domains,"actualDecodedSharedQuaternionConeRotationGroups":shared_cone_groups,
+        "scope":"actual bind-space morphs, common affine skin, and exact weighted affine geometry and independently bounded spatially constant directions for admitted shared-clock relative translations and morphs, plus independently rotating constant group mixtures with strict dominance or a shared positive-cosine cone, including distinct rotation axes"}),domains))
 }
 
 #[cfg(test)]
@@ -318,6 +330,26 @@ mod fixtures{
         glb["animations"][0]["channels"][0]["samples"]=json!([[0.,0.,0.,0.],[0.,0.,0.,1.],[0.,0.,6.,0.],
             [0.,0.,-6.,0.],[0.,0.,0.,1.],[0.,0.,0.,0.]]);
         assert!(cone_read(&native,&glb,&mut b).is_err());
+
+        let mut shared=cone.clone();
+        let domain=&mut shared["domains"][0];
+        domain.as_object_mut().unwrap().remove("principalAxisRelativeRotationSkin");
+        domain["sharedQuaternionConeRelativeRotationSkin"]=json!(true);
+        let shared_read=|n:&Value,g:&Value,b:&mut Budget|observe(&shared,&part,&decoded,&requirements,None,Some((n,g)),&[],&[],b,&c);
+        // Different authored x and y quaternion tangent directions create
+        // varying non-principal angular motion inside the shared cone.
+        native["timeline"]["channels"][0]["samples"]=json!([[[0.,0.,0.,0.],[0.,0.,0.,1.],[0.25,0.,0.,0.]],
+            [[0.,-0.25,0.,0.],[0.,0.,0.,1.],[0.,0.,0.,0.]]]);
+        glb["animations"][0]["channels"][0]["samples"]=json!([[0.,0.,0.,0.],[0.,0.,0.,1.],[0.25,0.,0.,0.],
+            [0.,-0.25,0.,0.],[0.,0.,0.,1.],[0.,0.,0.,0.]]);
+        assert_eq!(shared_read(&native,&glb,&mut b).unwrap().0["actualDecodedSharedQuaternionConeRotationGroups"],2);
+        // Same benign retained keys, no quaternion zero, but dot-based
+        // relative cosine becomes negative inside the actual cubic span.
+        native["timeline"]["channels"][0]["samples"][0][2][0]=json!(6.);
+        native["timeline"]["channels"][0]["samples"][1][0][1]=json!(-6.);
+        glb["animations"][0]["channels"][0]["samples"][2][0]=json!(6.);
+        glb["animations"][0]["channels"][0]["samples"][3][1]=json!(-6.);
+        assert!(shared_read(&native,&glb,&mut b).is_err());
     }
     #[test]
     fn actual_affine_morph_diagonal_observation_rejects_replaced_and_nonaffine_deltas(){

@@ -4,7 +4,7 @@
 //! For any x, a dominant rotation group with weight d>1/2 gives
 //! |(sum w_i R_i)x| >= (2d-1)|x|, independently of axis, angle, or phase.
 //! No sampled rotation matrix or rounded comparison establishes this bound.
-use super::{BTreeMap,BTreeSet,Joint,Palette,Rig,Track,control,cubic,exact,finite,rows};
+use super::{BTreeMap,BTreeSet,Joint,Palette,Rig,RotationWitness,Track,control,cubic,exact,finite,rows};
 use crate::{native_geometry::{exact_affine_enclosure,orientation_3d},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::Value;
 use std::{cmp::Ordering,sync::atomic::AtomicBool};
@@ -96,8 +96,58 @@ fn open_rotation_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<(
     Ok(())
 }
 
+/// Arbitrary relative axes are safe when all rotations differ by less
+/// than 90 degrees from one common rotation R0. Then sym(R0^T R_i)
+/// is positive definite, as is any convex combination. Stay in a
+/// quaternion lobe by proving the exact cone inequality
+/// 2(q·q0)^2 > ||q||^2 ||q0||^2 across every complete authored span.
+fn shared_quaternion_cone(groups:&[Joint<'_>],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    const ZERO:Range=Range{low:0.,high:0.,defined:true};
+    let reference=groups.first().ok_or("E_INVARIANT: actual shared quaternion cone reference")?
+        .rotation.map(Range::exact);
+    let dot=|a:[Range;4],z:[Range;4]|a.into_iter().zip(z).fold(ZERO,|sum,(a,z)|sum.add(a.mul(z)));
+    let norm=dot(reference,reference);
+    let bilinear=|a:[Range;4],z:[Range;4]|{
+        dot(a,reference).mul(dot(z,reference)).mul(Range::exact(2.)).sub(dot(a,z).mul(norm))
+    };
+    let at_key=|q|->Result<()>{
+        let r:Range=bilinear(q,q);
+        if r.defined&&r.low>0.{Ok(())}
+        else{Err("E_UNIDENTIFIED: actual rotation leaves the common quaternion cone at a key".into())}
+    };
+    const CHOOSE3:[f64;4]=[1.,3.,3.,1.];
+    const CHOOSE6:[f64;7]=[1.,6.,15.,20.,15.,6.,1.];
+    for joint in groups{
+        b.charge(96,c)?;
+        at_key(joint.rotation.map(Range::exact))?;
+        let Some(track)=&joint.rotation_path else{continue;};
+        let slot=track.value_slot();let mut a=control::<4>(track,0,slot)?;
+        for k in 0..track.clock.len(){
+            b.charge(96,c)?;
+            at_key(a)?;
+            if k+1==track.clock.len(){break;}
+            let z=control::<4>(track,k+1,slot)?;
+            if track.mode=="CUBICSPLINE"{
+                let q=cubic(track,k,a,z)?;
+                let mut m=[ZERO;7];
+                for i in 0..4{for j in 0..4{
+                    b.charge(128,c)?;
+                    let coefficient=Range::exact(CHOOSE3[i]*CHOOSE3[j]).div(Range::exact(CHOOSE6[i+j]));
+                    m[i+j]=m[i+j].add(bilinear(q[i],q[j]).mul(coefficient));
+                }}
+                super::super::morph_path::prove_positive_scalar(m,6,b,c)?;
+            }
+            // Shortest-arc LINEAR uses same-lobe unit representatives:
+            // their dot is positive inside the open 45-degree S^3 cone.
+            // Positive blends preserve that convex cone; STEP uses keys.
+            a=z;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,track:Option<&Track<'_>>,authority:&Value,
-    b:&mut Budget,c:&AtomicBool)->Result<(usize,bool)>{
+    b:&mut Budget,c:&AtomicBool)->Result<(usize,RotationWitness)>{
     let mut support=BTreeSet::new();
     for row in palette{
         b.reserve(u64::try_from(row.len())?.checked_mul(768).ok_or("E_LIMIT: rotating diagonal support and group workspace")?)?;
@@ -163,7 +213,16 @@ pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,tr
             Ok(())
         })?;
     }
-    if !dominant{open_rotation_cone(&groups,b,c)?;}
+    let witness=if dominant{RotationWitness::Dominant}else{
+        match open_rotation_cone(&groups,b,c){
+            Ok(())=>RotationWitness::PrincipalCone,
+            Err(error)if error.to_string().starts_with("E_UNIDENTIFIED:")=>{
+                shared_quaternion_cone(&groups,b,c)?;
+                RotationWitness::SharedCone
+            },
+            Err(error)=>return Err(error),
+        }
+    };
 
     let targets=part.get("morphTargets").or_else(||part.get("morph_targets")).filter(|v|!v.is_null())
         .map(rows).transpose()?.unwrap_or(&[]);
@@ -173,5 +232,5 @@ pub(super) fn certify(rig:Rig<'_>,part:&Value,quad:[usize;4],palette:&Palette,tr
     // after that field at every t; direction morphs still need their own
     // noncancellation proof before applying the common transform.
     super::shading::certify(part,quad,targets,default,track,authority,b,c)?;
-    Ok((groups.len(),dominant))
+    Ok((groups.len(),witness))
 }

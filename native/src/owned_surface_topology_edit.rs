@@ -318,9 +318,7 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
         if !posed_authority.is_null(){record["finiteMorphAuthority"]=posed_authority.clone();}
         if common_skin{record["commonAffineLinearSkin"]=json!(true);}
         if relative_skin.is_some(){record["relativeAffineLinearSkin"]=json!(true);}
-        if let Some((_,dominant))=rotating_skin{
-            record[if dominant{"dominantRelativeRotationSkin"}else{"principalAxisRelativeRotationSkin"}]=json!(true);
-        }
+        if let Some((_,witness))=rotating_skin{record[witness.field()]=json!(true);}
         let material_triangle=|ids:[usize;3]|->Result<[[f64;3];3]>{
             let mut out=[[0.;3];3];for (i,id) in ids.into_iter().enumerate(){
                 out[i]=geometry[quad.iter().position(|&v|v==id).ok_or("E_INVARIANT: actual diagonal corner")?];
@@ -390,8 +388,9 @@ pub(super) fn flip(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,
             "finiteNondegenerateBindSpaceMorphPoses":certified_poses,
             "commonAffineLinearSkinVerified":common_skin,
             "relativeAffineLinearSkinContinuousSpans":relative_skin,
-            "dominantRelativeRotationGroupsVerified":rotating_skin.filter(|(_,d)|*d).map(|(n,_)|n),
-            "principalAxisRelativeRotationGroupsVerified":rotating_skin.filter(|(_,d)|!*d).map(|(n,_)|n),
+            "dominantRelativeRotationGroupsVerified":rotating_skin.filter(|(_,w)|*w==diagonal_skin::RotationWitness::Dominant).map(|(n,_)|n),
+            "principalAxisRelativeRotationGroupsVerified":rotating_skin.filter(|(_,w)|*w==diagonal_skin::RotationWitness::PrincipalCone).map(|(n,_)|n),
+            "sharedQuaternionConeRelativeRotationGroupsVerified":rotating_skin.filter(|(_,w)|*w==diagonal_skin::RotationWitness::SharedCone).map(|(n,_)|n),
             "relativeSkinAndPositionMorphComposed":relative_morph,
             "relativeSkinAndDirectionMorphVerified":relative_shading,
             "continuousBindSpaceMorphSpans":curve_spans,"protectedStepMorphHolds":step_holds,"directedBindSpaceMorphSubdivisionCells":morph_cells,
@@ -550,6 +549,11 @@ mod tests{
         let edited=flip(&rotated,&scope,&requirements,&mut isolated,&c).unwrap();
         assert_eq!(edited["topologyChanges"][0]["principalAxisRelativeRotationGroupsVerified"],2);
         assert_eq!(edited["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["principalAxisRelativeRotationSkin"],true);
+        let w=f64::from(0.98425096f32);
+        rotated["timeline"]["channels"][0]["samples"][1]=json!([0.125,0.125,0.,w]);
+        let edited=flip(&rotated,&scope,&requirements,&mut isolated,&c).unwrap();
+        assert_eq!(edited["topologyChanges"][0]["sharedQuaternionConeRelativeRotationGroupsVerified"],2);
+        assert_eq!(edited["asset"]["extras"]["asterionDiagonalFields"]["domains"][0]["sharedQuaternionConeRelativeRotationSkin"],true);
         let mut ownership=source.clone();
         ownership["components"][0]["faceOwnership"]=json!([["coat"],["body"],["other"]]);
         assert!(flip(&ownership,&scope,&requirements,&mut b,&c).is_err());
