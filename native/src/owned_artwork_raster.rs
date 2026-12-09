@@ -282,19 +282,46 @@ fn straight_material(value:Pixel)->Pixel{
     let rgb: [f64;3]=if a==0.{[-1.;3]}else{std::array::from_fn(|k|(value[k]/a).clamp(-1.,1.))};
     [rgb[0],rgb[1],rgb[2],2.*a-1.]
 }
+fn chart_owner<'f,'a>(field:&'f Field<'a>,chart:&Cell<'_>,point:Point,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<&'f Cell<'a>>>{
+    // Exclude higher layers without treating their RGB as source material.
+    Ok(field.visible_under(point,chart.layer.checked_add(1),b,c)?.map(|(owner,_)|owner)
+        .filter(|owner|owner.layer==chart.layer&&owner.region==chart.region))
+}
 fn chart_support(field:&Field<'_>,chart:Option<&Cell<'_>>,point:Point,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-    // Check actual rest-space ownership even where the target is hidden.
-    // The exclusive upper bound keeps higher original layers out of this
-    // test, while retaining all lower-depth conflict checks.
     if point.iter().any(|v|!v.is_finite())||point[0]<0.||point[1]<0.
         ||point[0]>(field.width-1)as f64||point[1]>(field.height-1)as f64{return Ok(false);}
     match chart{
-        Some(chart)=>Ok(field.visible_under(point,chart.layer.checked_add(1),b,c)?
-            .is_some_and(|(owner,_)|owner.layer==chart.layer&&owner.region==chart.region)),
+        Some(chart)=>Ok(chart_owner(field,chart,point,b,c)?.is_some()),
         // No explicit background surface exists. A canvas-space estimate may
         // cross the footprint, but every endpoint must lie outside all layers.
         None=>Ok(true),
     }
+}
+/// A same-name facet on the far side of a subpixel gap does not authorize
+/// a material chord. Prove each unit step from the original charts, within
+/// one triangle or across an exact complete common edge on the actual chord.
+/// More complicated subpixel tessellations remain unresolved by this route.
+fn chart_step(field:&Field<'_>,chart:&Cell<'_>,a:Point,z:Point,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(left)=chart_owner(field,chart,a,b,c)?else{return Ok(false);};
+    let Some(right)=chart_owner(field,chart,z,b,c)?else{return Ok(false);};
+    if std::ptr::eq(left,right)||left.points==right.points{return Ok(true);}
+    b.charge(96,c)?;
+    let mut shared=[[0.;2];3];let mut extent=0;
+    for vertex in left.points{
+        if right.points.contains(&vertex){shared[extent]=vertex;extent+=1;}
+    }
+    if extent==3{return Ok(true);}
+    if extent!=2{return Ok(false);}
+    let [u,v,_]=shared;
+    let orient=crate::native_geometry::orientation_2d;
+    let aa=orient([u,v,a],b,c)?;let zz=orient([u,v,z],b,c)?;
+    if aa==zz&&aa!=std::cmp::Ordering::Equal{return Ok(false);}
+    // If both endpoints lie on the common edge's line, membership in
+    // either nondegenerate owning triangle already bounds the edge.
+    if aa==std::cmp::Ordering::Equal&&zz==std::cmp::Ordering::Equal{return Ok(true);}
+    let uu=orient([a,z,u],b,c)?;let vv=orient([a,z,v],b,c)?;
+    Ok(uu!=vv||uu==std::cmp::Ordering::Equal)
 }
 fn isolated_lattice(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy:[usize;2],
     b:&mut Budget,c:&AtomicBool)->Result<Option<Pixel>>{
@@ -323,9 +350,10 @@ fn material_anchor(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy
         let (Some(x),Some(y))=(xy[0].checked_add_signed(delta[0]),xy[1].checked_add_signed(delta[1]))
             else{return Ok(None);};
         if x>=source.width||y>=source.height{return Ok(None);}
-        let midpoint=[x as f64-0.5*direction[0]as f64,y as f64-0.5*direction[1]as f64];
-        if !chart_support(field,chart,midpoint,b,c)?||!chart_support(field,chart,[x as f64,y as f64],b,c)?{
-            return Ok(None);
+        if let Some(chart)=chart{
+            let end=[x as f64,y as f64];
+            let start=[end[0]-direction[0]as f64,end[1]-direction[1]as f64];
+            if !chart_step(field,chart,start,end,b,c)?{return Ok(None);}
         }
         if let Some(sample)=isolated_lattice(field,source,chart,[x,y],b,c)?{return Ok(Some((r,sample)));}
     }
@@ -792,6 +820,24 @@ mod future_indexed_artwork_raster_fixtures{
         assert_eq!(bank["media"]["values"][hidden],0.75);
         assert_eq!(bank["inspection"]["sourceChartMaterialHypothesisPixels"],0);
         assert_eq!(bank["inspection"]["firstRevealedMaterial"]["separatelyConditionedLayerCandidate"],true);
+    }
+
+    #[test]
+    fn hidden_source_chord_cannot_cross_disconnected_subpixel_material(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let cell=|points|json!({"region":"same-id","layer":2,"points":points,"original":points,
+            "opacity":1.,"flow":[0.,0.],"pigment":[]});
+        let fields=json!([
+            cell([[0.,0.],[2.125,0.],[0.,4.]]),
+            cell([[2.125,0.],[2.125,4.],[0.,4.]]),
+            cell([[2.25,0.],[4.,0.],[2.25,4.]]),
+            cell([[4.,0.],[4.,4.],[2.25,4.]])
+        ]);
+        let original=Field::read(&fields,5,5,8,0.01,&mut b,&c).unwrap();
+        let chart=&original.cells[0];
+        for p in [[2.,2.],[2.5,2.],[3.,2.]]{assert!(chart_support(&original,Some(chart),p,&mut b,&c).unwrap());}
+        assert!(!chart_step(&original,chart,[2.,2.],[3.,2.],&mut b,&c).unwrap());
+        assert!(chart_step(&original,chart,[1.,2.],[2.,2.],&mut b,&c).unwrap());
     }
 
     #[test]
