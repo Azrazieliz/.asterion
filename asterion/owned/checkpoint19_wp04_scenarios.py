@@ -224,6 +224,44 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
     }
 
 
+def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None):
+    """Produce the actual sealed request consumed by FullProductValidation.
+
+    Baselines, when independently allocated, remain their own real native
+    experiment and are not given the candidate's protected truth or outputs.
+    """
+    binding = {"fixture": fixture, "stages": deepcopy(stages), "exports": deepcopy(exports),
+               "readers": deepcopy(readers), "immutable_receivers": sorted(set(immutable_receivers))}
+    compiled = compile_worked_scenario(**binding)
+    request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
+               "outputObservations": {"candidate": compiled["outputObservations"]}}
+    if baseline is not None:
+        request["experiments"]["baseline"] = deepcopy(baseline)
+        request["outputObservations"]["baseline"] = deepcopy(baseline_readers or {})
+    elif baseline_readers:
+        fail("Independent baseline readers cannot stand in for an actual baseline experiment")
+    return request
+
+
+def validate_worked_request(request, frozen):
+    """Reconstruct the required stage/reader binding from the actual sealed
+    request; do not allow a scenario label to replace the native sequence."""
+    binding = request.get("wp04Scenario")
+    if binding is None:
+        return None
+    if not isinstance(binding, dict) or set(binding) != {"fixture", "stages", "exports", "readers", "immutable_receivers"}:
+        fail("Malformed frozen WP04 worked request")
+    compiled = compile_worked_scenario(**binding)
+    fixture = compiled["fixture"]
+    profiles = {"D08": "K01", "D09": "E03", "D10": "E04", "D24": "E04"}
+    if fixture not in frozen.get("fixtures", ()) or frozen.get("profile") != profiles[fixture]:
+        fail("Worked scenario is not allocated to the actual derivative/fixture", fixture=fixture)
+    if (compiled["experiment"] != request.get("experiments", {}).get("candidate")
+            or compiled["outputObservations"] != request.get("outputObservations", {}).get("candidate")):
+        fail("Frozen worked scenario was substituted after native stage binding", fixture=fixture)
+    return compiled
+
+
 def _frames(records, name):
     actual = records.get(name)
     if not isinstance(actual, dict):
