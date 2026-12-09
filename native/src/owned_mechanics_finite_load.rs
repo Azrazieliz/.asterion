@@ -51,104 +51,107 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
         let cells=pair["intervals"].as_array().ok_or("E_INVARIANT: actual finite contact pair intervals")?;
         for cell in cells{
             b.charge(12,c)?;
-            let proof=&cell["exactFiniteLoadSupport"];
-            if proof.is_null(){continue;}
-            let id=proof["constraint"].as_str().ok_or("E_INVARIANT: actual finite support source identity")?;
-            let Some(seats)=support.named.get_mut(id)else{continue;};
-            let phase=&proof["parameter"];
-            let range=[real(&phase[0])?,real(&phase[1])?];
-            let kind=proof["kind"].as_str().ok_or("E_INVARIANT: actual finite contact support kind")?;
-            if !(0.<=range[0]&&range[0]<range[1]&&range[1]<=1.)||phase!=&cell["parameter"]
-                ||&proof["actualTriangles"]!=indices||proof["forceNotYetProved"]!=true{
-                return Err("E_INVARIANT: genuine finite support receipt matches the borrowed collision cell".into());
-            }
-            if seats.len()==seats.capacity(){
-                let growth=seats.len().max(4);
-                b.reserve(bytes(growth,std::mem::size_of::<Seat<'_>>())?)?;
-                seats.try_reserve_exact(growth)?;
-            }
-            if support.cuts.capacity().saturating_sub(support.cuts.len())<2{
-                let growth=support.cuts.len().max(4);
-                b.reserve(bytes(growth,std::mem::size_of::<f64>())?)?;
-                support.cuts.try_reserve_exact(growth)?;
-            }
-            let axis=&proof["uniformNormalCovectorAxis"];
-            let covector_axis=if axis.is_null(){None}else{
-                let axis=size(axis)?;
-                if axis>2{return Err("E_INVARIANT: actual finite normal covector axis".into());}
-                Some(axis)
-            };
-            if kind=="exact-moving-open-patch-with-uniform-normal-covector"&&covector_axis.is_none(){
-                return Err("E_INVARIANT: distributed normal load seat lacks its actual uniform covector".into());
-            }
-            if kind==super::super::super::collision::FINITE_CLOCK_FOCAL_KIND&&
-                !super::super::super::collision::focal_receipt_matches_cell(proof,cell,pair,b,c)?{
-                return Err("E_INVARIANT: focal dual must consume original signed finite support".into());
-            }
-            if matches!(kind,super::super::super::collision::FINITE_CLOCK_PATCH_KIND|
-                super::super::super::collision::FINITE_CLOCK_CLIPPED_PATCH_KIND)&&
-                !super::super::super::collision::articulated_patch_receipt_matches_cell(proof,cell,pair,b,c)?{
-                return Err("E_INVARIANT: articulated distributed load must consume its actual signed material nesting".into());
-            }
-            if kind==super::super::super::collision::FINITE_ROTATING_DEFORMING_BEARING_KIND&&
-                !super::super::super::collision::rotating_bearing_receipt_matches_cell(proof,cell,b,c)?{
-                return Err("E_INVARIANT: rotating distributed load must consume its actual finite metric footprint and uniform work".into());
-            }
-            let cartesian_face_weights=if matches!(kind,super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|
-                super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
-                super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
-                if !super::super::super::collision::sliding_fixed_normal_face_receipt_matches_cell(proof,cell,pair,b,c)?{
-                    return Err("E_INVARIANT: actual signed fixed-normal focal slip and finite load seat must match original finite geometry".into());
+            let coupled=super::super::super::collision::coupled_lanes(cell,pair,b,c)?;
+            for proof in std::iter::once(&cell["exactFiniteLoadSupport"]).chain(coupled){
+                if proof.is_null(){continue;}
+                let id=proof["constraint"].as_str().ok_or("E_INVARIANT: actual finite support source identity")?;
+                let Some(seats)=support.named.get_mut(id)else{continue;};
+                let phase=&proof["parameter"];
+                let range=[real(&phase[0])?,real(&phase[1])?];
+                let kind=proof["kind"].as_str().ok_or("E_INVARIANT: actual finite contact support kind")?;
+                if !(0.<=range[0]&&range[0]<range[1]&&range[1]<=1.)||phase!=&cell["parameter"]
+                    ||&proof["actualTriangles"]!=indices||proof["forceNotYetProved"]!=true{
+                    return Err("E_INVARIANT: genuine finite support receipt matches the borrowed collision cell".into());
                 }
-                let values=proof["actualSlidingFaceMaterialWeights"].as_array().ok_or("E_INVARIANT: actual directed moving material weights")?;
-                let mut row=[Range::exact(0.);3];
-                for (value,out) in values.iter().zip(&mut row){*out=Range::interval(real(&value[0])?,real(&value[1])?);}
-                Some(row)
-            }else{None};
-            let deforming_edge_weights=super::super::super::collision::deforming_edge_weights(proof,cell,b,c)?;
-            let fixed_world_normal_direction=if kind==super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND{
-                let d=proof["actualFixedWorldNormalDirection"].as_array().filter(|v|v.len()==3)
-                    .ok_or("E_INVARIANT: actual signed material face direction extent")?;
-                Some([real(&d[0])?,real(&d[1])?,real(&d[2])?])
-            }else{None};
-            let rotating_scope=if matches!(kind,super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
-                super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
-                let axes=&proof["actualCoRotatingMaterialFrame"]["rotationAndLocalNormalAxes"];
-                Some([(!axes[0].is_null()).then(||size(&axes[0])).transpose()?,Some(size(&axes[1])?)])
-            }else{None};
-            let independent_body_rotation=if kind==super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND{
-                Some(size(&proof["actualCoRotatingMaterialFrame"]["independentWorldBodyRotationAxis"])?)
-            }else{None};
-            let body_local_rotor=if kind==super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND{
-                Some(size(&proof["actualCoRotatingMaterialFrame"]["bodyLocalRotorAxis"])?)
-            }else{None};
-            let covector_world=super::super::super::collision::finite_edge_receipt_covector(proof,b,c)?;
-            let focal_normal_gradient=if matches!(kind,super::super::super::collision::FINITE_CLOCK_FOCAL_KIND|
-                super::super::super::collision::FINITE_ROTATING_DEFORMING_BEARING_KIND|
-                super::super::super::collision::FINITE_CLOCK_PATCH_KIND|super::super::super::collision::FINITE_CLOCK_CLIPPED_PATCH_KIND|
-                super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
-                super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
-                Some(proof["focalNormalGradientBounds"].as_array().ok_or("E_INVARIANT: actual focal normal column")?.as_slice())
-            }else{None};
-            let bearing=&proof["bearingFootprint"];
-            let bearing_area=if bearing.is_null(){None}else{
-                let patch=&cell["coplanarContactWitness"];
-                if &patch["bearingFootprint"]!=bearing||patch["admittedConstraint"]!=proof["constraint"]||
-                    patch["authorization"]!="exact-authored-boundary-law"||
-                    bearing["scope"]!="certified-geometric-overlap-not-identified-loaded-area"||
-                    size(&bearing["projectionAxis"])?!=size(&patch["planeAxis"])?||
-                    !matches!(bearing["method"].as_str(),Some("directed-moving-convex-clipping"|"directed-inner-square-and-outer-face-areas"|"source-constant-material-nesting-and-world-cross-product"|"directed-support-material-chart-clipping-and-world-area"))||
-                    !matches!(bearing["metricFrame"].as_str(),Some("original-world"|"source-correlated-world-translation"|"proved-prescribed-orthogonal-reference"|"source-basis-articulated-world-metric")){
-                    return Err("E_INVARIANT: load seat footprint must match the original signed metric overlap".into());
+                if seats.len()==seats.capacity(){
+                    let growth=seats.len().max(4);
+                    b.reserve(bytes(growth,std::mem::size_of::<Seat<'_>>())?)?;
+                    seats.try_reserve_exact(growth)?;
                 }
-                let area=bearing["areaSquareMetres"].as_array().filter(|v|v.len()==2)
-                    .ok_or("E_INVARIANT: metric overlap area bound")?;
-                let [low,high]=[real(&area[0])?,real(&area[1])?];
-                if low<=0.||high<low{return Err("E_INVARIANT: bounded positive real bearing footprint area".into());}
-                Some([low,high])
-            };
-            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient,cartesian_face_weights,deforming_edge_weights,fixed_world_normal_direction,rotating_scope,independent_body_rotation,body_local_rotor,bearing_area});
-            support.cuts.extend(range);
+                if support.cuts.capacity().saturating_sub(support.cuts.len())<2{
+                    let growth=support.cuts.len().max(4);
+                    b.reserve(bytes(growth,std::mem::size_of::<f64>())?)?;
+                    support.cuts.try_reserve_exact(growth)?;
+                }
+                let axis=&proof["uniformNormalCovectorAxis"];
+                let covector_axis=if axis.is_null(){None}else{
+                    let axis=size(axis)?;
+                    if axis>2{return Err("E_INVARIANT: actual finite normal covector axis".into());}
+                    Some(axis)
+                };
+                if kind=="exact-moving-open-patch-with-uniform-normal-covector"&&covector_axis.is_none(){
+                    return Err("E_INVARIANT: distributed normal load seat lacks its actual uniform covector".into());
+                }
+                if kind==super::super::super::collision::FINITE_CLOCK_FOCAL_KIND&&
+                    !super::super::super::collision::focal_receipt_matches_cell(proof,cell,pair,b,c)?{
+                    return Err("E_INVARIANT: focal dual must consume original signed finite support".into());
+                }
+                if matches!(kind,super::super::super::collision::FINITE_CLOCK_PATCH_KIND|
+                    super::super::super::collision::FINITE_CLOCK_CLIPPED_PATCH_KIND)&&
+                    !super::super::super::collision::articulated_patch_receipt_matches_cell(proof,cell,pair,b,c)?{
+                    return Err("E_INVARIANT: articulated distributed load must consume its actual signed material nesting".into());
+                }
+                if kind==super::super::super::collision::FINITE_ROTATING_DEFORMING_BEARING_KIND&&
+                    !super::super::super::collision::rotating_bearing_receipt_matches_cell(proof,cell,b,c)?{
+                    return Err("E_INVARIANT: rotating distributed load must consume its actual finite metric footprint and uniform work".into());
+                }
+                let coupled_edge=kind==super::super::super::collision::FINITE_COUPLED_EDGE_NORMAL_KIND;
+                let cartesian_face_weights=if coupled_edge||matches!(kind,super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|
+                    super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
+                    super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
+                    if !coupled_edge&&!super::super::super::collision::sliding_fixed_normal_face_receipt_matches_cell(proof,cell,pair,b,c)?{
+                        return Err("E_INVARIANT: actual signed fixed-normal focal slip and finite load seat must match original finite geometry".into());
+                    }
+                    let values=proof["actualSlidingFaceMaterialWeights"].as_array().ok_or("E_INVARIANT: actual directed moving material weights")?;
+                    let mut row=[Range::exact(0.);3];
+                    for (value,out) in values.iter().zip(&mut row){*out=Range::interval(real(&value[0])?,real(&value[1])?);}
+                    Some(row)
+                }else{None};
+                let deforming_edge_weights=super::super::super::collision::deforming_edge_weights(proof,cell,b,c)?;
+                let fixed_world_normal_direction=if coupled_edge||kind==super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND{
+                    let d=proof["actualFixedWorldNormalDirection"].as_array().filter(|v|v.len()==3)
+                        .ok_or("E_INVARIANT: actual signed material face direction extent")?;
+                    Some([real(&d[0])?,real(&d[1])?,real(&d[2])?])
+                }else{None};
+                let rotating_scope=if matches!(kind,super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
+                    super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
+                    let axes=&proof["actualCoRotatingMaterialFrame"]["rotationAndLocalNormalAxes"];
+                    Some([(!axes[0].is_null()).then(||size(&axes[0])).transpose()?,Some(size(&axes[1])?)])
+                }else{None};
+                let independent_body_rotation=if kind==super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND{
+                    Some(size(&proof["actualCoRotatingMaterialFrame"]["independentWorldBodyRotationAxis"])?)
+                }else{None};
+                let body_local_rotor=if kind==super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND{
+                    Some(size(&proof["actualCoRotatingMaterialFrame"]["bodyLocalRotorAxis"])?)
+                }else{None};
+                let covector_world=super::super::super::collision::finite_edge_receipt_covector(proof,b,c)?;
+                let focal_normal_gradient=if coupled_edge||matches!(kind,super::super::super::collision::FINITE_CLOCK_FOCAL_KIND|
+                    super::super::super::collision::FINITE_ROTATING_DEFORMING_BEARING_KIND|
+                    super::super::super::collision::FINITE_CLOCK_PATCH_KIND|super::super::super::collision::FINITE_CLOCK_CLIPPED_PATCH_KIND|
+                    super::super::super::collision::FINITE_CARTESIAN_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND|super::super::super::collision::FINITE_ROTATING_FACE_SLIDE_KIND|
+                    super::super::super::collision::FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|super::super::super::collision::FINITE_OFF_PIVOT_ROTOR_FACE_KIND){
+                    Some(proof["focalNormalGradientBounds"].as_array().ok_or("E_INVARIANT: actual focal normal column")?.as_slice())
+                }else{None};
+                let bearing=&proof["bearingFootprint"];
+                let bearing_area=if bearing.is_null(){None}else{
+                    let patch=&cell["coplanarContactWitness"];
+                    if &patch["bearingFootprint"]!=bearing||patch["admittedConstraint"]!=proof["constraint"]||
+                        patch["authorization"]!="exact-authored-boundary-law"||
+                        bearing["scope"]!="certified-geometric-overlap-not-identified-loaded-area"||
+                        size(&bearing["projectionAxis"])?!=size(&patch["planeAxis"])?||
+                        !matches!(bearing["method"].as_str(),Some("directed-moving-convex-clipping"|"directed-inner-square-and-outer-face-areas"|"source-constant-material-nesting-and-world-cross-product"|"directed-support-material-chart-clipping-and-world-area"))||
+                        !matches!(bearing["metricFrame"].as_str(),Some("original-world"|"source-correlated-world-translation"|"proved-prescribed-orthogonal-reference"|"source-basis-articulated-world-metric")){
+                        return Err("E_INVARIANT: load seat footprint must match the original signed metric overlap".into());
+                    }
+                    let area=bearing["areaSquareMetres"].as_array().filter(|v|v.len()==2)
+                        .ok_or("E_INVARIANT: metric overlap area bound")?;
+                    let [low,high]=[real(&area[0])?,real(&area[1])?];
+                    if low<=0.||high<low{return Err("E_INVARIANT: bounded positive real bearing footprint area".into());}
+                    Some([low,high])
+                };
+                seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient,cartesian_face_weights,deforming_edge_weights,fixed_world_normal_direction,rotating_scope,independent_body_rotation,body_local_rotor,bearing_area});
+                support.cuts.extend(range);
+            }
         }
     }
     let charged=|n:usize|->Result<u64>{Ok(u64::try_from(n)?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: actual finite support ordering")?)};

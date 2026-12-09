@@ -390,6 +390,9 @@ impl Cell{
         normal.into_iter().fold(Range::exact(0.),|sum,v|sum.add(v.square()))
     }
 
+    pub(super) fn coupled_corner_difference(&self,first:usize,second:usize)->Point{
+        self.delta[first][second]
+    }
     pub(super) fn origin_relative_pair(&self)->[[Point;3];2]{
         std::array::from_fn(|i|std::array::from_fn(|k|self.delta[0][i*3+k]))
     }

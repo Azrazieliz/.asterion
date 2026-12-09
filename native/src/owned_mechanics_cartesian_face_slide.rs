@@ -347,8 +347,8 @@ impl<'a> Feature<'a>{
         if first.iter().enumerate().any(|(i,&w)|i!=corner&&w!=0.)||
             binding["normal"]!="oriented-second-face"||
             source["normalOffset"]["op"]!="constant"||real(&source["normalOffset"]["value"])?!=0.||
-            real(&source["coefficient"])?<=0.||real(&source["compliance"])?!=0.{
-            return Err("E_SCOPE: original rigid zero-sheet Coulomb vertex and moving finite opposing face required".into());
+            real(&source["coefficient"])?<0.||real(&source["compliance"])?!=0.{
+            return Err("E_SCOPE: original rigid zero-sheet material vertex and moving finite opposing face required".into());
         }
         let basis=source["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual declared face friction chart")?;
         let basis=[components(&basis[0])?,components(&basis[1])?];
@@ -1041,6 +1041,82 @@ mod future_sustained_friction{
         assert_eq!(staged["solution"]["continuousVerification"],direct["continuousVerification"]);
         let (unsolved,without_normal_placement)=scene_with_carrier(true,false,true,false,true);
         assert!(!matches!(super::super::execute(&unsolved,&without_normal_placement,&mut b,&c),Ok(v) if v["converged"]==true));
+        Ok(())
+    }
+
+    fn simultaneous_finite_edge_inputs(alias:bool,penetration:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+        let (mut program,mut input)=scene(false,false);
+        input["collisionGeometry"]["vertices"].as_array_mut().unwrap().truncate(6);
+        input["collisionGeometry"]["triangles"].as_array_mut().unwrap().truncate(2);
+        let physics=input["collisionGeometry"]["surfacePhysics"].as_object_mut().unwrap();
+        physics.remove("right");physics.remove("surface-B");
+        input["collisionGeometry"]["vertices"][1]["position"][2]=json!({"op":"coordinate","index":if alias{1}else{2}});
+        if penetration{input["collisionGeometry"]["vertices"][2]["position"][2]=json!({"op":"add","args":[
+            {"op":"coordinate","index":1},{"op":"constant","value":-0.25}]});}
+        input["forces"]=if alias{json!([0.,-2.,0.])}else{json!([0.,-2.,-3.])};
+        input["coordinateUnits"]=json!(["m","m","m"]);input["forceUnits"]=json!(["N","N","N"]);
+        input["state"]["coordinates"]=json!([0.5,0.,0.]);input["state"]["velocity"]=json!([0.25,0.,0.]);
+        input["inverseMass"]["diagonal"]=json!([1.,1.,1.]);
+        let mut template=input["constraints"][0].clone();
+        template["friction"]["coefficient"]=json!(0.);
+        let geometry=&input["collisionGeometry"];
+        let source=super::super::affine_impact::original_signed_finite_corners(geometry,&template["friction"]["geometryBinding"],b,c)?;
+        let mut rows=Vec::new();
+        for (corner,(id,weights)) in [
+            ("original-edge-A",[0.5,0.25,0.25]),
+            ("original-edge-B",[0.375,0.375,0.25]),
+        ].into_iter().enumerate(){
+            let mut row=super::super::affine_impact::rebind_signed_finite_corner(&template,geometry,source,corner,weights,b,c)?;
+            row["id"]=json!(id);rows.push(row);
+        }
+        input["constraints"]=json!(rows);
+        let windows=program["collision"]["contactLawWindows"].as_array_mut().unwrap();
+        windows[0]["constraint"]=json!("original-edge-A");windows[1]["constraint"]=json!("original-edge-B");
+        program["collision"]["allowSignedSimultaneousFiniteEdgeSeats"]=json!(true);
+        Ok((program,input))
+    }
+    #[test]
+    fn actual_moving_edge_maintains_two_independently_actuated_finite_loads()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<32);
+        let (mut program,input)=simultaneous_finite_edge_inputs(false,false,&mut b,&cancel)?;
+        let direct=super::super::execute(&program,&input,&mut b,&cancel)?;
+        assert_eq!(direct["converged"],true);
+        assert_eq!(direct["state"]["coordinates"],json!([0.5625,0.,0.]));
+        let checked=&direct["continuousVerification"];
+        let geom=&checked["geometry"]["pairs"][0];
+        assert_eq!(geom["state"],"proved");
+        for cell in geom["intervals"].as_array().unwrap(){
+            let edge=&cell["exactCoupledFiniteEdgeSupport"];
+            assert_eq!(edge["originalCornerOrder"],json!([0,1]));
+            assert_eq!(edge["unsupportedCorner"],json!(2));
+            assert_eq!(edge["independentNormalWorkMinor"]["coordinates"],json!([1,2]));
+            assert!(edge["contactEdgeLengthMetres"][0].as_f64().is_some_and(|x|x>0.));
+            assert!(edge["remainingCornerPositiveNormalClearanceMetres"][0].as_f64().is_some_and(|x|x>0.));
+            assert_eq!(edge["pressureDistributionIdentified"],false);
+        }
+        let observer=&checked["continuousManifoldForceBalance"];
+        assert_eq!(observer["state"],"proved");
+        assert_eq!(observer["solverMultipliersUsed"],false);
+        for cell in observer["intervals"].as_array().unwrap(){
+            let seats=cell["actualFiniteLoadSupport"].as_array().unwrap();
+            assert_eq!(seats.len(),2);
+            for (lane,(id,force)) in seats.iter().zip([("original-edge-A",2.),("original-edge-B",3.)]){
+                assert_eq!(lane["constraint"],id);
+                assert_eq!(lane["kind"],super::super::collision::FINITE_COUPLED_EDGE_NORMAL_KIND);
+                let found=&lane["normalLoadNewtons"];
+                assert!(found[0].as_f64().zip(found[1].as_f64()).is_some_and(|(lo,hi)|lo<=force&&force<=hi));
+                assert!(lane["combinedNormalReactionGroup"].is_null());
+                assert!(lane["certifiedGeometricOverlapAreaSquareMetres"].is_null());
+            }
+        }
+        program["operation"]=json!("constrained-step-stage");
+        let stage=super::super::execute(&program,&input,&mut b,&cancel)?;
+        assert_eq!(stage["state"],"completed");
+        assert_eq!(stage["solution"]["continuousVerification"],*checked);
+        for (alias,penetration) in [(true,false),(false,true)]{
+            let (program,input)=simultaneous_finite_edge_inputs(alias,penetration,&mut b,&cancel)?;
+            assert!(!matches!(super::super::execute(&program,&input,&mut b,&cancel),Ok(v) if v["converged"]==true));
+        }
         Ok(())
     }
 

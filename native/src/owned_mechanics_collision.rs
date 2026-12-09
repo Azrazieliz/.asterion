@@ -3182,6 +3182,8 @@ fn automatic_focal_flight(first:usize,second:usize,triangles:&[Triangle],sources
         "coverageComplete":true,"parameter":[0.,1.],"testedTemporalCells":1,"state":"proved"})))
 }
 
+#[path="owned_mechanics_edge_bearing.rs"]mod coupled_edge_bearing;
+pub(super) use coupled_edge_bearing::{FINITE_COUPLED_EDGE_NORMAL_KIND,coupled_lanes,coupled_seat_matches_cell};
 fn pair_with_laws(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,
     laws:&[TimedLaw<'_>],joined:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if automatic_focal_gap_authorized(program,laws){
@@ -3195,6 +3197,9 @@ fn pair_with_laws(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                     "parameter":[0.,1.],"testedTemporalCells":1,"state":"unresolved"}))
             }
         };
+    }
+    if let Some(bearing)=coupled_edge_bearing::admitted(program,laws){
+        return coupled_edge_bearing::observe(first,second,triangles,sources,path,time,program,policy,bearing,b,c);
     }
     if laws.is_empty(){return pair_with_join(first,second,triangles,sources,path,time,program,policy,None,joined,b,c);}
     if laws.len()==1&&laws[0].range==[0.,1.]{
@@ -3423,7 +3428,7 @@ fn admitted_pairs<'a>(program:&Value,policy:&Value,inputs:&'a Value,triangles:&[
     for lanes in admitted.values_mut(){
         b.charge(u64::try_from(lanes.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: enrolled boundary law window ordering")?,c)?;
         lanes.sort_unstable_by(|a,z|a.range[0].total_cmp(&z.range[0]));
-        if lanes.windows(2).any(|p|p[0].range[1]>p[1].range[0])&&!automatic_focal_gap_authorized(program,lanes){
+        if lanes.windows(2).any(|p|p[0].range[1]>p[1].range[0])&&!automatic_focal_gap_authorized(program,lanes)&&coupled_edge_bearing::admitted(program,lanes).is_none(){
             return Err("E_SCOPE: two actual boundary contact laws overlap on the same pair clock".into());
         }
     }
@@ -3668,7 +3673,7 @@ pub(super) fn rotating_bearing_receipt_matches_cell(seat:&Value,cell:&Value,b:&m
     Ok(true)
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
-    matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
+    matches!(kind,FINITE_COUPLED_EDGE_NORMAL_KIND|"exact-oblique-open-patch-with-uniform-normal-covector"|
         "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_ROTATING_DEFORMING_BEARING_KIND|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_DEFORMING_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
@@ -3681,29 +3686,32 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
         let rows=pair["intervals"].as_array().ok_or("E_INVARIANT: actual exact collision pair intervals")?;
         for cell in rows{
             b.charge(6,c)?;
-            let finite=&cell["exactFiniteLoadSupport"];
-            let kind=finite["kind"].as_str().unwrap_or("");
-            if !uniform_patch_exact_zero_kind(kind){continue;}
-            let valid_covector=match kind{
-                FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
-                FINITE_DEFORMING_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some()&&
-                    deforming_edge_weights(finite,cell,b,c)?.is_some(),
-                FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
-                FINITE_ROTATING_DEFORMING_BEARING_KIND=>rotating_bearing_receipt_matches_cell(finite,cell,b,c)?,
-                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
-                FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,
-                "exact-oblique-open-patch-with-uniform-normal-covector"=>size(&finite["obliquePressureProjectionAxis"])?<=2,
-                _=>size(&finite["prescribedRotationReferenceProjectionAxis"])?<=2,
-            };
-            let phase=&finite["parameter"];let range=[real(&phase[0])?,real(&phase[1])?];
-            if !(0.<=range[0]&&range[0]<range[1]&&range[1]<=1.)||phase!=&cell["parameter"]||
-                finite["actualTriangles"]!=pair["triangles"]||!valid_covector{
-                return Err("E_INVARIANT: exact oblique gap must come from the same proved collision seat".into());
+            let lanes=coupled_lanes(cell,pair,b,c)?;
+            for finite in std::iter::once(&cell["exactFiniteLoadSupport"]).chain(lanes){
+                let kind=finite["kind"].as_str().unwrap_or("");
+                if !uniform_patch_exact_zero_kind(kind){continue;}
+                let valid_covector=match kind{
+                    FINITE_COUPLED_EDGE_NORMAL_KIND=>coupled_seat_matches_cell(finite,cell,pair,b,c)?,
+                    FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
+                    FINITE_DEFORMING_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some()&&
+                        deforming_edge_weights(finite,cell,b,c)?.is_some(),
+                    FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
+                    FINITE_ROTATING_DEFORMING_BEARING_KIND=>rotating_bearing_receipt_matches_cell(finite,cell,b,c)?,
+                    FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
+                    FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,
+                    "exact-oblique-open-patch-with-uniform-normal-covector"=>size(&finite["obliquePressureProjectionAxis"])?<=2,
+                    _=>size(&finite["prescribedRotationReferenceProjectionAxis"])?<=2,
+                };
+                let phase=&finite["parameter"];let range=[real(&phase[0])?,real(&phase[1])?];
+                if !(0.<=range[0]&&range[0]<range[1]&&range[1]<=1.)||phase!=&cell["parameter"]||
+                    finite["actualTriangles"]!=pair["triangles"]||!valid_covector{
+                    return Err("E_INVARIANT: exact oblique gap must come from the same proved collision seat".into());
+                }
+                let name=finite["constraint"].as_str().ok_or("E_INVARIANT: exact oblique gap source law")?;
+                b.reserve(128)?;
+                let seats=result.entry(name).or_default();
+                seats.try_reserve(1)?;seats.push(range);
             }
-            let name=finite["constraint"].as_str().ok_or("E_INVARIANT: exact oblique gap source law")?;
-            b.reserve(128)?;
-            let seats=result.entry(name).or_default();
-            seats.try_reserve(1)?;seats.push(range);
         }
     }
     for ranges in result.values_mut(){
