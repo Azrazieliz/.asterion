@@ -139,6 +139,13 @@ class FullProductValidation:
                 wp04_scenario = validate_worked_request(request, frozen)
                 wp04_equipment = validate_equipment_request(request, frozen,
                     expected_binding=isinstance(task.get("truth"),dict) and "wp04EquipmentViews" in task["truth"])
+                equipment_edit=request.get("wp04EquipmentEdit")
+                if equipment_edit is not None:
+                    from .wp04_d29_equipment_edit import validate_edit_truth
+                    edit_truth=task["truth"].get("wp04EquipmentEditTruth")
+                    validate_edit_truth(edit_truth)
+                    if equipment_edit["patchGuard"]!=edit_truth["patchChanges"]:
+                        fail("stale_receipt","The native edit commit guard differs from the independently frozen original field scope")
                 experiments = request.get("experiments")
                 if not isinstance(experiments, dict) or "candidate" not in experiments or not set(experiments) <= {"baseline", "candidate"}:
                     fail("invalid_validation", "Actual trial must bind its candidate and optional comparison sequences")
@@ -202,6 +209,10 @@ class FullProductValidation:
                                     from .wp04_d29_equipment_qualification import observe_equipment_enrollment
                                     measured=observe_equipment_enrollment(result.native_state,measured,
                                         task["truth"].get("wp04EquipmentEnrollment",{}))
+                                if request.get("wp04EquipmentEdit") is not None:
+                                    from .wp04_d29_equipment_edit import observe_equipment_edit
+                                    measured["actualConversationalEdit"]=observe_equipment_edit(result.native_state,decoded.records,
+                                        task["truth"].get("wp04EquipmentEditTruth"),measured,task["truth"]["wp04EquipmentViews"],budget)
                                 observer_owner=lifetime.enter_context(MemoryOwner(budget))
                                 observer_owner.claim(measured)
                                 decoded.records[observer_key]=measured

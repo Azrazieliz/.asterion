@@ -10,6 +10,10 @@ from .independent_metrics import compile_instrument
 from .independent_package import IndependentPackageReader, Limits
 from .native_evaluation import observed_fingerprint
 from .wp04_equipment_view_observation import equipment_observation_steps
+from .wp04_d29_equipment_edit import (
+    OBSERVABLE as EDIT_OBSERVABLE, METRIC as EDIT_METRIC, WORKED as EDIT_WORKED,
+    equipment_edit_steps, validate_edit_truth,
+)
 
 SCHEMA="asterion.wp04.d29-equipment-qualification/1"
 OUTPUT="wp04-d29-equipment-observation"
@@ -78,18 +82,19 @@ def read_equipment_originals(path,file,revision,objects,budget,read_bytes,deadli
     return {key:report[key] for key in ("namespace","revision","signedManifestChunk")} | {"objects":observations}
 
 
-def _metric(identity,path,expected_path,policy,max_input_bytes):
+def _metric(identity,path,expected_path,policy,max_input_bytes,*,additional=()):
     descriptor={"operation":"evaluation.measure/"+identity,"export_policy":deepcopy(policy),"max_input_bytes":max_input_bytes,
         "specification":{"schema":"asterion.independent-measurement/1","metric":identity,"measure":"assertions","kind":"exact",
-            "actual":ROOT,"truth":"/wp04EquipmentEnrollment","maximumElements":4096,"maximumChecks":2,"maximumLoss":0,
+            "actual":ROOT,"truth":"/wp04EquipmentEnrollment","maximumElements":4096,"maximumChecks":2+len(additional),"maximumLoss":0,
             "checks":[{"actual":path,"truth":"/"+expected_path,"relation":"equal"},
-                      {"actual":"/signedOriginals","truth":"/source","relation":"equal"}],
+                      {"actual":"/signedOriginals","truth":"/source","relation":"equal"},*additional],
             "observationScope":"D29 independently selected, decoded and reopened K01 equipment only; not full G17"}}
     compile_instrument(descriptor)
     return descriptor
 
 
-def compile_equipment_qualification(*,card_pointers,picks,image_picks,source,views,export_policy,max_input_bytes):
+def compile_equipment_qualification(*,card_pointers,picks,image_picks,source,views,export_policy,max_input_bytes,
+                                    editing=None,edit_truth=None):
     _validate_sources(source)
     if not isinstance(views,dict) or set(views)!=set(CASES):
         _fail("independent held-out calibrated equipment views are required")
@@ -112,6 +117,24 @@ def compile_equipment_qualification(*,card_pointers,picks,image_picks,source,vie
         "outputObservations":{"candidate":readers}}
     independent=[_metric(METRICS["actual_effects"],"/equipment_content_selection","selected",export_policy,max_input_bytes),
         _metric(METRICS["contextual_changes"],"/per_plate_palette","palettes",export_policy,max_input_bytes)]
+    if (editing is None)!=(edit_truth is None):
+        _fail("an actual ordinary edit request and independent edit truth must both be enrolled")
+    if editing is not None:
+        validate_edit_truth(edit_truth)
+        if not isinstance(editing,dict) or set(editing)!={"utterance","locale","meshPick","platePick"}:
+            _fail("a preregistered ordinary contextual language command with exact edit readback is required")
+        binding={**deepcopy(editing),"patchGuard":deepcopy(edit_truth["patchChanges"])}
+        edit, edit_readers=equipment_edit_steps(binding)
+        steps.extend(edit)
+        readers.update(edit_readers)
+        request["wp04EquipmentEdit"]=binding
+        truth["wp04EquipmentEditTruth"]=deepcopy(edit_truth)
+        truth["wp04EquipmentEnrollment"]["edited"]={
+            "fields":sorted(deepcopy(edit_truth["patchChanges"]),key=lambda row:(row["id"],row["pointer"])),
+            "changedPixels":{role:probe[2] for role,probe in edit_truth["editedProbes"].items()}}
+        independent.append(_metric(EDIT_METRIC,"/actualConversationalEdit/actualFields","edited/fields",export_policy,max_input_bytes,
+                                   additional=[{"actual":"/actualConversationalEdit/actualChangedPixels",
+                                                "truth":"/edited/changedPixels","relation":"equal"}]))
     equation=compile_worked_fixture("D29",selectors={"independent_equipment_assets":ROOT+"/independent_equipment_assets",
         "required_knowledge_executable_counts":ROOT+"/required_knowledge_executable_counts"},
         tolerances={"independent_equipment_assets":0,"required_knowledge_executable_counts":0},export_policy=export_policy,
@@ -149,12 +172,20 @@ def observe_equipment_enrollment(native,report,truth):
     return report|{"signedOriginals":signed,"rejectedNativeCrossedPlate":observation["requestDigest"]}
 
 
+def _requirements(request):
+    edit=request.get("wp04EquipmentEdit") is not None
+    worked=dict(WORKED)|({EDIT_WORKED:EDIT_OBSERVABLE} if edit else {})
+    measurements=dict(METRICS)|({EDIT_OBSERVABLE:EDIT_METRIC} if edit else {})
+    return worked,measurements
+
+
 def seal_equipment_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
-    metrics=set(METRICS.values())|{EQUATION}
+    worked,measurements=_requirements(compiled.get("request",{}))
+    metrics=set(measurements.values())|{EQUATION}
     if (compiled.get("schema")!=SCHEMA or not evidence
             or not all(isinstance(value,str) and value for value in (identity,independent_group,stratum))
             or set(instruments)!=metrics):
-        _fail("all three separate actual signed independent measurements must be enrolled")
+        _fail("all assigned separate actual signed independent measurements must be enrolled")
     def binding(metric):
         instance=instruments[metric]
         if not isinstance(instance,NativeIndependentInstrument) or instance.metric!=metric:
@@ -163,22 +194,24 @@ def seal_equipment_task(compiled,*,identity,evidence,independent_group,stratum,a
     task=dict(identity=identity,evidence=evidence,independent_group=independent_group,stratum=stratum,profile="K01",
               request=compiled["request"],truth=compiled["truth"])
     row={key:task[key] for key in ("identity","evidence","independent_group","stratum","profile")}
-    row.update(gate="G17",fixtures=["D29"],observables=list(METRICS),
-               instruments={key:binding(metric) for key,metric in (METRICS|{EQUATION:EQUATION}).items()},
-               annexClauses=list(annex_clauses),workedObservations={"D29":dict(WORKED)},workedEquations=[EQUATION],
+    row.update(gate="G17",fixtures=["D29"],observables=list(measurements),
+               instruments={key:binding(metric) for key,metric in (measurements|{EQUATION:EQUATION}).items()},
+               annexClauses=list(annex_clauses),workedObservations={"D29":worked},workedEquations=[EQUATION],
                requestDigest=observed_fingerprint(task["request"],budget),truthDigest=observed_fingerprint(task["truth"],budget))
     return row,task
 
 
 def equipment_measurement_input(task,frozen,observed):
+    worked,measurements=_requirements(task["request"])
     if (frozen["profile"]!="K01" or frozen["gate"]!="G17" or frozen.get("fixtures")!=["D29"]
-            or frozen.get("workedObservations")!={"D29":WORKED} or frozen.get("workedEquations")!=[EQUATION]
-            or set(frozen.get("observables",()))!=set(METRICS)
+            or frozen.get("workedObservations")!={"D29":worked} or frozen.get("workedEquations")!=[EQUATION]
+            or set(frozen.get("observables",()))!=set(measurements)
             or any(frozen["instruments"].get(key,{}).get("identity")!=metric or
-                   frozen["instruments"][key]["kind"]!="exact" for key,metric in (METRICS|{EQUATION:EQUATION}).items())):
+                   frozen["instruments"][key]["kind"]!="exact" for key,metric in (measurements|{EQUATION:EQUATION}).items())):
         _fail("narrow K01 equipment qualification cannot replace other D29 or G17 obligations")
     report=observed.conventional.get(OUTPUT)
-    if not isinstance(report,dict) or not report.get("signedOriginals") or not report.get("rejectedNativeCrossedPlate"):
+    if (not isinstance(report,dict) or not report.get("signedOriginals") or not report.get("rejectedNativeCrossedPlate")
+            or (EDIT_OBSERVABLE in measurements and not report.get("actualConversationalEdit"))):
         _fail("signed independent instruments require the native and independently decoded end-to-end report")
     scoped={**task,"request":{"qualification":SCHEMA,"fullRequestDigest":frozen["requestDigest"],
                              "fullTruthDigest":frozen["truthDigest"]},

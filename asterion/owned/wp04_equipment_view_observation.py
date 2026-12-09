@@ -101,6 +101,14 @@ def validate_equipment_request(request, frozen, *, expected_binding=None):
         _fail("independently signed original observation is not bound to the exact equipment recipe")
     steps,readers=equipment_observation_steps(binding["cardPointers"],binding["picks"],binding["imagePicks"],
         signed_originals=signed)
+    editing=request.get("wp04EquipmentEdit")
+    if editing is not None:
+        if not signed:
+            _fail("conversational correction requires the independently enrolled original equipment")
+        from .wp04_d29_equipment_edit import equipment_edit_steps
+        edit, edit_readers=equipment_edit_steps(editing)
+        steps.extend(edit)
+        readers.update(edit_readers)
     experiments=request.get("experiments")
     output=request.get("outputObservations")
     if not isinstance(experiments,dict) or not isinstance(output,dict):

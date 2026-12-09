@@ -615,6 +615,46 @@ class NativeExperimentSession:
                     elif kind == "closure":
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
+                    elif kind in {"d29AdmitPrivateEdit","d29CommitPrivateEdit","d29SignedPrivateEdit"}:
+                        from .wp04_d29_equipment_edit import (ROLE,STEPS,admit_edit_host,admit_resolved_patch,
+                                                             edit_selectors,patch_selector,read_signed_edit)
+                        if role!=ROLE or self.primary!="character":
+                            fail("invalid_experiment", "D29 edit steps cannot select an unrelated owner or writer")
+                        if kind=="d29AdmitPrivateEdit":
+                            if set(step)!={"id","kind","file"}:
+                                fail("invalid_experiment", "D29 private fork admission cannot override a native source")
+                            admit_edit_host(self.files,self.paths,self.revisions,fixed)
+                            result=self.closure_observation(role)
+                            original=before["character"]
+                            if any(result[key]!=original[key] for key in ("namespace","revision","authority",
+                                   "materialized","signedManifestChunk","closureDigest")):
+                                fail("invalid_experiment", "D29 private edit fork differs from the original owner-signed closure")
+                            observation={"operation":"actual_independently_admitted_private_equipment_fork"}
+                        elif kind=="d29CommitPrivateEdit":
+                            if (set(step)!={"id","kind","file","request","patchGuard"} or STEPS+"admit" not in results
+                                    or results[STEPS+"admit"]["result"].get("revision")!=self.revisions[role]
+                                    or step["request"]!={"method":"conversationCommit",
+                                          "resolution":{"observedStep":STEPS+"resolve","pointer":"/resolution"},
+                                          "patch":{"observedStep":STEPS+"resolve","pointer":"/patch"}}):
+                                fail("invalid_experiment", "D29 commit must follow its own actual admitted resolver and unchanged fork")
+                            with MemoryOwner(self.budget) as transient:
+                                request=resolve_observed(step["request"],results,self.budget)
+                                transient.claim(request)
+                                admit_resolved_patch(request,step["patchGuard"],self.files[role].namespace,self.revisions[role],self.budget)
+                                result,observation=self._invoke(role,request,deadline,owner)
+                        else:
+                            if (set(step)!={"id","kind","file","objects","changes"} or step["objects"]!=edit_selectors()
+                                    or step["changes"]!=patch_selector() or self.revisions[role]==self.revisions["character"]):
+                                fail("invalid_experiment", "D29 edit signature read must follow actual native publication and reselection")
+                            with MemoryOwner(self.budget) as transient:
+                                objects=resolve_observed(step["objects"],results,self.budget)
+                                changes=resolve_observed(step["changes"],results,self.budget)
+                                transient.claim({"objects":objects,"changes":changes})
+                                result=read_signed_edit(self.paths,self.files,self.revisions,objects,changes,
+                                                        self.budget,self.grant.read_bytes,deadline)
+                                owner.claim(result)
+                            observation={"operation":"independent_signed_equipment_edit",
+                                         "implementation":"asterion.independent-python-reader/1"}
                     elif kind == "d29SignedEquipment":
                         if set(step)!={"id","kind","file","objects"} or role!="character" or self.primary!=role or role not in fixed:
                             fail("invalid_experiment", "D29 signed equipment read cannot replace the immutable actual K01 authority")
