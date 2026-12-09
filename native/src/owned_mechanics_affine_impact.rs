@@ -1529,10 +1529,8 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
                 Ok(value)=>value,
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                     let Some(policy)=bounded_event::Policy::read(&program["continuous"])?else{return Err(error);};
-                    if coulomb_single||coulomb_manifold||mixed{return Err(error);}
                     let grant=polynomial_policy.ok_or("E_SCOPE: independently granted exact inward-root isolation")?;
                     let (active,order)=if single{(vec![0],None)}else{
-                        if law["schema"]!="asterion.native-initial-frictionless-impact-manifold/1"{return Err(error);}
                         let (active,order)=bounded_event::competing_manifold(&staged,&interval,&preview,accel,jerk,limits,grant,allow_normalizer,b,c)?;
                         (active,Some(order))
                     };

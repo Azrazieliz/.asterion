@@ -895,6 +895,43 @@ mod fixtures{
     }
 
     #[test]
+    fn actual_algebraic_coulomb_impact_observes_sliding_and_sticking_from_both_retained_flights()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
+        let (mut input,mut program)=restitution_fixture(true);
+        let law=input.as_object_mut().unwrap().remove("initialContactImpact").unwrap();
+        input["discoverContactImpact"]=law;
+        input["state"]=json!({"coordinates":[1.5,0.5,0.],"velocity":[0.,0.,0.]});
+        input["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        input["dt"]=json!(1.);input["damping"]=json!(0.);input["forces"]=json!([-4.,-4.,0.]);
+        program["continuous"]["allowConstantForceBallisticDiscovery"]=json!(true);
+        program["continuous"]["allowPolynomialContactDiscovery"]=json!(true);
+        program["continuous"]["maximumContactIsolationDepth"]=json!(40);
+        program["continuous"]["maximumContactIsolationCells"]=json!(256);
+        program["continuous"]["maximumImpactWorkResidualJoules"]=json!(1e-8);
+        program["continuous"]["boundedInwardEventExecution"]=json!({
+            "schema":"asterion.native-bounded-inward-event-execution/1","maximumClockErrorSeconds":1e-10,
+            "maximumPositionErrorMetres":1e-10,"maximumVelocityErrorMetresPerSecond":1e-9,
+            "maximumFlightAccelerationErrorMetresPerSecondSquared":1e-8});
+        for (mu,kind) in [(0.25,"sliding"),(1.,"sticking")]{
+            input["constraints"][0]["friction"]["coefficient"]=json!(mu);
+            let result=super::super::execute(&program,&input,&mut b,&c)?;
+            let frames=result["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual incoming/outgoing Coulomb flight cells")?;
+            let event=&frames[0]["integration"]["boundedInwardEvent"];
+            let applied=&frames[1]["integration"]["initialContactImpact"];
+            let actual=&event["physicalRoot"]["coupledPhysicalContactProofs"][0]["independentPhysicalCoulombTangentProof"];
+            assert_eq!(event["representativeImpulse"],*applied);
+            assert_eq!(actual["state"],kind);
+            assert_eq!(actual["exactMetricDecouplingProved"],true);
+            let x_kick=if mu<1.{0.75*2f64.sqrt()}else{2.*2f64.sqrt()};
+            let wire=real(&applied["coulombTangentialImpulse"]["actualTangentImpulseNewtonSeconds"][0])?;
+            assert!((wire-x_kick).abs()<1e-9);
+            assert!(event["physicalRootWorkBalance"]["residualUpperJoules"].as_f64().unwrap()<=1e-8);
+            assert!(frames.iter().all(|cell|cell["continuousVerification"]["state"]=="proved"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn actual_nonrepresentable_simultaneous_finite_contacts_exchange_coupled_momentum()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
         let(mut input,mut program)=restitution_fixture(false);

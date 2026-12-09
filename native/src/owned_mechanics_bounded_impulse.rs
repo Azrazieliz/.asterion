@@ -60,15 +60,16 @@ fn interval_active_solve(gram:&[Range],n:usize,active:&[usize],demand:&[Range],b
     Ok(loads)
 }
 
-pub(super) fn observe(normals:&[Vec<f64>],mass:&[f64],incoming:&[Range],actual_after:&[f64],requests:&[Value],
-    observed:&[Value],limits:[f64;3],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Proof>{
+pub(super) fn observe(normals:&[Vec<f64>],charts:&[Option<tangent_impulse::Chart>],mass:&[f64],incoming:&[Range],actual_after:&[f64],requests:&[Value],
+    observed:&[Value],tangents:&Value,limits:[f64;3],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Proof>{
     let n=normals.len();let d=mass.len();
-    if n==0||requests.len()!=n||observed.len()!=n||incoming.len()!=d||actual_after.len()!=d||
+    if n==0||charts.len()!=n||requests.len()!=n||observed.len()!=n||incoming.len()!=d||actual_after.len()!=d||
         normals.iter().any(|row|row.len()!=d){return Err("E_INVARIANT: physical bounded contact proof extent".into());}
     let cells=n.checked_mul(n).ok_or("E_LIMIT: coupled physical-root Gram size")?;
     let result=b.with_live_scope(|b|{
         b.reserve(bytes(cells,128)?.checked_add(bytes(n,6144)?)
-            .and_then(|v|v.checked_add(bytes(d,128).ok()?)).ok_or("E_LIMIT: coupled physical root proof storage")?)?;
+            .and_then(|v|v.checked_add(bytes(d,128).ok()?))
+            .and_then(|v|v.checked_add(bytes(n.checked_mul(d)?,128).ok()?)).ok_or("E_LIMIT: coupled physical root proof storage")?)?;
         let mut rate=vec![ex(0.);n];
         let mut demand=vec![ex(0.);n];
         let mut sampled_after=vec![ex(0.);n];
@@ -107,8 +108,13 @@ pub(super) fn observe(normals:&[Vec<f64>],mass:&[f64],incoming:&[Range],actual_a
         let ideal=interval_active_solve(&gram,n,&active,&demand,b,c)?;
         let mut normal_error=0f64;
         let mut work=ex(0.);
-        let mut contacts=Vec::new();
-        contacts.try_reserve_exact(n)?;
+        let mut contacts=Vec::new();let mut disks=Vec::new();
+        contacts.try_reserve_exact(n)?;disks.try_reserve_exact(n)?;
+        let tangent_catalog=match tangents{
+            Value::Null=>&[][..],Value::Array(rows)=>rows.as_slice(),Value::Object(_)=>std::slice::from_ref(tangents),
+            _=>return Err("E_BINDING: actual representative tangent receipt roster".into()),
+        };
+        let mut tangent_count=0usize;
         for i in 0..n{
             let mut physical_slack=demand[i].neg();
             for j in 0..n{b.charge(64,c)?;physical_slack=physical_slack.add(gram[i*n+j].mul(ideal[j]));}
@@ -124,12 +130,33 @@ pub(super) fn observe(normals:&[Vec<f64>],mass:&[f64],incoming:&[Range],actual_a
             normal_error=normal_error.max(if support{bound(sampled_slack,limits[0],"physical-root restitution")?}
                 else{(-sampled_slack.low).max(0.)});
             work=work.add(rate[i].add(sampled_after[i]).mul(ex(0.5)).mul(ex(sampled_load[i])));
+            let mut tangent_proof=Value::Null;
+            let resolved=if let Some(source)=&charts[i]{
+                let mut representative=None;
+                for value in tangent_catalog{
+                    b.charge(32,c)?;
+                    if value["signedConstraint"]==requests[i]["constraint"]&&representative.replace(value).is_some(){
+                        return Err("E_BINDING: duplicate actual original Coulomb contact tangent receipt".into());
+                    }
+                }
+                tangent_count+=usize::from(representative.is_some());
+                let mut solved=tangent_impulse::observe(source,mass,incoming,actual_after,ideal[i],sampled_load[i],
+                    representative.unwrap_or(&Value::Null),[limits[0],limits[1]],b,c)?;
+                work=work.add(solved.work);
+                tangent_proof=std::mem::take(&mut solved.proof);
+                Some(solved)
+            }else{None};
+            disks.push(resolved);
             contacts.push(json!({"signedConstraint":requests[i]["constraint"],
                 "exactNormalDerivative":normals[i],"effectiveInverseMassEnclosure":bounds(gram[i*n+i]),
                 "actualImpulseEnclosureNewtonSeconds":bounds(ideal[i]),"activePhysicalRootSupport":support,
                 "physicalRootIncomingNormalSpeed":bounds(rate[i]),
                 "physicalRootComplementaritySlack":bounds(physical_slack),
-                "representativePhysicalRootRestitutionResidual":bounds(sampled_slack)}));
+                "representativePhysicalRootRestitutionResidual":bounds(sampled_slack),
+                "independentPhysicalCoulombTangentProof":tangent_proof}));
+        }
+        if tangent_count!=tangent_catalog.len(){
+            return Err("E_BINDING: representative Coulomb tangent receipt outside actual bounded source roster".into());
         }
         let mut energy=ex(0.);
         let mut post_error=ex(0.);
@@ -142,6 +169,14 @@ pub(super) fn observe(normals:&[Vec<f64>],mass:&[f64],incoming:&[Range],actual_a
                 let g=ex(normals[j][i]);
                 physical_wrench=physical_wrench.add(g.mul(ideal[j]));
                 sampled_wrench=sampled_wrench.add(g.mul(ex(sampled_load[j])));
+                if let (Some(chart),Some(disk))=(&charts[j],&disks[j]){
+                    for axis in 0..2{
+                        b.charge(128,c)?;
+                        let g=ex(chart.rows[axis][i]);
+                        physical_wrench=physical_wrench.add(g.mul(disk.physical[axis]));
+                        sampled_wrench=sampled_wrench.add(g.mul(ex(disk.applied[axis])));
+                    }
+                }
             }
             b.charge(128,c)?;
             let true_after=incoming[i].add(ex(mass[i]).mul(physical_wrench));

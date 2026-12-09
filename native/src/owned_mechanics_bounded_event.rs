@@ -208,13 +208,13 @@ fn exact_source_accelerations(interval:&Value,start:Rational,mass:&[f64],forces:
     Ok(())
 }
 
-fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[bool],limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[bool],normal:bool,limits:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
     let n=coordinates.len();
     let zero=vec![0.;n];
     let state=expression::State{coordinates,velocity:&zero,time:None};
     let (gap,gradient)=expression::sparse(equation,state,program,b,c)?;
-    if gap!=0.||gradient.coordinates.is_empty()||!gradient.velocity.is_empty(){
-        return Err("E_EVIDENCE: exact-root contact has no actual active position normal".into());
+    if !gap.is_finite()||(normal&&(gap!=0.||gradient.coordinates.is_empty()))||!gradient.velocity.is_empty(){
+        return Err("E_EVIDENCE: exact-root contact has no actual active position gradient".into());
     }
     let mut actual=vec![0.;n];
     for &(i,value) in &gradient.coordinates{
@@ -223,7 +223,7 @@ fn exact_gradient(program:&Value,equation:&Value,coordinates:&[f64],dependent:&[
     let gradient_bytes=gradient.bytes()?;drop(gradient);b.release(gradient_bytes);
     b.with_live_scope(|b|->Result<()>{
         let at_root=exact_root_chart::jet(equation,coordinates,None,limits,b,c)?;
-        if at_root.numerators[0].sign()!=Sign::NoSign{return Err("E_EVIDENCE: physical root geometry is not exactly active".into());}
+        if normal&&at_root.numerators[0].sign()!=Sign::NoSign{return Err("E_EVIDENCE: physical root geometry is not exactly active".into());}
         Ok(())
     })?;
     let dyadic=BigInt::from(1u8)<<1074usize;
@@ -393,20 +393,26 @@ impl Event{
     pub(super) fn prepare(program:&Value,interval:&Value,law:&Value,equations:&[&Value],preview:&Value,
         accel:&[f64],jerk:&[f64],limits:[usize;2],grant:(usize,usize,usize),policy:Policy,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let n=accel.len();
-        let manifold=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
+        let manifold=law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1"||
+            law["schema"]=="asterion.native-initial-coulomb-impact-manifold/1"||law["schema"]==initial_impact::MIXED_MANIFOLD;
+        let single=law["schema"]=="asterion.native-initial-frictionless-contact-impact/1"||
+            law["schema"]=="asterion.native-initial-coulomb-contact-impact/1";
         let requests=if manifold{
             law["contacts"].as_array().filter(|v|v.len()>=2).map(Vec::as_slice)
                 .ok_or("E_BINDING: bounded simultaneous source roster")?
         }else{std::slice::from_ref(law)};
-        if (!manifold&&law["schema"]!="asterion.native-initial-frictionless-contact-impact/1")||
-            equations.len()!=requests.len()||n==0||
+        if !(manifold||single)||equations.len()!=requests.len()||n==0||
             ["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
                 interval[*key].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|value|value!=unit)))||
             optional(interval,"massMatrix").is_some()||optional(interval,"viscousMetric").is_some()||
             (jerk.is_empty()&&optional(interval,"forceExpressions").is_some())||
             (!jerk.is_empty()&&(jerk.len()!=n||program["continuous"]["allowAffineTimeForceIntegration"]!=true)){
-            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and position-only frictionless finite barriers".into());
+            return Err("E_SCOPE: bounded inward execution requires Cartesian diagonal inertia and position-only signed finite barriers".into());
         }
+        b.reserve(bytes(requests.len(),16)?)?;
+        let mut uses_coulomb=Vec::new();uses_coulomb.try_reserve_exact(requests.len())?;
+        for request in requests{uses_coulomb.push(initial_impact::contact_uses_coulomb(law,request)?);}
+        let has_coulomb=uses_coulomb.iter().any(|v|*v);
         let vector=|value:&Value,b:&mut Budget|super::super::vector(value,n,b);
         let q0=vector(&preview["coordinates"],b)?;
         let v0=vector(&preview["velocity"],b)?;
@@ -466,6 +472,10 @@ impl Event{
                         "E_SCOPE: exact finite configuration needs an isolated linear, quadratic or cubic gap"|
                         "E_UNIDENTIFIED: actual finite contact geometry retains nonconstant coordinate at the physical root"|
                         "E_UNIDENTIFIED: actual finite contact coordinate is not represented exactly")=>{
+                        // A translated surface law is sufficient for normal
+                        // restitution, but arbitrary user material tangent
+                        // frames need their own exact origin invariance.
+                        if has_coulomb{return Err(error);}
                         let Some(witness)=root_translation::prove(&interval["collisionGeometry"],i,limits,b,c)?else{return Err(error);};
                         gauge_indices.push(i);translation_witnesses.push(witness);
                         None
@@ -497,8 +507,34 @@ impl Event{
         for equation in equations{
             let mut equation_scope=vec![false;n];
             stationary_geometry(equation,&mut equation_scope,b,c)?;
-            geometry_normals.push(exact_gradient(program,equation,&terminal,&equation_scope,limits,b,c)?);
+            geometry_normals.push(exact_gradient(program,equation,&terminal,&equation_scope,true,limits,b,c)?);
         }
+        let mut charts=Vec::new();
+        b.reserve(bytes(n.checked_mul(requests.len()).ok_or("E_LIMIT: algebraic tangent Jacobians")?,64)?)?;
+        charts.try_reserve_exact(requests.len())?;
+        let catalog=interval["constraints"].as_array().ok_or("E_BINDING: signed original algebraic-contact tangent catalog")?;
+        for (request,&uses_tangent) in requests.iter().zip(&uses_coulomb){
+            if !uses_tangent{charts.push(None);continue;}
+            let mut selected=None;
+            for row in catalog{
+                b.charge(32,c)?;
+                if row["id"]==request["constraint"]&&selected.replace(row).is_some(){
+                    return Err("E_BINDING: duplicate original algebraic-contact tangent relation".into());
+                }
+            }
+            let tangent=&selected.ok_or("E_BINDING: actual original algebraic-contact tangent relation")?["friction"];
+            tangent_impulse::proper_frame(tangent,&terminal,limits,b,c)?;
+            let coefficient=real(&tangent["coefficient"])?;
+            if coefficient<=0.{return Err("E_SCOPE: original bounded Coulomb tangent coefficient".into());}
+            let source=tangent["expressions"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: original material tangent axes")?;
+            let mut row=|axis:usize,b:&mut Budget|->Result<Vec<f64>>{
+                let mut scope=vec![false;n];
+                stationary_geometry(&source[axis],&mut scope,b,c)?;
+                exact_gradient(program,&source[axis],&terminal,&scope,false,limits,b,c)
+            };
+            charts.push(Some(tangent_impulse::Chart{coefficient,rows:[row(0,b)?,row(1,b)?]}));
+        }
+        tangent_impulse::certify(&charts,&geometry_normals,&masses,b,c)?;
         let actual_time=rational_clock_key(cycle::rational(&clock)?);
         let mut contact=copy(interval,b,c)?;
         contact["clock"]["start"]=copy(&clock,b,c)?;
@@ -513,7 +549,7 @@ impl Event{
             impulse["coupledContacts"].as_array().filter(|v|v.len()==requests.len()).map(Vec::as_slice)
                 .ok_or("E_BINDING: bounded simultaneous representative observations")?
         }else{std::slice::from_ref(&impulse)};
-        let proof=physical_impulse::observe(&geometry_normals,&masses,&true_v,&after,requests,observations,
+        let proof=physical_impulse::observe(&geometry_normals,&charts,&masses,&true_v,&after,requests,observations,&impulse["coulombTangentialImpulse"],
             [speed_tol,momentum_tol,policy.velocity],&program["continuous"],b,c)?;
         let g=if manifold{Value::Null}else{json!(geometry_normals[0])};
         let effective_inverse=if manifold{Value::Null}else{proof.contacts[0]["effectiveInverseMassEnclosure"].clone()};
@@ -545,7 +581,7 @@ impl Event{
             "physicalAccelerationAtSourceStart":accel,"physicalJerk":jerk,
             "representativeImpulse":impulse,"sameFiniteContactGeometryAtPhysicalRoot":gauge_indices.is_empty(),
             "sameFiniteRelativeContactGeometryAtPhysicalRoot":true,
-            "scope":"multi-coordinate position-driven finite frictionless contact; exact coupled active support and local full-state event errors, not a global accumulated trajectory bound",
+            "scope":"multi-coordinate position-driven finite contact; exact coupled normal support, independently decoupled Coulomb tangent disks where authorized, and local full-state event errors, not a global trajectory bound",
             "empiricalAcceptance":"pending"})})
     }
     pub(super) fn verify_flight(&mut self,interval:&Value,preview:&Value,result:&Value,acceleration:&[f64],jerk:&[f64],b:&mut Budget,c:&AtomicBool)->Result<()>{
@@ -1445,6 +1481,7 @@ mod deferred{
 
 #[path="owned_mechanics_contact_bracket.rs"]mod finite_bracket;
 #[path="owned_mechanics_bounded_impulse.rs"]mod physical_impulse;
+#[path="owned_mechanics_bounded_tangent.rs"]mod tangent_impulse;
 #[path="owned_mechanics_exact_root_chart.rs"]mod exact_root_chart;
 #[path="owned_mechanics_root_translation.rs"]mod root_translation;
 pub(in super::super) use finite_bracket::observe as observe_finite_bracket;
