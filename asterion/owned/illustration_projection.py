@@ -37,7 +37,9 @@ def projection_functions(functions,profile):
     face=L([("indices",At(G(V("part"),"/faces"),V("index"))),("vertices",Map(V("indices"),At(G(V("part"),"/vertices"),V("item")))),
         ("normal",Call("style.unit",Call("style.cross",sub(At(V("vertices"),C(1)),At(V("vertices"),C(0))),sub(At(V("vertices"),C(2)),At(V("vertices"),C(0))))))],
         R(id=R(part=G(V("part"),"/id"),face=V("index")),original=R(part=G(V("part"),"/id"),face=V("index")),
-            vertices=V("vertices"),normal=V("normal"),role=G(V("part"),"/role"),feature=G(V("part"),"/feature"),
+            vertices=V("vertices"),normal=V("normal"),
+            role=G(At(G(V("part"),"/faceSemantics"),V("index")),"/role",G(V("part"),"/role")),
+            feature=G(At(G(V("part"),"/faceSemantics"),V("index")),"/feature",G(V("part"),"/feature")),
             material=G(At(G(V("part"),"/faceSemantics"),V("index")),"/material"),
             materialIndex=G(At(G(V("part"),"/faceSemantics"),V("index")),"/materialIndex"),
             opacity=G(At(G(V("part"),"/faceSemantics"),V("index")),"/opacity"),occludes=G(At(G(V("part"),"/faceSemantics"),V("index")),"/occludes")))

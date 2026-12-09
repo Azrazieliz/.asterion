@@ -1,5 +1,5 @@
 """Direct K01 authority on a painted E01 feature and its actual exported pixel."""
-from ..knowledge_providers import (A,At,Both,C,Call,Concat,Either,Filter,G,L,Len,List,Map,Merge,Q,R,Require,T,V,Z)
+from ..knowledge_providers import (A,At,Both,C,Call,Concat,Either,Filter,Fold,G,L,Len,List,Map,Merge,Q,R,Range,Require,T,V,Z)
 from .production_native import native_invocation, scoped_request
 
 
@@ -18,7 +18,6 @@ def character_mark_functions(namespace,operations,p):
     feature=G(spec,"/feature")
     color=G(V("mark"),"/rgba")
     pose=R(mesh=source_mesh,transforms=G(spec,"/transforms"),frame=G(spec,"/frame"))
-    part=V("part")
     face=V("face")
     required_body=G(V("posed"),"/result/native")
     byte_channel=Both(Q("ge",V("item"),C(0)),Q("le",V("item"),C(255)),Q("eq",G({"op":"rational","value":V("item")},"/denominator"),C(1)))
@@ -62,9 +61,12 @@ def character_mark_functions(namespace,operations,p):
             V("faceOrdinal"),"E01 cannot invent a painted footprint from a point-only K01 assertion")),
         ("originalTriangle",At(G(required_body,"/faces"),V("signedFace"))),
         ("positions",Map(V("originalTriangle"),At(G(required_body,"/vertices"),V("item")))),
-    ],R(source=R(namespace=G(source,"/namespace"),revision=G(source,"/revision")),feature=feature,mesh=source_mesh,
+    ],R(claim=R(source=R(namespace=G(source,"/namespace"),revision=G(source,"/revision")),feature=feature,mesh=source_mesh,
         material=V("material"),rgba=color,pose=G(anchor,"/position"),vertices=V("positions"),sourceAnatomicalSide=G(V("mark"),"/anatomicalSide"),
-        originalCorrespondence=G(anchor,"/source"),firstFaceOrdinal=V("signedFace"),sourcePaintScope=V("paintScope"),receiverModified=C(False)))
+        originalCorrespondence=G(anchor,"/source"),firstFaceOrdinal=V("signedFace"),sourcePaintScope=V("paintScope"),receiverModified=C(False)),
+        nativeSkin=T(Q("eq",G(spec,"/surfaceCoverage",C("marked-face")),C("complete-authored-skin")),
+            R(faces=G(required_body,"/faces"),vertices=G(required_body,"/vertices"),
+              faceMaterials=G(required_body,"/faceMaterials",C([])),materials=G(required_body,"/materials",C([]))),C(None))))
     pixel_round=L([("nearest",A("floor",V("v"))),("whole",G({"op":"rational","value":V("nearest")},"/numerator")),
         ("fraction",A("sub",V("v"),V("nearest")))],
         T(Either(Q("gt",V("fraction"),C(.5)),Both(Q("eq",V("fraction"),C(.5)),Q("ne",Z("rem",V("whole"),C(2)),C(0)))),
@@ -72,25 +74,76 @@ def character_mark_functions(namespace,operations,p):
     base=V("claim")
     coordinate=V("coordinate")
     actual_match=Either(*[Q("eq",G(face,"/vertices"),List(*[At(G(base,"/vertices"),C((i+offset)%3)) for i in range(3)])) for offset in range(3)])
-    # Only the actual oriented Character triangle may confer source authority.
-    # An E01-authored approximate face can be a visual hypothesis, not proof.
+    # Palette colors authored as sRGB remain in that space. Standard
+    # glTF base-color factors are linear; conversion here is for planar paint,
+    # not a claim that the planar profile reproduces a full PBR shader.
+    skin=V("skin")
+    unit=Both(Q("ge",V("item"),C(0.)),Q("le",V("item"),C(1.)))
+    linear=V("linear")
+    srgb=T(Q("le",V("channel"),C(.0031308)),A("mul",C(12.92),V("channel")),
+        A("sub",A("mul",C(1.055),A("pow",V("channel"),C(1/2.4))),C(.055)))
+    source_color=L([
+        ("srgb",G(V("row"),"/baseColorSrgb",C(None))),
+        ("linear",G(V("row"),"/gltf/pbrMetallicRoughness/baseColorFactor",C(None))),
+        ("supported",Require(Both(Q("ne",G(V("row"),"/id",C("")),C("")),
+            Q("eq",G(V("row"),"/texture_rgba",C(None)),C(None)),Q("eq",G(V("row"),"/baseTexture",C(None)),C(None)),
+            Q("eq",G(V("row"),"/gltf/pbrMetallicRoughness/baseColorTexture",C(None)),C(None)),
+            Q("eq",G(V("row"),"/gltf/alphaMode",C("OPAQUE")),C("OPAQUE")),
+            Either(Both(Q("ne",V("srgb"),C(None)),Q("eq",linear,C(None))),
+                   Both(Q("eq",V("srgb"),C(None)),Q("ne",linear,C(None))))),C(True),
+            "complete Character drawing requires source-owned opaque flat pigment, not an approximated unknown texture")),
+        ("color",T(Q("ne",V("srgb"),C(None)),V("srgb"),linear)),
+        ("color",Require(Both(Q("eq",Len(V("color")),C(4)),Q("eq",Len(Filter(V("color"),unit)),C(4)),
+            Q("ge",G(V("color"),"/3"),C(1.))),V("color"),"complete Character skin face pigments must be bounded and opaque")),
+    ],T(Q("ne",V("srgb"),C(None)),V("color"),
+            Concat(Map(Range(C(0),C(3)),L([("channel",At(V("color"),V("item")))],srgb)),List(C(1.)))))
+    def flat_palette(identity,color,role):
+        return R(id=identity,bands=List(R(upper=C(1.),color=color,role=C(role))),
+            ambient=C(1.),diffuse=C(0.),specular=C(0.),exponent=C(1.),rim=C(0.),rimExponent=C(1.),opacity=C(1.))
+    complete_skin=L([
+        ("materials",G(skin,"/materials")),("roster",G(skin,"/faceMaterials")),("faces",G(skin,"/faces")),
+        ("bound",Require(Both(Q("gt",Len(V("materials")),C(0)),Q("eq",Len(V("roster")),Len(V("faces"))),
+            Q("le",Z("add",V("paletteStart"),Len(V("materials"))),C(p["maximumMaterials"])),
+            Q("le",Z("add",V("ordinaryFaces"),Len(V("faces"))),C(p["maximumPatches"]*p.get("radialSamples",3)*p.get("longitudinalSamples",2)*2)),
+            Q("le",Len(G(skin,"/vertices")),Z("mul",Len(V("faces")),C(3))),
+            Q("eq",Len(Filter(V("roster"),Both(Q("ge",V("item"),C(0)),Q("lt",V("item"),Len(V("materials")))))),Len(V("faces")))),
+            C(True),"actual posed Character face/material roster bounded for ordinary E01")),
+        ("pigments",Map(V("materials"),flat_palette(G(V("row"),"/id"),source_color,"owned-character-skin"),"row")),
+        ("semantics",Map(Range(C(0),Len(V("faces"))),L([
+            ("sourceIndex",At(V("roster"),V("item"))),
+            ("isMark",Q("eq",V("item"),G(base,"/firstFaceOrdinal"))),
+        ],T(V("isMark"),V("markSemantics"),R(role=C("owned-character-skin"),feature=C(None),
+            material=G(At(V("materials"),V("sourceIndex")),"/id"),materialIndex=Z("add",V("paletteStart"),V("sourceIndex")),
+            opacity=C(1.),occludes=C(True)))))),
+    ],R(vertices=G(skin,"/vertices"),faces=V("faces"),semantics=V("semantics"),pigments=V("pigments"),
+        markedIndex=G(base,"/firstFaceOrdinal"),scope=C("complete-authored-skin")))
+    # The complete path uses the same posed mesh vertex and triangle arrays
+    # for the skin, the anchor and visibility; the minimal path uses only the
+    # separately authorized marked original face.
     mounted=L([
-        ("claim",Call(op("authority"),V("spec"),native)),
+        ("coverage",Require(Q("in",G(spec,"/surfaceCoverage",C("marked-face")),C(["marked-face","complete-authored-skin"])),
+            G(spec,"/surfaceCoverage",C("marked-face")),"recognized Character drawing coverage")),
+        ("source",Call(op("authority"),V("spec"),native)),("claim",G(V("source"),"/claim")),("skin",G(V("source"),"/nativeSkin")),
         ("partId",Concat(C("owned-character-mark/"),G(base,"/feature"))),
-        ("materialIndex",Len(G(native,"/materials"))),
+        ("materialIndex",Len(G(native,"/materials"))),("paletteStart",Z("add",V("materialIndex"),C(1))),
+        ("ordinaryFaces",Fold(G(native,"/parts"),C(0),Z("add",V("acc"),Len(G(V("item"),"/faces"))))),
         ("pigment",Map(G(base,"/rgba"),A("div",V("item"),C(255.)))),
         ("capacity",Require(Both(Q("lt",V("materialIndex"),C(p["maximumMaterials"])),
             Q("lt",Len(G(native,"/parts")),C(p["maximumPatches"])),
             Q("eq",Len(Filter(G(native,"/parts"),Q("eq",G(V("item"),"/id"),V("partId")))),C(0))),
             C(True),"actual-character-painted-face-must-fit-the-owned-E01-scene-capacity")),
-        ("material",R(id=G(base,"/material"),bands=List(R(upper=C(1.),color=V("pigment"),role=C("owned-character-palette"))),
-            ambient=C(1.),diffuse=C(0.),specular=C(0.),exponent=C(1.),rim=C(0.),rimExponent=C(1.),opacity=C(1.))),
-        ("part",R(id=V("partId"),role=C("owned-character-mark"),feature=G(base,"/feature"),vertices=G(base,"/vertices"),
-            faces=C([[0,1,2]]),faceSemantics=List(R(role=C("owned-character-mark"),feature=G(base,"/feature"),
-                material=G(base,"/material"),materialIndex=V("materialIndex"),opacity=C(1.),
-                occludes=Q("eq",G(V("pigment"),"/3"),C(1.)))),originalSource=G(base,"/source"))),
+        ("material",flat_palette(G(base,"/material"),V("pigment"),"owned-character-palette")),
+        ("markSemantics",R(role=C("owned-character-mark"),feature=G(base,"/feature"),material=G(base,"/material"),
+            materialIndex=V("materialIndex"),opacity=C(1.),occludes=Q("eq",G(V("pigment"),"/3"),C(1.)))),
+        ("surface",T(Q("eq",V("coverage"),C("complete-authored-skin")),complete_skin,
+            R(vertices=G(base,"/vertices"),faces=C([[0,1,2]]),semantics=List(V("markSemantics")),pigments=C([]),
+                markedIndex=C(0),scope=V("coverage")))),
+        ("part",R(id=V("partId"),role=T(Q("eq",V("coverage"),C("marked-face")),C("owned-character-mark"),C("owned-character-skin")),
+            feature=T(Q("eq",V("coverage"),C("marked-face")),G(base,"/feature"),C(None)),vertices=G(V("surface"),"/vertices"),
+            faces=G(V("surface"),"/faces"),faceSemantics=G(V("surface"),"/semantics"),originalSource=G(base,"/source"))),
     ],R(native=Merge(native,R(parts=Concat(G(native,"/parts"),List(V("part"))),
-        materials=Concat(G(native,"/materials"),List(V("material"))))),claim=Merge(base,R(mountedPart=V("partId")))))
+        materials=Concat(G(native,"/materials"),List(V("material")),G(V("surface"),"/pigments")))),
+        claim=Merge(base,R(mountedPart=V("partId"),mountedFace=G(V("surface"),"/markedIndex"),renderedSurfaceCoverage=G(V("surface"),"/scope")))))
     observed=L([
         ("depth",Call("drawing.projective.depth",G(native,"/camera"),G(base,"/pose"))),
         ("inDepth",Both(Q("ge",V("depth"),G(native,"/camera/near")),Q("le",V("depth"),G(native,"/camera/far")))),
@@ -118,7 +171,7 @@ def character_mark_functions(namespace,operations,p):
     visible=L([
         ("triangles",Call("drawing.paint.faces",native)),
         ("faces",Filter(rest,Both(Q("eq",G(face,"/original/part"),G(base,"/mountedPart")),
-            Q("eq",G(face,"/feature"),G(base,"/feature")),Q("eq",G(face,"/material"),G(base,"/material")),actual_match),"face")),
+            Q("eq",G(face,"/original/face"),G(base,"/mountedFace")),Q("eq",G(face,"/feature"),G(base,"/feature")),Q("eq",G(face,"/material"),G(base,"/material")),actual_match),"face")),
         ("coordinate",Map(V("point"),Call(op("integer-pixel"),V("item")))),
         ("inRaster",Require(Both(Q("ge",G(coordinate,"/0"),C(0)),Q("lt",G(coordinate,"/0"),G(native,"/width")),
             Q("ge",G(coordinate,"/1"),C(0)),Q("lt",G(coordinate,"/1"),G(native,"/height"))),C(True),
