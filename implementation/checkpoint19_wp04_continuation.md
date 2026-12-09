@@ -5697,3 +5697,16 @@ weight at a shared cell centre. The authored future nine-coordinate
 source path compares both real local reservoirs across a centre and totals
 momentum, rejects an intervening baffle, and has not run. Arbitrary turns,
 displaced-volume bodies and dry-cell entry remain outside this scoped law.
+
+### Independent nested-shell material orientation (E03)
+
+Reconstruction and constructive solid requirements now preserve the
+explicit material/void boundary rule through preparation, selective edits
+and conventional readback. The source and independently decoded GLB
+paths separate the actual connected manifold shells, prove their directed
+containment from non-degenerate exact rays, and check signed volume for
+each shell independently. A positive aggregate volume cannot conceal
+a cavity facing the wrong way. This does not reinterpret arbitrary closed
+surface-only artwork as a solid. The authored future three-shell fixture
+includes an island inside a cavity, incorrect winding and non-solid
+scope. No build or fixture has run.

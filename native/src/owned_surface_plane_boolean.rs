@@ -608,6 +608,7 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
     let mut changed=requirements.clone();
     let reqs=changed["components"].as_array_mut().ok_or("E_BINDING: exact planar Boolean topology requirements")?;
     if reqs[ai].get("faceLabels").is_some(){reqs[ai]["faceLabels"]=labels;}
+    reqs[ai]["solidBoundary"]=json!("alternating-material-nesting");
     reqs[ai]["connectedComponents"]=json!(observed[0]);reqs[ai]["boundaryLoops"]=json!(observed[1]);reqs[ai]["genusSum"]=json!(observed[2]);
     reqs.remove(zi);
     Ok(json!({"asset":result,"changedVertices":0,"insertedVertices":vertices,"surfaceRequirements":changed,"rigRequirements":rig,

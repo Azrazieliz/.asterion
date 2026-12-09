@@ -442,7 +442,8 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
                 "connectedComponents":if open{row["connectedComponents"].clone()}else{extracted["report"]["connectedComponents"].clone()},
                 "boundaryLoops":if open{row["boundaryLoops"].clone()}else{json!(0)},
                 "genusSum":if open{row["genusSum"].clone()}else{extracted["report"]["genusSum"].clone()},
-                "uvMode":if keep_registered_uv{"preserve"}else{"recover"}});
+                "uvMode":if keep_registered_uv{"preserve"}else{"recover"},
+                "solidBoundary":if open{Value::Null}else{json!("alternating-material-nesting")}});
             // Both measured open sheets and volumetric components can be
             // large. Transfer the original produced JSON trees, not copies
             // held concurrently with the original extraction workspace.

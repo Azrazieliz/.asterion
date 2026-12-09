@@ -413,6 +413,7 @@ pub(super) fn apply(source:&Value,request:&Value,requirements:&Value,rig:&Value,
     asset["extras"]["asterionSolidDifference"]=witness.clone();
     let mut updated=requirements.clone();
     let reqs=updated["components"].as_array_mut().ok_or("E_BINDING: actual revised solid requirements")?;
+    reqs[ti]["solidBoundary"]=json!("alternating-material-nesting");
     reqs[ti]["connectedComponents"]=json!(2);reqs[ti]["boundaryLoops"]=json!(0);reqs[ti]["genusSum"]=json!(genus);
     reqs.remove(ci);
     Ok(json!({"asset":asset,"changedVertices":0,"insertedVertices":zv.len(),"surfaceRequirements":updated,"rigRequirements":rig,

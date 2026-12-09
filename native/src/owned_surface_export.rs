@@ -500,6 +500,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let mesh=admit(&source,&wanted,joints.len(),&check,b,c)?;let topology=topology(&mesh,&check,b,c)?;
             let baseline=intersections(&mesh,&check,b,c)?;
             if baseline["complete"]!=true{return Err("E_EXPORT: independently decoded component self-intersects before editing".into());}
+            let decoded_solid_boundary=solid_nesting::observe(&mesh,&topology,&wanted,check.pairs,b,c)?;
             if active_instances>1{
                 let first=scene_triangles.len();
                 b.reserve(bytes(mesh.faces.len(),std::mem::size_of::<SceneTriangle>())?)?;
@@ -617,7 +618,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted an open-depth witness component".into());}
         if !closed_depth_rows.is_empty(){return Err("E_BINDING: actual decoded scene omitted a closed-depth witness component".into());}

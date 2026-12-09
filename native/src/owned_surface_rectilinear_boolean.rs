@@ -382,6 +382,7 @@ pub(in crate::owned_surface_edit) fn apply(original:&Value,request:&Value,requir
     let reqs=updated["components"].as_array_mut().ok_or("E_BINDING: actual resulting Boolean requirements")?;
     let t=requirements_indices[0];let k=requirements_indices[1];
     if reqs[t].get("faceLabels").is_some(){reqs[t]["faceLabels"]=revised_labels;}
+    reqs[t]["solidBoundary"]=json!("alternating-material-nesting");
     reqs[t]["connectedComponents"]=json!(counts[0]);reqs[t]["boundaryLoops"]=json!(counts[1]);reqs[t]["genusSum"]=json!(counts[2]);
     reqs.remove(k);
     Ok(json!({"asset":asset,"changedVertices":0,"insertedVertices":quads.len()*4,"surfaceRequirements":updated,"rigRequirements":rig,

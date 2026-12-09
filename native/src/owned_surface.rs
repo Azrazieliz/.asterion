@@ -8,6 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::atomic::AtomicBool};
 #[path="owned_surface_uv.rs"]mod uv;
 #[path="owned_surface_export.rs"]mod export;
 #[path="owned_surface_radial_interface.rs"]mod radial_interface;
+#[path="owned_surface_solid_nesting.rs"]mod solid_nesting;
 
 pub(crate) fn verify_radial_interfaces(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     radial_interface::native(asset,requirements,policy,b,c)
@@ -198,9 +199,10 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
             let before=topology(&mesh,&local,b,c)?;let before=topology_value(&before);let remeshing=remesh::execute(&mut mesh,&local,b,c)?;
             let actual=topology(&mesh,&local,b,c)?;declared_topology(&mesh,&actual)?;let collision=intersections(&mesh,&local,b,c)?;
             if collision["complete"]!=true{return Err(format!("E_GEOMETRY: retopology introduced actual self-intersection: {collision}").into());}
+            let solid_observation=solid_nesting::observe(&mesh,&actual,matching[0],local.pairs,b,c)?;
             let(mut part,atlas)=uv::construct(component,&mesh,&actual,&local,b,c)?;
             part["surfaceFeatures"]=json!(mesh.features.iter().map(|(edge,kinds)|json!({"vertices":edge,"kinds":kinds})).collect::<Vec<_>>());
-            reports.push(json!({"component":id,"before":before,"after":topology_value(&actual),"remeshing":remeshing,"atlas":atlas,"selfIntersection":collision,
+            reports.push(json!({"component":id,"before":before,"after":topology_value(&actual),"remeshing":remeshing,"atlas":atlas,"selfIntersection":collision,"nestedMaterialBoundary":solid_observation,
                 "surfaceDeviationBound":mesh.deviation,"sourceVertexCount":array(&component["vertices"])?.len(),"sourceFaceCount":array(&component["triangles"])?.len(),
                 "protectedVertices":matching[0]["protectedVertices"],"operations":mesh.history,"independentEmpiricalAcceptance":"pending"}));
             completed_vertices+=mesh.vertices.len();completed_faces+=mesh.faces.len();operations+=mesh.history.len();emitted_vertices+=array(&part["vertices"])?.len();prepared.push(part);
