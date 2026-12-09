@@ -807,7 +807,7 @@ def _d10_timeline(value,budget,periods):
     return clocks,states,bindings
 
 
-def _d10_observe_dynamics(native,reference,budget):
+def _d10_observe_dynamics(native,reference,budget,*,continuous_calibration=None):
     """Compare the solved waveform to independent analytic truth and native seam."""
     required={"linearStep","linearTimeline","nonlinearTimeline","modeIndex","breathIndex",
               "maximumPositionError","maximumVelocityError","maximumScaledSeam","scale"}
@@ -864,8 +864,13 @@ def _d10_observe_dynamics(native,reference,budget):
             error=max(error,abs(last[field][index]-first[field][index])/size)
     if error>seam_limit:
         fail("D10 actual coupled position and velocity do not close on the original six-second clock")
-    return {"actualCalibratedMaxPositionError":max_q,"actualCalibratedMaxVelocityError":max_v,
-            "actualCoupledMaximumScaledSeam":error,"actualCoupledCoordinates":len(coupled_bindings)}
+    result = {"actualCalibratedMaxPositionError":max_q,"actualCalibratedMaxVelocityError":max_v,
+              "actualCoupledMaximumScaledSeam":error,"actualCoupledCoordinates":len(coupled_bindings)}
+    if continuous_calibration is not None:
+        from .wp04_d10_mode_enclosure import observe_retained_calibration
+        result["actualContinuousCalibratedDynamics"] = observe_retained_calibration(
+            linear, times, states, bindings, (mode, breath), continuous_calibration, budget)
+    return result
 
 
 def _d08_unchanged_except(left, right, editable, budget, path=(), depth=0):
@@ -1137,7 +1142,8 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
                                     or records[name]["decoded"]["envelope"]["plays"] != 0):
                 fail("D10 actual APNG lacks its independently decoded loop control")
         highlight = _d10_observe_highlight(records, (truth or {}).get("wp04PaintedTrack"), budget)
-        dynamics = _d10_observe_dynamics(native_state, (truth or {}).get("wp04PeriodicDynamics"), budget)
+        dynamics = _d10_observe_dynamics(native_state, (truth or {}).get("wp04PeriodicDynamics"), budget,
+            continuous_calibration=(truth or {}).get("wp04ContinuousModeCalibration"))
         clearance = (truth or {}).get("wp04ContinuousClearance")
         if clearance is not None:
             if not isinstance(clearance,dict) or set(clearance)!={"timeline","geometry","policy"}:
