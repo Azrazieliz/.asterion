@@ -1153,12 +1153,31 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                         let friction=evidence.friction_state.as_ref().and_then(|v|v.get(i)).copied().flatten();
                         let proved=evidence.state==Status::Bound;
                         loaded_finite_coulomb|=proved&&tangent.is_some()&&load.is_some_and(|v|v[0]>0.);
-                        b.reserve(1024)?;
+                        let footprint_mean=if proved{
+                            let resolved_load=if let Some(total)=membership[i].and_then(|group|evidence.combined.get(group))
+                                .and_then(|group|evidence.loads.as_ref().and_then(|v|v.get(group.rows[0]))){
+                                // Compressive aliases are nonnegative and
+                                // share only the total. Any member can carry
+                                // at most that total, never an equal split.
+                                bounds(*total).and_then(|v|(v[0]>=0.).then_some([0.,v[1]]))
+                            }else{load};
+                            seat.bearing_area.zip(resolved_load).and_then(|(area,force)|{
+                                let value=Range::interval(force[0],force[1]).div(Range::interval(area[0],area[1]));
+                                if value.defined&&force[0]>=0.{Some([value.low.max(0.),value.high])}else{None}
+                            })
+                        }else{None};
+                        b.reserve(1536)?;
                         finite_cells.push(json!({"constraint":law.id,"actualTriangles":seat.pair,
                             "sourceParameter":seat.range,"kind":seat.kind,
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
-                            "pressureDistributionIdentified":false,"combinedNormalReactionGroup":membership[i],
+                            "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,
+                            "actualLoadedAreaIdentified":false,"combinedNormalReactionGroup":membership[i],
+                            "certifiedGeometricOverlapAreaSquareMetres":seat.bearing_area,
+                            "equivalentMeanNormalTractionPascals":footprint_mean,
+                            "equivalentMeanNormalTractionScope":footprint_mean.map(|_|if membership[i].is_some(){
+                                "conservative member bound from indistinguishable compressive group total over entire geometric overlap"
+                            }else{"independent compressive resultant over entire geometric overlap, not local pressure"}),
                             "normalLoadNewtons":if proved{load}else{None},
                             "tangentLoadNewtons":if proved{tangent}else{None},
                             "frictionRegime":if proved{friction}else{None}}));
@@ -1647,6 +1666,121 @@ pub(in crate::owned_mechanics) mod tests{
         for (scale,height) in [(0.25,0.),(0.125,0.0625)]{
             let (p,v)=axial_crossed_edge_fixture(scale,height);
             assert!(run(&p,&v,0.,0.25,&mut b).is_err());
+        }
+        Ok(())
+    }
+
+    fn simultaneous_bearing_footprints(aliased:bool)->(Value,Value){
+        let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
+        let c=|value:f64|json!({"op":"constant","value":value});
+        let q=|i:usize|json!({"op":"coordinate","index":i});
+        let mut vertices=Vec::new();let mut triangles=Vec::new();let mut constraints=Vec::new();
+        let mut windows=Vec::new();let mut surface=serde_json::Map::new();
+        let key=|numerator|json!({"numerator":numerator,"denominator":1});
+        for lane in 0..2{
+            let origin=10.*lane as f64;
+            let span=if lane==0{1.}else{0.5};
+            let a=[[0.5,0.5],[0.5,0.5+span],[1.5,0.5]].map(|[x,y]|[
+                e("add",vec![c(origin+x),q(2)]),c(y),q(if aliased{0}else{lane})]);
+            let z=[[origin,0.,0.],[origin+4.,0.,0.],[origin,4.,0.]].map(|p|p.map(c));
+            let (first,second)=(format!("bearing-{lane}"),format!("base-{lane}"));
+            surface.insert(first.clone(),json!({"domain":"surface"}));
+            surface.insert(second.clone(),json!({"domain":"surface"}));
+            for (id,p) in a.iter().chain(&z).enumerate(){
+                vertices.push(json!({"id":lane*6+id,"position":p,
+                    "source":{"component":if id<3{&first}else{&second}}}));
+            }
+            let first_face=json!({"component":first,"triangle":0});let second_face=json!({"component":second,"triangle":0});
+            for (side,source) in [&first_face,&second_face].into_iter().enumerate(){
+                let at=lane*6+side*3;
+                triangles.push(json!({"id":lane*2+side,"source":source,"vertices":[at,at+1,at+2],"thickness":0.}));
+            }
+            let weights=[[1.,0.,0.],[0.75,0.125,0.125]];
+            let anchor=|f:&[[Value;3];3],w:[f64;3],k:usize|e("add",(0..3).map(|i|
+                e("mul",vec![c(w[i]),f[i][k].clone()])).collect());
+            let displacement=(0..3).map(|k|e("sub",vec![anchor(&a,weights[0],k),anchor(&z,weights[1],k)])).collect::<Vec<_>>();
+            let edge=|i:usize,k:usize|e("sub",vec![z[i][k].clone(),z[0][k].clone()]);
+            let cross=(0..3).map(|k|{let (i,j)=((k+1)%3,(k+2)%3);
+                e("sub",vec![e("mul",vec![edge(1,i),edge(2,j)]),e("mul",vec![edge(1,j),edge(2,i)])])
+            }).collect::<Vec<_>>();
+            let norm=e("sqrt",vec![e("add",cross.iter().map(|n|e("mul",vec![n.clone(),n.clone()])).collect())]);
+            let normal=cross.into_iter().map(|n|e("div",vec![n,norm.clone()])).collect::<Vec<_>>();
+            let basis=[[c(1.),c(0.),c(0.)],[c(0.),c(1.),c(0.)]];
+            let dot=|x:&[Value]|e("add",(0..3).map(|k|e("mul",vec![x[k].clone(),displacement[k].clone()])).collect());
+            let id=format!("patch-{lane}");
+            constraints.push(json!({"id":id,"kind":"nonnegative","unit":"m","compliance":0.,"residualScale":1.,
+                "expression":e("add",vec![dot(&normal),c(0.)]),
+                "friction":{"coefficient":0.,"unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
+                    "residualScale":1.,"multiplierScale":1.,"frame":"original-bearing-contact","normalOffset":c(0.),
+                    "normalVector":normal,"relativeDisplacement":displacement,"basisVectors":basis,
+                    "expressions":[dot(&basis[0]),dot(&basis[1])],
+                    "geometryBinding":{"frame":"world","units":"m","normal":"oriented-second-face","first":first_face,"second":second_face,
+                        "anchors":{"first":{"component":first,"triangle":0,"barycentric":weights[0]},
+                            "second":{"component":second,"triangle":0,"barycentric":weights[1]}}}}}));
+            windows.push(json!({"constraint":id,"startClock":key(0),"endClock":key(1)}));
+        }
+        let (mut program,mut inputs)=data();
+        program["schema"]=json!("asterion.mechanics/1");program["numericPolicy"]=json!("strict-reference-v1");
+        program["operation"]=json!("constrained-step");
+        program["warmStart"]=json!(false);program["maximumIterations"]=json!(4);program["residualTolerance"]=json!(1e-8);
+        program["maximumExpressionNodes"]=json!(4096);
+        program["forceSolve"]=json!({"maximumForceIterationsPerStage":1});
+        program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]=json!(true);
+        program["frictionSolve"]=json!({"basisTolerance":1e-8,"pivotTolerance":1e-9,"maximumIterations":24,"multiplierTolerance":1e-9});
+        program["collision"]=json!({"maximumVertices":12,"maximumTriangles":4,"maximumPairs":6,
+            "maximumCoverageCells":16,"leafTriangles":2,"maximumIntervals":16,"maximumDepth":4,
+            "minimumParameterWidth":0.001,"allowBoundSurfaceContact":true,"contactLawWindows":windows});
+        inputs["inverseMass"]=json!({"diagonal":[1.,1.,1.]});
+        inputs["clock"]=json!({"start":key(0),"end":key(1),"units":"s"});
+        inputs["state"]=json!({"coordinates":[0.,0.,0.],"velocity":[0.,0.,0.03125]});
+        inputs["forces"]=if aliased{json!([-5.,0.,0.])}else{json!([-2.,-3.,0.])};
+        inputs["constraints"]=json!(constraints);
+        inputs["collisionGeometry"]=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
+            "vertices":vertices,"surfacePhysics":surface,"triangles":triangles});
+        (program,inputs)
+    }
+
+    #[test]
+    fn simultaneously_loaded_actual_footprints_preserve_mean_traction_and_indeterminate_allocation()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let covers=|value:&Value,target:f64|value[0].as_f64().zip(value[1].as_f64())
+            .is_some_and(|(lo,hi)|lo<=target&&target<=hi);
+        for aliased in [false,true]{
+            let (mut program,inputs)=simultaneous_bearing_footprints(aliased);
+            let direct=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+            assert_eq!(direct["converged"],true);
+            let force=&direct["continuousVerification"]["continuousManifoldForceBalance"];
+            assert_eq!(force["solverMultipliersUsed"],false);
+            for row in force["intervals"].as_array().unwrap(){
+                let supports=row["actualFiniteLoadSupport"].as_array().unwrap();
+                assert_eq!(supports.len(),2);
+                for (i,(support,(area,load,mean))) in supports.iter().zip([(0.5,2.,4.),(0.25,3.,12.)]).enumerate(){
+                    assert_eq!(support["constraint"],format!("patch-{i}"));
+                    assert!(covers(&support["certifiedGeometricOverlapAreaSquareMetres"],area));
+                    assert_eq!(support["pressureDistributionIdentified"],false);
+                    assert_eq!(support["centerOfPressureIdentified"],false);
+                    assert_eq!(support["actualLoadedAreaIdentified"],false);
+                    let traction=&support["equivalentMeanNormalTractionPascals"];
+                    if aliased{
+                        assert!(support["normalLoadNewtons"].is_null());
+                        assert_eq!(traction[0],0.);
+                        assert!(covers(traction,5./area));
+                    }else{
+                        assert!(covers(&support["normalLoadNewtons"],load));
+                        assert!(covers(traction,mean));
+                        assert!(traction[0].as_f64().unwrap()>0.);
+                    }
+                }
+                if aliased{
+                    assert!(covers(&row["combinedFiniteNormalReaction"][0]["totalNormalLoadNewtons"],5.));
+                }
+            }
+            program["operation"]=json!("constrained-step-stage");
+            let staged=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+            assert_eq!(staged["state"],"completed");
+            assert!(staged["frontier"].is_null());
+            assert_eq!(staged["solution"]["converged"],true);
+            assert_eq!(staged["solution"]["continuousVerification"],direct["continuousVerification"]);
         }
         Ok(())
     }

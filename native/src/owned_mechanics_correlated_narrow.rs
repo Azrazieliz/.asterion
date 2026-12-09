@@ -139,6 +139,10 @@ impl Cell{
         normal.into_iter().fold(Range::exact(0.),|sum,v|sum.add(v.square()))
     }
 
+    pub(super) fn origin_relative_pair(&self)->[[Point;3];2]{
+        std::array::from_fn(|i|std::array::from_fn(|k|self.delta[0][i*3+k]))
+    }
+
     /// Every feature comes from the actual moving edges; no persistent
     /// nearest pair is assumed. The signed support test covers all nine
     /// possible corner pairs simultaneously over the entire phase cell.

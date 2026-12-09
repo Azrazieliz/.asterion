@@ -3,7 +3,7 @@
 //! produced by the native collision verifier on this same retained path.
 use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
-pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>}
+pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub bearing_area:Option<[f64;2]>}
 impl Seat<'_>{
     pub fn focal_gradient(&self,index:usize,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
         let Some(column)=self.focal_normal_gradient else{return Ok(None);};
@@ -81,7 +81,24 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
             let focal_normal_gradient=if kind==super::super::super::collision::FINITE_CLOCK_FOCAL_KIND{
                 Some(proof["focalNormalGradientBounds"].as_array().ok_or("E_INVARIANT: actual focal normal column")?.as_slice())
             }else{None};
-            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient});
+            let bearing=&proof["bearingFootprint"];
+            let bearing_area=if bearing.is_null(){None}else{
+                let patch=&cell["coplanarContactWitness"];
+                if &patch["bearingFootprint"]!=bearing||patch["admittedConstraint"]!=proof["constraint"]||
+                    patch["authorization"]!="exact-authored-boundary-law"||
+                    bearing["scope"]!="certified-geometric-overlap-not-identified-loaded-area"||
+                    size(&bearing["projectionAxis"])?!=size(&patch["planeAxis"])?||
+                    !matches!(bearing["method"].as_str(),Some("directed-moving-convex-clipping"|"directed-inner-square-and-outer-face-areas"))||
+                    !matches!(bearing["metricFrame"].as_str(),Some("original-world"|"source-correlated-world-translation"|"proved-prescribed-orthogonal-reference")){
+                    return Err("E_INVARIANT: load seat footprint must match the original signed metric overlap".into());
+                }
+                let area=bearing["areaSquareMetres"].as_array().filter(|v|v.len()==2)
+                    .ok_or("E_INVARIANT: metric overlap area bound")?;
+                let [low,high]=[real(&area[0])?,real(&area[1])?];
+                if low<=0.||high<low{return Err("E_INVARIANT: bounded positive real bearing footprint area".into());}
+                Some([low,high])
+            };
+            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient,bearing_area});
             support.cuts.extend(range);
         }
     }

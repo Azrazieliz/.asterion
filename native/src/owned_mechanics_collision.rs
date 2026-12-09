@@ -638,6 +638,7 @@ fn moving_axis(a:[Point;3],z:[Point;3],radius:f64,b:&mut Budget,c:&AtomicBool)->
 // in the cell; grazing, coplanarity and undecidable very small cells remain
 // unresolved rather than being classified from an asserted contact.
 #[path="owned_mechanics_correlated_narrow.rs"]mod correlated_narrow;
+#[path="owned_mechanics_contact_area.rs"]mod contact_area;
 fn edge_crossing(start:Point,end:Point,face:[Point;3])->Option<[Range;4]>{
     edge_crossing_from_differences(subtract(end,start),subtract(face[1],face[0]),
         subtract(face[2],face[0]),subtract(start,face[0]))
@@ -1226,7 +1227,7 @@ fn prescribed_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],pro
         reference:[local_a,local_z],local_translations}))
 }
 fn admitted_prescribed_patch(model:&PrescribedPatch<'_>,state:&interval::State<'_>,program:&Value,
-    b:&mut Budget,c:&AtomicBool)->Result<Option<bool>>{
+    b:&mut Budget,c:&AtomicBool)->Result<Option<([[Point;3];2],bool)>>{
     let mut evaluate=|term:&Value,b:&mut Budget|interval::evaluate(term,state,program,b,c);
     if !rigid_reference::prove(model.matrix,size(&program["maximumExpressionDepth"])?,&mut evaluate,b,c)?{
         return Ok(None);
@@ -1262,7 +1263,7 @@ fn admitted_prescribed_patch(model:&PrescribedPatch<'_>,state:&interval::State<'
         (base_a,base_z,false)
     };
     Ok((coplanar_contact(a,z,[false;3],Some(k),b,c)?.is_some()||
-        projected_sat_overlap(a,z,an,zn,b,c)?).then_some(tangent_motion))
+        projected_sat_overlap(a,z,an,zn,b,c)?).then_some(([a,z],tangent_motion)))
 }
 fn exact_cell_anchor_coincidence(a:[Point;3],z:[Point;3],weights:[[f64;3];2],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     // Exact constant enclosures over the entire cell, not a sampled pose.
@@ -1563,6 +1564,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         let mut cell_fixed_oblique_axis=None;
         let mut cell_prescribed_rotation_axis=None;
         let mut cell_prescribed_rotation_local_motion=false;
+        let mut pressure_footprint=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1669,7 +1671,11 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                         }}
                     }else{None};
                     exact_affine_plane=oblique.is_some();
-                    planar_contact=coplanar_contact(a,z,common,oblique,b,c)?;
+                    let world_relative=relative_cell.as_ref().map(correlated_narrow::Cell::origin_relative_pair);
+                    let [metric_a,metric_z]=world_relative.unwrap_or([world_a,world_z]);
+                    let [tested_a,tested_z]=world_relative.unwrap_or([a,z]);
+                    let mut prescribed_metric=None;
+                    planar_contact=coplanar_contact(tested_a,tested_z,common,oblique,b,c)?;
                     if zero_thickness&&common_frame.is_none()&&
                         program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
                         if let Some(weights)=law.filter(|row|row.frictionless_finite_patch).and_then(|row|row.anchor_rows){
@@ -1686,12 +1692,12 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                 let level=world_a[0][k].low;
                                 if !world_a.iter().chain(&world_z).all(|p|p[k].defined&&
                                     (common[k]||p[k].low==level&&p[k].high==level)){continue;}
-                                let an=cross(subtract(world_a[1],world_a[0]),subtract(world_a[2],world_a[0]));
-                                let zn=cross(subtract(world_z[1],world_z[0]),subtract(world_z[2],world_z[0]));
+                                let an=cross(subtract(metric_a[1],metric_a[0]),subtract(metric_a[2],metric_a[0]));
+                                let zn=cross(subtract(metric_z[1],metric_z[0]),subtract(metric_z[2],metric_z[0]));
                                 let opposed=dot(an,zn);
                                 if opposed.defined&&opposed.high<0.&&
                                     (planar_contact.is_some_and(|(axis,_,_,_)|axis==k)||
-                                     projected_sat_overlap(world_a,world_z,an,zn,b,c)?){
+                                     projected_sat_overlap(metric_a,metric_z,an,zn,b,c)?){
                                     cell_sliding_patch_axis=Some(k);
                                     if planar_contact.is_none(){
                                         planar_contact=Some((k,"strict-open-projected-sat-overlap",0,0));
@@ -1714,12 +1720,12 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                     }
                                     if coincident{
                                         let k=model.projection_axis;
-                                        let an=cross(subtract(world_a[1],world_a[0]),subtract(world_a[2],world_a[0]));
-                                        let zn=cross(subtract(world_z[1],world_z[0]),subtract(world_z[2],world_z[0]));
+                                        let an=cross(subtract(metric_a[1],metric_a[0]),subtract(metric_a[2],metric_a[0]));
+                                        let zn=cross(subtract(metric_z[1],metric_z[0]),subtract(metric_z[2],metric_z[0]));
                                         let opposed=dot(an,zn);
                                         if opposed.defined&&opposed.high<0.{
-                                            let witnessed=coplanar_contact(world_a,world_z,[false;3],Some(k),b,c)?;
-                                            if witnessed.is_some()||projected_sat_overlap(world_a,world_z,an,zn,b,c)?{
+                                            let witnessed=coplanar_contact(metric_a,metric_z,[false;3],Some(k),b,c)?;
+                                            if witnessed.is_some()||projected_sat_overlap(metric_a,metric_z,an,zn,b,c)?{
                                                 cell_fixed_oblique_axis=Some(k);
                                                 planar_contact=witnessed.or(Some((k,"strict-open-projected-sat-overlap",0,0)));
                                             }
@@ -1737,8 +1743,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                             if let Some(Some(model))=&prescribed_model{
                                 let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
                                 let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
-                                if let Some(local_motion)=b.with_live_scope(|b|admitted_prescribed_patch(model,&state,program,b,c))?{
+                                if let Some((metric,local_motion))=b.with_live_scope(|b|admitted_prescribed_patch(model,&state,program,b,c))?{
                                     let axis=model.projection_axis;
+                                    prescribed_metric=Some(metric);
                                     cell_prescribed_rotation_axis=Some(axis);
                                     cell_prescribed_rotation_local_motion=local_motion;
                                     planar_contact=Some((axis,"exact-prescribed-shared-rotation-rest-plane",0,0));
@@ -1748,11 +1755,26 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                     if admitted_constraint.is_some()&&planar_contact.is_some()&&zero_thickness{
                         b.charge(96,c)?;
-                        let an=cross(subtract(a[1],a[0]),subtract(a[2],a[0]));
-                        let zn=cross(subtract(z[1],z[0]),subtract(z[2],z[0]));
+                        let an=cross(subtract(tested_a[1],tested_a[0]),subtract(tested_a[2],tested_a[0]));
+                        let zn=cross(subtract(tested_z[1],tested_z[0]),subtract(tested_z[2],tested_z[0]));
                         let opposed=dot(an,zn);
                         admitted_patch=cell_prescribed_rotation_axis.is_some()||opposed.defined&&opposed.high<0.;
                         if admitted_patch&&program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true{
+                            if let Some((axis,_,_,_))=planar_contact{
+                                let ([one,two],frame)=if let Some(metric)=prescribed_metric{
+                                    (metric,"proved-prescribed-orthogonal-reference")
+                                }else if world_relative.is_some(){
+                                    ([metric_a,metric_z],"source-correlated-world-translation")
+                                }else{
+                                    // A shared nonsingular affine frame is
+                                    // not automatically a world area metric.
+                                    ([world_a,world_z],"original-world")
+                                };
+                                pressure_footprint=b.with_live_scope(|b|{
+                                    b.reserve(8192)?;
+                                    contact_area::observe(one,two,axis,frame,b,c)
+                                })?;
+                            }
                             if let Some(weights)=law.and_then(|law|law.anchor_rows){
                                 let symbolic=if let Some(value)=symbolic_patch_anchor{value}else{
                                     let value=anchored_edge_contact::coincident_weights(&triangles[first],&triangles[second],weights,sources,
@@ -2170,6 +2192,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         // A geometric permission alone is not a finite load seat. Retain
         // only positive-duration exact focal or distributed finite contact,
         // never merely a proximity or endpoint event.
+        let pressure_footprint=pressure_footprint.map(|bounds|json!({
+            "areaSquareMetres":bounds.area,"projectionAxis":bounds.projection_axis,
+            "method":bounds.method,"metricFrame":bounds.frame,
+            "scope":"certified-geometric-overlap-not-identified-loaded-area"}));
         let loaded_support=if program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]==true
             &&!separated&&!thick_overlap&&crossing.is_none(){
             if let Some(law)=law{
@@ -2203,6 +2229,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     "obliquePressureProjectionAxis":cell_fixed_oblique_axis,
                     "prescribedRotationReferenceProjectionAxis":cell_prescribed_rotation_axis,
                     "actualRotatingReferenceTangentialTranslationChecked":cell_prescribed_rotation_local_motion,
+                    "bearingFootprint":pressure_footprint.as_ref(),
                     "pressureDistributionIdentified":false,"forceNotYetProved":true}))}
             }else{None}
         }else{None};
@@ -2212,7 +2239,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 else if common_frame.is_some(){"proved-common-affine-reference"}else{"world-aligned"},
             "authorization":if admitted_patch{"exact-authored-boundary-law"}else{"unresolved"},
             "admittedConstraint":if admitted_patch{admitted_constraint}else{None},"penetrationInferred":false,
-            "continuousLoadTransferProved":false}));
+            "bearingFootprint":pressure_footprint.as_ref(),"continuousLoadTransferProved":false}));
         let sliding_is_coulomb=sliding_edge.is_some_and(|(_,_,_,binding,_)|binding.coulomb);
         let sliding_witness=sliding_edge.map(|(anchors,parameters,sides,binding,closure)|json!({
             "firstEdge":anchors.first,"secondEdge":anchors.second,"materialEdgeParameterEnclosures":parameters.map(|v|[v.low,v.high]),
