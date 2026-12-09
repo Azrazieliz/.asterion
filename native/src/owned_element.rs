@@ -13,7 +13,7 @@ pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Va
         match node{
             Value::Object(entries)=>for (key,child) in entries{
                 if matches!(key.as_str(),"nativeRef"|"ownedAsset"|"nativeResource"|"nativeFit"|"nativeFitResource"|
-                    "nativeOwner"|"resource"|"media"|"representation"|"actions"|"feature"|"target"){
+                    "nativeOwner"|"resource"|"media"|"representation"|"actions"|"feature"|"target"|"registeredBitmapSource"){
                     return Err("E_EVIDENCE: vector plate has an unbound external or closure reference".into());
                 }
                 if key=="registeredBitmap"{

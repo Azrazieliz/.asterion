@@ -515,10 +515,10 @@ def compile_plate_fit(policy, matching=None):
         ("admission",Require(Both(Q("eq",G(V("info"),"/size"),expected),
             Q("eq",G(V("info"),"/sha256"),G(current,"/occlusionPolicy/maskSha256"))),
             C(True),"actual-authorized-original-occluder-mask-byte-pin")),
-        ("original",Call("read_animation_original",mask)),
+        ("original",Call("read_bounded_animation_original",mask,expected)),
         ("verified",Require(Both(Q("eq",G(V("original"),"/metadata/size"),expected),
             Q("eq",G(V("original"),"/resourcePin/sha256"),G(current,"/occlusionPolicy/maskSha256")),
-            Q("eq",{"op":"bytes.sha256","value":G(V("original"),"/bytes")},G(current,"/occlusionPolicy/maskSha256"))),
+            Q("eq",{"op":"bytes.sha256","bytes":G(V("original"),"/bytes")},G(current,"/occlusionPolicy/maskSha256"))),
             G(V("original"),"/bytes"),"verified-original-Character-occultation-mask-bytes")),
     ],Merge(current,R(verifiedForegroundOrder=G(V("only"),"/value"),verifiedOcclusionImage=V("verified"))))
     chosen_catalog=Filter(Entries(C(matching or {})),Q("in",At(item,C(0)),accepted))

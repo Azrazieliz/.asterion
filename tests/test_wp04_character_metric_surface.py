@@ -426,6 +426,52 @@ def test_creator_independent_element_plate_requires_a_separate_pinned_source():
         install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
 
 
+def test_creator_plate_bitmap_reopens_an_independent_original_without_new_outside_read():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.owned.creator_character_elements import portable_element_program
+    from asterion.knowledge_providers import _validate_program
+    from copy import deepcopy
+
+    profile,scope=setup_profile()
+    source=profile["nativeMetricSurface"]
+    source["canonicalForm"]="base"
+    scope["registeredPose"]="c"*64
+    handle={"namespace":"private-png","revision":"immutable-original","object":"private-png:bitmap"}
+    bitmap={"layer":"registered-paper","evidenceRoot":"independent-bitmap","sha256":"f"*64,
+        "encodedBytes":800,"width":32,"height":20,"source":handle}
+    mesh={"role":"equipment","evidenceRoot":"independent-mesh","candidateDigest":"d"*64,
+        "source":{"namespace":"observed","revision":"rest-v1","object":"observed:isolation"},"pointer":"/payload/native"}
+    plate={"evidenceRoot":"independent-plate","candidateDigest":"e"*64,"pointer":"/payload/plate",
+           "source":{"namespace":"author","revision":"plate-v1","object":"author:retained"},
+           "originalBitmapLayers":[bitmap]}
+    scope["independentElements"]={"verified-target":{**mesh,"illustration":plate}}
+    scope["maximumIndependentPlateBitmapBytes"]=1024
+    authorized={"fit-root","check-root","independent-mesh","independent-plate","independent-bitmap"}
+    assembly=Enrollment()
+    port=install_creator_metric_surface(assembly,"creator/K01/source/",{"CH000123":source},authorized)["CH000123"]["body"]
+    assert {"handle":handle,"sha256":bitmap["sha256"],"evidenceRoot":"independent-bitmap"} in port["roster"]
+    fitted=assembly.programs[port["operation"]]
+    _validate_program(fitted,set())
+    actual=list(walk(fitted))
+    assert "exact-authored-original-bitmap-slot-not-a-replacement-for-native-art" in actual
+    assert "enrolled-original-bitmap-mime-size-and-digest-before-read" in actual
+    assert "read_bounded_animation_original" in actual
+    assert any(isinstance(x,dict) and x.get("op")=="bytes.sha256" and "bytes" in x for x in actual)
+    portable=list(walk(portable_element_program()))
+    assert "read_bounded_animation_original" not in portable and "readResource" not in portable
+    assert "/illustration/originalBitmapProvenance" in portable
+    assert "actual-verified-element-illustration-content-identity" in portable
+    with pytest.raises(OwnedFault,match="distinct admitted original"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized-{"independent-bitmap"})
+    scope["maximumIndependentPlateBitmapBytes"]=799
+    with pytest.raises(OwnedFault,match="aggregate byte grant"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
+    scope["maximumIndependentPlateBitmapBytes"]=1024
+    bitmap["source"]=deepcopy(plate["source"])
+    with pytest.raises(OwnedFault,match="another acquisition evidence lane"):
+        install_creator_metric_surface(Enrollment(),"creator/K01/source/",{"CH000123":source},authorized)
+
+
 def test_k01_source_bound_topology_family_does_not_preselect_genus():
     from asterion.knowledge_character_metric_surface import prepare_metric_surface
     from asterion.knowledge_providers import _validate_program

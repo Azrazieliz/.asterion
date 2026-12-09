@@ -404,7 +404,8 @@ def full_file_program(namespace, plan, operations):
                                     nativeDigest=get(var("item"),"/illustration/nativeDigest"),
                                     source=get(var("item"),"/illustration/source"),
                                     originalEvidenceRoot=get(var("item"),"/illustration/originalEvidenceRoot"),
-                                    originalCandidateDigest=get(var("item"),"/illustration/originalCandidateDigest")),const(None)),
+                                    originalCandidateDigest=get(var("item"),"/illustration/originalCandidateDigest"),
+                                    originalBitmapProvenance=get(var("item"),"/illustration/originalBitmapProvenance",[])),const(None)),
                                 e04Selectable=get(var("item"),"/e04Selectable"),
                                 providerOperation=const(MEASURED_ELEMENT_OPERATION))),
                             riggedScene=branch(var("metric_scene_bound"),record(

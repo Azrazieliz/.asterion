@@ -636,15 +636,19 @@ def creator_metric_port_rows(roster,evidence):
         *[Q("eq",ordinary_get(handle,"/"+part,None),G(expected,"/"+part))
             for part in ("namespace","revision","object")],
         T(Q("eq",G(authority,"/sha256"),C(None)),C(True),
-            Q("eq",ordinary_get(source,"/sha256",None),G(authority,"/sha256")))),"metricActualOriginal")
+            Q("eq",ordinary_get(source,"/sha256",None),G(authority,"/sha256"))),
+        T(Q("eq",ordinary_get(authority,"/evidenceRoot",None),C(None)),C(True),
+            Q("eq",ordinary_get(source,"/root",None),G(authority,"/evidenceRoot")))),"metricActualOriginal")
     return Map(roster,output,"metricEnrolledOriginal")
 
 
 def creator_metric_roster(entry):
     roster=[]
-    def add(handle,sha=None):
+    def add(handle,sha=None,evidence_root=None):
         pin={key:handle[key] for key in ("namespace","revision","object")}
         candidate={"handle":pin,"sha256":sha}
+        if evidence_root is not None:
+            candidate["evidenceRoot"]=evidence_root
         if any(row["handle"]==pin and row!=candidate for row in roster):
             fail("invalid_character_metric_surface","One immutable enrolled original handle has conflicting source digests")
         if candidate not in roster:
@@ -761,7 +765,8 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 {"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("material")},C(None))
             from .owned.creator_character_elements import (prepare_elements, element_acquisition_function, acquire_measured_elements,
                 prepare_element_skin, measured_element_skin_function)
-            elements=prepare_elements(enrolled.get("independentElements"),scope,authorized,occupied,register)
+            elements=prepare_elements(enrolled.get("independentElements"),scope,authorized,occupied,register,
+                enrolled.get("maximumIndependentPlateBitmapBytes",0))
             if elements:
                 program["functions"]["creator.metric.element"]=element_acquisition_function()
             actual_elements,element_functions=acquire_measured_elements(enrolled.get("measuredIndependentElements"),prepared,key,

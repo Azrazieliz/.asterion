@@ -1,5 +1,5 @@
 """Port independently admitted K01 elements without generating ownership tags."""
-from ..knowledge_providers import (At, Both, C, Call, Filter, G, I, L, Len, List, Map, Merge, Q, R, Require, T, V,
+from ..knowledge_providers import (At, Both, C, Call, Entries, Filter, G, I, L, Len, List, Map, Merge, Obj, Q, R, Require, T, V,
     Z, fail, ordinary_contract, Program)
 from .knowledge_reconstruction_native import All, G as optional_get
 from .construction_native import kind_is
@@ -12,10 +12,11 @@ ROLES=("clothing","weapons","equipment")
 
 def element_contract():
     return ordinary_contract("character","measured-element",["element","dimension"],
-        ["native","source","bodyRequired","receiverTrainingRequired","canonicalMutation","spatiallySelectable","rigAcquisition"],nullable=["rigAcquisition"])
+        ["native","source","bodyRequired","receiverTrainingRequired","canonicalMutation","spatiallySelectable","rigAcquisition"],
+        nullable=["rigAcquisition"])
 
 
-def prepare_elements(raw,scope,authorized,occupied,register):
+def prepare_elements(raw,scope,authorized,occupied,register,maximum_bitmap_bytes=0):
     if raw is None:
         return []
     if not isinstance(raw,dict) or not raw or len(raw)>256:
@@ -45,6 +46,42 @@ def prepare_elements(raw,scope,authorized,occupied,register):
         register(handle)
         return {"source":{k:handle[k] for k in keys+flags if handle.get(k) is not None},
             "pointer":pointer,"evidenceRoot":root,"candidateDigest":sha}
+    if type(maximum_bitmap_bytes) is not int or not 0<=maximum_bitmap_bytes<=64<<20:
+        fail("unscoped_creator_element_bitmaps","Use an explicit bounded aggregate original plate bitmap grant")
+    remaining=maximum_bitmap_bytes
+    def bitmap_rows(rows):
+        nonlocal remaining
+        if not isinstance(rows,list) or not 1<=len(rows)<=128:
+            fail("unscoped_creator_element_bitmaps","Each externally stored bitmap must have one signed independent authored layer slot")
+        prepared=[];layers=set()
+        required_fields={"layer","evidenceRoot","sha256","encodedBytes","width","height","source"}
+        handle_fields=("namespace","revision","object")
+        flags=("lease","lease_epoch","generation","selector","binding")
+        for row in rows:
+            if not isinstance(row,dict) or set(row)!=required_fields:
+                fail("unscoped_creator_element_bitmaps","Each bitmap needs exact source, immutable SHA-256, extent, ownership and size")
+            root,sha,layer,size=(row[k] for k in ("evidenceRoot","sha256","layer","encodedBytes"))
+            handle=row["source"]
+            if (not isinstance(layer,str) or not 1<=len(layer)<=256 or layer in layers
+                    or not isinstance(root,str) or root not in authorized or root in occupied
+                    or not isinstance(sha,str) or len(sha)!=64 or any(c not in "0123456789abcdef" for c in sha) or sha in occupied
+                    or type(size) is not int or not 24<=size<=remaining
+                    or any(type(row[k]) is not int or not 1<=row[k]<=16384 for k in ("width","height"))
+                    or row["width"]*row["height"]>67108864
+                    or not isinstance(handle,dict) or set(handle)-set(handle_fields+flags)
+                    or any(not isinstance(handle.get(k),str) or not handle[k] for k in handle_fields)
+                    or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+                fail("unscoped_creator_element_bitmaps","Bitmap must be a distinct admitted original and fit the aggregate byte grant")
+            lane=tuple(handle[k] for k in handle_fields)
+            if lane in occupied:
+                fail("unscoped_creator_element_bitmaps","A plate backing image cannot reuse another acquisition evidence lane")
+            remaining-=size;layers.add(layer);occupied.update((root,sha,lane))
+            register(handle,sha,root)
+            slot={k:row[k] for k in required_fields-{"layer","source"}}
+            slot["schema"]="asterion.original-equipment-plate-png-slot/1"
+            prepared.append({"layer":layer,"handle":{k:handle[k] for k in handle_fields+flags if handle.get(k) is not None},
+                "slot":slot})
+        return prepared
     result=[]
     for owner,row in raw.items():
         if (not isinstance(owner,str) or not 1<=len(owner)<=256 or not isinstance(row,dict)
@@ -53,9 +90,14 @@ def prepare_elements(raw,scope,authorized,occupied,register):
         source=pin(row)
         illustration=row.get("illustration")
         if "illustration" in row:
-            if not isinstance(illustration,dict) or set(illustration)!=required:
+            if not isinstance(illustration,dict) or set(illustration)-{"originalBitmapLayers"}!=required:
                 fail("unscoped_creator_elements","An optional independent illustration must have its own exact original evidence pin")
+            declared=illustration.get("originalBitmapLayers")
+            if "originalBitmapLayers" in illustration and declared is None:
+                fail("unscoped_creator_element_bitmaps","An admitted bitmap list cannot be null")
             illustration=pin(illustration)
+            if declared is not None:
+                illustration["originalBitmapLayers"]=bitmap_rows(declared)
         result.append(dict(source,owner=owner,role=row["role"],illustration=illustration))
     return result
 
@@ -71,12 +113,59 @@ def _single_element_record(page, code):
         Q("eq",Len(G(page,"/records")),C(1))),G(page,"/records"),code),C(0)),"/value")
 
 
+def _materialize_plate_bitmaps(plate,grant):
+    """Exact signed replacement of enrolled external slots, never a vector rerender."""
+    selected=V("bitmapLanes")
+    layer=V("authoredLayer")
+    config=V("bitmapConfig")
+    slot=G(config,"/slot")
+    pin=G(config,"/handle")
+    size=G(slot,"/encodedBytes")
+    entry=V("bitmapEntry")
+    original=V("bitmapOriginal")
+    bitmap=V("bitmapBytes")
+    layer_match=lambda source: Q("eq",optional_get(source,"/id",None),G(config,"/layer"))
+    native_layers=optional_get(plate,"/layers",[])
+    lookup=Filter(V("verifiedBitmapLanes"),Q("eq",G(V("item"),"/layer"),optional_get(layer,"/id",None)))
+    unchanged_vector_fields=Obj(Filter(Entries(layer),Q("ne",At(V("item"),C(0)),C("registeredBitmapSource"))))
+    insert_bitmap=L([("bitmapEntry",At(V("matchingBitmaps"),C(0)))],
+        Merge(unchanged_vector_fields,R(registeredBitmap=G(entry,"/bitmap"))))
+    replaced=L([("matchingBitmaps",lookup)],T(Q("eq",Len(V("matchingBitmaps")),C(0)),layer,insert_bitmap))
+    verification=L([
+        ("layerMatches",Filter(native_layers,layer_match(layer),"authoredLayer")),
+        ("authored",At(Require(Q("eq",Len(V("layerMatches")),C(1)),V("layerMatches"),
+            "exact-signed-independent-bitmap-layer-identity"),C(0))),
+        ("permission",Require(Both(Q("eq",G(V("authored"),"/registeredBitmapSource"),slot),
+            Q("eq",optional_get(V("authored"),"/registeredBitmap",None),C(None))),
+            C(True),"exact-authored-original-bitmap-slot-not-a-replacement-for-native-art")),
+        ("info",G({"op":"native.query","request":scoped_request(pin,operation=const("resourceInfo"),
+            id=get(pin,"/object"))},"/info")),
+        ("bounded",Require(Both(Q("eq",G(V("info"),"/size"),size),Q("eq",G(V("info"),"/mime"),C("image/png")),
+            Q("eq",G(V("info"),"/sha256"),G(slot,"/sha256"))),C(True),"enrolled-original-bitmap-mime-size-and-digest-before-read")),
+        ("bitmapOriginal",Call("read_bounded_animation_original",pin,size)),
+        ("bitmapBytes",G(original,"/bytes")),
+    ],Require(Both(Q("eq",G(original,"/metadata/size"),size),Q("eq",G(original,"/metadata/mime"),C("image/png")),
+        Q("eq",G(original,"/resourcePin/sha256"),G(slot,"/sha256")),
+        Q("eq",{"op":"bytes.sha256","bytes":bitmap},G(slot,"/sha256"))),
+        R(layer=G(config,"/layer"),bitmap=R(schema=C("asterion.registered-original-plate-png/1"),mime=C("image/png"),
+            bytes=G(bitmap,"/nativeBytes"),sha256=G(slot,"/sha256"),width=G(slot,"/width"),height=G(slot,"/height")),
+            provenance=R(layer=G(config,"/layer"),source=G(original,"/resourcePin"),evidenceRoot=G(slot,"/evidenceRoot"),
+                originalEncodedBytes=size,originalSha256=G(slot,"/sha256"),reencoded=C(False))),
+        "complete-exact-private-png-resource-bytes"))
+    return L([("bitmapLanes",optional_get(grant,"/originalBitmapLayers",[]))],T(Q("eq",Len(selected),C(0)),
+        R(native=plate,provenance=C([])),L([("verifiedBitmapLanes",Map(selected,verification,"bitmapConfig"))],
+            R(native=Merge(plate,R(layers=Map(native_layers,replaced,"authoredLayer"))),
+                provenance=Map(V("verifiedBitmapLanes"),G(V("item"),"/provenance"))))))
+
+
 def _element_plate(grant, owner, scope, mesh, mesh_digest):
     # The independent exact original retains its editable vectors, optional
     # embedded signed still-PNG layer, palette and legend. Arbitrary external
     # media refs and a raster-only substitute for the plate are rejected.
     evidence=V("plate_record")
     original=G(evidence,"/illustration")
+    materialized=V("materializedPlate")
+    native=V("verifiedPlate")
     predicate=Both(
         Q("eq",G(evidence,"/schema"),C("asterion.character-independent-element-illustration/1")),
         Q("eq",G(evidence,"/elementIdentity"),owner),
@@ -89,16 +178,18 @@ def _element_plate(grant, owner, scope, mesh, mesh_digest):
     registration=optional_get(evidence,"/measuredRegistration",None)
     links=T(Q("eq",registration,C(None)),C([]),Require(
         Q("eq",G(registration,"/meshCandidateDigest"),mesh_digest),
-        {"op":"geometry.observe-independent-element-links","mesh":mesh,"plate":original,"request":registration},
+        {"op":"geometry.observe-independent-element-links","mesh":mesh,"plate":native,"request":registration},
         "exact-measured-element-plate-links-authorized-for-same-3D-source"))
     return L([("plate_page",_query_pinned_element(grant)),
-        ("plate_record",_single_element_record(V("plate_page"),"one-actual-independently-retained-element-illustration"))],
-        Require(predicate,R(native={"op":"media.verify-independent-element-plate","native":original},links=links,
-            nativeDigest={"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":original},
+        ("plate_record",_single_element_record(V("plate_page"),"one-actual-independently-retained-element-illustration")),
+        ("validatedPlate",Require(predicate,original,"exact-independent-element-illustration-identity-form-and-rest-pose")),
+        ("materializedPlate",_materialize_plate_bitmaps(V("validatedPlate"),grant)),
+        ("verifiedPlate",{"op":"media.verify-independent-element-plate","native":G(materialized,"/native")})],
+        R(native=native,links=links,originalBitmapProvenance=G(materialized,"/provenance"),
+            nativeDigest={"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":native},
             source=R(**{key:G(grant,"/source/"+key) for key in ("namespace","revision","object")}),
             originalEvidenceRoot=G(grant,"/evidenceRoot"),
-            originalCandidateDigest=G(grant,"/candidateDigest")),
-            "exact-independent-element-illustration-identity-form-and-rest-pose"))
+            originalCandidateDigest=G(grant,"/candidateDigest")))
 
 
 def native_element_selectable(native, detached=False):
@@ -364,7 +455,8 @@ def portable_element_program():
         R(native=T(V("planar"),V("native"),Merge(V("native"),
             R(semanticBindings=optional_get(V("original"),"/semanticBindings",[])))),
             source=R(namespace=G(V("page"),"/namespace"),revision=G(V("page"),"/revision"),
-            object=V("representation")),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
+            object=V("representation"),originalBitmapProvenance=T(V("planar"),
+                optional_get(V("selected"),"/illustration/originalBitmapProvenance",[]),C([]))),bodyRequired=C(False),receiverTrainingRequired=C(False),canonicalMutation=C(False),
             spatiallySelectable=T(V("planar"),C(False),G(V("selected"),"/e04Selectable")),
             rigAcquisition=T(V("planar"),C(None),optional_get(V("selected"),"/rigAcquisition",None))),
             "actual-independent-measured-K01-element-reopened-without-body")))
