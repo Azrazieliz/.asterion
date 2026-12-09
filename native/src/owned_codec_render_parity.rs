@@ -471,6 +471,11 @@ mod future_raster_parity_source{
             "maximumChannelError8Bit":3,"maximumDepthDisplacementMetres":0.0001,"maximumCoverageMismatchPixels":0,
             "minimumJointForegroundPixels":16,"requireParityForAlternate":true,"requireForegroundComponentAgreement":true,"samples":[a,m,z],
             "renderBudget":{"decodedBytes":67108864,"fragmentWork":50000000}});
+        let mut failure_grant=Budget::new(1<<29,1<<31);failure_grant.reserve(4096).unwrap();
+        let rejected=super::super::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"scene",
+            "optionalMechanicalExport":true,"conventionalSampleParity":{"schema":"invalid-source-policy"}}),
+            &json!({"scene":source}),&mut failure_grant,&c);
+        assert!(rejected.is_err());assert_eq!(failure_grant.live_bytes,4096);assert!(failure_grant.work>0);
         let (portable,_)=super::super::glb(&source,&mut b,&c).unwrap();
         let report=observe(&source,&portable,&policy,&mut b,&c).unwrap();
         assert_eq!(report["state"],"sampled-native-and-reopened-conventional-raster-parity");

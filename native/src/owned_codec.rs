@@ -1203,37 +1203,48 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         if !input.pointer("/timeline/coordinatePath").is_some_and(Value::is_object){
             return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
         }
-        let baseline=b.live_bytes;
-        return match glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c){
-            Ok((bytes,shading))=>{
-                let parity=if let Some(policy)=program.get("conventionalSampleParity").filter(|v|!v.is_null()){
-                    render_parity::observe(input,&bytes,policy,b,c)?
-                }else{Value::Null};
-                if parity["requiredForAlternate"]==true&&parity["state"]!="sampled-native-and-reopened-conventional-raster-parity"{
-                    drop((bytes,shading));b.live_bytes=baseline;
-                    let retained=crate::native_program::value_bytes(&parity,b.max_bytes.saturating_sub(b.live_bytes),0)?;
-                    b.reserve(retained.checked_add(1024).ok_or("E_LIMIT: retained actual scene parity rejection")?)?;
-                    return Ok(json!({"state":"unavailable","status":{"reason":"signed-native-and-reopened-raster-parity-not-established",
-                        "sampledRasterParity":parity},"artifact":null}));
+        let result=b.with_live_scope(|b|->Result<Value>{
+            // Independently verifying a staged alternate must not charge
+            // discarded GLB buffers as live after a failed observation or
+            // cancellation. Re-admit the actual survivors of production.
+            let (bytes,shading)=match b.with_live_scope(|b|
+                glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c)){
+                Ok(x)=>x,
+                Err(error)=>{
+                    b.charge(1,c)?;
+                    if error.is::<mechanical_glb::Unavailable>(){
+                        return Ok(json!({"state":"unavailable","status":{"reason":error.to_string()},"artifact":null}));
+                    }
+                    return Err(error);
                 }
-                b.charge(u64::try_from(bytes.len())?,c)?;
-                let hash=format!("{:x}",Sha256::digest(&bytes));
-                let clock=mechanical_glb::clock_observation(input,b,c)?;
-                let native_optics=native_optical_export_limit(input,b,c)?;
-                Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock,
-                    "morphShading":shading,"sampledRasterParity":parity,"unrepresentedNativeOpticalLaws":native_optics},
-                    "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
+            };
+            let capacity=u64::try_from(bytes.capacity())?;
+            let proof=crate::native_program::value_bytes(&shading,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(capacity.checked_add(proof).ok_or("E_LIMIT: retained staged GLB and decoded observation")?)?;
+            let parity=if let Some(policy)=program.get("conventionalSampleParity").filter(|v|!v.is_null()){
+                render_parity::observe(input,&bytes,policy,b,c)?
+            }else{Value::Null};
+            if parity["requiredForAlternate"]==true&&parity["state"]!="sampled-native-and-reopened-conventional-raster-parity"{
+                drop((bytes,shading));
+                return Ok(json!({"state":"unavailable","status":{"reason":"signed-native-and-reopened-raster-parity-not-established",
+                    "sampledRasterParity":parity},"artifact":null}));
             }
-            Err(error)=>{
-                b.live_bytes=baseline;
-                // Unsupported representation is an optional result, not a
-                // cancellation, budget retry, or malformed source exception.
-                b.charge(1,c)?;
-                if error.is::<mechanical_glb::Unavailable>(){
-                    Ok(json!({"state":"unavailable","status":{"reason":error.to_string()},"artifact":null}))
-                }else{Err(error)}
-            }
-        };
+            b.charge(u64::try_from(bytes.len())?,c)?;
+            let hash=format!("{:x}",Sha256::digest(&bytes));
+            let clock=mechanical_glb::clock_observation(input,b,c)?;
+            let native_optics=native_optical_export_limit(input,b,c)?;
+            // The public codec value is a JSON octet array. Its Value slots
+            // can coexist with the original binary while serialization runs.
+            let output=u64::try_from(bytes.len())?.checked_mul(std::mem::size_of::<Value>() as u64)
+                .and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: simultaneously live optional GLB bytes and result")?;
+            b.reserve(output)?;
+            Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable","clock":clock,
+                "morphShading":shading,"sampledRasterParity":parity,"unrepresentedNativeOpticalLaws":native_optics},
+                "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
+        })?;
+        let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;
+        return Ok(result);
     }
     let mut observation=None;
     let(bytes,mime)=match format{
