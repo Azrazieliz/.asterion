@@ -262,7 +262,7 @@ def test_future_ordinary_g06_spatial_journal_mechanics_and_actual_playback(varia
                 assert _swept(negative["check"],case["sweptPolicy"],budget)["actualCheckedFacetIntervals"]>=1
 
 
-@pytest.mark.parametrize("variant",["SWEEP","WET"])
+@pytest.mark.parametrize("variant",["SWEEP","WET","PAIRED"])
 def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
     from asterion.owned.conventional_observation import observe_outputs
     from asterion.owned.contracts import NativeHandle, Offer
@@ -317,11 +317,24 @@ def test_future_g06_mechanics_frozen_signed_release_plan_entry(variant):
         protected=validate_g06_mechanics_request(request,row,task["truth"])
         capture=root/"conventional"
         capture.mkdir()
-        with NativeExperimentSession(library,{"producer":file},primary="producer",grant=ExperimentGrant(**case["experimentGrant"]),
+        roles={"producer":file}
+        if variant=="PAIRED":
+            source=case["pairedOriginal"]
+            frozen_original=protected["pairedPlayback"]["original"]
+            assert source["namespace"]!=evaluator["namespace"]!=producer["namespace"]
+            assert (source["namespace"],source["revision"])==(frozen_original["namespace"],frozen_original["revision"])
+            assert "original" in request["experiments"]["candidate"]["immutableReceivers"]
+            assert not any(value["revision"]==source["revision"] for value in producer["options"].get("dependencies",[]))
+            roles["original"]=ExperimentFile(Path(source["path"]),source["namespace"],source["revision"],source["profile"],
+                {**source["options"],"edit":False})
+        with NativeExperimentSession(library,roles,primary="producer",grant=ExperimentGrant(**case["experimentGrant"]),
                                      budget=budget,phase_grants=grants,capture_root=capture) as runner:
             with runner.run(request["experiments"]["candidate"]) as native, observe_outputs(native,request["outputObservations"]["candidate"],
                     budget,scratch_root=root,frame_projection=wp04_g06_projection(protected,budget)) as conventional:
-                measured=observe_g06_mechanics(native.native_state,conventional.records,protected,budget)
+                measured=observe_g06_mechanics(native.native_state,conventional.records,protected,budget,outcome=native)
+                if variant=="PAIRED":
+                    assert row["observables"]==["playback"] and measured["actualPairedFrames"]>=2
+                    assert measured["actualOffKeyPoses"]>=1 and measured["actualHeldOutOriginalCount"]>=2
                 product=ObservedProduct(native.profile,native.native_state,native.outputs,native.receipts,{OUTPUT:measured})
                 scoped,observed=g06_mechanics_measurement_input(task,row,product)
                 for metric in row["instruments"].values():
