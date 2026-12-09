@@ -207,6 +207,13 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             feature=C(None),diagnostics=At(G(field,"/faceObservations"),face)),
             Merge(V("assignment"),R(state=C("inferred-heldout-supported-feature"),layer=G(field,"/layer"),
                 observation=At(G(field,"/faceObservations"),face)))))}
+        functions["hull.semantic-region-boundary"]={"parameters":["graph","requested"],"body":L([
+            ("catalog",G(V("graph"),"/indexedByRegionSeedFace")),
+            ("seed",Require(Both(Q("ge",requested,C(0)),Q("lt",requested,Len(V("catalog"))),
+                Q("eq",Z("rem",requested,C(1)),C(0))),requested,"actual-K01-semantic-region-seed-index")),
+            ("boundary",At(V("catalog"),V("seed"))),
+        ],T(Q("eq",V("boundary"),C(None)),R(regionSeedFace=V("seed"),state=C("no-supported-native-region-at-seed")),
+            Merge(V("boundary"),R(state=C("actual-observed-typed-region-boundary"),canonicalMutation=C(False)))))}
         def index(level, i, j):
             return Z("add",Z("sub",Z("mul",i,Z("add",level,C(1))),
                 Z("div",Z("mul",i,Z("sub",i,C(1))),C(2))),j)
@@ -246,6 +253,13 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                 Require(Q("le",Len(V("semanticFaces")),C(policy["maximumFaces"])),
                     Map(V("semanticFaces"),Call("hull.sample-semantic",V("semantic"),V("item"))),
                     "bounded-K01-hull-owned-semantic-query"))),
+            ("semanticBoundaryGraph",G(V("semantic"),"/regionBoundaryGraph",C(None))),
+            ("requestedSemanticBoundaries",G(request,"/semanticBoundaryRegions",C([]))),
+            ("semanticBoundaries",T(Q("eq",V("semanticBoundaryGraph"),C(None)),C([]),
+                Require(Both(Q("le",Len(V("requestedSemanticBoundaries")),C(policy["maximumFaces"])),
+                    Q("eq",Len({"op":"unique","value":V("requestedSemanticBoundaries")}),Len(V("requestedSemanticBoundaries")))),
+                    Map(V("requestedSemanticBoundaries"),Call("hull.semantic-region-boundary",V("semanticBoundaryGraph"),V("item"))),
+                    "bounded-distinct-K01-native-semantic-region-boundary-query"))),
             ("texture",G(V("hull"),"/representation/texture",C(None))),
             ("textureLocations",G(request,"/textureLocations",C([]))),
             ("textureSamples",T(Q("eq",V("texture"),C(None)),C([]),
@@ -261,7 +275,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             ("reflectanceCandidateDigest",T(Q("gt",G(V("material"),"/supportedRegions",C(0)),C(0)),
                 _reflectance_candidate_digest(G(V("hull"),"/representation")),C(None))),
         ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
-            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),
+            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),semanticBoundaries=V("semanticBoundaries"),
                 textureSamples=V("textureSamples"),studyBindings=V("studyBindings"),reflectanceCandidateDigest=V("reflectanceCandidateDigest"),
                 mixedSubregionCandidateDigest=V("mixedSubregionDigest"),measuredBodyAttachmentCandidateDigest=V("attachedBodyDigest"))),
             canonicalMutation=C(False))),functions)

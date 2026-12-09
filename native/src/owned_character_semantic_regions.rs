@@ -1,9 +1,75 @@
 //! Typed semantic correspondence on the actual independent Character hull.
 //! Label authority comes from signed observations restricted to pre-existing
 //! Character features. This joins evidence; it does not invent feature names.
-use crate::{owned_inference::Budget,owned_mechanics::interval::Range,Result};
+use crate::{owned_inference::Budget,owned_mechanics::interval::{sqrt_range,Range},Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+type EdgeUses=([usize;2],(usize,usize),Option<(usize,usize)>);
+fn original_edge_incidence(triangles:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)
+    ->Result<(BTreeMap<[usize;2],EdgeUses>,Vec<[Option<usize>;3]>)>{
+    let mut edges=BTreeMap::<[usize;2],EdgeUses>::new();
+    let mut adjacency=vec![[None;3];triangles.len()];
+    for (face,ids) in triangles.iter().enumerate(){
+        b.charge(48,c)?;
+        if ids.iter().any(|id|*id>=vertices)||ids[0]==ids[1]||ids[0]==ids[2]||ids[1]==ids[2]{
+            return Err("E_BINDING: actual Character semantic surface triangle topology".into());
+        }
+        for k in 0..3{
+            b.charge(64,c)?;
+            let directed=[ids[k],ids[(k+1)%3]];
+            let mut key=directed;key.sort_unstable();
+            if let Some((first,(prior,edge_no),other))=edges.get_mut(&key){
+                if other.is_some()||*first!=[directed[1],directed[0]]{
+                    return Err("E_EVIDENCE: original Character semantic boundary is nonmanifold or inconsistently oriented".into());
+                }
+                *other=Some((face,k));
+                adjacency[face][k]=Some(*prior);adjacency[*prior][*edge_no]=Some(face);
+            }else{b.reserve(192)?;edges.insert(key,(directed,(face,k),None));}
+        }
+    }
+    Ok((edges,adjacency))
+}
+
+fn region_boundaries(edges:&BTreeMap<[usize;2],EdgeUses>,vertices:&[[f64;3]],features:&[Option<&str>],
+    seeds:&[Option<usize>],states:&[&str],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut by_region=vec![Vec::new();seeds.len()];
+    b.reserve(u64::try_from(seeds.len())?.checked_mul(96).ok_or("E_LIMIT: exact Character semantic region incidence")?)?;
+    for (directed,(first,_),second) in edges.values(){
+        b.charge(48,c)?;
+        let src=seeds[*first];let dst=second.and_then(|(face,_)|seeds[face]);
+        if src==dst{continue;}
+        let a=vertices[directed[0]];let z=vertices[directed[1]];
+        let square=(0..3).fold(Range::exact(0.),|sum,k|sum.add(Range::exact(a[k]).sub(Range::exact(z[k])).square()));
+        let length=sqrt_range(square,b,c)?;
+        if !length.defined||length.low<=0.{return Err("E_EVIDENCE: actual nonzero independently directed Character region boundary length".into());}
+        let evidence=|region:usize,face:usize,edge:[usize;2],peer:Option<usize>,neighbor:Option<usize>|{
+            json!({"fromRegionSeedFace":region,"fromNativeFace":face,"originalOrientedEdge":edge,
+                "otherNativeFace":peer,"otherRegionSeedFace":neighbor,"otherFeature":peer.and_then(|p|features[p]),
+                "otherFaceSourceState":peer.map(|p|states[p]),
+                "relation":if neighbor.is_some(){"independently-supported-shared-feature-edge"}
+                    else if peer.is_some(){"borders-unresolved-native-face"}else{"open-native-boundary"},
+                "metricLengthEnclosureMetres":[length.low,length.high]})
+        };
+        if let Some(region)=src{
+            b.reserve(1536)?;
+            by_region[region].push(evidence(region,*first,*directed,second.map(|(face,_)|face),dst));
+        }
+        if let (Some(region),Some((face,_)))=(dst,*second){
+            b.reserve(1536)?;
+            by_region[region].push(evidence(region,face,[directed[1],directed[0]],Some(*first),src));
+        }
+    }
+    let mut out=Vec::with_capacity(seeds.len());
+    for (seed,relations) in by_region.into_iter().enumerate(){
+        b.charge(16,c)?;
+        out.push(if seeds[seed]!=Some(seed){Value::Null}else{
+            json!({"regionSeedFace":seed,"feature":features[seed],"originalIndexedBoundary":relations})
+        });
+    }
+    Ok(json!({"schema":"asterion.character-observed-semantic-boundaries/1","indexedByRegionSeedFace":out,
+        "vertexOnlyTouchesNotPromoted":true,"doesNotAssignUnobservedFeatures":true,"canonicalMutation":false}))
+}
 
 const MAX_LABEL:usize=256;
 fn label(value:&Value)->Result<&str>{
@@ -265,7 +331,7 @@ impl<'a> Collector<'a>{
         Ok(selected.map(|(_,value)|value))
     }
 
-    pub(super) fn finish(self,triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    pub(super) fn finish(self,vertices:&[[f64;3]],triangles:&[[usize;3]],b:&mut Budget,c:&AtomicBool)->Result<Value>{
         let size=u64::try_from(triangles.len())?;
         b.reserve(size.checked_mul(1280).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: semantic region native incidence")?)?;
         let mut assignments=Vec::with_capacity(triangles.len());
@@ -305,22 +371,9 @@ impl<'a> Collector<'a>{
             }).collect::<Vec<_>>();
             diagnostics.push(json!({"face":face,"state":state,"fitIndependentViews":fit,"heldoutIndependentViews":check,"independentCornerCoverageMasks":coverage,"views":actual}));
         }
-        // Only edge adjacency of the actual retained hull can connect two
-        // admitted faces. A hole and a vertex-only touch never merge regions.
-        let mut edges=BTreeMap::<[usize;2],usize>::new();let mut adjacency=vec![[None;3];triangles.len()];
-        for (face,ids) in triangles.iter().enumerate(){
-            b.charge(64,c)?;
-            for k in 0..3{
-                let mut edge=[ids[k],ids[(k+1)%3]];edge.sort_unstable();
-                if let Some(other)=edges.remove(&edge){
-                    let opposite=(0..3).find(|j|{
-                        let mut key=[triangles[other][*j],triangles[other][(*j+1)%3]];
-                        key.sort_unstable();key==edge
-                    }).ok_or("E_INVARIANT: actual semantic mesh shared edge")?;
-                    adjacency[face][k]=Some(other);adjacency[other][opposite]=Some(face);
-                }else{edges.insert(edge,face);}
-            }
-        }
+        // A temporary second edge use never retires the original
+        // incidence: a third (nonmanifold) face must still be detected.
+        let (edges,adjacency)=original_edge_incidence(triangles,vertices.len(),b,c)?;
         let mut assigned_regions=vec![None;assignments.len()];let mut regions=Vec::new();
         for seed in 0..assignments.len(){
             b.charge(8,c)?;
@@ -373,13 +426,14 @@ impl<'a> Collector<'a>{
             regions.push(json!({"regionSeedFace":region,"feature":label,"faces":faces,"correspondenceCandidate":observed_link,
                 "independentLocalizedAnchor":linked}));
         }
+        let boundaries=region_boundaries(&edges,vertices,&assignments,&assigned_regions,&qualifications,b,c)?;
         drop((all_fit_works,all_fit_lineage));b.release(index_storage);
         let faces=(0..assignments.len()).map(|face|assignments[face].map(|feature|
             json!({"face":face,"feature":feature,"regionSeedFace":assigned_regions[face],"sourceQualification":qualifications[face]}))).collect::<Vec<_>>();
         let supported=assigned_regions.iter().filter(|v|v.is_some()).count();
         Ok(json!({"schema":"asterion.character-visible-surface-semantics/1","layer":self.settings.layer,"characterForm":self.settings.form,
             "state":if supported==0{"unresolved"}else if supported==assignments.len(){"all-faces-supported"}else{"partially-supported"},
-            "faceAssignments":faces,"regions":regions,"faceObservations":diagnostics,"canonicalMutation":false,
+            "faceAssignments":faces,"regions":regions,"faceObservations":diagnostics,"regionBoundaryGraph":boundaries,"canonicalMutation":false,
             "scope":"signed observed semantic supports reconciled by actual visibility over the inferred hull; unobserved classification remains unknown"}))
     }
 }
@@ -387,6 +441,24 @@ impl<'a> Collector<'a>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn actual_typed_boundary_keeps_both_directions_and_never_accepts_a_third_incident_face(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let vertices=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,-1.,0.]];
+        let triangles=[[0,1,2],[1,0,3]];
+        let (edges,_)=original_edge_incidence(&triangles,vertices.len(),&mut b,&c).unwrap();
+        let graph=region_boundaries(&edges,&vertices,&[Some("hand"),Some("sleeve")],
+            &[Some(0),Some(1)],&["fitted","heldout"],&mut b,&c).unwrap();
+        for face in 0..2{
+            let rows=graph["indexedByRegionSeedFace"][face]["originalIndexedBoundary"].as_array().unwrap();
+            let adjacent=rows.iter().find(|row|row["relation"]=="independently-supported-shared-feature-edge").unwrap();
+            assert_eq!(adjacent["originalOrientedEdge"],if face==0{json!([0,1])}else{json!([1,0])});
+            assert_eq!(adjacent["otherRegionSeedFace"],1-face);
+            assert!(adjacent["metricLengthEnclosureMetres"][0].as_f64().unwrap()<=1.);
+        }
+        assert!(original_edge_incidence(&[[0,1,2],[1,0,3],[0,1,4]],5,&mut b,&c).is_err());
+    }
+
     #[test]
     fn complementary_corner_rays_need_full_fit_and_heldout_coverage_and_disjoint_original_lineage(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
@@ -409,7 +481,7 @@ mod tests{
                 }
                 collector.retain(source,["a","b","c","d"][i],["A","B","C","D"][i],i>=2,votes,b,&c).unwrap();
             }
-            collector.finish(&[[0,1,2]],b,&c).unwrap()
+            collector.finish(&[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],&[[0,1,2]],b,&c).unwrap()
         };
         let supported=run(true,false,&mut b);
         assert_eq!(supported["faceAssignments"][0]["sourceQualification"],"inferred-complementary-heldout-supported-feature");
@@ -449,7 +521,8 @@ mod tests{
             }
             collector.retain(&sources[i],["fit-a","fit-b","check"][i],["original-a","original-b","original-c"][i],i==2,votes,&mut b,&c).unwrap();
         }
-        let result=collector.finish(&triangles,&mut b,&c).unwrap();
+        let positions=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[1.,1.,0.],[-1.,1.,0.],[0.,2.,0.],[2.,1.,0.]];
+        let result=collector.finish(&positions,&triangles,&mut b,&c).unwrap();
         assert_eq!(result["state"],"partially-supported");
         assert_eq!(result["regions"][0]["feature"],"char:feature-1");
         assert_eq!(result["regions"][0]["faces"],json!([0,1]));
@@ -464,6 +537,10 @@ mod tests{
         assert_eq!(anchor["nominalPointSubstituted"],false);
         assert!(result["faceAssignments"][3].is_null());
         assert_eq!(result["faceObservations"][3]["state"],"conflicting-heldout-features");
+        let graph=&result["regionBoundaryGraph"]["indexedByRegionSeedFace"];
+        let links=graph[0]["originalIndexedBoundary"].as_array().unwrap();
+        assert!(links.iter().any(|v|v["relation"]=="borders-unresolved-native-face"&&v["otherNativeFace"]==3));
+        assert!(!links.iter().any(|v|v["otherRegionSeedFace"]==2));
         assert_eq!(result["canonicalMutation"],false);
     }
 }

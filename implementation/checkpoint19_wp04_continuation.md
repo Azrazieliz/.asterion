@@ -4500,3 +4500,13 @@ transparency composition. Original opaque surfaces and fully
 transparent background pixels are unchanged; medium attenuation
 does not invent an alpha layer. Actual background rays are recorded
 against the same signed ray and work budget.
+
+### Measured native Character semantic boundaries
+
+Qualified K01 surface features now retain their actual directed
+native boundary edges and metric length enclosures. Adjacent
+independently supported features, unresolved neighboring faces and
+open mesh boundaries remain distinct. The actual indexed topology
+rejects surplus or inconsistently oriented edge uses and does not
+turn a vertex touch into anatomy. Selected regions can be queried
+directly by their native seeds; no canonical fact is invented.

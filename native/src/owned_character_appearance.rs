@@ -484,7 +484,7 @@ pub(super) fn infer<'a>(raw:&'a [Value],views:&[View<'a>],vertices:&[Point],tria
         json!({"viewPurpose":"unlit supported diffuse only; omitted faces have unknown appearance","materials":unlit,
             "components":[{"id":component,"vertices":vertices,"triangles":flat_faces,"material":0,"faceMaterials":faces}]})
     };
-    let semantic=if let Some(regions)=semantic{regions.finish(triangles,b,c)?}else{Value::Null};
+    let semantic=if let Some(regions)=semantic{regions.finish(vertices,triangles,b,c)?}else{Value::Null};
     let texture=if let Some(field)=texture{
         let mut field=field.finish(continue_texture,&semantic,vertices,triangles,b,c)?;field["calibrationSha256"]=json!(calibration);field
     }else{Value::Null};
