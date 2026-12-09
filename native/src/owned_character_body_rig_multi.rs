@@ -202,6 +202,84 @@ pub(super) fn support_excluded(p:Point,id:usize,palette:&[usize],fit:&[Pose<'_>]
     Ok(false)
 }
 
+// Find a candidate separating direction in the product space of all fit
+// poses, then certify it by outward dot products on every vertex of the
+// minimum-weight simplex. Approximation only chooses the direction. It
+// cannot itself reject a source palette or use any withheld evidence.
+pub(super) fn joint_fit_separation(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],minimum:f64,
+    iterations:usize,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if iterations==0{return Ok(false);}
+    let dimensions=poses.len().checked_mul(3).ok_or("E_LIMIT: complete registered pose fit space")?;
+    let corner_count=palette.len();
+    if !(2..=4).contains(&corner_count)||dimensions==0{return Ok(false);}
+    let lower=Range::exact(minimum);
+    let rest=Range::exact(1.).sub(lower.mul(Range::exact(corner_count as f64)));
+    if !rest.defined{return Ok(false);}
+    if rest.high<0.{return Ok(true);}
+    let remaining=Range::interval(rest.low.max(0.),rest.high);
+    b.with_live_scope(|b|{
+        let extent=dimensions.checked_mul(corner_count+4).ok_or("E_LIMIT: coupled source fit support extent")?;
+        b.reserve(u64::try_from(extent)?.checked_mul(96).ok_or("E_LIMIT: actual coupled joint evidence vectors")?)?;
+        let mut corners=(0..corner_count).map(|_|Vec::<Range>::with_capacity(dimensions)).collect::<Vec<_>>();
+        let mut observations=Vec::with_capacity(dimensions);let mut centers=Vec::with_capacity(dimensions);
+        for pose in poses{
+            b.charge(1536,c)?;
+            let Some(sample)=pose.samples.get(id).and_then(Option::as_ref)else{return Ok(false);};
+            let margin=Range::exact(s.fit).add(Range::exact(sample.error));
+            if !margin.defined{return Ok(false);}
+            // Nominal values are not used as certificate endpoints.
+            let beam:[[Range;3];4]=std::array::from_fn(|j|if j<corner_count{world(&pose.bank[palette[j]],p)}else{[Range::exact(0.);3]});
+            if beam.iter().flatten().any(|n|!n.defined){return Ok(false);}
+            for k in 0..3{
+                let base=beam[..corner_count].iter().fold(Range::exact(0.),|v,row|v.add(lower.mul(row[k])));
+                for (j,corner) in corners.iter_mut().enumerate(){corner.push(base.add(remaining.mul(beam[j][k])));}
+                observations.push(Range::exact(sample.point[k]).add(Range::interval(-margin.high,margin.high)));
+                centers.push(sample.point[k]);
+            }
+        }
+        let mut current=corners[0].iter().copied().map(center).collect::<Vec<_>>();
+        let mut direction=vec![0.;dimensions];
+        for _ in 0..iterations{
+            let per=u64::try_from(dimensions)?.checked_mul(u64::try_from(corner_count+3)?)
+                .and_then(|v|v.checked_mul(160)).ok_or("E_LIMIT: directed coupled alternative comparison work")?;
+            b.charge(per,c)?;
+            let mut scale=0f64;
+            for i in 0..dimensions{direction[i]=current[i]-centers[i];scale=scale.max(direction[i].abs());}
+            if !scale.is_finite()||scale==0.{return Ok(false);}
+            for value in &mut direction{*value/=scale;}
+            let projection=|values:&[Range]|direction.iter().zip(values).fold(Range::exact(0.),|v,(w,z)|v.add(Range::exact(*w).mul(*z)));
+            let measured=projection(&observations);
+            let mut minimum_lower=f64::INFINITY;let mut lowest_nominal=f64::INFINITY;let mut next=0;
+            for (j,corner) in corners.iter().enumerate(){
+                let projected=projection(corner);
+                if !projected.defined{return Ok(false);}
+                minimum_lower=minimum_lower.min(projected.low);
+                let nominal=center(projected);
+                if nominal<lowest_nominal{lowest_nominal=nominal;next=j;}
+            }
+            if measured.defined&&minimum_lower>measured.high{return Ok(true);}
+            // Search the actual simplex, not the coordinate-box approximation.
+            let selected=&corners[next];
+            let mut numerator=0f64;let mut denominator=0f64;
+            for i in 0..dimensions{
+                let step=center(selected[i])-current[i];
+                numerator+=(centers[i]-current[i])*step;
+                denominator+=step*step;
+            }
+            if !numerator.is_finite()||!denominator.is_finite()||numerator<=0.||denominator<=0.{return Ok(false);}
+            let parameter=(numerator/denominator).clamp(0.,1.);
+            if parameter==0.{return Ok(false);}
+            let mut changed=false;
+            for i in 0..dimensions{
+                let update=current[i]+parameter*(center(selected[i])-current[i]);
+                changed|=update!=current[i];current[i]=update;
+            }
+            if !changed{return Ok(false);}
+        }
+        Ok(false)
+    })
+}
+
 #[cfg(test)]
 mod future_original_multi_joint_rig_fixtures{
     use super::*;

@@ -168,20 +168,23 @@ fn fit_palette(p:Point,id:usize,palette:&[usize],poses:&[Pose<'_>],s:&Settings,b
     Ok(Some(out))
 }
 #[derive(Clone,Copy)]
-struct PaletteSearch{choices:usize,subsets:usize,minimum_weight:f64}
+struct PaletteSearch{choices:usize,subsets:usize,minimum_weight:f64,alternative_iterations:usize}
 impl PaletteSearch{
     fn read(policy:&Value)->Result<Option<Self>>{
         let Some(v)=policy.get("jointSupportSearch")else{return Ok(None)};
-        if v["schema"]!="asterion.character-observed-joint-palette-search/1"||v.as_object().is_none_or(|m|m.len()!=4){
+        if v["schema"]!="asterion.character-observed-joint-palette-search/1"||v.as_object().is_none_or(|m|m.keys().any(|key|
+            !matches!(key.as_str(),"schema"|"maximumCandidateJointsPerVertex"|"maximumPalettesPerVertex"|
+                "minimumIndependentlySupportedInfluenceWeight"|"maximumAlternativeExclusionIterations"))){
             return Err("E_SCOPE: separately signed measured rig palette search".into());
         }
         let choices=size(&v["maximumCandidateJointsPerVertex"])?;
         let subsets=size(&v["maximumPalettesPerVertex"])?;
         let minimum_weight=positive(&v["minimumIndependentlySupportedInfluenceWeight"])?;
-        if !(2..=256).contains(&choices)||subsets>262144||minimum_weight>1.{
+        let alternative_iterations=v.get("maximumAlternativeExclusionIterations").map(size).transpose()?.unwrap_or(0);
+        if !(2..=256).contains(&choices)||subsets>262144||minimum_weight>1.||alternative_iterations>128{
             return Err("E_LIMIT: actual candidate joint identities, subsets and support threshold".into());
         }
-        Ok(Some(Self{choices,subsets,minimum_weight}))
+        Ok(Some(Self{choices,subsets,minimum_weight,alternative_iterations}))
     }
 
     fn infer(self,p:Point,vertex:usize,authority:&Value,fit:&[Pose<'_>],check:&[Pose<'_>],
@@ -219,7 +222,8 @@ impl PaletteSearch{
                     if let Some(candidate)=candidate{
                         if selected.is_some(){return Ok(None);}
                         selected=Some(candidate);
-                    }else if !multi::support_excluded(p,vertex,&joint[..n],fit,self.minimum_weight,s,b,c)?{
+                    }else if !multi::support_excluded(p,vertex,&joint[..n],fit,self.minimum_weight,s,b,c)?
+                        &&!multi::joint_fit_separation(p,vertex,&joint[..n],fit,self.minimum_weight,self.alternative_iterations,s,b,c)?{
                         indeterminate=true;
                     }
                     let Some(pivot)=(0..n).rev().find(|&i|indices[i]<choices.len()-n+i)else{break;};
@@ -670,7 +674,7 @@ mod tests{
         let probes=[Pose{scope:&scope,bank:&bank,samples:&fit_samples[0],heldout:false},
             Pose{scope:&scope,bank:&rotated,samples:&fit_samples[1],heldout:false}];
         let selection=json!({"candidateJoints":[2,0,1]});
-        let advisory=PaletteSearch{choices:8,subsets:16,minimum_weight:0.05};
+        let advisory=PaletteSearch{choices:8,subsets:16,minimum_weight:0.05,alternative_iterations:16};
         let s=Settings{excitation:0.1,measurement:1e-5,fit:1e-4,heldout:1e-4,width:0.01,vertices:8,samples:20,pairs:64};
         let held=[[Some(Observation{point:[0.25,0.,0.],error})],[Some(Observation{point:[0.5,0.,0.],error})]];
         let run=|sample:usize,b:&mut Budget|{
@@ -688,6 +692,21 @@ mod tests{
     }
 
     #[test]
+    fn coupled_fit_evidence_can_exclude_a_palette_even_when_every_axis_alone_overlaps(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let shift=|v:Point|[[1.,0.,0.,v[0]],[0.,1.,0.,v[1]],[0.,0.,1.,v[2]],[0.,0.,0.,1.]];
+        let first=[shift([0.;3]),shift([1.,0.,0.])];
+        let second=[shift([0.;3]),shift([0.,1.,0.])];
+        let scope=json!("coupled registered fit evidence");
+        let rows=[[Some(Observation{point:[0.25,0.,0.],error:1e-6})],[Some(Observation{point:[0.,0.75,0.],error:1e-6})]];
+        let fit=[Pose{scope:&scope,bank:&first,samples:&rows[0],heldout:false},
+            Pose{scope:&scope,bank:&second,samples:&rows[1],heldout:false}];
+        let s=Settings{excitation:0.1,measurement:1e-5,fit:1e-4,heldout:1e-4,width:0.01,vertices:8,samples:20,pairs:64};
+        assert!(!multi::support_excluded([0.;3],0,&[0,1],&fit,0.05,&s,&mut b,&c).unwrap());
+        assert!(multi::joint_fit_separation([0.;3],0,&[0,1],&fit,0.05,8,&s,&mut b,&c).unwrap());
+    }
+
+    #[test]
     fn an_unexcited_alternative_is_not_used_as_evidence_of_unique_joint_authority(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
         let shift=|v:Point|[[1.,0.,0.,v[0]],[0.,1.,0.,v[1]],[0.,0.,1.,v[2]],[0.,0.,0.,1.]];
@@ -699,7 +718,7 @@ mod tests{
             Pose{scope:&scope,bank:&alternate,samples:&rows[1],heldout:false}];
         let held=[Pose{heldout:true,..fit[0]}];
         let s=Settings{excitation:0.1,measurement:1e-5,fit:1e-4,heldout:1e-4,width:0.01,vertices:8,samples:20,pairs:64};
-        let search=PaletteSearch{choices:8,subsets:16,minimum_weight:0.05};
+        let search=PaletteSearch{choices:8,subsets:16,minimum_weight:0.05,alternative_iterations:16};
         assert!(fit_palette([0.;3],0,&[2,3],&fit,&s,&mut b,&c).unwrap().is_none());
         assert!(!multi::support_excluded([0.;3],0,&[2,3],&fit,0.05,&s,&mut b,&c).unwrap());
         assert!(search.infer([0.;3],0,&json!({"candidateJoints":[0,1,2,3]}),&fit,&held,2,&s,&mut b,&c).unwrap().is_none());

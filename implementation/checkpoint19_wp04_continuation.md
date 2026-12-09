@@ -4181,3 +4181,10 @@ independently bounds its positive-weight convex envelope on the
 original fit poses. An alternative that cannot be disproved keeps
 the vertex unresolved. The authored negative source distinguishes
 a well-conditioned fit from an equally plausible weakly excited one.
+
+Original fit poses can also rule out a competing palette jointly when
+each pose considered alone appears compatible. A bounded native search
+proposes a separating direction in the space of actual pose coordinates.
+Only outward projection bounds over every corner of the admissible
+weight simplex can prove exclusion. Future source checks incompatible
+weights required by two individually plausible poses.

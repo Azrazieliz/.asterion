@@ -86,8 +86,9 @@ def prepare_body_rig(raw, membership, authorized, already_used):
     if search is not None:
         schema="asterion.character-observed-joint-palette-search/1"
         limits={"maximumCandidateJointsPerVertex":policy["skinPolicy"]["maximumJoints"],"maximumPalettesPerVertex":262_144}
-        if (not isinstance(search,dict) or set(search)!={"schema","minimumIndependentlySupportedInfluenceWeight",*limits}
-                or search["schema"]!=schema):
+        required={"schema","minimumIndependentlySupportedInfluenceWeight",*limits}
+        extra="maximumAlternativeExclusionIterations"
+        if (not isinstance(search,dict) or not required<=set(search)<=required|{extra} or search["schema"]!=schema):
             fail("invalid_character_body_rig","Require an exact measured joint palette induction policy")
         search_grant={"schema":schema}
         for key,hi in limits.items():
@@ -100,6 +101,11 @@ def prepare_body_rig(raw, membership, authorized, already_used):
         if not 0<weight<=1:
             fail("invalid_character_body_rig","Require a positive calibrated lower influence bound")
         search_grant["minimumIndependentlySupportedInfluenceWeight"]=weight
+        if extra in search:
+            iterations=search[extra]
+            if type(iterations) is not int or not 1<=iterations<=128:
+                fail("invalid_character_body_rig","Bound actual joint alternative exclusion work",field=extra)
+            search_grant[extra]=iterations
         policy["jointSupportSearch"]=search_grant
     translation=raw.get("continuousHeldoutTranslation")
     articulated=raw.get("continuousHeldoutTRS")
