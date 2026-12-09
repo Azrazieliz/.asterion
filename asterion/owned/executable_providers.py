@@ -932,8 +932,9 @@ class ExecutableNativeConstructor:
                         spatial_defaults={**defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
-                        plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
-                            "contract":contract(spatial_operation,["seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
+                        spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[]}
+                        plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_direct_defaults,"spatial_profile":spatial,
+                            "contract":contract(spatial_operation,["seed","revision",*spatial_direct_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_direct_defaults)})
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                             "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
                         spatial_cooperation=[{"id":"nativeCharacterScene","label":"Measured native Character body",
@@ -1029,7 +1030,7 @@ class ExecutableNativeConstructor:
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
                             "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
-                            "parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
+                            "parameterControls":controls,"inputDefaults":spatial_direct_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema
                         physical=profile["physical"]

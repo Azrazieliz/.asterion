@@ -1123,8 +1123,10 @@ def spatial_motion_program(namespace,plan,operations):
     if plan.get("kind")=="native-spatial-render-task":
         from .spatial_animation_continuation_native import spatial_continuation
         return spatial_continuation(namespace,plan,entries,functions,spatial_setup,profile["correction_steps"])
-    from .animation_exports import selected_export
+    from .animation_exports import (selected_export,admitted_additional_spatial_formats,encode_additional_spatial_formats,
+                                    attach_additional_spatial_formats)
     prepared_values=[
+        ("additional_formats",admitted_additional_spatial_formats(inputs)),
         ("view",edit_view),
         ("verified_edit",verified_edit),
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]),var("material_channels"))),
@@ -1147,6 +1149,8 @@ def spatial_motion_program(namespace,plan,operations):
             call("spatial.materials.loop",var("material_channels"),at(var("rendered"),const(0)),var("inspection_end")),
             call("spatial.probes.loop",at(var("rendered"),const(0)),var("inspection_end"))))),
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("loop"),"/repeat"))),
+        ("same_render_conventional",encode_additional_spatial_formats(namespace,entries,var("additional_formats"),
+            var("pixels"),var("durations"),get(var("loop"),"/repeat"))),
         ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=merge(var("animated"),
             record(explicitNativeViewLighting=get(var("view"),"/lighting",None),
                 explicitNativeViewCamera=record(camera=get(var("view"),"/camera",None),width=const(width),height=const(height),
@@ -1167,8 +1171,10 @@ def spatial_motion_program(namespace,plan,operations):
         return native_result("E04",namespace,plan,payload=merge(var("animated"),record(width=const(width),height=const(height),frameCount=const(frame_count),
             duration=get(var("motion"),"/duration"),native3D=const(True),complete=const(True))),construction=construction,encoded=var("encoded"),
             format_=get(var("encoded"),"/format"),medium="media:animation",alternate_exports=alternates)
-    rendered_result=bind(render_values,branch(compare("eq",get(var("spatial_alternate"),"/state"),const("available")),
-        spatial_result((("glb",get(var("spatial_alternate"),"/artifact")),)),spatial_result()))
+    rendered_result=bind(render_values,attach_additional_spatial_formats(namespace,inputs,
+        branch(compare("eq",get(var("spatial_alternate"),"/state"),const("available")),
+            spatial_result((("glb",get(var("spatial_alternate"),"/artifact")),)),spatial_result()),
+        var("same_render_conventional")))
     unresolved_events=native_result("E04",namespace,plan,payload=record(native3D=const(True),complete=const(False),
         status=const("spatial-event-obligations-unresolved")),
         construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),
