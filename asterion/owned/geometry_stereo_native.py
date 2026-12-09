@@ -19,7 +19,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
     mandatory=set(integer)|set(scalar)
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer","depthTransfer","stereoRelativePose"}
+            or not mandatory<=set(value["policy"])<=mandatory|{"slantedPatch","multiView","verifyTriangularSourceInterior","surveyedCamera","stereoTransfer","depthTransfer","stereoRelativePose","originalSurfaceRegions"}
             or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
@@ -126,6 +126,15 @@ def stereo_enrollment(value, max_source_bytes, surface):
                     or not .7<=f["minimumPatchCorrelation"]<=1 or not 0<f["minimumDistinctMatchMargin"]<1
                     or not .6<=f["minimumConsensusFraction"]<=1):
                 raise OwnedFault("invalid_stereo_enrollment","Automatic stereo matching needs bounded original pixel feature grants")
+    if "originalSurfaceRegions" in p:
+        rules=p["originalSurfaceRegions"]
+        if (p.get("verifyTriangularSourceInterior") is not True or not isinstance(rules,dict)
+                or set(rules)!={"maximumRegions","maximumVerticesPerPolygon","minimumInteriorPixels"}
+                or type(rules["maximumRegions"]) is not int or not 1<=rules["maximumRegions"]<=256
+                or type(rules["maximumVerticesPerPolygon"]) is not int or not 3<=rules["maximumVerticesPerPolygon"]<=128
+                or type(rules["minimumInteriorPixels"]) not in (int,float) or not math.isfinite(rules["minimumInteriorPixels"])
+                or rules["minimumInteriorPixels"]<p["maximumReciprocalPixels"]):
+            raise OwnedFault("invalid_stereo_enrollment","Original semantic regions need bounded interior-checked two-view face correspondence")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())

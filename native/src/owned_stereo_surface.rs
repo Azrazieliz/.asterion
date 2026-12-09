@@ -7,6 +7,7 @@ use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
 
 #[path="owned_stereo_calibrated_pair.rs"]mod calibrated_pair;
+#[path="owned_stereo_regions.rs"]mod regions;
 
 type V3=[f64;3];
 fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}
@@ -806,6 +807,11 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 "correlation":hit.correlation,"opticalMetricDepthMetres":hit.metric_depth,
                 "actualReciprocalSupportViews":observed,"metricRayPositionSpreadMetres":hit.span_metres}));
         }
+        let regions=if scope["originalSurfaceRegions"].is_null(){None}else{
+            Some(regions::labels(&scope["originalSurfaceRegions"],&settings["originalSurfaceRegions"],&hashes,
+                [[a.image.width(),a.image.height()],[z.image.width(),z.image.height()]],&scope["frame"],
+                &matches,&faces,cb,p.reciprocal_pixels,independent_interior,b,c)?)
+        };
         for face in &mut faces{for index in face{*index=remap[*index];}}
         let held=&inputs["heldout"];
         let check=if held.is_null(){json!({"state":"missing-independent-original-depth","heldoutUsedForFitting":false})}else{
@@ -826,6 +832,10 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 "patchProjection":if p.slope_samples>1{"actual-affine-inverse-depth-plane-and-subpixel-reciprocal"}
                     else{"actual-frontoparallel-plane-and-subpixel-reciprocal"}}});
         if appearance{component["colors"]=json!(colors);}
+        if let Some((labels,report))=regions{
+            component["faceLabels"]=json!(labels);
+            component["reconstructionEvidence"]["semanticAttachments"]=report;
+        }
         Ok(json!({"components":[component],
             "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"supportSourceSha256":capture_hashes,"independentDepthObservation":check,
             "displayAppearance":appearance.then_some("original-srgb-sampled-display-only"),"cameraCalibration":camera_receipts,
