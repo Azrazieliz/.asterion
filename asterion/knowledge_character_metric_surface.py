@@ -2,7 +2,7 @@
 from copy import deepcopy
 from math import hypot
 
-from .knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Program, Q, R, Require, T, V,
+from .knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Program, Q, R, Range, Require, T, V, Z,
     fail, finite, ordinary_contract)
 from .owned.geometry_poisson_native import poisson_policy
 from .owned.production_native import native_invocation, resource_functions, scoped_request
@@ -351,11 +351,44 @@ def prepare_metric_surface(source, identity, form, authorized):
     return prepared,p,largest
 
 
-def compile_metric_surface(namespace, decode_operation, prepared, p):
+def metric_evidence_page():
+    """Expose first-hit-supported fitted triangles without releasing a guessed body."""
+    window=V("window")
+    index=V("faceIndex")
+    return {"parameters":["result","window","scope","candidateDigest"],"body":L([
+        ("provisional",Q("eq",G(V("result"),"/state"),C("provisional-hidden-completion"))),
+        ("shape",T(V("provisional"),G(V("result"),"/hiddenCompletionStudies/0/unselectedBaseline"),
+            G(V("result"),"/asset/components/0"))),
+        ("ownership",T(V("provisional"),G(V("shape"),"/vertexFaceEvidence"),G(V("shape"),"/reconstructionEvidence"))),
+        ("state",G(V("ownership"),"/faceState")),
+        ("faces",G(V("shape"),"/triangles")),
+        ("points",G(V("shape"),"/vertices")),
+        ("total",Len(V("faces"))),
+        ("start",G(window,"/startFace")),
+        ("end",G(window,"/endFaceExclusive")),
+        ("requested",Require(Both(Q("eq",V("total"),Len(V("state"))), Q("ge",V("start"),C(0)),
+            Q("le",V("start"),V("end")),Q("le",V("end"),V("total"))),
+            Range(V("start"),V("end")),"actual-fit-study-face-range")),
+        ("measured",Filter(V("requested"),Q("eq",At(V("state"),index),C("measured-first-hit-fit")),"faceIndex")),
+        ("rows",Map(V("measured"),R(faceIndex=index,verticesMetres=Map(At(V("faces"),index),At(V("points"),V("vertexIndex")),
+            "vertexIndex")),"faceIndex")),
+        ("sourceHits",Filter(G(V("ownership"),"/measuredFitFaceCorrespondence/hits"),Both(
+            Q("ge",G(V("item"),"/face"),V("start")),Q("lt",G(V("item"),"/face"),V("end"))))),
+        ("page",R(schema=C("asterion.character-metric-fit-face-study/1"),scope=V("scope"),
+            candidateDigest=V("candidateDigest"),canonicalMutation=C(False),
+            authority=C("first-hit-supported fitted triangles; not canonical anatomy or independently measured triangle vertices"),
+            startFace=V("start"),endFaceExclusive=V("end"),totalFaceCount=V("total"),fittedFaces=V("rows"),
+            originalFitCorrespondences=V("sourceHits"),omittedUnobservedFaces=Z("sub",Len(V("requested")),Len(V("measured"))))),
+    ],Merge(V("page"),R(pageDigest={"op":"digest","domain":"K01-original-metric-fit-face-study/v1","value":V("page")})))}
+
+
+def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fit_face_study=True):
     handle=V("handle")
     functions=resource_functions()
     from .owned.geometry_depth_frame_native import metric_frame_functions
     functions.update(metric_frame_functions())
+    if allow_fit_face_study:
+        functions["character.metric-fit-face-study"]=metric_evidence_page()
     functions["character.metric-original"]={"parameters":["handle","scope"],"body":L([
         ("metadata",G({"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),
             id=get(handle,"/object"))},"/info")),
@@ -405,10 +438,16 @@ def compile_metric_surface(namespace, decode_operation, prepared, p):
             Merge(G(V("result"),"/components/0"),R(hiddenCompletion=V("hidden"),
                 hiddenIdentityState=T(V("resolved"),C("bounded-hypothesis-distinguished-by-originals"),
                     C("unresolved-no-portable-hidden-geometry")))))),
+        ("digest",metric_candidate_digest(V("scope"),V("representation"),V("diagnostics"))),
+        *([("studyWindow",G(I("/request"),"/fitFaceStudyWindow",C(None))),
+           ("page",T(Q("eq",V("studyWindow"),C(None)),C(None),
+               Call("character.metric-fit-face-study",V("result"),V("studyWindow"),V("scope"),V("digest"))))]
+            if allow_fit_face_study else []),
     ],R(schema=C(RESULT_SCHEMA),state=T(V("resolved"),C(METRIC_READY),C(HIDDEN_UNRESOLVED)),scope=V("scope"),
         canonicalMutation=C(False),empiricalAcceptance=C("pending"),representation=V("representation"),diagnostics=V("diagnostics"),
-        candidateDigest=metric_candidate_digest(V("scope"),V("representation"),V("diagnostics")),
-        rigBindingGeometryDigest=T(V("resolved"),metric_rig_geometry_digest(V("scope"),V("representation")),C(None))))
+        candidateDigest=V("digest"),rigBindingGeometryDigest=T(V("resolved"),
+            metric_rig_geometry_digest(V("scope"),V("representation")),C(None)),
+        **({"originalFitFaceStudy":V("page")} if allow_fit_face_study else {})))
     return Program(body,functions)
 
 
@@ -425,7 +464,7 @@ def install_metric_surface(assembly, character, authorized):
     assembly.program("character.surface.infer-metric-solid",compile_metric_surface(assembly.namespace,assembly.operation(decode),prepared,p),
         ordinary_contract("character","surface-infer-metric-solid",["request"],
             ["schema","state","scope","representation","diagnostics","candidateDigest","rigBindingGeometryDigest",
-                "canonicalMutation","empiricalAcceptance"]))
+                "canonicalMutation","empiricalAcceptance","originalFitFaceStudy"]))
     retained=source.get("retained")
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
@@ -482,7 +521,8 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
         for scope_index,(key,entry) in enumerate(prepared.items()):
             # Registered source scopes are compiler data, not caller-supplied arrays.
             roster,register=creator_metric_roster(entry)
-            program=compile_metric_surface(assembly.namespace,assembly.operation(decode),{key:entry},p)
+            program=compile_metric_surface(assembly.namespace,assembly.operation(decode),{key:entry},p,
+                allow_fit_face_study=False)
             scope=entry["scope"]
             enrolled=row["scopes"][key]
             material=rig=None

@@ -336,3 +336,27 @@ def test_creator_preserves_hidden_uncertainty_without_an_operational_fit_or_foll
     assert HIDDEN_UNRESOLVED in list(walk(partial["condition"]))
     assert partial["then"]["fields"]["fits"]=={"op":"const","value":{}}
     assert "/diagnostics/hiddenCompletion" in list(walk(partial["then"]))
+
+
+def test_unresolved_metric_study_exposes_only_exact_source_supported_fitted_faces():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.knowledge_providers import _validate_program
+    profile,_,roots=hidden_metric_profile()
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,roots)
+    port=assembly.programs["character.surface.infer-metric-solid"]
+    _validate_program(port,set())
+    nodes=list(walk(port["functions"]["character.metric-fit-face-study"]))
+    assert "/hiddenCompletionStudies/0/unselectedBaseline" in nodes
+    assert "measured-first-hit-fit" in nodes
+    assert "/measuredFitFaceCorrespondence/hits" in nodes
+    assert "actual-fit-study-face-range" in nodes
+    assert "K01-original-metric-fit-face-study/v1" in nodes
+    # File Creator closes over an exact full candidate, not an inspection
+    # page. A page must never become portable hidden appearance or geometry.
+    enrollment=install_creator_metric_surface(assembly,"creator/K01/source/",
+        {"CH000123":profile["nativeMetricSurface"]},roots)
+    creator=assembly.programs[enrollment["CH000123"]["body"]["operation"]]
+    assert "character.metric-fit-face-study" not in creator["functions"]
+    creator_metric=creator["body"]["value"]["bindings"][0]["value"]
+    assert "originalFitFaceStudy" not in creator_metric["body"]["fields"]

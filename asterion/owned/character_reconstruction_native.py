@@ -113,6 +113,7 @@ def metric_reconstruction_operation(namespace,plan,operations):
         T(Q("eq",G(V("candidate"),"/state"),C(HIDDEN_UNRESOLVED)),
             R(fits=C({}),uncertainty=List(R(scope=C("Character hidden metric geometry"),status=C("unsupported"),
                 reason=C("Independent originals did not distinguish a single hidden shape in the enrolled family; no geometry, rig or material is portable."),
+                missingObligations=C(["Independently supported reconstruction of the enrolled hidden Character surface"]),
                 study=G(V("candidate"),"/diagnostics/hiddenCompletion"),
                 studyDigest=G(V("candidate"),"/candidateDigest")))),
         L([
