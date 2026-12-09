@@ -15,6 +15,8 @@ use interval::Range;
 #[path="owned_mechanics_fluid_planar_float.rs"]mod floating;
 #[path="owned_mechanics_fluid_planar_bearing.rs"]mod bearing;
 #[path="owned_mechanics_fluid_planar_rigid.rs"]mod rigid;
+#[cfg(test)]
+pub(super) use rigid::observation_rows;
 fn inside(r:Range,eps:f64)->bool{r.defined&&r.low>= -eps&&r.high<=eps}
 fn magnitude(r:Range)->f64{r.low.abs().max(r.high.abs())}
 fn row(v:Range)->[f64;2]{[v.low,v.high]}

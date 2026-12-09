@@ -1694,6 +1694,26 @@ mod future_liquid_source_fixtures{
         forged["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["distributedWetDrag"]
             ["liquidImpulseNewtonSeconds"][0]=json!([1.,1.]);
         assert!(stage(&viscous_program,&json!({"source":viscous,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut directed=viscous.clone();
+        let (measurements,material_grant)=planar::observation_rows();
+        let path=&mut directed["channel"]["immersedPlanarSolid"]["spatialRigidResponse"]["distributedWetDrag"];
+        path["wetDragKgPerSecondAtFullImmersion"]=json!(0.004);
+        path["directionalCalibration"]=measurements;
+        let mut directed_program=viscous_program.clone();
+        directed_program["fluid"]["immersedParticlePolicy"]["spatialRigidDistributedWetDrag"]["directionalCalibration"]=material_grant;
+        let actual=animate(&directed_program,&directed,&mut budget(),&c).unwrap();
+        let expected=&actual["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["distributedWetDrag"];
+        assert_eq!(expected["directionalCalibration"]["constructionAndHeldOutObservations"],json!([2,2]));
+        assert_ne!(expected["liquidImpulseNewtonSeconds"],drag["liquidImpulseNewtonSeconds"]);
+        assert_ne!(expected["bodyAngularImpulseNewtonMetreSeconds"],drag["bodyAngularImpulseNewtonMetreSeconds"]);
+        let half=stage(&directed_program,&json!({"source":directed,"frontier":null}),&mut budget(),&c).unwrap();
+        let end=stage(&directed_program,&json!({"source":directed,"frontier":half["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(end["frame"],actual["frames"][1]);
+        assert_eq!(end["conservation"]["frames"],actual["conservation"]["frames"]);
+        let mut altered=half["frontier"].clone();
+        altered["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["distributedWetDrag"]["directionalCalibration"]
+            ["fittedPrincipalDragCoefficientsKgPerSecond"][1]=json!([0.0015,0.0015]);
+        assert!(stage(&directed_program,&json!({"source":directed,"frontier":altered}),&mut budget(),&c).is_err());
         let mut translating=diagonal.clone();
         translating["channel"]["immersedPlanarSolid"]["verticalResponse"]=json!({
             "schema":"asterion.native-fully-submerged-vertical-buoyancy/1","maximumVerticalWorkResidualJoules":1e-8});

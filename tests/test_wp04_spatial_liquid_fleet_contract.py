@@ -105,5 +105,16 @@ def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
         **calibrated,"distributedWetDrag":drag,"freeSurface":wet}},scope)
     assert not validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":{
         **rigid,"distributedWetDrag":{**drag,"wetDragKgPerSecondAtFullImmersion":0}}},scope)
+    fit={"schema":"asterion.native-directional-wet-drag-calibration/1","calibrationEvidenceSha256":"a"*64,
+         "observationRosterSha256":"b"*64,"bodyPrincipalAxisQuaternionChart":[0,0,0],
+         "maximumHeldOutForceErrorNewtons":1e-8,"maximumOperationalSlipMetresPerSecond":0.5,
+         "observations":[{"observationSha256":f"{i:064x}","partition":"construction" if i<2 else "held-out",
+                          "principalFrameSlipMetresPerSecond":[1,0,0],"principalFrameResistingForceNewtons":[.01,0,0]}
+                         for i in range(4)]}
+    wrapped={**native,"dragKgPerSecond":0,"spatialRigidResponse":{**rigid,"distributedWetDrag":{
+        **drag,"directionalCalibration":fit}}}
+    assert validate(wrapped,scope)  # The native fit separately rejects repeated stimuli.
+    assert not validate({**wrapped,"spatialRigidResponse":{**rigid,"distributedWetDrag":{**drag,
+        "directionalCalibration":{**fit,"maximumOperationalSlipMetresPerSecond":0.}}}},scope)
     limits["coordinates"]=3
     assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]

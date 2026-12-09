@@ -293,6 +293,15 @@ def mechanical_schema(limits):
         distributed_drag=object_schema({"schema":{"const":"asterion.native-spatial-rigid-distributed-wet-drag/1"},
             "wetDragKgPerSecondAtFullImmersion":positive,"maximumLocalMomentumResidualNewtonSeconds":positive,
             "maximumCumulativeWorkResidualJoules":positive})
+        calibration_digest={"type":"string","minLength":64,"maxLength":64}
+        distributed_drag["properties"]["directionalCalibration"]=object_schema({
+            "schema":{"const":"asterion.native-directional-wet-drag-calibration/1"},
+            "calibrationEvidenceSha256":calibration_digest,"observationRosterSha256":calibration_digest,
+            "bodyPrincipalAxisQuaternionChart":arr(number,3,3),"maximumHeldOutForceErrorNewtons":positive,
+            "maximumOperationalSlipMetresPerSecond":positive,"observations":arr(object_schema({"observationSha256":calibration_digest,
+                "partition":{"enum":["construction","held-out"]},"principalFrameSlipMetresPerSecond":arr(number,3,3),
+                "principalFrameResistingForceNewtons":arr(number,3,3)}),limits["coordinates"],4),
+        })
         rigid["properties"]["spatialRigidResponse"]["properties"].update(freeSurface=free_surface,distributedWetDrag=distributed_drag)
         calibrated_fields={**rigid["properties"]["spatialRigidResponse"]["properties"]}
         calibrated_fields.pop("isotropicMomentOfInertiaKgMetresSquared")

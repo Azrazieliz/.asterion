@@ -10,6 +10,8 @@ use std::cmp::Ordering;
 #[path="owned_mechanics_fluid_planar_mass.rs"]mod mass;
 #[path="owned_mechanics_fluid_planar_rigid_wet.rs"]mod wet;
 #[path="owned_mechanics_fluid_planar_rigid_drag.rs"]mod drag;
+#[cfg(test)]
+pub(in super::super) use drag::observation_rows;
 use mass::{Inertia,Site};
 
 const SCHEMA:&str="asterion.native-spatial-hydrostatic-rigid-body/1";
@@ -48,7 +50,7 @@ impl Policy{
         let (grant,schema,arity)=if calibrated{(&grants["spatialAnisotropicHydrostaticRigidBody"],mass::SCHEMA,13)}
             else{(&grants["spatialHydrostaticRigidBody"],SCHEMA,8)};
         let free_surface=wet::Policy::read(&value["freeSurface"],&grants["spatialRigidFreeSurface"])?;
-        let drag=drag::Policy::read(&value["distributedWetDrag"],&grants["spatialRigidDistributedWetDrag"])?;
+        let drag=drag::Policy::read(&value["distributedWetDrag"],&grants["spatialRigidDistributedWetDrag"],b,c)?;
         if value["schema"]!=schema||grant["schema"]!=schema||value.as_object().is_none_or(|v|v.len()!=arity+
             usize::from(free_surface.is_some())+usize::from(drag.is_some())){
             return Err("E_SCOPE: original signed calibrated isotropic or realizable full tensor spatial rigid response".into());
