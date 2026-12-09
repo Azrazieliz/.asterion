@@ -492,9 +492,25 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
                 b.reserve(512)?;receipts.push(json!({"component":name,"state":"unresolved-no-owned-joint-support"}));continue;};
             let vertices=part["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: actual named body component vertex witness")?;
             extent=extent.checked_sub(vertices.len()).ok_or("E_LIMIT: complete registered body component vertex admission")?;
-            let supports=support.as_array().filter(|r|r.len()==vertices.len()).ok_or("E_INTEGRITY: exact native source rig support and independently assembled vertex incidence")?;
+            let supports=support.as_array().filter(|r|r.len()==vertices.len());
+            let whole_component=if supports.is_none(){
+                let search=search.ok_or("E_SCOPE: a component-wide joint universe requires separately enrolled induction")?;
+                let mode=support.as_object().filter(|m|m.len()==1).ok_or("E_INTEGRITY: exact native source rig support and independently assembled vertex incidence")?;
+                if mode.get("allCatalogJoints")==Some(&Value::Bool(true)){
+                    let joints=bank.first().map_or(0,Vec::len);
+                    if joints<2||joints>search.choices{return Err("E_LIMIT: actual complete component joint catalogue exceeds the signed search grant".into());}
+                    Some(joints)
+                }else if mode.contains_key("candidateJoints"){None}
+                else{return Err("E_BINDING: authorized component joint universe must identify candidate joints or the exact complete catalogue".into());}
+            }else{None};
             let (candidate,report)=b.with_live_scope(|b|->Result<(Option<Part>,Value)>{
                 b.reserve(u64::try_from(vertices.len())?.checked_mul(256).ok_or("E_LIMIT: bound body supports and true candidate weights")?)?;
+                let catalog_support=if let Some(joints)=whole_component{
+                    b.reserve(u64::try_from(joints)?.checked_mul(64).and_then(|v|v.checked_add(512))
+                        .ok_or("E_LIMIT: exact shared native joint catalogue candidate buffer")?)?;
+                    b.charge(u64::try_from(joints)?*48,c)?;
+                    Some(json!({"candidateJoints":(0..joints).collect::<Vec<_>>()}))
+                }else{None};
                 let positions=vertices.iter().map(|v|{b.charge(32,c)?;tuple::<3>(v)}).collect::<Result<Vec<_>>>()?;
                 let samples=records.iter().map(|v|read_samples(&v["measurements"][name],vertices.len(),&s,&mut measurements,b,c)).collect::<Result<Vec<_>>>()?;
                 let poses=samples.iter().enumerate().map(|(i,v)|Pose{scope:&records[i],bank:&bank[i],samples:v,
@@ -505,11 +521,12 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
                     poses.iter().copied().partition(|pose|!pose.heldout)
                 }else{(Vec::new(),Vec::new())};
                 for (i,&point) in positions.iter().enumerate(){
-                    let automatic=supports[i].is_object();
+                    let authority=supports.map(|rows|&rows[i]).or(catalog_support.as_ref()).unwrap_or(support);
+                    let automatic=authority.is_object();
                     let weight=if automatic{
                         search.ok_or("E_SCOPE: authored candidate joints need separately signed palette induction")?
-                            .infer(point,i,&supports[i],&fits,&checks,maximum_influences,&s,b,c)?
-                    }else{fit_vertex(point,i,&supports[i],&poses,&s,maximum_influences,b,c)?};
+                            .infer(point,i,authority,&fits,&checks,maximum_influences,&s,b,c)?
+                    }else{fit_vertex(point,i,authority,&poses,&s,maximum_influences,b,c)?};
                     if let Some(weight)=weight{b.reserve(weight.retained_bytes()?)?;binding.push(weight);if automatic{learned_palettes+=1;}}
                     else{lost.push(i);}
                 }
@@ -527,6 +544,7 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
                 }).collect::<Result<Vec<_>>>()?;
                 let report=json!({"component":name,"state":"actual-complete-measured-weight-candidate",
                     "fitInducedUniquePalettes":learned_palettes,
+                    "sharedSourceJointUniverse":supports.is_none(),"completePinnedRigCatalogAdmitted":whole_component.is_some(),
                     "maxFitPositionErrorWithUncertaintyMetres":binding.iter().fold(0f64,|m,row|m.max(row.max_fit)),
                     "maxHeldoutPositionErrorWithUncertaintyMetres":binding.iter().fold(0f64,|m,row|m.max(row.max_check))});
                 Ok((Some(Part{label:name.into(),vertices:positions,faces,binding}),report))
@@ -741,6 +759,25 @@ mod tests{
         assert!(fit_palette([0.;3],0,&[2,3],&fit,&s,&mut b,&c).unwrap().is_none());
         assert!(!multi::support_excluded([0.;3],0,&[2,3],&fit,0.05,&s,&mut b,&c).unwrap());
         assert!(search.infer([0.;3],0,&json!({"candidateJoints":[0,1,2,3]}),&fit,&held,2,&s,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
+    fn one_signed_component_catalogue_can_induce_measured_support_without_manual_vertex_palettes(){
+        let (body,mut request,mut policy,membership)=fixtures(false,false);
+        request["bodyRigBinding"]["rig"]["jointSupport"]["measured-part"]=json!({"allCatalogJoints":true});
+        policy["jointSupportSearch"]=json!({"schema":"asterion.character-observed-joint-palette-search/1",
+            "maximumCandidateJointsPerVertex":2,"maximumPalettesPerVertex":3,"minimumIndependentlySupportedInfluenceWeight":0.05});
+        let actual=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(actual["state"],"exact-body-rig-bound-to-independently-measured-alternate-poses");
+        let report=&actual["bodyComponentReceipts"][0];
+        assert_eq!(report["fitInducedUniquePalettes"],3);
+        assert_eq!(report["sharedSourceJointUniverse"],true);
+        assert_eq!(report["completePinnedRigCatalogAdmitted"],true);
+        let complete=&actual["nativeRiggedBody"]["components"][0]["weights"];
+        assert!((complete[0][1].as_f64().unwrap()-0.2).abs()<1e-8);
+        assert!((complete[1][1].as_f64().unwrap()-0.6).abs()<1e-8);
+        request["bodyRigBinding"]["rig"]["jointSupport"]["measured-part"]=json!({"allCatalogJoints":false});
+        assert!(run(&body,&request,&policy,&membership).is_err());
     }
 
     #[test]

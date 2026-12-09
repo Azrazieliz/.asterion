@@ -4241,3 +4241,9 @@ slot with no original face or with a remote, unrelated face cannot
 masquerade as a cell display. The binding survives native window
 recovery. This proves local material incidence, not a reconstructed
 continuous wet/dry boundary or complete cell coverage.
+
+A signed component can now admit one measured candidate palette for
+its full mesh, or the complete exact pinned native rig catalogue.
+The owner need not hand-author a joint list for each vertex. Native
+pose fitting still chooses and verifies each vertex's support
+independently, with the same full search and held-out gates.
