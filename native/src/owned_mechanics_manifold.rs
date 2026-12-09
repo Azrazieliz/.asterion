@@ -988,10 +988,11 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                         b.release(amount);
                         [complete,Vec::new()]
                     }else{
-                        let (Some(a),Some(z))=(compliant_support(frame.displacement[0],n,program,b,c)?,
-                            compliant_support(frame.displacement[1],n,program,b,c)?)else{
-                            return unresolved("actual-moving-friction-displacement-needs-owned-velocity-independent-coordinate-support",b);
+                        let (Some(a),Some(z))=(position_support(frame.displacement[0],n,program,b,c)?,
+                            position_support(frame.displacement[1],n,program,b,c)?)else{
+                            return unresolved("actual-moving-friction-displacement-needs-velocity-independent-coordinate-support",b);
                         };
+                        if a.is_empty()&&z.is_empty(){return unresolved("actual-moving-friction-needs-an-owned-generalized-work-direction",b);}
                         [a,z]
                     };
                     moving_tangent=Some(MovingTangent{frame,support});
