@@ -489,7 +489,7 @@ impl<'a> Hull<'a>{
         let next=if reverse{self.drag(next,water,bed,dt,true,ledger,b,c)?}else{next};
         Ok((next,beds))
     }
-    fn pressure(&self,before:State,water:&[[f64;4]],bed:&[f64],gravity:f64,dt:f64,reconstruct:bool,
+    fn pressure(&self,before:State,water:&mut [[f64;4]],bed:&[f64],gravity:f64,dt:f64,reconstruct:bool,
         ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Option<Vec<f64>>)>{
         self.check(before)?;
         let s=self.spec;let policy=s.pressure;
@@ -711,6 +711,7 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
         return Err("E_EVIDENCE: retained planar hull exterior fails original-volume buoyancy impulse".into());
     }
     let overlap=|a:Range,z:Range|a.defined&&z.defined&&a.low<=z.high&&z.low<=a.high;
+    let spatial_drag=if let Some(p)=s.rigid{p.distributed_drag(&proof["spatialRigidResponse"],count,cells.len(),vertical)?.0}else{[e(0.);3]};
     for k in 0..2{
         b.charge(96,c)?;
         let pressure=directed(&proof["horizontalPressureImpulseNewtonSeconds"][k])?;
@@ -727,7 +728,7 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
             !inside(pressure.sub(expected),impulse_eps.high)||
             !inside(drag.add(water),e(s.drag_momentum).mul(e(pairs as f64)).high)||
             dissipated.low< -e(s.drag_energy).mul(e(pairs as f64)).high||
-            !overlap(pressure.add(drag),e(s.mass).mul(e(terminal.velocity[k]).sub(e(start.velocity[k])))){
+            !overlap(pressure.add(drag).add(spatial_drag[axes[k]]),e(s.mass).mul(e(terminal.velocity[k]).sub(e(start.velocity[k])))){
             return Err("E_EVIDENCE: actual two-axis original planar hull endpoint, recoil, or reciprocal drag impulse disagrees".into());
         }
     }
@@ -750,7 +751,7 @@ pub(super) fn bind(config:&Value,program:&Value,result:&Value,steps:usize,b:&mut
         clock.last().ok_or("E_CLOCK: actual planar interval terminal key")?)?;
     let gravity=real(&config["gravityMetresPerSecondSquared"])?;
     if let Some(policy)=s.rigid{
-        rigid::bind(&proof["spatialRigidResponse"],policy,s,start,terminal,axes,vertical,exterior,torque,gravity,seconds,count,
+        rigid::bind(&proof["spatialRigidResponse"],policy,s,start,terminal,axes,vertical,exterior,torque,gravity,seconds,count,cells.len(),
             &source["spatialRigidResponse"],b,c)?;
     }else if !proof["spatialRigidResponse"].is_null()||start.rigid.is_some()||terminal.rigid.is_some(){
         return Err("E_BINDING: unauthorised spatial rigid hull response on original planar source".into());

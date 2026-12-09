@@ -98,5 +98,12 @@ def test_e04_preserves_original_pressure_scope_for_a_two_axis_hull():
     assert validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":{**calibrated,"freeSurface":wet}},scope)
     assert not validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":{
         **rigid,"freeSurface":{**wet,"maximumFreeSurfaceHeadIterations":0}}},scope)
+    drag={"schema":"asterion.native-spatial-rigid-distributed-wet-drag/1","wetDragKgPerSecondAtFullImmersion":.001,
+          "maximumLocalMomentumResidualNewtonSeconds":1e-9,"maximumCumulativeWorkResidualJoules":1e-8}
+    assert validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":{**rigid,"distributedWetDrag":drag}},scope)
+    assert validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":{
+        **calibrated,"distributedWetDrag":drag,"freeSurface":wet}},scope)
+    assert not validate({**native,"dragKgPerSecond":0,"spatialRigidResponse":{
+        **rigid,"distributedWetDrag":{**drag,"wetDragKgPerSecondAtFullImmersion":0}}},scope)
     limits["coordinates"]=3
     assert "immersedPlanarSolid" not in mechanical_schema(limits)["properties"]["liquidChannel"]["properties"]

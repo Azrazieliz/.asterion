@@ -75,6 +75,52 @@ pub(in super::super::super) fn rigid_wet_column(triangles:&[Triangle],column:Col
         observed_spatial_moments(shell,pose.centre.map(|q|Some((0.,q))),b,c)
     })
 }
+/// Material-volume moments about the moving mass centre, preserving
+/// quadratic drag integration in a closed exact wetted clipped shell.
+#[derive(Clone,Copy)]
+pub(in super::super::super) struct DragMoments{pub volume:Range,pub first:[Range;3],pub second:[[Range;3];3]}
+pub(in super::super::super) fn rigid_drag_moments(triangles:&[Triangle],column:Column,pose:RigidPose,vertical:usize,head:Option<f64>,
+    b:&mut Budget,c:&AtomicBool)->Result<DragMoments>{
+    with_rigid_column(triangles,column,pose,vertical,head,b,c,|shell,b|{
+        let e=Range::exact;
+        let mut result=DragMoments{volume:e(0.),first:[e(0.);3],second:[[e(0.);3];3]};
+        if shell.is_empty(){return Ok(result);}
+        let point=|p:&RationalVertex,b:&mut Budget|->Result<[Range;3]>{
+            let (_,bounds)=p.presentation(b,c)?;
+            Ok(std::array::from_fn(|k|Range::interval(bounds[k][0],bounds[k][1]).sub(e(pose.centre[k]))))
+        };
+        let root=point(&shell[0][0],b)?;
+        let relative=|p:[Range;3]|std::array::from_fn(|k|p[k].sub(root[k]));
+        for face in shell{
+            let a=point(&face[0],b)?;let mut x=point(&face[1],b)?;
+            for v in &face[2..]{
+                b.charge(690,c)?;
+                let z=point(v,b)?;let [d,f,g]=[relative(a),relative(x),relative(z)];
+                let volume=(0..3).fold(e(0.),|r,k|{
+                    let(i,j)=((k+1)%3,(k+2)%3);
+                    r.add(d[k].mul(f[i].mul(g[j]).sub(f[j].mul(g[i]))))
+                }).div(e(6.));
+                result.volume=result.volume.add(volume);
+                let sum=std::array::from_fn::<_,3,_>(|k|root[k].add(a[k]).add(x[k]).add(z[k]));
+                for k in 0..3{
+                    result.first[k]=result.first[k].add(volume.mul(sum[k]).mul(e(0.25)));
+                    for j in k..3{
+                        let aligned=root[k].mul(root[j]).add(a[k].mul(a[j])).add(x[k].mul(x[j])).add(z[k].mul(z[j]));
+                        let quadratic=sum[k].mul(sum[j]).add(aligned).div(e(20.));
+                        result.second[k][j]=result.second[k][j].add(volume.mul(quadratic));
+                    }
+                }
+                x=z;
+            }
+        }
+        result.volume=Range::interval(result.volume.low.max(0.),result.volume.high);
+        for i in 0..3{for j in i+1..3{result.second[j][i]=result.second[i][j];}}
+        if !result.volume.defined||result.first.iter().chain(result.second.iter().flatten()).any(|p|!p.defined){
+            return Err("E_NUMERIC: exact original wetted quadratic drag moments are unresolved".into());
+        }
+        Ok(result)
+    })
+}
 fn with_rigid_column<T>(triangles:&[Triangle],column:Column,pose:RigidPose,vertical:usize,surface:Option<f64>,
     b:&mut Budget,c:&AtomicBool,observe:impl FnOnce(&Shell,&mut Budget)->Result<T>)->Result<T>{
     column.check()?;
@@ -1008,6 +1054,23 @@ mod free_surface_moment_fixtures{
         let turn=RigidPose{chart:[1.;3],..pose};
         let fresh=rigid_wet_column(&original,column,turn,1,0.25,&mut b,&c).unwrap();
         assert!(has(fresh[0],5./64.)); // arbitrary exact proper rotation of this symmetric tetrahedron
+    }
+    #[test]
+    fn exact_clipped_material_second_moments_admit_distributed_not_point_drag(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let hull=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let col=Column{axes:[0,2],extents:[[-1.,2.],[-1.,2.]]};
+        let p=RigidPose{centre:[0.;3],chart:[0.;3],shift:[0.;3]};
+        let full=rigid_drag_moments(&hull,col,p,1,None,&mut b,&c).unwrap();
+        let wet=rigid_drag_moments(&hull,col,p,1,Some(0.5),&mut b,&c).unwrap();
+        let has=|r:Range,q:f64|r.low<=q&&q<=r.high;
+        assert!(has(full.volume,1./6.)&&has(full.first[1],1./24.)&&has(full.second[1][1],1./60.));
+        assert!(has(full.second[0][1],1./120.)&&has(full.second[1][0],1./120.));
+        assert!(has(wet.volume,7./48.)&&has(wet.first[1],11./384.)&&has(wet.second[1][1],1./120.));
+        // A centroid torque proxy loses this actual angular dissipation
+        // even while retaining the same total mass and first moment.
+        assert!(wet.second[1][1].low>wet.first[1].square().div(wet.volume).high);
     }
     #[test]
     fn actual_partially_wet_neighbours_have_distinct_truncated_cap_pressure_and_conserve_original_volume(){

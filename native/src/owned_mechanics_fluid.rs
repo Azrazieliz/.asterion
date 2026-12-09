@@ -1654,6 +1654,46 @@ mod future_liquid_source_fixtures{
         wrong_moment["conservation"]["frames"][0]["floatingHullWetState"]["actualOriginalColumns"][0]
             ["signedWetFirstMomentsAboutMovingMassCentre"][1]=json!([1.,1.]);
         assert!(stage(&float6,&json!({"source":geometric_float,"frontier":wrong_moment}),&mut budget(),&c).is_err());
+        // Independent finite water-cell motion plus rotating rigid
+        // support exchanges actual horizontal discharges and torque.
+        // No external momentum surrogate or per-cell guessed lever.
+        let mut viscous=free.clone();
+        viscous["channel"]["immersedPlanarSolid"]["spatialRigidResponse"]["distributedWetDrag"]=json!({
+            "schema":"asterion.native-spatial-rigid-distributed-wet-drag/1",
+            "wetDragKgPerSecondAtFullImmersion":0.0005,"maximumLocalMomentumResidualNewtonSeconds":1e-9,
+            "maximumCumulativeWorkResidualJoules":1e-8});
+        for i in 0..4{
+            let true_depth=real(&viscous["channel"]["initialState"][i][0]).unwrap();
+            viscous["channel"]["initialState"][i][1]=json!(true_depth*0.125);
+            viscous["channel"]["initialState"][i][3]=json!(true_depth*(-0.0625));
+        }
+        let mut viscous_program=free_program.clone();
+        viscous_program["fluid"]["immersedParticlePolicy"]["spatialRigidDistributedWetDrag"]=json!({
+            "schema":"asterion.native-spatial-rigid-distributed-wet-drag/1",
+            "wetDragKgPerSecondAtFullImmersion":0.01,"maximumLocalMomentumResidualNewtonSeconds":1e-8,
+            "maximumCumulativeWorkResidualJoules":1e-7});
+        let fluid=animate(&viscous_program,&viscous,&mut budget(),&c).unwrap();
+        let receipt=&fluid["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"];
+        let drag=&receipt["distributedWetDrag"];
+        assert!(size(&drag["observedWetCellPairs"]).unwrap()>size(&drag["observedPressureHalfSteps"]).unwrap());
+        assert!(real(&drag["dissipatedEnergyJoules"][0]).unwrap()>0.);
+        assert_eq!(drag["liquidImpulseNewtonSeconds"][1],json!([0.,0.]));
+        assert!(array(&drag["bodyAngularImpulseNewtonMetreSeconds"]).unwrap().iter().any(|q|{
+            real(&q[0]).unwrap()>0.||real(&q[1]).unwrap()<0.
+        }));
+        for k in [0,2]{
+            let hull=real(&drag["bodyImpulseNewtonSeconds"][k][0]).unwrap();
+            let liquid=real(&drag["liquidImpulseNewtonSeconds"][k][0]).unwrap();
+            assert!((hull+liquid).abs()<1e-8);
+        }
+        let first=stage(&viscous_program,&json!({"source":viscous,"frontier":null}),&mut budget(),&c).unwrap();
+        let finished=stage(&viscous_program,&json!({"source":viscous,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(finished["frame"],fluid["frames"][1]);
+        assert_eq!(finished["conservation"]["frames"],fluid["conservation"]["frames"]);
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["immersedPlanarSolidExchange"]["spatialRigidResponse"]["distributedWetDrag"]
+            ["liquidImpulseNewtonSeconds"][0]=json!([1.,1.]);
+        assert!(stage(&viscous_program,&json!({"source":viscous,"frontier":forged}),&mut budget(),&c).is_err());
         let mut translating=diagonal.clone();
         translating["channel"]["immersedPlanarSolid"]["verticalResponse"]=json!({
             "schema":"asterion.native-fully-submerged-vertical-buoyancy/1","maximumVerticalWorkResidualJoules":1e-8});

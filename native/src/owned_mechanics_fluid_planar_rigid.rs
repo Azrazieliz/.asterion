@@ -9,6 +9,7 @@ use crate::native_geometry::{orientation_3d,RationalVertex};
 use std::cmp::Ordering;
 #[path="owned_mechanics_fluid_planar_mass.rs"]mod mass;
 #[path="owned_mechanics_fluid_planar_rigid_wet.rs"]mod wet;
+#[path="owned_mechanics_fluid_planar_rigid_drag.rs"]mod drag;
 use mass::{Inertia,Site};
 
 const SCHEMA:&str="asterion.native-spatial-hydrostatic-rigid-body/1";
@@ -38,7 +39,7 @@ impl Phase{
 }
 #[derive(Clone,Copy)]
 pub(super) struct Policy{
-    centre:[f64;3],inertia:Inertia,omega:f64,projection:f64,chart:f64,impulse:f64,work:f64,free_surface:Option<wet::Policy>,
+    centre:[f64;3],inertia:Inertia,omega:f64,projection:f64,chart:f64,impulse:f64,work:f64,free_surface:Option<wet::Policy>,drag:Option<drag::Policy>,
 }
 impl Policy{
     pub(super) fn read(value:&Value,grants:&Value,total:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
@@ -47,7 +48,9 @@ impl Policy{
         let (grant,schema,arity)=if calibrated{(&grants["spatialAnisotropicHydrostaticRigidBody"],mass::SCHEMA,13)}
             else{(&grants["spatialHydrostaticRigidBody"],SCHEMA,8)};
         let free_surface=wet::Policy::read(&value["freeSurface"],&grants["spatialRigidFreeSurface"])?;
-        if value["schema"]!=schema||grant["schema"]!=schema||value.as_object().is_none_or(|v|v.len()!=arity+usize::from(free_surface.is_some())){
+        let drag=drag::Policy::read(&value["distributedWetDrag"],&grants["spatialRigidDistributedWetDrag"])?;
+        if value["schema"]!=schema||grant["schema"]!=schema||value.as_object().is_none_or(|v|v.len()!=arity+
+            usize::from(free_surface.is_some())+usize::from(drag.is_some())){
             return Err("E_SCOPE: original signed calibrated isotropic or realizable full tensor spatial rigid response".into());
         }
         let signed=|key:&str|->Result<f64>{
@@ -67,10 +70,15 @@ impl Policy{
             };
         let p=Self{centre,inertia,omega:signed("maximumAngularSpeedRadiansPerSecond")?,projection:signed("maximumRigidProjectionErrorMetres")?,
             chart:signed("maximumOrientationChartResidual")?,impulse:signed("maximumAngularImpulseErrorNewtonMetreSeconds")?,
-            work:signed("maximumCoupledWorkResidualJoules")?,free_surface};
+            work:signed("maximumCoupledWorkResidualJoules")?,free_surface,drag};
         Ok(Some(p))
     }
     pub(super) fn free_surface_error(self)->Option<f64>{self.free_surface.map(|p|p.error)}
+    pub(super) fn distributed_drag(self,proof:&Value,steps:usize,columns:usize,vertical:usize)->Result<(V,V,Range)>{
+        if let Some(p)=self.drag{return drag::bind(&proof["distributedWetDrag"],p,steps,columns,vertical);}
+        if !proof["distributedWetDrag"].is_null(){return Err("E_BINDING: unsigned original spatial distributed drag receipt".into());}
+        Ok((zeros(),zeros(),e(0.)))
+    }
     pub(super) fn check(self,p:Phase)->Result<()>{
         let w=p.angular.map(e);let squared=dot(w,w);
         if p.chart.iter().any(|v|!v.is_finite())||!p.vertical.is_finite()||!p.vertical_speed.is_finite()||
@@ -405,7 +413,7 @@ pub(super) fn verify_wet_moments(value:&Value,base:&[Value],cells:&[Value],verti
     }
     Ok(())
 }
-pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],bed:&[f64],gravity:f64,dt:f64,
+pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&mut [[f64;4]],bed:&[f64],gravity:f64,dt:f64,
     reconstruct:bool,ledger:&mut super::Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Option<Vec<f64>>)>{
     let old=before.rigid.ok_or("E_BINDING: exact original spatial rigid phase")?;
     let old_pose=route.pose(h,before)?;
@@ -418,7 +426,7 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
     let surface=if p.free_surface.is_some(){wet::surface_area(source,b,c)?}else{e(0.)};
     let [mut velocity,mut omega]=[v0,old.angular];
     for _ in 0..s.pressure.iterations{
-        let (solved,next_v,next_w)=b.with_live_scope(|b|->Result<(Option<State>,[f64;3],[f64;3])>{
+        let (solved,next_v,next_w)=b.with_live_scope(|b|->Result<(Option<(State,Option<drag::Exchange>)>,[f64;3],[f64;3])>{
             b.charge(425,c)?;
             let sample=|fraction:f64,b:&mut Budget|->Result<State>{
                 let t=e(dt).mul(e(fraction));
@@ -441,7 +449,11 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
             route.clearance(h,pose.shift.map(e),water,bed,b,c)?;
             let fluid=columns(h,route,pose,water,bed,datum,b,c)?;
             let expected=cap_load(h,route,pose,&fluid,rho_g,whole,original_moment,b,c)?.mul(e(dt));
-            let mut linear=expected.force;linear[h.vertical]=linear[h.vertical].add(weight);
+            let coupling=if let Some(scope)=p.drag{Some(drag::evaluate(h,route,pose,middle,&fluid,water,dt,scope,b,c)?)}else{None};
+            let drag_force=coupling.as_ref().map_or_else(zeros,|d|d.body);
+            let drag_torque=coupling.as_ref().map_or_else(zeros,|d|d.angular);
+            let mut linear=add(expected.force,drag_force);linear[h.vertical]=linear[h.vertical].add(weight);
+            let total_torque=add(expected.moment,drag_torque);
             let dv=std::array::from_fn::<_,3,_>(|k|e(s.mass).mul(e(velocity[k]).sub(e(v0[k]))));
             let proposed=if p.inertia.scalar().is_some(){None}else{Some(sample(1.,b)?)};
             let end_phase=if let Some(prediction)=proposed{
@@ -449,10 +461,10 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
             }else{Phase{angular:omega,..old}};
             let dw=p.inertia.change(old,end_phase);
             let er=std::array::from_fn::<_,3,_>(|k|dv[k].sub(linear[k]));
-            let err=std::array::from_fn::<_,3,_>(|k|dw[k].sub(expected.moment[k]));
+            let err=std::array::from_fn::<_,3,_>(|k|dw[k].sub(total_torque[k]));
             if er.iter().any(|r|!inside(*r,s.pressure.impulse_error))||err.iter().any(|r|!inside(*r,p.impulse)){
                 let v=std::array::from_fn(|k|v0[k]+mid(linear[k])/s.mass);
-                let w=p.inertia.candidate(old,end_phase,expected.moment,b,c)?;
+                let w=p.inertia.candidate(old,end_phase,total_torque,b,c)?;
                 return Ok((None,v,w));
             }
             let next=if let Some(proposed)=proposed{proposed}else{sample(1.,b)?};
@@ -476,8 +488,8 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
             let discrepancy=std::array::from_fn::<_,3,_>(|k|measured.force[k].sub(expected.force[k]));
             let moment_error=std::array::from_fn::<_,3,_>(|k|torque[k].sub(expected.moment[k]));
             if !measured.defined()||(0..3).any(|k|!inside(discrepancy[k],s.pressure.impulse_error)||
-                !inside(moment_error[k],p.impulse)||!inside(dw[k].sub(torque[k]),p.impulse)||
-                !inside(dv[k].sub(measured.force[k].add(if k==h.vertical{weight}else{e(0.)})),s.pressure.impulse_error)){
+                !inside(moment_error[k],p.impulse)||!inside(dw[k].sub(torque[k].add(drag_torque[k])),p.impulse)||
+                !inside(dv[k].sub(measured.force[k].add(drag_force[k]).add(if k==h.vertical{weight}else{e(0.)})),s.pressure.impulse_error)){
                 return Err("E_EVIDENCE: independently observed true original six-DOF exterior force or torque disagrees with cap closure".into());
             }
             let a=columns(h,route,old_pose,water,bed,datum,b,c)?;
@@ -493,21 +505,33 @@ pub(super) fn pressure(h:&Hull<'_>,route:&Binding,before:State,water:&[[f64;4]],
                 let (l0,t0)=mass::measure_points(&route.sites,p.centre,old,b,c)?;
                 let (l1,t1)=mass::measure_points(&route.sites,p.centre,end_phase,b,c)?;
                 let observed=add(l1,l0.map(Range::neg));
-                if (0..3).any(|k|!inside(observed[k].sub(dw[k]),p.impulse)||!inside(observed[k].sub(torque[k]),p.impulse)){
+                if (0..3).any(|k|!inside(observed[k].sub(dw[k]),p.impulse)||!inside(observed[k].sub(torque[k].add(drag_torque[k])),p.impulse)){
                     return Err("E_EVIDENCE: independent positive mass-site kinematics contradict calibrated inertial angular momentum or original exterior torque".into());
                 }
                 let actual=t1.sub(t0);
-                let power=dot(torque,std::array::from_fn(|k|e(old.angular[k]).add(e(omega[k])).mul(e(0.5))));
+                let power=dot(add(torque,drag_torque),std::array::from_fn(|k|e(old.angular[k]).add(e(omega[k])).mul(e(0.5))));
                 Some((actual.sub(work_angular),actual.sub(power)))
             }else{None};
             let work_gravity=e(s.mass).mul(e(gravity)).mul(e(end.shift[h.vertical]).sub(e(old_pose.shift[h.vertical])));
-            ledger.rigid.observe(dv,dw,torque,centre_arm,[work_linear,work_angular,work_gravity,delta],weight,moment_error,err,sample,p)?;
+            if let (Some(d),Some(scope))=(&coupling,p.drag){ledger.rigid.drag.observe(d,scope)?;}
+            let body_drag_work=coupling.as_ref().map_or(e(0.),|d|d.body_work);
+            ledger.rigid.observe(dv,dw,torque,centre_arm,[work_linear,work_angular,work_gravity,delta],weight,moment_error,err,sample,body_drag_work,p)?;
             let buoy=expected.force[h.vertical];
             let buoy=Range::interval(buoy.low.max(0.),buoy.high);
-            ledger.observe(h.axes.map(|k|dv[k]),measured,buoy,[e(0.),e(0.),moved],h.axes.map(|k|er[k]),discrepancy,s.work)?;
-            Ok((Some(next),velocity,omega))
+            ledger.observe(h.axes.map(|k|dv[k].sub(drag_force[k])),measured,buoy,[e(0.),e(0.),moved],h.axes.map(|k|er[k]),discrepancy,s.work)?;
+            Ok((Some((next,coupling)),velocity,omega))
         })?;
-        if let Some(next)=solved{return Ok((next,if reconstruct{Some(beds(h,route,next,water,bed,b,c)?)}else{None}));}
+        if let Some((next,coupling))=solved{
+            let retained=bytes(coupling.as_ref().map_or(0,|d|d.updates.capacity()),64)?;
+            b.reserve(retained)?;
+            let result=if reconstruct{Some(beds(h,route,next,water,bed,b,c)?)}else{None};
+            if let Some(coupling)=coupling{
+                b.charge(bytes(coupling.updates.len(),48)?,c)?;
+                coupling.apply(water)?;
+            }
+            b.release(retained)?;
+            return Ok((next,result));
+        }
         if (next_v==velocity&&next_w==omega)||next_v.iter().chain(&next_w).any(|v|!v.is_finite()){break;}
         velocity=next_v;omega=next_w;
     }
@@ -518,10 +542,10 @@ const VECTORS:[&str;4]=["appliedLinearImpulseNewtonSeconds","appliedAngularImpul
 const WORK:[&str;5]=["translationalKineticWorkJoules","angularKineticWorkJoules",
     "bodyGravitationalPotentialWorkJoules","reciprocalActualWaterPotentialWorkJoules","bodyWeightImpulseNewtonSeconds"];
 #[derive(Clone,Copy)]
-pub(super) struct Ledger{n:usize,vectors:[V;4],work:[Range;5],absolute:Range,implicit:f64,actual:f64,point_checks:usize,point_work:Range,point_power:Range}
+pub(super) struct Ledger{n:usize,vectors:[V;4],work:[Range;5],absolute:Range,implicit:f64,actual:f64,point_checks:usize,point_work:Range,point_power:Range,drag:drag::Ledger}
 impl Ledger{
-    pub(super) fn new()->Self{Self{n:0,vectors:[zeros();4],work:[e(0.);5],absolute:e(0.),implicit:0.,actual:0.,point_checks:0,point_work:e(0.),point_power:e(0.)}}
-    fn observe(&mut self,linear:V,angular:V,torque:V,centre_arm:V,terms:[Range;4],weight:Range,real_error:V,nominal:V,point:Option<(Range,Range)>,p:Policy)->Result<()>{
+    pub(super) fn new()->Self{Self{n:0,vectors:[zeros();4],work:[e(0.);5],absolute:e(0.),implicit:0.,actual:0.,point_checks:0,point_work:e(0.),point_power:e(0.),drag:drag::Ledger::new()}}
+    fn observe(&mut self,linear:V,angular:V,torque:V,centre_arm:V,terms:[Range;4],weight:Range,real_error:V,nominal:V,point:Option<(Range,Range)>,drag_work:Range,p:Policy)->Result<()>{
         self.n=self.n.checked_add(1).ok_or("E_LIMIT: observed original six-DOF pressure holds")?;
         match (point,p.inertia.angular_work_limit()){
             (Some((work,power)),Some(limit))=>{
@@ -540,7 +564,7 @@ impl Ledger{
         self.actual=self.actual.max(real_error.into_iter().map(magnitude).fold(0.,f64::max));
         for (u,z) in self.vectors.iter_mut().zip([linear,angular,torque,centre_arm]){*u=add(*u,z);}
         for (a,z) in self.work.iter_mut().zip(terms.into_iter().chain([weight])){*a=a.add(z);}
-        let error=terms.into_iter().fold(e(0.),Range::add);
+        let error=terms.into_iter().fold(e(0.),Range::add).sub(drag_work);
         self.absolute=self.absolute.add(e(magnitude(error)));
         if !error.defined||!self.absolute.defined||self.absolute.high>p.work||
             self.vectors.iter().flatten().chain(&self.work).any(|p|!p.defined){
@@ -557,6 +581,7 @@ impl Ledger{
              "linearAndAngularLiquidMomentumClosureClaimed":false,"interKeyRigidbodyRendererEquivalenceClaimed":false,
             "interKeyRigidNumericalReplayRetained":true});
         if let Some(p)=policy.free_surface{v["freeSurface"]=json!({"schema":wet::SCHEMA,"headToleranceMetres":p.error});}
+        if let Some(p)=policy.drag{v["distributedWetDrag"]=self.drag.wire(p);}
         if let Some(i)=policy.inertia.scalar(){v["isotropicMomentOfInertiaKgMetresSquared"]=json!(i);}
         else{
             v["calibratedTensor"]=policy.inertia.evidence();
@@ -585,6 +610,9 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     };
     for key in VECTORS{for k in 0..3{before[key][k]=sum(&before[key][k],&after[key][k])?;}}
     for key in WORK.into_iter().chain(["absoluteCoupledWorkResidualJoules"]){before[key]=sum(&before[key],&after[key])?;}
+    if !before["distributedWetDrag"].is_null()||!after["distributedWetDrag"].is_null(){
+        drag::merge(&mut before["distributedWetDrag"],&after["distributedWetDrag"])?;
+    }
     let after_point=&after["independentMassSiteAngularWork"];
     if !before["independentMassSiteAngularWork"].is_null()||!after_point.is_null(){
         let a=before.get_mut("independentMassSiteAngularWork").ok_or("E_BINDING: missing staged calibrated mass-site observation")?;
@@ -599,7 +627,7 @@ pub(super) fn merge(before:&mut Value,after:&Value)->Result<()>{
     Ok(())
 }
 pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;2],vertical:usize,
-    exterior:&[Value],moment:&[Value],gravity:f64,elapsed:f64,steps:usize,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    exterior:&[Value],moment:&[Value],gravity:f64,elapsed:f64,steps:usize,columns:usize,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let pa=old.rigid.ok_or("E_BINDING: exact original spatial rigid starting phase")?;
     let pz=end.rigid.ok_or("E_BINDING: exact terminal spatial rigid phase")?;
     p.check(pa)?;p.check(pz)?;
@@ -618,6 +646,7 @@ pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;
         Ok([directed(&r[0])?,directed(&r[1])?,directed(&r[2])?])
     };
     let [lin,ang,ext,arm]=[vector(VECTORS[0])?,vector(VECTORS[1])?,vector(VECTORS[2])?,vector(VECTORS[3])?];
+    let (drag_force,drag_torque,drag_work)=p.distributed_drag(value,steps,columns,vertical)?;
     let load=e(-s.mass).mul(e(gravity));
     let wd=directed(&value[WORK[4]])?;
     let mut before=[0.;3];let mut after=[0.;3];
@@ -633,8 +662,8 @@ pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;
     }
     for k in 0..3{
         if !overlaps(lin[k],lin_rhs[k])||!overlaps(ang[k],ang_rhs[k])||
-            !inside(ext[k].sub(ang_rhs[k]),ang_e.high)||!overlaps(ext[k].add(arm[k]),directed(&moment[k])?)||
-            !inside(directed(&exterior[k])?.add(if k==vertical{wd}else{e(0.)}).sub(lin_rhs[k]),lin_e.high){
+            !inside(ext[k].add(drag_torque[k]).sub(ang_rhs[k]),ang_e.high)||!overlaps(ext[k].add(arm[k]),directed(&moment[k])?)||
+            !inside(directed(&exterior[k])?.add(if k==vertical{wd}else{e(0.)}).add(drag_force[k]).sub(lin_rhs[k]),lin_e.high){
             return Err("E_EVIDENCE: actual terminal spatial velocity or moving-centre exterior torque violates signed impulse".into());
         }
     }
@@ -662,7 +691,7 @@ pub(super) fn bind(value:&Value,p:Policy,s:Spec,old:State,end:State,axes:[usize;
     }
     let height=load.neg().mul(e(pz.vertical).sub(e(pa.vertical)));
     let [l,a,g,u]=[directed(&value[WORK[0]])?,directed(&value[WORK[1]])?,directed(&value[WORK[2]])?,directed(&value[WORK[3]])?];
-    let net=l.add(a).add(g).add(u);
+    let net=l.add(a).add(g).add(u).sub(drag_work);
     let w=directed(&value["absoluteCoupledWorkResidualJoules"])?;
     if !overlaps(body,l)||!overlaps(spin,a)||!overlaps(height,g)||!net.defined||w.low<0.||w.high>p.work||
         net.low>w.high||net.high< -w.high||
