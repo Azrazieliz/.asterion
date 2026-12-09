@@ -30,6 +30,10 @@ def _matched_body_digest(value):
     return {"op":"digest","domain":"K01-retained-matched-rig-diffuse-attachment/v1","value":value}
 
 
+def _measured_body_digest(value):
+    return {"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":value}
+
+
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None,
         membership_rig=None, membership_appearance=None, namespace=None, population=False, metric_appearance_operation=None, metric_preview_ops=None):
     request = I("/request")
@@ -342,6 +346,10 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             ("mixedSubregionDigest",T(Q("eq",V("mixedSubregions"),C(None)),C(None),_mixed_subregion_digest(V("mixedSubregions")))),
             ("attachedBody",G(V("hull"),"/representation/bodyEquipmentMembership/independentBodyRepresentation/actualLocallyAttachedMeasuredSurfaces",C(None))),
             ("attachedBodyDigest",T(Q("eq",V("attachedBody"),C(None)),C(None),_attached_body_digest(V("attachedBody")))),
+            ("measuredBody",G(V("hull"),"/representation/bodyEquipmentMembership/independentBodyRepresentation",C(None))),
+            ("measuredSeamBody",G(V("measuredBody"),"/exactSeamJoinedBody",C(None))),
+            ("measuredBodyDigest",T(Q("eq",G(V("measuredBody"),"/nativeBody",C(None)),C(None)),C(None),_measured_body_digest(V("measuredBody")))),
+            ("measuredSeamBodyDigest",T(Q("eq",G(V("measuredSeamBody"),"/nativeBody",C(None)),C(None)),C(None),_measured_body_digest(V("measuredSeamBody")))),
             ("matchedBody",G(V("hull"),"/representation/bodyEquipmentMembership/independentMatchedRigAndAppearanceBody",C(None))),
             ("matchedBodyDigest",T(Q("eq",G(V("matchedBody"),"/state",C(None)),
                 C("native-measured-rig-and-diffuse-operate-on-the-same-attached-body")), _matched_body_digest(V("matchedBody")),C(None))),
@@ -352,6 +360,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),semanticBoundaries=V("semanticBoundaries"),
                 textureSamples=V("textureSamples"),studyBindings=V("studyBindings"),reflectanceCandidateDigest=V("reflectanceCandidateDigest"),
                 mixedSubregionCandidateDigest=V("mixedSubregionDigest"),measuredBodyAttachmentCandidateDigest=V("attachedBodyDigest"),
+                measuredBodyCompositionCandidateDigest=V("measuredBodyDigest"),measuredExactSeamBodyCompositionCandidateDigest=V("measuredSeamBodyDigest"),
                 semanticSurfaceStudyCandidateDigest=V("semanticStudyDigest"),matchedRigAppearanceCandidateDigest=V("matchedBodyDigest"))),
             canonicalMutation=C(False))),functions)
     components=G(request,"/components")

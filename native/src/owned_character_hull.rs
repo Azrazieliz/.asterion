@@ -12,6 +12,10 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_character_depth.rs"]mod depth;
 #[path="owned_character_patch_occlusion.rs"]mod patch_occlusion;
 
+pub(crate) fn attach_hidden_completion(completed:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    appearance::attach_hidden_completion(completed,request,policy,b,c)
+}
+
 pub(crate) fn verify_hidden_patch(request:&Value,policy:&Value,vertices:&[[f64;3]],faces:&[[usize;3]],boundary:&[bool],
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     patch_occlusion::verify(request,policy,vertices,faces,boundary,b,c)

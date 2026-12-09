@@ -1154,6 +1154,112 @@ pub(super) fn verify_attachment_topology(triangles:&[[usize;3]],vertices:&[Point
     exact_seam::verify_topology(triangles,vertices,b,c)
 }
 
+/// Compose only the actual completed, independently checked native patch
+/// and a previously retained measured-body candidate. Reuse the exact
+/// common-refinement assembler, but never its measured output authority.
+pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let result=b.with_live_scope(|b|->Result<Value>{
+        if grant["schema"]!="asterion.character-hidden-body-attachment-policy/1"||completed["state"]!="inferred-supported-candidate"||
+            completed["canonicalMutation"]!=false||
+            completed["targetOcclusionVerification"]["state"]!="independently-observed-target-foreground-over-supported-patch-interior"{
+            return Err("E_SCOPE: actual independently supported inferred patch and enrolled body attachment".into());
+        }
+        let retained=&request["retainedBodyAttachment"];let candidate=&retained["candidate"];
+        let mesh=&candidate["nativeBody"];let patch=&completed["representation"];
+        let stitched=grant["bodySurface"]=="exact-measured-seam";
+        let expected_schema=if stitched{"asterion.character-measured-exact-body-seam-assembly/1"}else{"asterion.character-independent-observed-body-composition/1"};
+        let expected_state=if stitched{"independently-checked-exact-from-measured-body-seams"}else{"native-independent-partial-body-available"};
+        if !matches!(grant["bodySurface"].as_str(),Some("exact-measured-seam"|"unstitched-independently-observed"))||
+            candidate["schema"]!=expected_schema||candidate["state"]!=expected_state||candidate["canonicalMutation"]!=false||
+            mesh["schema"]!="asterion.character-independent-observed-body-mesh/1"||mesh["space"]!="world"||mesh["deformation"]!="final"||
+            mesh["units"]!="m"||patch["units"]!="m"||mesh["frame"]!=request["frame"]||patch["frame"]!=request["frame"]||
+            retained["component"]!=grant["component"]||request["component"]!=grant["component"]||retained["evidenceRoot"]!=grant["evidenceRoot"]||
+            mesh["characterForm"]!=grant["characterForm"]||mesh["registeredPoseSha256"]!=grant["registeredPoseSha256"]||
+            mesh["bareConfigurationSha256"]!=grant["bareConfigurationSha256"]||
+            super::body_rig::digest("K01-retained-measured-body-composition/v1",candidate,b,c)?!=grant["candidateDigest"].as_str().ok_or("E_SCOPE: signed retained body composition digest")?{
+            return Err("E_BINDING: original independently retained measured body identity, pose, frame and exact content".into());
+        }
+        if stitched&&(candidate["sourceObservationsRetained"]!=true||candidate["sourceGeometryMoved"]!=false||
+            candidate["newBoundaryCaps"]!=false||candidate["unobservedAnatomyInferred"]!=false)||
+            !stitched&&(candidate["isIndependentOfEquipmentGeometry"]!=true||candidate["rigOrMaterialsInferred"]!=false||
+                candidate["newBoundaryCaps"]!=false){
+            return Err("E_BINDING: only original measured body geometry may authorize inferred attachment".into());
+        }
+        if !stitched&&(candidate["facesExcludedForExactCrossDomainFindings"]!=0||
+            candidate["conflicts"].as_array().is_none_or(|v|!v.is_empty())){
+            return Ok(json!({"state":"unresolved-retained-measured-body-conflicts","nativeBody":null,
+                "originalCandidateRetained":true,"canonicalMutation":false}));
+        }
+        let limits=&grant["geometry"];
+        let max_parts=size(&limits["maximumSourceParts"])?;let mut remaining_vertices=size(&limits["maximumSourceVertices"])?;
+        let mut remaining_faces=size(&limits["maximumSourceFaces"])?;let max_outputs=size(&limits["maximumOutputParts"])?;
+        let verification_pairs=size(&limits["maximumVerificationPairs"])?;
+        if max_parts>16384||remaining_vertices>524288||remaining_faces>1048576||max_outputs>16384||verification_pairs>16777216{
+            return Err("E_LIMIT: bounded measured/inferred body assembly grant".into());
+        }
+        let rational_error=limits.get("maximumRationalProjectionErrorMetres").map(positive).transpose()?.unwrap_or(0.);
+        let components=mesh["components"].as_array().filter(|v|!v.is_empty()&&v.len()<max_parts)
+            .ok_or("E_LIMIT: actual retained measured body parts and inferred patch")?;
+        let source_maps=if stitched{&candidate["sourceMaps"]}else{&candidate["partSourceEvidence"]};
+        let maps=source_maps.as_array().filter(|v|v.len()==components.len()).ok_or("E_BINDING: complete retained measured body source maps")?;
+        let mut pieces=Vec::new();let mut original_ids=BTreeSet::new();
+        for (i,(part,authority)) in components.iter().zip(maps).enumerate(){
+            b.charge(64,c)?;
+            let id=part["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: stable retained measured body component")?;
+            if !original_ids.insert(id)||authority["component"]!=part["id"]{
+                return Err("E_BINDING: distinct retained measured source component and face provenance".into());
+            }
+            let n=part["triangles"].as_array().ok_or("E_BINDING: retained measured body incidence")?.len();
+            let source=if stitched{&authority["faceSources"]}else{&authority["sourceFaceIndices"]};
+            let vertex_source=if stitched{&authority["vertexSources"]}else{&authority["sourceVertexIndices"]};
+            let vertex_count=part["vertices"].as_array().ok_or("E_BINDING: actual retained measured body positions")?.len();
+            if source.as_array().is_none_or(|v|v.len()!=n)||vertex_source.as_array().is_none_or(|v|v.len()!=vertex_count){
+                return Err("E_BINDING: complete retained measured body face and vertex authority extent".into());
+            }
+            let native=json!({"frame":mesh["frame"],"units":"m","vertices":part["vertices"],"triangles":part["triangles"]});
+            let mut piece=Piece::read("retained-measured-body",i,i,&native,None,(0..n).collect(),&request["frame"],
+                &mut remaining_vertices,&mut remaining_faces,b,c)?;
+            if !part["sourceAuthority"]["rationalRefinement"].is_null(){
+                let evidence=json!({"geometry":native,"rationalRefinement":part["sourceAuthority"]["rationalRefinement"]});
+                piece.rational_refinement=reread_rational_refinement(&evidence,rational_error,verification_pairs,b,c)?;
+            }
+            pieces.push(piece);
+        }
+        let n=patch["faces"].as_array().ok_or("E_BINDING: actual inferred patch incidence")?.len();
+        let hidden=Piece::read("inferred-hidden-patch",components.len(),components.len(),patch,None,(0..n).collect(),
+            &request["frame"],&mut remaining_vertices,&mut remaining_faces,b,c)?;
+        let observed=patch["observedBoundary"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: inferred original observed boundary")?;
+        let anchored=patch["directlyMeasuredOrAnchored"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: actual inferred patch vertex authority")?;
+        let edges=b.with_live_scope(|b|exact_seam::verify_topology(&hidden.faces,&hidden.vertices,b,c))?;
+        let Some(edges)=edges else{return Ok(json!({"state":"unresolved-inferred-patch-topology","nativeBody":null,"canonicalMutation":false}));};
+        if edges.is_empty()||edges.iter().flatten().any(|i|observed[*i]!=true||anchored[*i]!=true){
+            return Ok(json!({"state":"unresolved-inferred-patch-boundary-without-measured-anchors","nativeBody":null,"canonicalMutation":false}));
+        }
+        pieces.push(hidden);
+        let mut assembled=exact_seam::assemble(&pieces,&request["frame"],mesh,limits,max_outputs,b,c)?;
+        if assembled["nativeBody"].is_null(){
+            return Ok(json!({"state":"unresolved-exact-measured-inferred-body-attachment","nativeBody":null,
+                "geometryDiagnostics":assembled,"originalCandidateRetained":true,"canonicalMutation":false}));
+        }
+        // Original face/vertex source maps are retained by exact digest
+        // and local indices; patch chart/appearance/uncertainty stay on the
+        // separate actual completion representation, not a fabricated merged rig.
+        let mut pins=Vec::new();
+        for (i,part) in components.iter().enumerate(){b.charge(16,c)?;b.reserve(384)?;pins.push(json!({"sourcePatchIndex":i,"component":part["id"]}));}
+        assembled["retainedMeasuredBodySource"]=json!({"evidenceRoot":grant["evidenceRoot"],"candidateDigest":grant["candidateDigest"],
+            "bodySurface":grant["bodySurface"],"sourceComponents":pins,"sourceFaceAndVertexIndicesAddressOriginalCandidate":true});
+        assembled["inferredPatchSource"]=json!({"sourcePatchIndex":components.len(),"representation":"independent-completion-result",
+            "faceIndicesAddressOriginalPatch":true,"heldoutUsedForFitting":false,"patchMaterialAndUvRemainOnOriginalChart":true,
+            "epistemic":"inferred-supported-candidate","registeredTargetStateSha256":grant["registeredTargetStateSha256"]});
+        assembled["combinedMaterialAndRigVerified"]=json!(false);
+        assembled["measuredIdentityAuthorityUnchanged"]=json!(true);
+        Ok(assembled)
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained)?;Ok(result)
+}
+
 #[cfg(test)]
 pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     compose_with_subregions(regions,bare,&Value::Null,2,request,membership,policy,b,c)
@@ -1270,6 +1376,48 @@ pub(super) fn compose_with_subregions(regions:&Value,bare:&Value,partial:&Value,
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn inferred_body_attachment_preserves_original_faces_and_authority_through_exact_boundary_refinement(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let form="same-form";let pose="a".repeat(64);let bare="b".repeat(64);let target="c".repeat(64);
+        let native=json!({"schema":"asterion.character-independent-observed-body-mesh/1","characterForm":form,
+            "frame":"world","units":"m","space":"world","deformation":"final","registeredPoseSha256":pose,
+            "bareConfigurationSha256":bare,"materials":[],"components":[{"id":"observed",
+                "vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+                "triangles":[[0,2,1],[0,1,3],[0,3,2]]}]});
+        let measured=json!({"schema":"asterion.character-independent-observed-body-composition/1","state":"native-independent-partial-body-available",
+            "canonicalMutation":false,"isIndependentOfEquipmentGeometry":true,"rigOrMaterialsInferred":false,"newBoundaryCaps":false,
+            "nativeBody":native,"conflicts":[],"facesExcludedForExactCrossDomainFindings":0,
+            "partSourceEvidence":[{"component":"observed","sourceFaceIndices":[3,4,5],"sourceVertexIndices":[0,1,2,3]}]});
+        let digest=super::super::body_rig::digest("K01-retained-measured-body-composition/v1",&measured,&mut b,&c).unwrap();
+        let grant=json!({"schema":"asterion.character-hidden-body-attachment-policy/1","bodySurface":"unstitched-independently-observed",
+            "component":"body","characterForm":form,"registeredPoseSha256":pose,"bareConfigurationSha256":bare,
+            "registeredTargetStateSha256":target,"candidateDigest":digest,"evidenceRoot":"original-body",
+            "geometry":{"maximumSourceParts":8,"maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,
+                "maximumSeamEdges":64,"maximumVerificationPairs":4096,"maximumBoundaryRefinementPairs":4096}});
+        let request=json!({"frame":"world","component":"body","retainedBodyAttachment":{
+            "component":"body","evidenceRoot":"original-body","candidate":measured}});
+        let mut completed=json!({"state":"inferred-supported-candidate","canonicalMutation":false,
+            "targetOcclusionVerification":{"state":"independently-observed-target-foreground-over-supported-patch-interior"},
+            "representation":{"frame":"world","units":"m","vertices":[[1.,0.,0.],[0.5,0.5,0.],[0.,1.,0.],[0.,0.,1.]],
+                "faces":[[0,1,3],[1,2,3]],"observedBoundary":[true,true,true,true],"directlyMeasuredOrAnchored":[true,true,true,true]}});
+        let actual=attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap();
+        assert_eq!(actual["state"],"independently-checked-inferred-patch-attached-to-retained-body");
+        assert_eq!(actual["nativeBody"]["schema"],"asterion.character-inferred-composite-body-mesh/1");
+        assert_eq!(actual["allInferredPatchBoundaryEdgesAttached"],true);
+        assert_eq!(actual["allComponentsTopologicallyClosed"],true);
+        assert_eq!(actual["wholeBodyCoverageCertified"],false);
+        assert_eq!(actual["combinedMaterialAndRigVerified"],false);
+        let sources=actual["sourceMaps"][0]["faceSources"].as_array().unwrap();
+        assert_eq!(sources.iter().filter(|v|v["sourceKind"]=="inferred-hidden-patch").count(),2);
+        assert_eq!(sources.iter().filter(|v|v["sourceKind"]=="retained-measured-body").count(),4);
+        completed["representation"]["vertices"][1]=json!([0.5,0.5,0.01]);
+        let unresolved=attach_hidden_completion(&completed,&request,&grant,&mut b,&c).unwrap();
+        assert!(unresolved["nativeBody"].is_null());
+        let mut tampered=request.clone();
+        tampered["retainedBodyAttachment"]["candidate"]["nativeBody"]["components"][0]["vertices"][0]=json!([0.,0.,0.001]);
+        assert!(attach_hidden_completion(&completed,&tampered,&grant,&mut b,&c).is_err());
+    }
     fn visible(seed:usize,triangle:[[f64;3];3])->Value{
         json!({"hypothesis":"body","regionSeedSourceFace":seed,"native":{"frame":"world","units":"m","vertices":triangle,"triangles":[[0,1,2]]},
             "sourceVertexIndices":[seed*3,seed*3+1,seed*3+2],"sourceFaceIndices":[seed]})

@@ -6,7 +6,7 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -150,6 +150,27 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             ("referenceRecord",G(At(Require(Both(G(V("found"),"/complete"),Q("eq",Len(G(V("found"),"/records")),C(1))),
                 G(V("found"),"/records"),"exact-independent-owned-native-reference-surface"),C(0)),"/value")),
         ],Call("completion.attach-reference",reference_record,request))
+    attach=Q("eq",G(request,"/attachToIndependentBody",C(False)),C(True))
+    body=C(None)
+    if body_attachment is not None:
+        scope=policy["bodyAttachment"]
+        pinned=C(body_attachment)
+        member=V("retainedMembership")
+        candidate=V("bodyCandidate")
+        body=L([
+            ("found",{"op":"native.query","request":scoped_request(pinned,operation=const("get"),kind=const("objects"),
+                id=get(pinned,"/object"),pointer=const("/payload/representation/bodyEquipmentMembership"))}),
+            ("retainedMembership",G(At(Require(Both(G(V("found"),"/complete"),Q("eq",Len(G(V("found"),"/records")),C(1))),
+                G(V("found"),"/records"),"exact-enrolled-prior-measured-body-source"),C(0)),"/value")),
+            ("memberScope",Require(Both(Q("eq",G(member,"/schema"),C("asterion.character-controlled-body-equipment-membership/1")),
+                Q("eq",G(member,"/canonicalMutation"),C(False)),Q("eq",G(member,"/frame"),G(request,"/frame")),
+                *[Q("eq",G(member,"/"+key),C(scope[key])) for key in ("characterForm","component","registeredPoseSha256","bareConfigurationSha256")]),
+                C(True),"same-registered-Character-body-and-component")),
+            ("bodyCandidate",G(member,"/independentBodyRepresentation"+
+                ("/exactSeamJoinedBody" if scope["bodySurface"]=="exact-measured-seam" else ""))),
+            ("exactBody",Require(Q("eq",{"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":candidate},
+                C(scope["candidateDigest"])),candidate,"exact-original-measured-body-candidate-bytes")),
+        ],R(component=C(scope["component"]),evidenceRoot=C(scope["evidenceRoot"]),candidate=V("exactBody")))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
@@ -167,8 +188,10 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
         ("textureCaptures",visual_captures),
         ("shapeReference",T(use_shape,Require(C(shape_prior is not None),reference,
             "native-reference-differential-needs-enrolled-source-not-caller-coordinates"),C(None))),
+        ("retainedBodyAttachment",T(attach,Require(C(body_attachment is not None),body,
+            "native-inferred-body-composition-needs-exact-prior-measured-geometry"),C(None))),
         ("bound",Merge(request,R(vertices=V("measuredVertices"),occlusionCapture=V("observedOccluder"),
-            textureCaptures=V("textureCaptures"),shapeReference=V("shapeReference")))),
+            textureCaptures=V("textureCaptures"),shapeReference=V("shapeReference"),retainedBodyAttachment=V("retainedBodyAttachment")))),
         ("measured",{"op":"geometry.complete-character-surface","request":V("bound"),"policy":C(policy)}),
         ("samples",G(request,"/appearanceSamples",C([]))),
         ("appearance",T(Q("eq",G(measured,"/representation"),C(None)),C([]),
@@ -353,5 +376,42 @@ def install_surface_completion(assembly, character, authorized):
                     fail("invalid_character_shape_reference","Set a positive independent original capture count")
                 proved["minimumIndependentAlignmentCaptures"]=captures
             policy["shapeReference"][field]={"schema":schema,**proved}
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle),
+    body_handle=None
+    attachment=source.get("bodyAttachment")
+    if attachment is not None:
+        schema="asterion.character-hidden-body-attachment-policy/1"
+        required=("namespace","revision","object")
+        optional=("lease","lease_epoch","generation","selector","binding")
+        handle=attachment.get("witness") if isinstance(attachment,dict) else None
+        root=attachment.get("evidenceRoot") if isinstance(attachment,dict) else None
+        pins=("candidateDigest","registeredPoseSha256","bareConfigurationSha256","registeredTargetStateSha256")
+        if (not isinstance(attachment,dict) or attachment.get("schema")!=schema or occlusion is None
+                or not isinstance(root,str) or root not in authorized or root in evidence
+                or root in (occlusion["evidenceRoot"],occlusion["originalDepthRoot"],policy.get("shapeReference",{}).get("evidenceRoot"))
+                or attachment.get("characterForm")!=occlusion["characterForm"]
+                or attachment.get("component")!=occlusion["component"]
+                or attachment.get("registeredTargetStateSha256")!=occlusion["registeredStateSha256"]
+                or attachment.get("bodySurface") not in ("exact-measured-seam","unstitched-independently-observed")
+                or any(not isinstance(attachment.get(k),str) or len(attachment[k])!=64
+                    or any(v not in "0123456789abcdef" for v in attachment[k]) for k in pins)
+                or not isinstance(handle,dict) or any(not isinstance(handle.get(k),str) or not handle[k] for k in required)
+                or handle["revision"]=="self" or not handle["object"].startswith(handle["namespace"]+":")):
+            fail("unscoped_character_hidden_body_attachment","Enroll exact prior measured body and same-form, same-target hidden-patch authority")
+        geometry=attachment.get("geometry")
+        limits={"maximumSourceParts":16384,"maximumSourceVertices":524288,"maximumSourceFaces":1048576,
+            "maximumOutputParts":16384,"maximumSeamEdges":262144,"maximumVerificationPairs":16777216,
+            "maximumBoundaryRefinementPairs":16777216}
+        if (not isinstance(geometry,dict) or not set(limits)<=set(geometry)
+                or any(type(geometry.get(k)) is not int or not 1<=geometry[k]<=hi for k,hi in limits.items())):
+            fail("invalid_character_hidden_body_attachment","Bound actual measured/inferred surface and exact seam refinement work")
+        bounded={k:geometry[k] for k in limits}
+        if "maximumRationalProjectionErrorMetres" in geometry:
+            error=finite(geometry["maximumRationalProjectionErrorMetres"])
+            if not 0<error<=1e-6:
+                fail("invalid_character_hidden_body_attachment","Retained exact rational geometry needs bounded metric presentation")
+            bounded["maximumRationalProjectionErrorMetres"]=error
+        body_handle={k:handle[k] for k in required+optional if handle.get(k) is not None}
+        policy["bodyAttachment"]={k:attachment[k] for k in ("schema","evidenceRoot","characterForm","component","bodySurface",*pins)}
+        policy["bodyAttachment"]["geometry"]=bounded
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

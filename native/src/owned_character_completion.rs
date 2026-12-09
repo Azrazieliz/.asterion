@@ -282,6 +282,19 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_TYPE: scoped metric Character surface completion request".into());
     }
     let occlusion_scope=policy.get("occludedViewVerification").filter(|v|!v.is_null());
+    let attach=request["attachToIndependentBody"]==true;
+    let attachment=policy.get("bodyAttachment").filter(|v|!v.is_null());
+    if attach&&(attachment.is_none()||occlusion_scope.is_none()||request["retainedBodyAttachment"].is_null())||
+        !attach&&!request["retainedBodyAttachment"].is_null(){
+        return Err("E_SCOPE: separately enrolled actual retained measured body and hidden patch".into());
+    }
+    if let Some(grant)=attachment.filter(|_|attach){
+        let strict=occlusion_scope.ok_or("E_SCOPE: independent target occlusion proof")?;
+        if strict["characterForm"]!=grant["characterForm"]||strict["component"]!=grant["component"]||
+            strict["registeredStateSha256"]!=grant["registeredTargetStateSha256"]{
+            return Err("E_BINDING: original measured body attachment and hidden-patch registration authority".into());
+        }
+    }
     if occlusion_scope.is_none()&&!request["occlusionCapture"].is_null(){
         return Err("E_SCOPE: unrelated caller-supplied target depth cannot certify this hidden patch".into());
     }
@@ -655,6 +668,10 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         "maximumIndependentEquationResidual":if appearance_ready{Some(appearance_worst)}else{None},
         "heldout":checked_appearance,"canonicalMutation":false});
     out["uncertainty"]=json!({"observedResidualToleranceMetres":residual_limit,"heldoutScope":"separate exact source; not a confidence guarantee for occluded interiors"});
+    if let Some(grant)=attachment.filter(|_|attach){
+        let candidate=crate::owned_character_hull::attach_hidden_completion(&out,request,grant,b,c)?;
+        out["independentBodyCompletionCandidate"]=candidate;
+    }
     Ok(out)
 }
 

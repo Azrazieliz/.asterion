@@ -59,7 +59,8 @@ fn boundaries(pieces:&[Piece],b:&mut Budget,c:&AtomicBool)->Result<Option<BTreeM
 // Exact local assembly and the unrefined visible shell belong to the same
 // observation family; only independent bare originals can authorize a cross-family seam.
 fn source_family(piece:&Piece)->Option<u8>{
-    match piece.family{"visible-shared-body"|"visible-measured-region-body"=>Some(0),"measured-bare-counterpart"=>Some(1),_=>None}
+    match piece.family{"visible-shared-body"|"visible-measured-region-body"|"retained-measured-body"=>Some(0),
+        "measured-bare-counterpart"|"inferred-hidden-patch"=>Some(1),_=>None}
 }
 fn seam_contacts(pieces:&[Piece],families:&BTreeMap<[Position;2],Vec<Boundary>>,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[Boundary;2]>>>{
     let mut pairs=Vec::new();
@@ -247,6 +248,15 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let result=b.with_live_scope(|b|->Result<Value>{
+        // Inferred composition has its own output authority and must never
+        // enter the measured-body route merely because the same exact
+        // geometric seam algorithm can be reused.
+        let inferred=pieces.iter().any(|p|p.family=="inferred-hidden-patch");
+        if inferred&&(pieces.iter().filter(|p|p.family=="inferred-hidden-patch").count()!=1||
+            pieces.iter().any(|p|!matches!(p.family,"retained-measured-body"|"inferred-hidden-patch"))||
+            !pieces.iter().any(|p|p.family=="retained-measured-body")){
+            return Err("E_BINDING: separate measured and inferred surface assembly authorities".into());
+        }
         let edge_limit=size(&scope["maximumSeamEdges"])?;
         let pair_limit=size(&scope["maximumVerificationPairs"])?;
         if edge_limit>262144||pair_limit>16777216{return Err("E_LIMIT: exact independent Character seam grants".into());}
@@ -262,6 +272,28 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             return Ok(unresolved("unresolved-ambiguous-exact-measured-seam-subdivision"));
         };
         if pairs.is_empty()&&chains.is_empty(){return Ok(unresolved("unresolved-no-exact-measured-body-seam"));}
+        if inferred{
+            // A supported inference patch must attach its ENTIRE observed
+            // boundary, not just a coincident edge. Unattached geometry is
+            // still an independent candidate, never a body completion.
+            let mut covered=BTreeSet::new();
+            for pair in &pairs{for edge in pair{b.charge(16,c)?;b.reserve(128)?;covered.insert(edge.id());}}
+            for chain in &chains{
+                b.charge(16,c)?;b.reserve(128)?;covered.insert(chain.parent.id());
+                for edge in &chain.edges{b.charge(16,c)?;b.reserve(128)?;covered.insert(edge.id());}
+            }
+            let mut required=0usize;
+            for edge in boundary.values().flatten(){
+                b.charge(16,c)?;
+                if pieces[edge.piece].family=="inferred-hidden-patch"{
+                    required+=1;
+                    if !covered.contains(&edge.id()){
+                        return Ok(unresolved("unresolved-inferred-patch-has-unattached-original-boundary"));
+                    }
+                }
+            }
+            if required==0{return Ok(unresolved("unresolved-inferred-patch-without-observed-attachment-boundary"));}
+        }
         let mut offsets=Vec::new();let mut vertices_count=0usize;let mut face_count=0usize;
         for piece in pieces{
             b.charge(16,c)?;b.reserve(48)?;offsets.push(vertices_count);
@@ -348,9 +380,10 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             if splits.entry((parent.piece,parent.face)).or_default().insert(key,cuts).is_some(){
                 return Err("E_INTEGRITY: more than one refined authority for an original Character edge".into());
             }
-            chain_evidence.push(json!({"parent":source_receipt(pieces,Ref{domain:parent.piece,face:parent.face}),
-                "reversedMeasuredSubedges":finer,"sourceEndpoints":key.map(|j|vertices[j]),
-                "onlyOppositeOriginalVerticesInserted":true}));
+            let mut receipt=json!({"parent":source_receipt(pieces,Ref{domain:parent.piece,face:parent.face}),
+                "sourceEndpoints":key.map(|j|vertices[j]),"onlyOppositeOriginalVerticesInserted":true});
+            receipt[if inferred{"reversedSourceSubedges"}else{"reversedMeasuredSubedges"}]=json!(finer);
+            chain_evidence.push(receipt);
         }
         for (piece_id,piece) in pieces.iter().enumerate(){
             let domain=components.root(piece_id,b,c)?;
@@ -436,7 +469,21 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             }
             let empty=Vec::new();
             let edges=retained_boundaries.get(&domain).unwrap_or(&empty);
-            let name=format!("body-seam-root-{domain}");
+            let name=if inferred{format!("body-inferred-seam-root-{domain}")}else{format!("body-seam-root-{domain}")};
+            if inferred&&edges.is_empty(){
+                // A topologically closed result must also retain outward
+                // oriented actual geometry. Closure does not establish
+                // that the unknown anatomy is a measured original.
+                let topology=crate::owned_surface_edit::inspect_closed_topology(&local_tris,b,c)?;
+                if topology[0]!=1||topology[1]!=0{
+                    return Ok(unresolved("unresolved-inferred-body-closed-component-topology"));
+                }
+                b.reserve(u64::try_from(local_tris.len())?.checked_mul(96).ok_or("E_LIMIT: inferred closed component faces")?)?;
+                let shell=local_tris.iter().map(|f|f.map(|v|local_points[v])).collect::<Vec<_>>();
+                if crate::native_geometry::shell_orientation(&shell,b,c)?!=Ordering::Greater{
+                    return Ok(unresolved("unresolved-inferred-body-closed-component-orientation"));
+                }
+            }
             let refinement=if local_authority.iter().any(Option::is_some){
                 let mut exact=Vec::new();let mut maximum_error=0f64;
                 for (displayed,source) in local_points.iter().zip(local_authority){
@@ -467,15 +514,25 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 "faceSources":sources,"vertexSources":local_origins,
                 "nativeOpenBoundaryEdges":edges.iter().map(|edge|edge.map(|v|vertex_local[&v])).collect::<Vec<_>>()}));
         }
-        Ok(json!({"schema":"asterion.character-measured-exact-body-seam-assembly/1","state":"independently-checked-exact-from-measured-body-seams",
-            "nativeBody":{"schema":"asterion.character-independent-observed-body-mesh/1","characterForm":membership["characterForm"],
-                "frame":frame,"units":"m","space":"world","deformation":"final","registeredPoseSha256":membership["registeredPoseSha256"],
-                "bareConfigurationSha256":membership["bareConfigurationSha256"],"materials":[],"components":output},
-             "sourceMaps":source_maps,"measuredSeamEdgePairs":seam_faces,"independentlyPartitionedSeamChains":chain_evidence,
+        let mut result=json!({"schema":if inferred{"asterion.character-exact-inferred-body-attachment/1"}else{"asterion.character-measured-exact-body-seam-assembly/1"},
+            "state":if inferred{"independently-checked-inferred-patch-attached-to-retained-body"}else{"independently-checked-exact-from-measured-body-seams"},
+            "nativeBody":{"schema":if inferred{"asterion.character-inferred-composite-body-mesh/1"}else{"asterion.character-independent-observed-body-mesh/1"},
+                "characterForm":membership["characterForm"],"frame":frame,"units":"m","space":"world","deformation":"final",
+                "registeredPoseSha256":membership["registeredPoseSha256"],"bareConfigurationSha256":membership["bareConfigurationSha256"],
+                "materials":[],"components":output},
+             "sourceMaps":source_maps,"independentlyPartitionedSeamChains":chain_evidence,
             "actualPostStitchTrianglePairsTested":tested,
             "hasExactRationalSourceGeometry":contains_rational,"actualDirectedRationalPairChecks":directed_pairs,"sourceObservationsRetained":true,
-            "sourceGeometryMoved":false,"newBoundaryCaps":false,"unobservedAnatomyInferred":false,"newMaterialOrRigBinding":false,
-            "canonicalMutation":false,"empiricalAcceptance":"pending"}))
+            "sourceGeometryMoved":false,"newBoundaryCaps":false,"unobservedAnatomyInferred":inferred,"newMaterialOrRigBinding":false,
+            "canonicalMutation":false,"empiricalAcceptance":"pending"});
+        result[if inferred{"measuredToInferredSeamEdgePairs"}else{"measuredSeamEdgePairs"}]=json!(seam_faces);
+        if inferred{
+            result["allInferredPatchBoundaryEdgesAttached"]=json!(true);
+            result["wholeBodyCoverageCertified"]=json!(false);
+            result["allComponentsTopologicallyClosed"]=json!(result["sourceMaps"].as_array().is_some_and(|maps|
+                maps.iter().all(|m|m["nativeOpenBoundaryEdges"].as_array().is_some_and(Vec::is_empty))));
+        }
+        Ok(result)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(retained)?;Ok(result)
