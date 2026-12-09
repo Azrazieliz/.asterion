@@ -234,6 +234,8 @@ def _compare_pose(output,rest,materials,name,expected_color,policy,budget):
             fail("Ordinary conventional Character is no longer an editable triangle surface")
         if expected_color and not p["skinJoints"]:
             fail("Actual partially articulated isolated conventional garment lost its independently owned skin")
+        if not expected_color and (p["skinJoints"] or p["morphTargets"]):
+            fail("Actual geometry-only conventional output acquired a fictitious skin or deformation surface")
         color=_rgb(doc["materials"][p["material"]]) if expected_color else ()
         values=p["actualPositions"];indices=p["actualIndices"]
         for from_ in range(0,len(indices),3):
@@ -336,14 +338,26 @@ def observe_retained_character(native,records,binding,budget):
             fail("Native renderer and mechanical trajectory do not share exact owned metric garment bind")
         positions=[]
         animation=records["garment-animation"]["decoded"]["frames"]
+        elapsed=Fraction(0)
+        for displayed,time in zip(animation,samples,strict=True):
+            if elapsed!=rational(time):
+                fail("Actual conventional APNG and signed native sample clocks differ")
+            elapsed+=rational(displayed["duration"])
+        if elapsed!=rational(timeline["duration"]):
+            fail("Actual retained garment APNG changed its qualified whole time domain")
         original_faces=set()
         for i,w in enumerate(policy["captures"]):
             identity="original-pose-"+str(i);raw=records[identity]
             rec,=steps[identity]["result"]["records"];payload=rec["payload"];capture=payload["captureAuthority"]
             if (rec["id"]!=w["object"] or payload["resource"]!=w["resource"] or raw["sha256"]!=w["sha256"]
                     or any(raw[k]!=sources["original"][k] for k in PINS[:2]) or capture["partition"]!="heldout"
-                    or capture["mediaSha256"]!=w["sha256"] or capture["evidenceRoot"]!=w["evidenceRoot"] or not capture["calibration"]):
-                fail("Actual withheld garment observation did not independently reopen the exact separately signed raw source")
+                    or capture["mediaSha256"]!=w["sha256"] or capture["evidenceRoot"]!=w["evidenceRoot"]
+                    or capture["measurementState"]!="source-asserted-measured" or not isinstance(capture["calibration"],dict)
+                    or capture["calibration"]["frame"]!=garment["frame"] or capture["calibration"]["lengthUnit"]!="m"):
+                fail("Actual withheld garment observation did not independently reopen the exact separately signed raw source and metric space")
+            observations=[p for p in payload["observedSurfacePoints"] if p["originalFace"]==w["originalFace"] and p["pixel"]==w["originalPixel"]]
+            if len(observations)!=1 or observations[0]["positionMetres"]!=w["pointMetres"]:
+                fail("Actual original evidence differs from the sealed garment point and source face ordinal")
             frame=w["renderFrame"];phase=rational(samples[frame]);face=faces.index(w["originalFace"])
             probe,=(v for v in metadata[frame]["sampledSurfacePointObservation"]["points"] if v["id"]==w["probe"])
             if probe["component"]!=char["component"] or probe["triangle"]!=face or phase not in clock:
