@@ -44,6 +44,10 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         return Err("E_BINDING: resumed original immersed particle scope changed".into());
     }
     if !next_particle.is_null(){
+        if !next_particle["prescribedCrossColumnExchange"].is_null()&&
+            before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
+            return Err("E_BINDING: actual moving solid hydraulic occupancy changed at the recovered shared clock".into());
+        }
         let first_particle=&mut before["immersedParticleExchange"];
         for key in ["schema","component","cell","worldAxis","adjacentWetSupport","relativeLawIndependentlyObserved","displacedVolumeModel","residentDisplacedSolid"]{
             if first_particle[key]!=next_particle[key]{
@@ -63,6 +67,9 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
             .ok_or("E_LIMIT: retained total actual immersed tracer exchanges")?;
         for key in ["bodyMomentumTransferNewtonSeconds","dissipatedExchangeEnergyJoules"]{
             first_particle[key]=merge_interval(&first_particle[key],&next_particle[key],false)?;
+        }
+        if !first_particle["prescribedCrossColumnExchange"].is_null()||!next_particle["prescribedCrossColumnExchange"].is_null(){
+            particle::cross::merge(&mut first_particle["prescribedCrossColumnExchange"],&next_particle["prescribedCrossColumnExchange"])?;
         }
         first_particle["observedSubsteps"]=json!(count);
     }
@@ -296,6 +303,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
         particle::bind_partial_support(&source["channel"],&prior["conservation"]["immersedParticleExchange"],used,b,c)?;
         bottom::bind_original(source,&prior["conservation"],b,c)?;
+        particle::cross::bind(&source["channel"],&prior["conservation"],used,b,c)?;
         (step,used)
     };
     let bound=maximum;
@@ -345,6 +353,7 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
     bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
     particle::bind_partial_support(&source["channel"],&conservation["immersedParticleExchange"],total,b,c)?;
     bottom::bind_original(source,&conservation,b,c)?;
+    particle::cross::bind(&source["channel"],&conservation,total,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);
     conservation["publishedVerifiedSubsteps"]=json!(total);
     conservation["sourceWindowsJournaled"]=json!(step+1);

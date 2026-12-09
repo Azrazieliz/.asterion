@@ -8,7 +8,7 @@ use super::*;
 use crate::native_geometry::{orientation_2d,orientation_3d,shell_orientation,Point,Triangle};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap,BTreeSet};
-#[path="owned_mechanics_fluid_particle_occupancy.rs"]mod occupancy;
+#[path="owned_mechanics_fluid_particle_occupancy.rs"]pub(super) mod occupancy;
 
 pub(super) struct Proof{
     datum:f64,volume:Range,maximum_head_error:f64,
@@ -169,7 +169,7 @@ fn volume(triangles:&[Triangle],b:&mut Budget,c:&AtomicBool)->Result<Range>{
 impl Proof{
     pub(super) fn read(record:&Value,policy:&Value,input:&Value,name:&str,cell:usize,bindings:&[Value],positions:&[f64],
         baseline:Option<&[Value]>,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        if record["schema"]!="asterion.native-resident-convex-solid-liquid-displacement/1"||record.as_object().is_none_or(|v|v.len()!=(if v.contains_key("prescribedYaw"){3}else{2}))
+        if record["schema"]!="asterion.native-resident-convex-solid-liquid-displacement/1"||record.as_object().is_none_or(|v|v.len()!=2+usize::from(v.contains_key("prescribedYaw"))+usize::from(v.contains_key("prescribedCrossColumn")))
             ||policy["allowResidentDisplacedSolid"]!=true||!input["channel"]["movingBottomCoupling"].is_null()
             ||!input["channel"]["immersedParticle"]["adjacentWetSupport"].is_null(){
             return Err("E_SCOPE: fully immersed finite-volume solid needs one stationary original resident cell and explicit policy".into());
@@ -346,6 +346,17 @@ impl Proof{
             return Err("E_EVIDENCE: actual translated solid crosses its enrolled displacement column".into());
         }
         Ok(())
+    }
+    pub(super) fn cross_column_authority(&self)->(&[Triangle],Range,f64){
+        (&self.triangles,self.volume,self.maximum_head_error)
+    }
+    pub(super) fn cross_receipt(&self)->Value{
+        json!({"schema":"asterion.native-cross-column-source-solid-observation/1",
+            "sourceVertices":self.vertices,"sourceTriangles":self.faces,"sourceTriangleIds":self.face_ids,
+            "originalHomePhysicalBedMetres":self.datum,"actualSolidVolumeCubicMetres":[self.volume.low,self.volume.high],
+            "maximumEquivalentBedErrorMetres":self.maximum_head_error,"retainedStateVolume":"water-only",
+            "volumeTransportAcrossCellFaces":true,
+            "physicalScope":"fully submerged prescribed horizontal rigid kinematics; no hydrodynamic reciprocal torque or force"})
     }
     pub(super) fn datum(&self)->f64{self.datum}
     pub(super) fn physical_head(&self,water_depth:f64)->Result<Range>{

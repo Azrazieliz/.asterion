@@ -490,10 +490,29 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
         Ok(json!(targets))
     };
     b.reserve(bytes(bed.len(),32)?)?;
-    let initial_beds=if let Some(p)=bottom{p.beds_for(&p.entry(),|cell|real(&initial_state[cell][0]))?}else{bed.clone()};
+    let cross_column=particle.filter(|p|p.cross.is_some());
+    let initial_beds=if let Some(p)=bottom{p.beds_for(&p.entry(),|cell|real(&initial_state[cell][0]))?}
+        else if let Some(p)=cross_column{
+            let water=b.with_live_scope(|b|{
+                let rows=array(&initial_state)?;
+                b.reserve(bytes(rows.len(),128)?)?;
+                let mut out=Vec::with_capacity(rows.len());
+                for row in rows{
+                    b.charge(32,c)?;
+                    let row=array(row)?;
+                    if row.len()!=4{return Err("E_BINDING: actual immersed-solid starting grid water columns".into());}
+                    out.push([real(&row[0])?,real(&row[1])?,real(&row[2])?,real(&row[3])?]);
+                }
+                Ok::<_,Box<dyn std::error::Error>>(out)
+            })?;
+            b.reserve(bytes(water.len(),32)?)?;
+            let beds=p.cross_initial(&water,&bed,real(&config["gravityMetresPerSecondSquared"])?,b,c)?;
+            b.release(bytes(water.len(),32)?);
+            beds
+        }else{bed.clone()};
     let initial_targets=values(&initial_state,&initial_beds,b)?;
     for frame in &mut frames{
-        let actual=if bottom.is_some(){array(&frame["actualBedLevelsMetres"])?.iter().map(real).collect::<Result<Vec<_>>>()?}else{bed.clone()};
+        let actual=if bottom.is_some()||cross_column.is_some(){array(&frame["actualBedLevelsMetres"])?.iter().map(real).collect::<Result<Vec<_>>>()?}else{bed.clone()};
         if actual.len()!=bed.len(){return Err("E_BINDING: exact actual moving bed field".into());}
         frame["targets"]=values(&frame["state"],&actual,b)?;
     }
@@ -524,9 +543,11 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
     let Value::Object(fields)=evidence else{return Err("E_INTEGRITY: actual independent liquid evidence")};
     for (key,value) in fields{result[key.as_str()]=value;}
     if !wet_topology.is_null(){result["wetTopology"]=wet_topology;}
-    if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());result["initialActualBedLevelsMetres"]=json!(initial_beds);}
+    if let Some(p)=bottom{result["initialMovingBottomStates"]=p.states(&p.entry());}
+    if bottom.is_some()||cross_column.is_some(){result["initialActualBedLevelsMetres"]=json!(initial_beds);}
     bottom::bind_receipt(&result,config,size(&result["verifiedSubsteps"])?,b,c)?;
     particle::bind_partial_support(config,&result["immersedParticleExchange"],size(&result["verifiedSubsteps"])?,b,c)?;
+    particle::cross::bind(config,&result,size(&result["verifiedSubsteps"])?,b,c)?;
     Ok(result)
 }
 
@@ -1042,6 +1063,41 @@ mod future_liquid_source_fixtures{
         let mut outsider=yaw.clone();
         outsider["channel"]["immersedParticle"]["residentDisplacedSolid"]["prescribedYaw"]["pivotMetres"]=json!([0.75,0.25,0.]);
         assert!(animate(&solid_program,&outsider,&mut budget(),&c).is_err());
+        let mut sliding=solid.clone();
+        let speeds=sliding["initial"]["velocity"].as_array_mut().unwrap();
+        for at in (base-9..base+1).step_by(3){speeds[at]=json!(8.);}
+        sliding["channel"]["immersedParticle"]["dragKgPerSecond"]=json!(0.);
+        sliding["channel"]["immersedParticle"]["residentDisplacedSolid"]["prescribedCrossColumn"]=json!({
+            "schema":"asterion.native-prescribed-immersed-solid-cross-column/1","cells":[0,1],"speedMetresPerSecond":8.,
+            "maximumPartitionErrorCubicMetres":1e-8,"maximumCumulativeActuatorWorkJoules":1e-6});
+        let grant=&mut solid_program["fluid"]["immersedParticlePolicy"];
+        grant["allowPrescribedCrossColumn"]=json!(true);
+        grant["maximumPrescribedCrossColumnSpeedMetresPerSecond"]=json!(10.);
+        grant["maximumCrossColumnPartitionErrorCubicMetres"]=json!(1e-8);
+        grant["maximumCrossColumnCumulativeActuatorWorkJoules"]=json!(1e-6);
+        grant["maximumCrossColumnCells"]=json!(4);
+        let sliding_result=animate(&solid_program,&sliding,&mut budget(),&c).unwrap();
+        let water=&sliding_result["conservation"];
+        let transfer=&water["immersedParticleExchange"]["prescribedCrossColumnExchange"];
+        assert!(real(&water["initialActualBedLevelsMetres"][0]).unwrap()>0.);
+        assert_eq!(water["frames"][1]["actualBedLevelsMetres"][0],0.);
+        assert!(real(&water["frames"][1]["actualBedLevelsMetres"][1]).unwrap()>0.);
+        assert!(real(&transfer["movedSolidVolumeCubicMetres"][0]).unwrap()>0.);
+        assert_eq!(size(&transfer["observedPressureHalfSteps"]).unwrap(),2*size(&water["verifiedSubsteps"]).unwrap());
+        assert_eq!(water["immersedParticleExchange"]["relativeLawIndependentlyObserved"],false);
+        let first=stage(&solid_program,&json!({"source":sliding,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&solid_program,&json!({"source":sliding,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],sliding_result["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],water["frames"]);
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["immersedParticleExchange"]["prescribedCrossColumnExchange"]["observedPressureHalfSteps"]=json!(0);
+        assert!(stage(&solid_program,&json!({"source":sliding,"frontier":forged}),&mut budget(),&c).is_err());
+        let mut shallow=sliding.clone();
+        shallow["initial"]["coordinates"][10]=json!(0.25);
+        shallow["initial"]["coordinates"][13]=json!(0.25);
+        shallow["initial"]["coordinates"][16]=json!(0.25);
+        shallow["channel"]["initialState"][1][0]=json!(0.25);
+        assert!(animate(&solid_program,&shallow,&mut budget(),&c).is_err());
         let mut two=source.clone();
         let mut admitted=program.clone();
         admitted["fluid"]["immersedParticlePolicy"]["allowAdjacentWetSupport"]=json!(true);

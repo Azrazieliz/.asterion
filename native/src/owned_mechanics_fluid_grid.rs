@@ -546,6 +546,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut partition_residual=[0f64;2];
             let mut maximum_crest_sweep=0f64;let mut hydraulic=HydraulicLedger::default();
             let mut tracer_state=particle.map(|plan|plan.entry);
+            let mut cross_ledger=particle::cross::Ledger::new();
+            if particle.is_some_and(|p|p.cross.is_some())&&(bottom.is_some()||periodic){
+                return Err("E_BINDING: prescribed immersed lane cannot consume a second moving boundary or a periodic seam".into());
+            }
             let mut observed_partial_support=0usize;
             let mut bottom_state=bottom.map(bottom::Plan::entry);let mut bottom_ledger=bottom::Ledger::new();
             b.reserve(bytes(n,24)?)?;
@@ -557,7 +561,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut imposed_face_impulse=vec![interval::Range::exact(0.);moving_crests];
             for (i,times) in clock.windows(2).enumerate(){
                 imposed_face_impulse.fill(interval::Range::exact(0.));
-                let (_,duration)=cycle::clock_projection(&times[0],&times[1])?;
+                let (start,duration)=cycle::clock_projection(&times[0],&times[1])?;
                 let ax=real(config["accelerationMetresPerSecondSquared"].get(i).ok_or("E_CLOCK: actual longitudinal liquid acceleration")?)?;
                 let az=real(&cross[i])?;
                 let affine=forcing.and_then(|rows|rows.get(i)).filter(|row|row.time_varying());
@@ -600,7 +604,16 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     let actual_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
                         p.half(s,&water,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds_for(s,|cell|Ok(water[cell][0]))?)
                     }else{None};
-                    let bed=actual_beds.as_deref().unwrap_or(bed);
+                    let original_bed=bed;
+                    let cross_authority=particle.and_then(|p|p.cross.as_ref().map(|route|(p,route)));
+                    let middle=if let Some((p,route))=cross_authority{
+                        let previous=tracer_state.ok_or("E_BINDING: actual native cross-column entry state")?;
+                        let midpoint=route.state_at(start+(elapsed+0.5*dt))?;
+                        let end=if dt==remaining{route.key_state(&times[1])?}else{route.state_at(start+(elapsed+dt))?};
+                        let effective=p.cross_pressure(previous,midpoint,&water,original_bed,gravity,&mut cross_ledger,b,c)?;
+                        Some((midpoint,end,effective))
+                    }else{None};
+                    let bed=middle.as_ref().map(|(_,_,heights)|heights.as_slice()).or(actual_beds.as_deref()).unwrap_or(original_bed);
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
                         let source_end=if dt==remaining{duration}else{elapsed+dt};
                         let amount=scope.sample(i,[elapsed/duration,(source_end/duration).min(1.)],sample,b,c)?;
@@ -677,7 +690,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         let actual=momentum::Domain{bed,barriers:Some(active_baffles),rows,columns,spacing:[dx,dz],wrapped,gravity,drag};
                         ledger.observe_with_force(&water,&updated,&actual,dt,[ax,az],affine.map(|row|(row,elapsed)),b,c)?;
                     }
-                    if let (Some(plan),Some(previous))=(particle,tracer_state){
+                    if let (Some(plan),Some(previous))=(particle.filter(|p|p.cross.is_none()),tracer_state){
                         let moving_clearance=|cell:usize,depth:f64,path:interval::Range,b:&mut Budget,c:&AtomicBool|match (bottom,&bottom_state){
                             (Some(p),Some(s))=>p.particle_clearance(s,plan,cell,depth,path,b,c),_=>Ok(None),
                         };
@@ -727,7 +740,12 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         }
                         Some(p.beds_for(s,|cell|Ok(updated[cell][0]))?)
                     }else{None};
-                    let bed=end_beds.as_deref().unwrap_or(bed);
+                    let cross_end=if let (Some((plan,_)),Some((midpoint,end,_)))=(cross_authority,middle.as_ref()){
+                        let effective=plan.cross_pressure(*midpoint,*end,&updated,original_bed,gravity,&mut cross_ledger,b,c)?;
+                        tracer_state=Some(*end);
+                        Some(effective)
+                    }else{None};
+                    let bed=cross_end.as_deref().or(end_beds.as_deref()).unwrap_or(bed);
                     for solid in active_baffles.values(){
                         b.charge(16,c)?;
                         if solid.allows_overflow{continue;}
@@ -749,6 +767,8 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             for k in 0..2{partition_residual[k]=partition_residual[k].max(error[k]);}
                         }
                     }
+                    if let Some((_,_,mid))=middle{b.release(bytes(mid.len(),8)?);}
+                    if let Some(end)=cross_end{b.release(bytes(end.len(),8)?);}
                     std::mem::swap(&mut water,&mut updated);
                     elapsed=if dt==remaining{duration}else{elapsed+dt};
                 }
@@ -756,7 +776,16 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 let mut frame=json!({"time":times[1],"state":water});
                 if let (Some(p),Some(s))=(bottom,&bottom_state){b.reserve(bytes(n,64)?.checked_add(bytes(s.len(),512)?).ok_or("E_LIMIT: actual moving bottom key")?)?;
                     frame["movingBottomStates"]=p.states(s);frame["actualBedLevelsMetres"]=json!(p.beds_for(s,|cell|Ok(water[cell][0]))?);}
-                if let Some(state)=tracer_state{b.reserve(768)?;frame["immersedParticle"]=state.wire();}
+                if let Some(state)=tracer_state{
+                    b.reserve(768)?;
+                    frame["immersedParticle"]=state.wire();
+                    if let Some(p)=particle.filter(|p|p.cross.is_some()){
+                        frame["actualBedLevelsMetres"]=b.with_live_scope(|b|{
+                            let effective=p.cross_pressure(state,state,&water,bed,gravity,&mut particle::cross::Ledger::new(),b,c)?;
+                            Ok::<_,Box<dyn std::error::Error>>(json!(effective))
+                        })?;
+                    }
+                }
                 if let Some(scope)=crests.filter(|scope|!scope.is_empty()){
                     b.reserve(bytes(moving_crests,480)?)?;
                     let mut impulse=Vec::with_capacity(moving_crests);
@@ -789,7 +818,10 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":plan.has_displaced_solid()});
+                    "relativeLawIndependentlyObserved":plan.cross.is_none(),"displacedVolumeModel":plan.has_displaced_solid()});
+                    if let Some(cross)=&plan.cross{
+                        out["prescribedCrossColumnExchange"]=cross.receipt(cross_ledger);
+                    }
                     if plan.has_displaced_solid(){out["residentDisplacedSolid"]=plan.displacement_receipt()?;}
                     if observed_partial_support>0{
                         out["partialMovingFloorSupport"]=json!({"law":particle::PARTIAL_FLOOR_LAW,"observedSubsteps":observed_partial_support});

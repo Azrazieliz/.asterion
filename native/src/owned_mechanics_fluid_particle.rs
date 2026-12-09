@@ -7,6 +7,7 @@ use super::*;
 use interval::Range;
 #[path="owned_mechanics_fluid_particle_pair.rs"]mod pair;
 #[path="owned_mechanics_fluid_particle_displacement.rs"]mod displacement;
+#[path="owned_mechanics_fluid_particle_cross.rs"]pub(super) mod cross;
 pub(super) const PARTIAL_FLOOR_LAW:&str="independently proved actual continuous swept tracer support beneath the two-subarea liquid head and above every reached original moving-floor patch";
 pub(super) fn bind_partial_support(config:&Value,exchange:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let particle=&config["immersedParticle"];
@@ -169,6 +170,7 @@ pub(super) struct Plan<'a>{
     pair:Option<pair::Support>,
     displacement:Option<displacement::Proof>,
     yaw:Option<displacement::Yaw>,
+    pub(super) cross:Option<cross::Cross>,
     mass:f64,density:f64,drag:f64,maximum_residual:f64,maximum_energy:f64,maximum_position:f64,minimum_submersion:f64,residence_depth:usize,
 }
 impl<'a> Plan<'a>{
@@ -197,7 +199,9 @@ impl<'a> Plan<'a>{
         let maximum_energy=real(&policy["maximumExchangeEnergyResidualJoules"])?;
         let maximum_position=real(&policy["maximumExchangePositionResidualMetres"])?;
         let minimum_submersion=real(&record["minimumSubmersionMetres"])?;
-        if mass<=0.||density<=0.||drag<=0.||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
+        let cross_record=&record["residentDisplacedSolid"]["prescribedCrossColumn"];
+        let cross_requested=!cross_record.is_null();
+        if mass<=0.||density<=0.||(if cross_requested{drag!=0.}else{drag<=0.})||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
             drag>real(&policy["maximumDragKgPerSecond"])?{
             return Err("E_SCOPE: actual positive bounded mass, density, coupling and independent residual grants".into());
         }
@@ -266,8 +270,17 @@ impl<'a> Plan<'a>{
             }
             Some(proof)
         }else{None};
+        let cross=if cross_requested{
+            if yaw.is_some()||pair.is_some(){return Err("E_SCOPE: original prescribed cross-column route does not use a yaw or drag authority".into());}
+            let cross=cross::Cross::read(cross_record,policy,input,world_axis,axis,minimum_submersion,upper,lower,b,c)?;
+            let expected=cross.key_state(&input["times"][0])?;
+            if expected.displacement!=entry.displacement||expected.velocity!=entry.velocity{
+                return Err("E_BINDING: recovered immersed-solid pose/velocity differs from prescribed original native clock".into());
+            }
+            Some(cross)
+        }else{None};
         Ok(Some(Self{name,cell:size(&record["cell"])?,lane,world_axis,entry,coordinates,lower,upper,
-            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,yaw,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
+            residence:[f64::NEG_INFINITY,f64::INFINITY],pair,displacement,yaw,cross,mass,density,drag,maximum_residual,maximum_energy,maximum_position,minimum_submersion,
             residence_depth:size(&program["continuous"]["maximumDepth"])?}))
     }
 
@@ -275,6 +288,14 @@ impl<'a> Plan<'a>{
         let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
         if columns==0||self.cell/columns>=rows{return Err("E_BINDING: signed original immersed tracer grid cell".into());}
         let count=[self.cell%columns,self.cell/columns];
+        if let Some(cross)=self.cross.as_mut(){
+            cross.locate(self.cell,origin,spacing,axes,[columns,rows],self.lower,self.upper,b,c)?;
+            self.residence=cross.bounds();
+            if self.entry.displacement<=self.residence[0]||self.entry.displacement>=self.residence[1]{
+                return Err("E_EVIDENCE: actual prescribed body starts outside its enrolled hydraulic lane".into());
+            }
+            return Ok(());
+        }
         if let Some(pair)=self.pair.as_mut(){pair.locate(grid,origin,spacing,axes,[columns,rows],self.lane,self.lower,self.upper,b,c)?;}
         for i in 0..2{
             let world=axes[i];let spacing=Range::exact(spacing[i]);
@@ -313,6 +334,7 @@ impl<'a> Plan<'a>{
     pub(super) fn has_distributed_support(&self)->bool{self.pair.is_some()}
     pub(super) fn has_displaced_solid(&self)->bool{self.displacement.is_some()}
     pub(super) fn hydraulic_bed(&self,bed:&mut [f64])->Result<()>{
+        if self.cross.is_some(){return Ok(());}
         if let Some(volume)=&self.displacement{
             let original=bed.get_mut(self.cell).ok_or("E_BINDING: original solid resident hydraulic cell")?;
             *original=volume.represented_bed(*original)?;
@@ -320,9 +342,21 @@ impl<'a> Plan<'a>{
         Ok(())
     }
     pub(super) fn displacement_receipt(&self)->Result<Value>{
-        let mut receipt=self.displacement.as_ref().map(displacement::Proof::receipt).transpose()?.unwrap_or(Value::Null);
+        let mut receipt=if self.cross.is_some(){self.displacement.as_ref().ok_or("E_BINDING: actual independently clipped original solid authority")?.cross_receipt()}
+            else{self.displacement.as_ref().map(displacement::Proof::receipt).transpose()?.unwrap_or(Value::Null)};
         if let Some(yaw)=&self.yaw{receipt["prescribedYaw"]=yaw.receipt();}
         Ok(receipt)
+    }
+    pub(super) fn cross_pressure(&self,previous:State,next:State,water:&[[f64;4]],bed:&[f64],gravity:f64,
+        ledger:&mut cross::Ledger,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        let cross=self.cross.as_ref().ok_or("E_BINDING: actual original prescribed solid actuator")?;
+        let (source,volume,error)=self.displacement.as_ref().ok_or("E_BINDING: actual independently verified closed source solid")?.cross_column_authority();
+        cross.pressure_split(source,volume,previous,next,water,bed,self.density,gravity,error,ledger,b,c)
+    }
+    pub(super) fn cross_initial(&self,water:&[[f64;4]],bed:&[f64],gravity:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+        let cross=self.cross.as_ref().ok_or("E_BINDING: actual prescribed cross-column initial physical bed")?;
+        let (source,volume,error)=self.displacement.as_ref().ok_or("E_BINDING: actual original submerged convex shell volume")?.cross_column_authority();
+        cross.initial_beds(source,volume,self.entry,water,bed,self.density,gravity,error,b,c)
     }
     pub(super) fn adjacent_receipt(&self)->Option<Value>{self.pair.as_ref().map(|plan|plan.receipt())}
     pub(super) fn support_cells(&self)->&[usize]{self.pair.as_ref().map_or(std::slice::from_ref(&self.cell),|p|p.cells())}
@@ -347,6 +381,7 @@ impl<'a> Plan<'a>{
         Ok(())
     }
     pub(super) fn tracer_substep_bound(&self,state:State,liquid_speed:f64,duration:f64)->f64{
+        if let Some(cross)=&self.cross{return cross.substep_bound(duration);}
         self.pair.as_ref().map_or(duration,|pair|pair.substep_bound(state.velocity,liquid_speed,duration))
     }
     pub(super) fn exchange_pair(&self,before:State,water:&mut [[f64;4]],old:&[[f64;4]],bed:&[f64],
