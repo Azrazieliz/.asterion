@@ -6108,3 +6108,26 @@ Remaining assigned work (not a source-complete handoff):
 - ASRC-008, assigned K01/K06 portions of ASRC-012 and WP04 D08/D09/D10/D24 and applicable independent G gate portions of ASRC-013 remain open. No source fixture, product execution or quality acceptance is claimed. WP09 integration and other derivatives belong to the separate conversation; no changes to WP09 by this work.
 
 No product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations. Authored fixtures require subsequent authorization; this checkpoint is not a runtime or quality verdict.
+
+### WP04 continued functional source implementation — f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1
+
+34 source commits beyond `7228258283ecce3eab87359d74c1f506be22c20a`. No changes to the WP09 branch or other owners' work.
+
+- `f27356952cd753a6dba2c8e0792555f0895080db`: K06/E04 complete independently enrolled competing nonrepresentable-root roster across multiple metric coordinates; strict ordering of actual root intervals. See `native/src/owned_mechanics_bounded_event.rs`.
+- `30aea381ed87cd97ee40651bb23b45e27e1b5d06`: Native affine impact discovery and authenticated spatial animation continuation now retain independently verified event-cell prefixes. Resume re-observes actual equations, boundaries, impulses and flight state; authored staged/one-shot and adverse prefix fixtures. See `native/src/owned_mechanics_affine_impact.rs`.
+- `5453c0e56dcc98c87ca4602eb50f17ee533f4d7f`: K01 complete signed independent mounted-equipment roster connected from enrollment and native source queries to all-item/body shell verification, actual timed poses and full admitted directed sweep. Authored positive, inter-item conflict, endpoint collision and source identity fixtures. See `native/src/owned_character_carried_equipment.rs`.
+- `992a23f1f7c3f0878198fb99cdbf11ba2ef9a914`: General exact body common-refinement attachment observes each original inferred patch and each connected component's measured boundary rather than requiring one inferred source chart. See `native/src/owned_character_exact_body_seam.rs`.
+- `ec6f553f5f00910b23b7921e17fccf6be0f722b6`: Signed immutable independently retained inference roster enrollment and real native diagnostics query for reusable same-target multi-patch body composition. See `asterion/knowledge_character_surface_completion.py`.
+- `024ee0e109f9af880f000987c2e8d50c418d41db`: Actual combined body consumes multiple exact prior inference records with per-source original charts, local appearance and complete source authority in alternate pose, collar and rig re-observation. Authored separate-chart and changed-source regressions. See `native/src/owned_character_independent_body.rs`.
+- `4894d70dd15bc62167086a3f278dd6c13d005e2a`: Retain primary chart frame/unit validation when extending attachment roster. See `native/src/owned_character_independent_body.rs`.
+- `f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1`: E03 uniform spatial palettes independently certify noncollapse of actual blended hierarchical transforms over asynchronous scale and rotation tracks, with independent decoded active GLB controls, determinant subdivision and authored positive/collapse/tampered-clock regressions. Equal weights alone no longer qualify noncollapse. See `native/src/owned_surface_diagonal_uniform_skin.rs`.
+
+Remaining assigned source obligations (not a source-complete handoff):
+
+- K01: independent mounted equipment rosters and multiple individually retained completion charts now bind one actual assembled body and original chart ownership. Full acquisition and reusable canonical body/equipment material and rig composition, including pose-dependent appearance and correspondence beyond independently enrolled exact/registered attachment paths, remain open. No unseen canonical identity is claimed.
+- E03: actual uniform spatial skin blend rank now independently verifies real asynchronous hierarchical controls and GLB data. General protected articulated retessellation outside existing exact affine domains, nonlinear constitutive geometry and independently reopened material/geometry equivalence remain open.
+- K06/E04: independently ordered finite competing contact roots and resumable event-flight prefixes are connected. General state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain open.
+- E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain open. Exact observed layered reuse is not proof of unseen content.
+- WP04-specific ASRC-008/012/013 and D08/D09/D10/D24 and applicable independent G gate source remain open. Existing source fixtures have not executed. WP09 and remaining derivative scope remain separately owned.
+
+No product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations were performed by this session. New regression fixtures are authored only; no runtime or creative-quality verdict.
