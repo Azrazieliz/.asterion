@@ -3548,3 +3548,10 @@ ambient energy. The E04 decoder exposes the typed options separately.
 Future source checks an analytic albedo/directional-light ratio and
 a reversed one-sided reflector. No multi-bounce, specular environment
 or conventional rendering equivalence is claimed.
+
+Secondary rays retain the observed binary64 hit rather than reducing
+it to a render-space float origin. The native ray scene establishes
+material-facing handedness with an exact check per posed instance.
+Actual reflector normals use wider arithmetic and fail on degenerate
+frames; no default lighting axis substitutes for failed geometry.
+Future source covers very small, very large and degenerate faces.

@@ -2,8 +2,8 @@
 //! The same admitted posed geometry also supports sampled environmental
 //! diffuse irradiance, posed area emission and an explicitly bounded
 //! single diffuse reflection, without claiming viewer equivalence.
-use super::{cross,dot,norm,position,sample,sub,vector3,Asset,Coord,NativeMode,NativeView,V3};
-use crate::{native_geometry::{Bvh,Interval,Ray},owned_inference::Budget,Result};
+use super::{cross,dot,norm,position,sample,vector3,Asset,Coord,NativeMode,NativeView,V3};
+use crate::{native_geometry::{orientation_3d,Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
@@ -102,12 +102,22 @@ impl Policy{
     }
 }
 struct Face{
-    instance:usize, triangle:usize,
+    instance:usize, triangle:usize, mirrored:bool,
 }
 #[derive(Clone,Copy)]
-struct SurfaceBounce{face:u32,point:V3,normal:V3,throughput:V3}
+struct SurfaceBounce{face:u32,point:[f64;3],normal:V3,throughput:V3}
 pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,
     local_environment:Vec<[f64;3]>,local_reflection:Vec<[f64;3]>,reflection_lamps:Vec<(V3,V3)>}
+fn wide_surface_normal(e:[f64;3],f:[f64;3],front:bool)->Result<V3>{
+    let raw:[f64;3]=std::array::from_fn(|i|{
+        let j=(i+1)%3;let k=(i+2)%3;e[j]*f[k]-e[k]*f[j]
+    });
+    let magnitude=raw[0].hypot(raw[1]).hypot(raw[2]);
+    if !magnitude.is_finite()||magnitude==0.{
+        return Err("E_UNIDENTIFIED: actual diffuse reflection cannot recover a finite posed surface frame".into());
+    }
+    Ok(raw.map(|v|(if front{v/magnitude}else{-v/magnitude})as f32))
+}
 fn cosine_samples(samples:usize,meter:&mut Budget,c:&AtomicBool)->Result<Vec<[f64;3]>>{
     let mut result=Vec::new();
     meter.reserve(u64::try_from(samples)?.checked_mul(32).ok_or("E_LIMIT: actual native cosine direction storage")?)?;
@@ -136,6 +146,13 @@ impl Shadow{
             .ok_or("E_LIMIT: retained posed shadow primitive references")?)?;
         let mut faces=Vec::new();faces.try_reserve_exact(extent)?;
         for (i,instance) in asset.instances.iter().enumerate().filter(|(_,i)|view.includes(i)){
+            let mirrored=if policy.emissive_area||policy.reflection_samples!=0{
+                let w=instance.world;
+                let column=|i:usize|[w[i][0],w[i][1],w[i][2]].map(f64::from);
+                let orientation=orientation_3d([[0.;3],column(0),column(1),column(2)],&mut meter,c)?;
+                if orientation.is_eq(){return Err("E_UNIDENTIFIED: singular actual light transport instance".into());}
+                orientation.is_lt()
+            }else{false};
             for triangle in 0..instance.geometry.triangles.len(){
                 meter.charge(16,c)?;
                 let material=&asset.materials[instance.face_material(triangle)];
@@ -145,7 +162,7 @@ impl Shadow{
                 if material.blend&&!policy.alpha_transmission&&material.ray_transmission.is_none(){
                     return Err("E_SCOPE: blended shadow surfaces need an actual typed transmission law".into());
                 }
-                faces.push(Face{instance:i,triangle});
+                faces.push(Face{instance:i,triangle,mirrored});
             }
         }
         let tree=Bvh::build(faces.len(),8,|i|{
@@ -211,7 +228,7 @@ impl Shadow{
             for direction in samples.into_iter().take(total){
                 let cosine=f64::from(dot(normal,direction).clamp(0.,1.));
                 if cosine==0.{continue;}
-                let seen=self.ray(asset,hit.face,hit.point,direction,work,limit,c)?;
+                let seen=self.transport(asset,hit.face,hit.point,direction,false,false,work,limit,c)?.0;
                 for k in 0..3{incoming[k]+=f64::from(emitted[k])*f64::from(seen[k])*cosine/(std::f64::consts::PI*total as f64);}
             }
         }
@@ -243,7 +260,7 @@ impl Shadow{
             let emissive=self.policy.emissive_area;
             let reflection=self.policy.reflection_samples!=0;
             if radiance==[0.;3]&&!emissive&&!reflection{continue;}
-            let (visible,emitted,bounce)=self.transport(asset,face,point,l,emissive,reflection,work,limit,c)?;
+            let (visible,emitted,bounce)=self.transport(asset,face,point.map(f64::from),l,emissive,reflection,work,limit,c)?;
             let indirect=if let Some(hit)=bounce{self.one_reflection(asset,hit,env,work,limit,c)?}
                 else{[0.;3]};
             for k in 0..3{sum[k]+=f64::from(radiance[k])*f64::from(visible[k])+emitted[k]+indirect[k];}
@@ -253,11 +270,10 @@ impl Shadow{
         Ok(value)
     }
     fn ray(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
-        Ok(self.transport(asset,face,point,direction,false,false,work,limit,c)?.0)
+        Ok(self.transport(asset,face,point.map(f64::from),direction,false,false,work,limit,c)?.0)
     }
-    fn transport(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,emissive:bool,reflection:bool,
+    fn transport(&mut self,asset:&Asset,face:u32,origin:[f64;3],direction:V3,emissive:bool,reflection:bool,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
-        let origin=point.map(f64::from);
         let direction=direction.map(f64::from);
         let receiver=usize::try_from(face)?;
         if receiver>=self.faces.len(){return Err("E_BINDING: actual rendered receiver is not in the posed shadow universe".into());}
@@ -298,9 +314,7 @@ impl Shadow{
                 }else{1.};
                 if emissive&&coverage>0.&&material.emissive!=[0.;3]{
                     self.meter.charge(384,c)?;
-                    let w=instance.world;
-                    let mirrored=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]]))<0.;
-                    if material.double_sided||(hit.front_facing^mirrored){
+                    if material.double_sided||(hit.front_facing^source.mirrored){
                         let modulation=material.emissive_texture.as_ref().map(tex).transpose()?.unwrap_or([1.;4]);
                         for k in 0..3{emission[k]+=f64::from(transmittance[k])*f64::from(coverage)*
                             f64::from(material.emissive[k])*f64::from(modulation[k]);}
@@ -309,18 +323,16 @@ impl Shadow{
                 if reflection&&bounce.is_none(){
                     if let Some(albedo)=material.diffuse_reflectance.filter(|v|*v!=[0.;3]){
                         self.meter.charge(384,c)?;
-                        let w=instance.world;
-                        let mirrored=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]]))<0.;
-                        let front=hit.front_facing^mirrored;
+                        let front=hit.front_facing^source.mirrored;
                         if material.double_sided||front{
-                            let [a,z,q]=vertices.map(|i|position(instance.world,g.positions[i]));
-                            let raw=norm(cross(sub(z,a),sub(q,a)));
-                            let normal=if hit.front_facing{raw}else{raw.map(|v|-v)};
-                            let bounce_point=hit.position.map(|v|v as f32);
-                            if dot(normal,normal)<0.5||bounce_point.iter().any(|v|!v.is_finite()){
-                                return Err("E_UNIDENTIFIED: actual diffuse reflection cannot recover a finite posed surface frame".into());
+                            let [a,z,q]=vertices.map(|i|position(instance.world,g.positions[i]).map(f64::from));
+                            let e:[f64;3]=std::array::from_fn(|i|z[i]-a[i]);
+                            let f:[f64;3]=std::array::from_fn(|i|q[i]-a[i]);
+                            let normal=wide_surface_normal(e,f,hit.front_facing)?;
+                            if hit.position.iter().any(|v|!v.is_finite()){
+                                return Err("E_UNIDENTIFIED: actual diffuse reflection cannot recover a finite posed hit".into());
                             }
-                            bounce=Some(SurfaceBounce{face:u32::try_from(hit.index)?,point:bounce_point,normal,
+                            bounce=Some(SurfaceBounce{face:u32::try_from(hit.index)?,point:hit.position,normal,
                                 throughput:std::array::from_fn(|k|transmittance[k]*albedo[k])});
                         }
                     }
@@ -459,6 +471,13 @@ mod future_directional_shadow_source{
             Value::Null,&RenderBudget::default(),&c).unwrap();
         let mut trace=Shadow::new(&filtered.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
         assert_eq!(trace.diffuse_environment(&filtered.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.125,0.125,0.125]);
+    }
+
+    #[test]
+    fn actual_reflection_frame_does_not_fall_back_to_a_spurious_axis_for_tiny_faces(){
+        assert_eq!(wide_surface_normal([0.,1e-30,0.],[0.,0.,1e-30],true).unwrap(),[1.,0.,0.]);
+        assert_eq!(wide_surface_normal([0.,1e30,0.],[0.,0.,1e30],false).unwrap(),[-1.,0.,0.]);
+        assert!(wide_surface_normal([0.,0.,1.],[0.,0.,1.],true).is_err());
     }
 
     #[test]
