@@ -24,3 +24,15 @@ def test_quaternion_to_angular_track_owns_the_phase_chart_and_derivative_measure
     assert any(node.get("path")=="/last" for node in measure)
     assert any(node.get("code")=="actual cubic quaternion tangent leaves the admitted hinge axis" for node in rate)
     assert any(node.get("name")=="motion.angle.quaternion-product" for node in rate)
+
+
+def test_motion_video_measurement_uses_original_clock_not_candidate_schedules():
+    from asterion.knowledge_motion_native_evidence import motion_source_functions
+    entries={"geometry_decode":"geometry","video_decode":"bounded-video","json_decode":"clock","motion_observe":"trajectory"}
+    terms=motion_source_functions("creator",{"entries":entries,"reconstruction_policy":{
+        "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20}},
+        {value:value for value in entries.values()})
+    whole=list(walk(terms["motion.source.video-batch"]["body"]))
+    assert any(node.get("name")=="motion.source.original-bytes" for node in whole)
+    assert any(node.get("path")=="/completeOriginalClockObserved" for node in whole)
+    assert not any(node.get("path")=="/frames/values" for node in whole)

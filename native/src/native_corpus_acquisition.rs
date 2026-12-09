@@ -134,6 +134,47 @@ fn match_original_selection(expected:Option<&Value>,sample_digest:&Value,sources
 /// A calibrated sidecar is reconstruction evidence, not a curriculum sample.
 /// Its scope is recognized only for an explicitly selected K01 target and a
 /// separately granted immutable corpus partition, never by a media MIME guess.
+/// Pull the original-resource roots genuinely selected by an enrolled
+/// Motion observation. Preparation products are not a substitute for these
+/// originals and never get new source-work assignments at the fit boundary.
+fn actual_motion_source_roots(evidence:&Value,b:&mut Budget<'_>)->Result<BTreeMap<String,BTreeSet<String>>>{
+    let rows=evidence.as_array().ok_or("E_INTEGRITY: actual initial reconstruction evidence")?;
+    let mut roots=BTreeMap::<String,BTreeSet<String>>::new();
+    let mut retained=0u64;
+    for row in rows{
+        b.charge(1,0)?;
+        let native_options=std::iter::once(&row["native"]).chain(row["native"]["observations"].as_array()
+            .into_iter().flatten().map(|observation|&observation["native"]));
+        for native in native_options{
+            b.charge(1,0)?;
+            let native=native.get("payload").unwrap_or(native);
+            let package=&native["reconstructionEvidence"];
+            if package["schema"]!="asterion.native-reconstruction-evidence/1"||package["derivative"]!="K06"{continue;}
+            for observation in package["observations"].as_array().ok_or("E_EVIDENCE: actual Motion package observations")?{
+                b.charge(1,0)?;
+                let selection=&observation["originalMotion"];
+                if !matches!(selection["kind"].as_str(),Some("video-region"|"animation-channel"|"native-json")){continue;}
+                let root=operative::field(selection,"sourceRoot")?;
+                let work=operative::field(observation,"sourceWork")?;
+                let root_matches=observation["sourceRoots"].as_array().is_some_and(|roots|roots.iter().any(|id|id==root));
+                if !root_matches{return Err("E_EVIDENCE: learned Motion selectors cannot add a new evidence root".into());}
+                Digest::from_str(root)?;
+                let Some(groups)=row["groups"].as_array()else{return Err("E_EVIDENCE: actual prepared Motion source groups".into());};
+                b.charge(u64::try_from(groups.len())?,0)?;
+                if !groups.iter().any(|entry|entry==work){
+                    return Err("E_PERMISSION: claimed Motion observation work has no matching actual acquisition cohort".into());
+                }
+                let tuple=roots.entry(root.to_owned()).or_default();
+                if tuple.insert(work.to_owned()){
+                    retained=retained.checked_add(u64::try_from(work.len())?.saturating_mul(2).saturating_add(384))
+                        .filter(|n|*n<=b.limits.memory_bytes/16).ok_or("E_RESOURCE_EXHAUSTED: exact Motion original roster")?;
+                }
+            }
+        }
+    }
+    Ok(roots)
+}
+
 fn is_character_metric_reference(reference:&Value,derivative:&str)->Result<bool>{
     match reference.get("use").and_then(Value::as_str){
         Some("character-metric") if derivative=="K01"=>Ok(true),
@@ -343,7 +384,7 @@ impl NativeSession{
                         "resource":handle,"descriptor":descriptor,
                         "evidence":[source["sha256"]],"canonicalAssetId":source["canonicalAssetId"],
                         "provenance":source["provenance"],"claimsCanonicalTruth":false});
-                    for key in ["groups","memoryRights"]{if let Some(value)=source.get(key){asset[key]=value.clone();}}
+                    for key in ["groups","memoryRights","clockEvidence"]{if let Some(value)=source.get(key){asset[key]=value.clone();}}
                     asset
                 };
                 if !check_reused_original(media.get(&asset_name),&asset,b)?{
@@ -456,6 +497,72 @@ impl NativeSession{
         if count==0{return Err("E_INTEGRITY: missing retained Character metric original ports".into());}
         Ok(())
     }
+    /// Only the K06 deterministic fitter receives this original-resource
+    /// projection; the topology proposal and optimizer consumed ordinary
+    /// signed preparation records, never an embedded full source video.
+    fn motion_fit_evidence(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let evidence=&state["evidence"];
+        let mut selected=actual_motion_source_roots(evidence,b)?;
+        if selected.is_empty(){return Ok(evidence.clone());}
+        let media=state["mediaAssets"].as_object().ok_or("E_INTEGRITY: actual immutable Motion source media catalog")?;
+        let mut companions=BTreeMap::<String,BTreeSet<String>>::new();
+        for asset in media.values(){
+            b.charge(1,0)?;
+            let Some(root)=asset["descriptor"]["sha256"].as_str()else{continue;};
+            let Some(works)=selected.get(root)else{continue;};
+            let Some(clock)=asset.get("clockEvidence")else{continue;};
+            let companion=operative::field(clock,"root")?;
+            Digest::from_str(companion)?;
+            if companion==root||clock["sha256"]!=companion{return Err("E_EVIDENCE: exact separate original Ugoira timing resource".into());}
+            let covered=companions.entry(companion.to_owned()).or_default();
+            covered.extend(works.iter().cloned());
+        }
+        for (root,works) in companions{selected.entry(root).or_default().extend(works);}
+        let source_size=crate::native_program::value_bytes(evidence,b.limits.memory_bytes,0)?;
+        let _copy=self.reserve_external(source_size)?;
+        let mut result=evidence.as_array().ok_or("E_INTEGRITY: actual original Motion fitting evidence")?.clone();
+        let mut cumulative=0u64;let mut held=Vec::new();
+        for (root,works) in selected{
+            let mut candidates=media.iter().filter(|(_,asset)|asset["descriptor"]["sha256"].as_str()==Some(root.as_str()));
+            let (name,asset)=candidates.next().ok_or("E_EVIDENCE: actual requested Motion original is absent from the source corpus")?;
+            if candidates.next().is_some(){return Err("E_AMBIGUOUS: one Motion original byte root binds multiple active source resource pins".into());}
+            let current=scoped(&asset["resource"],configuration)?;
+            let mut query=current.clone();query["id"]=current["object"].clone();query["operation"]=json!("resourceInfo");
+            let info=self.query_metered_retained(&query,b,cancel.clone(),"export")?;
+            let descriptor=&asset["descriptor"];
+            if info["info"]["sha256"]!=descriptor["sha256"]||info["info"]["size"]!=descriptor["size"]||
+                info["info"]["mime"]!=descriptor["mime"]||info["info"]["chunks"]!=descriptor["chunks"]{
+                return Err("E_STALE: original Motion evidence changed after the earlier ordinary preparation".into());
+            }
+            for work in &works{
+                let mut covered=false;
+                for row in evidence.as_array().ok_or("E_INTEGRITY: actual Motion source work roster")?{
+                    b.charge(1,0)?;
+                    if row["groups"].as_array().is_some_and(|groups|groups.iter().any(|v|v==work.as_str()))
+                        &&row["provenance"]["nativeAcquisition"]["sources"].as_array().is_some_and(|roots|roots.iter().any(|v|v==root.as_str())){
+                        covered=true;break;
+                    }
+                }
+                if !covered{return Err("E_EVIDENCE: selected Motion original and actual source work never co-occurred in the acquired corpus".into());}
+            }
+            let mut row=json!({"root":root,"sha256":descriptor["sha256"],"mime":descriptor["mime"],"bytes":descriptor["size"],
+                "source":current,"groups":works,"provenance":asset["provenance"],"sharedCorpusOriginalPort":true,
+                "native":{"nativeResource":{"name":name,"descriptor":descriptor,"source":current},"observations":[],
+                    "claimsCanonicalTruth":false},"epistemic":"uninterpreted-authorized-original-motion-source"});
+            if let Some(value)=asset.get("clockEvidence"){row["native"]["clockEvidence"]=value.clone();}
+            if let Some(value)=asset.get("memoryRights"){row["memoryRights"]=value.clone();}
+            let bytes=crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?;
+            cumulative=cumulative.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/8)
+                .ok_or("E_RESOURCE_EXHAUSTED: compact native Motion original descriptors")?;
+            held.push(self.reserve_external(bytes.checked_add(1024).ok_or("E_LIMIT: retained original Motion source port")?)?);
+            if let Some(index)=result.iter().position(|other|other["root"]==row["root"]){
+                if result[index]["sharedCorpusOriginalPort"]!=true{return Err("E_CONFLICT: prepared/acquired Motion value aliases an original byte root".into());}
+                result[index]=row;
+            }else{result.push(row);}
+        }
+        Ok(Value::Array(result))
+    }
+
     fn corpus_enrollment(&self,profile:&Value,operation:&str,b:&mut Budget<'_>)->Result<(String,Value)>{
         let entry=&profile["payload"]["data"]["nativeAcquisitionOperations"][operation];
         let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_UNAVAILABLE: actual owned topology-acquisition export")?;
@@ -680,9 +787,14 @@ impl NativeSession{
             }
             "fitting"=>{
                 self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;
+                let actual_evidence=if derivative=="K06"{self.motion_fit_evidence(configuration,state,b,&cancel)?}else{state["evidence"].clone()};
+                let _source=if derivative=="K06"{
+                    let passed=crate::native_program::value_bytes(&actual_evidence,b.limits.memory_bytes,0)?;
+                    Some(self.reserve_external(passed.checked_mul(3).ok_or("E_LIMIT: exact Motion fitting evidence residency")?)?)
+                }else{None};
                 let mut fit=json!({"request":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],
-                    "objective":request["constructionObjective"],"seed":request["seed"],"evidence":state["evidence"],"reconstructionOperation":request["reconstructionOperation"]},
-                    "sourceEvidence":state["evidence"]});
+                    "objective":request["constructionObjective"],"seed":request["seed"],"evidence":actual_evidence,"reconstructionOperation":request["reconstructionOperation"]},
+                    "sourceEvidence":actual_evidence});
                 self.creator_fit(configuration,&mut fit,b,&cancel)?;
                 if !state["characterMetricExclusion"].is_null()&&fit["phase"]=="assembly"&&
                     fit["fitting"]["fittedKnowledge"].as_object().is_none_or(|fits|!fits.values().any(|candidate|candidate["kind"]=="measured-metric-reconstruction")){
@@ -690,6 +802,7 @@ impl NativeSession{
                     fit["pending"]=json!({"reason":"registered Character originals did not construct a unique supported metric reconstruction",
                         "uncertainty":fit["fitting"]["uncertainty"]});
                 }
+                if derivative=="K06"{state["evidence"]=actual_evidence;}
                 state["fitting"]=fit["fitting"].clone();state["fittingReceipt"]=fit["fittingReceipt"].clone();
                 state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
             }
@@ -701,6 +814,19 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn prepared_motion_may_select_a_resource_but_cannot_invent_its_work_or_root(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&c);
+        let root=Digest::domain(b"motion-fixture",b"actual-video").to_string();
+        let mut evidence=json!([{"root":"prepared-row","groups":["actual-capture-work"],
+            "native":{"reconstructionEvidence":{"schema":"asterion.native-reconstruction-evidence/1","derivative":"K06",
+                "observations":[{"sourceWork":"actual-capture-work","sourceRoots":[root],
+                    "originalMotion":{"kind":"video-region","sourceRoot":root}}]}}}]);
+        let picked=actual_motion_source_roots(&evidence,&mut b).unwrap();
+        assert_eq!(picked.get(&root).unwrap(),&BTreeSet::from(["actual-capture-work".to_owned()]));
+        evidence[0]["native"]["reconstructionEvidence"]["observations"][0]["sourceWork"]=json!("fabricated-other-capture");
+        assert!(actual_motion_source_roots(&evidence,&mut b).is_err());
+    }
     #[test]fn selected_character_metric_inputs_never_overlap_ordinary_acquisition_evidence(){
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);

@@ -51,9 +51,9 @@ def motion_source_functions(namespace,plan,operations):
         Require(Q("gt",Len(G(V("value"),"/frames")),C(0)),V("value"),"actual-original-Ugoira-frame-clock"))
     define("clock",["row","source","pin"],L([("clock",G(V("source"),"/native/clockEvidence",None))],
         Require(Q("eq",G(V("pin"),"/schedule",None),C(None)),
-            T(Q("eq",V("clock"),C(None)),Require(
-                Q("eq",Q("in",G(V("source"),"/mime"),C(["application/zip","application/x-ugoira"])),C(False)),
-                C(None),"Ugoira-needs-its-actual-original-companion-clock"),companion),
+            # With no external companion, the native archive decoder itself
+            # requires the actual embedded byte-authored frame schedule.
+            T(Q("eq",V("clock"),C(None)),C(None),companion),
             "learned-schedule-values-cannot-replace-an-original-clock")))
     raw=G(V("read"),"/bytes")
     original=L([("descriptor",G(V("source"),"/native/nativeResource/descriptor")),
