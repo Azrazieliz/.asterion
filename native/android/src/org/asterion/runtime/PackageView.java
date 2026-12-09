@@ -702,7 +702,9 @@ public final class PackageView extends View implements AutoCloseable {
             if(!"staged".equals(staged.optString("status"))||staged.optBoolean("published")||!staged.has("candidateRevision"))
                 throw new IOException("No exact unpublished scene revision is ready.");
             post(()->{if(closed)return;new AlertDialog.Builder(getContext()).setTitle("Save editable scene")
-                .setMessage("Save this scene and its GLB to the current Asterion file.")
+                .setMessage(staged.optBoolean("nativeOnly")?
+                    "Save the editable scene and its measured material to this Asterion file. No GLB will be created.":
+                    "Save this scene and its GLB to the current Asterion file.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Save to this file",(dialog,which)->worker.execute(()->{try{
                     JSONObject commit=new JSONObject(request.toString()).put("operation","commit")
                         .put("candidateRevision",staged.getString("candidateRevision")).put("publicationGrant",true);

@@ -1,0 +1,98 @@
+"""Future fresh-session acceptance for owner-confirmed native optical closure."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+
+import pytest
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import Budget, OwnedFault
+from asterion.owned.independent_package import IndependentPackageReader, Limits
+from asterion.store import Fault
+
+
+def test_future_measured_native_absorption_owner_save_reopens_without_glb_or_source_session():
+    location = os.environ.get("ASTERION_WP04_MEASURED_NATIVE_E03_SAVE_CASE")
+    if not location:
+        raise OwnedFault("unacquired_acceptance_case", "Enroll signed E03 and independent fit/held-out transmission originals.")
+    case = json.loads(Path(location).read_text(encoding="utf-8"))
+    assert case["schema"] == "asterion.wp04.measured-native-e03-save-case/1"
+    assert {"product_execution", "independent_evaluation", "private_fixture_construction"} <= set(case["phaseGrants"])
+    assert 0 < case["viewport"][0] * case["viewport"][1] <= 512 * 512
+    library = NativeLibrary(case["nativeLibrary"])
+    budget = Budget(**case["observationBudget"])
+    opened = case["openOptions"]
+    source = Path(case["source"])
+    assert 0 < source.stat().st_size <= case["maximumClosureBytes"]
+
+    def get(session, identity):
+        result = session.request({"method": "nativeQuery", "operation": "get", "kind": "objects", "id": identity})
+        assert result["complete"]
+        return result["records"]
+
+    def observe(session, object_id, revision):
+        scene = session.request({"method": "sceneDescribe", "object": object_id})
+        assert scene["measuredNativeVolumePreview"]["directionalShadow"]["attenuateCameraBackground"] is True
+        # This production API actually renders the selected owned object. The
+        # same authorized capture-facing view is compared after the old cache,
+        # original-source grants and writable package session have all gone.
+        view = {**case["captureFacingView"], "object": object_id, "revision": revision}
+        image = session.frame(*case["viewport"], view)
+        return scene["measuredNativeVolumePreview"], sha256(image).hexdigest()
+
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"], prefix="private-native-optical-save-") as stage:
+        private = Path(stage) / "measured.asterion"
+        shutil.copyfile(source, private)
+        current = case["revision"]
+        with library.open(private, **{**opened, "revision": current}) as session:
+            for request in case["approvedClipRequests"]:
+                session.request(request)
+            produced = session.request({"method": "derivativeAction", "operation": "invoke", "action": "produce",
+                                        "object": case["ordinaryMeasuredE03Card"], "inputs": case["nativeActionInputs"]})
+            offer = produced["nativeSceneSaveOffer"]
+            assert offer == {"object": produced["outputs"][0]["object"], "namespace": case["namespace"],
+                             "revision": current, "nativeOnly": True}
+            assert produced["artifacts"] == []
+            retained, = get(session, produced["construction"])
+            expected = observe(session, offer["object"], current)
+            req = {"method": "nativeSaveE03Scene", "object": offer["object"], "namespace": offer["namespace"],
+                   "expected": current}
+            prepared = session.request({**req, "operation": "prepare"})
+            ids, candidate = prepared["savedScene"], prepared["candidateRevision"]
+            assert prepared["nativeOnly"] is True and prepared["published"] is False and prepared["status"] == "staged"
+            assert set(ids) == {"object", "construction", "catalogue"} and len(set(ids.values())) == 3
+            assert candidate != current and not get(session, ids["construction"])
+            with pytest.raises(Fault, match="explicit owner grant"):
+                session.request({**req, "operation": "commit", "candidateRevision": candidate})
+            with pytest.raises(Fault, match="exact privately staged scene revision"):
+                session.request({**req, "operation": "commit", "candidateRevision": current, "publicationGrant": True})
+            assert session.request({"method": "capabilities"})["revision"] == current
+            done = session.request({**req, "operation": "commit", "candidateRevision": candidate, "publicationGrant": True})
+            assert done["published"] is True and done["revision"] == candidate and done["savedScene"] == ids
+
+        without_originals = {key: value for key, value in opened.items()
+                             if key not in {"signingKeyFile", "dependencies"}}
+        without_originals.update(edit=False, compute=False, revision=candidate)
+        with private.open("rb") as stream, IndependentPackageReader(
+                stream, budget, revision=candidate, trusted_keys=without_originals["trustedKeys"],
+                revoked_keys=without_originals.get("revokedKeys", ()),
+                minimum_epoch=without_originals.get("minimumEpochs", {}),
+                limits=Limits(read_bytes=case["maximumClosureBytes"], closure_bytes=case["maximumClosureBytes"])) as signed:
+            assert signed.report()["authority"] == "authorized-for-observation" and signed.closure()["complete"]
+            for object_id in ids.values():
+                with signed.semantic_record("objects", object_id) as actual:
+                    assert actual is not None
+        with library.open(private, **without_originals) as reopened:
+            construction, = get(reopened, ids["construction"])
+            assert construction["payload"]["asset"] == retained["payload"]["asset"]
+            assert construction["payload"]["measuredNativeAbsorption"] == retained["payload"]["measuredNativeAbsorption"]
+            assert construction["payload"]["nativeSaveVerification"]["state"] == "reopened-native-structure"
+            result, = get(reopened, ids["object"])
+            assert result["type"] == "media:mesh" and result["payload"]["conventionalExportAvailable"] is False
+            assert "exports" not in result["payload"] and "resource" not in result["payload"]
+            assert observe(reopened, ids["object"], candidate) == expected
+            with pytest.raises(Fault, match="no declared export format"):
+                reopened.request({"method": "nativeExport", "object": ids["object"], "format": "glb"})

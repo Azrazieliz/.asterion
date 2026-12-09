@@ -1103,7 +1103,10 @@ async function operationOutputs(result, box, owner, expanded) {
       try {
         const staged = await rpc("nativeSaveE03Scene", { ...source, operation: "prepare" });
         if (staged.status !== "staged" || !staged.candidateRevision || staged.published) throw new Error("The file did not return an exact unpublished scene revision.");
-        saveBox.replaceChildren(el("p", "Save this scene and its GLB to the current Asterion file.", "caption"),
+        const message = staged.nativeOnly === true
+          ? "Save the editable scene and its measured material to this Asterion file. No GLB will be created."
+          : "Save this scene and its GLB to the current Asterion file.";
+        saveBox.replaceChildren(el("p", message, "caption"),
           button("Save to this file", async confirmation => {
             confirmation.disabled = true;
             try {

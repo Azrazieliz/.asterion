@@ -1,6 +1,7 @@
 //! Explicit owner-only publication of an actual locally retained E03 scene.
 //! The same native staging and append writer build both candidate and commit;
 //! conventional GLB bytes are streamed from the verified, live artifact.
+//! A measured native optical scene survives independently, with no invented GLB.
 use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 const PAGE:u64=1<<20;
@@ -16,6 +17,40 @@ fn record(owner:&str,id:&str,kind:&str,payload:Value)->Value{
 }
 
 impl NativeSession{
+    /// Recognition is narrowed to this actual signed producer and the matching
+    /// retained original observation. A general "unavailable" export flag
+    /// cannot authorize publication of an arbitrary generated record.
+    fn measured_native_e03<'a>(&'a self,id:&str,result:&Value)->Result<(&'a Value,&'a Value)>{
+        self.retained_output_right(id,result,"local")?;
+        self.retained_output_right(id,result,"share")?;
+        let old=operative::field(result,"construction")?;
+        let construction=self.generated.get(old).ok_or("E_REFERENT: actual measured E03 construction")?;
+        let payload=&construction["payload"];let asset=&payload["asset"];let proof=&payload["measuredNativeAbsorption"];
+        let producer=operative::field(payload,"surfaceProducer")?;
+        self.retained_output_right(old,payload,"local")?;
+        self.retained_output_right(old,payload,"share")?;
+        if !producer.strip_prefix("produce/measured-transparent-material/").is_some_and(|label|!label.is_empty())||
+            !self.source.reader.manifest().manifest.exports.contains_key(producer)||
+            construction["type"]!="owned:E03-construction"||asset["lengthUnit"]!="m"||
+            asset["components"].as_array().is_none_or(Vec::is_empty)||
+            result["consumption"]!=payload["consumption"]||
+            result["outputRights"]["originRevision"]!=self.source.revision()||
+            payload["outputRights"]["originRevision"]!=self.source.revision()||
+            result["conventionalExportAvailable"]!=false||result.get("resource").is_some()||
+            result.get("exports").is_some()||payload["conventionalExport"]["state"]!="unavailable"||
+            payload["conventionalExport"]["reason"]!="not-claimed-for-variable-world-chord-length"||
+            proof["schema"]!="asterion.observed-native-homogeneous-absorption/1"||
+            proof!=&asset["extras"]["asterionMeasuredAbsorption"]||
+            proof["heldoutUsedForFitting"]!=false||proof["exactGeometryPathUsedByRenderer"]!=true||
+            proof["fitOriginals"].as_array().is_none_or(|v|v.len()<2)||
+            proof["heldoutOriginals"].as_array().is_none_or(Vec::is_empty)||
+            result["nativeOpticalInspection"]["lighting"]!=proof["renderLighting"]||
+            result["nativeOpticalInspection"]["measuredShell"]!=proof["component"]{
+            return Err("E_EVIDENCE: exact independently observed native E03 absorption construction is required".into());
+        }
+        Ok((payload,asset))
+    }
+
     pub(super) fn native_scene_save_offer(&self,result:&Value)->Option<Value>{
         if !self.edit||self.signing.is_none()||self.output_only||
             self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(3))||
@@ -24,7 +59,15 @@ impl NativeSession{
         let id=outputs[0]["object"].as_str()?;
         let item=self.generated.get(id)?;
         let body=&item["payload"];
-        if item["type"]!="media:mesh"||body["consumption"]!=json!([]){return None;}
+        if item["type"]!="media:mesh"{return None;}
+        if body["conventionalExportAvailable"]==false{
+            self.measured_native_e03(id,body).ok()?;
+            let cancel=AtomicBool::new(false);
+            self.check_output_retention(&body["consumption"],"local",&cancel).ok()?;
+            self.check_output_retention(&body["consumption"],"share",&cancel).ok()?;
+            return Some(json!({"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"nativeOnly":true}));
+        }
+        if body["consumption"]!=json!([]){return None;}
         self.retained_output_right(id,body,"local").ok()?;
         self.retained_output_right(id,body,"export").ok()?;
         let resource=body["resource"].as_str()?;
@@ -114,6 +157,9 @@ impl NativeSession{
         let output_id=operative::field(q,"object")?;
         let output=self.generated.get(output_id).ok_or("E_REFERENT: select an actual current E03 production")?;
         let result=&output["payload"];
+        if output["type"]=="media:mesh"&&result["conventionalExportAvailable"]==false{
+            return self.save_measured_native_e03(output_id,&expected,operation,q,b,cancel);
+        }
         if output["type"]!="media:mesh"||result["consumption"]!=json!([]){
             return Err("E_SCOPE: this Save can publish only a local source-owned editable geometry production".into());
         }
@@ -176,7 +222,89 @@ impl NativeSession{
         let catalogue=record(&namespace,&catalogue_id,"owned:E03-editable-scene-reference",json!({
             "title":result["title"],"construction":construction_id,"producer":producer,"representation":"editable-metric-scene",
             "sourceProduction":origin}));
-        let origin_id=old_resource.to_owned();
+        let rows=[record(&namespace,&output_id_new,"media:mesh",saved_mesh),
+            record(&namespace,&construction_id,"owned:E03-construction",saved_native),resource,catalogue];
+        let ids=json!({"object":output_id_new,"construction":construction_id,"catalogue":catalogue_id,"resource":resource_id});
+        self.stage_local_e03_scene(q,&expected,operation,&namespace,ids,rows,Some(json!({"actualResource":old_resource,"savedResource":resource_id})),
+            None,admission,projected,b,cancel)
+    }
+
+    fn save_measured_native_e03(&mut self,id:&str,expected:&str,operation:&str,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let source=&self.generated.get(id).ok_or("E_REFERENT: actual measured native result")?["payload"];
+        let (payload,asset)=self.measured_native_e03(id,source)?;
+        self.check_output_retention(&source["consumption"],"local",&cancel)?;
+        self.check_output_retention(&source["consumption"],"share",&cancel)?;
+        let size=[source,payload].iter().try_fold(0u64,|held,value|->Result<u64>{
+            held.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
+                .ok_or_else(||"E_LIMIT: measured native E03 save records".into())
+        })?;
+        let admission=size.checked_mul(5).and_then(|n|n.checked_add(65536)).filter(|n|*n<=b.limits.memory_bytes/2)
+            .ok_or("E_RESOURCE_EXHAUSTED: actual measured native scene and publication workspace")?;
+        let projected=self.reserve_external(admission)?;
+        b.charge(admission.div_ceil(16)+1,0)?;
+        // The selectable result is a projection of this same scene. Persist no
+        // independent editable-looking payload that deviates from the proof.
+        if asset.as_object().is_none_or(|fields|fields.iter().any(|(name,value)|source.get(name)!=Some(value))){
+            return Err("E_INTEGRITY: exact native selectable mesh and measured construction differ".into());
+        }
+        // Re-prepare the exact native representation without using a transient,
+        // foreign or unrecorded texture source. A material whose surrounding
+        // geometry needs such a dependency is not silently saved broken.
+        let mut render=crate::scene_asset::RenderBudget::default();
+        let room=self.available_memory()?.min(b.limits.memory_bytes.saturating_sub(admission))/2;
+        let room=room.min(render.decoded_bytes as u64);
+        if room<65536{return Err("E_RESOURCE_EXHAUSTED: measured native scene preparation workspace".into());}
+        {
+            let _render=self.reserve_external(room)?;
+            render.decoded_bytes=usize::try_from(room)?;
+            render.fragment_work=render.fragment_work.min(b.limits.work.saturating_sub(b.work));
+            let work=std::cell::Cell::new(0u64);
+            let native=crate::scene_asset::NativeAsset::from_mesh_resources_observed(asset,json!({}),&render,
+                &|_,_,_|Err("E_DEPENDENCY: measured native-only Save must retain all actual media in its own construction".into()),
+                &cancel,&work);
+            b.charge(work.get(),0)?;
+            let native=native?;
+            if native.resident_bytes()? > room||native.describe().get("measuredNativeVolumePreview").is_none(){
+                return Err("E_EVIDENCE: cannot reopen measured native material in the saved editable representation".into());
+            }
+        }
+        let owner=self.source.reader.manifest().manifest.namespace;
+        let namespace=owner.to_string();
+        let output_id=save_id(owner,id,"result").to_string();
+        let construction_id=save_id(owner,id,"construction").to_string();
+        let catalogue_id=save_id(owner,id,"catalogue").to_string();
+        let producer=operative::field(payload,"surfaceProducer")?;
+        let original=operative::field(source,"construction")?;
+        let mut revisions=BTreeSet::new();
+        for receipt in source["consumption"].as_array().ok_or("E_EVIDENCE: saved native optical consumption receipts")?{
+            b.charge(1,0)?;
+            revisions.insert((operative::field(receipt,"namespace")?,operative::field(receipt,"revision")?));
+        }
+        let origin=json!({"namespace":namespace,"revision":expected,"producer":producer,"object":id,
+            "construction":original,"conventionalExportAvailable":false,"consumedRevisions":revisions});
+        let mut saved_mesh=source.clone();
+        let mut saved_native=payload.clone();
+        for item in [&mut saved_mesh,&mut saved_native]{
+            let object=item.as_object_mut().ok_or("E_TYPE: saved measured native E03 scene")?;
+            object.remove("consumption");object.remove("outputRights");
+            object.insert("sourceProduction".into(),origin.clone());
+        }
+        saved_mesh["construction"]=json!(construction_id);
+        saved_native["nativeSaveVerification"]=json!({"schema":"asterion.e03-native-saved-optical-closure/1",
+            "state":"reopened-native-structure","mechanism":"isolated-resource-free-native-mesh-readback"});
+        let catalogue=record(&namespace,&catalogue_id,"owned:E03-editable-scene-reference",json!({
+            "title":source["title"],"construction":construction_id,"producer":producer,
+            "representation":"native-inspectable-metric-scene","conventionalExportAvailable":false,"sourceProduction":origin}));
+        let rows=[record(&namespace,&output_id,"media:mesh",saved_mesh),
+            record(&namespace,&construction_id,"owned:E03-construction",saved_native),catalogue];
+        let ids=json!({"object":output_id,"construction":construction_id,"catalogue":catalogue_id});
+        self.stage_local_e03_scene(q,expected,operation,&namespace,ids,rows,None,Some(id),admission,projected,b,cancel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_local_e03_scene(&mut self,q:&Value,expected:&str,operation:&str,namespace:&str,ids:Value,
+        rows:impl IntoIterator<Item=Value>,media:Option<Value>,native_only:Option<&str>,admission:u64,
+        projected:memory::Reservation,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let baseline_budget=b.limits.memory_bytes.checked_sub(admission).filter(|n|*n>=65536)
             .ok_or("E_RESOURCE_EXHAUSTED: staged baseline and owned scene outputs")?;
         let before=b.with_memory_cap(baseline_budget,|b|self.snapshot_source_bounded(&self.source,None,b))?;
@@ -187,32 +315,36 @@ impl NativeSession{
         let mut candidate=before.clone();
         let objects=candidate["objects"].as_object_mut().ok_or("E_TYPE: current E03 profile objects")?;
         let mut affected=BTreeSet::new();
-        for item in [record(&namespace,&output_id_new,"media:mesh",saved_mesh),
-            record(&namespace,&construction_id,"owned:E03-construction",saved_native),resource,catalogue]{
+        for item in rows{
             let id=operative::field(&item,"id")?.to_owned();
             if self.generated.contains_key(&id)||self.source.record("objects",&id,b)?.is_some()||objects.insert(id.clone(),item).is_some(){
                 return Err("E_CONFLICT: saved geometry identity already exists; inspect the current head before reattempting".into());
             }
             affected.insert(id);
         }
-        candidate["retainedE03Media"]=json!({"actualResource":origin_id,"savedResource":resource_id});
+        if let Some(media)=media{candidate["retainedE03Media"]=media;}
         let required=before["mandatoryReconciliation"].as_array().into_iter().flatten().map(|value|
             value.as_str().map(str::to_owned).ok_or("E_TYPE: signed E03 reconciliation operation")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
         // Private staging takes its own exact reservation for these same
         // two trees and the native writer, without double-counting copies.
         drop(projected);drop(reserved);
-        let protected=self.validate_staged_behavior(&before,&candidate,&affected,&required,b,cancel)?;
+        let protected=self.validate_staged_behavior(&before,&candidate,&affected,&required,b,cancel.clone())?;
         candidate["stagedBehaviorAdmission"]=protected;
         let candidate_revision=candidate["stagedBehaviorAdmission"]["candidate"].clone();
-        let ids=json!({"object":output_id_new,"construction":construction_id,"catalogue":catalogue_id,"resource":resource_id});
+        if let Some(id)=native_only{
+            let result=&self.generated.get(id).ok_or("E_REFERENT: measured native Save source retired before decision")?["payload"];
+            self.check_output_retention(&result["consumption"],"local",&cancel)?;
+            self.check_output_retention(&result["consumption"],"share",&cancel)?;
+        }
         if operation=="prepare"{
-            let result=json!({"status":"staged","namespace":namespace,"revision":expected,"candidateRevision":candidate_revision,
+            let mut result=json!({"status":"staged","namespace":namespace,"revision":expected,"candidateRevision":candidate_revision,
                 "savedScene":ids,"published":false});
+            if native_only.is_some(){result["nativeOnly"]=json!(true);}
             b.output(&result)?;return Ok(result);
         }
         if q["candidateRevision"]!=candidate_revision{return Err("E_CONFLICT: confirm the exact privately staged scene revision before publishing".into());}
         drop(before);
-        let mut result=self.publish(&candidate,&expected,b)?;
+        let mut result=self.publish(&candidate,expected,b)?;
         result["savedScene"]=ids;result["candidateRevision"]=candidate_revision;
         Ok(result)
     }
