@@ -296,9 +296,8 @@ def _discover_registered_material(value, actual, authorized, budget, registratio
             reserved_media.add(independent["mediaSha256"])
             available.append(admission)
         for admission in available:
-            raw_pin=admission[3]["capture"]
-            calibration_pin=admission[3]["calibration"]
-            if any(pin["evidenceRoot"] in reserved_roots or pin["mediaSha256"] in reserved_media for pin in (raw_pin,calibration_pin)):
+            if any(pin["evidenceRoot"] in reserved_roots or pin["mediaSha256"] in reserved_media
+                   for role,pin in admission[3].items() if role!="heldOut"):
                 raise OwnedFault("invalid_registered_material_roster","Held-out color is also used as another chart's construction evidence")
             name=admission[0]["chartId"]
             if name in inferred_tiles:

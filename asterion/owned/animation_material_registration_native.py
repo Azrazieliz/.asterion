@@ -346,11 +346,16 @@ def enroll_lattice_backing(calibration, actual, authorized, *, maximum_bytes, ma
 def calibrated_paint_pins(calibration, actual, authorized, evaluation_pins):
     """Resolve the separate conditioning, evaluation and geometric authorities."""
     witness=calibration.get("native",{}).get("inferredMaterialViewCalibration")
+    version=witness.get("schema") if isinstance(witness,dict) else None
+    discovered=version=="asterion.native-inferred-material-view-calibration/2"
+    fields={"schema","derivative","partition","observationKind","captureOriginal","heldOutOriginal",
+        "artworkSha256","chartId","region","originalOccluder","captureRect","sourceRect","heldOutRect",
+        "channels","maximumTapContrast","maximumHeldOutDifference","minimumCoverage"}
+    fields|={"registrationOriginal","registrationRect","registrationPolicy"} if discovered else {"landmarks"}
     if (calibration.get("mime")!="application/asterion-native+json" or not isinstance(witness,dict)
-            or set(witness)!={"schema","derivative","partition","observationKind","captureOriginal","heldOutOriginal",
-                "artworkSha256","chartId","region","originalOccluder","captureRect","sourceRect","heldOutRect",
-                "landmarks","channels","maximumTapContrast","maximumHeldOutDifference","minimumCoverage"}
-            or witness["schema"]!="asterion.native-inferred-material-view-calibration/1" or witness["derivative"]!="E04"
+            or set(witness)!=fields
+            or version not in ("asterion.native-inferred-material-view-calibration/1",
+                               "asterion.native-inferred-material-view-calibration/2") or witness["derivative"]!="E04"
             or witness["partition"]!="protected-independent" or witness["observationKind"]!="separately-observed-isolated-srgb-views"
             or not _digest(witness["artworkSha256"]) or any(not _rect(witness[k]) for k in ("captureRect","sourceRect","heldOutRect"))
             or witness["heldOutRect"][2:]!=witness["sourceRect"][2:]
@@ -375,10 +380,18 @@ def calibrated_paint_pins(calibration, actual, authorized, evaluation_pins):
     capture,capture_pin=admit("captureOriginal")
     check,check_pin=admit("heldOutOriginal")
     calibration_pin=_pin(calibration)
-    if (len({capture_pin["evidenceRoot"],check_pin["evidenceRoot"],calibration_pin["evidenceRoot"]})!=3
-            or len({capture_pin["mediaSha256"],check_pin["mediaSha256"],calibration_pin["mediaSha256"],witness["artworkSha256"]})!=4):
-        _fail("Calibration, color holdout, active artwork and construction capture must not alias")
-    return witness,capture,check,{"capture":capture_pin,"heldOut":check_pin,"calibration":calibration_pin}
+    pins={"capture":capture_pin,"heldOut":check_pin,"calibration":calibration_pin}
+    registration=None
+    if discovered:
+        from .animation_view_registration import validate_discovery
+        if not _rect(witness["registrationRect"]) or witness["registrationRect"][2:]!=witness["sourceRect"][2:]:
+            _fail("The registration original must provide a directly measured target-coordinate layer crop")
+        validate_discovery(witness["registrationPolicy"])
+        registration,pins["registration"]=admit("registrationOriginal")
+    if (len({p["evidenceRoot"] for p in pins.values()})!=len(pins)
+            or len({witness["artworkSha256"],*(p["mediaSha256"] for p in pins.values())})!=len(pins)+1):
+        _fail("Calibration, color holdout, active artwork and construction captures must not alias")
+    return witness,capture,check,pins,registration
 
 
 def _premultiplied(byte,channels):
@@ -410,15 +423,27 @@ def _filtered_paint(pixels,p,crop,channels,contrast):
 
 
 def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_samples,budget):
-    witness,capture,check,pins=admission
+    witness,capture,check,pins,registration=admission
     sx,sy,sw,sh=witness["sourceRect"]; cx,cy,cw,ch=witness["captureRect"]; hx,hy,hw,hh=witness["heldOutRect"]
     channels=witness["channels"]; plane=sw*sh; count=plane*(channels+1)
     if count>maximum_samples:
         _fail("Inferred material chart exceeds its complete support and sample budget")
-    transform,lattice=_projective_capture_sampler(witness,witness["captureRect"],witness["sourceRect"],budget,fractional=True)
     pixels,retained=_read_capture(capture,maximum_bytes,maximum_pixels,budget)
     output=0
     try:
+        if registration is None:
+            transform,lattice=_projective_capture_sampler(witness,witness["captureRect"],witness["sourceRect"],budget,fractional=True)
+        else:
+            from .animation_view_registration import auto_register_views
+            reference,reference_bytes=_read_capture(registration,maximum_bytes,maximum_pixels,budget)
+            try:
+                transform,lattice=auto_register_views(reference,witness["registrationRect"],pixels,
+                    witness["captureRect"],witness["sourceRect"],witness["registrationPolicy"],budget)
+            finally:
+                del reference
+                budget.release(reference_bytes)
+        # Reopen holdout only after correspondence selection is irrevocably
+        # complete, so its colors never affect matching or fit selection.
         targets,holdout_bytes=_read_capture(check,maximum_bytes,maximum_pixels,budget)
         retained+=holdout_bytes
         if cy+ch>pixels.shape[0] or cx+cw>pixels.shape[1] or hy+hh>targets.shape[0] or hx+hw>targets.shape[1]:
@@ -428,10 +453,14 @@ def infer_material_paint(admission, *, maximum_bytes, maximum_pixels, maximum_sa
         values=[0.]* (plane*channels)
         support=[False]*plane
         matched=0;worst=0.
+        per_sample=64+len(lattice.get("supportedHull",()))
         for y in range(sh):
-            budget.charge(work=64*sw)
+            budget.charge(work=per_sample*sw)
             for x in range(sw):
-                inferred=_filtered_paint(pixels,transform((sx+x,sy+y)),witness["captureRect"],channels,witness["maximumTapContrast"])
+                projected=transform((sx+x,sy+y))
+                if projected is None:
+                    continue
+                inferred=_filtered_paint(pixels,projected,witness["captureRect"],channels,witness["maximumTapContrast"])
                 reference=_premultiplied(targets[hy+y,hx+x],channels)
                 if inferred is None or reference is None or inferred[3]<=0. or reference[3]<=0.:
                     continue

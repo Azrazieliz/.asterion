@@ -323,3 +323,79 @@ class PlanarRegisteredMaterialRoster(unittest.TestCase):
                 animation_window_policy(self.profile,(2,3,4),1,actual=self.records,authorized=auth,
                     budget=budget,registrations={})
             assert budget.reservations==45*40
+
+    def test_unregistered_original_views_discover_geometry_before_color_holdout(self):
+        from hashlib import sha256
+        from pathlib import Path
+        import struct
+        from tempfile import TemporaryDirectory
+        import zlib
+
+        from asterion.owned.contracts import Budget
+
+        def png(rows):
+            def chunk(name,body):
+                return struct.pack(">I",len(body))+name+body+struct.pack(">I",zlib.crc32(name+body))
+            lines=b"".join(b"\0"+bytes(v for color in row for v in color) for row in rows)
+            return (b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",len(rows[0]),len(rows),8,6,0,0,0))+
+                    chunk(b"IDAT",zlib.compress(lines))+chunk(b"IEND",b""))
+
+        width=48;height=48
+        def distinctive(x,y):
+            seed=sha256(bytes((x,y))).digest()
+            return (*seed[:3],255)
+        surface=[[distinctive(x,y) for x in range(width)] for y in range(height)]
+        surface[24][24]=(200,170,120,255)
+        raw=[[(0,0,0,0)]*(width+10) for _ in range(height+9)]
+        for y in range(height):
+            raw[y+5][7:7+width]=surface[y]
+        color_check=[list(row) for row in surface]
+        color_check[24][24]=(0,0,0,255)
+
+        with TemporaryDirectory() as path:
+            def original(name,rows):
+                source=Path(path)/(name+".png")
+                content=png(rows)
+                source.write_bytes(content)
+                digest=sha256(content).hexdigest()
+                self.records[name]={"root":name,"mime":"image/png","sha256":digest,"bytes":len(content),
+                                    "source":{"revision":"exact-capture-revision"},"path":str(source)}
+                return {"evidenceRoot":name,"mediaSha256":digest,"revision":"exact-capture-revision"}
+            calibration={"schema":"asterion.native-inferred-material-view-calibration/2","derivative":"E04",
+                "partition":"protected-independent","observationKind":"separately-observed-isolated-srgb-views",
+                "captureOriginal":original("raw",raw),"heldOutOriginal":original("color-validation",color_check),
+                "registrationOriginal":original("registration-original",surface),
+                "artworkSha256":self.target,"chartId":"view-inferred-rear","region":"rear","originalOccluder":"mask",
+                "captureRect":[7,5,width,height],"sourceRect":[0,0,width,height],"heldOutRect":[0,0,width,height],
+                "registrationRect":[0,0,width,height],"channels":4,"maximumTapContrast":0.4,
+                "maximumHeldOutDifference":0.025,"minimumCoverage":0.12,
+                "registrationPolicy":{"geometry":"projective","maximumFeatures":64,"maximumHypotheses":48,
+                    "maximumDescriptorDistance":0.25,"descriptorRatio":0.75,"maximumPixelResidual":0.125,
+                    "minimumFitInliers":12,"minimumCheckInliers":4,"minimumHullFraction":0.15}}
+            self.records["measurements"]={"root":"measurements","mime":"application/asterion-native+json",
+                **self.record("f",{"inferredMaterialViewCalibration":calibration})}
+            auth=["raw","color-validation","registration-original","measurements","eval"]
+            self.profile["registeredMaterialRoster"].update(schema="asterion.native-registered-material-roster/3",
+                maximumOriginalBytes=32_768,maximumCapturePixels=4096,maximumInferredViewSamples=width*height*5)
+            def enroll():
+                cache={}
+                budget=Budget(1<<24,1<<28,1<<20)
+                policy=animation_window_policy(self.profile,(2,height,width),1,actual=self.records,authorized=auth,
+                    budget=budget,registrations=cache)
+                pin_material_charts(policy,self.records,auth,registrations=cache)
+                return policy["registeredInferredPaint"]["tiles"][0],budget
+            tile,budget=enroll()
+            model=tile["sourceTransform"]
+            x,y=20,20
+            u,v=model["matrix"]
+            c=model["denominator"]; d=c[0]*x+c[1]*y+c[2]
+            assert ((u[0]*x+u[1]*y+model["offset"][0])/d,(v[0]*x+v[1]*y+model["offset"][1])/d)==(27.,25.)
+            assert model["fitInliers"]>=12 and model["reservedInliers"]>=4
+            assert tile["support"][y*width+x] and not tile["support"][24*width+24]
+            assert not tile["support"][0]
+            assert budget.reservations==width*height*5*40
+            # A source cannot begin as a registration input and later be
+            # presented as the independent color acceptance reference.
+            calibration["heldOutOriginal"]=calibration["registrationOriginal"]
+            with self.assertRaises(OwnedFault):
+                enroll()

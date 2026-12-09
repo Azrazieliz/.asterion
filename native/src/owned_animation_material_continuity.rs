@@ -29,7 +29,7 @@ impl Limits{
         }else{None};
         let inferred_paint=value.get("inferredMaterialViewPins").is_some();
         if inferred_paint&&(value["schema"]!="asterion.native-revealed-material-continuity-policy/11"
-            ||value["inferredMaterialViewPins"].as_array().is_none_or(|v|v.is_empty()||v.len()>3072)){
+            ||value["inferredMaterialViewPins"].as_array().is_none_or(|v|v.is_empty()||v.len()>4096)){
             return Err("E_SCOPE: signed independent inferred-paint views".into());
         }
         let fields=value.as_object().map(|v|v.len()-usize::from(backing_consensus.is_some())-usize::from(inferred_paint));
