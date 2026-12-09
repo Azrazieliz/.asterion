@@ -452,12 +452,27 @@ enum MovingReaction{
     Slip{per_newton:[Range;2],columns:[Vec<Range>;2],velocities:[Range;2],regime:&'static str},
     Stick([Vec<Range>;2]),
 }
-fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,cartesian_face_weights:Option<[Range;3]>,
+fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,seat:Option<&finite_load::Seat<'_>>,
     program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingReaction>>{
+    let fixed_world_normal=seat.and_then(|value|value.fixed_world_normal_direction);
+    let law_direction=model.frame.cartesian_face.and_then(|face|face.fixed_normal_direction());
+    if fixed_world_normal!=law_direction{return Ok(None);}
     let mut basis=[[exact(0.);3];3];
-    for (i,row) in model.frame.basis.iter().enumerate(){for (j,e) in row.iter().enumerate(){
-        basis[i][j]=evaluate(e,state,program,b,c)?;
-    }}
+    for (i,row) in model.frame.basis.iter().enumerate(){
+        if i==2{
+            if let Some(direction)=fixed_world_normal{
+                // The collision proof has independently established exact
+                // face orthogonality and directed orientation from original
+                // coefficients. Use that same metric unit normal, not a
+                // decorrelated interval of the source AST normalization.
+                let norm=super::interval::sqrt_range(direction.into_iter().fold(exact(0.),|sum,v|sum.add(exact(v).square())),b,c)?;
+                if !norm.defined||norm.low<=0.{return Ok(None);}
+                basis[2]=direction.map(|v|exact(v).div(norm));
+                continue;
+            }
+        }
+        for (j,e) in row.iter().enumerate(){basis[i][j]=evaluate(e,state,program,b,c)?;}
+    }
     let dot=|a:[Range;3],z:[Range;3]|a.into_iter().zip(z).fold(exact(0.),|value,(x,y)|value.add(x.mul(y)));
     for i in 0..3{for j in 0..=i{
         b.charge(32,c)?;
@@ -473,7 +488,7 @@ fn moving_coulomb_chart(model:&MovingTangent<'_>,state:&State<'_>,n:usize,cartes
     b.reserve(bytes(n,2*std::mem::size_of::<Range>())?)?;
     let mut columns=[vec![exact(0.);n],vec![exact(0.);n]];
     if let Some(face)=model.frame.cartesian_face{
-        let Some(weights)=cartesian_face_weights else{return Ok(None);};
+        let Some(weights)=seat.and_then(|value|value.cartesian_face_weights) else{return Ok(None);};
         let Some((speeds,directions))=face.continuous(weights,state,n,program,b,c)?else{return Ok(None);};
         velocities=speeds;
         b.release(bytes(n,2*std::mem::size_of::<Range>())?);
@@ -718,7 +733,7 @@ impl Problem<'_,'_>{
             if let Some(moving)=&law.moving_tangent{
                 let active_rigid=law.compliance==0.&&(self.active.contains(&i)||nonlinear_rigid.contains_key(&i));
                 if (!active_rigid&&zero(loads[i]))||moving.frame.coefficient==0.{continue;}
-                let Some(observation)=moving_coulomb_chart(moving,&state,n,seat.and_then(|s|s.cartesian_face_weights),program,b,c)?else{
+                let Some(observation)=moving_coulomb_chart(moving,&state,n,seat,program,b,c)?else{
                     return Ok(Local::early(Status::Unknown,gaps));
                 };
                 match observation{
@@ -1178,6 +1193,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                         finite_cells.push(json!({"constraint":law.id,"actualTriangles":seat.pair,
                             "sourceParameter":seat.range,"kind":seat.kind,
                             "actualReopenedFaceMaterialWeights":seat.cartesian_face_weights.map(|row|row.map(|v|[v.low,v.high])),
+                            "actualFixedWorldNormalDirection":seat.fixed_world_normal_direction,
                             "uniformNormalCovectorAxis":seat.covector_axis,
                             "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"centerOfPressureIdentified":false,

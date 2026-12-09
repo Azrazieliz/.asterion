@@ -7,7 +7,16 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_mechanics_timed_projection.rs"]mod timed_projection;
 
 use super::deformable_surface::terminal_friction;
-struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool}
+struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool,
+    material_normal_gap:Option<super::cartesian_face_slide::FixedNormalGap<'a>>}
+impl Constraint<'_>{
+    fn actual_gap(&self,state:expression::State<'_>,velocity_scale:f64,gradient:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
+        ->Result<(f64,Vec<(usize,f64)>)>{
+        if let Some(row)=&self.material_normal_gap{return row.evaluate(state,velocity_scale,gradient,program,b,c);}
+        if gradient{expression::position_gradient(&self.source["expression"],state,velocity_scale,program,b,c)}
+        else{Ok((expression::scalar(&self.source["expression"],state,program,b,c)?,Vec::new()))}
+    }
+}
 #[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool,friction:Option<super::friction::Residual>}
 struct Projection{coordinates:Vec<f64>,velocity:Vec<f64>,velocity_change:Vec<f64>,multipliers:Vec<f64>,friction:Vec<[f64;2]>,impulses:Vec<f64>,residuals:Vec<Residual>,trace:Vec<f64>,converged:bool}
 impl Projection{
@@ -125,7 +134,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         for(index,constraint)in constraints.iter().enumerate(){b.charge(1,c)?;let value=real(&source[index])?;
             if !constraint.projection_active{continue;}
             if constraint.unilateral&&value<0.{return Err("E_TYPE: negative actual unilateral warm multiplier".into());}multipliers[index]=value;
-            if value!=0.{let(_,gradient)=expression::position_gradient(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
+            if value!=0.{let(_,gradient)=constraint.actual_gap(expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,true,program,b,c)?;
                 let(_,direction)=metric.direction(&gradient,b,c)?;update(&mut coordinates,&mut velocity,&mut impulses,&gradient,&direction,value,b)?;
                 let held=sparse_bytes(&gradient)?.checked_add(sparse_bytes(&direction)?).ok_or("E_LIMIT: warm projection scratch")?;drop(gradient);drop(direction);b.release(held);}
         }
@@ -149,7 +158,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         if let Some(stage)=journal.as_mut(){*stage.remaining-=1;}
         for(index,constraint)in constraints.iter().enumerate(){
             if !constraint.projection_active{b.charge(1,c)?;continue;}
-            let(value,gradient)=expression::position_gradient(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
+            let(value,gradient)=constraint.actual_gap(expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,true,program,b,c)?;
             let(weight,direction)=metric.direction(&gradient,b,c)?;let denominator=weight+constraint.alpha;let desired=-value-constraint.alpha*multipliers[index];
             if !denominator.is_finite()||!desired.is_finite(){return Err("E_NUMERIC: actual compliant projection denominator or residual".into());}
             // A finite immovable violated equation is a real unclosed
@@ -177,7 +186,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             if !constraint.projection_active{
                 b.charge(1,c)?;residuals.push(Residual{value:0.,compliant:0.,scaled:0.,satisfied:false,friction:None});continue;
             }
-            let value=expression::scalar(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},program,b,c)?;
+            let value=constraint.actual_gap(expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,false,program,b,c)?.0;
             let compliant=value+constraint.alpha*multipliers[index];let residual=if constraint.unilateral&&multipliers[index]==0.{compliant.min(0.).abs()}else{compliant.abs()};let scaled=residual/constraint.scale;
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
             let tangent=super::optional(constraint.source,"friction")
@@ -346,15 +355,24 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         }else{declared};
         let scale=real(&constraint["residualScale"])?;let alpha=compliance/(dt*dt);
         if compliance<0.||scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual compliance and residual units".into());}
+        let mut material_normal_gap=None;
         if let Some(law)=super::optional(constraint,"friction"){
             super::friction::admit_incremental_transport(constraint,law,&inputs["collisionGeometry"],program,b,c)?;
+            if let Some(feature)=super::cartesian_face_slide::Feature::read(law)?{
+                if feature.fixed_normal_direction().is_some(){
+                    if !verify_continuous||finite.is_none()||declared!=0.||compliance!=0.{
+                        return Err("E_SCOPE: moving fixed-normal face law needs a hard signed original continuously verified window".into());
+                    }
+                    material_normal_gap=feature.prepare_normal_gap(program,b,c)?;
+                }
+            }
             terminal_friction::admits(constraint,inputs,program,b,c)?;
             if terminal_friction::uses(constraint)&&!verify_continuous{
                 return Err("E_SCOPE: measured terminal Coulomb cannot execute as an unverified periodic trial".into());
             }
         }
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral,
-            projection_active:finite.unwrap_or(true),finite_window:finite.is_some()});
+            projection_active:finite.unwrap_or(true),material_normal_gap,finite_window:finite.is_some()});
     }
     if timed.as_ref().is_some_and(|windows|windows.keys().any(|id|!identities.contains(id))){
         return Err("E_SCOPE: timed XPBD clock references no actual source constraint".into());

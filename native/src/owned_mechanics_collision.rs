@@ -1039,6 +1039,19 @@ fn invariant_normal_covector_axes(a:&Triangle,z:&Triangle,source:&[Value],weight
     }}
     Ok(axes)
 }
+/// Compile the already source-bound original focal/face contact for
+/// numerical XPBD. Retained collision/force certificates reopen the full
+/// original pair independently and do not trust this compact projection.
+pub(super) fn prepare_fixed_normal_gap<'a>(point:[&'a Value;3],body:[[&'a Value;3];3],direction:[f64;3],
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<super::cartesian_face_slide::FixedNormalGap<'a>>>{
+    let gap=b.with_live_scope(|b|{
+        let Some(source)=correlated_narrow::Source::read_bound_positions([point,point,point,body[0],body[1],body[2]],
+            size(&program["maximumExpressionDepth"])?,b,c)?else{return Ok(None);};
+        source.prepare_fixed_normal_gap(direction,b,c)
+    })?;
+    if let Some(row)=&gap{b.reserve(row.held()?)?;}
+    Ok(gap)
+}
 struct FixedObliquePatch<'a>{projection_axis:usize,separation_terms:Vec<&'a Value>}
 fn fixed_oblique_patch<'a>(ids:[usize;6],source:&'a [Value],weights:[[f64;3];2],maximum_depth:usize,
     b:&mut Budget,c:&AtomicBool)->Result<Option<FixedObliquePatch<'a>>>{
@@ -1372,6 +1385,7 @@ pub(super) use anchored_edge_contact::{fixed_friction_frame,fixed_oriented_norma
 pub(super) const FINITE_EDGE_CROSS_KIND:&str="exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector";
 pub(super) const FINITE_EDGE_COULOMB_KIND:&str="exact-coulomb-crossed-sliding-edges-with-uniform-material-translation";
 pub(super) const FINITE_CLOCK_FOCAL_KIND:&str="exact-vertex-on-open-face-reduced-over-retained-source-clock";
+pub(super) const FINITE_OBLIQUE_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-moving-fixed-normal-material-face";
 pub(super) const FINITE_CARTESIAN_FACE_SLIDE_KIND:&str="exact-sliding-vertex-on-moving-cartesian-material-face";
 pub(super) const FINITE_CLOCK_PATCH_KIND:&str="exact-nested-moving-face-patch-with-uniform-material-virtual-work";
 pub(super) const FINITE_CLOCK_CLIPPED_PATCH_KIND:&str="exact-clipped-moving-face-patch-with-uniform-material-virtual-work";
@@ -1941,15 +1955,15 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                     force_policy["requireFiniteLoadSupportWindows"]==true&&coordinates<=size(&force_policy["maximumCoordinates"])?{
                                     if let (Some(cell),Some(Some(model)))=(relative_cell.as_ref(),paired_source.as_ref()){
                                         if let (Some(margins),Some(row))=(cell.vertex_on_open_face_support(side,vertex,b,c)?,
-                                            cell.sliding_cartesian_barycentric(side,vertex,chart.axis,chart.sign,b,c)?){
+                                            cell.sliding_fixed_normal_barycentric(side,vertex,chart.axis,chart.sign,b,c)?){
                                             let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
                                             let state=interval::State{coordinate:&coordinate,velocity:&velocity,
                                                 time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
-                                            let observed=b.with_live_scope(|b|model.cartesian_focal(side,vertex,chart.axis,chart.sign,
+                                            let observed=b.with_live_scope(|b|model.fixed_normal_focal(side,vertex,chart,
                                                 coordinates,&state,program,b,c))?;
                                             if let Some(gradient)=observed{
                                                 b.reserve(bytes(gradient.capacity(),std::mem::size_of::<Range>())?
-                                                    .checked_add(bytes(gradient.len(),128)?).ok_or("E_LIMIT: actual moving Cartesian face normal covector")?)?;
+                                                    .checked_add(bytes(gradient.len(),128)?).ok_or("E_LIMIT: actual moving fixed-normal face covector")?)?;
                                                 focal_normal_gradient=Some(gradient);
                                                 focal_source_margins=Some(margins);
                                                 cartesian_face_weights=Some(row.map(|v|[v.low,v.high]));
@@ -2383,7 +2397,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 let proof=if let Some((_,_,clipped))=articulated_patch{
                     if clipped.is_some(){FINITE_CLOCK_CLIPPED_PATCH_KIND}else{FINITE_CLOCK_PATCH_KIND}
                 }
-                    else if cartesian_face_weights.is_some(){FINITE_CARTESIAN_FACE_SLIDE_KIND}
+                    else if cartesian_face_weights.is_some(){
+                        if law.moving_cartesian_face.is_some_and(|v|v.direction.is_some()){FINITE_OBLIQUE_FACE_SLIDE_KIND}
+                        else{FINITE_CARTESIAN_FACE_SLIDE_KIND}
+                    }
                     else if focal_normal_gradient.is_some(){FINITE_CLOCK_FOCAL_KIND}
                     else if interior_contact.is_some(){"exact-vertex-on-open-face"}
                     else if let Some(normal)=sliding_load{if normal.coulomb{FINITE_EDGE_COULOMB_KIND}else{FINITE_EDGE_CROSS_KIND}}
@@ -2406,6 +2423,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     "focalNormalGradientBounds":focal_normal_gradient.as_ref().map(|column|
                         column.iter().map(|v|[v.low,v.high]).collect::<Vec<_>>()),
                     "actualSlidingFaceMaterialWeights":cartesian_face_weights,
+                    "actualFixedWorldNormalDirection":cartesian_face_weights.and_then(|_|law.moving_cartesian_face.and_then(|v|v.direction)),
                     "uniformNormalCovectorAxis":sliding_load_axis.or(cell_sliding_patch_axis),
                     "uniformNormalCovectorWorld":sliding_load_normal,
                     "uniformMaterialTranslationForTangents":sliding_load.is_some_and(|normal|normal.coulomb),
@@ -2532,6 +2550,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "vertexCorner":vertex,
                 "exactFaceBarycentric":cartesian_face_weights.is_none().then_some(weights),
                 "actualSlidingFaceMaterialWeights":cartesian_face_weights,"admittedConstraint":admitted_constraint,
+                "actualFixedWorldNormalDirection":cartesian_face_weights.and_then(|_|law.and_then(|p|p.moving_cartesian_face).and_then(|v|v.direction)),
                 "actualSourceClockFocalCoincidence":focal_source_margins.is_some(),
                 "opposingCornerPositivePlaneMargins":focal_source_margins.map(|margins|margins.map(|v|[v.low,v.high])),
                 "scope":"zero-thickness directed open-surface clearance and exact signed focal incidence",
@@ -2739,7 +2758,7 @@ pub(super) fn contact_windows<'a>(policy:&'a Value,inputs:&Value,b:&mut Budget,c
     }
     Ok(windows)
 }
-fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],automatic_boundary:bool,allow_edge:bool,b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
+fn admitted_pairs<'a>(program:&Value,policy:&Value,inputs:&'a Value,triangles:&[Value],automatic_boundary:bool,allow_edge:bool,b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeMap<(usize,usize),Vec<TimedLaw<'a>>>>{
     let mut admitted=std::collections::BTreeMap::<(usize,usize),Vec<TimedLaw<'a>>>::new();
     if policy["allowBoundSurfaceContact"]!=true{
         if !policy["contactLawWindows"].is_null(){return Err("E_SCOPE: timed boundary contact windows need signed bound-contact admission".into());}
@@ -2804,8 +2823,11 @@ fn admitted_pairs<'a>(policy:&Value,inputs:&'a Value,triangles:&[Value],automati
             edge
         });
         let moving_cartesian_face=super::cartesian_face_slide::chart(&constraint["friction"])?;
-        if moving_cartesian_face.is_some()&&declared_window.is_none(){
-            return Err("E_SCOPE: moving Cartesian material face needs its signed physical support clock".into());
+        if moving_cartesian_face.is_some(){
+            if declared_window.is_none(){
+                return Err("E_SCOPE: moving fixed-normal material face needs its signed physical support clock".into());
+            }
+            super::friction::admit_incremental_transport(constraint,&constraint["friction"],&inputs["collisionGeometry"],program,b,c)?;
         }
         let law=BoundaryLaw{moving_cartesian_face,id:identity,vertex_anchors,anchor_rows,sliding_normal,moving_edge_event,
             ordered_second_face:(!signed_fixed_cross&&moving_edge_event.is_none()&&(declared_window.is_some()||automatic_boundary)).then_some(if first<second{1}else{0}),
@@ -2919,11 +2941,20 @@ pub(super) fn articulated_patch_receipt_matches_cell(seat:&Value,cell:&Value,pai
     }
     Ok(true)
 }
-pub(super) fn sliding_cartesian_face_receipt_matches_cell(seat:&Value,cell:&Value,pair:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&Value,pair:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
     b.charge(24,c)?;
     let focal=&cell["movingVertexFaceContact"];
     let point=&focal["vertexTriangle"];let face=&focal["faceTriangle"];
-    if seat["kind"]!=FINITE_CARTESIAN_FACE_SLIDE_KIND||seat["actualSourceClockFocalCoincidence"]!=true||
+    let direction=&seat["actualFixedWorldNormalDirection"];
+    let kind=seat["kind"].as_str();
+    if kind==Some(FINITE_OBLIQUE_FACE_SLIDE_KIND){
+        let Some(row)=direction.as_array().filter(|v|v.len()==3)else{return Ok(false);};
+        if [real(&row[0])?,real(&row[1])?,real(&row[2])?]==[0.;3]{return Ok(false);}
+    }
+    if !matches!(kind,Some(FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND))||
+        (kind==Some(FINITE_CARTESIAN_FACE_SLIDE_KIND)&&!direction.is_null())||
+        direction!=&focal["actualFixedWorldNormalDirection"]||
+        seat["actualSourceClockFocalCoincidence"]!=true||
         focal["actualSourceClockFocalCoincidence"]!=true||focal["admittedConstraint"]!=seat["constraint"]||
         !focal["exactFaceBarycentric"].is_null()||size(&focal["vertexCorner"])? >=3||point==face||
         [point,face].into_iter().any(|v|v!=&pair["triangles"][0]&&v!=&pair["triangles"][1])||
@@ -2945,7 +2976,7 @@ pub(super) fn sliding_cartesian_face_receipt_matches_cell(seat:&Value,cell:&Valu
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
     matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
-        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND)
+        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
     ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
@@ -2963,7 +2994,7 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
             let valid_covector=match kind{
                 FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
                 FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
-                FINITE_CARTESIAN_FACE_SLIDE_KIND=>sliding_cartesian_face_receipt_matches_cell(finite,cell,pair,b,c)?,
+                FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
                 FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,
                 "exact-oblique-open-patch-with-uniform-normal-covector"=>size(&finite["obliquePressureProjectionAxis"])?<=2,
                 _=>size(&finite["prescribedRotationReferenceProjectionAxis"])?<=2,
@@ -3119,7 +3150,7 @@ fn verify_with_footprints(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,f
         let end=interval::rational_clock_key(super::cycle::rational(&inputs["clock"]["end"])?);
         start.defined&&end.defined&&start.low==time&&start.high==time&&end.low==time+path.dt&&end.high==end.low
     }else{false};
-    let admitted=admitted_pairs(policy,inputs,triangle_source,automatic_boundary,super::edge_impact_binding::authorized(program),b,c)?;
+    let admitted=admitted_pairs(program,policy,inputs,triangle_source,automatic_boundary,super::edge_impact_binding::authorized(program),b,c)?;
     let footprints=footprints.map(|record|super::wet_topology::footprints::collision_cells(record,source,&bounded,b,c)).transpose()?;
     let collars=joined_collar_policy(policy,b,c)?;
     let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;

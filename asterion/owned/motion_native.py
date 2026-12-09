@@ -55,6 +55,10 @@ def mechanical_schema(limits):
     ]}
     anchor=object_schema({"component":label,"triangle":integer_,
         "barycentric":arr({**nonnegative,"maximum":1},3,3)})
+    fixed_face_frame=object_schema({"schema":{"const":"asterion.native-moving-fixed-normal-face-material-coulomb/1"},
+        "transport":{"const":"reopen-actual-support-material-point"},"id":label,
+        "worldNormalDirection":arr(number,3,3),"parameterEvidence":arr(label,limits["evidence"],1)})
+    fixed_face_frame["properties"]["worldTangentReferenceAxis"]={"enum":[0,1,2]}
     friction_frame={"oneOf":[label,
         object_schema({"schema":{"const":"asterion.native-material-virtual-work-frame/1"},
             "transport":{"const":"differentiate-signed-material-coordinates"},"id":label}),
@@ -63,7 +67,8 @@ def mechanical_schema(limits):
         object_schema({"schema":{"const":"asterion.native-moving-cartesian-face-material-coulomb/1"},
             "transport":{"const":"reopen-actual-support-material-point"},"id":label,
             "worldNormalAxis":{"enum":[0,1,2]},"worldNormalSign":{"enum":[-1,1]},
-            "parameterEvidence":arr(label,limits["evidence"],1)})]}
+            "parameterEvidence":arr(label,limits["evidence"],1)}),
+        fixed_face_frame]}
     friction=object_schema({"basis":{"const":"orthonormal-material-displacement"},"unit":label,"frame":friction_frame,
         "basisRoots":arr(arr(node,3,3),2,2),"normalRoots":arr(node,3,3),"displacementRoots":arr(node,3,3),"normalOffsetRoot":node,
         "coefficient":nonnegative,"compliance":nonnegative,"residualScale":positive,"multiplierScale":positive,

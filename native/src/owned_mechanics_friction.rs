@@ -63,14 +63,16 @@ fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Bu
 }
 
 pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geometry:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
-    if super::cartesian_face_slide::uses(source){
-        if program["frictionSolve"]["allowMovingCartesianFaceTransport"]!=true||program["warmStart"]==true||
+    if let Some(chart)=super::cartesian_face_slide::chart(source)?{
+        let allowed=if chart.direction.is_some(){program["frictionSolve"]["allowMovingFixedNormalFaceTransport"]==true}
+            else{program["frictionSolve"]["allowMovingCartesianFaceTransport"]==true};
+        if !allowed||program["warmStart"]==true||
             program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]!=true||
             !independently_admits_boundary(constraint,geometry,b,c)?{
-            return Err("E_SCOPE: changing finite Cartesian body point requires signed support clocks and no warm-started tangent state".into());
+            return Err("E_SCOPE: changing finite fixed-normal body point requires signed support clocks and no warm-started tangent state".into());
         }
-        let feature=super::cartesian_face_slide::Feature::read(source)?;
-        if feature.is_none(){return Err("E_BINDING: actual signed moving body-face transport".into());}
+        let feature=super::cartesian_face_slide::Feature::read(source)?.ok_or("E_BINDING: actual signed moving body-face transport")?;
+        feature.admit_fixed_tangents(source,b,c)?;
         return Ok(());
     }
     if !uses_incremental_transport(source){return Ok(());}
@@ -180,14 +182,16 @@ pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64
     if pivot<=0.||pivot>=1.||iterations==0||tolerance<=0.{return Err("E_TYPE: actual friction solve admission and numerical policy".into());}
     let mut next=[0.;2];
     if radius>0.&&norm(right)>0.{
-        let unconstrained=match solve_disk_linear_system(matrix,right,0.,pivot)?{
-            Some(value)=>Some(value),
-            None if matrix[1]==0.&&matrix[0]>0.&&matrix[2]==0.&&right[1]==0.=>Some([right[0]/matrix[0],0.]),
-            None if matrix[1]==0.&&matrix[2]>0.&&matrix[0]==0.&&right[0]==0.=>Some([0.,right[1]/matrix[2]]),
-            None=>None,
-        };
-        if let Some(unconstrained)=unconstrained{
-            if unconstrained.iter().all(|v|v.is_finite())&&norm(unconstrained)<=radius{next=unconstrained;}
+        // For an uncoupled single active tangent component the exact
+        // linear objective's disk solution is a scalar clamp, including
+        // at saturation. A shifted 2x2 search would leave a binary64
+        // creep residual and unnecessarily move a constant-slip path.
+        if matrix[1]==0.&&matrix[0]>0.&&right[1]==0.{
+            next[0]=(right[0]/matrix[0]).clamp(-radius,radius);
+        }else if matrix[1]==0.&&matrix[2]>0.&&right[0]==0.{
+            next[1]=(right[1]/matrix[2]).clamp(-radius,radius);
+        }else if let Some(unconstrained)=solve_disk_linear_system(matrix,right,0.,pivot)?{
+            if norm(unconstrained)<=radius{next=unconstrained;}
         }
         if next==[0.;2]{
             let mut high=norm(right)/radius;if !high.is_finite()||high<=0.{return Err("E_NUMERIC: representable actual friction cone shift".into());}let mut upper=None;

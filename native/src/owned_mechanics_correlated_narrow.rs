@@ -19,13 +19,22 @@ pub(super) struct Source<'a>{
 impl<'a> Source<'a>{
     pub(super) fn read(ids:[usize;VERTICES],original:&'a [Value],maximum_depth:usize,
         b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let mut positions=[[&Value::Null;3];VERTICES];
+        for (row,id) in ids.into_iter().enumerate(){
+            let position=original[id]["position"].as_array().filter(|v|v.len()==3)
+                .ok_or("E_BINDING: actual 3D narrow-phase source vertex")?;
+            positions[row]=[&position[0],&position[1],&position[2]];
+        }
+        Self::read_bound_positions(positions,maximum_depth,b,c)
+    }
+
+    pub(super) fn read_bound_positions(positions:[[&'a Value;3];VERTICES],maximum_depth:usize,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
         let source=b.with_live_scope(|b|{
             let mut constant=[[0.;3];VERTICES];let mut terms=Vec::new();
-            for (row,id) in ids.into_iter().enumerate(){
-                let position=original[id]["position"].as_array().filter(|v|v.len()==3)
-                    .ok_or("E_BINDING: actual 3D narrow-phase source vertex")?;
+            for (row,position) in positions.into_iter().enumerate(){
                 for axis in 0..3{
-                    if !plane_terms(&position[axis],1.,row,axis,0,maximum_depth,&mut constant,&mut terms,b,c)?{
+                    if !plane_terms(position[axis],1.,row,axis,0,maximum_depth,&mut constant,&mut terms,b,c)?{
                         return Ok(None);
                     }
                 }
@@ -40,6 +49,37 @@ impl<'a> Source<'a>{
             b.reserve(super::super::bytes(value.terms.capacity(),size_of::<(&Value,Values,u64)>())?)?;
         }
         Ok(source)
+    }
+
+    /// Source-reduced normal projection for the discrete solver only.
+    /// Eliminate jointly tangent source terms before numerical evaluation
+    /// so a tangential correction cannot leave a spurious normal gap.
+    /// The independent retained-path certification below still uses the
+    /// original triangles, exact dyadic projection, and directed clocks.
+    pub(super) fn prepare_fixed_normal_gap(&self,direction:[f64;3],b:&mut Budget,c:&AtomicBool)
+        ->Result<Option<super::super::cartesian_face_slide::FixedNormalGap<'a>>>{
+        use crate::native_geometry::exact_affine_enclosure;
+        let doubled=[direction[0],direction[1],direction[2],-direction[0],-direction[1],-direction[2]];
+        let projection=|p:Values,a:usize,z:usize,b:&mut Budget|
+            exact_affine_enclosure(&doubled,&[p[a][0],p[a][1],p[a][2],p[z][0],p[z][1],p[z][2]],0.,b,c);
+        for points in std::iter::once(&self.constant).chain(self.terms.iter().map(|(_,points,_)|points)){
+            b.charge(16,c)?;
+            if projection(*points,4,3,b)?!=[0.,0.]||projection(*points,5,3,b)?!=[0.,0.]{
+                return Err("E_BINDING: actual support face is not in its signed fixed world-normal family".into());
+            }
+        }
+        let [base,high]=projection(self.constant,0,3,b)?;
+        if base!=high{return Ok(None);}
+        let norm=libm::hypot(libm::hypot(direction[0],direction[1]),direction[2]);
+        if !norm.is_finite()||norm<=0.{return Ok(None);}
+        b.reserve(super::super::bytes(self.terms.len(),size_of::<(&Value,f64)>())?)?;
+        let mut terms=Vec::new();terms.try_reserve_exact(self.terms.len())?;
+        for (term,points,_) in &self.terms{
+            let [lo,hi]=projection(*points,0,3,b)?;
+            if lo!=hi{return Ok(None);}
+            if lo!=0.{terms.push((*term,lo));}
+        }
+        Ok(Some(super::super::cartesian_face_slide::FixedNormalGap{base,norm,terms}))
     }
 
     /// The exact signed barycentric points can coincide throughout the
@@ -129,26 +169,41 @@ impl<'a> Source<'a>{
         Ok(None)
     }
 
-    /// The supporting face uses one exact world-normal coordinate in
-    /// every source state. On the actual retained clock the focal corner
-    /// shares only that coordinate, not a fictitious fixed material point.
-    pub(super) fn cartesian_focal(&self,side:usize,vertex:usize,axis:usize,sign:f64,coordinates:usize,
+    /// Each original support edge is orthogonal to the signed fixed
+    /// world direction in every independent source basis (not just on
+    /// the clock). This establishes the actual unit normal once the
+    /// finite support chart proves its positive orientation. The focal
+    /// motion may change its in-plane material coordinates freely.
+    pub(super) fn fixed_normal_focal(&self,side:usize,vertex:usize,chart:super::super::cartesian_face_slide::Chart,coordinates:usize,
         state:&interval::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
         use crate::native_geometry::exact_affine_enclosure;
-        let side0=side*3;
-        let face=(1-side)*3;
-        let point=side0+vertex;
-        let flat=|p:Values|p[face][axis]==p[face+1][axis]&&p[face][axis]==p[face+2][axis];
-        if !flat(self.constant)||self.terms.iter().any(|(_,p,_)|!flat(*p)){return Ok(None);}
-        let n=self.terms.len().checked_add(2).ok_or("E_LIMIT: exact moving focal sheet basis")?;
+        let face=(1-side)*3;let point=side*3+vertex;
+        let direction=chart.direction.unwrap_or_else(||std::array::from_fn(|i|if i==chart.axis{chart.sign}else{0.}));
+        // Exact affine accumulation multiplies original source doubles,
+        // avoiding a rounded Cartesian subtraction followed by projection.
+        let doubled=[direction[0],direction[1],direction[2],-direction[0],-direction[1],-direction[2]];
+        let projected=|p:Values,a:usize,z:usize,b:&mut Budget|
+            exact_affine_enclosure(&doubled,&[p[a][0],p[a][1],p[a][2],p[z][0],p[z][1],p[z][2]],0.,b,c);
+        let flat=|p:Values,b:&mut Budget|->Result<bool>{
+            b.charge(8,c)?;
+            if chart.direction.is_none(){let k=chart.axis;return Ok(p[face][k]==p[face+1][k]&&p[face][k]==p[face+2][k]);}
+            Ok(projected(p,face+1,face,b)?==[0.,0.]&&projected(p,face+2,face,b)?==[0.,0.])
+        };
+        if !flat(self.constant,b)?{return Ok(None);}
+        let norm=if chart.direction.is_some(){
+            interval::sqrt_range(direction.into_iter().fold(Range::exact(0.),|sum,v|sum.add(Range::exact(v).square())),b,c)?
+        }else{Range::exact(1.)};
+        if !norm.defined||norm.low<=0.{return Ok(None);}
+        let n=self.terms.len().checked_add(6).ok_or("E_LIMIT: exact moving focal sheet basis")?;
         b.reserve(super::super::bytes(n,16)?.checked_add(super::super::bytes(coordinates,std::mem::size_of::<Range>())?)
             .ok_or("E_LIMIT: exact focal sheet and native covector storage")?)?;
-        let mut k=vec![1.,-1.];let mut v=vec![self.constant[point][axis],self.constant[face][axis]];
-        k.try_reserve_exact(n-2)?;v.try_reserve_exact(n-2)?;
+        let mut k=doubled.to_vec();let mut v=self.constant[point].into_iter().chain(self.constant[face]).collect::<Vec<_>>();
+        k.try_reserve_exact(n-6)?;v.try_reserve_exact(n-6)?;
         let mut gradient=vec![Range::exact(0.);coordinates];
         for (term,basis,_) in &self.terms{
             b.charge(24,c)?;
-            let [lo,hi]=exact_affine_enclosure(&[1.,-1.],&[basis[point][axis],basis[face][axis]],0.,b,c)?;
+            if !flat(*basis,b)?{return Ok(None);}
+            let [lo,hi]=projected(*basis,point,face,b)?;
             if lo==0.&&hi==0.{continue;}
             let value=interval::evaluate(term,state,program,b,c)?;
             if !value.defined||value.low!=value.high{return Ok(None);}
@@ -156,7 +211,7 @@ impl<'a> Source<'a>{
                 if lo!=hi{return Ok(None);}
                 k.push(lo);v.push(value.low);
             }
-            let coefficient=Range::interval(lo,hi).mul(Range::exact(sign));
+            let coefficient=Range::interval(lo,hi).div(norm);
             for (i,component) in gradient.iter_mut().enumerate(){
                 b.charge(6,c)?;
                 let (_,partial)=interval::evaluate_with_coordinate_partial(term,state,i,program,b,c)?;
@@ -418,7 +473,7 @@ impl Cell{
         Ok(Some(([0.,bound.high],minimum)))
     }
 
-    pub(super) fn sliding_cartesian_barycentric(&self,side:usize,vertex:usize,axis:usize,sign:f64,b:&mut Budget,c:&AtomicBool)
+    pub(super) fn sliding_fixed_normal_barycentric(&self,side:usize,vertex:usize,axis:usize,sign:f64,b:&mut Budget,c:&AtomicBool)
         ->Result<Option<[Range;3]>>{
         b.charge(96,c)?;
         let face=(1-side)*3;let point=side*3+vertex;
