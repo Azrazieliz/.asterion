@@ -144,6 +144,16 @@ impl RationalVertex{
             m.compare(&a,&z)
         })
     }
+    /// Directed physical area of the orthogonal projection, derived from
+    /// exact homogeneous coordinates before any presentation conversion.
+    pub(crate) fn projected_area_bounds(row:[&Self;3],axis:usize,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+        if axis>=3{return Err("E_TYPE: actual exact projected geometry area axis".into());}
+        work(b,c,|m|{
+            let (twice,den)=projected_det(row,axis,m)?;
+            let den=m.mul(&den,&BigInt::from(2u8))?;
+            Ok(m.display(&abs(&twice),&den)?.bounds())
+        })
+    }
     pub(crate) fn exact_partition(source:[&Self;3],children:&[[&Self;3]],plane:&RationalPlane,b:&mut Budget,c:&AtomicBool)->Result<bool>{
         if children.is_empty(){return Ok(false);}
         let axis=plane.dominant().0;

@@ -1,0 +1,147 @@
+//! Recoil for the fully submerged, one-axis native hydraulic lane.
+//! Across each shared column face, hydrostatic force is the occupied exact
+//! section area multiplied by the difference of the two reconstructed
+//! heads. The common vertical pressure moment cancels for a submerged
+//! section. Column potential work is observed from re-clipped END poses,
+//! independently of the midpoint impulse producer.
+use super::*;
+
+pub(super) const LAW:&str="implicit midpoint axial force from original exact submerged section and opposing column heads; separate endpoint potential work";
+#[derive(Clone,Copy)]
+pub(super) struct Policy{
+    pub impulse_error:f64,
+    pub max_half_step:f64,
+    iterations:usize,
+}
+impl Policy{
+    pub(super) fn read(record:&Value,authority:&Value)->Result<Option<Self>>{
+        if record.is_null(){return Ok(None);}
+        let impulse_error=real(&record["maximumImpulseResidualNewtonSeconds"])?;
+        let max_half_step=real(&record["maximumHalfStepSeconds"])?;
+        let iterations=size(&record["maximumIterations"])?;
+        if record["schema"]!="asterion.native-reciprocal-immersed-solid-pressure/1"||
+            record.as_object().is_none_or(|v|v.len()!=4)||authority["allowReciprocalCrossColumnHydrostatic"]!=true||
+            impulse_error<=0.||impulse_error>real(&authority["maximumReciprocalCrossColumnPressureImpulseResidualNewtonSeconds"])?||
+            max_half_step<=0.||max_half_step>real(&authority["maximumReciprocalCrossColumnPressureHalfStepSeconds"])?||
+            iterations==0||iterations>size(&authority["maximumReciprocalCrossColumnPressureIterations"])?{
+            return Err("E_SCOPE: signed native submerged pressure step and independent impulse grant".into());
+        }
+        Ok(Some(Self{impulse_error,max_half_step,iterations}))
+    }
+}
+
+impl Cross{
+    fn pressure_force(&self,source:&[Triangle],solid:Range,state:State,water:&[[f64;4]],bed:&[f64],
+        density:f64,gravity:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        b.with_live_scope(|b|{
+            if state.displacement<=self.entry_bounds[0]||state.displacement>=self.entry_bounds[1]{
+                return Err("E_EVIDENCE: tentative hydrostatic midpoint exceeds original rigid lane".into());
+            }
+            let volumes=self.occupies(source,solid,state,b,c)?;
+            let e=Range::exact;
+            let head=|k:usize|->Result<Range>{
+                let id=self.cells[k];
+                let depth=water.get(id).ok_or("E_BINDING: actual source wet cell for pressure")?[0];
+                let floor=*bed.get(id).ok_or("E_BINDING: actual source column datum for pressure")?;
+                let result=e(floor).add(e(depth)).add(volumes[k].div(e(self.area)));
+                if depth<0.||!result.defined{return Err("E_NUMERIC: valid original opposed pressure head".into());}
+                Ok(result)
+            };
+            let vertical=self.columns[0].axes.iter().position(|&x|x==self.world_axis)
+                .ok_or("E_BINDING: measured perpendicular submerged section axis")?;
+            let mut force=e(0.);
+            let mut before=head(0)?;
+            for k in 0..self.cells.len()-1{
+                b.charge(96,c)?;
+                let after=head(k+1)?;
+                let difference=before.sub(after);
+                if difference.low!=0.||difference.high!=0.{
+                    let plane=self.columns[k].extents[vertical][1];
+                    let area=occupancy::section(source,self.world_axis,plane,state.displacement,b,c)?;
+                    force=force.add(area.mul(difference));
+                }
+                before=after;
+            }
+            let force=force.mul(e(density)).mul(e(gravity));
+            if !force.defined{return Err("E_NUMERIC: bounded actual opposing hydrostatic force".into());}
+            Ok(force)
+        })
+    }
+
+    pub(in super::super::super) fn hydrostatic_half(&self,source:&[Triangle],solid:Range,state:State,
+        water:&[[f64;4]],bed:&[f64],mass:f64,density:f64,gravity:f64,head_error:f64,dt:f64,
+        ledger:&mut Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Vec<f64>)>{
+        let policy=self.hydrostatic.ok_or("E_BINDING: original hydrostatic submerged recoil authority")?;
+        if !dt.is_finite()||dt<=0.||dt>policy.max_half_step||mass<=0.{
+            return Err("E_SCOPE: actual finite-mass hydrostatic recoil half-step".into());
+        }
+        self.check_state(state)?;
+        let e=Range::exact;
+        let mut candidate=state.velocity;
+        for _ in 0..policy.iterations{
+            b.charge(96,c)?;
+            // Implicit midpoint for the coupled inertial coordinate.
+            // Water depth is held fixed during this pressure split only;
+            // advection and drag are performed on separate ledgers.
+            let midpoint_velocity=0.5*state.velocity+0.5*candidate;
+            let midpoint=State{velocity:midpoint_velocity,displacement:state.displacement+0.5*dt*midpoint_velocity};
+            let force=self.pressure_force(source,solid,midpoint,water,bed,density,gravity,b,c)?;
+            let impulse=e(mass).mul(e(candidate).sub(e(state.velocity)));
+            let residual=impulse.sub(force.mul(e(dt)));
+            if residual.defined&&residual.low>= -policy.impulse_error&&residual.high<=policy.impulse_error{
+                let next=State{velocity:candidate,displacement:state.displacement+dt*midpoint_velocity};
+                self.check_state(next)?;
+                // Independently bind the actual committed drift and the force
+                // evaluation coordinate; endpoint rounding does not grant a
+                // larger radial lane or excuse a path reversal.
+                let origin=e(state.displacement);
+                let average=e(state.velocity).add(e(next.velocity)).mul(e(0.5));
+                let ideal=origin.add(average.mul(e(dt)));
+                let velocities=Range::interval(state.velocity.min(next.velocity),state.velocity.max(next.velocity));
+                let path=if velocities.low>=0.||velocities.high<=0.{
+                    Range::interval(state.displacement.min(next.displacement).min(ideal.low),
+                        state.displacement.max(next.displacement).max(ideal.high))
+                }else{origin.add(Range::interval(0.,dt).mul(velocities))};
+                let kinetic=e(0.5).mul(impulse).mul(e(next.velocity).add(e(state.velocity)));
+                let effective=self.observe_pressure(source,solid,state,next,water,bed,density,gravity,head_error,
+                    path,Some((impulse,kinetic)),ledger,b,c)?;
+                return Ok((next,effective));
+            }
+            let representative=0.5*force.low+0.5*force.high;
+            let next=state.velocity+dt*(representative/mass);
+            if !next.is_finite()||next.abs()>self.speed_limit()||next==candidate{break;}
+            candidate=next;
+        }
+        Err("E_EVIDENCE: independent submerged pressure midpoint impulse did not converge within signed budget".into())
+    }
+}
+
+#[cfg(test)]
+mod fixtures{
+    use super::*;
+    #[test]
+    fn exact_submerged_section_and_head_difference_push_a_stationary_tetra_and_pay_for_its_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let [a,x,y,z]=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]];
+        let original=[[a,x,z],[a,y,x],[a,z,y],[x,y,z]];
+        let solid=Range::interval(1./6.-1e-14,1./6.+1e-14);
+        let route=Cross{dynamic:true,hydrostatic:Some(Policy{impulse_error:1e-12,max_half_step:0.01,iterations:20}),cells:vec![0,1],
+            columns:vec![Column{axes:[0,2],extents:[[-0.5,0.5],[-0.5,1.5]]},Column{axes:[0,2],extents:[[0.5,1.5],[-0.5,1.5]]}],
+            world_axis:0,speed:5.,volume_error:1e-10,work_limit:1e-9,minimum_clearance:0.01,
+            area:2.,entry_bounds:[-0.5,0.5],upper_y:1.,lower_y:0.};
+        let initial=State{velocity:0.,displacement:0.};
+        let water=[[2.5,0.,0.25,0.], [3.5,0.,0.5,0.]];
+        let bed=[-1.;2];
+        let observed=route.pressure_force(&original,solid,initial,&water,&bed,1.,8.,&mut b,&c).unwrap();
+        // True projected tetra section is (1-.5)^2/2. Difference
+        // in opposed full heads is -1+(7-1)/(8*6*2) = -0.9375 m.
+        assert!(observed.low<= -0.9375&&observed.high>= -0.9375);
+        let mut ledger=Ledger::new();
+        let dt=1./1024.;
+        let (next,_)=route.hydrostatic_half(&original,solid,initial,&water,&bed,1.,1.,8.,1e-10,dt,&mut ledger,&mut b,&c).unwrap();
+        assert!(next.velocity<0.&&next.displacement<0.);
+        assert!((next.velocity/dt+0.9375).abs()<1e-4);
+        assert!(ledger.pressure_steps==1&&ledger.pressure_impulse.high<0.&&ledger.pressure_work.high<0.);
+        assert!(ledger.absolute_pressure_residual.high<1e-9&&ledger.kicks==0);
+    }
+}

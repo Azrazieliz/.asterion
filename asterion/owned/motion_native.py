@@ -164,6 +164,10 @@ def mechanical_schema(limits):
         "schema":{"const":"asterion.native-reciprocal-immersed-solid-cross-column/1"},
         "cells":arr(integer_,limits["coordinates"],2),"maximumSpeedMetresPerSecond":positive,
         "maximumPartitionErrorCubicMetres":positive,"maximumUnresolvedPressureWorkJoules":positive})
+    resident_displaced_solid["properties"]["reciprocalCrossColumn"]["properties"]["hydrostaticPressureRecovery"]=object_schema({
+        "schema":{"const":"asterion.native-reciprocal-immersed-solid-pressure/1"},
+        "maximumImpulseResidualNewtonSeconds":positive,"maximumHalfStepSeconds":positive,
+        "maximumIterations":{**integer_,"minimum":1}})
     schema["properties"]["liquidChannel"]["properties"]["immersedParticle"]["properties"][
         "residentDisplacedSolid"]=resident_displaced_solid
     moving_bottom_body={"component":label,"massKg":positive,"externalForceNewtons":number}

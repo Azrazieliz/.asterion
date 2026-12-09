@@ -206,7 +206,8 @@ impl<'a> Plan<'a>{
         let dynamic=!reciprocal.is_null();
         let cross_record=if dynamic{reciprocal}else{prescribed};
         let cross_requested=!cross_record.is_null();
-        if mass<=0.||density<=0.||(if !prescribed.is_null(){drag!=0.}else{drag<=0.})||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
+        let pressure_requested=!reciprocal["hydrostaticPressureRecovery"].is_null();
+        if mass<=0.||density<=0.||(if !prescribed.is_null(){drag!=0.}else{drag<0.||drag==0.&&!pressure_requested})||minimum_submersion<=0.||maximum_residual<=0.||maximum_energy<=0.||maximum_position<=0.||
             drag>real(&policy["maximumDragKgPerSecond"])?{
             return Err("E_SCOPE: actual positive bounded mass, density, coupling and independent residual grants".into());
         }
@@ -360,6 +361,13 @@ impl<'a> Plan<'a>{
         let cross=self.cross.as_ref().ok_or("E_BINDING: actual original prescribed solid actuator")?;
         let (source,volume,error)=self.displacement.as_ref().ok_or("E_BINDING: actual independently verified closed source solid")?.cross_column_authority();
         cross.pressure_split(source,volume,previous,next,water,bed,self.density,gravity,error,ledger,b,c)
+    }
+    pub(super) fn has_drag(&self)->bool{self.drag>0.}
+    pub(super) fn cross_hydrostatic(&self,state:State,water:&[[f64;4]],bed:&[f64],gravity:f64,half_dt:f64,
+        ledger:&mut cross::Ledger,b:&mut Budget,c:&AtomicBool)->Result<(State,Vec<f64>)>{
+        let route=self.cross.as_ref().ok_or("E_BINDING: actual original hydraulic hull")?;
+        let (source,volume,error)=self.displacement.as_ref().ok_or("E_BINDING: original hydrostatic hull geometry")?.cross_column_authority();
+        route.hydrostatic_half(source,volume,state,water,bed,self.mass,self.density,gravity,error,half_dt,ledger,b,c)
     }
     pub(super) fn cross_kick(&self,state:State,water:&mut [[f64;4]],half_dt:f64,reverse:bool,
         ledger:&mut cross::Ledger,b:&mut Budget,c:&AtomicBool)->Result<State>{

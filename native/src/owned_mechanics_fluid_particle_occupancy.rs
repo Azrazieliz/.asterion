@@ -248,6 +248,65 @@ pub(in super::super) fn swept(triangles:&[Triangle],column:Column,axis:usize,pos
     Ok(result)
 }
 
+/// Orthogonal submerged solid area crossing a shared world-column
+/// plane. A coincident supporting facet permits either one-sided
+/// derivative; enclose that kink instead of inventing a smooth force.
+pub(in super::super) fn section(triangles:&[Triangle],axis:usize,level:f64,offset:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    b.with_live_scope(|b|{
+        let plane=RationalPlane::axis_pullback(axis,level,offset,b,c)?;
+        b.reserve(plane.resident_bytes()?)?;
+        let mut points=BTreeSet::new();
+        let mut inside=false;let mut outside=false;
+        for face in triangles{
+            b.charge(42,c)?;
+            let verts=[RationalVertex::from_binary64(face[0],b,c)?,RationalVertex::from_binary64(face[1],b,c)?,
+                RationalVertex::from_binary64(face[2],b,c)?];
+            let resident=verts.iter().try_fold(0u64,|acc,v|->Result<u64>{
+                Ok(acc.checked_add(v.resident_bytes()?).ok_or("E_LIMIT: actual rational section face")?)
+            })?;
+            b.reserve(resident)?;
+            let side=[plane.side(&verts[0],b,c)?,plane.side(&verts[1],b,c)?,plane.side(&verts[2],b,c)?];
+            inside|=side.contains(&Ordering::Less);
+            outside|=side.contains(&Ordering::Greater);
+            let mut retain=|p:RationalVertex,b:&mut Budget|->Result<()>{
+                let size=p.resident_bytes()?;
+                b.charge(size.checked_mul(u64::from(points.len().max(1).ilog2()+2))
+                    .ok_or("E_LIMIT: exact section incidence comparison")?,c)?;
+                let reserved=size.checked_add(64).ok_or("E_LIMIT: original section vertex")?;
+                b.reserve(reserved)?;
+                if !points.insert(p){b.release(reserved);}
+                Ok(())
+            };
+            for i in 0..3{
+                let next=(i+1)%3;
+                if side[i]==Ordering::Equal{retain(verts[i].clone(),b)?;}
+                else if side[next]!=Ordering::Equal&&side[i]!=side[next]{
+                    retain(RationalVertex::cut(&verts[i],&verts[next],&plane,b,c)?,b)?;
+                }
+            }
+            b.release(resident);
+        }
+        if points.len()<3{return Ok(Range::exact(0.));}
+        let corners:Vec<_>=points.into_iter().collect();
+        b.reserve(bytes(corners.len(),96)?)?;
+        // A grazing source edge may contain several split vertices.
+        // Prove nonzero area before requesting an oriented polygon.
+        let mut area_possible=false;
+        for next in &corners[2..]{
+            if RationalVertex::orientation(&corners[0],&corners[1],next,axis,b,c)?!=Ordering::Equal{area_possible=true;break;}
+        }
+        if !area_possible{return Ok(Range::exact(0.));}
+        let ring=cap(corners,axis,Ordering::Less,b,c)?;
+        let mut area=Range::exact(0.);
+        for i in 1..ring.len()-1{
+            let [lo,hi]=RationalVertex::projected_area_bounds([&ring[0],&ring[i],&ring[i+1]],axis,b,c)?;
+            area=area.add(Range::interval(lo,hi));
+        }
+        if !area.defined||area.high<0.{return Err("E_NUMERIC: valid exact native submerged section area".into());}
+        Ok(Range::interval(if inside&&outside{area.low.max(0.)}else{0.},area.high))
+    })
+}
+
 /// A fixed-water split of a column while an outside actuator moves the
 /// complete submerged solid horizontally. The positive displacement can
 /// move between columns; water masses must not be changed by this split.
@@ -284,8 +343,8 @@ pub(in super::super) struct Exchange {
 /// constant, so the change in water's true gravitational potential over the
 /// entire domain is the difference of the full-column head squares. It is
 /// NOT generally the change of a fictitious raised-bed potential. This is
-/// actuator work, and must not be booked as numerical advection or as a
-/// reciprocal rigid-body force solve.
+/// independently observed pressure work, separate from numerical
+/// advection. A reciprocal body solve must balance it independently.
 pub(in super::super) fn exchange(before:&[Range],after:&[Range],columns:&[WaterColumn],whole:Range,
     density:f64,gravity:f64,maximum_volume_residual:f64,maximum_head_error:f64,b:&mut Budget,c:&AtomicBool)->Result<Exchange>{
     if columns.is_empty()||columns.len()!=before.len()||columns.len()!=after.len()||!whole.defined||whole.low<=0.

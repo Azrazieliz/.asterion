@@ -1124,6 +1124,41 @@ mod future_liquid_source_fixtures{
         changed["conservation"]["immersedParticleExchange"]["reciprocalCrossColumnExchange"]["observedDragHalfSteps"]=json!(0);
         assert!(stage(&solid_program,&json!({"source":reciprocal,"frontier":changed}),&mut budget(),&c).is_err());
 
+        let mut pressure=reciprocal.clone();
+        let channels=&mut pressure["channel"];
+        channels["immersedParticle"]["dragKgPerSecond"]=json!(0.);
+        channels["immersedParticle"]["residentDisplacedSolid"]["reciprocalCrossColumn"]["hydrostaticPressureRecovery"]=json!({
+            "schema":"asterion.native-reciprocal-immersed-solid-pressure/1","maximumImpulseResidualNewtonSeconds":1e-12,
+            "maximumHalfStepSeconds":0.0078125,"maximumIterations":12});
+        channels["initialState"][0][0]=json!(1.-expected*7./8.);
+        channels["initialState"][1][0]=json!(1.125-expected/8.);
+        for at in (base-9..base+1).step_by(3){
+            let x=real(&pressure["initial"]["coordinates"][at]).unwrap();
+            pressure["initial"]["coordinates"][at]=json!(0.484375+x);
+            pressure["initial"]["velocity"][at]=json!(0.);
+        }
+        for at in [10,13,16]{pressure["initial"]["coordinates"][at]=json!(1.125);}
+        let grant=&mut solid_program["fluid"]["immersedParticlePolicy"];
+        grant["allowReciprocalCrossColumnHydrostatic"]=json!(true);
+        grant["maximumReciprocalCrossColumnPressureImpulseResidualNewtonSeconds"]=json!(1e-10);
+        grant["maximumReciprocalCrossColumnPressureHalfStepSeconds"]=json!(0.0078125);
+        grant["maximumReciprocalCrossColumnPressureIterations"]=json!(24);
+        let moved=animate(&solid_program,&pressure,&mut budget(),&c).unwrap();
+        let flow=&moved["conservation"];
+        let receipt=&flow["immersedParticleExchange"]["reciprocalCrossColumnExchange"];
+        assert_eq!(receipt["hydrostaticHorizontalRecoilResolved"],true);
+        assert_eq!(receipt["observedDragHalfSteps"],0);
+        assert!(real(&receipt["hydrostaticRecoil"]["hullPressureImpulseNewtonSeconds"][1]).unwrap()<0.);
+        assert!(real(&receipt["hydrostaticRecoil"]["opposingColumnPotentialWorkJoules"][1]).unwrap()<0.);
+        let first=stage(&solid_program,&json!({"source":pressure,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&solid_program,&json!({"source":pressure,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["frame"],moved["frames"][1]);
+        assert_eq!(last["conservation"]["frames"],flow["frames"]);
+        let mut altered=first["frontier"].clone();
+        altered["conservation"]["immersedParticleExchange"]["reciprocalCrossColumnExchange"]
+            ["hydrostaticRecoil"]["observedHalfSteps"]=json!(0);
+        assert!(stage(&solid_program,&json!({"source":pressure,"frontier":altered}),&mut budget(),&c).is_err());
+
         let mut shallow=sliding.clone();
         shallow["initial"]["coordinates"][10]=json!(0.25);
         shallow["initial"]["coordinates"][13]=json!(0.25);
