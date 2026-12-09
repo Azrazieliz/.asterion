@@ -53,7 +53,7 @@ def continuation(namespace,plan,entries,functions,prepared,renew):
     construction_id=Call("identity",C(namespace),G(captured,"/seed"),R(scope=identity_scope,role=C("construction")))
     step=L([
         ("local",local),("frame",Call("finite.render",state,V("local"))),("png",png(V("frame"))),
-        ("boundedFrame",Require(Q("le",{"op":"bytes.length","value":G(V("png"),"/bytes")},
+        ("boundedFrame",Require(Q("le",{"op":"bytes.length","bytes":G(V("png"),"/bytes")},
             C(policy["maximumEncodedFrameBytes"])),C(True),"actual finite native PNG fits its signed journal frame allowance")),
         ("id",Call("identity",C(namespace),G(captured,"/seed"),R(scope=V("scope"),frame=index))),
         ("name",Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),V("id"))),
