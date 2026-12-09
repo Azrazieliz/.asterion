@@ -95,6 +95,7 @@ fn lineage<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&Atomic
 fn source_pins<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     add(pins,key(&row["evidenceRoot"])?,b)?;lineage(row,pins,b,c)?;
     if !row["sourceWork"].is_null(){add(pins,key(&row["sourceWork"])?,b)?;}
+    if !row["sourceGroup"].is_null(){add(pins,key(&row["sourceGroup"])?,b)?;}
     if !row["sourceMediaSha256"].is_null(){add(pins,digest_pin(&row["sourceMediaSha256"])?,b)?;}
     for member in ["nativeMask","nativeDepth"]{
         if !row[member].is_null(){
@@ -632,8 +633,108 @@ fn extract_regions(labels:&[Option<usize>],vertices:&[Point],triangles:&[[usize;
     Ok(Value::Array(regions))
 }
 
+/// E09 acquires a named element from a separately reconstructed equipped
+/// surface and independently measured controlled pairs. The bare model is
+/// used for identity/frame/ancestry binding only, never as equipment geometry.
+pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Value,policy:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let bare_scope=&bare["scope"];let worn_scope=&equipped["scope"];
+    let surface=&equipped["representation"];
+    if bare["schema"]!="asterion.character-measured-metric-surface/1"||equipped["schema"]!=bare["schema"]
+        ||bare["state"]!="supported-inferred-metric-surface"||equipped["state"]!=bare["state"]
+        ||bare["canonicalMutation"]!=false||equipped["canonicalMutation"]!=false
+        ||bare_scope["canonicalIdentity"]!=worn_scope["canonicalIdentity"]||bare_scope["canonicalForm"]!=policy["characterForm"]
+        ||worn_scope["canonicalForm"]!=bare_scope["canonicalForm"]||worn_scope["registeredPose"]!=bare_scope["registeredPose"]
+        ||worn_scope["registeredPose"]!=policy["registeredPoseSha256"]||bare_scope["registeredConfigurationSha256"]!=policy["bareConfigurationSha256"]
+        ||worn_scope["registeredConfigurationSha256"]!=policy["equippedConfigurationSha256"]||bare_scope["frame"]!=worn_scope["frame"]
+        ||actual_metric_scope_incompatible(bare_scope,worn_scope,request,policy)
+        ||surface["units"]!="m"||surface["frame"]!=worn_scope["frame"]||surface["topology"]["boundaryLoops"]!=0
+        ||equipped["diagnostics"]["surface"]["closedVertexLinkTopology"]!=true
+        ||equipped["diagnostics"]["surface"]["independentOriginalFirstHitDepth"]["verifiedHits"].as_u64().unwrap_or(0)==0
+        ||request["composeIndependentEquipment"]!=true||policy["independentEquipment"].is_null(){
+        return Err("E_SCOPE: same registered Character, native bare/equipped metric geometry and independent element composition required".into());
+    }
+    let output=b.with_live_scope(|b|->Result<Value>{
+        let bare_pin=digest_pin(&bare["candidateDigest"])?;let worn_pin=digest_pin(&equipped["candidateDigest"])?;
+        let verts=surface["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual equipped native metric vertices")?;
+        let fs=surface["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual equipped native metric faces")?;
+        b.reserve(u64::try_from(verts.len())?.checked_mul(64).and_then(|n|n.checked_add(u64::try_from(fs.len()).ok()?.checked_mul(64)?))
+            .ok_or("E_LIMIT: exact equipped geometry working set")?)?;
+        let mut positions=Vec::new();positions.try_reserve_exact(verts.len())?;
+        for vertex in verts{b.charge(32,c)?;positions.push(tuple::<3>(vertex)?);}
+        let mut triangles=Vec::new();triangles.try_reserve_exact(fs.len())?;
+        for face in fs{b.charge(16,c)?;let v=values(face,3)?;
+            let f=[count(&v[0])?,count(&v[1])?,count(&v[2])?];
+            if f.iter().any(|&i|i>=positions.len())||f[0]==f[1]||f[1]==f[2]||f[2]==f[0]{return Err("E_GEOMETRY: actual equipped face incidence".into());}
+            triangles.push(f);
+        }
+        let mut bare_originals=Vec::new();let mut worn_originals=Vec::new();let mut seen=BTreeSet::new();let mut included=BTreeSet::new();
+        for (candidate,report_configuration) in [(bare,&policy["bareConfigurationSha256"]),(equipped,&policy["equippedConfigurationSha256"])]{
+            let mut roles=[0usize;2];
+            let report=candidate["diagnostics"]["sources"].as_array().filter(|v|v.len()>=2)
+                .ok_or("E_EVIDENCE: exact Character metric geometry original reports")?;
+            for row in report.iter().chain(candidate["diagnostics"]["hiddenCompletion"]["selectionCaptures"].as_array().into_iter().flatten()){
+                b.charge(32,c)?;
+                let sha=digest_pin(&row["sha256"])?;
+                let root=row.get("evidenceRoot").map(key).transpose()?.unwrap_or(sha);
+                let capture=&row["independentCaptureScope"];
+                let role=match row["partition"].as_str(){Some("fit")=>0,Some("heldout")=>1,_=>return Err("E_EVIDENCE: exact original equipped/undressed partition".into())};
+                // Hidden-selection can repeat an already-listed validation
+                // capture, but it may not cross bare/equipped geometry roles.
+                if !included.insert((sha,report_configuration.as_str())){continue;}
+                if !seen.insert(sha){return Err("E_EVIDENCE: body and equipped reconstruction cannot reuse one calibrated original".into());}
+                roles[role]+=1;
+                let projected=json!({"evidenceRoot":root,"sourceMediaSha256":sha,"sourceWork":capture["sourceWork"],
+                    "captureLineage":capture["captureLineage"],"sourceGroup":row["sourceGroup"],
+                    "partition":row["partition"],"characterForm":policy["characterForm"],"registeredPoseSha256":policy["registeredPoseSha256"],
+                    "configurationSha256":report_configuration});
+                b.reserve(crate::native_program::value_bytes(&projected,b.max_bytes.saturating_sub(b.live_bytes),0)?+512)?;
+                if report_configuration==&policy["bareConfigurationSha256"]{bare_originals.push(projected);}else{worn_originals.push(projected);}
+            }
+            if roles.contains(&0){return Err("E_EVIDENCE: independently verified original body and equipped surfaces require both roles".into());}
+        }
+        let near=positive(&policy["creatorMetricMinimumDepth"])?;
+        let membership=separate_with_preexisting_originals(request,policy,&worn_originals,&bare_originals,&positions,&triangles,&Value::Null,near,b,c)?;
+        let native=&membership["independentEquipmentRepresentation"];
+        let detached=&native["detachedOriginalCandidate"];
+        let chosen=if request["reuseDetachedEquipment"]==true{
+            if detached["state"]!="independent-original-with-registered-worn-correspondence"{
+                return Err("E_EVIDENCE: detached element original did not independently verify against the extracted worn equipment".into());
+            }detached
+        }else{native};
+        if native["state"]!="independently-verified-observed-element-geometry"||chosen["nativeEquipment"].is_null(){
+            return Err("E_EVIDENCE: no independently supported contiguous native equipment was extracted".into());
+        }
+        Ok(json!({"state":"independently-measured-character-element","canonicalMutation":false,
+            "native":chosen["nativeEquipment"],"characterForm":policy["characterForm"],"registeredPoseSha256":policy["registeredPoseSha256"],
+            "bareCandidateDigest":bare_pin,"equippedCandidateDigest":worn_pin,
+            "bareGeometryOriginals":bare_originals,"equippedGeometryOriginals":worn_originals,
+            "independentObservations":membership["actualPairedCaptures"],"qualifiedSubregions":native["qualifiedOriginalChildren"],
+            "qualifiedWholeFaces":native["qualifiedOriginalWholeFaces"],"unresolvedEquippedFaces":membership["unresolvedFaces"],
+            "sourceFaceAuthority":native["sourceFaceAuthority"],"remainingOpenBoundary":chosen["remainingOpenBoundary"],
+            "detachedOriginal":if request["reuseDetachedEquipment"]==true{Some(json!({"sourceWork":detached["sourceWork"],
+                "evidenceRoot":detached["evidenceRoot"],"sourceMediaSha256":detached["sourceMediaSha256"],
+                "nativeElementSha256":detached["nativeElementSha256"],"wornToDetached":detached["wornToDetached"],
+                "detachedToWorn":detached["detachedToWorn"]}))}else{None},"empiricalAcceptance":false}))
+    })?;
+    b.reserve(crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(output)
+}
+
+fn actual_metric_scope_incompatible(bare:&Value,equipped:&Value,request:&Value,policy:&Value)->bool{
+    bare["component"]!=equipped["component"]||equipped["component"]!=policy["component"]
+        ||equipped["frame"]!=request["frame"]||equipped["component"]!=request["component"]
+        ||policy["existingEquipment"]["elementIdentity"].as_str().is_none_or(str::is_empty)
+        ||!policy["independentBody"].is_null()||!policy["bareCounterpart"].is_null()
+        ||request["composeIndependentBody"]==true||request["reconstructBareBodyCounterpart"]==true
+}
+
 pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Value],vertices:&[Point],triangles:&[[usize;3]],
     texture:&Value,near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    separate_with_preexisting_originals(request,policy,shell_sources,&[],vertices,triangles,texture,near,b,c)
+}
+
+fn separate_with_preexisting_originals<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Value],other_originals:&'a [Value],
+    vertices:&[Point],triangles:&[[usize;3]],texture:&Value,near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if policy["schema"]!="asterion.character-controlled-body-equipment-policy/1"||request["component"]!=policy["component"]
         ||digest_pin(&policy["bareConfigurationSha256"])?==digest_pin(&policy["equippedConfigurationSha256"])?{
@@ -657,6 +758,10 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             }
             source_pins(row,&mut seen,b,c)?;
         }
+        let mut prior=BTreeSet::new();
+        for row in other_originals{source_pins(row,&mut prior,b,c)?;}
+        if !prior.is_disjoint(&seen){return Err("E_EVIDENCE: bare and equipped metric observations must use independent original ancestry".into());}
+        seen.extend(prior);
         let mut pixels=size(&policy["maximumAggregatePairPixels"])?;
         let mut bytes=size(&policy["maximumAggregateEncodedBytes"])?;
         let mut aggregate=bytes;

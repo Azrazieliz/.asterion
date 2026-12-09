@@ -101,6 +101,118 @@ def _element_plate(grant, owner, scope, mesh, mesh_digest):
             "exact-independent-element-illustration-identity-form-and-rest-pose"))
 
 
+def native_element_selectable(native, detached=False):
+    world=Both(Q("in",G(native,"/space"),C(["world","rig-bind-world"])),
+        Q("in",optional_get(native,"/transform",None),C([None,[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]])))
+    no_unproved_skin=T(detached,Q("eq",Len(optional_get(native,"/weights",[])),C(0)),C(True))
+    catalog=optional_get(native,"/materials",[])
+    own_material=optional_get(native,"/material",None)
+    inline=kind_is(own_material,"object")
+    count=Z("add",Len(catalog),T(inline,C(1),C(0)))
+    slot=lambda v:T(kind_is(v,"integer"),Both(Q("ge",v,C(0)),Q("lt",v,count)),C(False))
+    faces=optional_get(native,"/faceMaterials",[])
+    use_material=Both(Q("gt",count,C(0)),T(Q("gt",Len(faces),C(0)),
+        Both(Q("eq",Len(faces),Len(G(native,"/faces"))),All(faces,slot(V("item")))),
+        T(inline,C(True),slot(own_material))))
+    return Both(world,no_unproved_skin,use_material)
+
+
+def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register,depth_policy,existing):
+    """Compile acquisition from separately held equipped and controlled originals.
+
+    Return each element's signed reusable native result, without requiring the
+    final Character or an earlier element isolation output to already exist.
+    """
+    if raw is None:
+        return [],{}
+    if not isinstance(raw,dict) or not raw or len(raw)>256:
+        fail("unscoped_creator_elements","Bind each named independent element to its own measured source configuration")
+    from ..knowledge_character_metric_surface import compile_metric_surface, creator_metric_roster
+    from ..knowledge_character_membership import prepare_membership, membership_program_functions
+    bare=prepared[bare_key]["scope"]
+    grants, functions=[],{}
+    known={row["owner"] for row in existing}
+    for ordinal,(owner,row) in enumerate(raw.items()):
+        if (not isinstance(owner,str) or not 1<=len(owner)<=256 or owner in known or not isinstance(row,dict)
+                or set(row)!={"role","equippedMetricScope","controlledMembership","minimumDepth"} or row["role"] not in ROLES):
+            fail("unscoped_creator_elements","Use one existing named element and an explicit measured evidence contract")
+        if not isinstance(row["equippedMetricScope"],str) or row["equippedMetricScope"] not in prepared or row["equippedMetricScope"]==bare_key:
+            fail("unscoped_creator_elements","Use a separate equipped original metric scope, not the bare mesh")
+        equipped=prepared[row["equippedMetricScope"]]
+        state=equipped["scope"]
+        if any(state[key]!=bare[key] for key in ("canonicalIdentity","canonicalForm","component","frame","registeredPose")):
+            fail("unscoped_creator_elements","Bare and equipped measurements must have the same registered Character pose and frame")
+        # The owner-specified name is not a new identity allocation. The signed
+        # original paired witness and optional detached source must name it.
+        membership=row["controlledMembership"]
+        if (not isinstance(membership,dict) or membership.get("element")!={"kind":row["role"],"name":owner}
+                or not membership.get("independentEquipment") or membership.get("independentBody") is not None
+                or membership.get("bareCounterpart") is not None
+                or membership.get("registeredPoseSha256")!=bare["registeredPose"]
+                or membership.get("component")!=bare["component"]
+                or membership.get("bareConfigurationSha256")!=bare.get("registeredConfigurationSha256")
+                or membership.get("equippedConfigurationSha256")!=state.get("registeredConfigurationSha256")):
+            fail("unscoped_creator_elements","Controlled pairs must bind this exact named element and distinct bare/equipped configurations")
+        from ..knowledge_providers import finite
+        near=finite(row["minimumDepth"])
+        if not 0<near:
+            fail("unscoped_creator_elements","Exact calibrated original first-hit plane is required")
+        identity={"identity":{"canonicalForm":bare["canonicalForm"]},row["role"]:{owner:{"elementIdentity":owner}}}
+        p,pairs,_,_=prepare_membership(membership,identity,authorized,{v for v in occupied if isinstance(v,str)}, {})
+        p["creatorMetricMinimumDepth"]=near
+        detached=p["independentEquipment"].get("detachedOriginal")
+        def enroll(handle,*roots,sha=None):
+            key=tuple(handle[k] for k in ("namespace","revision","object"))
+            if key in occupied or any(root in occupied for root in roots):
+                fail("unscoped_creator_elements","Equipped, bare, rig, appearance and measurement sources must remain independent")
+            occupied.add(key)
+            occupied.update(roots)
+            register(handle,sha)
+        for original in equipped["originals"]:
+            enroll(original,original["sha256"],original["evidenceRoot"],sha=original["sha256"])
+        equipped_roster,_=creator_metric_roster(equipped)
+        for pin in equipped_roster:
+            if pin["sha256"] is None:
+                enroll(pin["handle"])
+        for pair in pairs:
+            enroll(pair["witness"],pair["evidenceRoot"])
+            for key in ("bare","equipped"):
+                source=pair[key]
+                enroll(source,source["sourceRoot"],source["captureRoot"],source["sha256"],sha=source["sha256"])
+        if detached:
+            enroll(detached["witness"],detached["evidenceRoot"],detached["sourceMediaSha256"],detached["nativeElementSha256"])
+        # All geometry functions are identical to the already emitted
+        # bare metric solver. Inline only the equipped solver body with
+        # its explicit (not caller-selectable) scope.
+        operation, namespace, poisson=depth_policy
+        eq_key=row["equippedMetricScope"]
+        equipped_program=compile_metric_surface(namespace,operation,{eq_key:equipped},poisson,
+            allow_fit_face_study=False,request_scope=C(eq_key))
+        names={k:f"creator.equipment.{ordinal}.{k}" for k in membership_program_functions(p,pairs)}
+        def bind_names(value):
+            if isinstance(value,dict):
+                return {k:names.get(v,v) if k=="name" and value.get("op")=="call" and isinstance(v,str) else bind_names(v) for k,v in value.items()}
+            if isinstance(value,list):
+                return [bind_names(v) for v in value]
+            return value
+        readers=membership_program_functions(p,pairs)
+        functions.update({names[key]:bind_names(value) for key,value in readers.items()})
+        fit_pair=next(pair for pair in pairs if pair["partition"]=="fit")
+        req=R(frame=C(bare["frame"]),component=C(bare["component"]))
+        fitted=V("measuredElement")
+        native=G(fitted,"/native")
+        request=Merge(req,R(composeIndependentEquipment=C(True),membershipPairs=Call(names["hull.membership.all"],req),
+            reuseDetachedEquipment=C(detached is not None),detachedEquipmentOriginal=Call(names["hull.membership.detached"],req) if detached else C(None)))
+        grants.append(L([("equippedCandidate",equipped_program["body"]),
+            ("measuredElement",{"op":"geometry.extract-character-metric-equipment","bare":V("metric"),
+                "equipped":V("equippedCandidate"),"request":request,"policy":C(p)})],
+            R(element=C(owner),role=C(row["role"]),native=native,source=C(fit_pair["witness"]),evidenceRoot=C(fit_pair["evidenceRoot"]),
+              sourceDigest={"op":"digest","domain":"K01-creator-controlled-element/v1","value":fitted},
+              acquisition=Merge(fitted,R(native=C(None))),canonicalMutation=C(False),independent2DAcquired=C(False),
+              illustration=C(None),appliedToCharacterBody=C(False),e04Selectable=native_element_selectable(native,C(bool(detached))))))
+    return grants,functions
+
+
 def element_acquisition_function():
     grant,scope=V("grant"),V("scope")
     handle=G(grant,"/source")
@@ -117,19 +229,6 @@ def element_acquisition_function():
             Q("eq",G(record,"/state"),C("independently-verified-observed-element-geometry")),
             Q("eq",G(record,"/existingEquipmentIdentity"),owner),Q("eq",G(record,"/exactNativeElementIsolationReopened"),C(True)),
             Q("eq",G(record,"/unobservedCapsAdded"),C(False))))
-    moved_raw=Both(Q("in",G(native,"/space"),C(["world","rig-bind-world"])),
-        Q("in",optional_get(native,"/transform",None),C([None,[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]])))
-    no_unproved_skin=T(detached,
-        Q("eq",Len(optional_get(native,"/weights",[])),C(0)),C(True))
-    catalog=optional_get(native,"/materials",[])
-    own_material=optional_get(native,"/material",None)
-    inline=kind_is(own_material,"object")
-    count=Z("add",Len(catalog),T(inline,C(1),C(0)))
-    slot=lambda v:T(kind_is(v,"integer"),Both(Q("ge",v,C(0)),Q("lt",v,count)),C(False))
-    faces=optional_get(native,"/faceMaterials",[])
-    native_material=Both(Q("gt",count,C(0)),T(Q("gt",Len(faces),C(0)),
-        Both(Q("eq",Len(faces),Len(G(native,"/faces"))),All(faces,slot(V("item")))),
-        T(inline,C(True),slot(own_material))))
     return {"parameters":["grant","scope"],"body":L([
         ("page",_query_pinned_element(grant)),
         ("observed",_single_element_record(V("page"),"one-actual-independently-retained-element-extraction")),
@@ -148,7 +247,7 @@ def element_acquisition_function():
         R(element=owner,role=G(grant,"/role"),native=native,source=handle,evidenceRoot=G(grant,"/evidenceRoot"),
             sourceDigest=G(grant,"/candidateDigest"),canonicalMutation=C(False),
             independent2DAcquired=Q("ne",V("plate"),C(None)), illustration=V("plate"),appliedToCharacterBody=C(False),
-            e04Selectable=Both(moved_raw,no_unproved_skin,native_material)))}
+            e04Selectable=native_element_selectable(native,detached)))}
 
 
 def portable_element_program():
@@ -173,6 +272,10 @@ def portable_element_program():
         # Construction already ran the actual raster and sealed the verified
         # vector digest. Reopening its exact signed closure needs a byte
         # identity check, never whole-canvas allocation on every clip.
+        ("exactAcquisition",T(Both(Q("eq",V("planar"),C(False)),Q("ne",optional_get(V("selected"),"/geometryDigest",None),C(None))),
+            Require(Q("eq",G(V("selected"),"/geometryDigest"),
+                {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":V("original")}),
+                C(True),"exact-portable-native-equipment-from-controlled-originals"),C(True))),
         ("native",T(V("planar"),Require(Q("eq",G(V("selected"),"/illustration/nativeDigest"),
             {"op":"digest","domain":"K01-verified-portable-element-plate/v1","value":V("original")}),
             V("original"),"actual-verified-element-illustration-content-identity"),

@@ -524,3 +524,60 @@ def test_k01_channel_proposals_bind_the_real_baseline_and_independent_originals(
         {"maximumConnectorChordMetres":0.},{"alternatives":[{"id":"forced"}]}]:
         with pytest.raises(Exception,match="(?i)(enroll|hidden channel|signed baseline)"):
             prepare_metric_hidden_completions({**enrolled,**invalid},originals,[0.,0.,0.],1.,128)
+
+
+def test_creator_measured_equipment_reuses_original_pair_operator_and_emits_one_ordinary_body_path():
+    from copy import deepcopy
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.creator_character_elements import portable_element_program
+
+    profile, bare = setup_profile()
+    entry = profile["nativeMetricSurface"]
+    pose, bare_config, equipped_config = '1' * 64, '2' * 64, '3' * 64
+    bare.update(registeredPose=pose, registeredConfigurationSha256=bare_config)
+    equipped = deepcopy(bare)
+    equipped["registeredConfigurationSha256"] = equipped_config
+    equipped["originals"] = {"equipped-" + k: {**v, "object": v["object"] + "-equipped", "sha256": replacement * 64}
+        for (k,v),replacement in zip(bare["originals"].items(), "de")}
+    entry["scopes"]["worn-cloak"] = equipped
+    roots = set(bare["originals"]) | set(equipped["originals"])
+    def handle(key):
+        return {"namespace":"paircap", "revision":"exact", "object":"paircap:"+key}
+    pairs=[]
+    for i,role in enumerate(("fit","heldout")):
+        witness="cloak-pair-"+str(i)
+        roots.add(witness)
+        row={"partition":role,"witness":handle(witness),"evidenceRoot":witness}
+        for j,state in enumerate(("bare","equipped")):
+            name=witness+"-"+state
+            roots.update((name+"-source",name+"-capture"))
+            row[state]={"sourceRoot":name+"-source","captureRoot":name+"-capture",
+                "encodedBytes":2,"sha256":f"{100+2*i+j:064x}","handle":handle(name)}
+        pairs.append(row)
+    controlled={"schema":"asterion.character-controlled-body-equipment-policy/1","component":"bare",
+        "registeredPoseSha256":pose,"bareConfigurationSha256":bare_config,"equippedConfigurationSha256":equipped_config,
+        "element":{"kind":"clothing","name":"cloak"},"pairs":pairs,
+        "maximumPixelsPerPair":16,"maximumAggregatePairPixels":32,"maximumAggregateEncodedBytes":24,"maximumRegions":16,
+        "maximumRowsPerTraceBand":4,"coverageSubdivisions":2,"minimumSamplesPerCell":1,"minimumFitPairs":1,"minimumHeldoutPairs":1,
+        "maximumPixelLocalizationError":.01,"maximumShellDepthMismatchMetres":.01,"maximumFirstHitDepthIntervalMetres":.01,
+        "maximumSameSurfaceSeparationMetres":.01,"minimumEquipmentDepthDifferenceMetres":.02,
+        "independentEquipment":{"schema":"asterion.character-independent-equipment-composition-policy/1",
+          **{key:32 for key in ("maximumSourceParts","maximumSourceVertices","maximumSourceFaces","maximumOutputParts",
+                               "maximumCrossIntersectionPairs","maximumConflictPairs")}}}
+    bare["measuredIndependentElements"]={"cloak":{"role":"clothing","equippedMetricScope":"worn-cloak",
+        "minimumDepth":.001,"controlledMembership":controlled}}
+    signer=Enrollment()
+    catalog=install_creator_metric_surface(signer,"creator/",{"CH000123":entry},roots)
+    assert list(catalog["CH000123"]) == ["body"]
+    scoped=catalog["CH000123"]["body"]
+    assert len(scoped["roster"]) == 10   # four native metric files and six distinct pair witnesses/original byte streams
+    program=signer.programs[scoped["operation"]]
+    assert "geometry.extract-character-metric-equipment" in list(walk(program))
+    assert "creator.equipment.0.hull.membership.all" in program["functions"]
+    assert "exact-portable-native-equipment-from-controlled-originals" in list(walk(portable_element_program()))
+    _validate_program(program,set())
+    _validate_program(portable_element_program(),set())
+    pairs[1]["equipped"]["handle"]=pairs[0]["bare"]["handle"]
+    with pytest.raises(OwnedFault):
+        install_creator_metric_surface(Enrollment(),"creator/",{"CH000123":entry},roots)

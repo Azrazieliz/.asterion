@@ -367,6 +367,10 @@ fn registered_views<'a>(raw:&'a[Value],policy:&Value,frame:&str,component:&str,m
 
 // Reuse the actual calibrated original-view observer for the exact
 // retained native metric mesh. This path never recarves or re-fits it.
+pub(crate) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    appearance::extract_creator_equipment(bare,equipped,request,policy,b,c)
+}
+
 pub(crate) fn combine_metric_body(rig:&Value,field:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     appearance::combine_metric_body(rig,field,b,c)
 }

@@ -382,6 +382,9 @@ def full_file_program(namespace, plan, operations):
                             independentElements=map_(var("metric_element_keys"),"item",record(
                                 element=get(var("item"),"/element"),role=get(var("item"),"/role"),source=get(var("item"),"/source"),
                                 originalEvidenceRoot=get(var("item"),"/evidenceRoot"),originalCandidateDigest=get(var("item"),"/sourceDigest"),
+                                acquisition=get(var("item"),"/acquisition",None),
+                                geometryDigest=branch(compare("ne",get(var("item"),"/acquisition",None),const(None)),
+                                    {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":get(var("item"),"/native")},const(None)),
                                 object=record(nativeRef=get(var("item"),"/key")),requiresExactClippedRevision=const(True),
                                 independent2DAcquired=get(var("item"),"/independent2DAcquired"),
                                 illustration=branch(get(var("item"),"/independent2DAcquired"),record(

@@ -527,7 +527,7 @@ def metric_evidence_page():
     ],Merge(V("page"),R(pageDigest={"op":"digest","domain":"K01-original-metric-fit-face-study/v1","value":V("page")})))}
 
 
-def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fit_face_study=True):
+def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fit_face_study=True, request_scope=None):
     handle=V("handle")
     functions=resource_functions()
     from .owned.geometry_depth_frame_native import metric_frame_functions
@@ -553,7 +553,7 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
         frameRegistration=T(Q("eq",G(handle,"/frameRegistration",C(None)),C(None)),C(None),
             Call("metric.frame-register",G(handle,"/frameRegistration"),V("scope")))))}
     body=L([
-        ("registered",At(C(prepared),I("/request/scope"))),
+        ("registered",At(C(prepared),I("/request/scope") if request_scope is None else request_scope)),
         ("scope",G(V("registered"),"/scope")),
         ("sources",Map(G(V("registered"),"/originals"),Call("character.metric-original",V("item"),V("scope")))),
         ("result",{"op":"geometry.reconstruct-solid","asset":G(V("registered"),"/asset"),"request":G(V("registered"),"/request"),
@@ -663,7 +663,17 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
         decode=prefix+"K01-metric-original-"+str(index)
         assembly.program(decode,{"schema":"asterion.codec/1","format":"json","maximumBytes":largest},
             ordinary_contract("creator","K01-decode-metric-original",["bytes"],["value","sourceSha256"]),kernel="media.decode")
+        auxiliary=set()
+        for key in prepared:
+            entries=row["scopes"][key].get("measuredIndependentElements")
+            if isinstance(entries,dict):
+                auxiliary.update(e["equippedMetricScope"] for e in entries.values() if isinstance(e,dict)
+                    and isinstance(e.get("equippedMetricScope"),str))
         for scope_index,(key,entry) in enumerate(prepared.items()):
+            if key in auxiliary:
+                if any(row["scopes"][key].get(field) is not None for field in ("rig","appearance","measuredIndependentElements","independentElements")):
+                    fail("unscoped_creator_elements","A worn extraction scope cannot also be a bare Character or another equipment acquisition")
+                continue
             # Registered source scopes are compiler data, not caller-supplied arrays.
             roster,register=creator_metric_roster(entry)
             program=compile_metric_surface(assembly.namespace,assembly.operation(decode),{key:entry},p,
@@ -717,6 +727,7 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                     if any(all(old["handle"][k]==pin["handle"][k] for k in ("namespace","revision","object")) for old in roster):
                         fail("unscoped_character_body_rig","Rig witnesses must remain distinct from all enrolled geometry and material originals")
                     register(pin["handle"])
+                    occupied.update((pin["evidenceRoot"],pin["sourceMediaSha256"],tuple(pin["handle"][k] for k in ("namespace","revision","object"))))
                 bindings.extend([
                     ("rigInputs",Require(Q("eq",G(V("metric"),"/rigBindingGeometryDigest"),C(rig["bindingGeometryDigest"])),
                         Call("hull.body-rig.all",R(frame=G(V("scope"),"/frame"))),
@@ -739,12 +750,16 @@ def install_creator_metric_surface(assembly, prefix, enrollment, authorized):
                 bindings.append(("material",C(None)))
             scene=T(Both(Q("ne",V("rig"),C(None)),Q("ne",V("material"),C(None))),
                 {"op":"geometry.combine-character-metric-body","rig":V("rig"),"appearance":V("material")},C(None))
-            from .owned.creator_character_elements import prepare_elements, element_acquisition_function
+            from .owned.creator_character_elements import prepare_elements, element_acquisition_function, acquire_measured_elements
             elements=prepare_elements(enrolled.get("independentElements"),scope,authorized,occupied,register)
             if elements:
                 program["functions"]["creator.metric.element"]=element_acquisition_function()
+            actual_elements,element_functions=acquire_measured_elements(enrolled.get("measuredIndependentElements"),prepared,key,
+                authorized,occupied,register,(assembly.operation(decode),assembly.namespace,p),elements)
+            program["functions"].update(element_functions)
+            retained_elements=Map(C(elements),Call("creator.metric.element",V("item"),V("scope"))) if elements else C([])
             result=Merge(V("metric"),R(independentMaterial=V("material"),independentRig=V("rig"),riggedAppearanceScene=scene,
-                independentElements=Map(C(elements),Call("creator.metric.element",V("item"),V("scope"))) if elements else C([])))
+                independentElements=Concat(retained_elements,List(*actual_elements))))
             name=prefix+f"K01-measured-scope-{index}-{scope_index}"
             # Every candidate path is bound to the exact admitted construction
             # identity and to real source records supplied to this Creator run.
