@@ -4379,3 +4379,11 @@ and does not reuse the narrower standalone-subregion grant. A capture
 with verified subfacets but no completely classified parent face now
 reports a usable partial result rather than treating all evidence as
 unresolved.
+
+Distinct measured child regions that meet the same actual whole
+source face now use one shared local composition instead of
+duplicating that face in conflicting alternatives. They share only
+exact original weighted vertex identities; the refiner independently
+reopens all original attachment fractions before testing the final
+topology and intersections. Truly disconnected or unobserved spans
+are not bridged.

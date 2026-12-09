@@ -34,63 +34,88 @@ fn place_vertex(global:&mut BTreeMap<usize,usize>,patch:&mut Patch,source:usize,
     }
     let id=patch.vertex(point,b)?;b.reserve(128)?;global.insert(source,id);Ok(id)
 }
-fn splice(group:&Value,whole:&[Value],n:usize,pair_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let links=rows(&group["exactSameRoleWholeBoundaryLinks"])?;
-    if links.is_empty(){return Ok(Value::Null);}
-    let native=&group["nativeIndependentSurface"];
-    let mixed_points=rows(&native["vertices"])?;let authored=rows(&native["weightedOriginalVertexKeys"])?;
-    if authored.len()!=mixed_points.len(){return Err("E_BINDING: actual retained weighted mixed vertex identities".into());}
-    b.reserve(u64::try_from(mixed_points.len())?.checked_mul(64).ok_or("E_LIMIT: measured Character vertex remap")?)?;
+fn splice(groups:&[Value],components:&[usize],whole:&[Value],n:usize,pair_limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let mut patch=Patch{vertices:Vec::new(),faces:Vec::new(),authority:Vec::new()};
-    let mut global=BTreeMap::new();let mut mixed=Vec::with_capacity(mixed_points.len());
-    for (point,source) in mixed_points.iter().zip(authored){
-        b.charge(64,c)?;
-        let point=tuple(point)?;
-        let sources=rows(source)?;
-        let id=if sources.len()==1{
-            let [id,w]=ids(&sources[0])?;
-            if w!=n{return Err("E_BINDING: mixed Character original vertex coefficient".into());}
-            place_vertex(&mut global,&mut patch,id,point,b)?
-        }else{patch.vertex(point,b)?};
-        mixed.push(id);
-    }
+    let mut global=BTreeMap::new();let mut shared_source_points=BTreeMap::<Vec<(usize,usize)>,usize>::new();
     let mut source_faces=BTreeSet::new();
-    let native_faces=rows(&native["triangles"])?;
-    let parents=rows(&native["sourceFaces"])?;
-    let cells=rows(&native["sourceSubcells"])?;
-    if parents.len()!=native_faces.len()||cells.len()!=native_faces.len(){return Err("E_BINDING: actual mixed Character face ancestry".into());}
-    for ((tri,parent),cell) in native_faces.iter().zip(parents).zip(cells){
-        b.charge(64,c)?;
-        let [a,z,u]=ids(tri)?;
-        if [a,z,u].iter().any(|p|*p>=mixed.len()){return Err("E_BINDING: actual measured Character face vertex".into());}
-        patch.face([mixed[a],mixed[z],mixed[u]],json!({"kind":"measured-child","face":parent,"subcell":cell}),b)?;
-    }
-
-    let boundary=rows(&group["boundary"])?;
     let mut touched=BTreeMap::<(usize,usize),BTreeMap<[usize;2],EdgeSamples>>::new();
     let mut paired=Vec::new();
-    for link in links{
-        b.charge(128,c)?;b.reserve(1024)?;
-        let region_id=count(&link["wholeRegionIndex"])?;
-        let region=whole.get(region_id).ok_or("E_BINDING: actual retained whole Character region")?;
-        let edge=rows(&region["surfaceBoundary"])?.get(count(&link["wholeBoundaryIndex"])?)
-            .ok_or("E_BINDING: actual retained whole Character oriented boundary")?;
-        let whole_face=count(&edge["sourceFace"])?;
-        let oriented=ids(&link["wholeDirectedOriginalVertices"])?;
-        let loc=boundary.get(count(&link["mixedBoundaryIndex"])?).ok_or("E_BINDING: actual measured mixed Character boundary")?;
-        let [a,z]=ids(&loc["edge"])?;
-        if a>=mixed.len()||z>=mixed.len()||region["hypothesis"]!=group["role"]||count(&link["wholeParameterDenominator"])?!=n{
-            return Err("E_BINDING: stable original role and vertex frame for Character splice".into());
+    let frame=&groups[*components.first().ok_or("E_BINDING: nonempty measured Character attachment component")?]["nativeIndependentSurface"]["frame"];
+    for &group_id in components{
+        let group=&groups[group_id];
+        let links=rows(&group["exactSameRoleWholeBoundaryLinks"])?;
+        let native=&group["nativeIndependentSurface"];
+        if native["frame"]!=*frame||native["units"]!="m"{
+            return Err("E_BINDING: only the same actual metric Character space can share measured original face seams".into());
         }
-        let [start,end]=ids(&link["wholeParameterNumerators"])?;
-        if end>=start||start>n{return Err("E_BINDING: oppositely oriented exact partial Character seam".into());}
-        let target=touched.entry((region_id,whole_face)).or_default().entry(oriented).or_default();
-        for (t,vertex) in [(start,mixed[a]),(end,mixed[z])]{
-            if target.insert(t,vertex).is_some_and(|prior|prior!=vertex){
-                return Err("E_BINDING: contradictory original Character edge samples".into());
+        let mixed_points=rows(&native["vertices"])?;let authored=rows(&native["weightedOriginalVertexKeys"])?;
+        if authored.len()!=mixed_points.len(){return Err("E_BINDING: actual retained weighted mixed vertex identities".into());}
+        b.reserve(u64::try_from(mixed_points.len())?.checked_mul(64).ok_or("E_LIMIT: measured Character vertex remap")?)?;
+        let mut mixed=Vec::with_capacity(mixed_points.len());
+        for (point,source) in mixed_points.iter().zip(authored){
+            b.charge(64,c)?;
+            let point=tuple(point)?;
+            let sources=rows(source)?;
+            let id=if sources.len()==1{
+                let [id,w]=ids(&sources[0])?;
+                if w!=n{return Err("E_BINDING: mixed Character original vertex coefficient".into());}
+                place_vertex(&mut global,&mut patch,id,point,b)?
+            }else{
+                if !(2..=3).contains(&sources.len()){return Err("E_BINDING: exact original Character vertex ancestry".into());}
+                b.reserve(384)?;
+                let mut key=Vec::with_capacity(sources.len());let mut total=0;
+                for source in sources{
+                    let [original,weight]=ids(source)?;
+                    if weight==0||weight>=n||key.last().is_some_and(|v:&(usize,usize)|v.0>=original){
+                        return Err("E_BINDING: exact positive ordered Character vertex ancestry".into());
+                    }
+                    total+=weight;key.push((original,weight));
+                }
+                if total!=n{return Err("E_BINDING: exact authored Character vertex weights".into());}
+                if let Some(&id)=shared_source_points.get(&key){
+                    if patch.vertices[id]!=point{return Err("E_BINDING: repeated weighted original Character source has divergent points".into());}
+                    id
+                }else{
+                    let id=patch.vertex(point,b)?;shared_source_points.insert(key,id);id
+                }
+            };
+            mixed.push(id);
+        }
+        let native_faces=rows(&native["triangles"])?;
+        let parents=rows(&native["sourceFaces"])?;
+        let cells=rows(&native["sourceSubcells"])?;
+        if parents.len()!=native_faces.len()||cells.len()!=native_faces.len(){return Err("E_BINDING: actual mixed Character face ancestry".into());}
+        for ((tri,parent),cell) in native_faces.iter().zip(parents).zip(cells){
+            b.charge(64,c)?;
+            let [a,z,u]=ids(tri)?;
+            if [a,z,u].iter().any(|p|*p>=mixed.len()){return Err("E_BINDING: actual measured Character face vertex".into());}
+            patch.face([mixed[a],mixed[z],mixed[u]],json!({"kind":"measured-child","face":parent,"subcell":cell,"mixedRegionIndex":group_id}),b)?;
+        }
+
+        let boundary=rows(&group["boundary"])?;
+        for link in links{
+            b.charge(128,c)?;b.reserve(1024)?;
+            let region_id=count(&link["wholeRegionIndex"])?;
+            let region=whole.get(region_id).ok_or("E_BINDING: actual retained whole Character region")?;
+            let edge=rows(&region["surfaceBoundary"])?.get(count(&link["wholeBoundaryIndex"])?)
+                .ok_or("E_BINDING: actual retained whole Character oriented boundary")?;
+            let whole_face=count(&edge["sourceFace"])?;
+            let oriented=ids(&link["wholeDirectedOriginalVertices"])?;
+            let loc=boundary.get(count(&link["mixedBoundaryIndex"])?).ok_or("E_BINDING: actual measured mixed Character boundary")?;
+            let [a,z]=ids(&loc["edge"])?;
+            if a>=mixed.len()||z>=mixed.len()||region["hypothesis"]!=group["role"]||count(&link["wholeParameterDenominator"])?!=n{
+                return Err("E_BINDING: stable original role and vertex frame for Character splice".into());
             }
+            let [start,end]=ids(&link["wholeParameterNumerators"])?;
+            if end>=start||start>n{return Err("E_BINDING: oppositely oriented exact partial Character seam".into());}
+            let target=touched.entry((region_id,whole_face)).or_default().entry(oriented).or_default();
+            for (t,vertex) in [(start,mixed[a]),(end,mixed[z])]{
+                if target.insert(t,vertex).is_some_and(|prior|prior!=vertex){
+                    return Err("E_BINDING: contradictory original Character edge samples".into());
+                }
+            }
+            paired.push([mixed[a],mixed[z]]);
         }
-        paired.push([mixed[a],mixed[z]]);
     }
     // Index each retained whole region once. Source order does not choose
     // between different geometric authorities: each source face is unique.
@@ -128,7 +153,16 @@ fn splice(group:&Value,whole:&[Value],n:usize,pair_limit:usize,b:&mut Budget,c:&
                         b.charge(32,c)?;
                         if part==0||part==n{
                             if id!=corners[if part==0{k}else{j}]{return Err("E_BINDING: measured Character seam endpoint changed original vertex".into());}
-                        }else{ring.push(id);}
+                        }else{
+                            let weights=[(n-part)as f64/n as f64,part as f64/n as f64];
+                            for axis in 0..3{
+                                let [lo,hi]=exact_affine_enclosure(&[points[k][axis],points[j][axis]],&weights,0.,b,c)?;
+                                if lo!=hi||patch.vertices[id][axis]!=lo{
+                                    return Err("E_BINDING: actual measured Character splice does not recover the original edge fraction".into());
+                                }
+                            }
+                            ring.push(id);
+                        }
                     }
                 }
             }
@@ -173,7 +207,7 @@ fn splice(group:&Value,whole:&[Value],n:usize,pair_limit:usize,b:&mut Budget,c:&
     if !hits.is_empty(){return Ok(json!({"state":"unresolved-actual-character-attachment-intersection",
         "first":hits[0],"independentIntersectionPairs":pairs}));}
     Ok(json!({"state":"independently-verified-local-attached-surface",
-        "role":group["role"],"native":{"frame":native["frame"],"units":"m","vertices":patch.vertices,"triangles":patch.faces},
+        "role":"body","native":{"frame":frame,"units":"m","vertices":patch.vertices,"triangles":patch.faces},
         "sourceFaceAuthority":patch.authority,"wholeSourceFacesReplacedInLocalView":source_faces,
         "attachedDirectedEdges":paired,"remainingOpenBoundary":boundary,"independentIntersectionPairs":pairs,
         "wholeCharacterCoverageCertified":false,"unobservedCapsAdded":false}))
@@ -181,23 +215,50 @@ fn splice(group:&Value,whole:&[Value],n:usize,pair_limit:usize,b:&mut Budget,c:&
 
 pub(super) fn materialize(mixed:&Value,whole:&Value,n:usize,mut pairs:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if mixed.is_null(){return Ok(Value::Null);}
+    if n<2||!n.is_power_of_two(){return Err("E_BINDING: exactly dyadic Character attachment share".into());}
     let originals=rows(whole)?;
-    let mut out=Vec::new();
-    for (i,group) in rows(&mixed["nativeConnectedSubregions"])?.iter().enumerate(){
+    let groups=rows(&mixed["nativeConnectedSubregions"])?;
+    b.reserve(u64::try_from(groups.len())?.checked_mul(256).ok_or("E_LIMIT: actual Character mixed chart connection graph")?)?;
+    let mut by_face=BTreeMap::new();let mut adjacent=vec![Vec::new();groups.len()];let mut enabled=vec![false;groups.len()];
+    for (i,group) in groups.iter().enumerate(){
         b.charge(48,c)?;
-        // Only callers with independent body composition authority receive
-        // these reconstructed views. Retained standalone subregion reads
-        // never widen to independently enrolled whole regions.
-        if group["role"]!="body"||rows(&group["exactSameRoleWholeBoundaryLinks"])?.is_empty(){continue;}
+        if group["role"]!="body"{continue;}
+        let links=rows(&group["exactSameRoleWholeBoundaryLinks"])?;
+        if links.is_empty(){continue;}
+        enabled[i]=true;
+        for link in links{
+            b.charge(48,c)?;b.reserve(160)?;
+            let region=count(&link["wholeRegionIndex"])?;
+            let region=originals.get(region).ok_or("E_BINDING: actual whole chart for measured local body graph")?;
+            let source=rows(&region["surfaceBoundary"])?.get(count(&link["wholeBoundaryIndex"])?)
+                .ok_or("E_BINDING: actual whole face for measured local body graph")?;
+            let face=count(&source["sourceFace"])?;
+            if let Some(&prior)=by_face.get(&face){
+                if prior!=i{adjacent[i].push(prior);adjacent[prior].push(i);}
+            }else{by_face.insert(face,i);}
+        }
+    }
+    let mut out=Vec::new();
+    for seed in 0..groups.len(){
+        if !enabled[seed]{continue;}
+        let mut graph=vec![seed];let mut components=Vec::new();enabled[seed]=false;
+        while let Some(index)=graph.pop(){
+            b.charge(48,c)?;components.push(index);
+            for &peer in &adjacent[index]{
+                b.charge(8,c)?;
+                if enabled[peer]{enabled[peer]=false;graph.push(peer);}
+            }
+        }
+        components.sort_unstable();
         let value=if pairs==0{json!({"state":"unresolved-remaining-independent-geometry-pair-grant"})}
-            else{b.with_live_scope(|b|splice(group,originals,n,pairs,b,c))?};
+            else{b.with_live_scope(|b|splice(groups,&components,originals,n,pairs,b,c))?};
         if value.is_null(){continue;}
         if let Some(tested)=value.get("independentIntersectionPairs"){
             pairs=pairs.checked_sub(count(tested)?).ok_or("E_LIMIT: actual cumulative Character attachment pair grant")?;
         }
         b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?.checked_add(384)
             .ok_or("E_LIMIT: actual retained assembled body attachment")?)?;
-        out.push(json!({"mixedRegionIndex":i,"attachment":value}));
+        out.push(json!({"mixedRegionIndex":seed,"mixedRegionIndices":components,"attachment":value}));
     }
     Ok(json!({"schema":"asterion.character-locally-attached-measured-body-surfaces/1","patches":out}))
 }
@@ -213,7 +274,7 @@ mod future_fixtures{
             "surfaceBoundary":[{"localEdge":[0,1],"sourceFace":2,"adjacentSourceFace":1}],
             "native":{"vertices":[[0.,0.,0.],[0.,2.,0.],[-1.,1.,0.]],"triangles":[[0,1,2]]}}]);
         let mixed=json!({"nativeConnectedSubregions":[{"role":"body",
-            "nativeIndependentSurface":{"frame":"part","vertices":[[0.,2.,0.],[0.,1.,0.],[1.,1.,0.]],
+            "nativeIndependentSurface":{"frame":"part","units":"m","vertices":[[0.,2.,0.],[0.,1.,0.],[1.,1.,0.]],
                 "triangles":[[0,1,2]],"sourceFaces":[1],"sourceSubcells":[0],
                 "weightedOriginalVertexKeys":[[[2,2]],[[0,1],[2,1]],[[1,1],[2,1]]]},
             "boundary":[{"edge":[0,1],"sourceFace":1,"sourceSubcell":0}],
@@ -226,6 +287,19 @@ mod future_fixtures{
         assert_eq!(product["remainingOpenBoundary"].as_array().unwrap().len(),5);
         assert_eq!(product["wholeSourceFacesReplacedInLocalView"],json!([2]));
         assert_eq!(product["unobservedCapsAdded"],false);
+        let mut two=mixed.clone();
+        two["nativeConnectedSubregions"].as_array_mut().unwrap().push(json!({"role":"body",
+            "nativeIndependentSurface":{"frame":"part","units":"m","vertices":[[0.,1.,0.],[0.,0.,0.],[1.,0.,0.]],
+                "triangles":[[0,1,2]],"sourceFaces":[1],"sourceSubcells":[4],
+                "weightedOriginalVertexKeys":[[[0,1],[2,1]],[[0,2]],[[0,1],[1,1]]]},
+            "boundary":[{"edge":[0,1],"sourceFace":1,"sourceSubcell":4}],
+            "exactSameRoleWholeBoundaryLinks":[{"mixedBoundaryIndex":0,"wholeRegionIndex":0,"wholeBoundaryIndex":0,
+                "wholeDirectedOriginalVertices":[0,2],"wholeParameterNumerators":[1,0],"wholeParameterDenominator":2}]}));
+        let both=materialize(&two,&whole,2,128,&mut b,&c).unwrap();
+        assert_eq!(both["patches"].as_array().unwrap().len(),1);
+        assert_eq!(both["patches"][0]["mixedRegionIndices"],json!([0,1]));
+        assert_eq!(both["patches"][0]["attachment"]["native"]["triangles"].as_array().unwrap().len(),6);
+        assert_eq!(both["patches"][0]["attachment"]["attachedDirectedEdges"].as_array().unwrap().len(),2);
         let mut changed=mixed;
         changed["nativeConnectedSubregions"][0]["exactSameRoleWholeBoundaryLinks"][0]["wholeDirectedOriginalVertices"]=json!([2,0]);
         assert!(materialize(&changed,&whole,2,128,&mut b,&c).is_err());
