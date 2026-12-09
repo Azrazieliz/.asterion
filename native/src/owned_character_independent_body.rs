@@ -1167,7 +1167,7 @@ fn weighted_source<const N:usize>(weights:[Range;3],corners:[[Range;N];3])->Resu
     Ok(out)
 }
 
-fn attached_body_samples(assembled:&Value,pieces:&[Piece],patch:&Value,samples:&Value,maximum:usize,
+fn attached_body_samples(assembled:&Value,pieces:&[Piece],patches:&BTreeMap<usize,&Value>,samples:&Value,maximum:usize,
     pose:Option<&attached_pose::Observation<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let rows=samples.as_array().filter(|r|r.len()<=maximum)
         .ok_or("E_LIMIT: admitted attached Character source locator count")?;
@@ -1249,6 +1249,7 @@ fn attached_body_samples(assembled:&Value,pieces:&[Piece],patch:&Value,samples:&
                 "independently-checked-original-measured-collar"}else{"retained-measured-original"},
             "uvBounds":null,"linearDiffuseBounds":null,"canonicalMutation":false});
         if is_inferred{
+            let patch=patches.get(&src).ok_or("E_INTEGRITY: inferred locator missing its own retained completion chart")?;
             if let Some(chart)=patch.get("uv").filter(|v|!v.is_null()){
                 let coordinates=chart.as_array().filter(|v|v.len()==piece.vertices.len())
                     .ok_or("E_INTEGRITY: actual independent inferred chart coordinate extent")?;
@@ -1290,7 +1291,7 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             return Err("E_SCOPE: actual independently supported inferred patch and enrolled body attachment".into());
         }
         let retained=&request["retainedBodyAttachment"];let candidate=&retained["candidate"];
-        let mesh=&candidate["nativeBody"];let patch=&completed["representation"];
+        let mesh=&candidate["nativeBody"];
         let stitched=grant["bodySurface"]=="exact-measured-seam";
         let expected_schema=if stitched{"asterion.character-measured-exact-body-seam-assembly/1"}else{"asterion.character-independent-observed-body-composition/1"};
         let expected_state=if stitched{"independently-checked-exact-from-measured-body-seams"}else{"native-independent-partial-body-available"};
@@ -1362,18 +1363,60 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             pieces.push(source);Some(evidence)
         }else{None};
         let sampled=request.get("attachedBodySamples");
-        let n=patch["faces"].as_array().ok_or("E_BINDING: actual inferred patch incidence")?.len();
         let hidden_index=pieces.len();
-        let hidden=Piece::read("inferred-hidden-patch",hidden_index,hidden_index,patch,None,(0..n).collect(),
-            &request["frame"],&mut remaining_vertices,&mut remaining_faces,b,c)?;
-        let observed=patch["observedBoundary"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: inferred original observed boundary")?;
-        let anchored=patch["directlyMeasuredOrAnchored"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: actual inferred patch vertex authority")?;
-        let edges=b.with_live_scope(|b|exact_seam::verify_topology(&hidden.faces,&hidden.vertices,b,c))?;
-        let Some(edges)=edges else{return Ok(json!({"state":"unresolved-inferred-patch-topology","nativeBody":null,"canonicalMutation":false}));};
-        if edges.is_empty()||edges.iter().flatten().any(|i|observed[*i]!=true||anchored[*i]!=true){
-            return Ok(json!({"state":"unresolved-inferred-patch-boundary-without-measured-anchors","nativeBody":null,"canonicalMutation":false}));
+        let mut patches=BTreeMap::<usize,&Value>::new();
+        let mut completion_sources=Vec::new();
+        let mut chart_digests=BTreeSet::new();
+        let prior=&retained["priorHiddenCompletions"];let prior_grant=&grant["priorHiddenCompletions"];
+        let prior_rows=if prior.is_null()&&prior_grant.is_null(){&[][..]}else{
+            let rows=prior.as_array().ok_or("E_SCOPE: actual retained independent completion roster")?;
+            let enrolled=prior_grant.as_array().ok_or("E_SCOPE: separately enrolled completion roster")?;
+            if rows.is_empty()||rows.len()!=enrolled.len(){return Err("E_BINDING: complete immutable enrolled inference roster".into());}
+            for (record,pin) in rows.iter().zip(enrolled){
+                b.charge(128,c)?;
+                let scope=&record["retainedCompletionScope"];
+                let expected=pin["completionDigest"].as_str().ok_or("E_SCOPE: exact retained completion digest")?;
+                if record["state"]!="inferred-supported-candidate"||record["canonicalMutation"]!=false||
+                    record["targetOcclusionVerification"]["state"]!="independently-observed-target-foreground-over-supported-patch-interior"||
+                    scope["schema"]!="asterion.character-retained-hidden-completion-scope/1"||scope["epistemic"]!="inferred-supported-candidate"||
+                    scope["characterForm"]!=grant["characterForm"]||scope["component"]!=grant["component"]||
+                    scope["registeredTargetStateSha256"]!=grant["registeredTargetStateSha256"]||scope["frame"]!=request["frame"]||
+                    scope["units"]!="m"||scope["heldoutUsedForFitting"]!=false||scope["canonicalMutation"]!=false||
+                    scope["sourceCaptureAuthority"].as_array().is_none_or(Vec::is_empty)||
+                    super::super::body_rig::digest("K01-retained-independent-hidden-completion/v1",record,b,c)?!=expected{
+                    return Err("E_BINDING: original independently retained same-target inference and its immutable source authority".into());
+                }
+            }
+            rows.as_slice()
+        };
+        if pieces.len().checked_add(1).and_then(|n|n.checked_add(prior_rows.len())).is_none_or(|n|n>max_parts){
+            return Err("E_LIMIT: aggregate measured, collar and independently inferred source parts".into());
         }
-        pieces.push(hidden);
+        for (ordinal,record) in std::iter::once(completed).chain(prior_rows.iter()).enumerate(){
+            let patch=&record["representation"];let i=pieces.len();
+            let n=patch["faces"].as_array().ok_or("E_BINDING: actual inferred patch incidence")?.len();
+            let hidden=Piece::read("inferred-hidden-patch",i,i,patch,None,(0..n).collect(),
+                &request["frame"],&mut remaining_vertices,&mut remaining_faces,b,c)?;
+            let observed=patch["observedBoundary"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: inferred original observed boundary")?;
+            let anchored=patch["directlyMeasuredOrAnchored"].as_array().filter(|v|v.len()==hidden.vertices.len()).ok_or("E_BINDING: actual inferred patch vertex authority")?;
+            let edges=b.with_live_scope(|b|exact_seam::verify_topology(&hidden.faces,&hidden.vertices,b,c))?;
+            let Some(edges)=edges else{return Ok(json!({"state":"unresolved-inferred-patch-topology","nativeBody":null,"canonicalMutation":false}));};
+            if edges.is_empty()||edges.iter().flatten().any(|i|observed[*i]!=true||anchored[*i]!=true){
+                return Ok(json!({"state":"unresolved-inferred-patch-boundary-without-measured-anchors","nativeBody":null,"canonicalMutation":false}));
+            }
+            let chart_digest=super::super::body_rig::digest("K01-retained-inferred-source-chart/v1",patch,b,c)?;
+            b.reserve(2048)?;
+            if !chart_digests.insert(chart_digest.clone()){
+                return Err("E_BINDING: the same inferred native chart cannot occur twice in one body".into());
+            }
+            patches.insert(i,patch);
+            completion_sources.push(json!({"sourcePatchIndex":i,"representation":"independent-completion-result",
+                "faceIndicesAddressOriginalPatch":true,"heldoutUsedForFitting":false,"patchMaterialAndUvRemainOnOriginalChart":true,
+                "sourceChartDigest":chart_digest,"epistemic":"inferred-supported-candidate",
+                "registeredTargetStateSha256":grant["registeredTargetStateSha256"],
+                "retainedOriginal":if ordinal==0{Value::Null}else{prior_grant[ordinal-1].clone()}}));
+            pieces.push(hidden);
+        }
         let mut assembled=exact_seam::assemble(&pieces,&request["frame"],mesh,limits,max_outputs,b,c)?;
         if assembled["nativeBody"].is_null(){
             return Ok(json!({"state":"unresolved-exact-measured-inferred-body-attachment","nativeBody":null,
@@ -1386,11 +1429,16 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
         for (i,part) in components.iter().enumerate(){b.charge(16,c)?;b.reserve(384)?;pins.push(json!({"sourcePatchIndex":i,"component":part["id"]}));}
         assembled["retainedMeasuredBodySource"]=json!({"evidenceRoot":grant["evidenceRoot"],"candidateDigest":grant["candidateDigest"],
             "bodySurface":grant["bodySurface"],"sourceComponents":pins,"sourceFaceAndVertexIndicesAddressOriginalCandidate":true});
-        let patch_digest=super::body_rig::digest("K01-retained-inferred-source-chart/v1",patch,b,c)?;
         if let Some(collar)=collar{assembled["registeredMeasuredCollar"]=collar;}
-        assembled["inferredPatchSource"]=json!({"sourcePatchIndex":hidden_index,"representation":"independent-completion-result",
-            "faceIndicesAddressOriginalPatch":true,"heldoutUsedForFitting":false,"patchMaterialAndUvRemainOnOriginalChart":true,
-            "sourceChartDigest":patch_digest,"epistemic":"inferred-supported-candidate","registeredTargetStateSha256":grant["registeredTargetStateSha256"]});
+        // Preserve the single-chart legacy receipt and its original digest
+        // domain; multiple originals add a separately bound complete roster.
+        let mut first=completion_sources.first().ok_or("E_INVARIANT: primary inferred source")?.clone();
+        if first["sourcePatchIndex"]!=json!(hidden_index){return Err("E_INVARIANT: primary inferred chart index".into());}
+        if let Some(row)=first.as_object_mut(){row.remove("retainedOriginal");}
+        assembled["inferredPatchSource"]=first;
+        if completion_sources.len()>1{
+            assembled["inferredPatchSources"]=Value::Array(completion_sources);
+        }
         assembled["sourceCorrespondence"]=json!({"schema":"asterion.character-attached-body-source-correspondence/1",
             "locator":"actual output component and oriented face, nonnegative barycentric coordinates",
             "availableInferredChartAndDiffuseUseOriginalChart":true,"measuredFacesDoNotAcquireInferredAppearance":true,
@@ -1401,7 +1449,7 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
                 let pose=if request["sampleAttachedBodyPose"]==true{
                     Some(attached_pose::Observation::read(&retained["poseObservation"],grant,request,mesh,&pieces,&assembled,b,c)?)
                 }else{None};
-                attached_body_samples(&assembled,&pieces,patch,requested,maximum,pose.as_ref(),b,c)
+                attached_body_samples(&assembled,&pieces,&patches,requested,maximum,pose.as_ref(),b,c)
             })?;
             b.reserve(crate::native_program::value_bytes(&found,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             assembled["attachedBodySamples"]=found;
