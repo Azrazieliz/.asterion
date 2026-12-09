@@ -63,3 +63,17 @@ def test_native_topology_acquisition_enrolls_only_actual_owned_architecture_prov
     assert actual["program"]["derivatives"] == ["E07"]
     assert actual["contract"]["effects"] == ["candidate:parameters"]
     assert "parameters" not in actual["program"]
+
+
+def test_work_item_resolver_preserves_actual_roots_in_native_request():
+    from types import SimpleNamespace
+    from asterion.owned.native_corpus import NativeCorpusResolver
+    original, paired = "1" * 64, "2" * 64
+    item = SimpleNamespace(identity="actual", grant="owner", evidence_roots=(original, paired))
+    selection = {"corpus": "pinned", "ordinal": 4, "evidenceRoots": [paired, original]}
+    resolver = NativeCorpusResolver(grant_identity="owner", selections={"actual": [selection]})
+    assert resolver.native_evidence(item) == [{"corpus": "pinned", "ordinal": 4, "evidenceRoots": [original, paired]}]
+    for roots in ([], [original, original], ["3" * 64]):
+        bad = NativeCorpusResolver(grant_identity="owner", selections={"actual": [{**selection, "evidenceRoots": roots}]})
+        with pytest.raises(OwnedFault):
+            bad.native_evidence(item)

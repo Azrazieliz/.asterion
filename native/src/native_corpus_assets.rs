@@ -482,7 +482,7 @@ impl NativeSession{
         native["architectureAcquisition"]=json!({"sourceProposal":state["proposal"]["result"]["architectureProposal"],"actualGraphInputs":graphs,
             "nativeSteps":state["acquisitionCheckpoint"]["step"],"evidence":state["acquisitionCheckpoint"]["samples"],"numericalPolicy":state["acquisitionCheckpoint"]["numericalPolicy"],
             "actualCompilerReceipt":output["receipt"],"reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
-            "sourceEvidence":state["evidence"],"independentAcceptance":"pending","canonicalWrite":false});
+            "sourceEvidence":state["evidence"],"initialEvidenceBindings":state["initialEvidenceBindings"],"independentAcceptance":"pending","canonicalWrite":false});
         state["candidate"]=native;Ok(())
     }
     pub(super) fn corpus_candidate(&self,work:&Work,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
@@ -498,6 +498,7 @@ impl NativeSession{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native acquired candidate handoff".into());}
         let mut result=json!({"job":state["id"],"sourceRevision":state["baseline"],"derivative":state["request"]["derivative"],"nativeCandidate":candidate,
             "constructionObjective":state["request"]["constructionObjective"],"requestDigest":state["requestDigest"],
+            "initialEvidenceBindings":state["initialEvidenceBindings"],
             "state":"unaccepted-native-closure","canonicalWrite":false,"acquisitionPerformed":true,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }

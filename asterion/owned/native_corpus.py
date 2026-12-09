@@ -78,11 +78,20 @@ class NativeCorpusResolver:
         selected = self.selections.get(item.identity)
         if not isinstance(selected, list) or not 1 <= len(selected) <= 64:
             raise OwnedFault("unavailable_evidence", "Owned native architecture construction needs its actual bounded source selections")
-        result = []
+        result, seen = [], set()
         for value in selected:
-            if set(value) != {"corpus", "ordinal", "evidenceRoots"} or not value["corpus"] or type(value["ordinal"]) is not int or value["ordinal"] < 0 or not set(value["evidenceRoots"]) <= set(item.evidence_roots):
+            if not isinstance(value, dict) or set(value) != {"corpus", "ordinal", "evidenceRoots"}:
+                raise OwnedFault("permission_denied", "Exact source selection must retain its evidence roots")
+            corpus, ordinal, roots = value["corpus"], value["ordinal"], value["evidenceRoots"]
+            if (not isinstance(corpus, str) or not corpus or type(ordinal) is not int or ordinal < 0
+                    or not isinstance(roots, (list, tuple)) or not roots
+                    or not all(isinstance(root, str) and len(root) == 64 and
+                               all(ch in "0123456789abcdef" for ch in root) for root in roots)
+                    or len(set(roots)) != len(roots) or not set(roots) <= set(item.evidence_roots)
+                    or (corpus, ordinal) in seen):
                 raise OwnedFault("permission_denied", "Actual selected corpus evidence is outside this Creator item's frozen source authority")
-            result.append({"corpus": value["corpus"], "ordinal": value["ordinal"]})
+            seen.add((corpus, ordinal))
+            result.append({"corpus": corpus, "ordinal": ordinal, "evidenceRoots": sorted(roots)})
         return result
 
 
@@ -128,7 +137,19 @@ def construct_native(provider, item, context, budget):
     native = result.get("nativeCandidate", {})
     if result.get("sourceRevision") != context.backend.revision or result.get("derivative") != item.derivative or result.get("canonicalWrite") is not False or result.get("acquisitionPerformed") is not True or native.get("namespace") != item.authority or native.get("portableClosure") is not True:
         raise OwnedFault("invalid_candidate", "Native acquisition did not return the exact complete unaccepted target closure")
-    return {"derivative": item.derivative, "native": native, "evidence": list(item.evidence_roots),
+    bindings = result.get("initialEvidenceBindings")
+    if not isinstance(bindings, list) or len(bindings) != len(selected):
+        raise OwnedFault("invalid_candidate", "Native acquisition did not return its actual initial source bindings")
+    observed = set()
+    for wanted, actual in zip(selected, bindings):
+        if (not isinstance(actual, dict) or actual.get("corpus") != wanted["corpus"]
+                or actual.get("ordinal") != wanted["ordinal"] or actual.get("requestedRoots") != wanted["evidenceRoots"]
+                or not isinstance(actual.get("observedRoots"), list)
+                or not set(wanted["evidenceRoots"]) <= set(actual["observedRoots"])):
+            raise OwnedFault("invalid_candidate", "Native acquisition substituted its authorized initial evidence")
+        observed.update(wanted["evidenceRoots"])
+    return {"derivative": item.derivative, "native": native, "evidence": [root for root in item.evidence_roots if root in observed],
+        "initialEvidenceBindings": bindings,
         "uncertainty": native.get("uncertainty", []), "status": "native_unaccepted_candidate",
         "providerRevision": context.backend.revision, "architectureAcquisition": native.get("architectureAcquisition"),
         "nativeAcquisitionJob": job, "independentAcceptance": "pending"}

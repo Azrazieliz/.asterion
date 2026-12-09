@@ -66,6 +66,59 @@ fn expected_window(recipe:&Value,checkpoint:&Value,counts:&BTreeMap<String,u64>)
         requested.insert((name.to_owned(),*cursor%count));*cursor=cursor.checked_add(1).ok_or("E_LIMIT: continued corpus ordinal")?;
     }Ok(requested.into_iter().collect())
 }
+// An explicit WorkItem selection may bind the whole immutable sample row,
+// or every constituent original/label root. A root of one media member
+// alone is not authority for another paired source. Nexus metadata identity
+// is allocated once in the signed index, so its exact record digest can be
+// determined from that pin before importing original bytes.
+fn reference_roots(reference:&Value)->Result<Option<BTreeSet<String>>>{
+    if reference.as_object().is_none_or(|m|m.keys().any(|k|!matches!(k.as_str(),"corpus"|"ordinal"|"evidenceRoots"))){
+        return Err("E_TYPE: exact acquisition source selection".into());
+    }
+    if operative::field(reference,"corpus")?.is_empty()||reference["ordinal"].as_u64().is_none(){
+        return Err("E_TYPE: exact initial corpus and ordinal".into());
+    }
+    let Some(raw)=reference.get("evidenceRoots")else{return Ok(None);};
+    let rows=raw.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: nonempty exact WorkItem evidence roots")?;
+    let mut roots=BTreeSet::new();
+    for row in rows{
+        let root=row.as_str().ok_or("E_TYPE: immutable WorkItem evidence root")?;
+        Digest::from_str(root)?;
+        if !roots.insert(root.to_owned()){return Err("E_CONFLICT: repeated WorkItem evidence root".into());}
+    }
+    Ok(Some(roots))
+}
+fn indexed_source_roots(result:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let sample=operative::field(result,"sampleDigest")?;Digest::from_str(sample)?;
+    let sources=result["sample"]["sources"].as_object().filter(|m|!m.is_empty()).ok_or("E_EVIDENCE: actual indexed original sources")?;
+    let mut roots=BTreeSet::from([sample.to_owned()]);
+    for source in sources.values(){
+        b.branch()?;
+        let root=match source["kind"].as_str(){
+            Some("original-media"|"nexus-original")=>operative::field(source,"sha256")?.to_owned(),
+            Some("native-record")=>operative::field(source,"digest")?.to_owned(),
+            Some("nexus-metadata")=>{
+                let id=SemanticId::from_str(operative::field(&source["nativeIdentity"],"metadata")?)?;
+                let record=super::input::metadata_record(id,&source["pin"])?;
+                let extent=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
+                b.charge(extent.checked_mul(2).ok_or("E_LIMIT: paired Nexus metadata pin")?,0)?;
+                operative::digest("native-acquisition-native-record",&record)?
+            },_=>return Err("E_EVIDENCE: indexed source has no actual original/record identity".into())
+        };
+        Digest::from_str(&root)?;roots.insert(root);
+    }Ok(roots)
+}
+fn selected_source_roots(reference:&Value,result:&Value,b:&mut Budget<'_>)->Result<BTreeSet<String>>{
+    let actual=indexed_source_roots(result,b)?;
+    if let Some(requested)=reference_roots(reference)?{
+        let sample=operative::field(result,"sampleDigest")?;
+        if !requested.is_subset(&actual)||(!requested.contains(sample)&&actual.iter().any(|root|root!=sample&&!requested.contains(root))){
+            return Err("E_EVIDENCE: actual selected corpus row or paired source escapes the frozen WorkItem evidence roots".into());
+        }
+    }
+    Ok(actual)
+}
+
 fn select(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Value>{
     b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: acquisition selection binding depth".into());}
     if let Some(fields)=value.as_object(){
@@ -104,11 +157,13 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,reference:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
         let result=if declaration["kind"]=="nexus-snapshot"{nexus::sample(self,configuration,corpus,ordinal,b)?}else{
             let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);self.query_metered(&query,b,cancel.clone())?};
+        // Compare indexed authority before any raw-source preparation.
+        let indexed_roots=if let Some(reference)=reference{Some(selected_source_roots(reference,&result,b)?)}else{None};
         let actual_row=if declaration["kind"]=="nexus-snapshot"{nexus::resolved_sample(&result["sample"],configuration)?}else{result["sample"].clone()};let row=&actual_row;
         if declaration.get("indexDigest").is_some_and(|expected|result["indexDigest"]!=*expected)||result["ordinal"]!=ordinal||row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]{
             return Err("E_PERMISSION: actual original corpus sample is not currently granted construction evidence".into());
@@ -143,6 +198,9 @@ impl NativeSession{
             }else{return Err("E_EVIDENCE: descriptions or generated labels cannot replace actual acquisition sources".into());}
             retained=retained.checked_add(crate::native_program::value_bytes(originals.get(name).ok_or("E_INVARIANT: actual source")?,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: source preparation state")?;
             if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: paired original-source metadata working set".into());}handles.insert(name.clone(),handle);
+        }
+        if indexed_roots.as_ref().is_some_and(|roots|roots!=&evidence){
+            return Err("E_INTEGRITY: actual resolved original and paired metadata differ from their indexed source bindings".into());
         }
         let _sources=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: actual source preparation ownership")?)?;
         let mut fields=serde_json::Map::new();let mut receipts=Vec::new();let mut used=BTreeSet::new();let mut bytes=0u64;let mut field_retention=Vec::new();
@@ -255,6 +313,18 @@ impl NativeSession{
                     return Err("E_PERMISSION: a file-owned constructor receives its declared objective, never private host authority fields".into());
                 }
             }
+            let references=request["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=64)
+                .ok_or("E_RESOURCE: bounded initial source selection")?;
+            let mut selected=BTreeSet::new();
+            for reference in references{
+                b.branch()?;reference_roots(reference)?;
+                let corpus=operative::field(reference,"corpus")?;
+                let ordinal=reference["ordinal"].as_u64().ok_or("E_TYPE: initial corpus ordinal")?;
+                let declared=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: initial corpus not granted")?;
+                if !selected.insert((corpus.to_owned(),ordinal))||declared["count"].as_u64().is_none_or(|count|ordinal>=count){
+                    return Err("E_SCOPE: initial corpus selection repeats or escapes its immutable extent".into());
+                }
+            }
             let digest=operative::digest("native-corpus-acquisition-request",request)?;
             if let Some(current)=current{if current["requestDigest"]!=digest{return Err("E_CONFLICT: acquisition job identity already binds another actual objective".into());}return summary(&current,b);}
             json!({"schema":"asterion.native-corpus-acquisition/1","id":job,"owner":self.source.namespace(),"baseline":self.source.revision(),
@@ -284,11 +354,15 @@ impl NativeSession{
                     return Err("E_PERMISSION: source file does not own this derivative's actual architecture construction operation".into());
                 }
                 let mut evidence=Vec::new();let mut observed=serde_json::Map::new();let mut retained=0u64;let mut evidence_memory=Vec::new();let mut media=serde_json::Map::new();
+                let mut initial_bindings=Vec::new();
                 let references=request["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=64).ok_or("E_RESOURCE: bounded actual initial architecture evidence")?;
                 for reference in references{
                     let corpus=operative::field(reference,"corpus")?;let ordinal=reference["ordinal"].as_u64().ok_or("E_TYPE: actual initial evidence ordinal")?;
                     if !observed.contains_key(corpus){observed.insert(corpus.to_owned(),self.corpus_info(configuration,corpus,b,&cancel)?);}
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,Some(reference),b,&cancel)?;
+                    initial_bindings.push(json!({"corpus":corpus,"ordinal":ordinal,"sampleDigest":sample["sampleDigest"],
+                        "requestedRoots":reference_roots(reference)?.map(|roots|roots.into_iter().collect::<Vec<_>>()),
+                        "observedRoots":sample["evidence"]}));
                     for(name,value)in sample["mediaAssets"].as_object().ok_or("E_TYPE: actual original input resources")?{
                         if media.insert(name.clone(),value.clone()).is_some_and(|prior|prior!=*value){return Err("E_CONFLICT: original media byte identity has conflicting native authority or provenance".into());}
                     }
@@ -318,7 +392,7 @@ impl NativeSession{
                 if architecture["source"]["namespace"]!=self.source.namespace()||architecture["source"]["revision"]!=self.source.revision()||architecture["source"]["operation"]!=operation||architecture["profile"]!=derivative{
                     return Err("E_INTEGRITY: owned variable topology lost its actual operative producer".into());
                 }
-                state["proposal"]=outcome;state["evidence"]=json!(evidence);state["proposalCorpora"]=Value::Object(observed);state["mediaAssets"]=Value::Object(media);state["phase"]=json!("acquisition");
+                state["proposal"]=outcome;state["evidence"]=json!(evidence);state["initialEvidenceBindings"]=json!(initial_bindings);state["proposalCorpora"]=Value::Object(observed);state["mediaAssets"]=Value::Object(media);state["phase"]=json!("acquisition");
             }
             "acquisition"=>{
                 let(operation,enrollment)=self.corpus_enrollment(&profile,operative::field(request,"acquisitionOperation")?,b)?;
@@ -337,7 +411,7 @@ impl NativeSession{
                 let checkpoint=&state["acquisitionCheckpoint"];let requested=expected_window(&checked.recipe,checkpoint,&counts)?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
                 for(name,ordinal)in requested{
-                    let mut sample=self.corpus_sample(configuration,&profile,&stage_corpora[&name],ordinal,b,&cancel)?;sample["stage"]=json!(name);
+                    let mut sample=self.corpus_sample(configuration,&profile,&stage_corpora[&name],ordinal,None,b,&cancel)?;sample["stage"]=json!(name);
                     let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                     if sample_bytes>state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: actual owned sample extent")?{
                         return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -380,6 +454,19 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn explicit_work_item_root_cannot_select_another_original_or_omit_paired_label(){
+        let sample="1".repeat(64);let image="2".repeat(64);let label="3".repeat(64);
+        let result=json!({"sampleDigest":sample,"sample":{"sources":{
+            "original":{"kind":"original-media","sha256":image},"label":{"kind":"native-record","digest":label}}}});
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let selection=|roots:Value|json!({"corpus":"actual","ordinal":0,"evidenceRoots":roots});
+        assert!(selected_source_roots(&selection(json!([image])),&result,&mut b).is_err());
+        assert!(selected_source_roots(&selection(json!([image,"4".repeat(64)])),&result,&mut b).is_err());
+        assert_eq!(selected_source_roots(&selection(json!([sample])),&result,&mut b).unwrap().len(),3);
+        assert_eq!(selected_source_roots(&selection(json!([image,label])),&result,&mut b).unwrap().len(),3);
+        assert!(reference_roots(&selection(json!([]))).is_err());
+    }
     #[test]fn next_native_corpus_window_follows_the_exact_weighted_continuation(){
         let recipe=json!({"steps":9,"stepsPerCheckpoint":4,"stages":[{"name":"a","weight":2},{"name":"b","weight":1}]});
         let counts=BTreeMap::from([("a".into(),3),("b".into(),2)]);

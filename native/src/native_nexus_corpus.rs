@@ -149,6 +149,11 @@ impl NativeSession{
             _=>return Ok(json!({})),
         }
         let mut result=serde_json::Map::new();for(corpus,ordinal)in selected{if configuration["corpora"][&corpus]["kind"]!="nexus-snapshot"{continue;}let row=sample(self,configuration,&corpus,ordinal,b)?;
+            if state["phase"]=="proposal"{
+                let reference=state["request"]["evidence"].as_array().ok_or("E_TYPE: initial source selections")?.iter()
+                    .find(|r|r["corpus"]==corpus&&r["ordinal"]==ordinal).ok_or("E_INTEGRITY: actual initial Nexus selection")?;
+                selected_source_roots(reference,&row,b)?;
+            }
             for source in row["sample"]["sources"].as_object().ok_or("E_TYPE: exact original requirements")?.values(){let key=operative::field(source,"key")?;
                 let requirement=json!({"key":key,"corpus":corpus,"ordinal":ordinal,"pin":source["pin"],"nativeIdentity":source["nativeIdentity"],"purpose":"train_owned_candidate","transportPurpose":transport_purpose(&configuration["corpora"][&corpus]["source"])?});
                 if result.insert(key.to_owned(),requirement.clone()).is_some_and(|old|old!=requirement){return Err("E_CONFLICT: actual Nexus source identity has conflicting native bindings".into());}
