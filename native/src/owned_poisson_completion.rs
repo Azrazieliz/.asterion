@@ -2,13 +2,22 @@
 //! Thickness is not inferred from absence of a depth hit. Each actual mesh is
 //! checked separately; an ordering or smaller displacement never selects it.
 use super::*;
+use sha2::{Digest,Sha256};
+const LOCAL_VECTOR_FAMILY:&str="asterion.hidden-solid-displacement-families/1";
+
+pub(super) fn resolved(study:&Value)->bool{
+    if study["mode"]=="local-vector-hidden-displacement-with-fixed-measured-faces"{
+        !study["selectedCandidate"].is_null()
+    }else{!study["selectedOffsetMetres"].is_null()}
+}
 use crate::native_geometry::{Bvh,Interval,Ray as MeshRay};
 use extract::{checked_depth_hit,DepthHit};
 
 pub(super) fn split(
     evidence:&mut Evidence,spec:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Evidence>{
-    if spec["schema"]!="asterion.hidden-solid-completions/1"||p.closed_heldout_first_hit_sigma.is_none(){
+    if (spec["schema"]!="asterion.hidden-solid-completions/1"&&spec["schema"]!=LOCAL_VECTOR_FAMILY)
+        ||p.closed_heldout_first_hit_sigma.is_none(){
         return Err("E_EVIDENCE: hidden completions require independent original first-hit verification".into());
     }
     let indices=array(&spec["selectionDepthSources"])?;
@@ -119,6 +128,61 @@ fn original_checks(
         "retainedFirstHitFitFaces":fit,"verifiedOriginalFreeSpaceRays":evidence.rays.len()})))
 }
 
+struct Support{centre:Point,inner:f64,outer:f64}
+impl Support{
+    fn weight(&self,point:Point)->Result<f64>{
+        let r=finite(norm(sub(point,self.centre)))?;
+        let u=((self.outer-r)/(self.outer-self.inner)).clamp(0.,1.);
+        Ok(u*u*(3.-2.*u))
+    }
+}
+enum Association{Offset(f64),Family(String)}
+enum Family{
+    Scalar{support:Support,axis:Point},
+    Vector{influence:Vec<Vec<(usize,f64)>>,support_count:usize,maximum:f64},
+}
+impl Family{
+    fn vector(spec:&Value,baseline:&[Point],anchored:&[bool],domain:Domain,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if spec.as_object().is_none_or(|row|row.len()!=5){
+            return Err("E_SCOPE: vector hidden hypotheses must bind exact regional support, alternatives and original selection".into());
+        }
+        let rows=array(&spec["supports"])?;
+        let maximum=positive(&spec["maximumDisplacementMetres"])?;
+        if rows.is_empty(){return Err("E_SCOPE: bounded regional hidden displacements".into());}
+        b.reserve(u64::try_from(rows.len())?.checked_mul(96).ok_or("E_LIMIT: local vector supports")?)?;
+        let mut supports=Vec::new();
+        let mut unique=BTreeSet::new();
+        for row in rows{
+            b.charge(48,c)?;
+            if row.as_object().is_none_or(|r|r.len()!=3){return Err("E_SCOPE: actual finite hidden region support".into());}
+            let centre=vector(&row["centreMetres"])?;
+            let inner=positive(&row["fullOffsetRadiusMetres"])?;
+            let outer=positive(&row["fixedRimRadiusMetres"])?;
+            if outer<=inner||domain.local(centre).iter().any(|x|!x.is_finite()||*x<=0.||*x>=1.)
+                ||!unique.insert((centre.map(|x|if x==0.{0}else{x.to_bits()}),inner.to_bits(),outer.to_bits())){
+                return Err("E_SCOPE: exact distinct registered local supports with a fixed rim".into());
+            }
+            supports.push(Support{centre,inner,outer});
+        }
+        b.reserve(u64::try_from(baseline.len())?.checked_mul(32).ok_or("E_LIMIT: sparse hidden vertex support table")?)?;
+        let mut influence=Vec::with_capacity(baseline.len());
+        let mut used=vec![false;supports.len()];
+        for (point,fixed) in baseline.iter().zip(anchored){
+            b.charge(16,c)?;
+            let mut active=Vec::new();
+            if !fixed{
+                for (id,support) in supports.iter().enumerate(){
+                    b.charge(32,c)?;
+                    let value=support.weight(*point)?;
+                    if value>0.{b.reserve(32)?;active.try_reserve_exact(1)?;active.push((id,value));used[id]=true;}
+                }
+            }
+            influence.push(active);
+        }
+        if used.iter().any(|u|!*u){return Err("E_EVIDENCE: an enrolled local support reaches no unobserved mesh vertex".into());}
+        Ok(Self::Vector{influence,support_count:supports.len(),maximum})
+    }
+}
 pub(super) fn apply(
     extracted:&mut Value,spec:&Value,base_evidence:&Evidence,selection:&Evidence,domain:Domain,p:&Policy,b:&mut Budget,c:&AtomicBool,
 )->Result<Value>{
@@ -128,7 +192,9 @@ pub(super) fn apply(
         let face_rows=array(&component["triangles"])?;
         let states=array(&component["reconstructionEvidence"]["faceState"])?;
         if states.len()!=face_rows.len(){return Err("E_INVARIANT: actual fitted face provenance".into());}
-        let variants=array(&spec["offsetsMetres"])?;
+        let vector_mode=spec["schema"]==LOCAL_VECTOR_FAMILY;
+        let variants=array(if vector_mode{&spec["alternatives"]}else{&spec["offsetsMetres"]})?;
+        if variants.len()<2{return Err("E_SCOPE: distinct alternate hidden geometries".into());}
         let count_of=|n:usize| -> Result<u64> {Ok(u64::try_from(n)?)};
         let observed=base_evidence.samples.len().checked_add(selection.samples.len()).ok_or("E_LIMIT: actual combined hidden-completion observations")?;
         let extent=count_of(baseline_rows.len())?.checked_mul(384)
@@ -136,13 +202,6 @@ pub(super) fn apply(
             .and_then(|v|v.checked_add(u64::try_from(observed).ok()?.checked_mul(768)?))
             .ok_or("E_LIMIT: simultaneous hidden completion geometry and original ray witnesses")?;
         b.reserve(extent)?;
-        let center=vector(&spec["centreMetres"])?;
-        let inner=positive(&spec["fullOffsetRadiusMetres"])?;
-        let outer=positive(&spec["fixedRimRadiusMetres"])?;
-        let direction=vector(&spec["wallDirection"])?;
-        let length=finite(norm(direction))?;
-        if variants.len()<2||outer<=inner||length<=0.||!(1./length).is_finite(){return Err("E_SCOPE: independent hidden wall offsets and a resolved local fixed rim".into());}
-        let axis=scale(direction,1./length);
         let mut baseline=Vec::with_capacity(baseline_rows.len());
         let mut faces=Vec::with_capacity(face_rows.len());
         for v in baseline_rows{b.charge(16,c)?;baseline.push(vector(v)?);}
@@ -156,14 +215,23 @@ pub(super) fn apply(
             if state!="constructed-completion"{for &v in &face{anchored[v]=true;}}
             faces.push(face);
         }
-        let mut weights=Vec::with_capacity(baseline.len());
-        for (point,fixed) in baseline.iter().zip(anchored){
-            b.charge(32,c)?;
-            let radius=finite(norm(sub(*point,center)))?;
-            let u=((outer-radius)/(outer-inner)).clamp(0.,1.);
-            weights.push(if fixed{0.}else{u*u*(3.-2.*u)});
+        let family=if vector_mode{Family::vector(spec,&baseline,&anchored,domain,b,c)?}else{
+            let support=Support{centre:vector(&spec["centreMetres"])?,inner:positive(&spec["fullOffsetRadiusMetres"])?,
+                outer:positive(&spec["fixedRimRadiusMetres"])?};
+            let direction=vector(&spec["wallDirection"])?;
+            let length=finite(norm(direction))?;
+            if support.outer<=support.inner||length<=0.||!(1./length).is_finite(){
+                return Err("E_SCOPE: independent hidden wall offsets and a resolved local fixed rim".into());
+            }
+            Family::Scalar{support,axis:scale(direction,1./length)}
+        };
+        let mut weights=Vec::new();
+        if let Family::Scalar{support,..}=&family{
+            for (point,fixed) in baseline.iter().zip(&anchored){
+                b.charge(32,c)?;weights.push(if *fixed{0.}else{support.weight(*point)?});
+            }
+            if weights.iter().all(|x|*x==0.){return Err("E_EVIDENCE: hidden wall scope moves no unobserved surface".into());}
         }
-        if weights.iter().all(|x|*x==0.){return Err("E_EVIDENCE: hidden wall scope moves no unobserved surface".into());}
         let reference=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|j|baseline[j])),b,c)?;
         let limit=p.closed_heldout_first_hit_sigma.ok_or("E_EVIDENCE: missing original depth comparison grant")?;
         let assumption=if let Some(row)=spec.get("designAssumption"){
@@ -173,61 +241,130 @@ pub(super) fn apply(
             Some((real(&row["offsetMetres"])?,label(&row["reason"],p)?))
         }else{None};
         let mut offsets=BTreeSet::new();
+        let mut labels=BTreeSet::new();
+        let mut seen_shapes=BTreeSet::new();
         let mut outcomes=Vec::new();
         let mut winner=None;
         let mut accepted=0usize;
-        for offset in variants{
+        for row in variants{
             b.charge(48,c)?;
-            let amount=real(offset)?;
-            if !offsets.insert(if amount==0.{0}else{amount.to_bits()}){
-                return Err("E_SCOPE: duplicate physical hidden-wall hypothesis".into());
-            }
+            let (id,raw_vectors)=match &family{
+                Family::Scalar{..}=>{
+                    let amount=real(row)?;
+                    if !offsets.insert(if amount==0.{0}else{amount.to_bits()}){
+                        return Err("E_SCOPE: duplicate physical hidden-wall hypothesis".into());
+                    }
+                    (Association::Offset(amount),None)
+                },
+                Family::Vector{support_count,..}=>{
+                    if row.as_object().is_none_or(|r|r.len()!=2){
+                        return Err("E_SCOPE: bind one actual local vector for every support".into());
+                    }
+                    let name=label(&row["id"],p)?;
+                    if labels.contains(&name){return Err("E_SCOPE: duplicate hidden candidate identity".into());}
+                    b.reserve(u64::try_from(name.len())?.checked_mul(4).and_then(|v|v.checked_add(192)).ok_or("E_LIMIT: candidate identities")?)?;
+                    labels.insert(name.clone());
+                    let values=array(&row["vectorsMetres"])?;
+                    if values.len()!=*support_count{return Err("E_SCOPE: actual local support vector count".into());}
+                    (Association::Family(name),Some(values))
+                }
+            };
             let candidate=b.with_live_scope(|b|->Result<Option<(Geometry,Value,Value)>>{
+                let mut vectors=Vec::new();
+                if let Some(raw)=raw_vectors{
+                    let Family::Vector{maximum,..}=&family else{return Err("E_INVARIANT: vector support candidate".into());};
+                    b.reserve(u64::try_from(raw.len())?.checked_mul(32).ok_or("E_LIMIT: actual candidate vector table")?)?;
+                    for v in raw{
+                        b.charge(32,c)?;
+                        let displacement=vector(v)?;
+                        if finite(norm(displacement))? > *maximum{return Err("E_RANGE: a local hidden vector exceeds the physical displacement bound".into());}
+                        vectors.push(displacement);
+                    }
+                }
                 let mut vertices=Vec::with_capacity(baseline.len());
                 let mut changed=false;
-                for (point,w) in baseline.iter().zip(&weights){
+                let mut hash=Sha256::new();
+                let mut in_domain=true;
+                for (index,point) in baseline.iter().enumerate(){
                     b.charge(32,c)?;
-                    let v=if *w==0.||amount==0.{*point}else{add(*point,scale(axis,amount*w))};
+                    let v=match (&family,&id){
+                        (Family::Scalar{axis,..},Association::Offset(amount))=>{
+                            let w=weights[index];
+                            if w==0.||*amount==0.{*point}else{add(*point,scale(*axis,*amount*w))}
+                        },
+                        (Family::Vector{influence,maximum,..},Association::Family(_))=>{
+                            let mut displacement=[0.;3];
+                            for &(region,w) in &influence[index]{
+                                b.charge(32,c)?;
+                                displacement=add(displacement,scale(vectors[region],w));
+                            }
+                            if norm(displacement)>*maximum{in_domain=false;}
+                            // Skip even adding zero to preserve the measured
+                            // vertex's exact wire representation and signed zero.
+                            if displacement==[0.;3]{*point}else{add(*point,displacement)}
+                        },
+                        _=>return Err("E_INVARIANT: actual hidden family candidate".into()),
+                    };
                     changed|=v!=*point;
-                    if v!=*point&&domain.local(v).iter().any(|v|!v.is_finite()||*v<=0.||*v>=1.){return Ok(None);}
+                    if v!=*point&&domain.local(v).iter().any(|v|!v.is_finite()||*v<=0.||*v>=1.){in_domain=false;}
+                    if vector_mode{
+                        for x in v{hash.update((if x==0.{0}else{x.to_bits()}).to_le_bytes());}
+                    }
                     vertices.push(v);
                 }
-                if amount!=0.&&!changed{return Err("E_RESOLUTION: distinct hidden offset rounds to identical geometry".into());}
+                if let Association::Offset(amount)=&id{
+                    if *amount!=0.&&!changed{return Err("E_RESOLUTION: distinct hidden offset rounds to identical geometry".into());}
+                }else if !changed&&vectors.iter().any(|v|*v!=[0.;3]){
+                    return Err("E_RESOLUTION: authored local displacement cancels or rounds to unchanged geometry".into());
+                }
+                if !in_domain{return Ok(None);}
+                if vector_mode{
+                    let mut key=[0u8;32];
+                    key.copy_from_slice(&hash.finalize());
+                    if !seen_shapes.insert(key){
+                        return Err("E_RESOLUTION: separate hidden hypotheses realize identical actual vertices".into());
+                    }
+                }
                 let Some(mesh)=validate(vertices,&baseline,&faces,domain,p,b,c)?else{return Ok(None);};
                 let h=Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|j|mesh.vertices[j])),b,c)?;
                 let Some(common)=original_checks(&h,Some(&reference),base_evidence,domain,limit,b,c)? else{return Ok(None);};
                 let followup=original_checks(&h,None,selection,domain,limit,b,c)?.unwrap_or(Value::Null);
                 Ok(Some((mesh,common,followup)))
             })?;
+            let mut receipt=match &id{Association::Offset(amount)=>json!({"offsetMetres":amount}),
+                Association::Family(name)=>json!({"id":name})};
+            b.reserve(384)?;
             let Some((mesh,common,followup))=candidate else{
-                b.reserve(384)?;outcomes.push(json!({"offsetMetres":amount,"state":"incompatible-topology-or-base-originals"}));continue;
+                receipt["state"]=json!("incompatible-topology-or-base-originals");outcomes.push(receipt);continue;
             };
             let compatible=!followup.is_null();
-            let receipt=json!({"offsetMetres":amount,"state":if compatible{"compatible"}else{"incompatible-selection-originals"},
-                "checkedPairCount":mesh.pairs,"worldSignedVolume":mesh.volume});
-            // Only the unique winner can flow to preparation/export. Retain
-            // each compatible geometry compactly via its exact native recipe.
-            b.reserve(384)?;
+            receipt["state"]=json!(if compatible{"compatible"}else{"incompatible-selection-originals"});
+            receipt["checkedPairCount"]=json!(mesh.pairs);
+            receipt["worldSignedVolume"]=json!(mesh.volume);
             outcomes.push(receipt);
             if compatible{
                 accepted+=1;
                 if let Some((exact,_))=&assumption{
-                    if amount==*exact{winner=Some((amount,mesh,common,followup));}
-                }else if accepted==1{winner=Some((amount,mesh,common,followup));}
+                    if matches!(&id,Association::Offset(amount) if amount==exact){winner=Some((id,mesh,common,followup));}
+                }else if accepted==1{winner=Some((id,mesh,common,followup));}
                 else{winner=None;}
             }
         }
         if assumption.is_some()&&winner.is_none(){
             return Err("E_UNACCEPTED: declared design alternative is outside the actual compatible completion family".into());
         }
-        let unique=if let Some((amount,mesh,mut common,mut followup))=winner{
+        let unique=if let Some((id,mesh,mut common,mut followup))=winner{
             let original=extracted["component"].as_object_mut().ok_or("E_INVARIANT: explicit completion component")?;
             original.insert("vertices".into(),json!(mesh.vertices));
             original.insert("normals".into(),json!(mesh.normals));
-            original.insert("hiddenCompletionOffsetMetres".into(),json!(amount));
+            match &id{
+                Association::Offset(amount)=>{original.insert("hiddenCompletionOffsetMetres".into(),json!(amount));}
+                Association::Family(name)=>{original.insert("hiddenCompletionCandidate".into(),json!(name));}
+            }
             original.get_mut("reconstructionEvidence").ok_or("E_INVARIANT: actual completion face provenance")?["unobservedRegionAuthority"]=json!(if assumption.is_some(){"declared design assumption; not recovered original geometry"}
                     else{"selected bounded hypothesis; non-observed geometry is not a canonical fact"});
             if let Some((_,reason))=&assumption{
+                let Association::Offset(amount)=&id else{return Err("E_INVARIANT: scalar design alternative".into());};
                 original.insert("hiddenCompletionDesignAssumption".into(),json!({"offsetMetres":amount,"reason":reason,"isRecoveredOriginal":false}));
             }
             let rows=followup["originalHeldoutRays"].as_array_mut().ok_or("E_INVARIANT: selection depth ray witness")?;
@@ -238,13 +375,23 @@ pub(super) fn apply(
             extracted["report"]["exactSelfIntersectionPairChecks"]=json!(mesh.pairs);
             extracted["report"]["selectedMeshOriginalEvidence"]=json!({"actualFirstHitRays":extracted["closedDepthWitness"]["originalHeldoutRays"].as_array().map(Vec::len),
                 "heldoutUsedForFieldFit":false,"selectionWasRestrictedToDeclaredFamily":true,"baseFieldObservationsDescribeBaseline":true});
-            Some(amount)
+            Some(id)
         }else{None};
-        Ok(json!({"mode":"local-hidden-wall-offset-with-fixed-measured-faces","compatibleCount":accepted,"selectedOffsetMetres":unique,
-            "selectionCaptures":selection.reports,"candidateOffsets":outcomes,"recipe":spec,
-            "selectionAuthority":if unique.is_none(){"unresolved"}else if assumption.is_some(){"explicit-design-assumption"}else if selection.samples.is_empty(){"unique-under-original-base-and-geometry-constraints"}else{"bounded-original-selection-comparison"},
+        let unresolved=unique.is_none();
+        let mut study=json!({"compatibleCount":accepted,"selectionCaptures":selection.reports,"recipe":spec,
+            "selectionAuthority":if unresolved{"unresolved"}else if assumption.is_some(){"explicit-design-assumption"}else if selection.samples.is_empty(){"unique-under-original-base-and-geometry-constraints"}else{"bounded-original-selection-comparison"},
             "comparisonScope":"explicit candidate family only; compatible does not establish original ground truth",
-            "canonicalFact":false}))
+            "canonicalFact":false});
+        if vector_mode{
+            study["mode"]=json!("local-vector-hidden-displacement-with-fixed-measured-faces");
+            study["selectedCandidate"]=json!(match unique{Some(Association::Family(name))=>Some(name),_=>None});
+            study["candidateAlternatives"]=json!(outcomes);
+        }else{
+            study["mode"]=json!("local-hidden-wall-offset-with-fixed-measured-faces");
+            study["selectedOffsetMetres"]=json!(match unique{Some(Association::Offset(amount))=>Some(amount),_=>None});
+            study["candidateOffsets"]=json!(outcomes);
+        }
+        Ok(study)
     })
 }
 
@@ -308,6 +455,56 @@ mod future_hidden_completion_fixtures{
         assert!(none["selectedOffsetMetres"].is_null());
         assert_eq!(contradicted,original);
         assert!(apply(&mut contradicted,&spec,&base,&selection,domain,&p,&mut b,&AtomicBool::new(true)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn original_interior_rays_distinguish_nonuniform_hidden_shapes_and_keep_measured_front()->Result<()>{
+        let original=rectilinear_solid();
+        let domain=Domain{origin:[0.;3],size:1.};
+        let spec=json!({"schema":LOCAL_VECTOR_FAMILY,"supports":[
+            {"centreMetres":[0.2,0.5,0.8],"fullOffsetRadiusMetres":0.31,"fixedRimRadiusMetres":0.37},
+            {"centreMetres":[0.8,0.5,0.8],"fullOffsetRadiusMetres":0.31,"fixedRimRadiusMetres":0.37}],
+            "maximumDisplacementMetres":0.08,"selectionDepthSources":[],
+            "alternatives":[
+                {"id":"baseline","vectorsMetres":[[0.,0.,0.],[0.,0.,0.]]},
+                {"id":"left-only","vectorsMetres":[[0.,0.,0.04],[0.,0.,0.]]},
+                {"id":"right-only","vectorsMetres":[[0.,0.,0.],[0.,0.,-0.03]]},
+                {"id":"both","vectorsMetres":[[0.,0.,0.04],[0.,0.,-0.03]]}
+            ]});
+        let base=Evidence{samples:vec![depth(0,false,[0.42,0.48,-1.],[0.42,0.48,0.2]),
+            depth(1,true,[0.42,0.48,-1.],[0.42,0.48,0.2])],rays:vec![],reports:vec![]};
+        let mut independent=Evidence{samples:vec![],rays:vec![],reports:vec![]};
+        let mut p=Policy::read(&tests::policy())?;p.closed_heldout_first_hit_sigma=Some(3.);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let mut ambiguous=original.clone();
+        let no_observation=apply(&mut ambiguous,&spec,&base,&independent,domain,&p,&mut b,&c)?;
+        assert_eq!(no_observation["compatibleCount"],4);
+        assert!(!resolved(&no_observation));assert_eq!(ambiguous,original);
+        // Analytic external witness: the two offset edges make an affine z
+        // plane. Do not query any candidate geometry to derive these depths.
+        for (x,y) in [(0.36,0.35),(0.64,0.4)]{
+            let z=0.84-(x-0.2)*0.07/0.6;
+            independent.samples.push(depth(2,true,[x,y,2.],[x,y,z]));
+        }
+        let mut actual=original.clone();
+        let study=apply(&mut actual,&spec,&base,&independent,domain,&p,&mut b,&c)?;
+        assert!(resolved(&study));
+        assert_eq!(study["selectedCandidate"],"both");
+        assert_eq!(study["compatibleCount"],1);
+        assert_eq!(study["selectionAuthority"],"bounded-original-selection-comparison");
+        let points=array(&actual["component"]["vertices"])?;
+        assert_eq!(points[..4],array(&original["component"]["vertices"])?[..4]);
+        for (index,expected) in [(4,0.84),(5,0.77),(6,0.77),(7,0.84)]{
+            assert!((real(&points[index][2])?-expected).abs()<2e-15);
+        }
+        assert_eq!(array(&actual["closedDepthWitness"]["originalHeldoutRays"])?.len(),3);
+        let mut overlapping=spec.clone();
+        overlapping["supports"][1]=json!({"centreMetres":[0.2,0.5,0.8],
+            "fullOffsetRadiusMetres":0.32,"fixedRimRadiusMetres":0.38});
+        overlapping["alternatives"][2]["vectorsMetres"][1]=json!([0.,0.,0.04]);
+        assert!(apply(&mut original.clone(),&overlapping,&base,&independent,domain,&p,&mut b,&c)
+            .unwrap_err().to_string().contains("identical actual vertices"));
         Ok(())
     }
 

@@ -360,3 +360,29 @@ def test_unresolved_metric_study_exposes_only_exact_source_supported_fitted_face
     assert "character.metric-fit-face-study" not in creator["functions"]
     creator_metric=creator["body"]["value"]["bindings"][0]["value"]
     assert "originalFitFaceStudy" not in creator_metric["body"]["fields"]
+
+
+def test_k01_natively_enrolls_nonuniform_vectors_without_admitting_equivalent_labels():
+    from asterion.knowledge_character_metric_surface import prepare_metric_surface
+    from asterion.knowledge_providers import _validate_program
+    profile,scope,roots=hidden_metric_profile()
+    hidden={"schema":"asterion.character-hidden-metric-displacement-families/1",
+        "supports":[{"centreMetres":[.5,1.,1.4],"fullOffsetRadiusMetres":.2,"fixedRimRadiusMetres":.4},
+                    {"centreMetres":[1.5,1.,1.4],"fullOffsetRadiusMetres":.2,"fixedRimRadiusMetres":.4}],
+        "alternatives":[{"id":"flat","vectorsMetres":[[0.,0.,0.],[0.,0.,0.]]},
+                        {"id":"angled","vectorsMetres":[[.05,0.,.04],[0.,0.,-.03]]}],
+        "maximumDisplacementMetres":.08,"selectionOriginalRoots":["interior-root"]}
+    scope["hiddenCompletions"]=hidden
+    prepared,_,_=prepare_metric_surface(profile["nativeMetricSurface"],"CH000123","base",roots)
+    wire=prepared["body"]["request"]["components"][0]["hiddenCompletions"]
+    assert wire["selectionDepthSources"]==[2]
+    assert wire["schema"]=="asterion.hidden-solid-displacement-families/1"
+    assert wire["alternatives"]==hidden["alternatives"]
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,roots)
+    port=assembly.programs["character.surface.infer-metric-solid"]
+    _validate_program(port,set())
+    assert "/candidateAlternatives" in list(walk(port))
+    hidden["alternatives"][1]["vectorsMetres"]=hidden["alternatives"][0]["vectorsMetres"]
+    with pytest.raises(OwnedFault,match="aliases are not alternatives"):
+        install_metric_surface(Enrollment(),profile,roots)

@@ -420,7 +420,7 @@ pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&m
             };
             if let (Some(spec),Some(selected))=(completion_spec,&selection){
                 let study=completion::apply(&mut extracted,spec,&evidence,selected,domain,&remaining,b,c)?;
-                let ambiguous=study["selectedOffsetMetres"].is_null();
+                let ambiguous=!completion::resolved(&study);
                 provisional|=ambiguous;
                 let disputed=if ambiguous{
                     // Explicit native base and recipe are inspectable study

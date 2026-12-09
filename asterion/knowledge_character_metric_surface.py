@@ -224,16 +224,21 @@ def install_matched_metric_body(assembly, source, prepared, authorized):
                 "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
 
 
-def prepare_metric_hidden_completions(raw, originals, origin, size):
+def prepare_metric_hidden_completions(raw, originals, origin, size, maximum_label_bytes):
     """Use only enrolled originals to rank bounded alternative hidden surface shapes."""
     if raw is None:
         return None
     fault="invalid_character_hidden_metric_surface"
-    keys={"schema","centreMetres","wallDirection","fullOffsetRadiusMetres",
+    scalar_keys={"schema","centreMetres","wallDirection","fullOffsetRadiusMetres",
         "fixedRimRadiusMetres","offsetsMetres","selectionOriginalRoots"}
-    if (not isinstance(raw,dict) or set(raw)!=keys
-            or raw["schema"]!="asterion.character-hidden-metric-completions/1"):
+    vector_keys={"schema","supports","alternatives","maximumDisplacementMetres","selectionOriginalRoots"}
+    if not isinstance(raw,dict):
         fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
+    vector_mode=raw.get("schema")=="asterion.character-hidden-metric-displacement-families/1"
+    if (set(raw)!=vector_keys if vector_mode else
+            set(raw)!=scalar_keys or raw.get("schema")!="asterion.character-hidden-metric-completions/1"):
+        fail(fault,"Enroll an exact K01 hidden family; a design choice cannot recover an existing identity")
+
     def scalar(value):
         if type(value) not in (int,float):
             fail(fault,"Hidden metric coordinates must be finite scalar measurements")
@@ -241,31 +246,71 @@ def prepare_metric_hidden_completions(raw, originals, origin, size):
             return finite(float(value))
         except OverflowError:
             fail(fault,"Hidden metric coordinates exceed the representable native domain")
+
     def vector(value):
         if not isinstance(value,list) or len(value)!=3:
             fail(fault,"Use exactly three registered metric axes for hidden geometry")
         return [scalar(v) for v in value]
-    center=vector(raw["centreMetres"])
-    direction=vector(raw["wallDirection"])
-    axis=hypot(*direction)
-    inner=scalar(raw["fullOffsetRadiusMetres"])
-    rim=scalar(raw["fixedRimRadiusMetres"])
-    raw_offsets=raw["offsetsMetres"]
-    if not isinstance(raw_offsets,list) or len(raw_offsets)<2:
-        fail(fault,"Enroll at least two physically distinct hidden alternatives")
-    offsets=[scalar(v) for v in raw_offsets]
-    if (not all(0.<(c-o)/size<1. for c,o in zip(center,origin))
-            or not 0.<axis<float("inf") or not 1./axis<float("inf") or not 0.<inner<rim
-            or len(set(offsets))!=len(offsets) or any(abs(v)>=size for v in offsets)):
-        fail(fault,"Hidden hypotheses need a finite registered interior center, nonzero axis, exact rim and bounded distinct offsets")
+
+    def support(row):
+        center=vector(row["centreMetres"])
+        inner=scalar(row["fullOffsetRadiusMetres"])
+        rim=scalar(row["fixedRimRadiusMetres"])
+        if not all(0.<(c-o)/size<1. for c,o in zip(center,origin)) or not 0.<inner<rim:
+            fail(fault,"Hidden hypotheses need a finite registered interior center and exact fixed rim")
+        return {"centreMetres":center,"fullOffsetRadiusMetres":inner,"fixedRimRadiusMetres":rim}
+
     selection=raw["selectionOriginalRoots"]
     heldout={row["evidenceRoot"]:index for index,row in enumerate(originals) if row["role"]=="heldout"}
     if (not isinstance(selection,list) or any(not isinstance(root,str) or root not in heldout for root in selection)
             or len(set(selection))!=len(selection) or len(selection)>=len(heldout)):
         fail(fault,"Hidden selection requires distinct enrolled held-out originals and must leave an independent base held-out original")
-    return {"schema":"asterion.hidden-solid-completions/1","centreMetres":center,"wallDirection":direction,
-        "fullOffsetRadiusMetres":inner,"fixedRimRadiusMetres":rim,"offsetsMetres":offsets,
-        "selectionDepthSources":[heldout[root] for root in selection]}
+    depth_indices=[heldout[root] for root in selection]
+    if vector_mode:
+        rows,variants=raw["supports"],raw["alternatives"]
+        maximum=scalar(raw["maximumDisplacementMetres"])
+        if (not 0.<maximum or not isinstance(rows,list) or not rows or not isinstance(variants,list) or len(variants)<2):
+            fail(fault,"Enroll bounded regional supports and physically distinct local displacement alternatives")
+        supports=[]
+        seen=set()
+        for row in rows:
+            if not isinstance(row,dict) or set(row)!={"centreMetres","fullOffsetRadiusMetres","fixedRimRadiusMetres"}:
+                fail(fault,"Each hidden region needs exact independent finite support")
+            actual=support(row)
+            pin=(tuple(actual["centreMetres"]),actual["fullOffsetRadiusMetres"],actual["fixedRimRadiusMetres"])
+            if pin in seen:
+                fail(fault,"Do not count the same hidden region twice")
+            seen.add(pin)
+            supports.append(actual)
+        alternatives=[]
+        ids=set()
+        geometries=set()
+        for row in variants:
+            if (not isinstance(row,dict) or set(row)!={"id","vectorsMetres"} or not isinstance(row["id"],str)
+                    or not 0<len(row["id"].encode("utf-8"))<=maximum_label_bytes or row["id"] in ids
+                    or not isinstance(row["vectorsMetres"],list) or len(row["vectorsMetres"])!=len(supports)):
+                fail(fault,"Bind a distinct native candidate and an actual metric vector per region")
+            vectors=[vector(v) for v in row["vectorsMetres"]]
+            pin=tuple(tuple(v) for v in vectors)
+            if pin in geometries or any(hypot(*v)>maximum for v in vectors):
+                fail(fault,"An alternate hidden shape must have distinct bounded displacements; aliases are not alternatives")
+            ids.add(row["id"])
+            geometries.add(pin)
+            alternatives.append({"id":row["id"],"vectorsMetres":vectors})
+        return {"schema":"asterion.hidden-solid-displacement-families/1","supports":supports,
+            "alternatives":alternatives,"maximumDisplacementMetres":maximum,"selectionDepthSources":depth_indices}
+
+    direction=vector(raw["wallDirection"])
+    axis=hypot(*direction)
+    raw_offsets=raw["offsetsMetres"]
+    if not isinstance(raw_offsets,list) or len(raw_offsets)<2:
+        fail(fault,"Enroll at least two physically distinct hidden alternatives")
+    offsets=[scalar(v) for v in raw_offsets]
+    if (not 0.<axis<float("inf") or not 1./axis<float("inf")
+            or len(set(offsets))!=len(offsets) or any(abs(v)>=size for v in offsets)):
+        fail(fault,"Hidden hypotheses need a nonzero axis and bounded distinct offsets")
+    return {"schema":"asterion.hidden-solid-completions/1",**support(raw),"wallDirection":direction,
+        "offsetsMetres":offsets,"selectionDepthSources":depth_indices}
 
 
 def prepare_metric_surface(source, identity, form, authorized):
@@ -338,7 +383,7 @@ def prepare_metric_surface(source, identity, form, authorized):
             if not isinstance(configuration,str) or len(configuration)!=64 or any(ch not in "0123456789abcdef" for ch in configuration):
                 fail(fault,"Registered bare configuration must carry its exact signed digest")
             scope["registeredConfigurationSha256"]=configuration
-        completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size)
+        completion=prepare_metric_hidden_completions(spec.get("hiddenCompletions"),entries,origin,size,p["maximumLabelBytes"])
         prepared[key]={"scope":scope,"originals":entries,
             "asset":{"frame":frame,"lengthUnit":"m","joints":[],"materials":[],
                      "components":[{"id":component,"material":None,"weights":[],"joint_indices":[]}],
@@ -424,7 +469,7 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
             T(Q("eq",V("hidden"),C(None)),C(True),
                 Both(Q("eq",G(V("hidden"),"/selectionAuthority"),C("bounded-original-selection-comparison")),
                     Q("eq",G(V("hidden"),"/compatibleCount"),C(1)),
-                    Q("gt",Len(Filter(G(V("hidden"),"/candidateOffsets"),
+                    Q("gt",Len(Filter(G(V("hidden"),"/candidateAlternatives",G(V("hidden"),"/candidateOffsets",C([]))),
                         Q("eq",G(V("item"),"/state"),C("incompatible-selection-originals")))),C(0)))))),
         ("surface",T(V("resolved"),G(V("result"),"/asset/components/0"),C(None))),
         ("representation",T(V("resolved"),R(frame=G(V("scope"),"/frame"),units=C("m"),
