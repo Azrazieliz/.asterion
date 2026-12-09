@@ -43,8 +43,9 @@ def _exact_view(checkpoint,spec,stage):
 
 
 def run_g06(experiment,role,recipe,deadline,retained):
-    if (not isinstance(recipe,dict) or set(recipe)!={"spec","controllers","adverseSpec","exportLimit"}
-            or role!=experiment.primary or set(experiment.files)!={role} or experiment.files[role].profile!="E04"):
+    if (not isinstance(recipe,dict) or set(recipe)!={"spec","controllers","adverseSpec","exportLimit","paired"}
+            or type(recipe["paired"]) is not bool or role!=experiment.primary
+            or set(experiment.files)!=({role,"original"} if recipe["paired"] else {role}) or experiment.files[role].profile!="E04"):
         fail("G06 stage driver admits only one ordinary exact independent E04 producer")
     spec=recipe["spec"]
     controllers=recipe["controllers"]

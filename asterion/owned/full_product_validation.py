@@ -263,7 +263,7 @@ class FullProductValidation:
                                 from .wp04_g06_mechanics_qualification import OUTPUT as mechanics_output,observe_g06_mechanics
                                 if mechanics_output in decoded.records or session.primary!="producer":
                                     fail("invalid_observation","Actual conventional artifact cannot substitute the independent G06 mechanics observer")
-                                measured=observe_g06_mechanics(result.native_state,decoded.records,wp04_g06_mechanics,budget)
+                                measured=observe_g06_mechanics(result.native_state,decoded.records,wp04_g06_mechanics,budget,outcome=result)
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(measured)
                                 decoded.records[mechanics_output]=measured
