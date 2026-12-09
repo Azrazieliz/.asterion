@@ -12,6 +12,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 #[path="owned_character_attached_pose.rs"]mod attached_pose;
 #[path="owned_character_registration_collar.rs"]mod registration_collar;
 #[path="owned_character_attached_rig.rs"]mod attached_rig;
+#[path="owned_character_editable_completion.rs"]mod editable_completion;
 
 fn prior_completion_captures(request:&Value)->impl Iterator<Item=&Value>{
     request["retainedBodyAttachment"]["priorHiddenCompletions"].as_array().into_iter().flatten()
@@ -1480,6 +1481,13 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             assembled["combinedMaterialAndRigVerified"]=material["combinedMaterialAndRigVerified"].clone();
             assembled["combinedMaterialAndRig"]=material;
         }
+        if request["prepareEditableAttachedBody"]==true{
+            let editable=b.with_live_scope(|b|{
+                editable_completion::build(&assembled,&pieces,&patches,&grant["editableBody"],b,c)
+            })?;
+            b.reserve(crate::native_program::value_bytes(&editable,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            assembled["editableBody"]=editable;
+        }
         assembled["measuredIdentityAuthorityUnchanged"]=json!(true);
         Ok(assembled)
     })?;
@@ -1664,6 +1672,28 @@ mod tests{
         assert_eq!(found["epistemic"],"inferred-supported-candidate");
         assert_eq!(sampled["attachedBodySamples"][1]["epistemic"],"retained-measured-original");
         assert!(sampled["attachedBodySamples"][1]["linearDiffuseBounds"].is_null());
+
+        let mut editable_request=request.clone();editable_request["prepareEditableAttachedBody"]=json!(true);
+        let mut editable_grant=grant.clone();
+        editable_grant["editableBody"]=json!({"schema":"asterion.character-editable-inferred-body-policy/1",
+            "maximumChartProjectionChannelError":0.0001,"targetEdgeLengthMetres":0.1});
+        let bound=attach_hidden_completion(&completed,&editable_request,&editable_grant,&mut b,&c).unwrap();
+        let body=&bound["editableBody"];let drawable=&body["asset"];
+        assert_eq!(body["state"],"editable-original-bound-inferred-native-body");
+        assert_eq!(body["receiverTrainingRequired"],false);
+        assert_eq!(body["canonicalMutation"],false);
+        assert_eq!(drawable["components"][0]["vertices"],actual["nativeBody"]["components"][0]["vertices"]);
+        assert_eq!(drawable["components"][0]["triangles"],actual["nativeBody"]["components"][0]["triangles"]);
+        assert_eq!(body["appearanceCoverage"]["inferredDiffuseFaces"],2);
+        assert_eq!(body["appearanceCoverage"]["unresolvedFaces"],4);
+        assert_eq!(body["inferredEditRegions"],json!([])); // this particular full collar leaves no unknown movable vertex
+        assert_eq!(drawable["components"][0]["faceMaterials"][measured_child],0);
+        let indexed=count(&drawable["components"][0]["faceMaterials"][inferred]).unwrap();
+        let paint=&drawable["materials"][indexed]["nativeDiffuseReflectance"];
+        assert_eq!(paint["degree"],1);
+        assert_eq!(paint["controlsLinearRGB"],json!([[0.5,0.5,1.],[0.,1.,0.],[1.,0.,0.]]));
+        assert_eq!(body["faceEvidence"][0]["faces"][measured_child]["diffuseAuthority"],"unresolved");
+        assert_eq!(body["faceEvidence"][0]["faces"][inferred]["anatomyAuthority"],"inferred-supported-anatomy");
 
         let alternate="d".repeat(64);let alternate_source="e".repeat(64);
         let pose_points=[[10.,1.,0.],[11.,1.,0.],[10.,2.,0.],[10.,1.,1.]].map(|position|

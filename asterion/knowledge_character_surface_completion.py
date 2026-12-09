@@ -391,8 +391,60 @@ def install_retained_composed_body(assembly, character, authorized):
              "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"]))
 
 
+EDITABLE_BODY_POINTER = "/payload/diagnostics/independentBodyCompletionCandidate/editableBody"
+EDITABLE_BODY_RECORD_DOMAIN = "K01-retained-editable-reconstructed-body/v1"
+
+
+def install_editable_reconstructed_body(assembly, character, authorized):
+    """Expose the real retained inferred anatomy, its native diffuse and edit domain."""
+    grant=character.get("nativeEditableReconstructedBody")
+    if grant is None:
+        return
+    fault="unscoped_character_editable_reconstruction"
+    if not isinstance(grant,dict) or grant.get("schema")!="asterion.character-retained-editable-reconstruction/1":
+        fail(fault,"An editable reconstructed body needs a separately signed same-form release")
+    source=grant.get("candidate")
+    root=grant.get("evidenceRoot")
+    fields=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    pins=("candidateDigest","bindingGeometryDigest","attachmentCorrespondenceDigest","registeredPoseSha256","bareConfigurationSha256")
+    form=character.get("identity",{}).get("canonicalForm")
+    if (not isinstance(root,str) or root not in authorized or not isinstance(source,dict)
+            or any(not isinstance(source.get(k),str) or not source[k] for k in fields)
+            or source["revision"]=="self" or not source["object"].startswith(source["namespace"]+":")
+            or any(not isinstance(grant.get(k),str) or len(grant[k])!=64 or any(c not in "0123456789abcdef" for c in grant[k]) for k in pins)
+            or not isinstance(form,str) or not form):
+        fail(fault,"Bind the exact immutable inferred-body output, original attachment, canonical form and registered bare pose")
+    handle={k:source[k] for k in fields+optional if source.get(k) is not None}
+    body=V("body")
+    read=L([
+        ("query",{"op":"native.query","request":scoped_request(C(handle),operation=const("get"),kind=const("objects"),
+            id=C(handle["object"]),pointer=C(EDITABLE_BODY_POINTER))}),
+        ("found",G(At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"actual-pinned-K01-editable-reconstruction"),C(0)),"/value"))],
+        Require(Both(Q("eq",G(V("found"),"/schema"),C("asterion.character-editable-reconstructed-body/1")),
+            Q("eq",G(V("found"),"/state"),C("editable-original-bound-inferred-native-body")),
+            Q("eq",G(V("found"),"/canonicalMutation"),C(False)),Q("eq",G(V("found"),"/receiverTrainingRequired"),C(False)),
+            Q("eq",G(V("found"),"/reconstructionIdentity/characterForm"),C(form)),
+            *[Q("eq",G(V("found"),"/reconstructionIdentity/"+k),C(grant[k])) for k in ("registeredPoseSha256","bareConfigurationSha256")],
+            *[Q("eq",G(V("found"),"/"+k),C(grant[k])) for k in ("bindingGeometryDigest","attachmentCorrespondenceDigest")],
+            Q("eq",{"op":"digest","domain":EDITABLE_BODY_RECORD_DOMAIN,"value":V("found")},C(grant["candidateDigest"]))),
+            V("found"),"same-Character-exact-retained-editable-anatomy-and-original-appearance"))
+    program=Program(L([("body",read)],R(state=G(body,"/state"),asset=G(body,"/asset"),
+        bindingGeometryDigest=G(body,"/bindingGeometryDigest"),attachmentCorrespondenceDigest=G(body,"/attachmentCorrespondenceDigest"),
+        inferenceAndEvidence=G(body,"/faceEvidence"),inferredEditRegions=G(body,"/inferredEditRegions"),
+        appearanceCoverage=G(body,"/appearanceCoverage"),reconstructionIdentity=G(body,"/reconstructionIdentity"),
+        source=R(**{key:C(handle[key]) for key in fields},evidenceRoot=C(root),candidateDigest=C(grant["candidateDigest"])),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+    assembly.program("character.surface.read-editable-reconstruction",program,
+        ordinary_contract("character","surface-read-editable-reconstruction",["request"],["state","asset",
+            "bindingGeometryDigest","attachmentCorrespondenceDigest","inferenceAndEvidence","inferredEditRegions",
+            "appearanceCoverage","reconstructionIdentity","source","receiverTrainingRequired","canonicalMutation"]))
+
+
 def install_surface_completion(assembly, character, authorized):
     install_retained_composed_body(assembly, character, authorized)
+    install_editable_reconstructed_body(assembly, character, authorized)
     source = character.get("nativeSurfaceCompletion")
     if source is None:
         return
@@ -563,6 +615,17 @@ def install_surface_completion(assembly, character, authorized):
         body_handle={k:handle[k] for k in required+optional if handle.get(k) is not None}
         policy["bodyAttachment"]={k:attachment[k] for k in ("schema","evidenceRoot","characterForm","component","bodySurface",*pins)}
         policy["bodyAttachment"]["geometry"]=bounded
+        editable=attachment.get("editableBody")
+        if editable is not None:
+            if not isinstance(editable,dict) or set(editable)!={"schema","maximumChartProjectionChannelError","targetEdgeLengthMetres"} or (
+                    editable["schema"]!="asterion.character-editable-inferred-body-policy/1"):
+                fail("invalid_character_editable_reconstruction","Bound the original-bound editable anatomy and native color transfer")
+            tolerance=finite(editable["maximumChartProjectionChannelError"])
+            edge=finite(editable["targetEdgeLengthMetres"])
+            if not 0<tolerance<=1 or edge<=0:
+                fail("invalid_character_editable_reconstruction","Editable chart restriction and target edge length need positive calibrated bounds")
+            policy["bodyAttachment"]["editableBody"]={"schema":editable["schema"],"maximumChartProjectionChannelError":tolerance,
+                "targetEdgeLengthMetres":edge}
         retained_completions=attachment.get("priorHiddenCompletions")
         completion_roots=set()
         completion_objects=set()

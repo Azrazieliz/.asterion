@@ -243,7 +243,7 @@ fn bounded_correspondence(row:&Value,policy:&Value,target:[Point;3],original:[Po
     Ok(Some(ChartDomain::Bounded{weights,maximum_distance}))
 }
 
-fn restrict_controls(parent:&[Point],degree:usize,weights:[[[f64;2];3];3],b:&mut Budget,c:&AtomicBool)
+pub(super) fn restrict_controls(parent:&[Point],degree:usize,weights:[[[f64;2];3];3],b:&mut Budget,c:&AtomicBool)
     ->Result<(Vec<Point>,f64)>{
     // A degree-d simplex Bernstein control is the polar form evaluated
     // on d corners with the indicated multiplicities. De Casteljau

@@ -290,6 +290,9 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_SCOPE: native rig binding inspection needs the actual enrolled retained body attachment".into());
     }
     let attachment=policy.get("bodyAttachment").filter(|v|!v.is_null());
+    if request["prepareEditableAttachedBody"]==true&&(!attach||attachment.is_none_or(|v|v["editableBody"].is_null())){
+        return Err("E_SCOPE: editable reconstructed body requires the actual enrolled anatomy, source charts and display grant".into());
+    }
     let prior=request["includePriorHiddenCompletions"]==true;
     let retained_prior=&request["retainedBodyAttachment"]["priorHiddenCompletions"];
     if prior&&(!attach||attachment.is_none_or(|v|v["priorHiddenCompletions"].is_null())||retained_prior.is_null())||
