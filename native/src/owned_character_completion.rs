@@ -303,15 +303,33 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         return Err("E_SCOPE: separately enrolled time-resolved combined skin with explicit native sweep request".into());
     }
     let equipment=request["verifyAttachedBodyEquipment"]==true;
-    let equipment_records=&request["retainedBodyAttachment"]["rigPoseReadback"]["carriedEquipment"];
-    if equipment&&(!combined_rig||attachment.is_none_or(|v|v["rigPoseReadback"]["carriedEquipment"].is_null())||
-        equipment_records.is_null())||!equipment&&!equipment_records.is_null(){
-        return Err("E_SCOPE: separately enrolled carried equipment geometry and original measured pose pairs".into());
-    }
     let equipment_sweep=request["verifyAttachedBodyEquipmentSweep"]==true;
-    if equipment_sweep&&(!sweep||!equipment||attachment.is_none_or(|v|v["rigPoseReadback"]["equipmentSweep"].is_null())||
-        equipment_records["sweep"].is_null())||!equipment_sweep&&!equipment_records["sweep"].is_null(){
-        return Err("E_SCOPE: carried equipment sweep requires distinct enrolled timed equipment and body originals".into());
+    let rig_records=&request["retainedBodyAttachment"]["rigPoseReadback"];
+    let equipment_records=&rig_records["carriedEquipment"];
+    let roster_records=&rig_records["carriedEquipmentRoster"];
+    let single=!equipment_records.is_null();let roster=!roster_records.is_null();
+    if single&&roster||equipment!= (single||roster)||equipment&&!combined_rig||equipment_sweep&&(!equipment||!sweep){
+        return Err("E_SCOPE: separately enrolled carried equipment geometry, pose pairs and applicable body sweep".into());
+    }
+    if single{
+        if attachment.is_none_or(|v|v["rigPoseReadback"]["carriedEquipment"].is_null()||
+            !v["rigPoseReadback"]["carriedEquipmentRoster"].is_null())||
+            equipment_sweep!=!equipment_records["sweep"].is_null()||
+            equipment_sweep&&attachment.is_none_or(|v|v["rigPoseReadback"]["equipmentSweep"].is_null()){
+            return Err("E_SCOPE: single carried equipment requires its separately enrolled original and applicable timed record".into());
+        }
+    }
+    if roster{
+        let policy=attachment.and_then(|v|v["rigPoseReadback"]["carriedEquipmentRoster"]["elements"].as_array())
+            .ok_or("E_SCOPE: separately enrolled complete carried equipment roster")?;
+        let originals=roster_records.as_array().filter(|v|!v.is_empty()&&v.len()==policy.len())
+            .ok_or("E_BINDING: complete separately enrolled carried equipment roster originals")?;
+        for (row,grant) in originals.iter().zip(policy){
+            b.charge(32,c)?;
+            if equipment_sweep!=!row["sweep"].is_null()||equipment_sweep&&grant["equipmentSweep"].is_null(){
+                return Err("E_SCOPE: every equipment sweep original must bind its own enrolled record and the common body interval".into());
+            }
+        }
     }
     let collar=request["useRegisteredAttachmentCollar"]==true;
     if collar&&(!attach||attachment.is_none_or(|v|v["registrationCollar"].is_null())||
