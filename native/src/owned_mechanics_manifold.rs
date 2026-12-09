@@ -1154,6 +1154,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                         finite_cells.push(json!({"constraint":law.id,"actualTriangles":seat.pair,
                             "sourceParameter":seat.range,"kind":seat.kind,
                             "uniformNormalCovectorAxis":seat.covector_axis,
+                            "uniformNormalCovectorWorld":seat.covector_world,
                             "pressureDistributionIdentified":false,"combinedNormalReactionGroup":membership[i],
                             "normalLoadNewtons":if proved{load}else{None},
                             "tangentLoadNewtons":if proved{tangent}else{None},
@@ -1388,14 +1389,24 @@ pub(in crate::owned_mechanics) mod tests{
         assert_eq!(outside["continuousManifoldForceBalance"]["loadedFiniteCoulombProved"],false);
     }
 
-    fn sustained_sliding_edge_fixture()->(Value,Value){
+    fn sustained_sliding_edge_fixture(oblique:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|v:f64|json!({"op":"constant","value":v});
         let q=|i:usize|json!({"op":"coordinate","index":i});
-        let a=[[c(-1.),c(0.),q(0)],[c(1.),c(0.),q(0)],[c(0.),c(0.),e("add",vec![q(0),c(1.)])]];
-        let z=[[q(1),c(-0.5),c(0.)],[q(1),c(0.5),c(0.)],[q(1),c(0.),c(-1.)]];
-        let normal=[c(0.),c(0.),c(1.)];
-        let basis=[[c(1.),c(0.),c(0.)],[c(0.),c(1.),c(0.)]];
+        let (a,z,normal,basis)=if oblique{
+            // The orthogonal binary64 products cancel exactly even though
+            // the normal's length rounds to one. The second material edge
+            // translates tangentially past the physical intersection.
+            ([[c(-0.8),c(0.),e("add",vec![q(0),c(0.6)])],
+                [c(0.8),c(0.),e("sub",vec![q(0),c(0.6)])],[c(0.),c(0.),e("add",vec![q(0),c(1.)])]],
+             [[c(0.),e("sub",vec![q(1),c(0.5)]),c(0.)],
+                [c(0.),e("add",vec![q(1),c(0.5)]),c(0.)],[c(0.),q(1),c(-1.)]],
+             [c(0.6),c(0.),c(0.8)],[[c(0.8),c(0.),c(-0.6)],[c(0.),c(1.),c(0.)]])
+        }else{
+            ([[c(-1.),c(0.),q(0)],[c(1.),c(0.),q(0)],[c(0.),c(0.),e("add",vec![q(0),c(1.)])]],
+             [[q(1),c(-0.5),c(0.)],[q(1),c(0.5),c(0.)],[q(1),c(0.),c(-1.)]],
+             [c(0.),c(0.),c(1.)],[[c(1.),c(0.),c(0.)],[c(0.),c(1.),c(0.)]])
+        };
         let weights=[0.5,0.5,0.0];
         let anchor=|f:&[[Value;3];3],k:usize|e("add",(0..3).map(|i|
             e("mul",vec![c(weights[i]),f[i][k].clone()])).collect());
@@ -1423,7 +1434,7 @@ pub(in crate::owned_mechanics) mod tests{
             "minimumParameterWidth":0.001,"allowBoundSurfaceContact":true,"allowNormalOnlySlidingEdgeContact":true,
             "contactLawWindows":[{"constraint":"sliding-edge","startParameter":0.,"endParameter":1.}]});
         output.1["inverseMass"]=json!({"diagonal":[1.,1.]});
-        output.1["coordinateUnits"]=json!(["m","m"]);output.1["forceUnits"]=json!(["N","N"]);output.1["forces"]=json!([-2.,0.]);
+        output.1["coordinateUnits"]=json!(["m","m"]);output.1["forceUnits"]=json!(["N","N"]);output.1["forces"]=json!([if oblique{-1.6}else{-2.},0.]);
         output.1["constraints"]=json!([law]);
         output.1["collisionGeometry"]=json!({"schema":"asterion.mechanical-collision-geometry/1","frame":"world","positionUnit":"m",
             "vertices":vertices,"surfacePhysics":{"loaded":{"domain":"surface"},"support":{"domain":"surface"}},
@@ -1435,7 +1446,7 @@ pub(in crate::owned_mechanics) mod tests{
     #[test]
     fn actual_sliding_edge_support_recovers_load_without_inventing_a_fixed_material_anchor()->Result<()>{
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
-        let (program,inputs)=sustained_sliding_edge_fixture();
+        let (program,inputs)=sustained_sliding_edge_fixture(false);
         let origin=[0.,0.];let end=[0.,0.25];let velocity=[0.,0.25];
         let observed=super::super::super::continuous::verify(&program,&inputs,&origin,&velocity,&end,&velocity,&mut b,&cancel)?;
         assert_eq!(observed["state"],"proved");
@@ -1455,6 +1466,43 @@ pub(in crate::owned_mechanics) mod tests{
         let mut friction=inputs;
         friction["constraints"][0]["friction"]["coefficient"]=json!(0.1);
         assert!(super::super::super::continuous::verify(&program,&friction,&origin,&velocity,&end,&velocity,&mut b,&cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn signed_oblique_sliding_edges_recover_a_world_normal_load_and_reject_near_normals()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let (program,inputs)=sustained_sliding_edge_fixture(true);
+        let run=|value:&Value,normal_pose:f64,offset:f64,b:&mut Budget|super::super::super::continuous::verify(
+            &program,value,&[normal_pose,0.],&[0.,offset],&[normal_pose,offset],&[0.,offset],b,&cancel);
+        let result=run(&inputs,0.,0.125,&mut b)?;
+        assert_eq!(result["state"],"proved");
+        let cells=result["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
+        assert!(!cells.is_empty());
+        for cell in cells{
+            let seat=&cell["actualFiniteLoadSupport"][0];
+            assert_eq!(seat["kind"],"exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector");
+            assert!(seat["uniformNormalCovectorAxis"].is_null());
+            assert_eq!(seat["uniformNormalCovectorWorld"],json!([0.6,0.,0.8]));
+            let load=&seat["normalLoadNewtons"];
+            assert!(load[0].as_f64().unwrap()<=2.&&load[1].as_f64().unwrap()>=2.);
+        }
+        let no_touch=run(&inputs,0.0625,0.125,&mut b)?;
+        assert_ne!(no_touch["state"],"proved");
+        let exit=run(&inputs,0.,0.75,&mut b)?;
+        assert_ne!(exit["state"],"proved");
+
+        let direction=std::f64::consts::FRAC_1_SQRT_2;
+        for bad in [[f64::from_bits(0.6f64.to_bits()+1),0.,0.8],[-0.6,0.,-0.8],[0.3,0.,0.4],
+            [direction,0.,direction]]{
+            let mut altered=inputs.clone();
+            for (i,coefficient) in bad.into_iter().enumerate(){
+                let e=json!({"op":"constant","value":coefficient});
+                altered["constraints"][0]["friction"]["normalVector"][i]=e.clone();
+                altered["constraints"][0]["expression"]["args"][0]["args"][i]["args"][0]=e;
+            }
+            assert!(run(&altered,0.,0.125,&mut b).is_err());
+        }
         Ok(())
     }
 

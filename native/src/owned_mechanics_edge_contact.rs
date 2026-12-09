@@ -80,14 +80,37 @@ pub(super) fn opposing_plane(first:[Point;3],second:[Point;3],anchors:Anchors,b:
     }else{Ok(None)}
 }
 
-/// A deliberately bounded edge law: both signed edge directions are exact
-/// constants in every original source basis. Their common normal is therefore
-/// fixed even when the actual material intersection moves. The two unused
-/// vertices must stay strictly on their own side in every source configuration.
-pub(in crate::owned_mechanics) fn fixed_axis_normal(corners:[[&[Value];3];2],weights:[[f64;3];2],normal:[f64;3],
+/// Project a directed endpoint difference without rounding away cancellation.
+fn projected_difference(a:[f64;3],z:[f64;3],normal:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
+    exact_affine_enclosure(&[-normal[0],-normal[1],-normal[2],normal[0],normal[1],normal[2]],
+        &[a[0],a[1],a[2],z[0],z[1],z[2]],0.,b,c)
+}
+
+/// Check the binary64 author normal is actually unit at a fixed, narrow
+/// tolerance. The geometric zero/parallel/sign decisions below remain exact;
+/// this tolerance affects only the roundoff of Newton-scaled virtual work.
+pub(super) fn metric_normal(normal:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    if normal.iter().any(|v|!v.is_finite()||v.abs()>1.){return Ok(false);}
+    let [lo,hi]=exact_affine_enclosure(&normal,&normal,-1.,b,c)?;
+    let roundoff=8.*f64::EPSILON;
+    Ok(lo>=-roundoff&&hi<=roundoff)
+}
+
+pub(super) fn cartesian_axis(normal:[f64;3])->Option<usize>{
+    let axis=normal.iter().position(|v|v.abs()==1.)?;
+    normal.iter().enumerate().all(|(i,v)|i==axis||*v==0.).then_some(axis)
+}
+
+/// Both signed material edge directions are exact constants in the original
+/// source basis. Exact perpendicularity to both edges and signed orientation
+/// along a nonzero component prove the supplied common normal is the oriented
+/// cross direction, even when it is oblique and the material contact slides.
+/// The off-edge vertices must stay strictly on their own side in every
+/// configuration. An approximate near-normal is not a valid contact covector.
+pub(in crate::owned_mechanics) fn fixed_oriented_normal(corners:[[&[Value];3];2],weights:[[f64;3];2],normal:[f64;3],
     maximum_depth:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-    let Some(axis)=normal.iter().position(|v|v.abs()==1.)else{return Ok(false);};
-    if normal.iter().enumerate().any(|(i,v)|i!=axis&&*v!=0.){return Ok(false);}
+    if !metric_normal(normal,b,c)?{return Ok(false);}
+    let Some(axis)=(0..3).filter(|&i|normal[i]!=0.).max_by(|&a,&z|normal[a].abs().total_cmp(&normal[z].abs()))else{return Ok(false);};
     b.with_live_scope(|b|{
         let mut edges=[[0.;3];2];
         for (side,(face,row)) in corners.into_iter().zip(weights).enumerate(){
@@ -106,36 +129,46 @@ pub(in crate::owned_mechanics) fn fixed_axis_normal(corners:[[&[Value];3];2],wei
                 }
             }
             for (_,sources,_) in basis{
-                if sources[0]!=sources[1]||sources[0][axis]!=sources[2][axis]{return Ok(false);}
+                if sources[0]!=sources[1]||projected_difference(sources[0],sources[2],normal,b,c)?!=[0.,0.]{
+                    return Ok(false);
+                }
             }
             for k in 0..3{
                 let [lo,hi]=exact_affine_enclosure(&[-1.,1.],&[base[0][k],base[1][k]],0.,b,c)?;
                 if lo!=hi||!lo.is_finite(){return Ok(false);}
                 edges[side][k]=lo;
             }
-            if edges[side][axis]!=0.{return Ok(false);}
-            let orientation=if side==0{normal[axis]}else{-normal[axis]};
-            let [lo,_]=exact_affine_enclosure(&[-orientation,orientation],&[base[0][axis],base[2][axis]],0.,b,c)?;
-            if lo<=0.{return Ok(false);}
+            if exact_affine_enclosure(&normal,&edges[side],0.,b,c)?!=[0.,0.]{return Ok(false);}
+            let normal=if side==0{normal}else{normal.map(|v|-v)};
+            if projected_difference(base[0],base[2],normal,b,c)?[0]<=0.{return Ok(false);}
         }
         let [a,z]=edges;
-        let j=(axis+1)%3;let k=(axis+2)%3;
-        let [lo,_]=exact_affine_enclosure(&[normal[axis]*a[j],-normal[axis]*a[k]],&[z[k],z[j]],0.,b,c)?;
+        let j=(axis+1)%3;let k=(axis+2)%3;let sign=normal[axis].signum();
+        let [lo,_]=exact_affine_enclosure(&[sign*a[j],-sign*a[k]],&[z[k],z[j]],0.,b,c)?;
         Ok(lo>0.)
     })
 }
 
-/// The source proof above fixes both edge directions and all corner
-/// virtual-work covectors normal to their edges. At the actual retained
-/// clock require exact closure of the normal gap, not interval overlap.
-pub(super) fn closed_axis_plane(first:[Point;3],second:[Point;3],anchors:Anchors,normal:[f64;3],
+/// Full-cell closure via exact projection of singleton coordinates, not
+/// rounded dot products or overlapping projected intervals. Tangentially
+/// varying source components outside this case need the separate source
+/// basis proof (which retains cancellations between terms).
+pub(super) fn closed_fixed_plane(first:[Point;3],second:[Point;3],anchors:Anchors,normal:[f64;3],
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
-    b.charge(16,c)?;
-    let Some(axis)=normal.iter().position(|v|v.abs()==1.)else{return Ok(false);};
-    let level=first[anchors.first[0]][axis].low;
-    Ok(level.is_finite()&&anchors.first.into_iter().map(|i|first[i][axis])
-        .chain(anchors.second.into_iter().map(|i|second[i][axis]))
-        .all(|p|p.defined&&p.low==level&&p.high==level))
+    let mut origin=None;
+    for p in anchors.first.into_iter().map(|i|first[i]).chain(anchors.second.into_iter().map(|i|second[i])){
+        let mut exact=[0.;3];
+        for axis in 0..3{
+            if !p[axis].defined{return Ok(false);}
+            if normal[axis]==0.{continue;}
+            if p[axis].low!=p[axis].high{return Ok(false);}
+            exact[axis]=p[axis].low;
+        }
+        if let Some(a)=origin{
+            if projected_difference(a,exact,normal,b,c)?!=[0.,0.]{return Ok(false);}
+        }else{origin=Some(exact);}
+    }
+    Ok(true)
 }
 
 /// The named material edges may slide relative to each other only for an

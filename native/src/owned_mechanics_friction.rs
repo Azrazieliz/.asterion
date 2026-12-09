@@ -451,7 +451,7 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     let normal=law["normalVector"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual fixed oriented edge-cross normal")?;
     let mut normal_values=[0.;3];let mut weights=[[0.;3];2];
     for i in 0..3{
-        if normal[i]["op"]!="constant"{return Err("E_BINDING: exact Cartesian edge-cross normal must be constant".into());}
+        if normal[i]["op"]!="constant"{return Err("E_BINDING: exact oriented edge-cross normal must be constant".into());}
         normal_values[i]=real(&normal[i]["value"])?;
         weights[0][i]=real(&a.weights[i])?;weights[1][i]=real(&z.weights[i])?;
         let args=operation(&displacement[i],"sub",2)?;
@@ -460,7 +460,7 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     let depth=policy["maximumFixedEdgeSourceDepth"].as_u64().unwrap_or(32);
     let depth=usize::try_from(depth).map_err(|_|"E_LIMIT: exact finite edge source depth")?;
     if depth==0||depth>128{return Err("E_LIMIT: bounded fixed-edge source depth".into());}
-    if !super::collision::fixed_axis_normal([a.corners,z.corners],weights,normal_values,depth,b,c)?{
+    if !super::collision::fixed_oriented_normal([a.corners,z.corners],weights,normal_values,depth,b,c)?{
         return Err("E_BINDING: signed fixed edge normal or opposite source support sides cannot be established".into());
     }
     let terms=operation(&constraint["expression"],"add",2)?;

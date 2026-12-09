@@ -3,7 +3,7 @@
 //! produced by the native collision verifier on this same retained path.
 use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
-pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>}
+pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>}
 pub(super) struct Support<'a>{named:BTreeMap<&'a str,Vec<Seat<'a>>>,outside_step:BTreeSet<&'a str>,pub cuts:Vec<f64>}
 impl<'a> Support<'a>{
     pub fn contains(&self,id:&str)->bool{self.named.contains_key(id)}
@@ -59,11 +59,11 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 if axis>2{return Err("E_INVARIANT: actual finite normal covector axis".into());}
                 Some(axis)
             };
-            if matches!(kind,"exact-moving-open-patch-with-uniform-normal-covector"|
-                super::super::super::collision::FINITE_EDGE_CROSS_KIND)&&covector_axis.is_none(){
+            if kind=="exact-moving-open-patch-with-uniform-normal-covector"&&covector_axis.is_none(){
                 return Err("E_INVARIANT: distributed normal load seat lacks its actual uniform covector".into());
             }
-            seats.push(Seat{range,pair:pair_key,kind,covector_axis});
+            let covector_world=super::super::super::collision::finite_edge_receipt_covector(proof,b,c)?;
+            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world});
             support.cuts.extend(range);
         }
     }
