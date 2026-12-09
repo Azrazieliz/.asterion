@@ -99,6 +99,14 @@ def prepare_body_appearance(raw,membership,authorized,already_used,*,pose_replay
         policy["maximumSharedEdgeChannelDifference"]=real(raw,"maximumSharedEdgeChannelDifference",1.)
     if policy["maximumCalibratedChannelUncertainty"]>=policy["maximumHeldoutChannelError"]:
         fail("invalid_character_body_appearance","The independent channel residual tolerance cannot be less than the measurement uncertainty")
+    tolerance=raw.get("maximumOrientedMaterialCorrespondenceMetres")
+    correspondence=raw.get("orientedMaterialCorrespondenceEvidence")
+    if tolerance is not None or correspondence is not None:
+        if (pose_replay or not isinstance(raw.get("retainedField"),dict)
+                or not isinstance(correspondence,list) or not 1<=len(correspondence)<=64):
+            fail("unscoped_character_body_appearance","Bounded material correspondence needs an exact earlier field and separately authorized correspondence evidence")
+        policy["maximumOrientedMaterialCorrespondenceMetres"]=real(raw,"maximumOrientedMaterialCorrespondenceMetres",0.1)
+        policy["orientedMaterialCorrespondenceEvidence"]=[fresh(root,True) for root in correspondence]
     source=raw.get("retainedField")
     output_root=raw.get("produceFieldEvidenceRoot")
     if pose_replay:
@@ -198,6 +206,7 @@ def prepare_attached_body_appearance(raw,attachment,authorized,occupied,occupied
         for key in ("fitFieldEvidenceRoot","retainedFieldRoot"):
             if key in policy:
                 pins.add(policy[key])
+        pins.update(policy.get("orientedMaterialCorrespondenceEvidence",()))
         if pins & seen:
             fail("unscoped_character_attached_body_material","Rest and pose material captures cannot reuse any original geometry, rig or texture source identity")
         seen.update(pins)

@@ -150,6 +150,7 @@ impl Check{
 struct Chart<'a>{
     source:usize,controls:Vec<Point>,status:&'a str,target_from_source:Option<[usize;3]>,
     source_weights:Option<[[[f64;2];3];3]>,restriction_error:f64,
+    correspondence_distance:Option<f64>,
 }
 fn subset_weights(local:[Point;3],original:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<[[[f64;2];3];3]>>{
     let mut weights=[[[0.;2];3];3];let mut matched=false;
@@ -166,6 +167,60 @@ fn subset_weights(local:[Point;3],original:[Point;3],b:&mut Budget,c:&AtomicBool
         weights[i]=row;
     }
     Ok(Some(weights))
+}
+
+#[derive(Clone,Copy)]
+enum ChartDomain{
+    Coincident,
+    ExactSubtriangle,
+    Bounded{weights:[[[f64;2];3];3],maximum_distance:f64},
+}
+fn bounded_correspondence(row:&Value,policy:&Value,target:[Point;3],original:[Point;3],
+    b:&mut Budget,c:&AtomicBool)->Result<Option<ChartDomain>>{
+    let root=key(&row["correspondenceEvidenceRoot"])?;
+    let roots=policy["orientedMaterialCorrespondenceEvidence"].as_array().filter(|v|(1..=64).contains(&v.len()))
+        .ok_or("E_SCOPE: independently enrolled original-to-current material correspondence evidence")?;
+    let limit=positive(&policy["maximumOrientedMaterialCorrespondenceMetres"])?;
+    b.charge(u64::try_from(roots.len())?.checked_mul(32).ok_or("E_LIMIT: material correspondence authority")?,c)?;
+    if limit>0.1||!roots.iter().any(|r|r.as_str()==Some(root)){
+        return Err("E_SCOPE: material edit cannot bind an unauthorized or unbounded original correspondence".into());
+    }
+    let raw=row["sourceBarycentricAtTargetCorners"].as_array().filter(|v|v.len()==3)
+        .ok_or("E_BINDING: exact source barycentric coordinates for all target corners")?;
+    let weights=[tuple::<3>(&raw[0])?,tuple::<3>(&raw[1])?,tuple::<3>(&raw[2])?];
+    for weight in weights{
+        if weight.iter().any(|v|!(0. ..=1.).contains(v))||
+            crate::native_geometry::exact_affine_enclosure(&weight,&[1.;3],-1.,b,c)?!=[0.;2]{
+            return Err("E_BINDING: signed oriented material correspondence leaves the original simplex".into());
+        }
+    }
+    use std::cmp::Ordering;
+    if crate::native_geometry::orientation_2d(weights.map(|w|[w[1],w[2]]),b,c)?!=Ordering::Greater{
+        return Ok(None);
+    }
+    let mut same_front=false;
+    for axis in 0..3{
+        let project=|p:Point|[p[axis],p[(axis+1)%3]];
+        let original_sign=crate::native_geometry::orientation_2d(original.map(project),b,c)?;
+        if original_sign==Ordering::Equal{continue;}
+        if crate::native_geometry::orientation_2d(target.map(project),b,c)?!=original_sign{return Ok(None);}
+        same_front=true;break;
+    }
+    if !same_front{return Ok(None);}
+    let mut maximum_distance=0f64;
+    for (point,weight) in target.into_iter().zip(weights){
+        let mut squared=Range::exact(0.);
+        for axis in 0..3{
+            let [lo,hi]=crate::native_geometry::exact_affine_enclosure(&original.map(|p|p[axis]),&weight,-point[axis],b,c)?;
+            squared=squared.add(Range::interval(lo,hi).square());
+        }
+        let distance=crate::owned_mechanics::interval::sqrt_range(squared,b,c)?;
+        if !distance.defined||distance.high>limit{return Ok(None);}
+        maximum_distance=maximum_distance.max(distance.high);
+    }
+    // Both maps are affine on the same triangle; convexity bounds every
+    // interior displacement by the largest directed corner distance.
+    Ok(Some(ChartDomain::Bounded{weights:weights.map(|w|w.map(|a|[a;2])),maximum_distance}))
 }
 
 fn restrict_controls(parent:&[Point],degree:usize,weights:[[[f64;2];3];3],b:&mut Budget,c:&AtomicBool)
@@ -217,13 +272,14 @@ fn restrict_controls(parent:&[Point],degree:usize,weights:[[[f64;2];3];3],b:&mut
 }
 
 fn candidate<'a>(source:usize,chart:&'a Value,local:[Point;3],original:[Point;3],degree:usize,num:usize,
-    allow_subtriangle:bool,grant:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Option<Chart<'a>>>{
+    domain:ChartDomain,grant:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&AtomicBool)->Result<Option<Chart<'a>>>{
     let Some(status)=chart["state"].as_str().filter(|s|*s=="independently-supported-nonuniform-diffuse-chart")else{return Ok(None);};
     let permutation=local.map(|v|original.iter().position(|p|*p==v));
     let permutation=match permutation{
         [Some(a),Some(z),Some(u)] if [a,z,u]==[a,(a+1)%3,(a+2)%3]=>Some([a,z,u]),_=>None,
     };
-    if permutation.is_none()&&!allow_subtriangle{return Ok(None);}
+    let permutation=if matches!(domain,ChartDomain::Bounded{..}){None}else{permutation};
+    if permutation.is_none()&&matches!(domain,ChartDomain::Coincident){return Ok(None);}
     if !referenced_captures(chart,grant,pins,b,c)?{return Ok(None);}
     let entries=chart["controls"].as_array().filter(|v|v.len()==num).ok_or("E_INTEGRITY: exact native retained diffuse controls")?;
     b.reserve(u64::try_from(num)?.checked_mul(96).ok_or("E_LIMIT: actual metric-body texture coefficient transfer")?)?;
@@ -236,13 +292,19 @@ fn candidate<'a>(source:usize,chart:&'a Value,local:[Point;3],original:[Point;3]
         if rgb.iter().any(|k|!(0. ..=1.).contains(k)){return Err("E_INTEGRITY: actual retained normalized material chart gamut".into());}
         controls.push(rgb);
     }}
-    let (source_weights,restriction_error)=if permutation.is_some(){(None,0.)}else{
-        let Some(weights)=subset_weights(local,original,b,c)?else{return Ok(None);};
+    let (source_weights,restriction_error,correspondence_distance)=if permutation.is_some(){(None,0.,None)}else{
+        let (weights,distance)=match domain{
+            ChartDomain::Bounded{weights,maximum_distance}=>(weights,Some(maximum_distance)),
+            _=>{
+                let Some(weights)=subset_weights(local,original,b,c)?else{return Ok(None);};
+                (weights,None)
+            }
+        };
         let (restricted,error)=restrict_controls(&controls,degree,weights,b,c)?;
         controls=restricted;
-        (Some(weights),error)
+        (Some(weights),error,distance)
     };
-    Ok(Some(Chart{source,controls,status,target_from_source:permutation,source_weights,restriction_error}))
+    Ok(Some(Chart{source,controls,status,target_from_source:permutation,source_weights,restriction_error,correspondence_distance}))
 }
 struct PerView {cells:Vec<usize>,full:usize,definite:usize,max_error:f64,contradiction:Value}
 fn compare(view:&View<'_>,native:&Geometry,eligible:&[bool],charts:&[Option<Chart<'_>>],summary:&mut [Check],degree:usize,s:&Settings,
@@ -442,6 +504,7 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
 
         let mut charts=(0..native.1.len()).map(|_|None).collect::<Vec<_>>();
         let mut claimed=BTreeSet::new();let mut rejected=Vec::new();
+        let mut used_correspondence=BTreeSet::new();
         let bindings=retained_field["bindings"].as_array().filter(|v|!v.is_empty()&&v.len()<=s.bindings)
             .ok_or("E_EVIDENCE: exact admitted portion of retained body surface appearance")?;
         b.reserve(u64::try_from(native.1.len())?.checked_mul(128).ok_or("E_LIMIT: face-level actual retained body appearance domain")?)?;
@@ -457,15 +520,30 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
             let target=part.face_base+face;
             let source_tri=old.1[source].map(|i|old.0[i]);
             let target_tri=native.1[target].map(|i|native.0[i]);
-            let subdivided=match row.get("sourceDomain"){
-                None=>false,Some(domain) if domain=="exact-oriented-measured-subtriangle"=>true,
+            let domain=match row.get("sourceDomain"){
+                None=>Some(ChartDomain::Coincident),
+                Some(domain) if domain=="exact-oriented-measured-subtriangle"=>Some(ChartDomain::ExactSubtriangle),
+                Some(domain) if domain=="bounded-oriented-measured-correspondence"=>{
+                    if producing{return Err("E_SCOPE: metric correspondence reopens a prior admitted appearance field only".into());}
+                    let result=bounded_correspondence(row,policy,target_tri,source_tri,b,c)?;
+                    insert(&mut used_correspondence,&row["correspondenceEvidenceRoot"],b,c)?;
+                    result
+                },
                 Some(_)=>return Err("E_BINDING: actual retained diffuse source chart domain".into()),
             };
-            charts[target]=candidate(source,source_chart,target_tri,source_tri,degree,num,subdivided,retained_field,&mut source_pins,b,c)?;
+            if let Some(domain)=domain{
+                charts[target]=candidate(source,source_chart,target_tri,source_tri,degree,num,domain,retained_field,&mut source_pins,b,c)?;
+            }
             if charts[target].is_none(){
                 rejected.push(json!({"component":part.id,"triangle":face,"sourceTriangle":source,
                     "state":"unresolved-oriented-metric-incidence-or-independent-retained-chart-evidence"}));
             }
+        }
+        for root in used_correspondence{
+            b.charge(32,c)?;
+            if source_pins.contains(root){return Err("E_SCOPE: correspondence cannot reuse original fit, heldout, or geometry source evidence".into());}
+            b.reserve(128)?;
+            source_pins.insert(root);
         }
         let eligible=charts.iter().map(Option::is_some).collect::<Vec<_>>();
         if !eligible.iter().any(|v|*v){
@@ -514,6 +592,7 @@ fn transfer_exact<'a>(body:&Value,request:&'a Value,retained_field:&'a Value,pol
                     part_charts.push(json!({"face":face,"state":chart.status,"controls":chart.controls,"retainedSourceTriangle":chart.source,
                         "targetCornerToOriginalCorner":chart.target_from_source,"sourceBarycentricEnclosures":chart.source_weights,
                         "maximumSubtriangleCoefficientError":chart.restriction_error,
+                        "maximumMaterialCorrespondenceMetres":chart.correspondence_distance,
                         "independentNewHeldoutViews":check.views,"independentCoverage":check.coverage_record(&s),"maximumVerifiedResidual":check.max_error,"refitPerformed":false}));
                 }else{part_charts.push(json!({"face":face,"controls":null,"state":if !check.contradiction.is_null()
                         {"unresolved-heldout-body-appearance-disagreement"}else if chart.is_none(){"unresolved-no-exact-retained-chart"}
@@ -895,7 +974,12 @@ fn retained_controls<'a>(row:&'a Value,source:usize,degree:usize,b:&mut Budget,c
             .ok_or("E_BINDING: actual retained child chart restriction error")?,
         _=>0.,
     };
-    Ok(Some(Chart{source,controls,status,target_from_source:None,source_weights:None,restriction_error}))
+    let correspondence_distance=match row.get("maximumMaterialCorrespondenceMetres"){
+        Some(v) if !v.is_null()=>Some(v.as_f64().filter(|v|v.is_finite()&&*v>=0.)
+            .ok_or("E_BINDING: actual retained metric material correspondence bound")?),
+        _=>None,
+    };
+    Ok(Some(Chart{source,controls,status,target_from_source:None,source_weights:None,restriction_error,correspondence_distance}))
 }
 fn same_face_domains(rest:&[Part<'_>],posed:&[Part<'_>],a:&Geometry,z:&Geometry,b:&mut Budget,c:&AtomicBool)->Result<()>{
     if rest.len()!=posed.len()||a.0.len()!=z.0.len()||a.1.len()!=z.1.len(){
@@ -985,7 +1069,7 @@ fn composed_renderer(rig:&Value,fields:&Value,geometry:&str,source_authority:&st
                 materials.push(json!({"nativeDiffuseReflectance":{"schema":"asterion.native-triangular-bernstein-diffuse/1",
                     "degree":degree,"controlsLinearRGB":row["controls"]}}));
                 provenance.push(json!({"component":part["id"],"face":face,"originalChart":row["retainedRestSourceTriangle"],
-                    "sourceAuthority":row["sourceAuthority"]}));
+                    "sourceAuthority":row["sourceAuthority"],"maximumMaterialCorrespondenceMetres":row["maximumMaterialCorrespondenceMetres"]}));
                 supported=supported.checked_add(1).ok_or("E_LIMIT: supported composed material faces")?;
             }
             scene["components"][part_index]["material"]=json!(0);
@@ -1062,6 +1146,9 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
         // previously retained field before any independent posed observation.
         for record in rest_bundle["captures"].as_array().ok_or("E_EVIDENCE: actual enrolled rest appearance originals")?{
             capture_pins(record,&mut occupied,b,c)?;
+        }
+        if let Some(roots)=rest_policy["orientedMaterialCorrespondenceEvidence"].as_array(){
+            for root in roots{insert(&mut occupied,root,b,c)?;}
         }
         if direct{
             insert(&mut occupied,&rest_policy["fitFieldEvidenceRoot"],b,c)?;
@@ -1180,6 +1267,7 @@ pub(super) fn verify_attached(assembled:&Value,request:&Value,grant:&Value,sourc
                 if let Some(chart)=charts[i].as_ref().filter(|_|supported){
                     row["controls"]=json!(chart.controls);
                     row["maximumSubtriangleCoefficientError"]=json!(chart.restriction_error);
+                    row["maximumMaterialCorrespondenceMetres"]=json!(chart.correspondence_distance);
                     row["retainedRestSourceTriangle"]=json!(chart.source);
                     qualified=qualified.checked_add(1).ok_or("E_LIMIT: qualified posed material faces")?;
                 }
@@ -1623,6 +1711,45 @@ mod tests{
         assert_eq!(qualified["refitPerformed"],false);
     }
 
+    #[test]
+    fn bounded_noncoincident_material_map_needs_authorized_orientation_and_new_rgbd(){
+        let (mut body,mut request,mut policy,membership)=fixture(false,false,false);
+        for vertex in body["components"][0]["vertices"].as_array_mut().unwrap(){
+            vertex[2]=json!(1.00025);
+        }
+        let shape=digest_fixture("K01-measured-body-bind-geometry/v1",&body);
+        policy["bodyGeometryDigest"]=json!(shape);
+        policy["orientedMaterialCorrespondenceEvidence"]=json!(["separate-directed-rest-attachment"]);
+        policy["maximumOrientedMaterialCorrespondenceMetres"]=json!(0.0004);
+        let c=AtomicBool::new(false);
+        let rebind=|request:&mut Value,policy:&mut Value,mapping:Value|{
+            let field=&mut request["bodyAppearanceBinding"]["retainedField"];
+            field["bodyGeometryDigest"]=json!(shape);
+            field["bindings"][0]["sourceDomain"]=json!("bounded-oriented-measured-correspondence");
+            field["bindings"][0]["correspondenceEvidenceRoot"]=json!("separate-directed-rest-attachment");
+            field["bindings"][0]["sourceBarycentricAtTargetCorners"]=mapping;
+            let pin=field_digest(field,&mut Budget::new(1<<25,1<<25),&c).unwrap();
+            field["retainedFieldDigest"]=json!(pin);
+            policy["retainedFieldDigest"]=json!(pin);
+        };
+        let correct=json!([[0.,1.,0.],[0.,0.,1.],[1.,0.,0.]]);
+        rebind(&mut request,&mut policy,correct.clone());
+        let qualified=run(&body,&request,&policy,&membership).unwrap();
+        assert_eq!(qualified["supportedBodyFaces"],1);
+        let chart=&qualified["components"][0]["charts"][0];
+        let bound=chart["maximumMaterialCorrespondenceMetres"].as_f64().unwrap();
+        assert!((0.00024..0.00026).contains(&bound));
+        assert_eq!(chart["refitPerformed"],false);
+        policy["maximumOrientedMaterialCorrespondenceMetres"]=json!(0.0001);
+        assert!(run(&body,&request,&policy,&membership).unwrap()["components"].as_array().unwrap().is_empty());
+        policy["maximumOrientedMaterialCorrespondenceMetres"]=json!(0.0004);
+        rebind(&mut request,&mut policy,json!([[0.,0.,1.],[0.,1.,0.],[1.,0.,0.]]));
+        assert_eq!(run(&body,&request,&policy,&membership).unwrap()["state"],
+            "unresolved-no-applicable-retained-measured-body-field");
+        rebind(&mut request,&mut policy,correct);
+        policy["orientedMaterialCorrespondenceEvidence"]=json!(["unrelated-rest-source"]);
+        assert!(run(&body,&request,&policy,&membership).is_err());
+    }
     #[test]
     fn exact_cyclic_body_reuse_permutes_coefficients_without_refitting_and_reopens_a_native_preview(){
         let (body,request,policy,membership)=fixture(false,false,false);
