@@ -312,7 +312,7 @@ impl<'a> Textures<'a>{
         }
         let ior=explicit_ior.map(super::ordinary_ior).transpose()?.unwrap_or(1.5);
         let dielectric_f0=super::dielectric_fresnel(ior)?;
-        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
+        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_ior:ior,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
             ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption})
     }

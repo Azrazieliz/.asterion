@@ -10,10 +10,11 @@ fn unsupported(reason:&'static str)->Box<dyn std::error::Error>{Box::new(mechani
 fn index(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_EXPORT: conventional material animation index")?)?)}
 fn rows(v:&Value)->Result<&[Value]>{v.as_array().map(Vec::as_slice).ok_or_else(||"E_EXPORT: conventional material animation extent".into())}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Factor{Metallic,Roughness,Color,Opacity,Visibility,Emissive,UvOffset,NormalMapScale,OcclusionMapStrength}
+enum Factor{Metallic,Roughness,Ior,Color,Opacity,Visibility,Emissive,UvOffset,NormalMapScale,OcclusionMapStrength}
 impl Factor{
     fn suffix(self)->&'static str{match self{
         Self::Metallic=>"/pbrMetallicRoughness/metallicFactor",Self::Roughness=>"/pbrMetallicRoughness/roughnessFactor",
+        Self::Ior=>"/extensions/KHR_materials_ior/ior",
         Self::Color|Self::Opacity=>"/pbrMetallicRoughness/baseColorFactor",
         // The glTF Object Model targets baseColorFactor as a whole
         // float4, not individual vector components. The independent
@@ -36,7 +37,7 @@ fn output_shape(row:&Value)->Result<(usize,Factor,&str)>{
         return Err("E_TYPE: exact native material animation fields".into());
     }
     let factor=match row["property"].as_str(){
-        Some("metallic-factor")=>Factor::Metallic,Some("roughness-factor")=>Factor::Roughness,
+        Some("metallic-factor")=>Factor::Metallic,Some("roughness-factor")=>Factor::Roughness,Some("dielectric-ior")=>Factor::Ior,
         Some("base-color-linear-rgb")=>Factor::Color,Some("blend-opacity")=>Factor::Opacity,Some("surface-visibility")=>Factor::Visibility,
         Some("emissive-linear-rgb")=>Factor::Emissive,Some("base-color-uv-offset")=>Factor::UvOffset,
         Some("normal-map-scale")=>Factor::NormalMapScale,Some("occlusion-map-strength")=>Factor::OcclusionMapStrength,
@@ -61,18 +62,27 @@ fn harmonic_policy(policy:&Value)->Result<f64>{
     if limit<=0.{return Err("E_RANGE: positive portable harmonic factor error grant".into());}
     Ok(limit)
 }
+fn ordinary_ior_source(source:&Value,track:&Value)->Result<()>{
+    if track["property"]!="dielectric-ior"{return Ok(());}
+    let material=source["materials"].get(index(&track["material"])?).ok_or("E_BINDING: native ordinary dielectric track source material")?;
+    if ["nativeDiffuseReflectance","nativeMirrorReflectance","nativeRoughConductorReflectance","nativeVolumeAbsorption"]
+        .into_iter().any(|key|!material[key].is_null()){
+        return Err(unsupported("a timed dielectric curve cannot replace a different native scattering authority"));
+    }
+    Ok(())
+}
 pub(super) fn check_profile(source:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let tracks=rows(&source["timeline"]["materialChannels"]["channels"])?;
     if tracks.is_empty(){return Err("E_TYPE: actual nonempty material animation".into());}
     for track in tracks{
-        b.charge(32,c)?;
+        b.charge(32,c)?;ordinary_ior_source(source,track)?;
         if track["interpolation"]=="harmonic-periodic"{harmonic_policy(policy)?;}else{output_shape(track)?;}
     }
     Ok(())
 }
 fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     let unlit=!material["extensions"]["KHR_materials_unlit"].is_null();
-    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Emissive|Factor::NormalMapScale|Factor::OcclusionMapStrength)&&unlit{
+    if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Ior|Factor::Emissive|Factor::NormalMapScale|Factor::OcclusionMapStrength)&&unlit{
         return Err(unsupported("the material curve needs an actual lit renderer path"));
     }
     if matches!(factor,Factor::Metallic|Factor::Roughness|Factor::Color|Factor::Opacity)
@@ -81,6 +91,12 @@ fn material_factor(factor:Factor,material:&Value)->Result<(f64,[f64;4])>{
     }
     if factor==Factor::Opacity&&material["alphaMode"]!="BLEND"{
         return Err(unsupported("native varying opacity needs actual conventional alpha blending"));
+    }
+    if factor==Factor::Ior{
+        let ior=material.pointer("/extensions/KHR_materials_ior/ior").ok_or("E_EXPORT: target must own its actual standard dielectric index")?;
+        if crate::scene_asset::ordinary_ior(ior)?<1.{
+            return Err(unsupported("static legacy Fresnel mode cannot be animated as a normal dielectric"));
+        }
     }
     let cutoff=if factor==Factor::Visibility{
         let cut=material.get("alphaCutoff").map(number).transpose()?.unwrap_or(0.5);
@@ -195,6 +211,13 @@ fn extension_list(base:&Value,track:&Value,field:&str)->Result<Value>{
         }
         if !list.iter().any(|v|v==emission){list.push(json!(emission));}
     }
+    if rows(&track["channels"])?.iter().any(|row|row["property"]=="dielectric-ior"){
+        let ior="KHR_materials_ior";
+        if !base["extensionsUsed"].as_array().is_some_and(|v|v.iter().any(|v|v==ior)){
+            return Err(unsupported("the source dielectric index is not declared in the portable asset"));
+        }
+        if !list.iter().any(|v|v==ior){list.push(json!(ior));}
+    }
     Ok(Value::Array(list))
 }
 fn key_values(factor:Factor,row:&Value,strength:f64,base:[f64;4])->Result<[f64;4]>{
@@ -210,6 +233,10 @@ fn key_values(factor:Factor,row:&Value,strength:f64,base:[f64;4])->Result<[f64;4
         }else{value/strength};
         if factor==Factor::Visibility{
             if projected<0.||projected>f64::from(f32::MAX){return Err("E_RANGE: actual portable MASK cutoff".into());}
+        }else if factor==Factor::Ior{
+            if !(1. ..=f64::from(f32::MAX)).contains(&projected){
+                return Err("E_RANGE: timed ordinary dielectric index cannot take a static legacy or nonfinite value".into());
+            }
         }else if matches!(factor,Factor::UvOffset|Factor::NormalMapScale){
             if projected.abs()>f64::from(f32::MAX){return Err("E_RANGE: actual signed portable UV offset or normal scale".into());}
         }else if !(0.0..=1.0).contains(&projected){
@@ -579,6 +606,7 @@ fn verify_seeded(source:&Value,base:&Value,seed:&Option<Value>,original_bin:&[u8
 pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let timeline=&source["timeline"];
     let tracks=rows(&timeline["materialChannels"]["channels"])?;
+    for track in tracks{b.charge(32,c)?;ordinary_ior_source(source,track)?;}
     if !tracks.iter().any(|row|row["interpolation"]=="harmonic-periodic"){return extend_linear(source,core,b,c);}
     if !timeline["closure"]["conservation"]["wetTopology"].is_null(){
         return Err(unsupported("wet subcomplex requires the actual non-harmonic material source authority"));
@@ -639,6 +667,34 @@ pub(super) fn extend(source:&Value,core:&[u8],policy:&Value,b:&mut Budget,c:&Ato
     Ok(result)
 }
 
+fn materialize_default_dielectric_lane(base:&mut Value,tracks:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    let mut needed=false;
+    for track in tracks{
+        b.charge(32,c)?;
+        if track["property"]!="dielectric-ior"{continue;}
+        needed=true;
+        let material=index(&track["material"])?;
+        let slot=base["materials"].as_array_mut().and_then(|materials|materials.get_mut(material))
+            .ok_or("E_BINDING: active actual base dielectric catalog slot")?;
+        if slot["extensions"]["KHR_materials_ior"]["ior"].is_null(){
+            // The core metallic-roughness material already observes the
+            // Khronos implicit 1.5 dielectric index. Give that exact existing
+            // authority an addressable real extension field for the curve.
+            b.reserve(1024)?;
+            slot["extensions"]["KHR_materials_ior"]["ior"]=json!(1.5);
+        }
+        if crate::scene_asset::ordinary_ior(&slot["extensions"]["KHR_materials_ior"]["ior"])?<1.{
+            return Err(unsupported("the conventional static legacy dielectric sentinel cannot gain a timed lane"));
+        }
+    }
+    if needed{
+        if base["extensionsUsed"].is_null(){base["extensionsUsed"]=json!([]);}
+        let used=base["extensionsUsed"].as_array_mut().ok_or("E_TYPE: conventional material extension catalog")?;
+        if !used.iter().any(|v|v=="KHR_materials_ior"){used.push(json!("KHR_materials_ior"));}
+    }
+    Ok(())
+}
+
 fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
@@ -657,7 +713,8 @@ fn extend_linear(source:&Value,core:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(
             .and_then(|v|v.checked_add(u64::try_from(key.len()).ok()?.checked_mul(u64::try_from(tracks.len()).ok()?.checked_mul(84)?.checked_add(32)?)?))
             .and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: pointer GLB source and verifier workspace")?;
         b.reserve(workspace)?;b.charge(u64::try_from(blob.json.len())?.checked_mul(4).ok_or("E_LIMIT: material scene reopen work")?,c)?;
-        let base:Value=serde_json::from_slice(&blob.json)?;
+        let mut base:Value=serde_json::from_slice(&blob.json)?;
+        materialize_default_dielectric_lane(&mut base,tracks,b,c)?;
         let mut doc=base.clone();
         let seed=super::primary_glb_clip::stage(&mut doc,&source["timeline"],b,c)?;
         let times=glb_times(&source["timeline"]["times"])?;

@@ -266,6 +266,12 @@ fn verify_materials_scoped(expected:&Value,decoded:&Value,uv:&dyn Fn(usize,u32,&
         if let Some(ior)=original.get("ior"){
             wanted["extensions"]["KHR_materials_ior"]=json!({"ior":crate::scene_asset::ordinary_ior(ior)?});
         }
+        if wanted["extensions"]["KHR_materials_ior"]["ior"].is_null()&&
+            document["extensionsUsed"].as_array().is_some_and(|rows|rows.iter().any(|v|v=="KHR_animation_pointer"))&&
+            expected["timeline"]["materialChannels"]["channels"].as_array().is_some_and(|rows|
+                rows.iter().any(|row|row["property"]=="dielectric-ior"&&row["material"].as_u64()==Some(material as u64))){
+            wanted["extensions"]["KHR_materials_ior"]["ior"]=json!(1.5);
+        }
         let mut diffuse_hash=None;
         for slot in MAPS{
             let pbr=matches!(slot,"baseColorTexture"|"metallicRoughnessTexture");

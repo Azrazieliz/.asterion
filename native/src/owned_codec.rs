@@ -1741,6 +1741,49 @@ mod wp04_glb_source_tests {
     }
 
     #[test]
+    fn actual_dielectric_factor_animation_is_consumed_on_the_retained_clock(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        let source=json!({"materials":[{"id":"polished","base_color":[0.,0.,0.,1.],"metallic":0.,"roughness":0.5}],
+            "components":[{"id":"body","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[start,end],"duration":end,
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[start,end],"channels":[{
+                    "component":"body","material":0,"property":"dielectric-ior","interpolation":"smooth-c1","values":[[1.5],[2.]]}]}}});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let artifact=encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+        assert_eq!(artifact["metadata"]["materialFactorCurveObservation"]["actualChannels"],1);
+        let edited=decode(&codec,&json!({"bytes":artifact["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(edited["animations"][0]["materialTracks"][0]["path"],"/materials/0/extensions/KHR_materials_ior/ior");
+        assert_eq!(edited["document"]["materials"][0]["extensions"]["KHR_materials_ior"]["ior"],1.5);
+        assert!(edited["document"]["extensionsRequired"].as_array().unwrap().iter().any(|v|v=="KHR_materials_ior"));
+        let rgba_bytes=artifact["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let native=crate::scene_asset::NativeAsset::from_mesh(&source,json!({}),&render_budget,&c).unwrap();
+        let reopened=crate::scene_asset::NativeAsset::load(&rgba_bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let frame=|time|crate::scene_asset::NativeView::from_value(&json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"hemisphere":[0.,0.,0.],"directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+                "exposure":1.,"toneMap":"linear"}})).unwrap();
+        let mut means=Vec::new();
+        for time in [0.,0.25,0.5,0.75,1.]{
+            let view=frame(time);
+            let authored=native.render(32,32,&view,&render_budget,&c).unwrap();
+            let conventional=reopened.render(32,32,&view,&render_budget,&c).unwrap();
+            assert_eq!(authored.rgba(),conventional.rgba());
+            means.push(authored.rgba().chunks_exact(4).map(|p|u64::from(p[0])).sum::<u64>());
+        }
+        assert!(means.windows(2).all(|p|p[0]<p[1]));
+        let mut legacy=source.clone();
+        legacy["materials"][0]["ior"]=json!(0.);
+        assert!(encode(&codec,&json!({"actual":legacy}),&mut b,&c).is_err());
+        let mut wrong=source;
+        wrong["timeline"]["materialChannels"]["channels"][0]["values"][1]=json!([0.75]);
+        assert!(encode(&codec,&json!({"actual":wrong}),&mut b,&c).is_err());
+    }
+
+    #[test]
     fn ordinary_rig_and_corrective_morph_reopen_with_timed_material_camera_and_environment(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
         let t=|n|json!({"numerator":n,"denominator":1});let a=t(0);let z=t(1);

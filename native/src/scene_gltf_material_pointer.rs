@@ -6,12 +6,13 @@
 use super::*;
 const EXT:&str="KHR_animation_pointer";
 #[derive(Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-enum Property{Base,Metallic,Roughness,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength}
+enum Property{Base,Metallic,Roughness,Ior,Emission,AlphaCutoff,BaseUvOffset,NormalMapScale,OcclusionMapStrength}
 impl Property{
     fn parse(name:&str)->Result<Self>{match name{
         "pbrMetallicRoughness/baseColorFactor"=>Ok(Self::Base),
         "pbrMetallicRoughness/metallicFactor"=>Ok(Self::Metallic),
         "pbrMetallicRoughness/roughnessFactor"=>Ok(Self::Roughness),
+        "extensions/KHR_materials_ior/ior"=>Ok(Self::Ior),
         "emissiveFactor"=>Ok(Self::Emission),
         "alphaCutoff"=>Ok(Self::AlphaCutoff),
         "normalTexture/scale"=>Ok(Self::NormalMapScale),
@@ -21,12 +22,12 @@ impl Property{
     }}
     fn field(self)->&'static str{match self{
         Self::Base=>"pbrMetallicRoughness/baseColorFactor",Self::Metallic=>"pbrMetallicRoughness/metallicFactor",
-        Self::Roughness=>"pbrMetallicRoughness/roughnessFactor",Self::Emission=>"emissiveFactor",
+        Self::Roughness=>"pbrMetallicRoughness/roughnessFactor",Self::Ior=>"extensions/KHR_materials_ior/ior",Self::Emission=>"emissiveFactor",
         Self::AlphaCutoff=>"alphaCutoff",Self::NormalMapScale=>"normalTexture/scale",Self::OcclusionMapStrength=>"occlusionTexture/strength",
         Self::BaseUvOffset=>"pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset",
     }}
     fn width(self)->usize{match self{Self::Base=>4,Self::Emission=>3,Self::BaseUvOffset=>2,_=>1}}
-    fn range(self)->[f64;2]{if matches!(self,Self::BaseUvOffset|Self::NormalMapScale){[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if self==Self::AlphaCutoff{[0.,f64::from(f32::MAX)]}else{[0.,1.]}}
+    fn range(self)->[f64;2]{if matches!(self,Self::BaseUvOffset|Self::NormalMapScale){[-f64::from(f32::MAX),f64::from(f32::MAX)]}else if self==Self::AlphaCutoff{[0.,f64::from(f32::MAX)]}else if self==Self::Ior{[1.,f64::from(f32::MAX)]}else{[0.,1.]}}
 }
 #[derive(Clone,Copy)]
 enum Mode{Step,Linear,Cubic}
@@ -240,7 +241,9 @@ pub(super) fn inspection(import:&Imported,doc:&gltf::Document,bin:&[u8],scene:us
                 pointer.property==Property::AlphaCutoff&&material.alpha_mode()!=gltf::material::AlphaMode::Mask||
                 pointer.property==Property::NormalMapScale&&material.normal_texture().is_none()||
                 pointer.property==Property::OcclusionMapStrength&&material.occlusion_texture().is_none()||
-                material.unlit()&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
+                pointer.property==Property::Ior&&(material.ior().is_none_or(|n|!n.is_finite()||n<1.)||
+                    !doc.extensions_used().any(|name|name=="KHR_materials_ior"))||
+                material.unlit()&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Ior|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
                 return Err("E_BINDING: actual editable GLB pointer has no matching operative material lane".into());
             }
             let strength=if pointer.property==Property::Emission{f64::from(material.emissive_strength().unwrap_or(1.))}else{1.};
@@ -289,7 +292,11 @@ impl Tracks{
             if pointer.property==Property::AlphaCutoff&&material.mask.is_none(){
                 return Err("E_BINDING: portable alpha cutoff animation requires the active MASK material path".into());
             }
-            if material.unlit&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
+            if pointer.property==Property::Ior&&(original.ior().is_none_or(|n|!n.is_finite()||n<1.)||
+                !doc.extensions_used().any(|name|name=="KHR_materials_ior")){
+                return Err("E_BINDING: active ordinary IOR curve needs its actual non-legacy conventional material extension".into());
+            }
+            if material.unlit&&matches!(pointer.property,Property::Metallic|Property::Roughness|Property::Ior|Property::Emission|Property::NormalMapScale|Property::OcclusionMapStrength){
                 return Err("E_BINDING: actual pointer requires its lit material property".into());
             }
             if pointer.property==Property::NormalMapScale&&(material.normal_texture.is_none()||original.normal_texture().is_none())
@@ -339,6 +346,7 @@ impl Tracks{
                 Property::Base=>material.base=v,
                 Property::Metallic=>material.metallic=v[0],
                 Property::Roughness=>material.roughness=v[0],
+                Property::Ior=>{material.dielectric_ior=v[0];material.dielectric_f0=super::dielectric_fresnel(v[0])?;},
                 Property::Emission=>material.emissive=[v[0],v[1],v[2]],
                 Property::AlphaCutoff=>material.mask=Some(v[0]),
                 Property::NormalMapScale=>material.normal_texture.as_mut().ok_or("E_BINDING: portable normal pointer lost its source map")?.1=v[0],
