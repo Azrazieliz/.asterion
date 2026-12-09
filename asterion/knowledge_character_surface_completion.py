@@ -2,11 +2,12 @@
 from .knowledge_providers import (A, At, Both, C, Call, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Require, T, V, Z,
     fail, finite, ordinary_contract)
 from .knowledge_character_hidden_texture import hidden_texture_functions, prepare_hidden_texture
+from .knowledge_character_body_appearance import prepare_attached_body_appearance, attached_body_appearance_functions
 from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None, prior_completions=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None, prior_completions=None, attached_material=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -217,6 +218,12 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
                     G(found,"/records"),"exact-retained-independent-hidden-completion"),C(0)),"/value"))
         prior_completion_records=List(*[prior_completion_record(pin,i) for i,pin in enumerate(prior_completions)])
+    material_requested=Q("eq",G(request,"/verifyAttachedBodyMaterial",C(False)),C(True))
+    material_records=C(None)
+    if attached_material is not None:
+        readers,entries=attached_body_appearance_functions(policy["bodyAttachment"]["materialReplay"],attached_material)
+        functions.update(readers)
+        material_records=R(rest=Call(entries["rest"],request),heldoutPose=Call(entries["heldoutPose"],request))
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -237,6 +244,8 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             ("exactBody",Require(Q("eq",{"op":"digest","domain":"K01-retained-measured-body-composition/v1","value":candidate},
                 C(scope["candidateDigest"])),candidate,"exact-original-measured-body-candidate-bytes")),
         ],R(component=C(scope["component"]),evidenceRoot=C(scope["evidenceRoot"]),candidate=V("exactBody"),
+            materialReplay=T(material_requested,Require(C(attached_material is not None),material_records,
+                "enrolled-composed-rest-and-independent-posed-material-originals"),C(None)),
             priorHiddenCompletions=T(prior_completions_requested,Require(C(prior_completions is not None),prior_completion_records,
                 "enrolled-exact-independent-completion-roster"),C(None)),
             poseObservation=T(pose_requested,Require(C(attached_pose is not None),pose_observation,
@@ -455,6 +464,7 @@ def install_surface_completion(assembly, character, authorized):
     collar_handles=None
     combined_handles=None
     prior_completion_handles=None
+    attached_material_handles=None
     attachment=source.get("bodyAttachment")
     if attachment is not None:
         schema="asterion.character-hidden-body-attachment-policy/1"
@@ -725,5 +735,11 @@ def install_surface_completion(assembly, character, authorized):
                     **{k:roster[k] for k in equipment_limits},"elements":admitted}
                 combined_handles["carriedEquipmentRoster"]=handles
             policy["bodyAttachment"]["rigPoseReadback"]=fitted
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles,prior_completion_handles),
+            if attachment.get("materialReplay") is not None:
+                material,attached_material_handles=prepare_attached_body_appearance(attachment["materialReplay"],
+                    policy["bodyAttachment"],authorized,prior_roots|prior_media,witness_ids)
+                policy["bodyAttachment"]["materialReplay"]=material
+        elif attachment.get("materialReplay") is not None:
+            fail("unscoped_character_attached_body_material","Independent posed material replay requires actual combined native rig verification")
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles,prior_completion_handles,attached_material_handles),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))
