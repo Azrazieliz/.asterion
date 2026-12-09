@@ -160,6 +160,126 @@ def _check_held_out_rays(rows,extent,maximum_frames,maximum_layers):
             raise OwnedFault("unacquired_held_out_artwork_rays","Held-out geometry is not the animated source itself")
 
 
+def _discover_registered_material(value, actual, authorized, budget):
+    """Populate an E04 method from the exact records it is permitted to use.
+
+    Selection admits registered observations, not arbitrary candidate images.
+    The immutable normalized result is still subject to the same chart, stack
+    and held-out verification as explicitly supplied evidence.
+    """
+    if not isinstance(value,dict) or "registeredMaterialRoster" not in value:
+        return value
+    charge=(lambda n:budget.charge(work=n)) if budget is not None else (lambda n:None)
+    charge(1)
+    limits=value["registeredMaterialRoster"]
+    material=value.get("revealedMaterialContinuity")
+    if (not isinstance(limits,dict) or set(limits)!={"schema","maximumEvidenceRoots","maximumCalibrationRows"}
+            or limits["schema"]!="asterion.native-registered-material-roster/1"
+            or type(limits["maximumEvidenceRoots"]) is not int or not 1<=limits["maximumEvidenceRoots"]<=4096
+            or type(limits["maximumCalibrationRows"]) is not int or not 1<=limits["maximumCalibrationRows"]<=2048
+            or not isinstance(material,dict)
+            or material.get("schema")!="asterion.native-revealed-material-continuity-policy/11"
+            or material.get("coordinateCharts")!=[] or material.get("isolatedBackings")!=[]):
+        raise OwnedFault("invalid_registered_material_roster",
+            "Discovery needs the signed mixed-source E04 policy and cannot replace explicitly named observations")
+    if (not isinstance(actual,dict) or not isinstance(authorized,(list,tuple,set,frozenset))
+            or len(authorized)>limits["maximumEvidenceRoots"]
+            or any(not isinstance(root,str) or not root or root not in actual for root in authorized)
+            or len(set(authorized))!=len(authorized)):
+        raise OwnedFault("unacquired_registered_material_roster",
+            "Discovery requires a bounded nonduplicated roster of already authorized and admitted evidence")
+    # These are protected independent evaluation records, not construction
+    # candidates. Exclude both their root and alternate roots of identical media
+    # before examining any original for a usable calibration.
+    reserved=material.get("heldOutRayTraces")
+    if not isinstance(reserved,list) or len(reserved)>4096:
+        raise OwnedFault("invalid_registered_material_roster","Discovery requires the existing protected evaluation roster")
+    charge(len(authorized)*max(1,len(authorized).bit_length())+len(reserved))
+    pins=[]
+    for row in reserved:
+        charge(1)
+        pin=row.get("independentCalibration") if isinstance(row,dict) else None
+        if not isinstance(pin,dict) or not isinstance(pin.get("evidenceRoot"),str) or not _material_digest(pin.get("mediaSha256")):
+            raise OwnedFault("invalid_registered_material_roster","Protected evaluation evidence is not pinned")
+        pins.append(pin)
+    learned=value.get("learnedLayerCompletion")
+    if isinstance(learned,dict):
+        pin=learned.get("independentCalibration")
+        if isinstance(pin,dict) and isinstance(pin.get("evidenceRoot"),str) and _material_digest(pin.get("mediaSha256")):
+            pins.append(pin)
+    reserved_roots={pin["evidenceRoot"] for pin in pins}
+    reserved_media={pin["mediaSha256"] for pin in pins}
+
+    sample_limit=material.get("maximumIsolatedBackingSamples")
+    if type(sample_limit) is not int or not 1<=sample_limit<=1_048_576:
+        raise OwnedFault("invalid_registered_material_roster","Discovery needs an admitted complete original sample budget")
+    selected={"coordinateCharts":{},"isolatedBackings":{}}
+    total=sample_work=0
+    for root in sorted(authorized):
+        charge(1)
+        record=actual[root]
+        if root in reserved_roots or not isinstance(record,dict):
+            continue
+        media=record.get("sha256")
+        if not _material_digest(media) or media in reserved_media:
+            continue
+        source=record.get("source")
+        native=record.get("native")
+        if not isinstance(native,dict) or not isinstance(source,dict):
+            continue
+        revision=source.get("revision")
+        for key, field, schema, roster, id_key in (
+                ("coordinateCharts","revealedMaterialChartCalibration","asterion.native-material-chart-calibration/1","charts","chartId"),
+                ("isolatedBackings","isolatedMaterialBackingCalibration","asterion.native-isolated-material-backing-calibration/1","backings","backingId")):
+            measurement=native.get(field)
+            if (not isinstance(measurement,dict) or measurement.get("schema")!=schema
+                    or measurement.get("partition")!="protected-independent" or measurement.get("derivative")!="E04"):
+                continue
+            if key=="isolatedBackings" and measurement.get("observationKind")!="direct-isolated-layer-original":
+                continue
+            rows=measurement.get(roster)
+            if (not isinstance(rows,list) or total+len(rows)>limits["maximumCalibrationRows"]
+                    or not isinstance(revision,str) or not revision or revision=="self"):
+                raise OwnedFault("invalid_registered_material_roster",
+                    "An admitted calibration record is malformed or exceeds the complete roster bound",root=root)
+            total+=len(rows)
+            pin={"evidenceRoot":root,"revision":revision,"mediaSha256":media,"partition":"protected-independent"}
+            for row in rows:
+                charge(1)
+                if (not isinstance(row,dict) or "independentCalibration" in row
+                        or not isinstance(row.get(id_key),str) or not row[id_key]
+                        or not _material_digest(row.get("artworkSha256"))):
+                    raise OwnedFault("invalid_registered_material_roster",
+                        "An original calibration does not identify any exact target chart",root=root)
+                if key=="coordinateCharts" and measurement.get("spatialEnvelopeKind")!=(
+                        "certified-cross-occluder-same-chart-linf" if isinstance(row.get("originalOccluder"),list)
+                        else "certified-same-chart-linf"):
+                    continue
+                if key=="isolatedBackings":
+                    samples=row.get("samples")
+                    if not isinstance(samples,list) or sample_work+len(samples)>sample_limit:
+                        raise OwnedFault("invalid_registered_material_roster",
+                            "The complete examined original backing sample population exceeds its budget",root=root)
+                    charge(len(samples))
+                    sample_work+=len(samples)
+                found=selected[key].get(row[id_key])
+                candidate={**row,"independentCalibration":pin}
+                if found is not None:
+                    # Identical local aliases of the same original are not
+                    # additional observations. Two distinct claims with one
+                    # ID cannot be chosen by enumeration order.
+                    old_pin=found["independentCalibration"]
+                    if (old_pin["mediaSha256"]!=media or old_pin["revision"]!=revision
+                            or {k:v for k,v in found.items() if k!="independentCalibration"}!=row):
+                        raise OwnedFault("ambiguous_registered_material_roster",
+                            "Independent originals use the same material calibration identity",calibration=row[id_key])
+                    continue
+                selected[key][row[id_key]]=candidate
+    result={k:v for k,v in value.items() if k!="registeredMaterialRoster"}
+    result["revealedMaterialContinuity"]={**material,**{key:[rows[id] for id in sorted(rows)] for key,rows in selected.items()}}
+    return result
+
+
 def pin_material_charts(policy,actual,authorized):
     # The policy was structurally checked with the actual artwork extent.
     for chart in policy.get("revealedMaterialContinuity",{}).get("coordinateCharts",()):
@@ -242,7 +362,8 @@ def pin_learned_layers(policy,actual,authorized):
 
 
 
-def animation_window_policy(value, extent, factor):
+def animation_window_policy(value, extent, factor, *, actual=None, authorized=(), budget=None):
+    value=_discover_registered_material(value,actual,authorized,budget)
     sizes = ("maximumFrames","overlapFrames","maximumEncodedFrameBytes")
     errors = ("maximumOverlapRms","maximumOverlapAbsolute")
     transitions=("maximumOverlapTransitionRms","maximumOverlapTransitionAbsolute")

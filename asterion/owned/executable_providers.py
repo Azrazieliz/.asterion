@@ -397,10 +397,11 @@ class ExecutableNativeConstructor:
                         if "long_animation" in profile:
                             from .animation_continuation_native import animation_window_policy, pin_material_charts, pin_learned_layers
                             factor=2**len(spec.codec_widths)
-                            window_policy=animation_window_policy(profile["long_animation"],extent,factor)
                             evidence=assets.get("animation_continuation_acquisition",{})
                             if not evidence.get("revision") or not evidence.get("evidence") or not set(evidence["evidence"])<=actual.keys():
                                 raise OwnedFault("unacquired_temporal_continuation","Long E04 windows need actual authorized model and overlap calibration evidence")
+                            window_policy=animation_window_policy(profile["long_animation"],extent,factor,
+                                actual=actual,authorized=evidence["evidence"],budget=budget)
                             pin_material_charts(window_policy,actual,evidence["evidence"])
                             pin_learned_layers(window_policy,actual,evidence["evidence"])
                             if "committedFeatureTracking" in window_policy:
