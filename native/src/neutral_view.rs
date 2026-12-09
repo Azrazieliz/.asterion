@@ -365,8 +365,17 @@ fn swatch_rows(card:&Value)->Option<&Vec<Value>>{
     value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array())
 }
 fn swatches_per_page(width:f32)->usize{((width/46.).floor() as usize).clamp(1,8)}
+fn legend_rows(card:&Value)->(&str,Option<&Vec<Value>>){
+    let value=body(&card["legend"]);
+    (value.as_str().or_else(||value["text"].as_str()).unwrap_or(""),
+        value.as_array().or_else(||value["entries"].as_array()))
+}
 fn palette_panel_height(card:&Value,width:f32)->f32{
+    let (legend,entries)=legend_rows(card);
+    let complex=legend.len() as f32>width/8. || entries.is_some_and(|rows|rows.len()>1||
+        rows.first().and_then(content_text).is_some_and(|text|text.len()as f32>width/8.));
     84.+if swatch_rows(card).is_some_and(|rows|rows.len()>swatches_per_page(width)){30.}else{0.}
+       +if complex{32.}else{0.}
 }
 fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,paired_asset:Option<&str>)->Result<f32>{
     let mut y=r[1];
@@ -431,12 +440,58 @@ fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,p
             y+=28.;
         }
     }
-    let legend=body(&card["legend"]);
-    if let Some(value)=legend.as_str().or_else(||legend["text"].as_str()){y+=ui.paragraph(f,[r[0],y,r[2],r[3]-(y-r[1])],value,12.,MUTED)?;}
-    else if let Some(entries)=legend.as_array().or_else(||legend["entries"].as_array()){
-        for entry in entries.iter().take(64){let value=entry["text"].as_str().or_else(||entry["description"].as_str()).unwrap_or_else(||label(entry));
-            if y+16.>r[1]+r[3]{break;}y+=ui.paragraph(f,[r[0],y,r[2],48.],value,12.,MUTED)?;}
-    }Ok(y-r[1])
+    let (legend,entries)=legend_rows(card);
+    if !legend.is_empty()||entries.is_some_and(|v|!v.is_empty()){
+        let id=paired_asset.or_else(||card["id"].as_str()).ok_or("E_TYPE: legend owner identity")?;
+        let active=selected(ui.session)==Some(id);
+        let room=(r[1]+r[3]-y).max(0.);
+        let simple=room<48.;
+        let text_room=if simple{room}else{room-25.};
+        let line_height=17.76f32;
+        let per_page=if text_room>=12.{((text_room-12.)/line_height).floor()as usize+1}else{0};
+        if per_page>0{
+            let _lined=ui.scopes(f,2<<20)?;
+            let raw_page=if active{ui.session.view_state["legendPage"].as_u64().unwrap_or(0)as usize}else{0};
+            let mut line_count=0usize;
+            let mut draw=|page:usize,count:&mut usize|->Result<()>{
+                let base=page.checked_mul(per_page).ok_or("E_LIMIT: actual legend page")?;
+                let end=base.checked_add(per_page).ok_or("E_LIMIT: actual legend line bound")?;
+                let mut piece=|value:&str|->Result<()>{
+                    typography::visit_native_lines(value,12.,r[2],Face::Sans,ui.cancel,&|work|ui.grant.charge(work),&mut|line|{
+                        if (base..end).contains(count){
+                            ui.text(f,r[0],y+12.+((*count-base) as f32)*line_height,12.,line,MUTED,r[2],Face::Sans)?;
+                        }
+                        *count=count.checked_add(1).ok_or("E_LIMIT: original legend line count")?;Ok(())
+                    })?;Ok(())
+                };
+                if !legend.is_empty(){piece(legend)?;}
+                else if let Some(entries)=entries{for entry in entries{
+                    ui.grant.charge(1)?;
+                    piece(content_text(entry).unwrap_or_else(||label(entry)))?;
+                }}
+                Ok(())
+            };
+            draw(raw_page,&mut line_count)?;
+            let pages=line_count.div_ceil(per_page).max(1);
+            let page=raw_page.min(pages-1);
+            if page!=raw_page{let mut measured=0;draw(page,&mut measured)?;}
+            drop(draw);
+            if !simple&&pages>1{
+                let width=(r[2]-6.)/2.;let top=r[1]+r[3]-24.;
+                for (prev,label) in [(true,"Previous legend"),(false,"Next legend")]{
+                    if (prev&&page==0)||(!prev&&page+1==pages){continue;}
+                    let mut request=if active{action(snapshot,"viewPalette")}else{
+                        let mut request=select_action(snapshot,id);request["pane"]=json!("representation");request
+                    };
+                    if active{request["object"]=json!(id);request["legendPage"]=json!(if prev{page-1}else{page+1});}
+                    let x=if prev{r[0]}else{r[0]+width+6.};
+                    ui.button(f,[x,top,width,22.],label,request,false)?;
+                }
+            }
+            y+=room;
+        }
+    }
+    Ok(y-r[1])
 }
 fn content_text(value:&Value)->Option<&str>{value.as_str().or_else(||value["text"].as_str()).or_else(||value["description"].as_str()).or_else(||value["summary"].as_str())}
 fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)->Result<()>{
@@ -990,8 +1045,12 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
         "viewPalette"=>{
             let id=q["object"].as_str().ok_or("E_TYPE: actual palette owner")?;
             if selected(s)!=Some(id){return Err("E_STALE: palette owner is no longer the active representation".into());}
-            let page=q["page"].as_u64().filter(|v|*v<=100_000).ok_or("E_LIMIT: actual palette page")?;
-            state["palettePage"]=json!(page);
+            let (field,value)=match(q.get("page"),q.get("legendPage")){
+                (Some(v),None)=>("palettePage",v),(None,Some(v))=>("legendPage",v),
+                _=>return Err("E_TYPE: select one actual palette or legend page".into()),
+            };
+            let page=value.as_u64().filter(|v|*v<=100_000).ok_or("E_LIMIT: actual palette page")?;
+            state[field]=json!(page);
         },
         "viewScroll"=>{let offset=q["offset"].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=10_000_000.).ok_or("E_RANGE: view scroll")?;
             let field=match q["area"].as_str(){None|Some("scroll")=>"scroll",Some("detailScroll")=>"detailScroll",Some("graphDetailScroll")=>"graphDetailScroll",_=>return Err("E_SCOPE: scroll panel".into())};state[field]=json!(offset);},
@@ -1100,7 +1159,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                 // preceding asset, never to the next independent element.
                 state["isolation"]=json!([]);state["feature"]=Value::Null;
             }
-            if state["selected"]["object"]!=handle["object"]{state["palettePage"]=json!(0);}
+            if state["selected"]["object"]!=handle["object"]{state["palettePage"]=json!(0);state["legendPage"]=json!(0);}
             if state["selected"]!=handle{state["detailScroll"]=json!(0);state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);}
             state["selected"]=handle;Ok(result)},
         "viewVersion"=>{let id=q["version"].as_str().ok_or("E_TYPE: Theme version")?;

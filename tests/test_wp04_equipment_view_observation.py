@@ -95,7 +95,8 @@ class NativeEquipmentCardSwitch(unittest.TestCase):
                 "paths":[{"id":"outline","points":[[2,2],[14,2],[8,14]],"closed":True,"fill":[v/255 for v in rgb]+[1.0]}],
                 "palette":[{"id":"swatch","label":name,"rgb":rgb}]+([
                     {"id":f"secondary-{n}","label":f"Extra colour {n}","rgb":[211,120,59]}
-                    for n in range(7)] if i==0 else []),"legend":[{"text":"Original "+name}]})
+                    for n in range(7)] if i==0 else []),"legend":[{"text":"Original "+name}]+(
+                    [{"text":"Measured upper strip"},{"text":"Back seam and recess"},{"text":"Visible inside border"}] if i==1 else [])})
             card=assembly.object(f"equipment/{i}","native:representation",{"title":name,
                 "isolation":{"includesCharacterBody":False},"representations":{"2d":plate,"3d":mesh}})
             for rep,locator in ((mesh,{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.5,0.25,0.25]}),
@@ -144,11 +145,18 @@ class NativeEquipmentCardSwitch(unittest.TestCase):
                 info=session.request({"method":"sceneDescribe","object":mesh})
                 self.assertEqual(info["triangles"],len(expected[i][3]))
                 with Image.open(BytesIO(session.frame(720,780))) as frame:
-                    self.assertEqual(frame.convert("RGBA").getpixel((46,608 if i==0 else 638)),tuple(expected[i][1])+(255,))
+                    self.assertEqual(frame.convert("RGBA").getpixel((46,608 if i==0 else 606)),tuple(expected[i][1])+(255,))
                     raw_meshes.append(frame.crop((376,174,675,604)).tobytes())
                 state=session.request({"method":"viewState"})
                 self.assertEqual(state.get("isolation",[]),[])
                 self.assertEqual(state.get("palettePage",0),0)
+                self.assertEqual(state.get("legendPage",0),0)
+                if i==1:
+                    with Image.open(BytesIO(session.frame(720,780))) as frame:
+                        first_legend=frame.crop((35,641,328,681)).tobytes()
+                    session.request({"method":"viewPalette","object":card,"legendPage":1})
+                    with Image.open(BytesIO(session.frame(720,780))) as frame:
+                        self.assertNotEqual(first_legend,frame.crop((35,641,328,681)).tobytes())
                 if i==0:
                     session.request({"method":"viewPalette","object":card,"page":1})
                     with Image.open(BytesIO(session.frame(720,780))) as frame:
