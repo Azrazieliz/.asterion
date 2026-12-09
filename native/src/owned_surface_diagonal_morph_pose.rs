@@ -21,7 +21,7 @@ pub(crate) fn authority<'a>(requirements:&'a Value,component:&Value,b:&mut Budge
     Ok(&matched.ok_or("E_SCOPE: signed diagonal component absent")?["diagonalMorphPoseChecks"])
 }
 fn finite(value:&Value)->Result<f64>{
-    value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite actual morph coordinate or weight".into())
+    super::exact_scalar(value)
 }
 fn filled_weights(row:&Value,out:&mut [f64],portable:bool)->Result<()>{
     let weights=row.as_array().filter(|a|a.len()==out.len()).ok_or("E_BINDING: exact finite morph weights by target ordinal")?;

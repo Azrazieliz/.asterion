@@ -252,6 +252,19 @@ mod fixtures{
     use super::super::super::morph_path;
     use serde_json::json;
     #[test]
+    fn exact_combined_controls_do_not_alias_distinct_large_integers(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<22);
+        let x=9_007_199_254_740_992u64;
+        assert_eq!(finite(&json!(x)).unwrap(),x as f64);
+        assert!(finite(&json!(x+1)).is_err());
+        assert_eq!(finite(&json!(x+2)).unwrap(),(x+2) as f64);
+        assert!(finite(&json!(-9_007_199_254_740_993i64)).is_err());
+        let part=json!({"id":"panel","morphTargets":[{"positions":[[0.,0.,0.]]}]});
+        let timeline=json!({"times":[0.,1.],"channels":[{"target":{"kind":"component","id":"panel"},
+            "path":"weights","interpolation":"LINEAR","samples":[[x],[x+1]]}]});
+        assert!(morph_path::native_track(&timeline,&part,&mut b,&c).is_err());
+    }
+    #[test]
     fn actual_relative_sibling_motion_preserves_plane_or_rejects_corner_and_midspan_failures(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let q=[0,1,2,3];
         let joint=|name:&str,x:f64|json!({"id":name,"parent":null,"translation":[x,0.,0.],

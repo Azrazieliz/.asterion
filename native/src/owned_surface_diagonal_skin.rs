@@ -11,7 +11,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 type Vec3=[f64;3];
 type Matrix=[[f64;4];4];
 fn rows(value:&Value)->Result<&[Value]>{Ok(value.as_array().ok_or("E_BINDING: actual diagonal skin array")?)}
-fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite actual diagonal skin coordinate".into())}
+fn finite(value:&Value)->Result<f64>{super::exact_scalar(value)}
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_BINDING: exact diagonal skin ordinal")?)?)}
 fn coords<const N:usize>(value:&Value)->Result<[f64;N]>{
     let source=rows(value)?;if source.len()!=N{return Err("E_BINDING: exact actual diagonal skin vector width".into());}

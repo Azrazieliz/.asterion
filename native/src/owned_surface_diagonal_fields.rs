@@ -2,12 +2,19 @@
 //! original material quadrilateral of every retained native diagonal edit.
 //! An affine field in native precision need not stay affine after binary32
 //! projection, so accessors and exact projected interpolation are both checked.
-use super::{array,count,number,vector,Point};
+use super::{array,count,Point};
 use crate::{native_geometry::{orientation_2d,orientation_3d},owned_inference::Budget,Result};
-use crate::owned_surface_edit::topology_edit::{diagonal_skin,morph_path,morph_pose};
+use crate::owned_surface_edit::topology_edit::{diagonal_skin,exact_scalar,morph_path,morph_pose};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 
+fn vector<const N:usize>(value:&Value)->Result<[f64;N]>{
+    let source=array(value)?;
+    if source.len()!=N{return Err("E_EXPORT: exact decoded diagonal coordinate extent".into());}
+    let mut result=[0.;N];
+    for (out,value) in result.iter_mut().zip(source){*out=exact_scalar(value)?;}
+    Ok(result)
+}
 fn rows_equal<const N:usize>(source:&Value,actual:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let (a,z)=(array(source)?,array(actual)?);
     if a.len()!=n||z.len()!=n{return Err("E_EXPORT: exact decoded diagonal field extent".into());}
@@ -101,8 +108,8 @@ fn complete_fields(component:&Value,decoded:&Value,extent:usize,b:&mut Budget,c:
             }
             for (i,(a,z)) in targets.iter().zip(actual).enumerate(){
                 b.charge(32,c)?;
-                let w=if let Some(native)=native{number(&native[i])?}else{0.};
-                if f64::from(w as f32)!=number(&weights[i])?{return Err("E_EXPORT: changed decoded morph weight".into());}
+                let w=if let Some(native)=native{exact_scalar(&native[i])?}else{0.};
+                if f64::from(w as f32)!=exact_scalar(&weights[i])?{return Err("E_EXPORT: changed decoded morph weight".into());}
                 for field in ["positions","normals","tangents"]{
                     if a[field].is_null(){
                         if !z[field].is_null(){return Err("E_EXPORT: introduced diagonal morph coefficient field".into());}

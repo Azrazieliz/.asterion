@@ -19,8 +19,18 @@ fn face(value:&Value,n:usize)->Result<[usize;3]>{
     let row=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual local triangle")?;
     Ok([vertex(&row[0],n)?,vertex(&row[1],n)?,vertex(&row[2],n)?])
 }
+pub(crate) fn exact_scalar(value:&Value)->Result<f64>{
+    let n=value.as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite actual diagonal coefficient")?;
+    // The certificate is in the exact binary64 domain. Do not silently
+    // collapse two distinct authored integer controls onto one operand.
+    if value.as_i64().is_some_and(|v|n as i128!=v as i128)||
+        value.as_u64().is_some_and(|v|n as i128!=v as i128){
+        return Err("E_NUMERIC: diagonal coefficient is not exactly representable in binary64".into());
+    }
+    Ok(n)
+}
 fn finite(row:&Value,column:usize)->Result<f64>{
-    row.get(column).and_then(Value::as_f64).filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: complete finite native vertex projection".into())
+    exact_scalar(row.get(column).ok_or("E_TYPE: complete finite native vertex projection")?)
 }
 fn triangle_fields(part:&Value,quad:[usize;4],plane:[[f64;2];4],b:&mut Budget,c:&AtomicBool)->Result<()>{
     let fields=|values:&Value,width:usize,b:&mut Budget|->Result<()>{

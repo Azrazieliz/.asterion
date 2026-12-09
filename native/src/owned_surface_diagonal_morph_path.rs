@@ -11,7 +11,7 @@ type Controls=[[Edge;4];2];
 type Minors=[[Range;7];3];
 
 fn array(v:&Value)->Result<&[Value]>{Ok(v.as_array().ok_or("E_TYPE: actual diagonal morph path array")?)}
-fn finite(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite actual diagonal morph path coordinate".into())}
+fn finite(v:&Value)->Result<f64>{super::exact_scalar(v)}
 
 pub(crate) struct Track<'a>{pub(super) mode:&'a str,pub(super) clock:&'a [Value],samples:&'a [Value],native:bool,width:usize}
 impl<'a> Track<'a>{
