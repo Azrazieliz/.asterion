@@ -85,14 +85,19 @@ class DecodedFrames(list):
     context manager so failure, cancellation and successful observation all
     release the same allocation.
     """
-    def __init__(self, budget):
+    def __init__(self, budget, projector=None):
         super().__init__()
         self.budget, self.retained, self.closed = budget, 0, False
+        self.projector = projector
 
     def retain(self, frame):
         if self.closed:
             fail("closed_observation", "Independent decoded frame scope is closed")
-        size = len(frame["rgba"]) + 1024
+        if self.projector is not None:
+            frame = self.projector(len(self), frame)
+            if not isinstance(frame, dict):
+                fail("invalid_observation", "Independent frame projection did not return a named record")
+        size = len(frame.get("rgba", b"")) + 1024
         self.budget.charge(reserve=size)
         self.retained += size
         self.append(frame)
@@ -275,12 +280,12 @@ def png_schedule(raw, budget):
     return {"width": header[0], "height": header[1], "depth": header[2], "colorType": header[3], "frames": frames, "plays": animation[1] if animation else None}
 
 
-def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
+def decode_images(raw, budget, *, maximum_frames, maximum_pixels, projector=None):
     try:
         from PIL import Image
     except ImportError as error:
         raise OwnedFault("unavailable_independent_reader", "Pillow is required for independent conventional image decoding") from error
-    observed = DecodedFrames(budget)
+    observed = DecodedFrames(budget, projector)
     try:
         with Image.open(io.BytesIO(raw)) as image:
             gif_clock = image.format == "GIF"
@@ -307,6 +312,7 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
                         row["duration"]=[duration.numerator,duration.denominator]
                         elapsed+=duration
                     observed.retain(row)
+                    row = actual = None
         return observed
     except BaseException:
         observed.close()
@@ -434,8 +440,8 @@ def archive_member(archive, name, budget):
         yield raw
 
 
-def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels):
-    output = DecodedFrames(budget)
+def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels, projector=None):
+    output = DecodedFrames(budget, projector)
     try:
         with safe_archive(raw, budget, maximum_members=maximum_frames + 1, maximum_expanded=budget.max_bytes - budget.reservations) as archive:
             if "animation.json" not in archive.namelist():
@@ -455,6 +461,7 @@ def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels):
                     total_pixels += frame["width"] * frame["height"]
                     frame["duration"] = [delay, 1000]
                     output.retain(frame)
+                    frame = None
             if set(archive.namelist()) != names | {"animation.json"}:
                 fail("incomplete_animation", "Ugoira carries unaccounted frame members")
         return output

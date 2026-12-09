@@ -289,3 +289,30 @@ def test_d08_correct_canonical_value_does_not_replace_cross_media_evidence(defec
         record["occlusion"]["proof"]["foreground"]["id"]="made-up"
     with pytest.raises(OwnedFault):
         _d08_observe_media(before,after,truth,Budget(1<<20,1000,0))
+
+
+def test_d24_readback_projection_keeps_only_frozen_probes_and_protected_receipt():
+    from asterion.owned.checkpoint19_wp04_scenarios import d24_frame_projection
+    from asterion.owned.conformance import DecodedFrames
+    from asterion.owned.contracts import Budget
+    _,_,_,truth = _d24_flat_motion_observation_fixture()
+    budget=Budget(96<<20,32_000_000,0)
+    width,height=1600,2400
+    plate={"width":width,"height":height,"rgba":bytes([5,6,7,255])*(width*height)}
+    mask={"width":width,"height":height,"rgba":bytes([0,0,0,255])*(width*height)}
+    sources={name:{"decoded":{"frames":[frame]}} for name,frame in (("edited-plate",plate),("motion-mask",mask))}
+    requests={name:{"retainFrames":"d24-protected-and-sampled/1"} for name in ("apng","ugoira")}
+    project=d24_frame_projection(requests,{"wp04FlatMotionProbes":truth},budget)
+    with project("apng",sources) as capture, DecodedFrames(budget,capture) as frames:
+        frames.retain(plate)
+        assert frames[0]["wp04ProtectedPreserved"] is True
+        assert frames[0]["wp04SampledRgba"]["0"] == [5,6,7,255]
+        assert "rgba" not in frames[0]
+        assert frames.retained == 1024
+        corrupted={**plate,"rgba":bytes([8])+plate["rgba"][1:]}
+        with pytest.raises(OwnedFault):
+            frames.retain(corrupted)
+        assert len(frames)==1
+    assert budget.reservations==0
+    with pytest.raises(OwnedFault):
+        d24_frame_projection({**requests,"ugoira":{}},{"wp04FlatMotionProbes":truth},budget)

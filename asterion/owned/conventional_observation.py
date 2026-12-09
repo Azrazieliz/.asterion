@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import math
+from contextlib import nullcontext
 from pathlib import Path
 import tempfile
 
@@ -47,7 +48,7 @@ class ConventionalObservation:
         self.close()
 
 
-def _frames(raw, mime, request, budget, owner):
+def _frames(raw, mime, request, budget, owner, projector=None):
     frames, pixels = limit(request, "maximumFrames"), limit(request, "maximumPixels")
     envelope = png_schedule(raw, budget) if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
     if mime in ("application/x-ugoira", "application/zip"):
@@ -56,7 +57,10 @@ def _frames(raw, mime, request, budget, owner):
         decoder, implementation = decode_video, "independent-libav/1"
     else:
         decoder, implementation = decode_images, "independent-pillow/1"
-    with decoder(raw, budget, maximum_frames=frames, maximum_pixels=pixels) as actual:
+    if projector is not None and decoder is decode_video:
+        fail("invalid_observation", "This raster projection is limited to the admitted lossless export readers")
+    options = {} if projector is None else {"projector":projector}
+    with decoder(raw, budget, maximum_frames=frames, maximum_pixels=pixels, **options) as actual:
         rows = [dict(frame) for frame in actual]
         if envelope and envelope["frames"]:
             if len(rows) != len(envelope["frames"]):
@@ -110,7 +114,7 @@ def _glb(raw, request, budget, owner):
         return result
 
 
-def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root=None):
+def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root=None, frame_projection=None):
     """Read exact actual output bytes under independent, preregistered limits.
 
     ``requests`` is a mapping from actual output identity to the independent
@@ -121,7 +125,11 @@ def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root
         fail("invalid_observation", "Independent reader selects an absent actual conventional output")
     owner, records = MemoryOwner(budget), {}
     try:
-        for identity, request in requests.items():
+        # Observer-owned projection may use already decoded original plate and
+        # mask, so canonical JSON key order cannot dictate acquisition order.
+        names = requests if frame_projection is None else sorted(requests, key=lambda n:n in {"apng","ugoira"})
+        for identity in names:
+            request = requests[identity]
             budget.charge(work=1)
             if not isinstance(request, dict):
                 fail("invalid_observation", "Independent output reader requires its frozen request record")
@@ -131,10 +139,12 @@ def observe_outputs(outcome, requests, budget, *, authorities=None, scratch_root
             expected = request.get("mediaTypes")
             if not isinstance(expected, list) or not expected or artifact.media_type not in expected:
                 fail("incompatible_output", "Actual conventional output has a different frozen media type", output=identity)
-            with outcome.sources.read(artifact, budget) as raw:
+            projection = None if frame_projection is None else frame_projection(identity, records)
+            manager = projection if projection is not None else nullcontext(None)
+            with manager as projector, outcome.sources.read(artifact, budget) as raw:
                 mime = artifact.media_type
                 if mime.startswith(("image/", "video/")) or mime in ("application/x-ugoira", "application/zip"):
-                    decoded = _frames(raw, mime, request, budget, owner)
+                    decoded = _frames(raw, mime, request, budget, owner, projector)
                 elif mime.startswith("audio/"):
                     decoded = _audio(raw, request, budget, owner)
                 elif mime == "model/gltf-binary":

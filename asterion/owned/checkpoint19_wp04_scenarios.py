@@ -8,6 +8,7 @@ the worked sequences to the existing native experiment and actual-byte readers.
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import contextmanager
 from fractions import Fraction
 import math
 
@@ -375,13 +376,74 @@ def _d10_observe_highlight(records, reference, budget):
 
 
 def _d24_point(frame, point, budget):
-    width, height, rgba = frame["width"], frame["height"], frame["rgba"]
+    width, height = frame["width"], frame["height"]
+    rgba = frame.get("rgba")
     if (not isinstance(point, list) or len(point) != 2 or any(type(v) is not int for v in point)
-            or not 0 <= point[0] < width or not 0 <= point[1] < height or len(rgba) != width*height*4):
+            or not 0 <= point[0] < width or not 0 <= point[1] < height):
         fail("D24 independent feature point falls outside actual decoded RGBA")
     index = point[1]*width + point[0]
     budget.charge(work=4)
-    return index, tuple(rgba[index*4:index*4+4])
+    if rgba is not None:
+        if len(rgba) != width*height*4:
+            fail("D24 actual decoded frame has a different canvas")
+        return index, tuple(rgba[index*4:index*4+4])
+    value = frame.get("wp04SampledRgba",{}).get(str(index))
+    if not isinstance(value,list) or len(value)!=4 or any(type(v) is not int or not 0<=v<=255 for v in value):
+        fail("D24 independent retained readback lacks its frozen pixel", pixel=index)
+    return index, tuple(value)
+
+
+def d24_frame_projection(reader_requests, truth, budget):
+    """Build the frozen bounded D24 output inspection without exposing truth to E04."""
+    names=("apng","ugoira")
+    mode="d24-protected-and-sampled/1"
+    values=[reader_requests[name].get("retainFrames") for name in names]
+    if values == [None,None]:
+        return None
+    if values != [mode,mode]:
+        fail("D24 bounded projection must apply to both actual lossless exports")
+    reference = (truth or {}).get("wp04FlatMotionProbes")
+    if not isinstance(reference,dict):
+        fail("D24 bounded decode requires its separately frozen motion probes")
+    probes={0:[]}
+    def add(k, point):
+        if type(k) is not int or not 0<=k<120 or not isinstance(point,list) or len(point)!=2 or any(type(v) is not int for v in point):
+            fail("D24 independent bounded projection has an invalid sample position")
+        probes.setdefault(k,[]).append(point)
+    for role, schedule in (("hair",((0,0),(10,6),(30,-6))),("ribbon",((0,0),(15,4),(45,-4)))):
+        row=reference.get(role)
+        if not isinstance(row,dict) or not isinstance(row.get("axis"),list) or len(row["axis"])!=2 or any(type(v) not in (int,float) or not -1<=v<=1 for v in row["axis"]):
+            fail("D24 independent bounded projection lacks a finite chart direction")
+        if not isinstance(row.get("tip"),list) or len(row["tip"])!=2 or any(type(v) is not int for v in row["tip"]):
+            fail("D24 independent bounded projection lacks a chart tip")
+        for frame, shift in schedule:
+            add(frame,row.get("anchor"))
+            add(frame,[v+round(shift*a) for v,a in zip(row["tip"],row["axis"],strict=True)])
+    reveal=reference.get("reveal")
+    if not isinstance(reveal,dict):
+        fail("D24 independent bounded projection lacks an occlusion ray")
+    add(0,reveal.get("point"))
+    add(reveal.get("frame"),reveal.get("point"))
+    @contextmanager
+    def open_projection(previous):
+        original=_frames(previous,"edited-plate")[0]
+        mask_frame=_frames(previous,"motion-mask")[0]
+        extent=(original["width"],original["height"])
+        if extent!=(1600,2400):
+            fail("D24 bounded projection requires the exact original flat canvas")
+        with reserved(budget, extent[0]*extent[1]):
+            mask=_mask(mask_frame,extent,budget)
+            def capture(index, frame):
+                if (frame["width"],frame["height"])!=extent or protected_pixels(original,frame,mask,budget)["verdict"]!="true":
+                    fail("D24 actual lossless decoded frame changed protected plate pixels",frame=index)
+                sampled={}
+                for point in probes.get(index,()):
+                    offset, rgba = _d24_point(frame,point,budget)
+                    sampled[str(offset)]=list(rgba)
+                return {**{k:v for k,v in frame.items() if k!="rgba"},
+                        "wp04SampledRgba":sampled,"wp04ProtectedPreserved":True}
+            yield capture
+    return lambda identity, previous: open_projection(previous) if identity in names else None
 
 
 def _d24_observe_motion_probes(plate, frames, mask, reference, budget):
@@ -940,12 +1002,20 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         for a,b in zip(apng, ugoira, strict=True):
             if (a["width"], a["height"]) != extent or (b["width"], b["height"]) != extent:
                 fail("D24 decoded animation changed the original flat canvas")
-            budget.charge(work=extent[0]*extent[1]*4)
-            if a["rgba"] != b["rgba"]:
-                fail("D24 actual APNG and Ugoira playback pixels disagree")
-            if protected_pixels(edited, a, motion, budget)["verdict"] != "true":
-                fail("D24 actual animated frame changed protected accepted plate pixels")
-            differing += a["rgba"] != edited["rgba"]
+            if "rgba" in a and "rgba" in b:
+                budget.charge(work=extent[0]*extent[1]*4)
+                if a["rgba"] != b["rgba"]:
+                    fail("D24 actual APNG and Ugoira playback pixels disagree")
+                if protected_pixels(edited, a, motion, budget)["verdict"] != "true":
+                    fail("D24 actual animated frame changed protected accepted plate pixels")
+                differing += a["rgba"] != edited["rgba"]
+            else:
+                if ("rgba" in a or "rgba" in b or a.get("wp04ProtectedPreserved") is not True
+                        or b.get("wp04ProtectedPreserved") is not True or not a.get("rgbaSha256")
+                        or a.get("rgbaSha256") != b.get("rgbaSha256")
+                        or a.get("wp04SampledRgba") != b.get("wp04SampledRgba")):
+                    fail("D24 bounded actual lossless readback lacks matching protected pixels or independent sample identity")
+                differing += a["rgbaSha256"] != edited["rgbaSha256"]
         if not differing:
             fail("D24 decoded animation contains no actual temporal movement")
         motion_reference = (truth or {}).get("wp04FlatMotionProbes")
@@ -955,5 +1025,7 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
     return {"plate_extent_pixels": list(extent), "protected_pixel_rgba": protected,
             "period_frame_count": [6, 120], "frame_milliseconds": [50]*len(apng),
             "localEdit": edit_check, "actualFramesDifferingFromAcceptedPlate": differing,
-            "decodedApngUgoiraPixelEquality": True, "actualProtectedPixelsPreserved": True,
+            "decodedApngUgoiraPixelEquality": all("rgba" in frame for frame in apng),
+            "decodedApngUgoiraFullPixelSha256Match": all("rgba" not in frame for frame in apng),
+            "actualProtectedPixelsPreserved": True,
             "actualSampledMotionProbes": motion_probes}

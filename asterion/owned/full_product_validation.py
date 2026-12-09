@@ -17,7 +17,7 @@ import stat
 from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
 from .conventional_observation import observe_outputs
-from .checkpoint19_wp04_scenarios import validate_worked_request, observe_worked_scenario
+from .checkpoint19_wp04_scenarios import validate_worked_request, observe_worked_scenario, d24_frame_projection
 from .native_evaluation import observed_fingerprint, save_evaluation_record
 from .native_experiments import NativeExperimentSession
 from .ownership import MemoryOwner
@@ -50,7 +50,7 @@ def replay_content(result, decoded):
         value = step["result"]
         operation = step["observation"].get("operation")
         if isinstance(value, dict) and operation in {"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeQuery", "query", "nativeResourceRead", "nativeVerify", "conversationResolve",
-            "nativeTask", "derivativeTask", "derivativeAction", "nativeExperience", "nativeLearningCycle", "nativeConstruct", "nativeStageCandidate", "nativePublishCandidate", "nativeTransaction", "nativeEvolution", "nativeConformance"}:
+            "nativeTask", "derivativeTask", "derivativeAction", "nativeStagePatch", "nativeCommitPatch", "conversationCommit", "nativeExperience", "nativeLearningCycle", "nativeConstruct", "nativeStageCandidate", "nativePublishCandidate", "nativeTransaction", "nativeEvolution", "nativeConformance"}:
             value = {key: item for key, item in value.items() if key not in {"receipt", "budget"}}
         steps[identity] = {"operation": operation, "result": value}
     return {"profile": result.profile, "experiment": state["experiment"], "files": state["files"], "steps": steps,
@@ -168,8 +168,11 @@ class FullProductValidation:
                             result = lifetime.enter_context(session.run(experiments[side]))
                             if side == "candidate" and result.profile != frozen["profile"]:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
-                            decoded = lifetime.enter_context(observe_outputs(result, request.get("outputObservations", {}).get(side, {}), budget,
-                                authorities=self.output_authorities, scratch_root=self.scratch_root))
+                            reader_requests = request.get("outputObservations", {}).get(side, {})
+                            projector = (d24_frame_projection(reader_requests, task["truth"], budget)
+                                if side == "candidate" and wp04_scenario is not None and wp04_scenario["fixture"] == "D24" else None)
+                            decoded = lifetime.enter_context(observe_outputs(result, reader_requests, budget,
+                                authorities=self.output_authorities, scratch_root=self.scratch_root, frame_projection=projector))
                             if side == "candidate" and wp04_scenario is not None:
                                 if session.primary != wp04_scenario["primary"]:
                                     fail("incompatible_host", "Actual worked native primary differs from the frozen scenario")
