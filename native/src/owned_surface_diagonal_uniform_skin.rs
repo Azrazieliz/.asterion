@@ -1,7 +1,7 @@
 //! A constant spatial palette defines one affine position map, but the
 //! weighted linear part can still become singular. Observe the actual
 //! asynchronous hierarchy and GLB controls over the entire admitted clock.
-use super::{control,cubic,rows,Joint,Palette,Rig,Track};
+use super::{admit_partition,control,cubic,rows,Joint,Palette,Rig,Track};
 use crate::{owned_inference::Budget,owned_mechanics::interval::{sqrt_range,Range},
     owned_skin::RotationArc,Result};
 use serde_json::json;
@@ -120,7 +120,9 @@ pub(super) fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)-
     // corners, so rank is exactly the rank of the unnormalized numerator.
     // Reopened binary32 weights may not sum to exactly one even when the
     // authored decimal partition is accepted and all actual slots match.
-    // All stored positive weights were already checked by palette admission.
+    // All positive weights were checked by palette admission; retain the
+    // ordinary normalization band without requiring exact binary32 unity.
+    admit_partition(weights,b,c)?;
     let mut joints=BTreeMap::new();let mut needed=BTreeSet::new();
     needed.extend(weights.keys().copied());
     while let Some(id)=needed.pop_last(){

@@ -291,14 +291,29 @@ fn equivalent(a:&Joint<'_>,z:&Joint<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>
         _=>Err("E_SCOPE: missing corresponding actual diagonal sibling track".into()),
     }
 }
+// The renderer divides these nonnegative coefficients by the positive
+// total. Match the ordinary encoder's normalized source admission band,
+// checking the error outward so native and reopened coefficient arithmetic
+// cannot silently admit a malformed palette.
+fn admit_partition(weights:&BTreeMap<usize,f64>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.with_live_scope(|b|{
+        if weights.is_empty(){return Err("E_BINDING: actual nonempty protected skin partition".into());}
+        b.reserve(u64::try_from(weights.len())?.checked_mul(112).ok_or("E_LIMIT: exact skin partition")?)?;
+        let values=weights.values().copied().collect::<Vec<_>>();
+        let [lo,hi]=exact_affine_enclosure(&vec![1.;values.len()],&values,-1.,b,c)?;
+        const NORMALIZED_SOURCE_ERROR:f64=1e-5;
+        if lo < -NORMALIZED_SOURCE_ERROR||hi>NORMALIZED_SOURCE_ERROR{
+            return Err("E_BINDING: actual protected skin partition is outside the ordinary normalization band".into());
+        }
+        Ok(())
+    })
+}
+
 fn certify(rig:Rig<'_>,palette:&Palette,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let mut support=BTreeSet::new();
     for row in palette{
-        b.reserve(u64::try_from(row.len())?.checked_mul(112).ok_or("E_LIMIT: exact diagonal skin partition")?)?;
-        let weights=row.values().copied().collect::<Vec<_>>();
-        if row.is_empty()||exact_affine_enclosure(&vec![1.;weights.len()],&weights,-1.,b,c)?!=[0.,0.]{
-            return Err("E_SCOPE: nonuniform diagonal proof requires the actual exact partition of unity".into());
-        }
+        admit_partition(row,b,c)?;
+        b.reserve(u64::try_from(row.len())?.checked_mul(64).ok_or("E_LIMIT: exact protected skin support set")?)?;
         support.extend(row.keys().copied());
     }
     let mut support=support.into_iter();
@@ -482,6 +497,8 @@ mod fixtures{
         for n in 0..4{decoded["weightSets"]["0"][n][0]=json!(f64::from(next));}
         assert!(reopen_uniform(&scene,&glb,&decoded,quad,&mut b,&c).is_ok());
         assert!(bind_wire_palette(&original,&decoded,quad,&mut b,&c).is_err());
+        for n in 0..4{decoded["weightSets"]["0"][n][0]=json!(0.01);}
+        assert!(reopen_uniform(&scene,&glb,&decoded,quad,&mut b,&c).is_err());
     }
 
     #[test]
