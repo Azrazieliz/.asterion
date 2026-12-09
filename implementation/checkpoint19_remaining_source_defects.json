@@ -637,7 +637,7 @@
     "deferred_next": "WP06 has not started; WP05 must first source-close. WP07–WP09 and branch integration remain separate."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "ecb3f1e4722ac6a228c50047be0e8104c17b4f1b",
+    "preservedSourceCheckpoint": "42464fcd21f0a1c5e41f11a9260d65f3e5ec46b3",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -1241,6 +1241,156 @@
         "sha": "ecb3f1e4722ac6a228c50047be0e8104c17b4f1b",
         "scope": "D09 independently decodes actual UV accessor values, rejects collapsed editable charts, and compares reopened exact chart digests before and after the hinge edit.",
         "entry": "asterion/owned/independent_glb.py"
+      },
+      {
+        "sha": "6de4ab35b767b8f33f8042f5a916255dd5ec50b4",
+        "scope": "Independently observe D08 Character attachment and actual cross-media edits",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "58cc54df0453074a2fcce26ac45a619e89f8924e",
+        "scope": "Verify Character material through independently observed complementary chart cells",
+        "entry": "asterion/knowledge_character_body_appearance.py"
+      },
+      {
+        "sha": "bba8be4d84ba65be00ff2fd79f6ed1e5d8d175f5",
+        "scope": "Verify continuous Coulomb loads in prescribed world-anchor transport",
+        "entry": "native/src/owned_mechanics_friction.rs"
+      },
+      {
+        "sha": "f2610b98e9e27deaa921a746241d6678d163972a",
+        "scope": "Connect D08 actual publication to separately granted native authority and staged candidate",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "ce2654f08bf2e334298fd11ce53179217d1509f9",
+        "scope": "Couple whole and partially wet cells to one observed rigid moving floor",
+        "entry": "native/src/owned_mechanics_fluid_bottom.rs"
+      },
+      {
+        "sha": "91d0dffe59f5a966f823659ed21c855668dd23a8",
+        "scope": "Enforce actual same-depth E04 inverse material coordinate agreement",
+        "entry": "native/src/native_geometry.rs"
+      },
+      {
+        "sha": "4cb730ab49a3246aa9bb03783d95b62854d7d6c2",
+        "scope": "Resolve planar sticking without singular invisible traction columns",
+        "entry": "native/src/owned_mechanics_manifold.rs"
+      },
+      {
+        "sha": "2b3067e0ea34c4cbe51dd8f6ce842e743f91de58",
+        "scope": "Fit direct K01 material from independently covered cells of disjoint originals",
+        "entry": "asterion/knowledge_character_hidden_texture.py"
+      },
+      {
+        "sha": "2b9354f58dd9c34ccf9428b3200e1b5dcbd890ec",
+        "scope": "Independently observe authored normal and occlusion maps in E03 conventional readback",
+        "entry": "native/src/owned_surface_export.rs"
+      },
+      {
+        "sha": "4204cad277b89b4f702abe68db5ac10a230b0066",
+        "scope": "Read D24 lossless playback with bounded independent protected-pixel projection",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "ba18e47e8223f37934d3a3c87a59afa6ca13ecee",
+        "scope": "Enforce coherent E04 chart addresses in material-policy authored raster",
+        "entry": "asterion/knowledge_providers.py"
+      },
+      {
+        "sha": "77f65baaf21b485c20023df6c2324c10bc47ba27",
+        "scope": "Carry visible E04 layer authority through zero-opacity material and backing rays",
+        "entry": "asterion/owned/artwork_motion_native.py"
+      },
+      {
+        "sha": "3ce0cc799058e6021a071690b2498031e99b67c9",
+        "scope": "Reject omitted actual moving bed coverage in independent hydraulic cell verification",
+        "entry": "native/src/owned_mechanics_fluid_bottom.rs"
+      },
+      {
+        "sha": "826411395158493ff44d055fca8773435b1a822a",
+        "scope": "Certify native terraced rigid moving bottoms against their original pressure domains",
+        "entry": "native/src/owned_mechanics_fluid_bottom.rs"
+      },
+      {
+        "sha": "83d50209d470868431824de6e3feb38775c5cc80",
+        "scope": "Bound actual relative tangential friction work over retained contact cells",
+        "entry": "native/src/owned_mechanics_manifold.rs"
+      },
+      {
+        "sha": "6acc4aa66aca712dc52aa83d12f3908cae844c01",
+        "scope": "Admit exact prescribed-only tangent equations without creating normal coordinates",
+        "entry": "native/src/owned_mechanics_manifold.rs"
+      },
+      {
+        "sha": "d26674ad831692f8ff90a75561ecb30c5ae7fc1a",
+        "scope": "Admit one prescribed-only tangent in moving material charts",
+        "entry": "native/src/owned_mechanics_manifold.rs"
+      },
+      {
+        "sha": "64d0d1af96a053ee5a30b12e2f2e5f8025fd2cd7",
+        "scope": "Reopen Character appearance through signed bounded noncoincident material maps",
+        "entry": "asterion/knowledge_character_body_appearance.py"
+      },
+      {
+        "sha": "f3340431e946f38f62bd21fdda824bd10aee28cd",
+        "scope": "Enclose non-dyadic Chart correspondence using independent barycentric coordinates",
+        "entry": "native/src/owned_character_independent_body_appearance.rs"
+      },
+      {
+        "sha": "22c435356bf799c4f25753a04cf44f24f8628cbe",
+        "scope": "Apply exact scoped E03 normal and occlusion map gain corrections",
+        "entry": "native/src/owned_surface_edit.rs"
+      },
+      {
+        "sha": "14b5ea703c7f66792b9a478abf270311fc4850e5",
+        "scope": "Bind independently reopened E03 diagonal palettes to actual projected weights",
+        "entry": "native/src/owned_surface_diagonal_fields.rs"
+      },
+      {
+        "sha": "b2feb367734549e9c789e31716933e26a9884490",
+        "scope": "Keep protected original RGB-D and motion cohorts out of shared acquisition",
+        "entry": "native/src/native_corpus_acquisition.rs"
+      },
+      {
+        "sha": "7606a101f1e94506be1d06de95fa8d5612f80476",
+        "scope": "Refine protected E03 interior skin across equivalent independent joint supports",
+        "entry": "native/src/owned_surface_export.rs"
+      },
+      {
+        "sha": "7f8b328638e90e1e494701e8ace98975a2133743",
+        "scope": "Certify common moving skin under bounded decoded weight normalization",
+        "entry": "native/src/owned_surface_diagonal_skin.rs"
+      },
+      {
+        "sha": "63421ae6714ce0408e70698e0b969965ce63881f",
+        "scope": "Preserve small mixed moving-bed levels through deep water and native replay",
+        "entry": "native/src/owned_mechanics_fluid_bottom.rs"
+      },
+      {
+        "sha": "17bd70f8ad32c45a5d537797a75d6b71156940eb",
+        "scope": "Rebind recovered moving-liquid initial states and pressure baselines to original authority",
+        "entry": "native/src/owned_mechanics_fluid_bottom.rs"
+      },
+      {
+        "sha": "567207f3aa1ce2d833b354620c5198f4daf74e84",
+        "scope": "Compare independent E04 material continuity across enrolled original occluders",
+        "entry": "asterion/owned/animation_continuation_native.py"
+      },
+      {
+        "sha": "69f542da786d64eefa5261b943bb704d4e93f8ee",
+        "scope": "Preserve exact E04 shared-edge incidence despite rounded barycentrics",
+        "entry": "asterion/knowledge_providers.py"
+      },
+      {
+        "sha": "94c75395844814d30a99fa4670bf9d4e06c40643",
+        "scope": "Compare actual D10 native trajectories to independent steady periodic dynamics",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "42464fcd21f0a1c5e41f11a9260d65f3e5ec46b3",
+        "scope": "Bind acquired WP04 construction inputs to exact original work-item evidence roots",
+        "entry": "asterion/owned/native_corpus.py"
       }
     ],
     "openDefects": [
@@ -1249,14 +1399,15 @@
       "ASRC-013"
     ],
     "currentRemaining": [
-      "K01: the composed native body rig, pose-conditioned RGB-D material checks and E04 consumption now connect. General acquisition of independent clothing/equipment, broader pose-dependent appearance, reconstruction and reusable semantic correspondence beyond enrolled evidence paths remain source-open.",
-      "E03: actual interior field refinement and reopened nonlinear rig/shading comparisons exist in admitted domains. General protected articulated retessellation, nonlinear constitutive geometry and independently reopened complete appearance/geometry beyond those domains remain source-open.",
-      "K06/E04: general state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, complete moving-solid/liquid coupling and periodic interacting motion remain source-open.",
-      "E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open.",
-      "WP04-specific ASRC-008/012/013 remain open. D09/D10/D24 have actual independent source observers; the complete signed actual fixtures, D08 coverage, continuous mechanics/loop and applicable independent G gate source still need reconciliation and correction. Fixture execution and device qualification are separate and unauthorized."
+      "K01: actual complementary and noncoincident enrolled diffuse maps now feed retained/native posed material. General independently reusable clothing/equipment acquisition, hidden geometry and pose-dependent material beyond the admitted measurements, and ordinary E09 original RGB-D/geometry preparation → K01 non-vocal fitter → consumed candidate closure remain source-open. The native K01 Creator reconstruction selector remains vocal-only; do not infer closure from independent metric K01 APIs.",
+      "E03: exact independent UV/skin and diffuse/normal/occlusion channel readback connects to owned geometry and editing, including bounded equivalent articulated interior palettes. Broader nonlinear material/deformation, arbitrary protected articulated retessellation outside the proven fields, and continuous comparison of rendered/exported behavior remain open.",
+      "K06/E04: prescribed world-anchor Coulomb and checked friction work now operate on actual moving finite contacts; terraced rigid moving beds carry hydrostatic work and recover revalidated source history. General state-coupled moving/deforming multibody contacts, friction/impacts with arbitrary schedules, rotating/immersed volume displacement and broader periodic interacting mechanics remain open.",
+      "E04 planar: exact shared-edge, material ownership, transparent interposed layers and cross-cover material continuity work within enrolled support; general autonomous learned multilayer generation and unobserved temporal material continuity are still open.",
+      "Common acquisition: authorized proposal selections now retain exact original evidence roots and exclude source-level independent cohorts; this is not proof of shared cross-derivative decode/preparation reuse, completion of all four WP04 specialist runtime acquisition bindings, or full initial traversal. WP09 owns cross-branch reconciliation and shared orchestration.",
+      "ASRC-008 and the WP04 components of ASRC-012/013 remain open. D08 atomic source and media, D10 steady mode/retained seam and D24 optional bounded decoded protection now have connected independent source. Continuous collision/garment quality and broad independent worked-scenario and applicable gate coverage still require actual trusted sources and further source bindings. Any empirical validation remains unauthorized."
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
-    "latestBatchBase": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
-    "latestBatchSourceCommits": 33
+    "latestBatchBase": "84be661c16c004e7926b7067ce30c8f273a0139d",
+    "latestBatchSourceCommits": 30
   }
 }
