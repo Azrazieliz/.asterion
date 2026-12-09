@@ -8,7 +8,7 @@ use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
 #[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
 #[path="owned_codec_material_glb.rs"]mod material_glb;
-#[path="owned_codec_stereo_roles.rs"]mod stereo_roles;
+#[path="owned_codec_stereo_roles.rs"]pub(crate) mod stereo_roles;
 #[path="owned_codec_character_diffuse.rs"]pub(crate) mod character_diffuse;
 #[path="owned_codec_primary_glb_clip.rs"]mod primary_glb_clip;
 #[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;

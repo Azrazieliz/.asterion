@@ -5,7 +5,7 @@ use super::{Budget,Digest,Result,Sha256,Value};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
-const NAME:&str="asterionStereoObservedRegions";
+pub(crate) const NAME:&str="asterionStereoObservedRegions";
 const SCHEMA:&str="asterion.stereo-observed-face-labels/1";
 fn integer(v:&Value)->Option<usize>{usize::try_from(v.as_u64()?).ok()}
 fn primitive(document:&Value)->Option<(usize,&Value)>{
@@ -92,7 +92,7 @@ pub(super) fn stamp(document:&mut Value,binary:&[u8],b:&mut Budget,c:&AtomicBool
     Ok(())
 }
 
-pub(super) fn reopen(document:&Value,mesh:usize,part:usize,vertices:&[[f32;3]],indices:Option<&[u32]>,
+pub(crate) fn reopen(document:&Value,mesh:usize,part:usize,vertices:&[[f32;3]],indices:Option<&[u32]>,
     b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let scope=&document["extras"][NAME];
     if scope.is_null()||part!=0{return Ok(None);}

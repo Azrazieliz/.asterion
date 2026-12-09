@@ -149,6 +149,12 @@ struct Geometry{positions:Vec<V3>,normals:Option<Vec<V3>>,tangents:Option<Vec<[f
 struct Instance{node:usize,node_name:String,mesh:usize,primitive:usize,material:usize,face_materials:Option<Vec<usize>>,geometry:Arc<Geometry>,world:M4,normal:[V3;3]}
 impl Instance{
     fn face_material(&self,face:usize)->usize{self.face_materials.as_ref().map_or(self.material,|rows|rows[face])}
+    fn observed_role(&self,face:usize)->Option<Value>{
+        let role=self.geometry.observed_face_roles.as_ref()?.get(face)?;
+        let state=match role.as_str(){"stereo-region-unobserved"=>"unknown","stereo-region-conflicted"=>"conflicted",_=>"observed-source-correspondence"};
+        Some(json!({"state":state,"label":if state=="observed-source-correspondence"{Some(role)}else{None},
+            "triangle":face,"taxonomyAuthority":false}))
+    }
 }
 #[derive(Clone)]
 struct Level{width:u32,height:u32,rgba:Arc<Vec<u8>>}
@@ -510,11 +516,13 @@ impl Asset{
         let light_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
         let marker=crate::owned_codec::view_camera_glb::NAME.as_bytes();
         let camera_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
+        let marker=crate::owned_codec::stereo_roles::NAME.as_bytes();
+        let stereo_roles_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
         let marker=b"Asterion authored production camera dolly root";
         let camera_track_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
         let camera_memory=if camera_track_candidate{u64::try_from(crate::scene_camera_dolly::MAX_KEYS)?.checked_mul(1024)
             .ok_or("E_LIMIT: retained portable camera track proof state")?}else{0};
-        let view_scratch=if light_candidate||camera_candidate{json_owned.checked_add(32768)
+        let view_scratch=if light_candidate||camera_candidate||stereo_roles_candidate{json_owned.checked_add(32768)
             .and_then(|v|v.checked_add(camera_memory)).ok_or("E_LIMIT: decoded GLB portable view working state")?}else{0};
         let pointer_scratch=if pointer_candidate{
             json_owned.checked_mul(5).and_then(|v|v.checked_add((json_length as u64).checked_mul(4)?))
@@ -528,7 +536,7 @@ impl Asset{
             .and_then(|v|v.checked_add(u64::try_from(json_length).ok()?))
             .and_then(|v|v.checked_add(if camera_candidate{inspection.work}else{0}))
             .and_then(|v|v.checked_add(if camera_track_candidate{(crate::scene_camera_dolly::MAX_KEYS as u64)*192}else{0}))
-            .and_then(|v|v.checked_add(if light_candidate||camera_candidate{inspection.work}else{0})).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
+            .and_then(|v|v.checked_add(if light_candidate||camera_candidate||stereo_roles_candidate{inspection.work}else{0})).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
         let mut admitted=budget.clone();admitted.decoded_bytes=usize::try_from((budget.decoded_bytes as u64).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: GLB document, binary and description memory")?)?;
         admitted.fragment_work=admitted.fragment_work.checked_sub(inspection_work).ok_or("E_RESOURCE_EXHAUSTED: GLB document inspection work")?;
         let budget=&admitted;
@@ -537,6 +545,7 @@ impl Asset{
         let split=gltf::binary::Glb::from_slice(raw)?;
         let document=read_material_document(pointer.as_ref().map_or(split.json.as_ref(),|pointer|pointer.core_json.as_slice()))?;
         let doc=&document;
+        let stereo_roles_document=if stereo_roles_candidate{Some(serde_json::from_slice::<Value>(&split.json)?)}else{None};
         let blob=split.bin.as_deref().unwrap_or(&[]);
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
         let mut unsupported=vec![];
@@ -695,8 +704,38 @@ impl Asset{
                     check(c)?;observed.set(observed.get().checked_add(geometry_work-prior).ok_or("E_LIMIT: GLB observed geometry work")?);
                     let key=(mesh.index(),p.index());
                     let geometry=if let Some(g)=cache.get(&key){Arc::clone(g)}else{
-                        let g=geometry(&p,blob,budget,budget.decoded_bytes.saturating_sub(image_bytes+geometry_bytes),c)?;
-                        geometry_bytes+=g.positions.len()*(12+g.normals.as_ref().map_or(0,|_|12)+g.tangents.as_ref().map_or(0,|_|16)+g.colors.as_ref().map_or(0,|_|16)+g.uvs.len()*8)+g.triangles.len()*12+g.deformation.bytes();
+                        let mut g=geometry(&p,blob,budget,budget.decoded_bytes.saturating_sub(image_bytes+geometry_bytes),c)?;
+                        let piece=g.positions.len().checked_mul(12+g.normals.as_ref().map_or(0,|_|12)+
+                            g.tangents.as_ref().map_or(0,|_|16)+g.colors.as_ref().map_or(0,|_|16)+g.uvs.len()*8)
+                            .and_then(|n|n.checked_add(g.triangles.len().checked_mul(12)?)).and_then(|n|n.checked_add(g.deformation.bytes()))
+                            .ok_or("E_LIMIT: decoded viewport piece geometry")?;
+                        if let Some(doc)=&stereo_roles_document{
+                            // Scope and budgets are shared with the actual native
+                            // viewport build. Nothing in optional extras asserts
+                            // taxonomy or a new acquisition authority.
+                            let k=budget.decoded_bytes.saturating_sub(image_bytes.saturating_add(geometry_bytes).saturating_add(piece));
+                            let needed=g.triangles.len().checked_mul(12).and_then(|n|n.checked_add(4096))
+                                .ok_or("E_LIMIT: actual stereo viewport index scratch")?;
+                            if needed>k{return Err("E_LIMIT: actual stereo viewport index scratch".into());}
+                            let original_indices=g.triangles.iter().flatten().copied().collect::<Vec<_>>();
+                            let mut meter=crate::owned_inference::Budget::new((k-needed)as u64,
+                                budget.fragment_work.saturating_sub(image_work.saturating_add(geometry_work)));
+                            let labels=crate::owned_codec::stereo_roles::reopen(doc,key.0,key.1,&g.positions,Some(&original_indices),&mut meter,c);
+                            observed.set(observed.get().checked_add(meter.work).ok_or("E_LIMIT: GLB stereo role work")?);
+                            geometry_work=geometry_work.checked_add(meter.work).ok_or("E_LIMIT: GLB stereo role work")?;
+                            if let Some(labels)=labels?{
+                                let role_atoms=labels["faceLabels"].as_array().ok_or("E_BINDING: exact conventional stereo face role incidence")?;
+                                let retained=role_atoms.len().checked_mul(256).and_then(|v|v.checked_add(1024))
+                                    .ok_or("E_LIMIT: actual retained stereo roles")?;
+                                let parallel=usize::try_from(meter.live_bytes)?.checked_add(retained).ok_or("E_LIMIT: live viewport role decoding")?;
+                                if needed.checked_add(parallel).is_none_or(|v|v>k){return Err("E_LIMIT: live viewport role decoding".into());}
+                                geometry_bytes=geometry_bytes.checked_add(retained).ok_or("E_LIMIT: retained viewport stereo roles")?;
+                                g.observed_face_roles=Some(Arc::new(role_atoms.iter().map(|atom|
+                                    atom.as_str().ok_or_else(||"E_BINDING: exact conventional stereo role atom".into()).map(str::to_owned))
+                                    .collect::<Result<Vec<_>>>()?));
+                            }
+                        }
+                        geometry_bytes=geometry_bytes.checked_add(piece).ok_or("E_LIMIT: aggregate viewport geometry")?;
                         if geometry_bytes+image_bytes>budget.decoded_bytes{return Err("E_LIMIT: decoded geometry and deformation".into());}
                         let g=Arc::new(g);cache.insert(key,Arc::clone(&g));g
                     };
@@ -2129,12 +2168,7 @@ impl NativeAsset{
             "triangle":triangle,"indices":indices,"positions":positions,"barycentric":weights,"point":point,"uvSets":uv,
             "material":instance.face_material(triangle),"materialState":frame.material_at(instance.node,instance.primitive,triangle)?,
             "semanticBindings":bindings,"semanticState":if bindings.is_empty(){"unbound geometry"}else{"authored correspondence"}});
-        if let Some(role)=instance.geometry.observed_face_roles.as_ref().and_then(|roles|roles.get(triangle)){
-            let state=match role.as_str(){"stereo-region-unobserved"=>"unknown","stereo-region-conflicted"=>"conflicted",_=>"observed-source-correspondence"};
-            result["selection"]["observedFaceRole"]=json!({"state":state,
-                "label":if state=="observed-source-correspondence"{Some(role)}else{None},
-                "triangle":triangle,"taxonomyAuthority":false});
-        }
+        if let Some(role)=instance.observed_role(triangle){result["selection"]["observedFaceRole"]=role;}
         if frame.view.mode==NativeMode::Uv{
             // UV islands may overlap. The viewport's visible triangle remains
             // precise; no uniqueness claim is made from the UV projection.
@@ -2526,6 +2560,7 @@ fn pick(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
     result["selection"]=json!({"node":instance.node,"name":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,
         "triangle":triangle,"indices":indices,"material":instance.face_material(triangle),"semanticBindings":bindings,
         "authority":"authored bindings only; no inferred semantic identity"});
+    if let Some(role)=instance.observed_role(triangle){result["selection"]["observedFaceRole"]=role;}
     Ok(result)
 }
 
