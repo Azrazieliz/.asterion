@@ -69,6 +69,16 @@ def resource_functions():
     ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
 
 
+def bounded_image_codec(mime):
+    """One native-codec admission expression shared by direct and tiled producers."""
+    choices=(("image/png","png"),("image/jpeg","jpeg"),("image/webp","webp"),("image/gif","gif"))
+    result=require(compare("eq",mime,const(choices[-1][0])),const(choices[-1][1]),
+                   "admitted-bounded-original-image-codec")
+    for media_type,codec in reversed(choices[:-1]):
+        result=branch(compare("eq",mime,const(media_type)),const(codec),result)
+    return result
+
+
 def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximum_pixels=None, window=None, exact_origin=None, linear_source=False):
     """Generic source projection through the existing immutable resource grant.
 
@@ -83,8 +93,7 @@ def bounded_image_projection(handle, plan, *, extent=None, channels=None, maximu
     def request(operation, **fields):
         return {"op":"native.query","request":scoped_request(handle,operation=const(operation),id=get(handle,"/object"),**fields)}
     mime=get(var("bounded_image_info"),"/mime")
-    codec=branch(compare("eq",mime,const("image/png")),const("png"),branch(compare("eq",mime,const("image/jpeg")),const("jpeg"),
-        require(compare("eq",mime,const("image/webp")),const("webp"),"admitted-bounded-original-image-codec")))
+    codec=bounded_image_codec(mime)
     return bind([
         ("bounded_image_info",get(request("resourceInfo"),"/info")),
         ("bounded_image_codec",codec),

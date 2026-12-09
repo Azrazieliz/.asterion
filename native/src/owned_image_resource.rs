@@ -223,6 +223,36 @@ mod future_tests{
     use sha2::{Digest,Sha256};
     use std::{cell::Cell,sync::atomic::AtomicBool};
     #[test]
+    fn gif_range_consumer_preserves_exact_codes_and_rejects_wrong_authority()->Result<()>{
+        // GIF89a, 2x2, two-entry global palette, full frame, clear and
+        // four literal codes followed by EOI (independently packed widths).
+        let mut bytes=b"GIF89a\x02\x00\x02\x00\x80\x00\x00\x12\x34\x56\xab\xcd\xef\x2c\x00\x00\x00\x00\x02\x00\x02\x00\x00\x02".to_vec();
+        let mut packed=0u32;let mut shift=0;
+        for (code,width) in [(4u32,3),(0,3),(1,3),(1,3),(0,4),(5,4)]{packed|=code<<shift;shift+=width;}
+        bytes.extend([3,packed as u8,(packed>>8)as u8,(packed>>16)as u8,0,0x3b]);
+        let sha=format!("{:x}",Sha256::digest(&bytes));
+        let info=json!({"size":bytes.len(),"mime":"image/gif","sha256":sha});
+        let q=json!({"codec":"gif","mode":"exact-source-tile","origin":[0,0],
+            "maximumSourceBytes":65536,"maximumPixels":4,"conditioningExtent":[2,2],"conditioningChannels":4,"window":null});
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:8<<20,depth:32,branches:1000},&cancel);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{
+            assert!(z-a<=MAX_BLOCK as u64);
+            b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+        };
+        let observed=condition(&q,&info,&mut b,read)?;
+        assert_eq!(observed["sourceSha256"],info["sha256"]);
+        assert_eq!(observed["sourcePixels"]["values"],json!([
+            0x1212,0xabab,0xabab,0x1212,0x3434,0xcdcd,0xcdcd,0x3434,
+            0x5656,0xefef,0xefef,0x5656,65535,65535,65535,65535]));
+        assert_eq!(observed["native"]["conditioning"]["implementation"],"authenticated-range-gif-native-decoded-tile");
+        let mut forged=info.clone();forged["sha256"]=json!("0".repeat(64));
+        assert!(condition(&q,&forged,&mut b,read).is_err());
+        let mut wrong=info;wrong["mime"]=json!("image/png");
+        assert!(condition(&q,&wrong,&mut b,read).is_err());
+        Ok(())
+    }
+    #[test]
     fn exact_range_only_and_forged_source_digest()->Result<()>{
         use image::ImageEncoder;
         let mut bytes=Vec::new();

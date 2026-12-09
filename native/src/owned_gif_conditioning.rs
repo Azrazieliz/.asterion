@@ -158,6 +158,9 @@ fn rows<S:ImageByteSource>(r:&mut Reader<'_,S>,head:&Header,b:&mut Budget,c:&Ato
                     let app=r.array::<11>(b,c)?;
                     // Color profiles are not ignored or presented as sRGB.
                     if &app==b"ICCRGBG1012"{return Err("E_CAPABILITY: GIF embedded ICC color authority".into());}
+                    if !matches!(&app,b"NETSCAPE2.0"|b"ANIMEXTS1.0"){
+                        return Err("E_CAPABILITY: GIF application rendering semantics not enrolled".into());
+                    }
                     r.skip_blocks(b,c)?;
                 },
                 0xfe=>r.skip_blocks(b,c)?,
@@ -289,6 +292,26 @@ mod future_tests{
         b.release(16*16*4);let before=b.live_bytes;
         assert!(decode_gif_projection(&mut SliceSource(&raw[..raw.len()-1]),512*512,None,[16,16],None,&mut b,&cancel).is_err());
         assert_eq!(b.live_bytes,before);Ok(())
+    }
+    // Independent code sequence crosses the three-to-four-bit boundary and
+    // exercises the special next-dictionary-code case, unlike clear/literal fixtures.
+    #[test]
+    fn lzw_dictionary_growth_and_forward_phrase_decode_actual_codes()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(256<<10,1_000_000);
+        // clear, literal 1, next=6 (11), next=7 (111), literal 0, EOI.
+        // Decoded indices: [1,1,1,1,1,1,0]. Width becomes four after code 7.
+        let mut bits=0u32;let mut shift=0u32;
+        for (code,width) in [(4u32,3u32),(1,3),(6,3),(7,3),(0,4),(5,4)]{
+            bits|=code<<shift;shift+=width;
+        }
+        let raw=[3,bits as u8,(bits>>8)as u8,(bits>>16)as u8,0];
+        let mut source=SliceSource(&raw);let mut reader=Reader::new(&mut source);
+        let mut actual=Vec::new();
+        lzw(&mut reader,2,7,&mut b,&cancel,|v,_,_|{actual.push(v);Ok(())})?;
+        assert_eq!(actual,[1,1,1,1,1,1,0]);
+        assert_eq!(reader.finish()?,format!("{:x}",Sha256::digest(raw)));
+        Ok(())
     }
     #[test]
     fn multi_frame_and_unsupported_color_authority_are_not_silently_discarded()->Result<()>{

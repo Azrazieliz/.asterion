@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from .contracts import OwnedFault
 from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Program
-from .production_native import uuid_functions,resource_functions,native_invocation,native_result,scoped_request
+from .production_native import uuid_functions,resource_functions,native_invocation,native_result,scoped_request,bounded_image_codec
 from .construction_native import native_functions
 
 
@@ -65,9 +65,7 @@ def tiled_program(profile,namespace,plan,operations,*,embedded=False):
             window=C(None),origin=origin)
     # Never silently fall through to complete original decoding. The admitted
     # native source codecs have actual bounded resource implementations.
-    codec_for=lambda mime:T(Q("eq",mime,C("image/png")),C("png"),T(Q("eq",mime,C("image/jpeg")),C("jpeg"),
-        T(Q("eq",mime,C("image/webp")),C("webp"),
-        Require(Q("eq",mime,C("image/gif")),C("gif"),"supported-bounded-original-image-codec"))))
+    codec_for=bounded_image_codec
     def scaled_tile(codec,origin,canvas,extent=None):
         return resource("conditionImage",codec=codec,mode=C("scaled-source-tile"),maximumSourceBytes=C(plan["maximum_source_bytes"]),
             maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]) if extent is None else extent,conditioningChannels=C(plan["source_conditioning_channels"]),
