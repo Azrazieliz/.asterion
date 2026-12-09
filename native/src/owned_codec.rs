@@ -719,6 +719,15 @@ fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&
         return Err(mechanical_glb::Unavailable("measured ambient field has no equivalent standard GLB light channel; retained native and video remain actual").into());
     }
 
+    let unrestricted=mesh.get("material").into_iter().chain(mesh["materials"].as_array().into_iter().flatten())
+        .chain(["components","parts"].into_iter().flat_map(|key|mesh[key].as_array().into_iter().flatten())
+            .filter_map(|row|row.get("material")));
+    for material in unrestricted{
+        b.charge(16,c)?;
+        if !material["nativeDielectricSlabTransmission"].is_null(){
+            return Err(mechanical_glb::Unavailable("ordinary GLB has no verified equivalent for two-interface spectral angular slab transmission").into());
+        }
+    }
     if !mesh["extras"]["asterionMeasuredIdealMirror"].is_null(){
         return Err(mechanical_glb::Unavailable("actual measured delta reflection and reflected environment have no verified standard GLB equivalent").into());
     }
@@ -1392,7 +1401,7 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let material_rows=input["materials"].as_array().into_iter().flatten();
     let named_components=input["components"].as_array().into_iter().flatten().map(|p|&p["material"]);
     let parts=input["parts"].as_array().into_iter().flatten().map(|p|&p["material"]);
-    let mut transmits=false;let mut reflects=false;let mut mirror=false;let mut rough_conductor=false;let mut absorbs_volume=false;
+    let mut transmits=false;let mut reflects=false;let mut mirror=false;let mut rough_conductor=false;let mut absorbs_volume=false;let mut dielectric_slabs=false;
     for material in material_rows.chain(named_components).chain(parts).chain(std::iter::once(&input["material"])){
         b.charge(48,c)?;
         transmits|=!material["nativeRayTransmission"].is_null();
@@ -1400,15 +1409,17 @@ fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result
         mirror|=!material["nativeMirrorReflectance"].is_null();
         rough_conductor|=!material["nativeRoughConductorReflectance"].is_null();
         absorbs_volume|=!material["nativeVolumeAbsorption"].is_null();
+        dielectric_slabs|=!material["nativeDielectricSlabTransmission"].is_null();
     }
     let view=&input["explicitNativeViewLighting"]["directionalShadow"];
     let sampled_environment=!view["diffuseEnvironment"].is_null();
     let area=view["includeEmissiveSurfaces"]==true;
     let bounce=view["diffuseReflectionSamples"].as_u64().is_some_and(|v|v>0);
-    if !transmits&&!reflects&&!mirror&&!rough_conductor&&!absorbs_volume&&view.is_null(){return Ok(Value::Null);}
+    if !transmits&&!reflects&&!mirror&&!rough_conductor&&!absorbs_volume&&!dielectric_slabs&&view.is_null(){return Ok(Value::Null);}
     b.reserve(2048)?;
     Ok(json!({"nativeRGBInterfaceLawDeclared":transmits,"nativeDiffuseReflectorDeclared":reflects,
-        "nativeRoughConductorDeclared":rough_conductor,"nativeVolumeAbsorptionDeclared":absorbs_volume,"nativeRoughReflectionSamples":view["roughReflectionSamples"],
+        "nativeRoughConductorDeclared":rough_conductor,"nativeVolumeAbsorptionDeclared":absorbs_volume,
+        "nativeParallelDielectricSlabDeclared":dielectric_slabs,"nativeRoughReflectionSamples":view["roughReflectionSamples"],
         "nativeIdealMirrorDeclared":mirror,"nativeIdealMirrorTransportRequested":view["allowIdealMirrorTransport"]==true,
         "nativeMaximumMirrorBounces":(view["allowIdealMirrorTransport"]==true).then_some(view["maximumMirrorBounces"].as_u64().unwrap_or(1)),
         "nativeDirectionalVisibilityRequested":!view.is_null(),"nativeDiffuseEnvironmentRequested":sampled_environment,
@@ -1836,6 +1847,17 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
 #[cfg(test)]
 mod wp04_glb_source_tests {
     use super::*;
+    #[test]
+    fn ordinary_glb_does_not_silently_drop_actual_angular_dielectric_slab(){
+        let scene=json!({"materials":[{"nativeDielectricSlabTransmission":{
+            "schema":"asterion.native-parallel-dielectric-slab-transmission/1",
+            "relativeRefractiveIndexLinearRGB":[1.5,1.6,1.7],"inverseMetresLinearRGB":[0.,0.7,1.3],
+            "normalThicknessMetres":0.4}}]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let failure=glb(&scene,&mut b,&c).err().expect("native parallel slab is not a standard GLB BRDF");
+        assert!(failure.downcast_ref::<mechanical_glb::Unavailable>().is_some());
+    }
+
     #[test]
     fn exact_dielectric_index_reopens_as_a_consumed_standard_material_lobe(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);

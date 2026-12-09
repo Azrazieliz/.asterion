@@ -15,6 +15,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_native.rs"]mod native;
 #[path="scene_directional_shadow.rs"]mod directional_shadow;
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
+#[path="scene_dielectric_slab.rs"]mod dielectric_slab;
 #[path="scene_volume_acquisition.rs"]pub(crate) mod volume_acquisition;
 #[path="scene_anisotropic_acquisition.rs"]pub(crate) mod anisotropic_acquisition;
 #[path="scene_measured_mirror.rs"]pub(crate) mod measured_mirror;
@@ -203,7 +204,7 @@ impl Clearcoat{
 #[derive(Clone)]
 struct Material{base:[f32;4],metallic:f32,roughness:f32,dielectric_ior:f32,dielectric_f0:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
-    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,specular:Option<Specular>,clearcoat:Option<Clearcoat>,ray_transmission:Option<V3>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>,volume_density:f32}
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>,specular:Option<Specular>,clearcoat:Option<Clearcoat>,ray_transmission:Option<V3>,dielectric_slab:Option<dielectric_slab::Law>,diffuse_reflectance:Option<lambertian::Law>,mirror_reflectance:Option<V3>,rough_conductor:Option<V3>,rough_axes:Option<RoughAxes>,volume_absorption:Option<volume_absorption::Law>,volume_density:f32}
 impl Material{
     fn active_maps(&self)->impl Iterator<Item=&Texture>{
         [&self.base_texture,&self.metal_texture,&self.emissive_texture].into_iter().flatten()
@@ -414,7 +415,7 @@ fn material(m:gltf::Material,doc:&gltf::Document)->Result<Material>{
         }
         Clearcoat::read(v,|info|coat_map(doc,info))
     }).transpose()?;
-    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,specular,clearcoat,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.,
+    Ok(Material{base,metallic,roughness,dielectric_ior,dielectric_f0,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,specular,clearcoat,ray_transmission:None,dielectric_slab:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.,
         base_texture:p.base_color_texture().map(texture_info).transpose()?,metal_texture:p.metallic_roughness_texture().map(texture_info).transpose()?,
         normal_texture:m.normal_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let scale=t.scale();
             if !scale.is_finite(){return Err("E_RANGE: GLB normal scale".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,scale))}).transpose()?,
@@ -667,7 +668,7 @@ impl Asset{
         }
         observed.set(observed.get().checked_add(512).ok_or("E_LIMIT: observed default material work")?);
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,dielectric_ior:1.5,dielectric_f0:0.04,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
-            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,specular:None,clearcoat:None,ray_transmission:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
+            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None,specular:None,clearcoat:None,ray_transmission:None,dielectric_slab:None,diffuse_reflectance:None,mirror_reflectance:None,rough_conductor:None,rough_axes:None,volume_absorption:None,volume_density:1.});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();let mut camera_nodes=Vec::new();let mut light_nodes=Vec::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=material_work;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=material_bytes;
@@ -913,6 +914,15 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
     let tex=|texture:&Texture,srgb:bool|sample(&asset.images[texture.image],texture,triangle.coord(texture.texcoord,weights,lambda),srgb);
     if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
     if material.mask.is_some_and(|cutoff|base[3]<cutoff){return Ok(None);}
+    if let Some(slab)=material.dielectric_slab{
+        // Native inspection shows actual normal-incidence throughput. In
+        // surface rendering, the sheet participates in the transport ray,
+        // never as a duplicate alpha-over raster fragment.
+        return Ok((material_preview||!mirror_surface).then(||{
+            let rgb=slab.transmission(1.).map(|x|(srgb_encode(x).clamp(0.,1.)*255.).round() as u8);
+            [rgb[0],rgb[1],rgb[2],255]
+        }));
+    }
     if material.blend&&base[3]<=0.{return Ok(None);}
     if material_preview{
         // A separate inspection view visualizes actual material inputs, not
@@ -1530,8 +1540,8 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
     // Transparent fragments and exact ray scratch can coexist. Admit
     // disjoint pools rather than counting only the resident shadow tree.
     let active_shadow=view.directional_shadow.filter(|_|view.mode==NativeMode::Surface);
-    if view.mode==NativeMode::Surface&&active_shadow.is_none()&&asset.materials.iter().any(|v|v.volume_absorption.is_some()){
-        return Err("E_SCOPE: actual closed volume appearance needs its signed native transport view".into());
+    if view.mode==NativeMode::Surface&&active_shadow.is_none()&&asset.materials.iter().any(|v|v.volume_absorption.is_some()||v.dielectric_slab.is_some()){
+        return Err("E_SCOPE: actual volume or angular dielectric appearance needs its signed native transport view".into());
     }
     let shadow_bytes=if active_shadow.is_some(){(budget.decoded_bytes-fixed)/2}else{0};
     let mut shadow=active_shadow.map(|policy|directional_shadow::Shadow::new(asset,view,policy,
@@ -1598,7 +1608,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
                     if world[view.section_axis]>cut{continue;}
                 }
                 let camera_transmission=if let Some(shadow)=&mut shadow{
-                    if asset.materials[material].volume_absorption.is_some(){[1.;3]}else{
+                    if asset.materials[material].volume_absorption.is_some()||asset.materials[material].dielectric_slab.is_some(){[1.;3]}else{
                         let (direction,parameter)=if camera.orthographic{
                             (camera.forward.map(|v|-f64::from(v)),f64::from(z))
                         }else{(std::array::from_fn(|k|f64::from(camera.eye[k])-f64::from(world[k])),1.)};
@@ -1650,7 +1660,7 @@ fn render_native_observed(asset:&Asset,width:u32,height:u32,view:&NativeView,bud
         }
     }
     if let Some(shadow)=shadow.as_mut().filter(|shadow|shadow.has_camera_background_absorption()){
-        if !camera.far.is_finite(){return Err("E_SCOPE: volumetric background transport requires a finite authored far boundary".into());}
+        if !camera.far.is_finite(){return Err("E_SCOPE: optical background transport requires a finite authored far boundary".into());}
         let basis=camera.volume_ray_basis()?;
         for y in 0..height{for x in 0..width{
             *work=work.checked_add(12).filter(|v|*v<=budget.fragment_work).ok_or("E_LIMIT: actual camera background sample work")?;
@@ -2638,6 +2648,7 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
         "directionalShadowObservation":view.directional_shadow.map(directional_shadow::Policy::describe),
         "nativeLightTransportReceipt":frame.rendered.light_transport.map(directional_shadow::Observation::value),
         "authoredNativeRGBSurfaceTransmission":frame.evaluated.materials.iter().any(|v|v.ray_transmission.is_some()),
+        "authoredNativeParallelDielectricSlabTransmission":frame.evaluated.materials.iter().any(|v|v.dielectric_slab.is_some()),
         "authoredNativeGeometricMirror":frame.evaluated.materials.iter().any(|v|v.mirror_reflectance.is_some()),
         "authoredNativeLambertianBoundary":frame.evaluated.materials.iter().any(|v|v.diffuse_reflectance.is_some()),
         "authoredNativeTriangularDiffuseField":frame.evaluated.materials.iter()

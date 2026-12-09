@@ -68,7 +68,9 @@ impl Property{
     fn width(self)->usize{match self{
         Self::Color|Self::Emissive|Self::SpecularColor=>3,Self::BaseUvOffset=>2,_=>1,
     }}
-    fn admitted(self,material:&Material)->bool{match self{
+    fn admitted(self,material:&Material)->bool{
+        if material.dielectric_slab.is_some(){return false;}
+        match self{
         Self::Opacity=>material.blend&&material.mask.is_none()&&material.volume_absorption.is_none(),
         Self::Visibility=>!material.blend&&material.mask.is_some_and(|cut|cut.is_finite()&&cut>=0.),
         Self::Emissive|Self::Metallic|Self::Roughness=>!material.unlit,
@@ -533,7 +535,8 @@ pub(super) fn observe(native:&Value,base:&Asset,posed:&Asset,view:&NativeView,b:
                 new.clearcoat.as_ref().and_then(|v|v.normal.as_ref()).map(|(_,n)|n.to_bits())
             ||(!slots.contains_key(&(i,Property::Visibility))&&old.mask.map(f32::to_bits)!=new.mask.map(f32::to_bits))
             ||(!slots.contains_key(&(i,Property::Ior))&&old.dielectric_f0.to_bits()!=new.dielectric_f0.to_bits())
-            ||old.blend!=new.blend||old.unlit!=new.unlit||old.double_sided!=new.double_sided||old.volume_absorption!=new.volume_absorption{
+            ||old.blend!=new.blend||old.unlit!=new.unlit||old.double_sided!=new.double_sided||old.volume_absorption!=new.volume_absorption
+            ||old.dielectric_slab!=new.dielectric_slab{
             return Err("E_BINDING: native material animation changed an unaffected sampler or shader setting".into());
         }
     }

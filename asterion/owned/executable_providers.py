@@ -68,6 +68,11 @@ def spatial_schema(limits):
             object_schema({"schema":{"const":"asterion.native-world-affine-absorption-coefficient/1"},
                 "inverseMetresLinearRGB":array(number,3,3),"originWorldMetres":array(number,3,3),
                 "gradientInverseSquareMetresLinearRGB":array(array(number,3,3),3,3)})]},
+        "nativeDielectricSlabTransmission":object_schema({
+            "schema":{"const":"asterion.native-parallel-dielectric-slab-transmission/1"},
+            "relativeRefractiveIndexLinearRGB":array({**number,"minimum":1},3,3),
+            "inverseMetresLinearRGB":array({**number,"minimum":0},3,3),
+            "normalThicknessMetres":{**number,"exclusiveMinimum":0}}),
         "nativeRayTransmission": object_schema({
             "schema":{"const":"asterion.native-rgb-surface-light-transmission/1"},
             "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)

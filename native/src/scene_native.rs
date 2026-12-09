@@ -228,7 +228,7 @@ impl<'a> Textures<'a>{
     }
     fn check_specular_authority(material:&Material)->Result<()>{
         if material.diffuse_reflectance.is_some()||material.mirror_reflectance.is_some()||
-            material.rough_conductor.is_some()||material.volume_absorption.is_some(){
+            material.rough_conductor.is_some()||material.volume_absorption.is_some()||material.dielectric_slab.is_some(){
             return Err("E_CONFLICT: ordinary standard specular cannot own a separate native scattering law".into());
         }
         Ok(())
@@ -342,15 +342,23 @@ impl<'a> Textures<'a>{
             }
             Ok(absorption)
         }).transpose()?;
+        let dielectric_slab=value.get("nativeDielectricSlabTransmission").map(|law|->Result<_>{
+            if base[3]!=0.||!blend||unlit||emissive!=[0.;3]||mask.is_some()||ray_transmission.is_some()||
+                diffuse_reflectance.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||volume_absorption.is_some()||
+                base_texture.is_some()||metal_texture.is_some()||normal_texture.is_some()||occlusion_texture.is_some()||emissive_texture.is_some(){
+                return Err("E_SCOPE: the parallel dielectric sheet must own the single passive transmitted law and no competing surface shader".into());
+            }
+            super::dielectric_slab::Law::read(law)
+        }).transpose()?;
         let explicit_ior=value.get("ior");
-        if explicit_ior.is_some()&&(diffuse_reflectance.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||volume_absorption.is_some()){
+        if explicit_ior.is_some()&&(diffuse_reflectance.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||volume_absorption.is_some()||dielectric_slab.is_some()){
             return Err("E_CONFLICT: explicit ordinary dielectric Fresnel cannot own a separate native scattering law".into());
         }
         let ior=explicit_ior.map(super::ordinary_ior).transpose()?.unwrap_or(1.5);
         let dielectric_f0=super::dielectric_fresnel(ior)?;
         let mut material=Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_ior:ior,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,specular:None,clearcoat:None,
-            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption,volume_density:1.};
+            ray_transmission,dielectric_slab,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption,volume_density:1.};
         if let Some(specular)=value["extensions"].get("KHR_materials_specular"){
             Self::check_specular_authority(&material)?;
             material.specular=Some(Self::resolve_specular(specular,|v|self.texture(v,geometry_bytes,c))?);

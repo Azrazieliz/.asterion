@@ -135,6 +135,7 @@ def mechanical_schema(limits):
         "angularRadiusDegrees":{**nonnegative,"maximum":12},
         "angularSamples":{"enum":[1,4,8,16]},
         "allowScalarAlphaTransmission":{"type":"boolean"},"allowRGBSurfaceTransmission":{"type":"boolean"},
+        "allowDielectricSlabTransmission":{"type":"boolean"},
         "includeEmissiveSurfaces":{"type":"boolean"},"diffuseReflectionSamples":{"enum":[4,8,16]},
         "maximumDiffuseBounces":{"type":"integer","minimum":1,"maximum":8000000,"maxDigits":7},
         "allowIdealMirrorTransport":{"type":"boolean"},
