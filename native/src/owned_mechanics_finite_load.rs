@@ -3,7 +3,7 @@
 //! produced by the native collision verifier on this same retained path.
 use super::{BTreeMap,BTreeSet,Range,Value,Budget,Result,AtomicBool,bytes,real,size};
 
-pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub cartesian_face_weights:Option<[Range;3]>,pub fixed_world_normal_direction:Option<[f64;3]>,pub rotating_scope:Option<[usize;2]>,pub independent_body_rotation:Option<usize>,pub body_local_rotor:Option<usize>,pub bearing_area:Option<[f64;2]>}
+pub(super) struct Seat<'a>{pub range:[f64;2],pub pair:[usize;2],pub kind:&'a str,pub covector_axis:Option<usize>,pub covector_world:Option<[f64;3]>,focal_normal_gradient:Option<&'a [Value]>,pub cartesian_face_weights:Option<[Range;3]>,pub deforming_edge_weights:Option<[Range;2]>,pub fixed_world_normal_direction:Option<[f64;3]>,pub rotating_scope:Option<[usize;2]>,pub independent_body_rotation:Option<usize>,pub body_local_rotor:Option<usize>,pub bearing_area:Option<[f64;2]>}
 impl Seat<'_>{
     pub fn focal_gradient(&self,index:usize,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
         let Some(column)=self.focal_normal_gradient else{return Ok(None);};
@@ -101,6 +101,7 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 for (value,out) in values.iter().zip(&mut row){*out=Range::interval(real(&value[0])?,real(&value[1])?);}
                 Some(row)
             }else{None};
+            let deforming_edge_weights=super::super::super::collision::deforming_edge_weights(proof,cell,b,c)?;
             let fixed_world_normal_direction=if kind==super::super::super::collision::FINITE_OBLIQUE_FACE_SLIDE_KIND{
                 let d=proof["actualFixedWorldNormalDirection"].as_array().filter(|v|v.len()==3)
                     .ok_or("E_INVARIANT: actual signed material face direction extent")?;
@@ -141,7 +142,7 @@ pub(super) fn read<'a>(program:&'a Value,inputs:&Value,geometry:&'a Value,maximu
                 if low<=0.||high<low{return Err("E_INVARIANT: bounded positive real bearing footprint area".into());}
                 Some([low,high])
             };
-            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient,cartesian_face_weights,fixed_world_normal_direction,rotating_scope,independent_body_rotation,body_local_rotor,bearing_area});
+            seats.push(Seat{range,pair:pair_key,kind,covector_axis,covector_world,focal_normal_gradient,cartesian_face_weights,deforming_edge_weights,fixed_world_normal_direction,rotating_scope,independent_body_rotation,body_local_rotor,bearing_area});
             support.cuts.extend(range);
         }
     }

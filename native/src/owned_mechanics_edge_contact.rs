@@ -170,7 +170,7 @@ pub(in crate::owned_mechanics) fn fixed_oriented_normal(corners:[[&[Value];3];2]
 /// Signed cross orientation and opposite open halfspaces are independently
 /// observed on each retained interval. This admission is normal-only.
 pub(in crate::owned_mechanics) fn deforming_edge_normal_sources(
-    corners:[[&[Value];3];2],weights:[[f64;3];2],normal:[f64;3],depth:usize,
+    corners:[[&[Value];3];2],weights:[[f64;3];2],normal:[f64;3],depth:usize,tangential:bool,
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
     if !metric_normal(normal,b,c)?{return Ok(false);}
     b.with_live_scope(|b|{
@@ -185,6 +185,19 @@ pub(in crate::owned_mechanics) fn deforming_edge_normal_sources(
                     if !plane_terms(&face[corner][k],1.,2*side+slot,k,0,depth,&mut base,&mut basis,b,c)?{
                         return Ok(false);
                     }
+                }
+            }
+        }
+        if tangential{
+            // Do not accumulate XPBD impulses under changing generalized
+            // tangent Jacobians. The geometry may deform with time, but
+            // each edge must have one exactly affine, uniform work column.
+            for (term,coefficient,_) in &basis{
+                let mut nodes=0;
+                let dependency=super::super::friction::dependencies(term,[depth,16384],0,&mut nodes,b,c)?;
+                if dependency&2!=0||dependency&1!=0&&(term["op"]!="coordinate"||
+                    coefficient[0]!=coefficient[1]||coefficient[2]!=coefficient[3]){
+                    return Ok(false);
                 }
             }
         }

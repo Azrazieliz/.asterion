@@ -1457,6 +1457,7 @@ fn joined_collar(a:[Point;3],z:[Point;3],one:&Triangle,two:&Triangle,fraction:f6
 pub(super) use anchored_edge_contact::{fixed_friction_frame,fixed_oriented_normal};
 pub(super) const FINITE_EDGE_CROSS_KIND:&str="exact-frictionless-crossed-sliding-edges-with-uniform-normal-covector";
 pub(super) const FINITE_EDGE_COULOMB_KIND:&str="exact-coulomb-crossed-sliding-edges-with-uniform-material-translation";
+pub(super) const FINITE_DEFORMING_EDGE_COULOMB_KIND:&str="exact-coulomb-deforming-crossed-edges-with-current-material-transport";
 pub(super) const FINITE_CLOCK_FOCAL_KIND:&str="exact-vertex-on-open-face-reduced-over-retained-source-clock";
 pub(super) const FINITE_OFF_PIVOT_ROTOR_FACE_KIND:&str="exact-off-pivot-rotor-material-contact-on-moving-finite-face";
 pub(super) const FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND:&str="exact-sliding-pivot-on-independently-rotating-finite-body-and-face";
@@ -2101,6 +2102,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                         if !binding.deforming||anchored_edge_contact::oriented_deforming_edges(
                                             world_a,world_z,anchors,binding.direction,binding.authored_pair_reversed,b,c)?{
                                             sliding_edge=anchored_edge_contact::sliding_contact(world_a,world_z,anchors,b,c)?
+                                                .filter(|(limits,_)|!binding.deforming||!binding.coulomb||
+                                                    limits.iter().all(|v|v.low>0.&&v.high<1.))
                                                 .map(|(limits,sides)|(anchors,limits,sides,binding,closure));
                                         }
                                     }
@@ -2650,7 +2653,10 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     }
                     else if focal_normal_gradient.is_some(){FINITE_CLOCK_FOCAL_KIND}
                     else if interior_contact.is_some(){"exact-vertex-on-open-face"}
-                    else if let Some(normal)=sliding_load{if normal.coulomb{FINITE_EDGE_COULOMB_KIND}else{FINITE_EDGE_CROSS_KIND}}
+                    else if let Some(normal)=sliding_load{
+                        if normal.coulomb&&normal.deforming{FINITE_DEFORMING_EDGE_COULOMB_KIND}
+                        else if normal.coulomb{FINITE_EDGE_COULOMB_KIND}else{FINITE_EDGE_CROSS_KIND}
+                    }
                     else if anchored_edge.is_some(){"exact-interior-edge-anchors"}
                     else if admitted_edge&&moving_edge.is_some_and(|(_,_,_,_,anchor)|anchor.is_some()){
                         "exact-closed-edge-anchors"
@@ -2673,7 +2679,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     "actualFixedWorldNormalDirection":cartesian_face_weights.and_then(|_|law.moving_cartesian_face.and_then(|v|v.direction)),
                     "uniformNormalCovectorAxis":sliding_load_axis.or(cell_sliding_patch_axis),
                     "uniformNormalCovectorWorld":sliding_load_normal,
-                    "uniformMaterialTranslationForTangents":sliding_load.is_some_and(|normal|normal.coulomb),
+                    "uniformMaterialTranslationForTangents":sliding_load.is_some_and(|normal|normal.coulomb&&!normal.deforming),
+                    "actualDeformingEdgeMaterialWeights":sliding_edge.filter(|(_,_,_,row,_)|row.deforming&&row.coulomb)
+                        .map(|(_,params,_,row,_)|edge_material_order(params,row.authored_pair_reversed)),
                     "obliquePressureProjectionAxis":cell_fixed_oblique_axis,
                     "prescribedRotationReferenceProjectionAxis":cell_prescribed_rotation_axis,
                     "actualRotatingReferenceTangentialTranslationChecked":cell_prescribed_rotation_local_motion,
@@ -2710,7 +2718,9 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
             "normalClosureProof":closure,"exactNormalProjectionThroughoutRetainedCell":true,
             "changingSourceEdgeDirectionsIndependentlyProved":binding.deforming,
             "edgeIntervalReferenceFrame":if binding.prescribed_axial{"proved-prescribed-orthogonal-rotation-axis"}else{"world"},
-            "uniformMaterialTranslationForTangents":binding.coulomb,
+            "uniformMaterialTranslationForTangents":binding.coulomb&&!binding.deforming,
+            "actualDeformingEdgeMaterialWeights":(binding.coulomb&&binding.deforming)
+                .then(||edge_material_order(parameters,binding.authored_pair_reversed)),
             "tangentialImpulseAuthorized":false,"continuousLoadTransferProved":false}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
@@ -3249,9 +3259,33 @@ fn joined_collar_policy<'a>(policy:&'a Value,b:&mut Budget,c:&AtomicBool)->Resul
     }
     Ok(result)
 }
+fn edge_material_order(mut parameters:[Range;2],reversed:bool)->[[f64;2];2]{
+    if reversed{parameters.swap(0,1);}
+    parameters.map(|v|[v.low,v.high])
+}
+pub(super) fn deforming_edge_weights(seat:&Value,cell:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<[Range;2]>>{
+    if seat["kind"]!=FINITE_DEFORMING_EDGE_COULOMB_KIND{return Ok(None);}
+    b.charge(32,c)?;
+    let witness=&cell["coulombSlidingEdgeContact"];
+    let weights=&seat["actualDeformingEdgeMaterialWeights"];
+    if witness["admittedConstraint"]!=seat["constraint"]||witness["changingSourceEdgeDirectionsIndependentlyProved"]!=true||
+        witness["allIntersectionParametersStrictlyInterior"]!=true||witness["actualDeformingEdgeMaterialWeights"]!=*weights||
+        witness["exactNormalProjectionThroughoutRetainedCell"]!=true||
+        witness["exactAuthoredNormal"]!=seat["uniformNormalCovectorWorld"]{
+        return Err("E_INVARIANT: deforming-edge tangent work needs the actual signed finite geometry witness".into());
+    }
+    let weight=|w:&Value|->Result<Range>{
+        let row=w.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: actual finite material edge parameter")?;
+        let t=Range::interval(real(&row[0])?,real(&row[1])?);
+        if !t.defined||t.low<=0.||t.high>=1.{return Err("E_INVARIANT: actual strict original material edge domain".into());}
+        Ok(t)
+    };
+    let row=weights.as_array().filter(|v|v.len()==2).ok_or("E_INVARIANT: both actual finite material edge parameters")?;
+    Ok(Some([weight(&row[0])?,weight(&row[1])?]))
+}
 pub(super) fn finite_edge_receipt_covector(seat:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;3]>>{
     let coulomb=seat["kind"]==FINITE_EDGE_COULOMB_KIND;
-    if seat["kind"]!=FINITE_EDGE_CROSS_KIND&&!coulomb{return Ok(None);}
+    if seat["kind"]!=FINITE_EDGE_CROSS_KIND&&seat["kind"]!=FINITE_DEFORMING_EDGE_COULOMB_KIND&&!coulomb{return Ok(None);}
     if coulomb&&seat["uniformMaterialTranslationForTangents"]!=true{
         return Err("E_INVARIANT: crossed-edge Coulomb seat lacks uniform signed material translation".into());
     }
@@ -3424,7 +3458,7 @@ pub(super) fn sliding_fixed_normal_face_receipt_matches_cell(seat:&Value,cell:&V
 }
 pub(super) fn uniform_patch_exact_zero_kind(kind:&str)->bool{
     matches!(kind,"exact-oblique-open-patch-with-uniform-normal-covector"|
-        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND)
+        "exact-prescribed-rotating-open-patch-with-uniform-normal-covector"|FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND|FINITE_DEFORMING_EDGE_COULOMB_KIND|FINITE_CLOCK_FOCAL_KIND|FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND|FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND)
 }
 pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budget,c:&AtomicBool)
     ->Result<BTreeMap<&'a str,Vec<[f64;2]>>>{
@@ -3441,6 +3475,8 @@ pub(super) fn exact_uniform_plane_zero_cells<'a>(geometry:&'a Value,b:&mut Budge
             if !uniform_patch_exact_zero_kind(kind){continue;}
             let valid_covector=match kind{
                 FINITE_EDGE_CROSS_KIND|FINITE_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some(),
+                FINITE_DEFORMING_EDGE_COULOMB_KIND=>finite_edge_receipt_covector(finite,b,c)?.is_some()&&
+                    deforming_edge_weights(finite,cell,b,c)?.is_some(),
                 FINITE_CLOCK_FOCAL_KIND=>focal_receipt_matches_cell(finite,cell,pair,b,c)?,
                 FINITE_CARTESIAN_FACE_SLIDE_KIND|FINITE_OBLIQUE_FACE_SLIDE_KIND|FINITE_ROTATING_FACE_SLIDE_KIND|FINITE_INDEPENDENT_ROTATING_FACE_SLIDE_KIND|FINITE_OFF_PIVOT_ROTOR_FACE_KIND=>sliding_fixed_normal_face_receipt_matches_cell(finite,cell,pair,b,c)?,
                 FINITE_CLOCK_PATCH_KIND|FINITE_CLOCK_CLIPPED_PATCH_KIND=>articulated_patch_receipt_matches_cell(finite,cell,pair,b,c)?,

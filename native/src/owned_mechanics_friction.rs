@@ -45,7 +45,7 @@ pub(super) fn uses_incremental_transport(source:&Value)->bool{
     source["frame"]["schema"]=="asterion.native-prescribed-incremental-friction-frame/1"
 }
 
-fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<u8>{
+pub(in crate::owned_mechanics) fn dependencies(e:&Value,limits:[usize;2],depth:usize,nodes:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<u8>{
     b.charge(8,c)?;
     *nodes=nodes.checked_add(1).ok_or("E_LIMIT: actual material frame expression extent")?;
     if depth>limits[0]||*nodes>limits[1]{return Err("E_LIMIT: actual material frame expression scope".into());}
@@ -76,6 +76,15 @@ pub(super) fn admit_incremental_transport(constraint:&Value,source:&Value,geomet
         }
         let feature=super::cartesian_face_slide::Feature::read(source)?.ok_or("E_BINDING: actual signed moving body-face transport")?;
         feature.admit_fixed_tangents(source,program,b,c)?;
+        return Ok(());
+    }
+    if super::deforming_edge_transport::uses(source){
+        if program["frictionSolve"]["allowDeformingEdgeMaterialTransport"]!=true||program["warmStart"]==true||
+            program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]!=true||
+            !uses_deforming_edge_normal(constraint)||
+            !independently_admits_sustained_boundary(constraint,geometry,&program["collision"],b,c)?{
+            return Err("E_SCOPE: actual deforming crossed-edge friction needs signed finite load and cannot warm-start tangent multipliers".into());
+        }
         return Ok(());
     }
     if !uses_incremental_transport(source){return Ok(());}
@@ -164,13 +173,18 @@ fn data<'a>(source:&'a Value,normal:&Value,dt:f64)->Result<(&'a[Value],f64,f64,f
     let alpha=compliance/(dt*dt);if coefficient<0.||compliance<0.||scale<=0.||multiplier_scale<=0.||!alpha.is_finite(){return Err("E_TYPE: actual friction coefficient/compliance/residual units".into());}
     Ok((expressions,coefficient,alpha,scale,multiplier_scale))
 }
-pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64;2],state:expression::State<'_>,start:expression::State<'_>,mass:&metric::Metric,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Update>{
+pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64;2],state:expression::State<'_>,start:expression::State<'_>,edge:Option<super::deforming_edge_transport::EdgeMaterial<'_>>,
+    mass:&metric::Metric,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Update>{
     let(expressions,coefficient,alpha,_,_)=data(source,normal,dt)?;basis(source,normal,state,program,b,c)?;let radius=coefficient*normal_multiplier;
     if radius<0.||!radius.is_finite()||old.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual Coulomb cone radius or retained multiplier".into());}
     let feature=super::cartesian_face_slide::Feature::read(source)?;
     let row=|i,b:&mut Budget|if let Some(feature)=feature{
         if radius==0.&&old==[0.;2]{Ok((0.,Vec::new()))}
         else{feature.incremental(i,state,start,true,program,b,c)}
+    }else if let Some(edge)=edge{
+        if radius==0.&&old==[0.;2]{Ok((0.,Vec::new()))}
+        else{edge.incremental(source["basisVectors"][i].as_array().ok_or("E_BINDING: actual edge tangent vector")?,
+            state,start,true,program,b,c)}
     }else if uses_incremental_transport(source){
         incremental_row(source,i,state,start,true,program,b,c)
     }else{expression::position_gradient(&expressions[i],state,1./dt,program,b,c)};
@@ -209,13 +223,18 @@ pub(super) fn project(source:&Value,normal:&Value,normal_multiplier:f64,old:[f64
     let delta=[next[0]-old[0],next[1]-old[1]];if delta.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual friction increment".into());}
     Ok(Update{gradients:[g0,g1],directions:[d0,d1],delta,multipliers:next})
 }
-pub(super) fn residual(source:&Value,normal:&Value,normal_multiplier:f64,multiplier:[f64;2],state:expression::State<'_>,start:expression::State<'_>,dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Residual>{
+pub(super) fn residual(source:&Value,normal:&Value,normal_multiplier:f64,multiplier:[f64;2],state:expression::State<'_>,start:expression::State<'_>,edge:Option<super::deforming_edge_transport::EdgeMaterial<'_>>,
+    dt:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Residual>{
     let(expressions,coefficient,alpha,scale,multiplier_scale)=data(source,normal,dt)?;let basis_residual=basis(source,normal,state,program,b,c)?;let radius=coefficient*normal_multiplier;let magnitude=norm(multiplier);
     if !radius.is_finite()||!magnitude.is_finite()||radius<0.{return Err("E_NUMERIC: actual friction verification extent".into());}
     let feature=super::cartesian_face_slide::Feature::read(source)?;
     let row=|i,b:&mut Budget|if let Some(feature)=feature{
         if radius==0.&&multiplier==[0.;2]{Ok(0.)}
         else{Ok(feature.incremental(i,state,start,false,program,b,c)?.0)}
+    }else if let Some(edge)=edge{
+        if radius==0.&&multiplier==[0.;2]{Ok(0.)}
+        else{Ok(edge.incremental(source["basisVectors"][i].as_array().ok_or("E_BINDING: actual edge tangent vector")?,
+            state,start,false,program,b,c)?.0)}
     }else if uses_incremental_transport(source){
         Ok(incremental_row(source,i,state,start,false,program,b,c)?.0)
     }else{expression::scalar(&expressions[i],state,program,b,c)};
@@ -347,6 +366,7 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
 pub(super) fn fixed_affine_friction_frame<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<([&'a Value;2],f64,f64)>>{
     use super::interval::Range;
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
+    if super::deforming_edge_transport::uses(law){return Ok(None);}
     if uses_incremental_transport(law)||super::cartesian_face_slide::uses(law){return Ok(None);}
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
@@ -397,15 +417,17 @@ pub(super) struct MovingMaterialFrame<'a>{
     pub configuration_dependent:bool,
     pub world_anchor_increment:Option<&'a [Value]>,
     pub cartesian_face:Option<super::cartesian_face_slide::Feature<'a>>,
+    pub deforming_edges:Option<super::deforming_edge_transport::EdgeMaterial<'a>>,
 }
-pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geometry:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingMaterialFrame<'a>>>{
+pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geometry:Option<&'a Value>,b:&mut Budget,c:&AtomicBool)->Result<Option<MovingMaterialFrame<'a>>>{
     let Some(law)=super::optional(constraint,"friction")else{return Ok(None);};
     let projected_increment=uses_incremental_transport(law);
     let cartesian_face=super::cartesian_face_slide::Feature::read(law)?;
-    if projected_increment||cartesian_face.is_some(){
+    let deforming_edges=if projected_increment||cartesian_face.is_some()||super::deforming_edge_transport::uses(law){
         let Some(geometry)=geometry else{return Ok(None);};
         admit_incremental_transport(constraint,law,geometry,program,b,c)?;
-    }
+        super::deforming_edge_transport::EdgeMaterial::read(law,geometry,b,c)?
+    }else{None};
     if constraint["kind"]!="nonnegative"||constraint["unit"]!="m"||real(&constraint["compliance"])?<0.
         ||law["unit"]!="m"||law["basis"]!="orthonormal-material-displacement"||real(&law["compliance"])?!=0.
         ||law.get("frame").is_none_or(|v|v.as_str().is_none_or(str::is_empty)&&v.as_object().is_none_or(serde_json::Map::is_empty)){
@@ -443,7 +465,7 @@ pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geome
         let Some(term)=walk(entry,limits,0,&mut nodes,b,c)?else{return Ok(None);};
         dependencies|=term;
     }
-    if dependencies==0&&!projected_increment&&cartesian_face.is_none(){return Ok(None);}
+    if dependencies==0&&!projected_increment&&cartesian_face.is_none()&&deforming_edges.is_none(){return Ok(None);}
     let configuration_dependent=dependencies&2!=0;
     if configuration_dependent&&cartesian_face.is_none(){
         let frame=&law["frame"];
@@ -464,7 +486,7 @@ pub(super) fn moving_tangent_frame<'a>(constraint:&'a Value,program:&Value,geome
         return Err("E_TYPE: actual prescribed material friction units and basis tolerance".into());
     }
     Ok(Some(MovingMaterialFrame{basis,displacement:[&equations[0],&equations[1]],coefficient,basis_tolerance,configuration_dependent:configuration_dependent||cartesian_face.is_some(),
-        world_anchor_increment:projected_increment.then_some(displacement.as_slice()),cartesian_face}))
+        world_anchor_increment:projected_increment.then_some(displacement.as_slice()),cartesian_face,deforming_edges}))
 }
 
 pub(super) fn independently_admits_boundary(constraint:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
@@ -509,8 +531,10 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     }
     let prescribed_axial=uses_prescribed_axial_edge_frame(constraint);
     let deforming=uses_deforming_edge_normal(constraint);
-    if deforming&&(mu!=0.||policy["allowDeformingNormalOnlyEdgeContact"]!=true){
-        return Err("E_SCOPE: signed deforming edges authorize only their uniform normal virtual work".into());
+    let deforming_transport=super::deforming_edge_transport::uses(law);
+    if deforming_transport!=(deforming&&mu>0.)||
+        deforming&&policy[if mu>0.{"allowDeformingCoulombEdgeContact"}else{"allowDeformingNormalOnlyEdgeContact"}]!=true{
+        return Err("E_SCOPE: actual deforming edge material and separate normal or tangent grant must agree".into());
     }
     if prescribed_axial&&(mu!=0.||policy["allowPrescribedRotatingSlidingEdgeContact"]!=true){
         return Err("E_SCOPE: axial crossed-edge frames need separate signed normal-only authority".into());
@@ -519,8 +543,14 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
         if policy["allowNormalOnlySlidingEdgeContact"]!=true||uses_incremental_transport(law){
             return Err("E_SCOPE: signed normal-only edge contact authority".into());
         }
-    }else if policy["allowCoulombSlidingEdgeContact"]!=true||!uses_incremental_transport(law)||
-        law["frame"]["transport"]!="project-actual-world-anchor-increment-into-prescribed-tangent"||
+    }else if policy["allowCoulombSlidingEdgeContact"]!=true||
+        !(if deforming_transport{
+            let frame=&law["frame"];
+            frame["transport"]=="reopen-current-crossed-material-edges"&&
+                frame["parameterEvidence"].as_array().is_some_and(|rows|!rows.is_empty()&&
+                    rows.iter().all(|v|v.as_str().is_some_and(|id|!id.is_empty())))
+        }else{uses_incremental_transport(law)&&
+            law["frame"]["transport"]=="project-actual-world-anchor-increment-into-prescribed-tangent"})||
         law["frame"]["id"].as_str().is_none_or(str::is_empty)||law["basis"]!="orthonormal-material-displacement"{
         return Err("E_SCOPE: signed crossed-edge Coulomb needs authorized incremental material transport".into());
     }
@@ -545,7 +575,7 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
     let normal_bound=if prescribed_axial{
         super::collision::valid_prescribed_axial_edge_sources([a.corners,z.corners],weights,normal_values,depth,b,c)?
     }else if deforming{
-        super::collision::deforming_edge_normal_sources([a.corners,z.corners],weights,normal_values,depth,b,c)?
+        super::collision::deforming_edge_normal_sources([a.corners,z.corners],weights,normal_values,depth,deforming_transport,b,c)?
     }else{
         super::collision::fixed_oriented_normal([a.corners,z.corners],weights,normal_values,depth,b,c)?
     };
@@ -570,10 +600,10 @@ pub(super) fn independently_admits_sustained_boundary(constraint:&Value,geometry
                 frame[i][k]=real(&row[k]["value"])?;
             }
         }
-        // fixed_oriented_normal already established identical source
-        // coefficients for each edge's two corners: material velocity and
-        // the complete virtual-work column are constant along each edge.
-        // Do not differentiate the independently moving contact parameter.
+        // Legacy rigid-translation mode proves identical material rates
+        // and work along each edge. The deforming mode only shares the
+        // affine work column and reopens velocity at the actual crossing.
+        // Neither differentiates an independently moving contact parameter.
         if !super::collision::fixed_friction_frame(frame,normal_values,b,c)?{
             return Err("E_BINDING: signed crossed-edge tangent frame is not proper and orthonormal".into());
         }

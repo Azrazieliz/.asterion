@@ -10,6 +10,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 use super::deformable_surface::terminal_friction;
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool,projection_active:bool,finite_window:bool,
     material_normal_gap:Option<super::cartesian_face_slide::FixedNormalGap<'a>>,
+    deforming_edge:Option<super::deforming_edge_transport::EdgeMaterial<'a>>,
     finite_transition:Option<super::cartesian_face_slide::Transition>}
 impl Constraint<'_>{
     fn actual_gap(&self,state:expression::State<'_>,velocity_scale:f64,gradient:bool,program:&Value,b:&mut Budget,c:&AtomicBool)
@@ -179,7 +180,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             }
             let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
             let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
-            let actual=super::friction::project(law,constraint.source,normal,friction[index],state,start,metric,dt,program,b,c)?;
+            let actual=super::friction::project(law,constraint.source,normal,friction[index],state,start,constraint.deforming_edge,metric,dt,program,b,c)?;
             for axis in 0..2{update(&mut coordinates,&mut velocity,&mut impulses,&actual.gradients[axis],&actual.directions[axis],actual.delta[axis],b)?;}friction[index]=actual.multipliers;
             let held=actual.bytes()?;drop(actual);b.release(held);
         }
@@ -195,7 +196,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
                 .filter(|_|!super::edge_impact_binding::normal_only(constraint.source,program)&&!terminal_friction::uses(constraint.source)).map(|law|->Result<_>{
                 let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
                 let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;
-                super::friction::residual(law,constraint.source,normal,friction[index],state,start,dt,program,b,c)
+                super::friction::residual(law,constraint.source,normal,friction[index],state,start,constraint.deforming_edge,dt,program,b,c)
             }).transpose()?;
             if let Some(tangent)=tangent{maximum=maximum.max(tangent.maximum);}
             residuals.push(Residual{value,compliant,scaled,satisfied:if constraint.unilateral{value>=0.}else{value==0.},friction:tangent});
@@ -424,8 +425,10 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
                 return Err("E_SCOPE: measured terminal Coulomb cannot execute as an unverified periodic trial".into());
             }
         }
+        let deforming_edge=super::deforming_edge_transport::EdgeMaterial::read(
+            &constraint["friction"],&inputs["collisionGeometry"],b,c)?;
         constraints.push(Constraint{source:constraint,id,alpha,scale,unilateral,
-            projection_active:finite.unwrap_or(true),material_normal_gap,finite_window:finite.is_some(),finite_transition});
+            projection_active:finite.unwrap_or(true),material_normal_gap,deforming_edge,finite_window:finite.is_some(),finite_transition});
     }
     if timed.as_ref().is_some_and(|windows|windows.keys().any(|id|!identities.contains(id))){
         return Err("E_SCOPE: timed XPBD clock references no actual source constraint".into());
@@ -638,6 +641,8 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
         "friction":residual.friction.map(|value|json!({"multipliers":value.multiplier,"coneRadius":value.radius,"stationarity":value.stationarity,"complementarity":value.complementarity,"coneViolation":value.cone_violation,"maximumScaledResidual":value.maximum,"basisResidual":value.basis_residual,
              "basisScope":if super::cartesian_face_slide::uses(&constraint.source["friction"]){
                 "actual-current-face-point-weighted-material-increment-without-barycentric-gauge-motion"
+            }else if constraint.deforming_edge.is_some(){
+                "actual-current-crossed-original-edge-parameters-frozen-in-material-increment"
             }else if super::friction::uses_incremental_transport(&constraint.source["friction"]){
                 "actual-world-anchor-increment-projected-into-prescribed-end-tangent"}else{"actual-corrected-state"}}))})).collect::<Vec<_>>();
     let mut result=json!({"state":{"coordinates":selected.coordinates,"velocity":selected.velocity,"multipliers":selected.multipliers,"frictionMultipliers":selected.friction},"coordinateUnits":units,
