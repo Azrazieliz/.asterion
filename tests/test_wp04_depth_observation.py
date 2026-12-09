@@ -187,3 +187,29 @@ def test_d09_cavity_replay_uses_actual_oriented_decoded_triangles_and_material_f
     else:
         with pytest.raises(OwnedFault):
             verify()
+
+
+def test_d09_laminar_material_island_observes_adjacent_void_and_exact_reopened_forest():
+    from fractions import Fraction
+    from asterion.owned.wp04_depth_observation import _cavity_first_hit,_laminar_shell_forest,_oriented_shells
+    def tetra(low,length,flip):
+        points=[(low,low,low),(low+length,low,low),(low,low+length,low),(low,low,low+length)]
+        indices=[(0,2,1),(0,1,3),(0,3,2),(1,2,3)]
+        return [tuple(tuple(map(Fraction,points[n])) for n in ((a,c,b) if flip else (a,b,c))) for a,b,c in indices]
+    faces=tetra(0,12,False)+tetra(1,3,True)+tetra(Fraction(9,5),Fraction(7,20),False)
+    budget=Budget(1<<24,800_000,0)
+    charge=lambda:budget.charge(work=512)
+    component,shells=_oriented_shells(list(enumerate(faces)),budget)
+    parents,original=_laminar_shell_forest(shells,charge,budget)
+    assert parents=={0:None,4:0,8:4}
+    void=(Fraction(8,5),Fraction(19,10),Fraction(19,10))
+    found=_cavity_first_hit(void,(1,0,0),"eyelet",[("eyelet",f) for f in faces],component,shells,charge,
+                            role="positive-material-island",parents=parents)
+    assert found==(8,Fraction(1,5))
+    _,reordered=_oriented_shells(list(enumerate(reversed(faces))),budget)
+    assert _laminar_shell_forest(reordered,charge,budget)[1]==original
+    _,without_island=_oriented_shells(list(enumerate(faces[:8])),budget)
+    assert _laminar_shell_forest(without_island,charge,budget)[1]!=original
+    with pytest.raises(OwnedFault):
+        _cavity_first_hit(void,(1,0,0),"eyelet",[("eyelet",f) for f in faces],component,shells,charge,
+                          role="negative-cavity",parents=parents)

@@ -2,7 +2,7 @@
 from fractions import Fraction
 from hashlib import sha256
 import math
-from .contracts import OwnedFault
+from .contracts import OwnedFault, canonical
 from .conformance import strict_json, reserved
 from .native_experiments import exact_pointer
 
@@ -197,7 +197,54 @@ def _inside_shell(origin,triangles,charge):
     fail("D09 original cavity camera has no exact nondegenerate independent shell witness")
 
 
-def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge):
+def _original_topology_digest(label,value):
+    domain=label.encode("ascii")
+    payload=canonical(value)
+    return sha256(b"ASTERION/request/v1\0"+len(domain).to_bytes(8,"little")+domain+
+                  len(payload).to_bytes(8,"little")+payload).hexdigest()
+
+
+def _laminar_shell_forest(shells,charge,budget):
+    """Derive ancestry, orientation parity and genus from actual reopened shell faces."""
+    containing={}
+    parents={}
+    hashes={}
+    children={i:[] for i in shells}
+    for shell,(_,faces) in shells.items():
+        vertex=faces[0][0]
+        containing[shell]={i for i,(_,triangles) in shells.items() if shell!=i and _inside_shell(vertex,triangles,charge)}
+    for shell,ancestors in containing.items():
+        budget.charge(work=64+16*len(ancestors))
+        depth=len(ancestors)
+        sign=shells[shell][0]
+        if sign!=(1 if depth%2==0 else -1):
+            fail("D09 actual reopened shell orientation does not alternate through containment")
+        parent=None
+        if ancestors:
+            near=[i for i in ancestors if len(containing[i])==depth-1]
+            if len(near)!=1 or containing[near[0]]!=ancestors-{near[0]}:
+                fail("D09 actual reopened shell ancestry does not form a strict laminar forest")
+            parent=near[0]
+            children[parent].append(shell)
+        parents[shell]=parent
+    for shell in sorted(shells,key=lambda i:-len(containing[i])):
+        _,faces=shells[shell]
+        vertices=set()
+        for face in faces:
+            budget.charge(work=32)
+            vertices.update(face)
+        double_genus=2-(len(vertices)-(3*len(faces)//2)+len(faces))
+        if double_genus<0 or double_genus%2:
+            fail("D09 actual reopened closed shell has invalid Euler genus")
+        hashes[shell]=_original_topology_digest("K01-measured-laminar-topology-node/v1",
+            {"genus":double_genus//2,"children":sorted(hashes[i] for i in children[shell])})
+    roots=sorted(hashes[i] for i in shells if parents[i] is None)
+    if not roots:
+        fail("D09 actual reopened hierarchy has no material exterior")
+    return parents,_original_topology_digest("K01-measured-laminar-topology-forest/v1",roots)
+
+
+def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge,role="negative-cavity",parents=None):
     contained={shell for shell,(_,faces) in shells.items() if _inside_shell(origin,faces,charge)}
     if not any(shells[shell][0]>0 for shell in contained) or sum(shells[shell][0] for shell in contained)!=0:
         fail("D09 claimed original cavity camera is not in a bounded material-free region")
@@ -218,8 +265,17 @@ def _cavity_first_hit(origin,heading,target,geometry,component,shells,charge):
     if nearest is None or len(hits)!=1:
         fail("D09 original cavity ray does not first hit an exact reopened shell")
     name,shell=next(iter(hits))
-    if name!=target or shell not in contained or shells[shell][0]>=0:
-        fail("D09 actual original cavity first hit is not its independently containing negative boundary")
+    if name!=target or shell not in shells:
+        fail("D09 actual original nested first hit addresses the wrong reopened shell")
+    if role=="negative-cavity":
+        if shell not in contained or shells[shell][0]>=0:
+            fail("D09 actual original cavity first hit is not its independently containing negative boundary")
+    elif role=="positive-material-island":
+        parent=(parents or {}).get(shell)
+        if shell in contained or shells[shell][0]<=0 or parent not in contained or shells[parent][0]>=0:
+            fail("D09 actual original island first hit must be from its independently containing adjacent void")
+    else:
+        fail("D09 missing exact original nested boundary role")
     return shell,nearest
 
 
@@ -329,10 +385,13 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                     with reserved(budget,len(rays)*128):
                         for sample in rays:
                             budget.charge(work=128)
-                            if (not isinstance(sample,dict) or set(sample)!={"pixel","component"}
+                            if (not isinstance(sample,dict) or not {"pixel","component"}<=sample.keys()<={"pixel","component","boundaryRole"}
                                     or not isinstance(sample["component"],str) or not sample["component"]):
                                 fail("D09 cavity ray must select an actual original pixel and exact reconstructed part")
                             target,pixel=sample["component"],sample["pixel"]
+                            role=sample.get("boundaryRole","negative-cavity")
+                            if role not in ("negative-cavity","positive-material-island"):
+                                fail("D09 independent nested original selected an unsupported boundary role")
                             depth,sigma=_pixel(row,pixel,bounds["maximumPixels"])
                             if tuple(pixel) in visited:
                                 fail("D09 repeated original cavity pixels cannot add an independent view")
@@ -341,12 +400,15 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                                 part=[(i,face) for i,(name,face) in enumerate(geometry) if name==target]
                                 if not part:
                                     fail("D09 requested original cavity has no actual reopened part")
-                                cavity_shell_cache[target]=_oriented_shells(part,budget)
-                            component,shells=cavity_shell_cache[target]
-                            shell,observed=_cavity_first_hit(origin,inverse((*pixel,1)),target,geometry,component,shells,charge_cavity_ray)
+                                component,shells=_oriented_shells(part,budget)
+                                parents,digest=_laminar_shell_forest(shells,charge_cavity_ray,budget)
+                                cavity_shell_cache[target]=component,shells,parents,digest
+                            component,shells,parents,_=cavity_shell_cache[target]
+                            shell,observed=_cavity_first_hit(origin,inverse((*pixel,1)),target,geometry,component,
+                                shells,charge_cavity_ray,role=role,parents=parents)
                             if abs(observed-depth)>multiplier*sigma:
                                 fail("D09 actual original cavity first hit differs from its calibrated return")
-                            previous=observed_cavities.setdefault((target,shell),{})
+                            previous=observed_cavities.setdefault((target,shell,role),{})
                             previous.setdefault(item["sha256"],(origin,scope))
                 if "freeSpacePixels" in item:
                     pixels=item["freeSpacePixels"]
@@ -426,7 +488,8 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
     if fit_case is None or not heldout_rays or not any(dot(a,b)<0 for a in fit_axes for b in heldout_axes):
         fail("D09 reconstruction lacks both the worked original pixel and opposite-direction held-out ray evidence")
     independently_observed_cavities=[]
-    for (name,shell),views in sorted(observed_cavities.items()):
+    independently_observed_islands=[]
+    for (name,shell,role),views in sorted(observed_cavities.items()):
         chosen=None
         items=list(views.items())
         for i,(a,(camera,scope)) in enumerate(items):
@@ -439,14 +502,20 @@ def observe_depth_reconstruction(native,decoded,reference,budget):
                 break
         if not chosen:
             fail("D09 actual reopened cavity needs two suitably independent original interior origins",component=name)
-        independently_observed_cavities.append({"component":name,"decodedShellId":shell,"originals":chosen})
+        row={"component":name,"decodedShellId":shell,"originals":chosen}
+        if role=="negative-cavity":
+            independently_observed_cavities.append(row)
+        else:
+            independently_observed_islands.append(row)
     if free_margin is not None and not free_heldout:
         fail("D09 requested original free-space replay lacks independently held-out certified rays")
     return {"actualWorkedBackProjectionMetres":fit_case,"heldoutFirstHits":heldout_rays,"fitFirstHits":fit_rays,
             "maximumHeldoutResidualSigma":float(worst),"maximumFitResidualSigma":float(worst_fit),
             "originalDepthCaptureCount":len(seen),"originalFreeSpaceRays":free_rays,"originalHeldoutFreeSpaceRays":free_heldout,
              "minimumOriginalCertifiedFreeDepth":None if minimum_certified_free_depth is None else float(minimum_certified_free_depth),
-            "independentlyObservedCavityShells":independently_observed_cavities}
+            "independentlyObservedCavityShells":independently_observed_cavities,
+            "independentlyObservedMaterialIslands":independently_observed_islands,
+            "independentlyDecodedLaminarTopology":{name:value[3] for name,value in cavity_shell_cache.items()}}
 
 
 def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=None):
@@ -495,7 +564,7 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
     state_set={"compatible","incompatible-topology-or-base-originals","incompatible-selection-originals"}
     is_topology="topology-patches" in old["mode"]
     if is_topology:
-        state_set.add("compatible-awaiting-independent-cavity-originals")
+        state_set.update(("compatible-awaiting-independent-cavity-originals","compatible-awaiting-independent-nested-originals"))
     if id_key=="id":
         for candidate in (old,new):
             if not isinstance(candidate.get("recipe"),dict):
@@ -533,7 +602,12 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
                 if (not isinstance(topology,list) or len(topology)!=3 or any(type(n) is not int or n<0 for n in topology)
                         or type(cavities) is not int or cavities<0):
                     fail("D09 topology candidate lacks its observed topology and void signature")
-                signature=(*topology,cavities)
+                islands=row.get("materialIslandCount",0)
+                forest=row.get("laminarTopologyDigest")
+                if (type(islands) is not int or islands<0 or (islands and not forest)
+                        or (forest is not None and (not isinstance(forest,str) or len(forest)!=64 or any(c not in "0123456789abcdef" for c in forest)))):
+                    fail("D09 named hidden candidate has an invalid laminar shell signature")
+                signature=(*topology,cavities,islands,forest)
             result[key]=(state,signature)
         return result
     old_alts,new_alts=map(hypotheses,(old,new))
@@ -560,26 +634,32 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
         if not isinstance(pin,str) or pin not in verified or pin in pins or item.get("partition")!="heldout":
             fail("D09 selected interior original did not participate in independent conventional depth replay")
         pins.add(pin)
-    if topology is not None and topology[-1]>0:
+    if topology is not None and (topology[3] or topology[4]):
         if len(pins)<2:
-            fail("D09 selected cavity requires more than one independently pinned original witness")
+            fail("D09 selected nested shells require more than one independently pinned original witness")
         if depth_report is not None:
-            rows=depth_report.get("independentlyObservedCavityShells")
-            if not isinstance(rows,list):
-                fail("D09 selected topology lacks an independent reopened cavity observation")
-            seen=set()
-            for row in rows:
-                budget.charge(work=64)
-                if row.get("component")!=component:
-                    continue
-                shell=row.get("decodedShellId")
-                pair=row.get("originals")
-                if (type(shell) is not int or shell in seen or not isinstance(pair,list) or len(pair)!=2
-                        or len(set(pair))!=2 or not set(pair)<=pins):
-                    fail("D09 independent actual cavity shell uses a different original selection partition")
-                seen.add(shell)
-            if len(seen)!=topology[-1]:
-                fail("D09 selecting an enclosed cavity requires independently reopening every actual signed void")
+            for field,count in (("independentlyObservedCavityShells",topology[3]),
+                                ("independentlyObservedMaterialIslands",topology[4])):
+                rows=depth_report.get(field,[])
+                if not isinstance(rows,list):
+                    fail("D09 selected topology lacks an independent reopened nested observation")
+                seen=set()
+                for row in rows:
+                    budget.charge(work=64)
+                    if row.get("component")!=component:
+                        continue
+                    shell=row.get("decodedShellId")
+                    pair=row.get("originals")
+                    if (type(shell) is not int or shell in seen or not isinstance(pair,list) or len(pair)!=2
+                            or len(set(pair))!=2 or not set(pair)<=pins):
+                        fail("D09 independent actual nested shell uses a different original selection partition")
+                    seen.add(shell)
+                if len(seen)!=count:
+                    fail("D09 selecting nested geometry requires independently reopening every actual signed boundary")
+    if topology is not None and topology[5] is not None and depth_report is not None:
+        forest=depth_report.get("independentlyDecodedLaminarTopology",{})
+        if not isinstance(forest,dict) or forest.get(component)!=topology[5]:
+            fail("D09 actual independently decoded laminar shell forest differs from its selected original topology")
     report={"actualCompatibleBefore":len(before),"actualCompatibleAfter":len(after),
             "heldoutInteriorCaptureCount":len(pins),"unobservedGeometryPromotedToCanonical":False}
     if id_key=="offsetMetres":
@@ -588,5 +668,7 @@ def observe_hidden_alternatives(native,reference,captures,budget,*,depth_report=
         report["selectedBoundedCandidate"]=selected
     if topology is not None:
         report["observedCandidateTopology"]=list(topology[:3])
-        report["observedCandidateCavityCount"]=topology[-1]
+        report["observedCandidateCavityCount"]=topology[3]
+        report["observedCandidateMaterialIslandCount"]=topology[4]
+        report["observedCandidateLaminarTopology"]=topology[5]
     return report
