@@ -570,6 +570,7 @@ class NativeExperimentSession:
             if scope is not None:
                 from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
                 from .wp04_d23_seed_observation import D23_SCOPE,admit_precreator_host
+                from .wp04_d15_candidate import D15_CLEAN_SCOPE
                 from .wp04_k01_measured_reuse import EXECUTION_SCOPE as K01_REUSE_SCOPE,admit_measured_k01_reuse
                 from .wp04_g02_retained_character import EXECUTION_SCOPE as G02_RETAINED_SCOPE,admit_retained_character_reuse
                 if scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
@@ -578,6 +579,17 @@ class NativeExperimentSession:
                 elif scope==D23_SCOPE and self.primary=="motion" and self.files[self.primary].profile=="K06":
                     execution_scope={"schema":scope,**admit_precreator_host(self.files,self.options,self.paths,fixed,self.budget,
                                                                        maximum_seed_bytes=self.grant.read_bytes)}
+                elif scope==D15_CLEAN_SCOPE:
+                    if (self.primary!="motion" or set(self.files)!=set(fixed) or set(fixed)!={"original","creator","motion","receiver"}
+                            or self.files["motion"].profile!="K06" or self.files["creator"].profile!="E09"
+                            or self.files["receiver"].profile=="E09"
+                            or len({f.namespace for f in self.files.values()})!=4
+                            or len(set(self.paths.values()))!=4
+                            or any(f.allowed_effects or f.operation_capabilities or any(self.options[role].get(key)
+                                for key in ("dependencies","edit","construct","publication","signingKeyFile","taskRuntime"))
+                                for role,f in self.files.items())):
+                        fail("invalid_experiment", "D15 exact Creator replay and clean receiving files may not grant package mounts, training or mutation")
+                    execution_scope={"schema":scope,"immutableFileRoles":sorted(self.files)}
                 elif scope==K01_REUSE_SCOPE:
                     execution_scope=admit_measured_k01_reuse(self,fixed)
                 elif scope==G02_RETAINED_SCOPE:
@@ -596,6 +608,9 @@ class NativeExperimentSession:
                     if scope in ("asterion.wp04.measured-k01-self-owned-consumers/1","asterion.wp04.g02-retained-k01-clean-signed-consumers/1") and role!="original" and any(
                             row["profile"]=="E09" for row in result["requiredManifestProfiles"]):
                         fail("incomplete_worked_fixture","Measured portable K01 and recipients must not retain an E09 dependency",role=role)
+                    if scope=="asterion.wp04.d15-clean-portable-motion/1" and role in {"motion","receiver"} and any(
+                            row["profile"]=="E09" for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture","D15 working K06 and novel receiver must independently reopen without E09",role=role)
                     if scope=="asterion.d23-precreator-motion-seed/1" and any(
                             row["profile"] not in (None,"neutral","K06") for row in result["requiredManifestProfiles"]):
                         fail("incomplete_worked_fixture","D23 real seed closure has an unexpected specialist dependency",role=role)
@@ -618,11 +633,25 @@ class NativeExperimentSession:
                 rejected_dispatch={} if expected_error is not None and kind=="request" else None
                 try:
                     if kind == "request":
+                        if scope=="asterion.wp04.d15-clean-portable-motion/1" and role in {"motion","receiver"} and "creator" in self.sessions:
+                            fail("invalid_experiment","D15 ordinary receiving call cannot run while the Creator session is available")
                         with MemoryOwner(self.budget) as transient:
                             request = resolve_observed(step["request"], results, self.budget)
                             transient.claim(request)
                             result, observation = self._invoke(role, request, deadline, owner, rejected_dispatch=rejected_dispatch)
                             request = None
+                    elif kind=="d15RetireCreator":
+                        replay=results.get("reconstruct-motion",{})
+                        actual=replay.get("result",{})
+                        if (scope!="asterion.wp04.d15-clean-portable-motion/1" or role!="creator" or role not in self.sessions
+                                or set(step)!={"id","kind","file","namespace","revision"} or expected_error is not None
+                                or replay.get("observation",{}).get("operation")!="nativeInvoke"
+                                or any(actual.get(k)!=step[k] for k in ("namespace","revision"))
+                                or (step["namespace"],step["revision"])!=(self.files[role].namespace,self.revisions[role])):
+                            fail("invalid_experiment", "D15 Creator must actually close after the exact pinned replay")
+                        self._close_file(role)
+                        result={"namespace":step["namespace"],"revision":step["revision"]}
+                        observation={"operation":"closed_creator_before_ordinary_reuse"}
                     elif kind in {"d24Task","d24AcceptedPlate"}:
                         from .wp04_d24_task_runner import bind_edited_plate,run_durable
                         allowed={"id","kind","file","request"}|({"controller","artifacts"} if kind=="d24Task" else set())

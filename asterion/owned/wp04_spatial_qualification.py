@@ -173,6 +173,9 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
     admitted,groups=_d09(truth,readers) if fixture=="D09" else _d15(truth)
     if motion is not None:
         partition=truth["wp04MotionAcquisition"]
+        if (sorted(row["sha256"] for row in partition["fitViews"])!=motion["fitRoots"] or
+                sorted(row["sha256"] for row in partition["heldoutViews"])!=motion["heldoutRoots"]):
+            _fail("D15 actual construction and independent replay must use the same exact original byte partitions")
         fit_steps={row.get("step") for row in partition["fitViews"]}
         heldout_steps={row.get("step") for row in partition["heldoutViews"]}
         if (len(fit_steps)!=2 or len(heldout_steps)!=2 or fit_steps&heldout_steps
@@ -196,7 +199,9 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
             _fail("D15 native E09 replay cannot see any independent withheld stereo source")
         admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"])
         groups[0][0].extend((_assert("/actualPreparedMotion/actualCandidateManifest","equal",truth="candidateManifest"),
-                              _assert("/actualPreparedMotion/actualFitEnvelopeDigest","equal",truth="fitEnvelope")))
+                              _assert("/actualPreparedMotion/actualFitEnvelopeDigest","equal",truth="fitEnvelope"),
+                              _assert("/actualPreparedMotion/actualCreatorSessionRetired","equal",literal=True),
+                              _assert("/actualPreparedMotion/actualCreatorRequiredByReceivers","equal",literal=False)))
     if any(len(checks)>maximum_checks for checks,_ in groups):
         _fail("Spatial native independent checks exceed the stated measurement grant")
     independent=[_metric(fixture,key,checks,scope,owner_policy,max_input_bytes)

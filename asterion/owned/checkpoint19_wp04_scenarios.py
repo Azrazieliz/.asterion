@@ -266,7 +266,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         steps.append({"id":"d19-signed-replacement","kind":"d19SignedReplacement","file":"animation",
                       "operation":replacement_export})
     if admitted_motion is not None:
-        from .wp04_d15_candidate import validate_d15_enrollment
+        from .wp04_d15_candidate import D15_CLEAN_SCOPE,validate_d15_enrollment
         if fixture!="D15":
             fail("A signed prepared Motion can bind only its worked D15 producer/receiver trial")
         validate_d15_enrollment(admitted_motion)
@@ -324,6 +324,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
                 available.add(identity)
                 origin[identity]=clip_role
         if admitted_motion is not None and stage=="sample-motion":
+            steps.append({"id":"d15-retire-creator","kind":"d15RetireCreator","file":"creator",
+                          "namespace":admitted_motion["creatorNamespace"],"revision":admitted_motion["creatorRevision"]})
             # The actual selected private file already contains the output
             # of the pinned E09 fit. Its standard native sampling contract
             # never accepts a caller-precomputed 'fittedKnowledge' argument.
@@ -365,6 +367,11 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             if admitted_motion is not None and stage=="reconstruct-motion" and index==len(rows)-1:
                 if request.get("method")!="nativeInvoke" or request.get("operation")!=admitted_motion["fitOperation"]:
                     fail("D15 replay must invoke the original actual pinned E09 fit operation")
+            if admitted_motion is not None and stage in {"sample-motion","retarget-motion"}:
+                if request.get("method")!="nativeInvoke" or request.get("operation")!="motion.sample-fields":
+                    fail("D15 receiving operations must invoke the actual ordinary K06 field sampler",stage=stage)
+                if set(request)&{"lease","lease_epoch","generation","selector","object","id","params"}:
+                    fail("D15 sampled field law must be owned by the exact portable K06, never redirected",stage=stage)
             if stage == "mirror" and index == len(rows)-1 and "expectedError" not in row:
                 fail("D08 needs the actual native rejection of the staged mirrored correction")
             if fixture == "D09" and stage == "adverse" and index == len(rows)-1 and row.get("expectedError") != "E_EVIDENCE":
@@ -385,6 +392,9 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             # Retain dependencies across multi-step task workflows, including
             # their actual result/lease/revision references.
             sources.update(origin[name] for name in refs)
+            if admitted_motion is not None and stage in {"sample-motion","receiver","retarget-motion"}:
+                if not {origin[name] for name in refs}<={"sample-motion","receiver","retarget-motion"}:
+                    fail("D15 receiving requests cannot use E09 fit or original session outputs as runtime inputs",stage=stage)
             step = {"id": identity, "file": role, "kind": "request", **deepcopy(row)}
             if d24_native is not None:
                 if stage in d24_native["tasks"]:
@@ -445,7 +455,8 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         "requiredIndependentObservations": list(REQUIRED_OBSERVATIONS[fixture]),
         "experiment": {"schema": "asterion.native-experiment/1", "immutableReceivers": sorted(fixed), "steps": steps,
                        **({"executionScope":D24_SCOPE} if fixture=="D24" else
-                          {"executionScope":"asterion.d23-precreator-motion-seed/1"} if fixture=="D23" else {})},
+                          {"executionScope":"asterion.d23-precreator-motion-seed/1"} if fixture=="D23" else
+                          {"executionScope":D15_CLEAN_SCOPE} if admitted_motion is not None else {})},
         "outputObservations": deepcopy(readers),
     }
 

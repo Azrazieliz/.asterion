@@ -12,6 +12,8 @@ from .native_experiments import ExperimentFile
 from .package import OwnedNeutralMaterializer
 from .portable_creator import NativeConstructionProvider
 
+D15_CLEAN_SCOPE="asterion.wp04.d15-clean-portable-motion/1"
+
 
 def _fail(message,**details):
     raise OwnedFault("incomplete_worked_fixture",message,**details)
@@ -56,7 +58,11 @@ def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,
     if not isinstance(actual,dict) or actual.get("kind")!="periodic-field" or actual.get("independentlyAccepted") is not False:
         _fail("D15 exact E09 source system did not emit an operative, uncovered scalar periodic fit")
     originals=set(actual.get("sourceScope",{}).get("sourceRoots",()))
-    if not fit_originals<=originals or originals&heldout:
+    authorized=set()
+    for record in native.get("evidence",()):
+        budget.charge(work=64)
+        authorized.update((record.get("root"),record.get("sha256"),*((record.get("provenance") or {}).get("sources",()))))
+    if not fit_originals<=originals or not originals<=authorized or authorized&heldout:
         _fail("D15 signed K06 candidate lacks its fit stereo evidence or references a withheld source")
     uses=fit_record.get("uses")
     if not isinstance(uses,list) or not any(isinstance(row,dict) and system in row.get("fits",())
@@ -101,23 +107,29 @@ def prepare_d15_candidate(provider,materializer,item,context,*,system,fit_roots,
                     or any(report[k]!=signed[orig] for k,orig in (("namespace","namespace"),("revision","revision"),
                                                                  ("signedManifestChunk","manifestChunk")))):
                 _fail("D15 signed closure cannot independently reopen with its exact K06 owner and revision")
-            closure=reader.closure()
+            closure=reader.closure(include_manifest_profiles=True)
+            if not closure.get("complete") or any(entry["profile"]=="E09" for entry in closure["reachableManifestProfiles"]):
+                _fail("D15 signed K06 must independently reopen with no required E09 dependency")
             reader.unchanged_source()
     motion=ExperimentFile(path,signed["namespace"],signed["revision"],"K06",dict(motion_options))
     enrollment={"namespace":signed["namespace"],"revision":signed["revision"],"object":signed["object"],
                 "manifestChunk":signed["manifestChunk"],"closureDigest":closure["closureDigest"],
                 "creatorNamespace":context.backend.namespace,"creatorRevision":candidate["providerRevision"],
                 "fitOperation":candidate["fitOperation"],"fitMechanism":candidate["fitMechanism"],
-                "fitEnvelopeDigest":observed_fingerprint(actual,budget)}
+                "fitEnvelopeDigest":observed_fingerprint(actual,budget),
+                "fitRoots":sorted(fit_originals),"heldoutRoots":sorted(heldout)}
     return PreparedD15Candidate(motion,enrollment,prepared)
 
 
 def validate_d15_enrollment(enrollment):
     fields={"namespace","revision","object","manifestChunk","closureDigest","creatorNamespace","creatorRevision",
-            "fitOperation","fitMechanism","fitEnvelopeDigest"}
+            "fitOperation","fitMechanism","fitEnvelopeDigest","fitRoots","heldoutRoots"}
     if (not isinstance(enrollment,dict) or set(enrollment)!=fields
             or not all(_sha(enrollment[k]) for k in ("revision","manifestChunk","closureDigest","creatorRevision","fitEnvelopeDigest"))
-            or not all(isinstance(enrollment[k],str) and enrollment[k] for k in fields)
+            or not all(isinstance(enrollment[k],str) and enrollment[k] for k in fields-{"fitRoots","heldoutRoots"})
+            or any(not isinstance(enrollment[k],list) or len(enrollment[k])!=2
+                   or not all(map(_sha,enrollment[k])) or len(set(enrollment[k]))!=2 for k in ("fitRoots","heldoutRoots"))
+            or set(enrollment["fitRoots"])&set(enrollment["heldoutRoots"])
             or enrollment["creatorNamespace"]==enrollment["namespace"]
             or not enrollment["fitOperation"].startswith("reconstruct/native/K06/")):
         _fail("D15 prepared enrollment needs the actual E09 and independent signed K06 revision pins")
@@ -127,6 +139,17 @@ def validate_d15_enrollment(enrollment):
 def observe_prepared_d15(native,fit,motion_source,enrollment,budget):
     validate_d15_enrollment(enrollment)
     steps=native["steps"]
+    scoped=native.get("executionScope",{})
+    retired=steps.get("d15-retire-creator",{})
+    if (scoped.get("schema")!=D15_CLEAN_SCOPE
+            or retired.get("observation",{}).get("operation")!="closed_creator_before_ordinary_reuse"
+            or retired.get("result",{}).get("revision")!=enrollment["creatorRevision"]):
+        _fail("D15 ordinary receiving calls must follow actual Creator retirement")
+    for role in ("motion","receiver"):
+        closure=native["receiversBefore"][role]
+        if (not isinstance(closure.get("requiredManifestProfiles"),list) or
+                any(entry["profile"]=="E09" for entry in closure["requiredManifestProfiles"])):
+            _fail("D15 actual receiving closure requires Creator",role=role)
     reopened=steps.get("d15-prepared-motion")
     if not isinstance(reopened,dict) or reopened.get("observation",{}).get("operation")!="independent_closure_read":
         _fail("D15 actual staged K06 was not independently reopened before sampling")
@@ -144,5 +167,6 @@ def observe_prepared_d15(native,fit,motion_source,enrollment,budget):
                 ("namespace","creatorNamespace"),("revision","creatorRevision"),("mechanism","fitMechanism")))
             or observed_fingerprint(fit,budget)!=enrollment["fitEnvelopeDigest"]):
         _fail("D15 independent forward replay did not reopen the exact native E09 fit installed into this K06")
-    return {"actualCandidateManifest":signed["signedManifestChunk"],"actualCandidateClosure":signed["closureDigest"],
+    return {"actualCreatorSessionRetired":True,"actualCreatorRequiredByReceivers":False,
+            "actualCandidateManifest":signed["signedManifestChunk"],"actualCandidateClosure":signed["closureDigest"],
             "actualFitEnvelopeDigest":enrollment["fitEnvelopeDigest"],"actualCreatorRevision":source["revision"]}
