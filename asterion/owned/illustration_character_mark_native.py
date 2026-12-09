@@ -21,7 +21,7 @@ def character_mark_functions(namespace,operations,p):
     part=V("part")
     face=V("face")
     required_body=G(V("posed"),"/result/native")
-    byte_channel=Both(Q("ge",V("item"),C(0)),Q("le",V("item"),C(255)),Q("eq",V("item"),A("floor",V("item"))))
+    byte_channel=Both(Q("ge",V("item"),C(0)),Q("le",V("item"),C(255)),Q("eq",G({"op":"rational","value":V("item")},"/denominator"),C(1)))
     provenance=L([
         ("source",G(spec,"/source")),
         ("sameFrame",Require(Both(Q("ne",G(source,"/namespace"),C(namespace)),Q("ne",G(source,"/revision"),C("self")),
