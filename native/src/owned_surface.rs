@@ -75,9 +75,9 @@ impl Policy{
     }
 }
 #[derive(Clone)]struct Vertex{position:Point,uv:[f64;2],weights:BTreeMap<usize,f64>,sources:Vec<(usize,f64)>,active:bool}
-#[derive(Clone)]struct Face{vertices:[usize;3],label:String,sources:Vec<usize>}
+#[derive(Clone)]struct Face{vertices:[usize;3],label:String,material:Option<usize>,sources:Vec<usize>}
 #[derive(Clone)]struct Mesh{vertices:Vec<Vertex>,faces:Vec<Face>,fixed:BTreeSet<usize>,features:BTreeMap<Edge,BTreeSet<String>>,
-    target:f64,expected_components:usize,expected_boundaries:Option<usize>,expected_genus:Option<usize>,recover_uv:bool,history:Vec<Value>,deviation:f64}
+    target:f64,expected_components:usize,expected_boundaries:Option<usize>,expected_genus:Option<usize>,recover_uv:bool,exact_appearance:bool,history:Vec<Value>,deviation:f64}
 #[derive(Clone,Copy)]struct Use{face:usize,from:usize,to:usize,opposite:usize}
 struct Topology{edges:BTreeMap<Edge,Vec<Use>>,neighbors:Vec<BTreeSet<usize>>,incident:Vec<Vec<usize>>,boundaries:Vec<Vec<usize>>,components:usize,genus:usize}
 
@@ -130,11 +130,21 @@ fn admit(component:&Value,requirements:&Value,joints:usize,p:&Policy,b:&mut Budg
     admit_internal(component,requirements,joints,p,false,b,c)
 }
 fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,derive_topology:bool,b:&mut Budget,c:&AtomicBool)->Result<Mesh>{
-    let positions=array(&component["vertices"])?;let faces=array(&component["triangles"])?;let uv=array(&component["uv"])?;
+    let mode=requirements["uvMode"].as_str().ok_or("E_TYPE: explicit UV recovery or preservation request")?;
+    if !matches!(mode,"recover"|"preserve"){return Err("E_TYPE: actual UV operation".into());}
+    let positions=array(&component["vertices"])?;let faces=array(&component["triangles"])?;let uv_fields=uv::authored_fields(component)?;
+    let direct=component.get("uv").filter(|v|!v.is_null());let alias=component.get("uvs").filter(|v|!v.is_null());
+    if direct.zip(alias).is_some_and(|(a,z)|a!=z){return Err("E_CONFLICT: original primary UV vector aliases disagree".into());}
+    let primary=direct.or(alias).or_else(||uv_fields.and_then(|m|m.get("0")));
+    let uv=primary.map(array).transpose()?;
+    if let Some(set)=uv_fields.and_then(|m|m.get("0")){
+        if Some(set)!=primary{return Err("E_CONFLICT: explicit original primary UV aliases disagree".into());}
+    }
+    if uv.is_none()&&mode=="preserve"{return Err("E_TYPE: preservation needs a complete actual primary source UV field".into());}
     let weights=array(&component["weights"])?;let indices=array(&component["joint_indices"])?;let labels=array(&requirements["faceLabels"])?;
-    if positions.len()>p.vertices||faces.len()>p.faces||positions.len()<3||uv.len()!=positions.len()||labels.len()!=faces.len()
+    if positions.len()>p.vertices||faces.len()>p.faces||positions.len()<3||uv.is_some_and(|v|v.len()!=positions.len())||labels.len()!=faces.len()
         ||(!weights.is_empty()&&(weights.len()!=positions.len()||indices.len()!=positions.len()))||weights.is_empty()!=indices.is_empty(){return Err("E_TYPE: complete actual geometry, UV, labels and skin correspondence".into());}
-    for field in ["tangents","morphTargets","texcoords","colors","jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
+    for field in ["tangents","morphTargets","morph_targets","colors","jointSets","weightSets"]{if component.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty())){
         return Err(format!("E_UNSUPPORTED: explicit {field} transfer contract is required before topology editing").into());}}
     let mut vertices=Vec::new();vertices.try_reserve_exact(positions.len())?;
     for(i,position)in positions.iter().enumerate(){b.charge(8,c)?;let mut skin=BTreeMap::new();
@@ -142,15 +152,18 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
             let mut sum=0.;for(weight,joint)in w.iter().zip(j){b.charge(2,c)?;let weight=number(weight)?;let joint=count(joint)?;
                 if weight<0.||joint>=joints||skin.insert(joint,weight).is_some(){return Err("E_TYPE: unique actual nonnegative skin support".into());}sum+=weight;}
             if !sum.is_finite()||(sum-1.).abs()>p.solve_tolerance{return Err("E_TYPE: original skin weights must already form a partition of unity".into());}}
-        vertices.push(Vertex{position:vector(position)?,uv:vector(&uv[i])?,weights:skin,sources:vec![(i,1.)],active:true});
+        vertices.push(Vertex{position:vector(position)?,uv:uv.map(|v|vector(&v[i])).transpose()?.unwrap_or([0.;2]),weights:skin,sources:vec![(i,1.)],active:true});
     }
+    let materials=component.get("faceMaterials").filter(|v|!v.is_null()).map(array).transpose()?;
+    if materials.is_some_and(|v|v.len()!=faces.len()){return Err("E_SHAPE: complete prepared native face material incidence".into());}
     let mut triangles=Vec::new();for(i,face)in faces.iter().enumerate(){b.charge(4,c)?;let f=array(face)?;if f.len()!=3{return Err("E_TYPE: explicit editable triangle".into());}
-        triangles.push(Face{vertices:[count(&f[0])?,count(&f[1])?,count(&f[2])?],label:labels[i].as_str().filter(|v|!v.is_empty()&&v.len()<=p.label_bytes).ok_or("E_TYPE: actual bounded native face role")?.into(),sources:vec![i]});}
-    let mode=requirements["uvMode"].as_str().ok_or("E_TYPE: explicit UV recovery or preservation request")?;if !matches!(mode,"recover"|"preserve"){return Err("E_TYPE: actual UV operation".into());}
+        triangles.push(Face{vertices:[count(&f[0])?,count(&f[1])?,count(&f[2])?],label:labels[i].as_str().filter(|v|!v.is_empty()&&v.len()<=p.label_bytes).ok_or("E_TYPE: actual bounded native face role")?.into(),
+            material:materials.and_then(|v|v.get(i)).filter(|v|!v.is_null()).map(count).transpose()?,sources:vec![i]});}
     let mut mesh=Mesh{vertices,faces:triangles,fixed:BTreeSet::new(),features:BTreeMap::new(),target:positive(&requirements["targetEdgeLength"])?,
         expected_components:if derive_topology{0}else{count(&requirements["connectedComponents"])?},
         expected_boundaries:requirements.get("boundaryLoops").filter(|v|!v.is_null()).map(count).transpose()?,
-        expected_genus:requirements.get("genusSum").filter(|v|!v.is_null()).map(count).transpose()?,recover_uv:mode=="recover",history:vec![],deviation:0.};
+        expected_genus:requirements.get("genusSum").filter(|v|!v.is_null()).map(count).transpose()?,recover_uv:mode=="recover",
+        exact_appearance:uv_fields.is_some_and(|v|v.keys().any(|key|key!="0")),history:vec![],deviation:0.};
     let actual=topology(&mesh,p,b,c)?;
     if derive_topology{
         mesh.expected_components=actual.components;mesh.expected_boundaries=Some(actual.boundaries.len());mesh.expected_genus=Some(actual.genus);
@@ -160,13 +173,14 @@ fn admit_internal(component:&Value,requirements:&Value,joints:usize,p:&Policy,de
     let source_edges=array(&requirements["featureEdges"])?;if source_edges.len()>p.constraint_edges{return Err("E_LIMIT: actual labeled feature edges".into());}
     for feature in source_edges{b.charge(2,c)?;let ids=array(&feature["vertices"])?;if ids.len()!=2{return Err("E_TYPE: native feature edge endpoints".into());}let e=edge(count(&ids[0])?,count(&ids[1])?);
         if !actual.edges.contains_key(&e){return Err("E_SCOPE: preserved feature edge is absent from actual topology".into());}
-        let role=feature["kind"].as_str().filter(|v|matches!(*v,"seam"|"joint-loop"|"label-boundary"|"hard-edge"|"attachment")).ok_or("E_TYPE: native edge preservation role")?;
+        let role=feature["kind"].as_str().filter(|v|matches!(*v,"seam"|"joint-loop"|"label-boundary"|"material-boundary"|"hard-edge"|"attachment")).ok_or("E_TYPE: native edge preservation role")?;
         mesh.features.entry(e).or_default().insert(role.into());
     }
     for(e,uses)in &actual.edges{b.charge(32,c)?;
         if uses.len()==1{mesh.features.entry(*e).or_default().insert("open-boundary".into());continue;}
         let a=&mesh.faces[uses[0].face];let z=&mesh.faces[uses[1].face];let n=normal(&mesh,a);let m=normal(&mesh,z);
         if a.label!=z.label{mesh.features.entry(*e).or_default().insert("label-boundary".into());}
+        if a.material!=z.material{mesh.features.entry(*e).or_default().insert("material-boundary".into());}
         if dot(scale(n,1./length(n)),scale(m,1./length(m)))<p.crease_cosine{mesh.features.entry(*e).or_default().insert("hard-edge".into());}
     }
     if mesh.features.len()>p.constraint_edges{return Err("E_LIMIT: measured and declared edge constraints exceed actual profile".into());}
@@ -203,9 +217,27 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
             local.operations=p.operations.checked_sub(operations).ok_or("E_LIMIT: retained topology operation budget")?;
             let matching=wanted.iter().filter(|row|row["component"].as_str()==Some(id)).collect::<Vec<_>>();if matching.len()!=1{return Err("E_SCOPE: one actual complete construction requirement per component".into());}
             let mut mesh=admit(component,matching[0],array(&asset["joints"])?.len(),&local,b,c)?;
-            if mesh.recover_uv{let material=count(&component["material"])?;let materials=array(&asset["materials"])?;let source=materials.get(material).ok_or("E_SCOPE: native material index")?;
-                if source.get("texture_rgba").is_some()||source.get("gltf").is_some_and(|v|has_texture(v)){
-                    return Err("E_UNAVAILABLE: recovering authored textured UVs requires actual texture rebaking; preserve mode retains the source atlas".into());}}
+            let mut used=BTreeSet::new();
+            if !component["material"].is_null(){used.insert(count(&component["material"])?);}
+            for face in &mesh.faces{
+                b.charge(1,c)?;if let Some(index)=face.material{used.insert(index);}
+            }
+            for index in used{
+                b.charge(48,c)?;
+                let material=array(&asset["materials"])?.get(index).ok_or("E_SCOPE: actual native material index during geometry preparation")?;
+                let texture_fields=b.with_live_scope(|b|texture_field_scope(material,b,c))?;
+                let binding_storage=bytes(texture_fields.len(),64)?;b.reserve(binding_storage)?;
+                if mesh.recover_uv&&texture_fields.contains(&0){
+                    return Err("E_UNAVAILABLE: recovering a texture-bound primary UV field requires actual texture rebaking; preserve mode transports the source atlas".into());
+                }
+                let authored=uv::authored_fields(component)?;
+                for &set in &texture_fields{
+                    if set!=0&&authored.is_none_or(|fields|!fields.contains_key(&set.to_string())){
+                        return Err("E_BINDING: actual source material has no corresponding authored UV lane".into());
+                    }
+                }
+                mesh.exact_appearance|=!texture_fields.is_empty();drop(texture_fields);b.release(binding_storage);
+            }
             let before=topology(&mesh,&local,b,c)?;let before=topology_value(&before);let remeshing=remesh::execute(&mut mesh,&local,b,c)?;
             let actual=topology(&mesh,&local,b,c)?;declared_topology(&mesh,&actual)?;let collision=intersections(&mesh,&local,b,c)?;
             if collision["complete"]!=true{return Err(format!("E_GEOMETRY: retopology introduced actual self-intersection: {collision}").into());}
@@ -244,5 +276,81 @@ pub(crate) fn verify_export_materials_with_uv(expected:&Value,decoded:&Value,uv:
 }
 
 
-fn has_texture(value:&Value)->bool{match value{Value::Object(fields)=>fields.iter().any(|(key,value)|key.ends_with("Texture")||has_texture(value)),
-    Value::Array(values)=>values.iter().any(has_texture),_=>false}}
+/// Native authored descriptors, retained conventional textureInfo and
+/// extensions all carry actual coordinate dependencies; the primary UV field
+/// may not be rewritten unless no authored sampler addresses it.
+fn texture_field_scope(material:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeSet<u32>>{
+    fn walk(value:&Value,depth:usize,b:&mut Budget,c:&AtomicBool,out:&mut BTreeSet<u32>)->Result<()>{
+        if depth>64{return Err("E_LIMIT: original material texture dependency depth".into());}
+        b.charge(4,c)?;
+        match value{
+            Value::Object(fields)=>for (name,value) in fields{
+                b.charge(u64::try_from(name.len())?+1,c)?;
+                if (name.ends_with("Texture")||matches!(name.as_str(),"texture_rgba"|"baseTexture"))&&!value.is_null(){
+                    let actual=value.pointer("/extensions/KHR_texture_transform/texCoord").or_else(||value.get("texCoord"))
+                        .or_else(||value.get("uvSet"));
+                    let uv=u32::try_from(actual.map(count).transpose()?.unwrap_or(0))?;
+                    if !out.contains(&uv){b.reserve(64)?;out.insert(uv);}
+                    // Texture texels and sampler data are not child material objects.
+                }else{walk(value,depth+1,b,c,out)?;}
+            },
+            Value::Array(values)=>for value in values{walk(value,depth+1,b,c,out)?;},
+            _=>{},
+        }
+        Ok(())
+    }
+    let mut output=BTreeSet::new();walk(material,0,b,c,&mut output)?;Ok(output)
+}
+
+#[cfg(test)]
+mod authored_texture_atlas_tests{
+    use super::*;
+    #[test]
+    fn material_partitions_and_bound_secondary_atlases_survive_actual_subdivision(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"joints":[],"materials":[
+            {"id":"canvas","base_color":[1.,1.,1.,1.],"baseTexture":{"shape":[1,1,4],"values":[200,100,35,255],"uvSet":1}},
+            {"id":"paint","base_color":[1.,1.,1.,1.],"emissiveTexture":{"shape":[1,1,4],"values":[35,100,200,255],"texCoord":1}}],
+            "components":[{"id":"panel","vertices":[[0.,0.,0.],[2.,0.,0.],[2.,1.,0.],[0.,1.,0.]],
+                "triangles":[[0,1,2],[0,2,3]],"uv":[[0.,0.],[1.,0.],[1.,1.],[0.,1.]],
+                "uvSets":{"1":[[0.125,0.25],[0.875,0.25],[0.875,0.75],[0.125,0.75]]},
+                "weights":[],"joint_indices":[],"material":0,"faceMaterials":[1,0]}]});
+        let mut requirement=json!({"components":[{
+            "component":"panel","targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["canvas","canvas"],"uvMode":"preserve"}]});
+        let policy=json!({"maximumVertices":32,"maximumFaces":32,"maximumComponents":4,"maximumOperations":1,
+            "maximumSweeps":8,"maximumCharts":8,"maximumChartFaces":32,"maximumPairChecks":128,
+            "maximumConstraintEdges":64,"maximumVertexSources":8,"maximumFaceSources":8,
+            "maximumSkinInfluences":8,"maximumSolverIterations":64,"maximumOutputVertices":64,"maximumLabelBytes":64,
+            "minimumDoubleArea":1e-8,"splitRatio":1.4,"collapseRatio":0.55,"maximumSurfaceDeviation":0.01,
+            "minimumFaceNormalCosine":0.5,"creaseCosine":0.7,"maximumSkinWeightChange":0.25,"minimumFlipImprovement":0.0,
+            "uvTolerance":1e-6,"uvSolverTolerance":1e-6,"maximumConformalStretch":10.,"maximumAreaRatio":10.,
+            "maximumSeamLength":100.,"maximumSeamEdges":32,"atlasPadding":0.01,"requireTargetBand":false,
+            "requireUniqueUV":false,"requirePositiveUV":false});
+        let prepared=prepare(&source,&requirement,&policy,&mut b,&c).unwrap();
+        let asset=&prepared["asset"];let panel=&asset["components"][0];
+        let midpoint=panel["sourceVertexWeights"].as_array().unwrap().iter().position(|v|*v==json!([[0,0.5],[1,0.5]])).unwrap();
+        assert_eq!(panel["texcoords"]["1"][midpoint],json!([0.5,0.25]));
+        assert!(panel["uvSets"].is_null());
+        for (face,sources) in panel["sourceFaces"].as_array().unwrap().iter().enumerate(){
+            let index=sources[0].as_u64().unwrap()as usize;
+            assert_eq!(panel["faceMaterials"][face],source["components"][0]["faceMaterials"][index]);
+        }
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&c).unwrap();
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(decoded["parts"].as_array().unwrap().len(),2);
+        for part in decoded["parts"].as_array().unwrap(){
+            assert_eq!(part["texcoords"]["1"][midpoint],json!([0.5,0.25]));
+        }
+        let receipt=verify_export_materials(asset,&decoded,&mut b,&c).unwrap();
+        assert_eq!(receipt["nativeTexturesDecodedAndCompared"],2);
+        let mut unbound=source.clone();
+        unbound["components"][0]["uvSets"].as_object_mut().unwrap().remove("1");
+        assert!(prepare(&unbound,&requirement,&policy,&mut b,&c).unwrap_err().to_string().contains("authored UV lane"));
+        requirement["components"][0]["uvMode"]=json!("recover");
+        let mut primary=source.clone();
+        primary["materials"][0]["baseTexture"]["uvSet"]=json!(0);
+        assert!(prepare(&primary,&requirement,&policy,&mut b,&c).unwrap_err().to_string().contains("texture rebaking"));
+    }
+}

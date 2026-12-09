@@ -133,7 +133,7 @@ mod future_exact_nested_material_fixtures{
                 [1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]{
                 let mut ids=ids.map(|j|j+start);
                 if i==1&&invert_cavity{ids.swap(1,2);}
-                faces.push(Face{vertices:ids,label:"actual-authored-closed-boundary".into(),sources:vec![]});
+                faces.push(Face{vertices:ids,label:"actual-authored-closed-boundary".into(),material:None,sources:vec![]});
             }
         }
         let mut neighbors=vec![BTreeSet::new();vertices.len()];
@@ -145,7 +145,7 @@ mod future_exact_nested_material_fixtures{
         }
         let n=vertices.len();
         let mesh=Mesh{vertices,faces,fixed:BTreeSet::new(),features:BTreeMap::new(),target:1.,
-            expected_components:3,expected_boundaries:Some(0),expected_genus:Some(0),recover_uv:false,
+            expected_components:3,expected_boundaries:Some(0),expected_genus:Some(0),recover_uv:false,exact_appearance:false,
             history:vec![],deviation:0.};
         let topology=Topology{edges:BTreeMap::new(),neighbors,incident:vec![vec![];n],boundaries:vec![],components:3,genus:0};
         (mesh,topology)

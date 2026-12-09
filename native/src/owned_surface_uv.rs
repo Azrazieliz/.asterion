@@ -129,11 +129,67 @@ fn preserved(mesh:&Mesh,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Char
         json!({"mode":"preserved","coordinates":"actual authored UVs with source-weighted split interpolation","positiveOrientationRequired":p.positive_uv,
             "nonoverlapRequired":p.unique_uv,"testedPairs":pairs,"distortionFitPerformed":false})))
 }
+pub(super) fn authored_fields(source:&Value)->Result<Option<&serde_json::Map<String,Value>>>{
+    let primary=source.get("uvSets").filter(|v|!v.is_null());
+    let alternate=source.get("texcoords").filter(|v|!v.is_null());
+    if primary.zip(alternate).is_some_and(|(a,z)|a!=z){
+        return Err("E_CONFLICT: prepared original alternate UV-set aliases disagree".into());
+    }
+    primary.or(alternate).map(|v|v.as_object().ok_or_else(||"E_SHAPE: canonical source UV set map".into())).transpose()
+}
+
+fn preserve_fields(source:&Value,coordinates:&[[f64;2]],origins:&[Vec<(usize,f64)>],b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<Value>>{
+    let Some(fields)=authored_fields(source)?else{return Ok(None);};
+    let count=array(&source["vertices"])?.len();
+    let mut result=serde_json::Map::new();
+    let uv_memory=bytes(origins.len(),160)?.checked_mul(u64::try_from(fields.len())?)
+        .and_then(|n|n.checked_add(bytes(fields.len(),192).ok()?)).ok_or("E_LIMIT: retained transferred UV lanes")?;
+    // The map becomes part of the retained preparation result; a per-lane
+    // parsed source buffer is temporary even when rebasing the primary atlas.
+    b.reserve(uv_memory)?;
+    for (name,field) in fields{
+        let id=name.parse::<u32>()?;
+        if id.to_string()!=*name{return Err("E_BINDING: canonical prepared UV-set identifier".into());}
+        let field=array(field)?;
+        if field.len()!=count{return Err("E_SHAPE: complete alternate source UV lane".into());}
+        if id==0{
+            b.charge(u64::try_from(coordinates.len())?,c)?;
+            result.insert(name.clone(),json!(coordinates));continue;
+        }
+        let rows=b.with_live_scope(|b|->Result<Value>{
+            b.reserve(bytes(count,16)?)?;
+            let mut original=Vec::new();original.try_reserve_exact(count)?;
+            for row in field{b.charge(16,c)?;original.push(vector::<2>(row)?);}
+            let mut rows=Vec::new();rows.try_reserve_exact(origins.len())?;
+            for stencil in origins{
+                if let [(vertex,weight)]=stencil.as_slice(){
+                    if *weight==1.{
+                        b.charge(12,c)?;
+                        rows.push(*original.get(*vertex).ok_or("E_BINDING: exact UV source index")?);
+                        continue;
+                    }
+                }
+                let mut uv=[0.;2];
+                for &(vertex,coefficient) in stencil{
+                    b.charge(24,c)?;
+                    let value=original.get(vertex).ok_or("E_BINDING: UV source stencil refers outside the authored lane")?;
+                    for axis in 0..2{uv[axis]=finite(uv[axis]+value[axis]*coefficient)?;}
+                }
+                rows.push(uv);
+            }
+            Ok(json!(rows))
+        })?;
+        result.insert(name.clone(),rows);
+    }
+    Ok(Some(Value::Object(result)))
+}
+
 pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
     let(charts,mut report)=if mesh.recover_uv{recover(mesh,t,p,b,c)?}else{preserved(mesh,p,b,c)?};
     let mut side=1usize;while side.checked_mul(side).ok_or("E_LIMIT: atlas grid extent")?<charts.len(){side+=1;}
     let mut positions=Vec::new();let mut faces=Vec::new();let mut coordinates=Vec::new();let mut normals_=Vec::new();let mut weights=Vec::new();let mut joints=Vec::new();
-    let mut topology_vertices=Vec::new();let mut uv_vertices=Vec::new();let mut uv_vertex_ids=BTreeMap::new();let mut origins=Vec::new();let mut ancestry=Vec::new();let mut labels=Vec::new();let mut chart_records=Vec::new();
+    let mut topology_vertices=Vec::new();let mut uv_vertices=Vec::new();let mut uv_vertex_ids=BTreeMap::new();let mut origins=Vec::new();let mut ancestry=Vec::new();let mut labels=Vec::new();let mut face_materials=Vec::new();let mut chart_records=Vec::new();
     for(i,chart)in charts.iter().enumerate(){let mut mapped=BTreeMap::new();let mut face_ids=Vec::new();let first_face=faces.len();
         for(&source_face,local_face)in chart.faces.iter().zip(&chart.triangles){let mut face=[0usize;3];
             for corner in 0..3{b.charge((p.origins+p.influences+16)as u64,c)?;let local=local_face[corner];let vertex=chart.vertices[local];
@@ -149,7 +205,7 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
                     mapped.insert(key,index);index
                 };face[corner]=index;
             }
-            faces.push(face);face_ids.push(source_face);ancestry.push(mesh.faces[source_face].sources.clone());labels.push(mesh.faces[source_face].label.clone());
+            faces.push(face);face_ids.push(source_face);ancestry.push(mesh.faces[source_face].sources.clone());labels.push(mesh.faces[source_face].label.clone());face_materials.push(mesh.faces[source_face].material);
         }
         chart_records.push(json!({"index":i,"firstFace":first_face,"faceCount":face_ids.len(),"sourceFaces":face_ids,"sourceVertices":chart.vertices,
             "sourceBoundary":chart.boundary.iter().map(|j|chart.vertices[*j]).collect::<Vec<_>>(),"solverIterations":chart.iterations,"actualSolverResidual":chart.residual,
@@ -166,7 +222,16 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
         if !overlaps.is_empty(){return Err("E_UV: actual packed atlas overlaps".into());}report["packedPairChecks"]=json!(tested);}
     for face in &faces{let points=face.map(|v|coordinates[v]);let direction=crate::native_geometry::orientation_2d(points,b,c)?;
         if direction==std::cmp::Ordering::Equal||(mesh.recover_uv||p.positive_uv)&&direction!=std::cmp::Ordering::Greater{return Err("E_UV: actual packed triangle orientation".into());}}
-    let mut result=source.clone();result["vertices"]=json!(positions);result["triangles"]=json!(faces);result["uv"]=json!(coordinates);result["normals"]=json!(normals_);
+    let transferred=preserve_fields(source,&coordinates,&origins,b,c)?;
+    let mut result=source.clone();
+    if let Some(fields)=transferred{
+        let map=result.as_object_mut().ok_or("E_TYPE: editable surface object")?;
+        map.remove("uvSets");
+        map.insert("texcoords".into(),fields);
+    }
+    if !source["uvs"].is_null(){result.as_object_mut().ok_or("E_TYPE: editable surface object")?.remove("uvs");}
+    if !source["faceMaterials"].is_null(){result["faceMaterials"]=json!(face_materials);}
+    result["vertices"]=json!(positions);result["triangles"]=json!(faces);result["uv"]=json!(coordinates);result["normals"]=json!(normals_);
     result["weights"]=json!(weights);result["joint_indices"]=json!(joints);result["topologyVertices"]=json!(topology_vertices);result["topologyFaces"]=json!(packed_ids);result["uvVertices"]=json!(uv_vertices);
     result["sourceVertexWeights"]=json!(origins);result["sourceFaces"]=json!(ancestry);result["faceLabels"]=json!(labels);result["uvCharts"]=json!(chart_records);
     result["uvMode"]=json!(if mesh.recover_uv{"recovered"}else{"preserved"});

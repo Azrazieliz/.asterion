@@ -790,6 +790,17 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             equal_numbers(&part["vertices"],&component["vertices"],coordinate_error,b,c)?;
             equal_numbers(&part["normals"],&component["normals"],if retained_appearance{0.}else{normal_error},b,c)?;
             equal_numbers(&part["uv"],&component["uv"],if retained_appearance{0.}else{uv_error},b,c)?;
+            if let Some(fields)=uv::authored_fields(component)?{
+                let actual=part["texcoords"].as_object().ok_or("E_EXPORT: independent alternate UV sets")?;
+                let expected_count=fields.len().checked_add(usize::from(!fields.contains_key("0")))
+                    .ok_or("E_LIMIT: decoded alternate UV sets")?;
+                if actual.len()!=expected_count{return Err("E_EXPORT: alternate UV set incidence changed".into());}
+                for (id,field) in fields{
+                    b.charge(24,c)?;
+                    equal_numbers(actual.get(id).ok_or("E_EXPORT: transferred UV lane missing from reopened representation")?,field,
+                        if retained_appearance{0.}else{uv_error},b,c)?;
+                }
+            }
             let original=array(&component["triangles"])?;
             let diagonal_point_observation=diagonal_points::observe(expected,decoded,component,
                 positions,&indices,coordinate_error,&mut seen_diagonal_points,b,c)?;
