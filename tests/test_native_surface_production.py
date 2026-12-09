@@ -95,33 +95,8 @@ def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_too
             assert construction["radialInterfaceVerification"]["interfaces"]
             assert construction["exportVerification"]["independentDecodedRadialInterfaceObservation"]["interfaces"]
             for requirement in case["truth"]["staticRadialInterfaces"]:
-                axis=np.asarray(requirement["axisDirection"],dtype=float)
-                axis=axis/np.linalg.norm(axis)
-                origin=np.asarray(requirement["axisOriginMetres"],dtype=float)
-                def project(points):
-                    p=np.asarray(points,dtype=float)-origin
-                    return p-np.outer(p@axis,axis)
-                pin=project(scene.geometry[requirement["innerComponent"]].vertices)
-                outer=scene.geometry[requirement["outerComponent"]]
-                projected=project(outer.vertices)
-                radius=np.max(np.linalg.norm(pin,axis=1))
-                distance=np.inf
-                for indices in outer.faces:
-                    a,b,c=projected[indices]
-                    # If the axis pierces the projected face, the minimum is
-                    # zero, even when every decoded vertex has a large radius.
-                    edges=((a,b),(b,c),(c,a))
-                    signs=np.asarray([np.dot(np.cross(z-q,-q),axis) for q,z in edges])
-                    area=np.dot(np.cross(b-a,c-a),axis)
-                    if abs(area)>1e-14 and (np.all(signs>=0) if area>0 else np.all(signs<=0)):
-                        distance=0.
-                        break
-                    for q,z in edges:
-                        v=z-q
-                        d=float(v@v)
-                        t=np.clip(-(q@v)/d,0.,1.) if d else 0.
-                        distance=min(distance,np.linalg.norm(q+t*v))
-                assert distance-radius>=requirement["minimumRadialClearanceMetres"]
+                from wp04_d09_hinge_readback import verify_world_radial_clearance
+                verify_world_radial_clearance(raw,requirement)
         edit=case["truth"]["actualLocalEdit"]
         geometry=scene.geometry[edit["component"]]
         previous=geometry.vertices.copy();index=edit["vertex"]

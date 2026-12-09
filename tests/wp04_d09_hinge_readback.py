@@ -140,6 +140,78 @@ def _mesh_position(np, doc, raw, world, node):
     return np.concatenate(result)
 
 
+def _named_active_node(doc, world, identity):
+    matches = [i for i in world if doc["nodes"][i].get("name") == identity]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def _active_triangles(np, doc, raw, world, node):
+    """Decode world positions and conventional primitive triangle incidence."""
+    record = doc["nodes"][node]
+    primitives = doc["meshes"][record["mesh"]]["primitives"]
+    vertices = _mesh_position(np, doc, raw, world, node)
+    base, faces = 0, []
+    for primitive in primitives:
+        assert primitive.get("mode", 4) == 4
+        count = doc["accessors"][primitive["attributes"]["POSITION"]]["count"]
+        if "indices" in primitive:
+            indices = _accessor(np, doc, raw, primitive["indices"])
+            assert indices.shape[1] == 1 and np.issubdtype(indices.dtype, np.integer)
+            indices = indices.reshape(-1)
+        else:
+            indices = np.arange(count)
+        assert count > 0 and len(indices) > 0 and len(indices) % 3 == 0
+        assert np.all(indices >= 0) and np.all(indices < count)
+        faces.extend(base+indices.astype(np.int64).reshape(-1, 3))
+        base += count
+    assert len(vertices) == base and faces
+    return vertices, np.asarray(faces)
+
+
+def _line_projected_minimum(np, triangles):
+    """Distance from the axis to the union of actual projected triangles."""
+    distance = np.inf
+    z = np.zeros(2)
+    cross = lambda x, y: float(x[0]*y[1]-x[1]*y[0])
+    for a,b,c in triangles:
+        edges = ((a,b),(b,c),(c,a))
+        side = [cross(v-u,z-u) for u,v in edges]
+        area = cross(b-a,c-a)
+        if area != 0 and (all(x >= 0 for x in side) if area > 0 else all(x <= 0 for x in side)):
+            return 0.
+        for u,v in edges:
+            direction = v-u
+            denominator = float(direction @ direction)
+            projection = float(np.clip(-float(u @ direction)/denominator,0.,1.)) if denominator else 0.
+            distance = min(distance,float(np.linalg.norm(u+projection*direction)))
+    return distance
+
+
+def verify_world_radial_clearance(raw, truth):
+    import numpy as np
+    doc, payload = _document(_chunks(raw))
+    world = _world(np,doc)
+    outer = _named_active_node(doc,world,truth["outerComponent"])
+    inner = _named_active_node(doc,world,truth["innerComponent"])
+    assert outer != inner
+    outside, faces = _active_triangles(np,doc,payload,world,outer)
+    inside, pin_faces = _active_triangles(np,doc,payload,world,inner)
+    axis, origin = (np.asarray(truth[k],dtype=float) for k in ("axisDirection","axisOriginMetres"))
+    assert axis.shape == origin.shape == (3,) and np.isfinite(axis).all() and np.isfinite(origin).all()
+    assert np.linalg.norm(axis) > 0.
+    axis /= np.linalg.norm(axis)
+    helper = np.eye(3)[np.argmin(np.abs(axis))]
+    u = np.cross(axis,helper);u /= np.linalg.norm(u)
+    basis = np.stack((u,np.cross(axis,u)),axis=1)
+    inner_radius = float(np.max(np.linalg.norm((inside[np.unique(pin_faces)]-origin) @ basis,axis=1)))
+    outer_radius = _line_projected_minimum(np,((outside-origin) @ basis)[faces])
+    minimum = float(truth["minimumRadialClearanceMetres"])
+    assert np.isfinite(minimum) and minimum > 0.
+    assert np.isfinite(inner_radius) and np.isfinite(outer_radius) and outer_radius-inner_radius >= minimum
+    return outer_radius-inner_radius
+
+
 def verify_roundtripped_hinge(raw, truth):
     import numpy as np
     import trimesh
