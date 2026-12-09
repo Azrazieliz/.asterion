@@ -20,14 +20,16 @@ def test_native_character_mark_reopens_owned_skin_and_counterfactually_checks_ex
                  for row in walk(keys["authority"]) if row.get("op")=="native.invoke"}
     assert owned_calls=={"character.geometry","character.deform","character.correspondence"}
     assert any(row.get("value")=="outside-frame" for row in walk(keys["observe"]))
-    assert any(row.get("name")=="drawing.character-mark.raster-pixel" for row in walk(keys["painted"]))
+    assert any(row.get("value")=="partially-visible" for row in walk(keys["painted"]))
+    assert any(row.get("name")=="drawing.paint.project-world-face" for row in walk(keys["coverage"]))
+    assert any(row.get("name")=="drawing.character-mark.read-pixels" for row in walk(keys["painted"]))
     assert any(row.get("path")=="/sourceFace/source" for row in walk(keys["painted"]))
     assert any(row.get("fields", {}).keys()>={"role","feature","material","materialIndex","opacity","occludes"}
                for row in walk(keys["mount"]))
     assert any(row.get("code")=="actual-E01-pixel-must-come-from-the-bound-original-character-feature"
                for row in walk(keys["painted"]))
     assert any(row.get("code")=="E01-only-observes-the-actual-encoded-drawing-and-native-frame"
-               for row in walk(keys["raster-pixel"]))
+               for row in walk(keys["read-pixels"]))
 
 
 def test_full_authored_character_uses_source_pose_arrays_and_face_materials_without_guessing():

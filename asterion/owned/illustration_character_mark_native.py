@@ -144,22 +144,13 @@ def character_mark_functions(namespace,operations,p):
     ],R(native=Merge(native,R(parts=Concat(G(native,"/parts"),List(V("part"))),
         materials=Concat(G(native,"/materials"),List(V("material")),G(V("surface"),"/pigments")))),
         claim=Merge(base,R(mountedPart=V("partId"),mountedFace=G(V("surface"),"/markedIndex"),renderedSurfaceCoverage=G(V("surface"),"/scope")))))
-    observed=L([
-        ("depth",Call("drawing.projective.depth",G(native,"/camera"),G(base,"/pose"))),
-        ("inDepth",Both(Q("ge",V("depth"),G(native,"/camera/near")),Q("le",V("depth"),G(native,"/camera/far")))),
-        ("projected",T(V("inDepth"),G(Call("drawing.projective.project",G(native,"/camera"),G(base,"/pose")),"/point"),C(None))),
-        ("inside",T(V("inDepth"),Both(Q("ge",G(V("projected"),"/0"),C(0.)),Q("lt",G(V("projected"),"/0"),G(native,"/width")),
-            Q("ge",G(V("projected"),"/1"),C(0.)),Q("lt",G(V("projected"),"/1"),G(native,"/height"))),C(False))),
-        ("observed",T(V("inside"),Call(op("painted"),base,native,V("projected"),V("encoded")),
-            Merge(base,R(visibility=C("occluded"),occlusionCause=T(V("inDepth"),C("outside-frame"),C("camera-depth-plane")),pixel=C(None))))),
-    ],V("observed"))
-    pixel=L([
-        ("image",invoke("drawing_pixel_decode",R(bytes=G(V("encoded"),"/bytes"),points=List(coordinate)))),
+    raster_pixels=L([
+        ("image",invoke("drawing_pixel_decode",R(bytes=G(V("encoded"),"/bytes"),points=V("coordinates")))),
         ("matches",Require(Both(Q("eq",G(V("image"),"/sourceSha256"),G(V("encoded"),"/sha256")),
             Q("eq",G(V("image"),"/width"),G(native,"/width")),Q("eq",G(V("image"),"/height"),G(native,"/height")),
-            Q("eq",Len(G(V("image"),"/samples")),C(1)),Q("eq",G(V("image"),"/samples/0/point"),coordinate)),C(True),
+            Q("eq",Map(G(V("image"),"/samples"),G(V("item"),"/point")),V("coordinates"))),C(True),
             "E01-only-observes-the-actual-encoded-drawing-and-native-frame")),
-    ],G(V("image"),"/samples/0/rgba"))
+    ],Map(G(V("image"),"/samples"),G(V("item"),"/rgba")))
     rest=V("triangles")
     included=V("submitted")
     row=V("region")
@@ -168,40 +159,94 @@ def character_mark_functions(namespace,operations,p):
     # native face would leave every region in the counterfactual.
     selected=Both(Q("eq",G(row,"/feature",C(None)),G(base,"/feature")),Q("eq",G(row,"/material",C(None)),G(base,"/material")),
         Q("in",G(row,"/sourceFace/source",C(None)),included))
-    visible=L([
-        ("triangles",Call("drawing.paint.faces",native)),
+    term=lambda name,*args:Call("drawing.paint."+name,*args)
+    viewport=List(C([1.,0.,0.]),List(C(-1.),C(0.),G(native,"/width")),
+        C([0.,1.,0.]),List(C(0.),C(-1.),G(native,"/height")))
+    clip=lambda polygon:Fold(viewport,polygon,term("clip",V("acc"),V("item"),C(1.)))
+    area=lambda value:G({"op":"numeric.sum","values":Map(value,term("area",V("item")))},"/value")
+    min_area=C(p.get("minimumProjectedArea",1e-8))
+    max_probes=C(min(64,p.get("maximumVisiblePieces",64)))
+    direct_clip=Map(V("projectedFaces"),clip(G(V("item"),"/polygon")))
+    actual_visible=Filter(Map(V("sourceRegions"),L([("points",clip(G(V("item"),"/points")))],
+        R(points=V("points"),frontCount=G(V("item"),"/frontCount",C(0)),area=term("area",V("points"))))),
+        Q("gt",G(V("item"),"/area"),min_area))
+    coverage=L([
+        ("triangles",term("faces",native)),
         ("faces",Filter(rest,Both(Q("eq",G(face,"/original/part"),G(base,"/mountedPart")),
-            Q("eq",G(face,"/original/face"),G(base,"/mountedFace")),Q("eq",G(face,"/feature"),G(base,"/feature")),Q("eq",G(face,"/material"),G(base,"/material")),actual_match),"face")),
-        ("coordinate",Map(V("point"),Call(op("integer-pixel"),V("item")))),
-        ("inRaster",Require(Both(Q("ge",G(coordinate,"/0"),C(0)),Q("lt",G(coordinate,"/0"),G(native,"/width")),
-            Q("ge",G(coordinate,"/1"),C(0)),Q("lt",G(coordinate,"/1"),G(native,"/height"))),C(True),
-            "projected-character-anchor-needs-a-uniquely-addressed-visible-pixel")),
-        ("origin",T(Q("eq",G(native,"/camera/projection"),C("perspective")),G(native,"/camera/origin"),
-            Call("style.sub",G(base,"/pose"),Call("style.scale",G(native,"/camera/forward"),
-            A("sub",Call("drawing.projective.depth",G(native,"/camera"),G(base,"/pose")),G(native,"/camera/near")))))),
-        ("hit",At({"op":"geometry.ray-query","triangles":Map(Filter(rest,G(V("item"),"/occludes")),
-                R(id=G(V("item"),"/original"),vertices=G(V("item"),"/vertices"))),
-            "rays":List(R(origin=V("origin"),direction=Call("style.sub",G(base,"/pose"),V("origin")),
-                minimum=C(0.),maximum=C(1.-p["projectionTolerance"]),exclude=C([])))},C(0))),
-    ],T(Q("ne",V("hit"),C(None)),Merge(base,R(visibility=C("occluded"),occlusionCause=C("owned-geometric-occluder"),occluder=V("hit"))),
-        L([("submitted",Map(Require(Q("eq",Len(V("faces")),C(1)),V("faces"),
-                "E01-visible-mark-must-retain-its-original-oriented-posed-triangle"),G(V("item"),"/id"))),
-           ("regions",G(native,"/regions")),
-           ("remaining",Filter(V("regions"),Q("eq",selected,C(False)),"region")),
-           ("removed",Require(Q("lt",Len(V("remaining")),Len(V("regions"))),V("remaining"),
-               "visible-K01-marker-must-be-an-actual-owned-planar-geometry-contribution")),
-           ("control",invoke("drawing_export",R(media=Merge(native,R(regions=V("removed")))))),
-           ("actualPixel",Call(op("raster-pixel"),native,V("encoded"),coordinate)),
-           ("without",Call(op("raster-pixel"),native,V("control"),coordinate)),
-        ],Require(Both(Q("eq",V("actualPixel"),G(base,"/rgba")),Q("ne",V("actualPixel"),V("without"))),
-            Merge(base,R(visibility=C("visible"),pixel=coordinate,rgba=V("actualPixel"),withoutOwnedFragment=V("without"),
-                independentlyDecodedPngSha256=G(V("encoded"),"/sha256"),sameBuffersUsedForFeatureAndSkin=C(True))),
-            "actual-E01-pixel-must-come-from-the-bound-original-character-feature"))))
+            Q("eq",G(face,"/original/face"),G(base,"/mountedFace")),Q("eq",G(face,"/feature"),G(base,"/feature")),
+            Q("eq",G(face,"/material"),G(base,"/material")),actual_match),"face")),
+        ("face",At(Require(Q("eq",Len(V("faces")),C(1)),V("faces"),
+            "E01 mark must retain its exact original posed triangle and material"),C(0))),
+        ("submitted",List(G(face,"/id"))),
+        ("projectedFaces",term("project-world-face",face,G(native,"/camera"))),
+        ("numerator",area(Map(V("projectedFaces"),G(V("item"),"/polygon")))),
+        ("inRaster",area(direct_clip)),
+        ("sourceRegions",Filter(G(native,"/regions"),selected,"region")),
+        ("fragments",actual_visible),
+        ("visible",area(Map(V("fragments"),G(V("item"),"/points")))),
+        ("someBehindDepth",Q("ne",Len(Filter(G(base,"/vertices"),L([
+            ("z",Call("drawing.projective.depth",G(native,"/camera"),V("item")))],
+            Both(Q("ge",V("z"),G(native,"/camera/near")),Q("le",V("z"),G(native,"/camera/far")))))),C(3))),
+        ("otherwiseMixed",Q("gt",Len(Filter(V("fragments"),Q("gt",G(V("item"),"/frontCount"),C(0)))),C(0))),
+    ],R(sourceFace=G(face,"/id"),projectedArea=V("numerator"),inRasterArea=V("inRaster"),visibleArea=V("visible"),
+        fragments=V("fragments"),clippedByDepth=V("someBehindDepth"),partiallyCovered=Either(V("otherwiseMixed"),V("someBehindDepth"),
+            Q("gt",A("sub",V("numerator"),V("visible")),A("max",min_area,A("mul",C(1e-12),V("numerator")))))))
+    span=V("coverage")
+    polygon=G(V("fragment"),"/points")
+    center=Call("style.scale",Fold(polygon,C([0.,0.]),Call("style.add",V("acc"),V("item"))),
+        A("div",C(1.),Len(polygon)))
+    center_probe=Map(G(span,"/fragments"),center,"fragment")
+    in_raster=Both(Q("ge",G(coordinate,"/0"),C(0)),Q("lt",G(coordinate,"/0"),G(native,"/width")),
+        Q("ge",G(coordinate,"/1"),C(0)),Q("lt",G(coordinate,"/1"),G(native,"/height")))
+    wrong=R(confirmed=C(False),pixel=C(None),rgba=C(None),without=C(None))
+    pixel_trial=L([
+        ("coordinate",At(V("coordinates"),V("index"))),
+        ("actual",At(V("sourceSamples"),V("index"))),
+        ("counterfactual",At(V("withoutSamples"),V("index"))),
+    ],R(confirmed=Both(Q("ne",V("actual"),V("counterfactual")),
+        Either(Q("eq",V("actual"),G(base,"/rgba")),G(span,"/partiallyCovered"),Q("lt",G(base,"/rgba/3"),C(255)))),
+        pixel=coordinate,rgba=V("actual"),without=V("counterfactual")))
+    visible=L([
+        ("submitted",List(G(span,"/sourceFace"))),
+        ("regions",G(native,"/regions")),
+        ("remaining",Filter(V("regions"),Q("eq",selected,C(False)),"region")),
+        ("removed",Require(Q("lt",Len(V("remaining")),Len(V("regions"))),V("remaining"),
+            "visible-K01-marker-must-be-an-actual-owned-planar-geometry-contribution")),
+        ("control",invoke("drawing_export",R(media=Merge(native,R(regions=V("removed")))))),
+        ("points",Concat(T(Q("eq",V("point"),C(None)),C([]),List(V("point"))),center_probe)),
+        ("probes",Map(Range(C(0),T(Q("le",Len(V("points")),max_probes),Len(V("points")),max_probes)),
+            At(V("points"),V("item")))),
+        ("coordinates",Require(Q("gt",Len(Filter(Map(V("probes"),Map(V("probe"),Call(op("integer-pixel"),V("item")),"probe")),
+            in_raster,"coordinate")),C(0)),
+            {"op":"unique","value":Filter(Map(V("probes"),Map(V("probe"),Call(op("integer-pixel"),V("item")),"probe")),
+                in_raster,"coordinate")},"visible Character fragment has no bounded interior sample in the actual raster")),
+        ("sourceSamples",Call(op("read-pixels"),native,V("encoded"),V("coordinates"))),
+        ("withoutSamples",Call(op("read-pixels"),native,V("control"),V("coordinates"))),
+        ("proof",Fold(Range(C(0),Len(V("coordinates"))),wrong,T(G(V("acc"),"/confirmed"),V("acc"),pixel_trial),"index")),
+    ],Require(G(V("proof"),"/confirmed"),Merge(base,R(
+        visibility=T(G(span,"/partiallyCovered"),C("partially-visible"),C("visible")),
+        pixel=G(V("proof"),"/pixel"),rgba=G(V("proof"),"/rgba"),withoutOwnedFragment=G(V("proof"),"/without"),
+        independentlyDecodedPngSha256=G(V("encoded"),"/sha256"),sameBuffersUsedForFeatureAndSkin=C(True),
+        physicallyObservedProjectedArea=G(span,"/projectedArea"),inRasterArea=G(span,"/inRasterArea"),
+        unoccludedPaintArea=G(span,"/visibleArea"))),
+        "actual-E01-pixel-must-come-from-the-bound-original-character-feature"))
+    observed=L([
+        ("depth",Call("drawing.projective.depth",G(native,"/camera"),G(base,"/pose"))),
+        ("inDepth",Both(Q("ge",V("depth"),G(native,"/camera/near")),Q("le",V("depth"),G(native,"/camera/far")))),
+        ("projected",T(V("inDepth"),G(Call("drawing.projective.project",G(native,"/camera"),G(base,"/pose")),"/point"),C(None))),
+        ("coverage",Call(op("coverage"),base,native)),
+    ],T(Q("gt",G(span,"/visibleArea"),min_area),
+        Call(op("painted"),base,native,V("projected"),V("encoded"),span),
+        Merge(base,R(visibility=C("occluded"),pixel=C(None),physicallyObservedProjectedArea=G(span,"/projectedArea"),
+            inRasterArea=G(span,"/inRasterArea"),unoccludedPaintArea=G(span,"/visibleArea"),
+            occlusionCause=T(Q("le",G(span,"/projectedArea"),min_area),C("camera-depth-plane"),
+                T(Q("le",G(span,"/inRasterArea"),min_area),C("outside-frame"),C("owned-geometric-or-planar-occluder")))))))
     return {
         op("authority"):{"parameters":["spec","native"],"body":provenance},
         op("integer-pixel"):{"parameters":["v"],"body":pixel_round},
-        op("raster-pixel"):{"parameters":["native","encoded","coordinate"],"body":pixel},
-        op("painted"):{"parameters":["claim","native","point","encoded"],"body":visible},
+        op("read-pixels"):{"parameters":["native","encoded","coordinates"],"body":raster_pixels},
+        op("coverage"):{"parameters":["claim","native"],"body":coverage},
+        op("painted"):{"parameters":["claim","native","point","encoded","coverage"],"body":visible},
         op("mount"):{"parameters":["spec","native"],"body":mounted},
         op("observe"):{"parameters":["claim","native","encoded"],"body":observed},
     }

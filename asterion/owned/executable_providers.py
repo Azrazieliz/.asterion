@@ -356,7 +356,7 @@ class ExecutableNativeConstructor:
                         pixel_reader=prefix+"drawing-verify-png-pixel"
                         native_entries["drawing_pixel_decode"]=pixel_reader
                         codecs.append({"operation":pixel_reader,"program": {"schema":"asterion.codec/1","format":"png-pixels",
-                            "maximumPixels":math.prod(extent),"maximumPointSamples":1},
+                            "maximumPixels":math.prod(extent),"maximumPointSamples":min(64,drawing["maximumVisiblePieces"])},
                             "kernel":"media.decode","max_input_bytes":maximum_input,
                             "contract":contract(pixel_reader,["bytes","points"],["width","height","samples","sourceSha256"])})
                         drawing_operation="produce/drawing/"+label
