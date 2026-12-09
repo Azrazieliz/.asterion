@@ -427,6 +427,40 @@ fn shared_vertex_only(first:[Range;2],second:[Range;2])->bool{
         (side(first,sign,false)&&side(second,-sign,true)))
 }
 
+/// Independent whole-cell Euclidean lower distance bound from a
+/// proposed actual direction. No midpoint point or closest-feature
+/// identity is trusted: project every original vertex and independently
+/// separate their support intervals. Squared L2 scaling avoids the L1 padding of an
+/// oblique world separation and avoids relying on normalization.
+fn projected_clearance(a:[Point;3],z:[Point;3],axis:[f64;3],radius:f64,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<f64>>{
+    b.charge(96,c)?;
+    let magnitude=axis.iter().map(|v|v.abs()).fold(0.,f64::max);
+    if !magnitude.is_finite()||magnitude==0.{return Ok(None);}
+    let n=axis.map(|v|Range::exact(v/magnitude));
+    let norm=dot(n,n);
+    if !norm.defined||norm.low<=0.{return Ok(None);}
+    if !all_defined(&a)||!all_defined(&z){return Ok(None);}
+    let origin=a[0].map(|v|Range::exact(v.low*0.5+v.high*0.5));
+    let mut support=[[f64::INFINITY,f64::NEG_INFINITY];2];
+    for (side,sheet) in [a,z].into_iter().enumerate(){for point in sheet{
+        b.charge(24,c)?;
+        let projection=dot(subtract(point,origin),n);
+        if !projection.defined{return Ok(None);}
+        support[side][0]=support[side][0].min(projection.low);
+        support[side][1]=support[side][1].max(projection.high);
+    }}
+    let gap=Range::exact(support[1][0]).sub(Range::exact(support[0][1])).low
+        .max(Range::exact(support[0][0]).sub(Range::exact(support[1][1])).low);
+    if gap<=0.{return Ok(None);}
+    let quotient=Range::exact(gap).square().div(norm);
+    let threshold=Range::exact(radius).square();
+    if quotient.defined&&threshold.defined&&quotient.low>threshold.high{return Ok(Some(quotient.low));}
+    // An exact positive projected distance also certifies zero-thickness
+    // even if its positive square rounded to a subnormal interval at 0.
+    Ok((radius==0.).then_some(0.))
+}
+
 fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f64;3];3],radius:f64,shared:Option<(usize,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;3],bool)>>{
     let ae=std::array::from_fn::<_,3,_>(|i|plain_sub(first_mid[(i+1)%3],first_mid[i]));let ze=std::array::from_fn::<_,3,_>(|i|plain_sub(second_mid[(i+1)%3],second_mid[i]));
     let an=plain_cross(ae[0],ae[1]);let zn=plain_cross(ze[0],ze[1]);let mut axes=[[0.;3];17];axes[0]=an;axes[1]=zn;let mut next=2;
@@ -436,20 +470,14 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
         // Scaling selects another actual separating direction. It does not
         // assert an exact normalization of a numerically constructed normal.
         let axis=axis.map(|value|value/maximum);let exact=axis.map(Range::exact);let length_square=dot(exact,exact);
-        // L1 >= Euclidean norm gives a conservative physical padding without
-        // relying on an unverified square-root approximation.
-        let mut length=Range::exact(0.);for value in axis{length=length.add(Range::exact(value.abs()));}
-        if !length_square.defined||length_square.high==0.||!length.defined{continue;}let padding=Range::exact(radius).mul(length).high;
+        if !length_square.defined||length_square.high==0.{continue;}
         if let Some((ai,zi))=shared{
             let origin=a[ai];
             let av=std::array::from_fn(|i|dot(subtract(a[(ai+i+1)%3],origin),exact));
             let zv=std::array::from_fn(|i|dot(subtract(z[(zi+i+1)%3],origin),exact));
             if shared_vertex_only(av,zv){return Ok(Some((axis,true)));}
         }
-        let mut af=f64::INFINITY;let mut al=f64::NEG_INFINITY;let mut zf=f64::INFINITY;let mut zl=f64::NEG_INFINITY;let mut valid=true;
-        for point in a{let value=dot(point,exact);valid&=value.defined;af=af.min(value.low);al=al.max(value.high);}for point in z{let value=dot(point,exact);valid&=value.defined;zf=zf.min(value.low);zl=zl.max(value.high);}
-        if valid{let first=Range::exact(zf).sub(Range::exact(al));let second=Range::exact(af).sub(Range::exact(zl));let gap=first.low.max(second.low);
-            if gap>padding{return Ok(Some((axis,false)));}}
+        if projected_clearance(a,z,axis,radius,b,c)?.is_some(){return Ok(Some((axis,false)));}
     }Ok(None)
 }
 
@@ -807,6 +835,15 @@ fn proximity(a:[Point;3],z:[Point;3],gap:f64,b:&mut Budget,c:&AtomicBool)->Resul
     let(mut ab,mut zb)=(Bounds::empty(),Bounds::empty());
     for point in a{ab.include(point,0.);}for point in z{zb.include(point,0.);}
     if let Some(axis)=ab.separated_by(zb,gap){return Ok(Some(json!({"state":"far","boundingAxis":axis})));}
+    if let (Some(am),Some(zm))=(midpoint(a),midpoint(z)){
+        // Standard separating directions prove some oblique far-field
+        // cases even when no axis-aligned box or common finite feature
+        // survives the whole interval. Try nearer-pair directions below
+        // if these ordinary feature normals do not establish the bound.
+        if let Some((axis,false))=separating_axis(a,z,am,zm,gap,None,b,c)?{
+            return Ok(Some(json!({"state":"far","cause":"directed-finite-support-projection","separatingDirection":axis})));
+        }
+    }
     let squared=Range::exact(gap).square();
     if !squared.defined{return Ok(None);}
     for (i,p) in a.into_iter().enumerate(){for (j,q) in z.into_iter().enumerate(){
@@ -825,6 +862,13 @@ fn proximity(a:[Point;3],z:[Point;3],gap:f64,b:&mut Budget,c:&AtomicBool)->Resul
                 if let Some(bound)=upper_distance(point,target).filter(|v|v.high<=squared.low){
                     return Ok(Some(json!({"state":"within-distance","pointTriangleSide":side,"localVertex":vertex,
                         "faceCoordinates":[alpha,beta],"distanceUpperSquaredSquareMetres":bound.high})));
+                }
+                let candidate=std::array::from_fn(|k|face_mid[0][k]+alpha*(face_mid[1][k]-face_mid[0][k])
+                    +beta*(face_mid[2][k]-face_mid[0][k]));
+                let direction=plain_sub(candidate,points_mid[vertex]);
+                if let Some(bound)=projected_clearance(a,z,direction,gap,b,c)?{
+                    return Ok(Some(json!({"state":"far","cause":"directed-finite-support-projection",
+                        "separatingDirection":direction,"distanceLowerSquaredSquareMetres":bound})));
                 }
             }
             for edge in 0..3{
@@ -2060,6 +2104,24 @@ mod tests{
         assert_ne!(gap["state"],"proved");
         lanes[1].range[0]=0.25;
         assert!(pair_with_laws(0,1,&triangles,&sources,&path,0.,&program,&policy,&lanes,None,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn directed_oblique_proximity_uses_euclidean_support_even_with_axis_box_overlap(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let source=[[0.,0.,0.],[1.,-1.,0.],[0.,0.,1.]];
+        let first=source.map(|p|p.map(Range::exact));
+        let peer=source.map(|p|[p[0]+0.2,p[1]+0.2,p[2]]);
+        let last=peer.map(|p|[
+            Range::interval(p[0]-0.004,p[0]+0.004),Range::interval(p[1]-0.004,p[1]+0.004),Range::exact(p[2])]);
+        let proof=projected_clearance(first,last,[1.,1.,0.],0.25,&mut b,&c).unwrap().unwrap();
+        assert!(proof>0.25*0.25&&proof<0.08);
+        assert!(projected_clearance(first,last,[1.,1.,0.],0.29,&mut b,&c).unwrap().is_none());
+        let result=proximity(first,last,0.25,&mut b,&c).unwrap().unwrap();
+        assert_eq!(result["state"],"far");
+        assert_eq!(result["cause"],"directed-finite-support-projection");
+        let near=proximity(first,last,0.3,&mut b,&c).unwrap().unwrap();
+        assert_eq!(near["state"],"within-distance");
     }
 
     #[test]

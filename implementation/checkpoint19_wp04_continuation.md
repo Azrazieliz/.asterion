@@ -5366,3 +5366,12 @@ ambiguous assignments and incident relations do not expose an
 arbitrary canonical match to E08. Versioned continuation retains
 the unproved alternatives and traversal together. Future symmetric
 and missing-evidence cases added without executing them.
+
+Swept finite-surface clearance now has a directed Euclidean support
+projection test: actual vertex enclosures must separate past a
+squared L2 radius along a nominated world direction. This covers
+oblique surfaces when both the axis-aligned boxes and old L1 padding
+fail, without requiring one closest feature for the whole interval.
+It supplies a strictly separated distance witness, never an exact
+contact, load or traction claim. Future E04 oblique far/near and
+radius boundary fixtures were authored, not run.
