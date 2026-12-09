@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -180,6 +180,16 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
     if fixture not in _RECIPES:
         fail("Unknown WP04 worked trace", fixture=fixture)
     recipe, outputs = _RECIPES[fixture], _OUTPUTS[fixture]
+    if d01_attachment is not None:
+        if fixture!="D01" or not isinstance(d01_attachment,dict) or set(d01_attachment)!={"method","namespace","revision",
+                "manifestChunk","policy"} or d01_attachment["method"]!="clipAttach":
+            fail("D01 candidate must use the actual owner-issued exact native K01 clip")
+        outputs={**outputs,"cropped-png":("cropped",_PNG)}
+        # The E01 ordinary provider invokes the exact scoped K01 deformation
+        # and correspondence itself. Independent local probes are not fed as
+        # fictitious producer-returned data and are checked separately.
+        recipe=tuple((stage,role,methods,("geometry","marking","d01-attach-character")
+                      if stage in ("visible","cropped") else deps) for stage,role,methods,deps in recipe)
     if not isinstance(stages, dict) or set(stages) != {row[0] for row in recipe}:
         fail("Worked trace needs every actual native stage", fixture=fixture)
     if not isinstance(exports, dict) or set(exports) != set(outputs) or not isinstance(readers, dict) or set(readers) != set(outputs):
@@ -204,6 +214,10 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if fixture!="D05" or not isinstance(d05_attachments,dict) or set(d05_attachments)!={"character","breathing","wind","conflicting"}:
             fail("D05 exact signed clip attachments belong only to its normal native scenario")
     for stage, role, methods, dependencies in recipe:
+        if d01_attachment is not None and stage=="visible":
+            steps.append({"id":"d01-attach-character","kind":"request","file":"artwork","request":deepcopy(d01_attachment)})
+            available.add("d01-attach-character")
+            origin["d01-attach-character"]="d01-attach-character"
         if d05_attachments is not None and stage=="solve":
             # Clip authorization is a real native E04 operation. Trial data
             # never gains package paths, owner signing keys or editing rights.
@@ -332,7 +346,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d05_attachments=None):
+                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -346,6 +360,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["admitted_motion"]=deepcopy(admitted_motion)
     if d05_attachments is not None:
         binding["d05_attachments"]=deepcopy(d05_attachments)
+    if d01_attachment is not None:
+        binding["d01_attachment"]=deepcopy(d01_attachment)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -364,7 +380,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -1099,7 +1115,12 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         fail("Unknown WP04 worked trace", fixture=fixture)
     if fixture == "D01":
         from .wp04_unfamiliar_character_observation import observe_unfamiliar_character
-        return observe_unfamiliar_character(native_state, records,(truth or {}).get("wp04UnfamiliarCharacter"),budget)
+        report=observe_unfamiliar_character(native_state, records,(truth or {}).get("wp04UnfamiliarCharacter"),budget)
+        enrolled=(truth or {}).get("wp04D01Enrollment")
+        if enrolled is not None:
+            from .wp04_d01_qualification import observe_d01_enrollment
+            report=observe_d01_enrollment(native_state,records,report,enrolled,budget)
+        return report
     if fixture == "D05":
         from .wp04_shared_motion_observation import observe_shared_motion
         return observe_shared_motion(native_state,(truth or {}).get("wp04SharedMotion"),budget,

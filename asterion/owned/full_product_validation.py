@@ -137,6 +137,11 @@ class FullProductValidation:
                     fail("stale_receipt", "Actual request/truth differs from the pre-feedback frozen bytes")
                 request = task["request"]
                 wp04_scenario = validate_worked_request(request, frozen)
+                if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D01":
+                    from .wp04_d01_qualification import SCHEMA as D01_SCHEMA
+                    bound=request["wp04Scenario"].get("d01_attachment") is not None
+                    if bound!=(request.get("wp04Qualification")==D01_SCHEMA) or bound!=("wp04D01Enrollment" in task["truth"]):
+                        fail("invalid_validation","Normal D01 admission requires the exact sealed original native authority and evaluator scope")
                 wp04_equipment = validate_equipment_request(request, frozen,
                     expected_binding=isinstance(task.get("truth"),dict) and "wp04EquipmentViews" in task["truth"])
                 equipment_edit=request.get("wp04EquipmentEdit")
@@ -230,14 +235,15 @@ class FullProductValidation:
                             save_evaluation_record(self.journal, state, budget)
                         measurement_task,measured_product=task,outputs["candidate"]
                         if request.get("wp04Qualification") is not None:
+                            from .wp04_d01_qualification import SCHEMA as D01,d01_measurement_input
                             from .wp04_d05_qualification import SCHEMA as D05,d05_measurement_input
                             from .wp04_d10_qualification import SCHEMA as D10,d10_measurement_input
                             from .wp04_d29_equipment_qualification import SCHEMA as D29,equipment_measurement_input
                             from .wp04_spatial_qualification import SCHEMAS,spatial_measurement_input
                             qualification=request["wp04Qualification"]
-                            if qualification not in {D05,D10,D29,*SCHEMAS.values()} or "baseline" in outputs:
+                            if qualification not in {D01,D05,D10,D29,*SCHEMAS.values()} or "baseline" in outputs:
                                 fail("invalid_validation","Unknown qualification or unexpected paired comparison")
-                            project={D05:d05_measurement_input,D10:d10_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
+                            project={D01:d01_measurement_input,D05:d05_measurement_input,D10:d10_measurement_input,D29:equipment_measurement_input}.get(qualification,spatial_measurement_input)
                             measurement_task,measured_product=project(task,frozen,outputs["candidate"])
                         for observable, binding in frozen["instruments"].items():
                             if observable in row["observations"]:

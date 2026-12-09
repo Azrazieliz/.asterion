@@ -59,7 +59,9 @@ def observe_unfamiliar_character(native,decoded,truth,budget):
             or not isinstance(mark.get("paletteId"),str) or not mark["paletteId"] or mark.get("paletteLabel")!="violet"):
         fail("D01 left-temple marking authority and positive local tangent were not retained")
     where=mark.get("feature")
-    if not isinstance(where,str) or not where or corr.get("feature")!=where or corr.get("receiverModified") is not False:
+    bound=corr.get("feature")
+    feature_id=bound.get("id") if isinstance(bound,dict) else bound
+    if not isinstance(where,str) or not where or feature_id!=where or corr.get("receiverModified") is not False:
         fail("D01 actual native correspondence does not identify the original semantic feature")
     edges=corr.get("correspondences")
     if not isinstance(edges,list) or not edges:
@@ -150,5 +152,6 @@ def observe_unfamiliar_character(native,decoded,truth,budget):
         if step=="cropped" and record.get("occlusionCause")!="outside-frame":
             fail("D01 actual crop omission was not explicitly represented as native visibility evidence")
     return {"actualRestAnchorMetres":list(p),"actualPosedAnchorMetres":actual[0]["position"],
-            "actualIndependentStudyPath":study_address,"actualVisiblePixel":[px,py],
+            "actualIndependentStudyPath":study_address,"actualStudyCorrespondenceFeature":feature_id,
+            "actualVisiblePixel":[px,py],"nativeOriginalTriangle":index,"leftTempleSourceVerified":True,
             "actualPaletteRGBA":pixel,"actualCropOcclusion":True,"receiverUnchanged":True}
