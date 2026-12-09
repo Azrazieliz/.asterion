@@ -489,7 +489,7 @@ fn channel(program:&Value,input:&Value,config:&Value,forcing:Option<&[drive::Sch
         Ok(json!(targets))
     };
     b.reserve(bytes(bed.len(),32)?)?;
-    let initial_beds=if let Some(p)=bottom{p.beds(&p.entry())?}else{bed.clone()};
+    let initial_beds=if let Some(p)=bottom{p.beds_for(&p.entry(),|cell|real(&initial_state[cell][0]))?}else{bed.clone()};
     let initial_targets=values(&initial_state,&initial_beds,b)?;
     for frame in &mut frames{
         let actual=if bottom.is_some(){array(&frame["actualBedLevelsMetres"])?.iter().map(real).collect::<Result<Vec<_>>>()?}else{bed.clone()};

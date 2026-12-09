@@ -582,7 +582,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     let dt=(cfl/rate).min(remaining).min(driven_step).min(particle_step).min(bottom_step);
                     if !dt.is_finite()||dt<=0.||elapsed+dt<=elapsed{return Err("E_NUMERIC: actual shared two-axis CFL clock".into());}
                     let actual_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
-                        p.half(s,&water,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds(s)?)
+                        p.half(s,&water,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds_for(s,|cell|Ok(water[cell][0]))?)
                     }else{None};
                     let bed=actual_beds.as_deref().unwrap_or(bed);
                     let active_baffles=if let (Some(scope),Some(sample))=(crests,changed_baffles.as_mut()){
@@ -648,7 +648,11 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             dt/dz*(zflux[at][1][k]-zflux[at+columns][0][k]));
                         let mut damped=advected;damped[1]*=attenuation;damped[3]*=attenuation;
                         let mut q=damped;q[1]+=drive[0]*q[0];q[3]+=drive[1]*q[0];
-                        if let Some(ledger)=&energy{energy_step.cell(ledger,[water[at],advected,damped,q],bed[at],b,c)?;}
+                        if let Some(ledger)=&energy{
+                            let actual=match (bottom,&bottom_state){(Some(p),Some(s))=>p.wet_geometry(s,at),_=>None};
+                            if let Some(geom)=actual{energy_step.partially_wet_cell(ledger,[water[at],advected,damped,q],geom,b,c)?;}
+                            else{energy_step.cell(ledger,[water[at],advected,damped,q],bed[at],b,c)?;}
+                        }
                         primitive(axis(q,0),gravity,floor)?;primitive(axis(q,1),gravity,floor)?;
                         updated[at]=q;
                     }}
@@ -676,7 +680,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     }
                     hydraulic.observe(&water,&updated,bed,active_baffles,&xflux,&zflux,rows,columns,wrapped,dt,[dx,dz],area,conservation,b,c)?;
                     let end_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
-                        p.half(s,&updated,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds(s)?)
+                        p.half(s,&updated,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds_for(s,|cell|Ok(updated[cell][0]))?)
                     }else{None};
                     let bed=end_beds.as_deref().unwrap_or(bed);
                     for solid in active_baffles.values(){
@@ -706,7 +710,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                 b.reserve(bytes(n,384)?.checked_add(1024).ok_or("E_LIMIT: checked native liquid grid output step")?)?;
                 let mut frame=json!({"time":times[1],"state":water});
                 if let (Some(p),Some(s))=(bottom,&bottom_state){b.reserve(bytes(n,64)?.checked_add(bytes(s.len(),512)?).ok_or("E_LIMIT: actual moving bottom key")?)?;
-                    frame["movingBottomStates"]=p.states(s);frame["actualBedLevelsMetres"]=json!(p.beds(s)?);}
+                    frame["movingBottomStates"]=p.states(s);frame["actualBedLevelsMetres"]=json!(p.beds_for(s,|cell|Ok(water[cell][0]))?);}
                 if let Some(state)=tracer_state{b.reserve(768)?;frame["immersedParticle"]=state.wire();}
                 if let Some(scope)=crests.filter(|scope|!scope.is_empty()){
                     b.reserve(bytes(moving_crests,480)?)?;

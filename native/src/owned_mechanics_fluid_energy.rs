@@ -28,7 +28,7 @@ impl Policy{
         Ledger{policy:self,numerical:Range::exact(0.),drag:Range::exact(0.),drive:Range::exact(0.),positive:Range::exact(0.),
             max_increase:0.,observed:0}
     }
-    fn energy<const N:usize>(self,q:[f64;N],bed:f64)->Result<Range>{
+    fn kinetic<const N:usize>(q:[f64;N])->Result<Range>{
         let depth=Range::exact(q[0]);
         let x=Range::exact(q[1]);
         let z=Range::exact(q.get(3).copied().unwrap_or(0.));
@@ -38,10 +38,20 @@ impl Policy{
             Range::exact(0.)
         }else if x.low==0.&&z.low==0.{Range::exact(0.)}
         else{x.square().add(z.square()).div(depth).mul(Range::exact(0.5))};
+        Ok(kinetic)
+    }
+    fn energy<const N:usize>(self,q:[f64;N],bed:f64)->Result<Range>{
+        let depth=Range::exact(q[0]);
         let gravity=self.gravity.mul(depth.mul(depth.mul(Range::exact(0.5)).add(Range::exact(bed).sub(Range::exact(self.datum)))));
-        let result=kinetic.add(gravity).mul(self.area);
+        let result=Self::kinetic(q)?.add(gravity).mul(self.area);
         if !result.defined{return Err("E_NUMERIC: directed actual liquid energy".into());}
         Ok(result)
+    }
+    fn partially_wet<const N:usize>(self,q:[f64;N],geometry:(f64,f64,f64))->Result<Range>{
+        let u=super::bottom::wetting::potential(geometry.0,geometry.1,q[0],geometry.2,self.datum)?;
+        let out=Self::kinetic(q)?.add(self.gravity.mul(u)).mul(self.area);
+        if !out.defined{return Err("E_NUMERIC: directed actually partially wet gravitational energy".into());}
+        Ok(out)
     }
 }
 impl Step{
@@ -52,6 +62,14 @@ impl Step{
         self.advected=self.advected.add(ledger.policy.energy(states[1],bed)?);
         self.damped=self.damped.add(ledger.policy.energy(states[2],bed)?);
         self.after=self.after.add(ledger.policy.energy(states[3],bed)?);
+        Ok(())
+    }
+    pub(super) fn partially_wet_cell<const N:usize>(&mut self,ledger:&Ledger,states:[[f64;N];4],geometry:(f64,f64,f64),b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(470,c)?;
+        self.before=self.before.add(ledger.policy.partially_wet(states[0],geometry)?);
+        self.advected=self.advected.add(ledger.policy.partially_wet(states[1],geometry)?);
+        self.damped=self.damped.add(ledger.policy.partially_wet(states[2],geometry)?);
+        self.after=self.after.add(ledger.policy.partially_wet(states[3],geometry)?);
         Ok(())
     }
 }

@@ -154,6 +154,7 @@ def mechanical_schema(limits):
     partial_bottom=object_schema({"stationaryRemainderAtOriginalDatum":{"const":True},"patches":arr(object_schema({
         "cell":integer_,"areaFraction":{**positive,"exclusiveMaximum":1},
         "triangles":arr(integer_,limits["coordinates"],1)}),limits["coordinates"],1)})
+    partial_bottom["properties"]["allowSubareaWettingAndDrying"]={"type":"boolean"}
     schema["properties"]["liquidChannel"]["properties"]["movingBottomCoupling"]=object_schema({
         "schema":{"const":"asterion.native-reciprocal-moving-bottom/1"},
         "liquidDensityKgPerCubicMetre":positive,"maximumStepSeconds":positive,

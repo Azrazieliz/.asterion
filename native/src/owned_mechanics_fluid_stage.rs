@@ -475,6 +475,14 @@ mod future_source_window_fixtures{
         let mut wrong_fraction=subcell.clone();
         wrong_fraction["channel"]["movingBottomCoupling"]["bodies"][0]["partialFootprint"]["patches"][0]["areaFraction"]=json!(0.75);
         assert!(animate(&program,&wrong_fraction,&mut budget(),&c).is_err());
+        let mut switching=subcell.clone();
+        switching["channel"]["movingBottomCoupling"]["bodies"][0]["partialFootprint"]["allowSubareaWettingAndDrying"]=json!(true);
+        let first=stage(&program,&json!({"source":switching,"frontier":null}),&mut budget(),&c).unwrap();
+        let last=stage(&program,&json!({"source":switching,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
+        assert_eq!(last["conservation"]["movingBottomExchange"]["partialHydrostaticExchange"]["subareaTransitions"]["observedSwitchingPatchHalfUpdates"],4);
+        let mut forged=first["frontier"].clone();
+        forged["conservation"]["movingBottomExchange"]["partialHydrostaticExchange"]["subareaTransitions"]["observedSwitchingPatchHalfUpdates"]=json!(0);
+        assert!(stage(&program,&json!({"source":switching,"frontier":forged}),&mut budget(),&c).is_err());
     }
 
     #[test]
