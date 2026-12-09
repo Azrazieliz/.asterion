@@ -46,11 +46,9 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
             "operation":case["operation"],"inputs":inputs}
         trial={"schema":"asterion.native-experiment/1","immutableReceivers":["animation","motion"],"steps":[
             {"id":"attach","file":"animation","request":attach},
-            {"id":"play-once","request":invocation},
-            {"id":"retained","request":{"method":"nativeQuery","operation":"get","kind":"objects",
-                "id":ref("play-once","/result/construction")}},
-            {"id":"conventional","request":{"method":"nativeExport","object":ref("play-once","/result/outputs/0"),"format":"apng"},
-                "artifacts":[{"id":"actual-once","pointer":""}]},
+            {"id":"play-once","request":invocation,"artifacts":[{
+                "id":"actual-once","pointer":"/result/artifacts/0","kind":"inline-codec",
+                "mediaTypes":["image/apng"],"maximumBytes":case["reader"]["maximumBytes"]}]},
             {"id":"wrong-loop","request":{**invocation,"inputs":{**inputs,"playback":"repeat"}},"expectedError":"E_ASSERT"},
             {"id":"missing-original-interval","request":{**invocation,"inputs":{**inputs,**case["gapControls"]}},"expectedError":"E_ASSERT"},
         ]}
@@ -58,8 +56,9 @@ def test_signed_finite_ordinary_e04_renders_one_shot_apng_and_refuses_gaps_and_l
                 budget=budget,phase_grants=grants,capture_root=scratch) as runner,runner.run(trial) as observed,observe_outputs(observed,
                 {"actual-once":{**case["reader"],"mediaTypes":["image/apng"]}},budget,scratch_root=scratch) as conventional:
             rows=observed.native_state["steps"]
-            retained,=rows["retained"]["result"]["records"]
-            authored=retained["payload"]
+            actual=rows["play-once"]["result"]["result"]
+            authored,=(row["payload"] for row in actual["objects"]
+                        if row["id"]==actual["construction"] and row["type"]=="owned:E04-construction")
             timeline=authored["scene"]["timeline"]
             assert authored["collisionClaimed"] is False and authored["playback"]["repeat"] is False
             assert timeline["periodic"] is False
