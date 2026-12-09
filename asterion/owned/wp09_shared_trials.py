@@ -1,0 +1,374 @@
+"""Frozen shared Checkpoint 19 acceptance trials.
+
+Each recipe consumes independently allocated semantic identities, expected
+values, native source pins, and host grants. It cannot manufacture a signed
+fixture, run a task on import, or certify an unobserved product property.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from itertools import combinations
+import re
+
+from .contracts import OwnedFault
+from .experiment_authority import ExperimentCapability
+from .native_experiments import resolve_observed
+from .wp03_visual_trials import (
+    exact_measure, eq, name, positive, query, recipe, ref, result_path, step, reader,
+)
+from .wp08_interface_trials import pin
+
+
+def fail(message, **details):
+    raise OwnedFault("incomplete_shared_trial", message, **details)
+
+
+def compare(actual, other, relation="equal"):
+    return {"actual": actual, "otherActual": other, "relation": relation}
+
+
+def expected(actual, truth, relation="equal"):
+    return {"actual": actual, "truth": truth, "relation": relation}
+
+
+def select_clarification(step, observations, budget):
+    """Select the actual recorded edit of the independently chosen target.
+
+    Distinguish the two independently enrolled equipment objects by actual
+    patch footprints. Do not select an arbitrary language parse or synthesize
+    a clarification ID from an expected answer.
+    """
+    if set(step) != {"id", "kind", "file", "source", "targets", "selected"}:
+        fail("Clarification requires its exact actual ambiguity result and independent target allocation")
+    source = step["source"]
+    if (not isinstance(source, dict) or set(source) != {"observedStep", "pointer"}
+            or source["pointer"] != "" or source["observedStep"] not in observations):
+        fail("Clarification must consume a complete preceding native response")
+    prior = observations[source["observedStep"]]
+    if prior["observation"].get("operation") != "conversationResolve":
+        fail("Clarification requires an actual native conversational resolution")
+    response = resolve_observed(source, observations, budget)
+    targets = step["targets"]
+    if (not isinstance(targets, list) or len(targets) != 2 or len(set(targets)) != 2
+            or any(not isinstance(value, str) or not value for value in targets)
+            or step["selected"] not in targets):
+        fail("Allocate the two distinct real equipment targets and explicit owner choice")
+    if (response.get("state") != "ambiguous"
+            or response.get("record", {}).get("context", {}).get("selection") is not None
+            or not isinstance(response.get("resolution"), str)
+            or not isinstance(response.get("alternatives"), list)):
+        fail("The actual response did not expose a selection-free material ambiguity")
+    by_target, seen = {}, set()
+    for alternative in response["alternatives"]:
+        budget.charge(work=1)
+        if not isinstance(alternative, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(alternative.get("id", ""))):
+            fail("Actual alternative lacks its recorded operation identity")
+        identity = alternative["id"]
+        if identity in seen:
+            fail("Actual ambiguity repeats a recorded operation identity")
+        seen.add(identity)
+        intent = alternative.get("intent", {})
+        patch = intent.get("patch", {})
+        if intent.get("kind") != "edit" or not isinstance(patch.get("targets"), list):
+            fail("A material edit ambiguity must identify real patch footprints")
+        footprints = {row["id"] for row in patch["targets"]
+                      if isinstance(row, dict) and isinstance(row.get("id"), str)}
+        selected = footprints.intersection(targets)
+        if len(selected) != 1:
+            fail("An actual alternative does not identify a unique allocated equipment target")
+        target = next(iter(selected))
+        if target in by_target:
+            fail("Multiple unresolved operations remain for the chosen equipment; further clarification required")
+        by_target[target] = identity
+    if set(by_target) != set(targets):
+        fail("The actual ambiguity omitted an independently allocated plausible antecedent")
+    return {"resolution": response["resolution"], "choice": by_target[step["selected"]],
+            "selected": step["selected"], "targets": sorted(by_target),
+            "alternatives": by_target}
+
+
+def _scope(locale, units):
+    if not isinstance(locale, str) or not locale or not isinstance(units, dict):
+        fail("Captured locale and native unit policy must be explicit")
+    return {"locale": locale, "units": deepcopy(units)}
+
+
+def _query_field(row, *, effect=False):
+    keys = {"kind", "id", "pointer", "before", "after"} if effect else {"kind", "id", "pointer", "value"}
+    if (not isinstance(row, dict) or set(row) != keys
+            or row["kind"] not in {"objects", "assertions", "relations", "mechanisms"}
+            or not isinstance(row["pointer"], str) or not row["pointer"].startswith("/")):
+        fail("A protected semantic witness needs an actual typed native field and independently sealed values")
+    name(row["id"])
+    if effect and row["before"] == row["after"]:
+        fail("The independently allocated edit must genuinely change its selected field")
+    return deepcopy(row)
+
+
+def d28_context_trial(*, character, equipment, locale, units, material_answer, alloy_answer,
+                      changed_fields, protected_fields, correspondence_fields, patch_targets,
+                      export_policy, max_input_bytes, maximum_elements, guard_error="E_STALE"):
+    """D28: real selected question, cleared selection, confirmation and edit.
+
+    Answer selectors address the actual typed native answer, including its
+    authoritative family and unknown alloy. The host independently seals the
+    expected values and actual fields before feedback. The candidate must
+    resolve the question, not receive an expected interpretation as input.
+    """
+    character = pin(character)
+    if (not isinstance(equipment, list) or len(equipment) != 2
+            or len(set(equipment)) != 2):
+        fail("D28 requires two separately enrolled equipment identities")
+    a, b = map(name, equipment)
+    scope = _scope(locale, units)
+    truth = {"changed": [_query_field(row, effect=True) for row in changed_fields],
+             "protected": [_query_field(row) for row in protected_fields],
+             "correspondence": [_query_field(row, effect=True) for row in correspondence_fields],
+             "patchTargets": deepcopy(patch_targets)}
+    if not truth["changed"] or not truth["protected"] or not truth["correspondence"]:
+        fail("D28 needs independently sealed changed, unaffected and correspondence observations")
+    if not isinstance(patch_targets, list) or not patch_targets or not any(
+            row.get("id") == a for row in patch_targets if isinstance(row, dict)):
+        fail("The independently sealed canonical patch must identify the confirmed equipment")
+    if any(row.get("id") == b for row in patch_targets if isinstance(row, dict)):
+        fail("D28 cannot silently edit the unconfirmed equipment")
+    if not any(row["id"] == b for row in truth["protected"]):
+        fail("The other equipment needs its own protected observation")
+    all_fields = [(row["kind"], row["id"], row["pointer"]) for key in ("changed", "protected", "correspondence")
+                  for row in truth[key]]
+    if len(set(all_fields)) != len(all_fields):
+        fail("Every semantic field observation must have a distinct actual footprint")
+    for label, value in (("material", material_answer), ("alloy", alloy_answer)):
+        if (not isinstance(value, dict) or set(value) != {"pointer", "value"}
+                or not isinstance(value["pointer"], str) or not value["pointer"].startswith("/answer/result/")):
+            fail("Grounding and uncertainty must address actual typed answer fields, not free prose")
+        truth[label] = deepcopy(value)
+    if truth["material"]["value"] != "metal":
+        fail("D28 independently allocates the authoritative metal family")
+    role = "character"
+    q = lambda identity, method, **fields: step(identity, role, method, **character, **fields)
+    selected = {"object": a, **character}
+    steps = [
+        q("select-a", "viewSelect", object=a),
+        q("question", "conversationResolve", utterance="What material is this?",
+          selection=selected, context=scope),
+        q("question-warm", "conversationResolve", context=ref("question", "/record/context")),
+        {"id": "cold", "kind": "reopen", "file": role},
+        q("question-cold", "conversationResolve", context=ref("question", "/record/context")),
+        q("select-b", "viewSelect", object=b),
+        q("ambiguity", "conversationResolve", utterance="Change its colour to blue", selection=None, context=scope),
+        q("ambiguity-repeat", "conversationResolve", context=ref("ambiguity", "/record/context")),
+        {"id": "choose", "kind": "selectClarification", "file": role,
+         "source": ref("ambiguity"), "targets": [a, b], "selected": a},
+        q("confirmed", "conversationResolve", context=ref("ambiguity", "/record/context"),
+          clarification={"resolution": ref("choose", "/resolution"), "choice": ref("choose", "/choice")}),
+        q("confirmed-repeat", "conversationResolve", context=ref("ambiguity", "/record/context"),
+          clarification={"resolution": ref("choose", "/resolution"), "choice": ref("choose", "/choice")}),
+    ]
+    # A true native query before and after the canonical publication observes
+    # every allocated exact field. The independent expected value is not a
+    # request input or the source of a synthesized candidate patch.
+    checks = {
+        "complete_context": [eq(result_path("question", "/state"), "answered"),
+            eq(result_path("question", "/record/context/selection/object"), a),
+            eq(result_path("question", "/record/context/selection/revision"), character["revision"]),
+            eq(result_path("question", "/record/context/numeric_policy"), "strict-reference-v1"),
+            eq(result_path("question", "/record/context/renderer_revision"), "asterion.typed-answer/1")],
+        "selection_units": [eq(result_path("question", "/record/context/locale"), locale),
+            eq(result_path("question", "/record/context/units"), units),
+            eq(result_path("ambiguity", "/record/context/selection"), None)],
+        "strict_repetition": [compare(result_path("question", "/record"), result_path("question-warm", "/record")),
+            compare(result_path("question", "/answer"), result_path("question-warm", "/answer")),
+            compare(result_path("question", "/record"), result_path("question-cold", "/record")),
+            compare(result_path("question", "/answer"), result_path("question-cold", "/answer"))],
+        "grounded_answer": [eq(result_path("question", "/record/operation/kind"), "query"),
+            expected(result_path("question", material_answer["pointer"]), "/material/value")],
+        "uncertainty": [expected(result_path("question", alloy_answer["pointer"]), "/alloy/value")],
+        "ambiguity": [eq(result_path("ambiguity", "/state"), "ambiguous"),
+            eq(result_path("choose", "/targets"), sorted([a, b])),
+            compare(result_path("ambiguity", "/record"), result_path("ambiguity-repeat", "/record"))],
+        "clarification": [eq(result_path("choose", "/selected"), a),
+            eq(result_path("confirmed", "/state"), "awaiting-authorization"),
+            compare(result_path("confirmed", "/record/confirmedOperationId"), result_path("choose", "/choice"))],
+        "same_patch": [eq(result_path("confirmed", "/patch/expected_revision"), character["revision"]),
+            expected(result_path("confirmed", "/patch/targets"), "/patchTargets"),
+            compare(result_path("confirmed", "/patch"), result_path("confirmed-repeat", "/patch"))],
+    }
+    for key in ("changed", "protected", "correspondence"):
+        for i, row in enumerate(truth[key]):
+            identity = f"{key}-{i}-before"
+            steps.append(q(identity, "nativeQuery", operation="get", kind=row["kind"], id=row["id"], pointer=row["pointer"]))
+            checks["same_patch"].append(expected(result_path(identity, "/records/0/value"),
+                f"/{key}/{i}/" + ("value" if key == "protected" else "before")))
+    steps.append(q("commit", "conversationCommit", resolution=ref("confirmed", "/resolution"),
+                   patch=ref("confirmed", "/patch")))
+    steps.append({"id": "after-commit", "kind": "reopen", "file": role})
+    stale = step("stale-context", role, "conversationResolve", context=ref("confirmed", "/record/context"))
+    stale["expectedError"] = name(guard_error)
+    steps.append(stale)
+    checks["revision_guard"] = [
+        eq(result_path("commit", "/status"), "committed"),
+        {"actual": result_path("commit", "/revision"), "literal": character["revision"], "relation": "different"},
+        eq(result_path("stale-context", "/actualError"), guard_error)]
+    for key in ("changed", "protected", "correspondence"):
+        for i, row in enumerate(truth[key]):
+            identity = f"{key}-{i}-after"
+            steps.append(step(identity, role, "nativeQuery", namespace=character["namespace"],
+                revision=ref("commit", "/revision"), operation="get", kind=row["kind"], id=row["id"], pointer=row["pointer"]))
+            checks["same_patch"].append(expected(result_path(identity, "/records/0/value"),
+                f"/{key}/{i}/" + ("value" if key == "protected" else "after")))
+    instruments = {metric: exact_measure(metric, "", rows, export_policy=export_policy,
+        max_input_bytes=max_input_bytes, maximum_elements=maximum_elements) for metric, rows in checks.items()}
+    return {"fixture": "D28", "request": {"experiments": {"candidate": recipe(steps, [])}}, "truth": truth,
+        "instruments": instruments, "workedObservations": {
+            "captured_complete_context": "complete_context", "actual_grounded_answer": "grounded_answer",
+            "unknown_alloy": "uncertainty", "explicit_ambiguity": "ambiguity",
+            "same_canonical_patch": "same_patch", "stale_revision_rejection": "revision_guard"}}
+
+
+def _authorization(value, objective):
+    if (not isinstance(value, dict) or set(value) != {"task_id", "seed"}
+            or not isinstance(value["seed"], list) or len(value["seed"]) != 32
+            or any(type(n) is not int or not 0 <= n <= 255 for n in value["seed"])):
+        fail("Each independent exploratory request requires its own frozen task identity and 32-byte seed")
+    return {"task_id": name(value["task_id"]), "seed": deepcopy(value["seed"]),
+            "variations": 4, "objective_scope": objective}
+
+
+def d28_creative_trial(*, character, equipment, authorizations, locale, units, limits,
+                       extent, maximum_bytes, artifact_pointer, export_policy, max_input_bytes, maximum_elements):
+    """D28: two explicitly authorized four-study sets and exact retained replay.
+
+    Actual queue stages run in opposed orders. The same captured factual
+    question runs before, between and after actual creative work and native
+    session reopening. The independent artifact reader verifies every actual
+    result and every replay before closing its granting session.
+    """
+    character = pin(character)
+    objective = "Make four different studies of this item"
+    if not isinstance(authorizations, list) or len(authorizations) != 2:
+        fail("D28 needs a later independently authorized set")
+    auth = [_authorization(value, objective) for value in authorizations]
+    if auth[0]["task_id"] == auth[1]["task_id"] or auth[0]["seed"] == auth[1]["seed"]:
+        fail("New authorized sets must have different recorded identities and seeds")
+    if not isinstance(artifact_pointer, str) or not artifact_pointer.startswith("/"):
+        fail("Select the actual conventional output resource handle")
+    stages = positive(limits["maximumStages"])
+    for key in ("runBudget", "resultBudget"):
+        if not isinstance(limits.get(key), dict) or not limits[key]:
+            fail("Each actual candidate stage/result needs its frozen resource ceiling")
+        for value in limits[key].values():
+            positive(value)
+    role = "character"
+    selected = {"object": name(equipment), **character}
+    scope = _scope(locale, units)
+    q = lambda identity, method, **fields: step(identity, role, method, **character, **fields)
+    steps = [q("select", "viewSelect", object=equipment),
+        q("question-before", "conversationResolve", utterance="What material is this?", selection=selected, context=scope)]
+    checks = [eq(result_path("question-before", "/state"), "answered")]
+    replay_checks, schedule_checks = [], []
+    outputs, ids, seeds = {}, [], []
+    for group in range(2):
+        start = f"creative-{group}"
+        steps.append(q(start, "conversationResolve", utterance=objective, selection=selected, context=scope,
+                       creativeAuthorization=auth[group]))
+        steps.append(q(start+"-repeat", "conversationResolve", context=ref(start, "/record/context")))
+        checks.extend([eq(result_path(start, "/state"), "creative-tasks"),
+            eq(result_path(start, "/result/count"), 4),
+            eq(result_path(start, "/result/authorizationTask"), auth[group]["task_id"]),
+            eq(result_path(start, "/result/objective"), objective),
+            eq(result_path(start, "/result/canonicalPublication"), False)])
+        for i in range(4):
+            path = f"/result/tasks/{i}/task/id"
+            ids.append(result_path(start, path))
+            checks.append(compare(result_path(start, path), result_path(start+"-repeat", path)))
+        for i in (range(4) if group == 0 else reversed(range(4))):
+            identity = f"study-{group}-{i}"
+            state = identity+"-state"
+            steps.append(q(state, "derivativeTask", operation="state", hostBinding="state",
+                task=ref(start, f"/result/tasks/{i}/task/id")))
+            steps.append({"id": identity, "kind": "completeDerivativeTask", "file": role, "task": ref(state, "/task/id"),
+                "maximumStages": stages, "runBinding": "run", "resultBinding": "result",
+                "runBudget": deepcopy(limits["runBudget"]), "resultBudget": deepcopy(limits["resultBudget"]),
+                "artifacts": [{"id": identity, "pointer": artifact_pointer}]})
+            steps.append({"id": identity+"-bytes", "kind": "captureNativeArtifact", "file": role, "artifact": identity})
+            outputs[identity] = reader(extent, maximum_bytes)
+            checks.extend([eq(result_path(identity, "/creativeTask/ordinal"), i),
+                eq(result_path(identity, "/creativeTask/count"), 4),
+                eq(result_path(identity, "/creativeTask/authorizationTask"), auth[group]["task_id"]),
+                eq(result_path(identity, "/creativeTask/objective"), objective),
+                compare(result_path(identity, "/creativeTask/task"), result_path(state, "/task/id"))])
+            seeds.append(result_path(identity, "/creativeTask/seed"))
+        steps.append(q(f"question-after-{group}", "conversationResolve", context=ref("question-before", "/record/context")))
+        schedule_checks.extend([compare(result_path("question-before", "/record"), result_path(f"question-after-{group}", "/record")),
+            compare(result_path("question-before", "/answer"), result_path(f"question-after-{group}", "/answer"))])
+    checks.extend(compare(a, b, "different") for a, b in combinations(ids, 2))
+    checks.extend(compare(a, b, "different") for a, b in combinations(seeds, 2))
+    # Do not equate different seeds with artistic quality. Byte equality is
+    # a failed differentiation witness for this concrete study allocation.
+    checks.extend(compare(result_path(f"study-{group}-{i}-bytes", "/sha256"),
+                          result_path(f"study-{group}-{j}-bytes", "/sha256"), "different")
+                  for group in range(2) for i, j in combinations(range(4), 2))
+    steps.append({"id": "creative-cold", "kind": "reopen", "file": role})
+    for group in (1, 0):
+        for i in reversed(range(4)):
+            identity = f"study-{group}-{i}"
+            replay = identity+"-replay"
+            steps.append(step(replay, role, "derivativeTask", **character, operation="result",
+                hostBinding="replay", task=ref(f"creative-{group}", f"/result/tasks/{i}/task/id"),
+                artifacts=[(replay, artifact_pointer)]))
+            steps.append({"id": replay+"-bytes", "kind": "captureNativeArtifact", "file": role, "artifact": replay})
+            outputs[replay] = reader(extent, maximum_bytes)
+            replay_checks.extend([compare(result_path(identity, "/creativeTask"), result_path(replay, "/creativeTask")),
+                compare(result_path(identity+"-bytes", "/sha256"), result_path(replay+"-bytes", "/sha256")),
+                eq(result_path(replay, "/taskCheckpoint/newExecution"), False),
+                eq(result_path(replay, "/taskCheckpoint/recoveredActualBytes"), True),
+                compare(result_path(identity, "/taskCheckpoint/checkpoint"), result_path(replay, "/taskCheckpoint/checkpoint"))])
+    steps.append(q("question-reopened", "conversationResolve", context=ref("question-before", "/record/context")))
+    schedule_checks.extend([compare(result_path("question-before", "/record"), result_path("question-reopened", "/record")),
+        compare(result_path("question-before", "/answer"), result_path("question-reopened", "/answer"))])
+    instruments = {
+        "creative_replay": exact_measure("creative_replay", "", checks+replay_checks, export_policy=export_policy,
+            max_input_bytes=max_input_bytes, maximum_elements=maximum_elements),
+        "cache_scheduling_variants": exact_measure("cache_scheduling_variants", "", schedule_checks, export_policy=export_policy,
+            max_input_bytes=max_input_bytes, maximum_elements=maximum_elements)}
+    capabilities = {"state": ExperimentCapability("derivativeTask", "state", {}, 8),
+        "run": ExperimentCapability("derivativeTask", "run", {}, 8*stages),
+        "result": ExperimentCapability("derivativeTask", "result", {}, 8),
+        "replay": ExperimentCapability("derivativeTask", "result", {}, 8)}
+    return {"fixture": "D28", "request": {"experiments": {"candidate": recipe(steps, [role])},
+        "conventional": {"candidate": outputs}}, "truth": {"objective": objective, "equipment": equipment},
+        "capabilities": capabilities, "instruments": instruments, "workedObservations": {
+            "creative_variants": "creative_replay", "retained_creative_replay": "creative_replay",
+            "scheduling_cache_repetition": "cache_scheduling_variants"}}
+
+
+def freeze_shared_task(trial, *, identity, profile, gate, evidence, independent_group, stratum,
+                       instrument_pins, annex_clauses, budget):
+    """Bind the concrete recipe and independent truth to CompleteProductPlan."""
+    from .conformance import GATE_OBSERVABLES, PROFILES
+    from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS
+    from .native_evaluation import observed_fingerprint
+    fixture = trial["fixture"]
+    observables = sorted(trial["instruments"])
+    worked = trial["workedObservations"]
+    if (profile not in PROFILES or gate not in GATE_OBSERVABLES or fixture not in REQUIRED_OBSERVATIONS
+            or not observables or not set(observables) <= GATE_OBSERVABLES[gate]
+            or set(instrument_pins) != set(observables)
+            or not set(worked) <= set(REQUIRED_OBSERVATIONS[fixture])
+            or not set(worked.values()) <= set(observables)):
+        fail("The concrete shared recipe must match the controlling fixture and exact independent gate allocation")
+    for metric, binding in instrument_pins.items():
+        if (not isinstance(binding, dict) or set(binding) != {"identity", "owner", "revision", "kind"}
+                or not re.fullmatch(r"[0-9a-f]{64}", str(binding["revision"]))
+                or binding["kind"] != "exact" or not binding["identity"] or not binding["owner"]):
+            fail("Each independently compiled actual instrument needs its immutable signed owner pin")
+    task = {"identity": name(identity), "profile": profile, "gate": gate, "evidence": name(evidence),
+        "independent_group": name(independent_group), "stratum": name(stratum),
+        "fixtures": [fixture], "observables": observables, "workedEquations": [],
+        "workedObservations": {fixture: deepcopy(worked)}, "annexClauses": list(annex_clauses),
+        "instruments": deepcopy(instrument_pins), "requestDigest": observed_fingerprint(trial["request"], budget),
+        "truthDigest": observed_fingerprint(trial["truth"], budget)}
+    return {"frozenTask": task, "executionTask": {
+        **{key: task[key] for key in ("identity", "profile", "evidence", "independent_group", "stratum")},
+        "request": deepcopy(trial["request"]), "truth": deepcopy(trial["truth"])}}
