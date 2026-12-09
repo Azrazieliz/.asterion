@@ -117,7 +117,8 @@ class IndependentGLB:
             required = set(document.get("extensionsRequired", []))
             # Unsupported required extensions cannot be silently decoded as a
             # different geometry/material model. Optional metadata is retained.
-            require(required <= {"KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength"},
+            require(required <= {"KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength",
+                                 "KHR_animation_pointer", "KHR_lights_punctual"},
                     "This independent reader cannot certify an unsupported required glTF extension")
         except BaseException:
             self.close()
@@ -225,6 +226,8 @@ class IndependentGLB:
                 "extensions/KHR_materials_ior/ior":(1,(1.5,),1.,None),
                 "extensions/KHR_materials_specular/specularFactor":(1,(1.,),0.,1.),
                 "extensions/KHR_materials_specular/specularColorFactor":(3,(1.,)*3,0.,1.),
+                "extensions/KHR_materials_clearcoat/clearcoatFactor":(1,(0.,),0.,1.),
+                "extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor":(1,(0.,),0.,1.),
                 "alphaCutoff":(1,(0.5,),0.,None),"emissiveFactor":(3,(0.,)*3,0.,1.),
                 "normalTexture/scale":(1,(1.,),None,None),"occlusionTexture/strength":(1,(1.,),0.,1.)}
             profile=profiles.get(suffix)
