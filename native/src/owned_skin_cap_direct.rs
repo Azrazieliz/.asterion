@@ -185,6 +185,23 @@ impl RetainedJointPath{
         })?;
         b.reserve(bytes)?;Ok(result)
     }
+    /// With fixed isotropic local scales and an affine inverse bind,
+    /// every change of joint rotations/positions preserves the effective
+    /// linear map's Gram matrix and orientation on this complete ancestry.
+    /// The separate endpoint proper-transform check establishes rigidity
+    /// to the same admitted tolerance throughout that path.
+    pub(crate) fn fixed_similarity_chain(&self,joint:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        let Some(node)=self.joints.get(joint)else{return Err("E_BINDING: actual mounted joint trajectory".into());};
+        if node.inverse[3].iter().zip([0.,0.,0.,1.]).any(|(r,v)|!r.defined||r.low!=v||r.high!=v){return Ok(false);}
+        let mut current=Some(joint);
+        while let Some(i)=current{
+            b.charge(96,c)?;
+            let node=&self.joints[i];
+            if node.s0!=node.s1||node.s0[0]!=node.s0[1]||node.s0[0]!=node.s0[2]{return Ok(false);}
+            current=node.parent;
+        }
+        Ok(true)
+    }
     /// Rebind directed endpoints to the existing separately evaluated
     /// native transforms; a broad interval is not evidence of agreement.
     pub(crate) fn matches_endpoints(&self,first:&[[[f64;4];4]],last:&[[[f64;4];4]],tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
