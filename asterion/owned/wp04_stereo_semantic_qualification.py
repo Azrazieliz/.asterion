@@ -135,12 +135,32 @@ def _stereo_geometry(records,native,binding,budget):
     if (scope["schema"]!="asterion.stereo-observed-face-labels/1" or scope["sourceSha256"]!=binding["fittedOriginals"]
             or scope["taxonomyAuthority"] is not False or len(indices)!=3*len(labels)):
         fail("Actual GLB has no valid exact original stereo face role roster")
+    # Hash original wire atoms, not reserialized transformed points. In
+    # ordinary IEEE-754 geometry -0 is a real bit pattern, even when the
+    # separately evaluated identity transform presents it as +0.
+    raw=artifact["encoded"]
+    json_length=struct.unpack_from("<I",raw,12)[0]
+    begin=20+json_length
+    bin_length,kind=struct.unpack_from("<II",raw,begin)
+    if kind!=0x004E4942 or begin+8+bin_length!=len(raw):
+        fail("Stereo roles require exactly the reopened complete embedded conventional buffer")
+    wire_primitive=doc["meshes"][doc["nodes"][shape["node"]]["mesh"]]["primitives"][shape["primitive"]]
     binary=sha256(b"ASTERION-original-observed-face-labels-f32-u32/1\0")
     binary.update(struct.pack("<QQ",len(xyz),len(indices)))
-    for p in xyz:
-        budget.charge(work=16);binary.update(struct.pack("<fff",*p))
-    for i in indices:
-        budget.charge(work=8);binary.update(struct.pack("<I",i))
+    for index,count,component_type,shape_type,width in (
+            (wire_primitive["attributes"]["POSITION"],len(xyz),5126,"VEC3",12),
+            (wire_primitive["indices"],len(indices),5125,"SCALAR",4)):
+        accessor=doc["accessors"][index];view=doc["bufferViews"][accessor["bufferView"]]
+        offset=accessor.get("byteOffset",0);start=view.get("byteOffset",0)+offset;extent=count*width
+        if (accessor["componentType"]!=component_type or accessor["type"]!=shape_type or accessor["count"]!=count
+                or accessor.get("normalized") or "sparse" in accessor or view["buffer"]!=0 or "byteStride" in view
+                or not 0<=offset<=offset+extent<=view["byteLength"] or not 0<=start<=start+extent<=bin_length):
+            fail("Stereo scoped face labels require actual packed typed Float32 and Uint32 wire atoms")
+        at=begin+8+start
+        with memoryview(raw) as encoded:
+            for block in range(at,at+extent,65536):
+                span=encoded[block:min(block+65536,at+extent)]
+                budget.charge(work=len(span));binary.update(span)
     component=scope["component"].encode("utf-8")
     binary.update(struct.pack("<I",len(component))+component)
     for pin in scope["sourceSha256"]:binary.update(pin.encode("ascii"))
