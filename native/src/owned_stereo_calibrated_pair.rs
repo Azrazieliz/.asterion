@@ -11,10 +11,10 @@ const W:M3=[[0.,-1.,0.],[1.,0.,0.],[0.,0.,1.]];
 fn transpose(m:M3)->M3{std::array::from_fn(|i|m.map(|r|r[i]))}
 fn matrix(a:M3,z:M3)->M3{let columns=transpose(z);a.map(|row|columns.map(|v|dot(row,v)))}
 fn apply(m:M3,p:V3)->V3{m.map(|r|dot(r,p))}
-fn unit(p:V3)->Option<V3>{let n=length(p);(n>1.e-14&&n.is_finite()).then(||scale(p,1./n))}
+fn unit(p:V3)->Option<V3>{let n=length(p);(n>1.0e-14&&n.is_finite()).then(||scale(p,1./n))}
 fn pose_basis(r:M3)->bool{
-    (dot(cross(r[0],r[1]),r[2])-1.).abs()<1.e-6&&
-        (0..3).all(|i|(0..3).all(|j|(dot(r[i],r[j])-ID[i][j]).abs()<1.e-6))
+    (dot(cross(r[0],r[1]),r[2])-1.).abs()<1.0e-6&&
+        (0..3).all(|i|(0..3).all(|j|(dot(r[i],r[j])-ID[i][j]).abs()<1.0e-6))
 }
 #[derive(Clone,Copy)]
 struct Intrinsics{fx:f64,fy:f64,skew:f64,cx:f64,cy:f64}
@@ -132,6 +132,119 @@ fn closest(p:V3,q:V3,r:M3,t:V3,min_sine:f64,max_gap:f64)->Option<V3>{
     (error.is_finite()&&error<=max_gap).then(||scale(add(first,second),0.5))
 }
 
+// Autonomous fitting anchors for ordinary overlapping original views. The
+// independently supplied withheld evidence is not used to estimate pose.
+// A bounded photometrically normalized patch bank is intersected in both
+// directions; ambiguous correspondences cannot enter the essential solve.
+const PATCH_SIDE:usize=5;
+const PATCH_COUNT:usize=PATCH_SIDE*PATCH_SIDE;
+struct Feature{xy:[f64;2],contrast:f64,signature:[f64;PATCH_COUNT]}
+fn features(image:&image::RgbaImage,policy:&Value,p:Numerics,withheld:&[[f64;2]],
+    b:&mut Budget,c:&AtomicBool)->Result<Vec<Feature>>{
+    let tile=u32::try_from(cap(policy,"tilePixels")?)?;
+    let limit=cap(policy,"maximumFeaturesPerImage")?;
+    let stride=i32::try_from(cap(policy,"patchSampleStride")?)?;
+    if !(5..=128).contains(&tile)||!(1..=4).contains(&stride)||!(12..=1024).contains(&limit){
+        return Err("E_TYPE: automatic original feature extent".into());
+    }
+    let margin=u32::try_from(2*stride+1)?;
+    let w=image.width().saturating_sub(2*margin);let h=image.height().saturating_sub(2*margin);
+    let mut out=Vec::with_capacity(limit);
+    for ty in (0..h).step_by(tile as usize){for tx in (0..w).step_by(tile as usize){
+        b.charge(32,c)?;
+        let mut feature:Option<Feature>=None;
+        for yy in ty..h.min(ty.saturating_add(tile)){for xx in tx..w.min(tx.saturating_add(tile)){
+            b.charge(450+u64::try_from(withheld.len())?.saturating_mul(16),c)?;
+            let xy=[f64::from(xx+margin),f64::from(yy+margin)];
+            // Withheld patch support may not overlap the actual fitting support.
+            let clearance=f64::from(2*stride+p.radius+2);
+            if withheld.iter().any(|q|(q[0]-xy[0]).abs()<clearance&&(q[1]-xy[1]).abs()<clearance){continue;}
+            let mut raw=[0.;PATCH_COUNT];
+            let mut available=true;
+            for (i,d) in raw.iter_mut().enumerate(){
+                let dx=(i%PATCH_SIDE)as i32-2;let dy=(i/PATCH_SIDE)as i32-2;
+                let Some(v)=sample(image,[xy[0]+f64::from(dx*stride),xy[1]+f64::from(dy*stride)],p.alpha)
+                    else{available=false;break;};
+                *d=v;
+            }
+            if !available{continue;}
+            let n=PATCH_COUNT as f64;
+            let mean=raw.iter().sum::<f64>()/n;
+            let raw=raw.map(|v|v-mean);
+            let variation=raw.iter().map(|v|v*v).sum::<f64>();
+            if variation<=p.texture*n{continue;}
+            let(mut gx,mut gy,mut gxy)=(0.,0.,0.);
+            for iy in 1..PATCH_SIDE-1{for ix in 1..PATCH_SIDE-1{
+                let i=iy*PATCH_SIDE+ix;
+                let x=raw[i+1]-raw[i-1];let y=raw[i+PATCH_SIDE]-raw[i-PATCH_SIDE];
+                gx+=x*x;gy+=y*y;gxy+=x*y;
+            }}
+            let contrast=(gx+gy-(gx-gy).hypot(2.*gxy))*0.5;
+            if contrast<=p.texture||feature.as_ref().is_some_and(|f|f.contrast>=contrast){continue;}
+            let length=variation.sqrt();
+            feature=Some(Feature{xy,contrast,signature:raw.map(|v|v/length)});
+        }}
+        if let Some(feature)=feature{
+            if out.len()<limit{out.push(feature);}
+            else if let Some((i,_))=out.iter().enumerate().min_by(|(_,x),(_,y)|x.contrast.total_cmp(&y.contrast)){
+                b.charge(u64::try_from(limit)?.saturating_mul(8),c)?;
+                if feature.contrast>out[i].contrast{out[i]=feature;}
+            }
+        }
+    }}
+    Ok(out)
+}
+
+#[derive(Clone,Copy)]
+struct Candidate{index:usize,best:f64,next:f64}
+impl Candidate{
+    fn add(&mut self,score:f64,index:usize){
+        if score>self.best{self.next=self.best;self.best=score;self.index=index;}
+        else if score>self.next{self.next=score;}
+    }
+    fn unique(self,minimum:f64,margin:f64)->bool{self.best>=minimum&&self.next.is_finite()&&self.best-self.next>=margin}
+}
+
+fn image_anchors(images:[&image::RgbaImage;2],intrinsics:[Intrinsics;2],policy:&Value,p:Numerics,
+    held:&[Row],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Row>>{
+    let n=cap(policy,"maximumFeaturesPerImage")?;
+    let minimum=real(&policy["minimumPatchCorrelation"])?;
+    let margin=real(&policy["minimumDistinctMatchMargin"])?;
+    let start=Candidate{index:0,best:f64::NEG_INFINITY,next:f64::NEG_INFINITY};
+    if !(12..=1024).contains(&n)||minimum<0.7||minimum>1.||margin<=0.||margin>=1.{
+        return Err("E_TYPE: bounded original mutual correspondence search".into());
+    }
+    let result=b.with_live_scope(|b|->Result<Vec<Row>>{
+        b.reserve(u64::try_from(n)?.checked_mul(1024).and_then(|v|v.checked_add(u64::try_from(maximum).ok()?.checked_mul(512)?))
+            .ok_or("E_LIMIT: mutually retained original camera feature banks")?)?;
+        let source=held.iter().map(|row|row.left).collect::<Vec<_>>();
+        let target=held.iter().map(|row|row.right).collect::<Vec<_>>();
+        let x=features(images[0],policy,p,&source,b,c)?;
+        let y=features(images[1],policy,p,&target,b,c)?;
+        let mut a=vec![start;x.len()];let mut z=vec![start;y.len()];
+        for (i,f) in x.iter().enumerate(){for (j,g) in y.iter().enumerate(){
+            b.charge(150,c)?;
+            let value=f.signature.iter().zip(g.signature).map(|(x,y)|*x*y).sum::<f64>();
+            a[i].add(value,j);z[j].add(value,i);
+        }}
+        let mut match_order=Vec::with_capacity(x.len());
+        for (i,candidate) in a.into_iter().enumerate(){
+            if candidate.unique(minimum,margin)&&z[candidate.index].index==i&&z[candidate.index].unique(minimum,margin){
+                match_order.push((candidate.best,i,candidate.index));
+            }
+        }
+        b.charge(u64::try_from(match_order.len())?.saturating_mul(16*usize::BITS as u64),c)?;
+        match_order.sort_unstable_by(|a,b|b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        Ok(match_order.into_iter().take(maximum).map(|(_,i,j)|{
+            let left=x[i].xy;let right=y[j].xy;
+            Row{p:intrinsics[0].ray(left),q:intrinsics[1].ray(right),left,right}
+        }).collect())
+    })?;
+    b.reserve(u64::try_from(result.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<Row>())?)
+        .ok_or("E_LIMIT: actual selected original fitting correspondences")?)?;
+    Ok(result)
+}
+
 pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hashes:&[String;2],frame:&Value,
     ranges:[[f64;2];2],p:Numerics,settings:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Camera,Value)>{
     let params=&settings["stereoRelativePose"];
@@ -160,19 +273,28 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
         !(0. ..1.).contains(&min_sine)||min_sine==0.||gap<=0.||gap>p.reciprocal_metres{
         return Err("E_RANGE: signed relative-pose conditioning and geometric consistency bounds".into());
     }
-    let fit=evidence["fitting"].as_array().ok_or("E_EVIDENCE: fitting original correspondence partition")?;
+    let auto=evidence["automaticFitting"]==true;
+    if !evidence["automaticFitting"].is_null()&&!auto{
+        return Err("E_TYPE: explicitly select automatic original fitting or provide original anchors".into());
+    }
+    let fit=if auto{
+        if !evidence["fitting"].is_null()||params["automaticOriginalFeatures"].is_null(){
+            return Err("E_EVIDENCE: automatic original fit requires its signed bounds and no competing authored fit".into());
+        }
+        &[][..]
+    }else{evidence["fitting"].as_array().ok_or("E_EVIDENCE: fitting original correspondence partition")?.as_slice()};
     let held=evidence["heldout"].as_array().ok_or("E_EVIDENCE: held-out original correspondence partition")?;
     let maximum=cap(params,"maximumAnchorCount")?;
     let count=fit.len().checked_add(held.len()).filter(|n|*n<=maximum)
         .ok_or("E_LIMIT: admitted original epipolar correspondence extent")?;
-    if fit.len()<8||held.len()<4{return Err("E_EVIDENCE: disjoint fitting and withheld relative-pose correspondences".into());}
+    if (!auto&&fit.len()<8)||maximum.saturating_sub(held.len())<8||held.len()<4{return Err("E_EVIDENCE: disjoint fitting and withheld relative-pose correspondences".into());}
     let (camera,receipt)=b.with_live_scope(|b|->Result<(Camera,Value)>{
         b.reserve(u64::try_from(count)?.checked_mul(1024).and_then(|n|n.checked_add((p.width as u64).checked_mul(8)?))
             .ok_or("E_LIMIT: relative-pose retained anchors and independent stereo verifier")?)?;
         let mut rows=[Vec::new(),Vec::new()];
         let mut names=BTreeSet::new();
         let mut pixels=[BTreeSet::new(),BTreeSet::new()];
-        for (split,source) in [fit,held].into_iter().enumerate(){for row in source{
+        for (split,source) in [fit,held.as_slice()].into_iter().enumerate(){for row in source{
             b.charge(128,c)?;
             let label=row["id"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: exact original epipolar landmark identity")?;
             if !names.insert(label){return Err("E_EVIDENCE: relative-pose anchor recurs across original partitions".into());}
@@ -184,6 +306,11 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
             }
             rows[split].push(Row{p:left.ray(l),q:right.ray(r),left:l,right:r});
         }}
+        if auto{
+            rows[0]=image_anchors([seed.image,target],[left,right],&params["automaticOriginalFeatures"],p,
+                &rows[1],maximum-held.len(),b,c)?;
+            if rows[0].len()<8{return Err("E_UNACCEPTED: insufficient unique mutual original fitting correspondences".into());}
+        }
         let candidates=relative(&rows[0],sweeps,tol,rank,defect,b,c)?;
         let measure=|row:&Row,r:M3,t:V3|->Option<(f64,V3)>{
             let point=closest(row.p,row.q,r,t,min_sine,gap)?;
@@ -229,6 +356,7 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
         }
         Ok((camera,json!({"authority":"verified-relative-pose-from-two-original-images-and-independent-metric-baseline",
             "sourceSha256":hashes[1],"seedSourceSha256":hashes[0],"baselineMetres":baseline,"projection":projection,
+            "fittingAuthority":if auto{"bounded-mutual-original-image-features"}else{"signed-original-fit-anchors"},
             "fittingCount":rows[0].len(),"heldoutCount":rows[1].len(),"maximumFittingReprojectionPixels":fit_error,
             "maximumHeldOutReprojectionPixels":worst,"minimumHeldOutOriginalPatchAgreement":weakest,
             "heldOutUsedToFitCamera":false,"independentShapeDepthQualifiedByCalibration":false})))
@@ -241,6 +369,34 @@ pub(super) fn camera(evidence:&Value,seed:View<'_>,target:&image::RgbaImage,hash
 mod future_original_relative_pose{
     use super::*;
     use image::{Rgba,RgbaImage};
+    #[test]
+    fn original_feature_bank_excludes_heldout_and_keeps_contrast_distinct_pairing(){
+        let make=|offset:u32,bright:bool|RgbaImage::from_fn(160,160,|x,y|{
+            if x+offset>=160||x+offset<10||y<12{return Rgba([0,0,0,0]);}
+            let x=x+offset;
+            let block=100+x/20+19*(y/20);
+            let edge=(x%20).abs_diff(10).max((y%20).abs_diff(10));
+            let value=if edge<=3{((x.wrapping_mul(1731)^y.wrapping_mul(3913)^((x+3)*(y+5)*97))%113)as u8}else{0};
+            let v=if bright{11+value.saturating_mul(2)}else{value+((block%2)*3)as u8};
+            Rgba([v,v,v,255])
+        });
+        let l=make(0,false);let r=make(1,true);
+        let intrinsics=Intrinsics{fx:70.,fy:70.,skew:0.,cx:80.,cy:80.};
+        let p=Numerics{width:128,radius:2,texture:1.0e-5,correlation:0.95,margin:0.01,
+            reciprocal_pixels:0.4,reciprocal_metres:0.04,edge:0.5,depth_ratio:1.2,alpha:255,
+            slope_samples:1,slope_limit:0.,refinement:0};
+        let policy=json!({"tilePixels":20,"maximumFeaturesPerImage":120,"patchSampleStride":1,
+            "minimumPatchCorrelation":0.99,"minimumDistinctMatchMargin":0.02});
+        let held=Row{p:[0.,0.,1.],q:[0.,0.,1.],left:[70.,70.],right:[69.,70.]};
+        let rows=image_anchors([&l,&r],[intrinsics,intrinsics],&policy,p,&[held],18,
+            &mut Budget::new(1<<24,1<<30),&AtomicBool::new(false)).unwrap();
+        assert_eq!(rows.len(),18);
+        for row in rows{
+            assert_eq!(row.left,[row.right[0]+1.,row.right[1]]);
+            assert!((row.left[0]-70.).abs()>=6.||(row.left[1]-70.).abs()>=6.);
+        }
+    }
+
     #[test]
     fn exact_unregistered_right_camera_needs_independent_metric_gauge_and_original_holdout(){
         let (w,h)=(58u32,48u32);
@@ -267,10 +423,10 @@ mod future_original_relative_pose{
             "baselineAuthority":"independently-measured-original-camera-centres","baselineMetres":0.2,
             "leftIntrinsics":[30.,30.,0.,29.,24.],"rightIntrinsics":[30.,30.,0.,29.,24.],"fitting":fit,"heldout":held});
         let policy=json!({"minimumBaselineMetres":0.1,"stereoRelativePose":{"maximumAnchorCount":48,"eigenSweeps":128,
-            "eigenTolerance":1.e-13,"minimumRelativeRank":1.e-10,"maximumEssentialDefect":0.08,
+            "eigenTolerance":1.0e-13,"minimumRelativeRank":1.0e-10,"maximumEssentialDefect":0.08,
             "minimumTriangulationSine":0.02,"maximumBaselineMetres":0.5,"maximumReprojectionPixels":0.25,
             "maximumTriangulationGapMetres":0.03},"inverseDepthSamples":481,"patchRadiusPixels":2,
-            "minimumTextureVariance":1.e-4,"minimumCorrelation":0.97,"minimumDistinctCorrelationMargin":1.e-6,
+            "minimumTextureVariance":1.0e-4,"minimumCorrelation":0.97,"minimumDistinctCorrelationMargin":1.0e-6,
             "maximumReciprocalPixels":0.3,"maximumReciprocalMetres":0.04,"maximumSurfaceEdgeMetres":0.4,
             "maximumNeighbourDepthRatio":1.05,"minimumAlpha":255});
         let p=Numerics::new(&policy).unwrap();let cancel=AtomicBool::new(false);

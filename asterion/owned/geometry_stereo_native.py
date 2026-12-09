@@ -84,7 +84,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
         counts={"maximumAnchorCount","eigenSweeps"}
         numbers={"eigenTolerance","minimumRelativeRank","maximumEssentialDefect","minimumTriangulationSine",
                  "maximumBaselineMetres","maximumReprojectionPixels","maximumTriangulationGapMetres"}
-        if (not isinstance(opt,dict) or set(opt)!=counts|numbers
+        if (not isinstance(opt,dict) or not counts|numbers<=set(opt)<=counts|numbers|{"automaticOriginalFeatures"}
                 or any(type(opt[k]) is not int or opt[k]<=0 for k in counts)
                 or any(type(opt[k]) not in (int,float) or not math.isfinite(opt[k]) or opt[k]<=0 for k in numbers)
                 or opt["maximumAnchorCount"]<12 or opt["eigenSweeps"]>256
@@ -94,6 +94,15 @@ def stereo_enrollment(value, max_source_bytes, surface):
                 or opt["maximumReprojectionPixels"]>p["maximumReciprocalPixels"]
                 or opt["maximumTriangulationGapMetres"]>p["maximumReciprocalMetres"]):
             raise OwnedFault("invalid_stereo_enrollment","Original relative pose needs independent metric scale and bounded disjoint correspondence fit")
+        if "automaticOriginalFeatures" in opt:
+            f=opt["automaticOriginalFeatures"]
+            integral={"tilePixels":(5,128),"patchSampleStride":(1,4),"maximumFeaturesPerImage":(12,1024)}
+            floats={"minimumPatchCorrelation","minimumDistinctMatchMargin"}
+            if (not isinstance(f,dict) or set(f)!=set(integral)|floats
+                    or any(type(f[k]) is not int or not a<=f[k]<=z for k,(a,z) in integral.items())
+                    or any(type(f[k]) not in (int,float) or not math.isfinite(f[k]) for k in floats)
+                    or not .7<=f["minimumPatchCorrelation"]<=1 or not 0<f["minimumDistinctMatchMargin"]<1):
+                raise OwnedFault("invalid_stereo_enrollment","Automatic stereo matching needs bounded original pixel feature grants")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
