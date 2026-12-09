@@ -183,6 +183,13 @@ def test_d05_real_character_body_cloth_and_two_motion_files_keep_one_coupled_nat
         for first,end,old,new,row in zip(keys[:-1],keys[1:],states[:-1],states[1:],solved["frames"],strict=True):
             report=row["continuousVerification"]
             assert report["state"]=="proved" and report["geometry"]["coverageComplete"] is True
+            mixed=row["integration"]["viscousMetric"]
+            assert mixed["artificialMassAdded"] is False
+            assert mixed["physicalInertialMassKg"][extension]==0.
+            assert mixed["physicalViscousDragKgPerSecond"][extension]>0.
+            balance=row["integration"]["independentViscousContinuousBalance"]
+            assert balance["wholeIntervalCovered"] is True
+            assert any(item["coordinate"]==extension and item["completePartition"] for item in balance["actualCoordinateReports"])
             stroke=[]
             for vertices in parts:
                 columns=[controls(expr,old["coordinates"],old["velocity"],new["coordinates"],new["velocity"],end-first)
@@ -221,6 +228,6 @@ def test_d05_real_character_body_cloth_and_two_motion_files_keep_one_coupled_nat
         assert [{key:row[key] for key in ("namespace","revision")} for row in adversarial_sources[:2]] == [
             {key:row[key] for key in ("namespace","revision")} for row in pins]
         assert adversarial_sources[2]["namespace"] not in {row["namespace"] for row in pins}
-        with pytest.raises(Exception,match="(?i)(contradictory.*contact|hard.*constraint.*inconsistent|conflicting.*root)"):
+        with pytest.raises(Exception,match="(?i)(contradictory.*contact|hard.*constraint.*inconsistent|conflicting.*root|clipped hard assignments.*cannot share native coordinate)"):
             session.request({"method":"nativeInvoke","operation":case["productionOperation"],"inputs":adversarial["inputs"],
                 "seed":case["seed"],"budget":case["budget"]})

@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote checkpoint before the current mixed dynamics batch:
-`30a4c6cf90942f98e2f4cc34335652bb2aa22f7e`.
+WP04 remains source-open. Latest verified remote checkpoint before the current mixed continuous-balance batch:
+`b8bb00d3ad444dfc93945a0329f3b9536fb938a4`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -5426,3 +5426,16 @@ force-iteration recovery can use that path. The profile does not
 fabricate inertial impacts on massless coordinates or claim
 continuous force-balance certification. Analytic discrete and genuine
 stage restart/tamper future fixtures were authored, not run.
+
+
+An optional independent mixed-dynamics observer now bounds the
+actual retained continuous force equation on explicitly enrolled
+coordinates. It evaluates real Hermite velocities/accelerations and
+original source force/gradient terms over each complete directed
+interval. Its scope is coordinates independently proved free of
+unobserved generalized reaction, either decoupled from all active
+constraint gradients or separated by a strictly open unilateral
+gap. A converged endpoint no longer passes this profile when an
+opening velocity makes the actual continuous trajectory wrong.
+General continuously loaded mixed contact and integration error
+certification remain separate source work.

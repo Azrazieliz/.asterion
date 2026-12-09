@@ -412,6 +412,14 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
             current_velocity:&selected.velocity,dt,cubic:true};
         law.verify(program,&path,b,c)?
     }else{Value::Null};
+    let viscous_continuous=if let Some(row)=&viscous{
+        if verify_continuous{
+            let path=super::continuous::Path{previous:&previous,previous_velocity:&old_velocity,current:&selected.coordinates,
+                current_velocity:&selected.velocity,dt,cubic:inputs["trajectory"]["interpolation"]=="cubic-hermite"};
+            row.observe_continuous(inputs,program,&path,b,c)?
+        }else{Value::Null}
+    }else{Value::Null};
+    let mixed_continuous_converged=viscous_continuous.is_null()||viscous_continuous["wholeIntervalCovered"]==true;
     let source_clock=inputs.get("clock").map(|value|super::copy(value,b,c)).transpose()?;
     let observations=if verify_continuous{super::observation::step(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}else{Value::Null};
     let residuals=constraints.iter().zip(&selected.residuals).enumerate().map(|(index,(constraint,residual))|json!({"id":constraint.id,"value":residual.value,"compliantResidual":residual.compliant,"scaledResidual":residual.scaled,"multiplier":selected.multipliers[index],"geometricallySatisfied":residual.satisfied,
@@ -419,7 +427,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
             "basisScope":if super::friction::uses_incremental_transport(&constraint.source["friction"]){
                 "actual-world-anchor-increment-projected-into-prescribed-end-tangent"}else{"actual-corrected-state"}}))})).collect::<Vec<_>>();
     let mut result=json!({"state":{"coordinates":selected.coordinates,"velocity":selected.velocity,"multipliers":selected.multipliers,"frictionMultipliers":selected.friction},"coordinateUnits":units,
-        "converged":selected.converged&&force_converged&&continuous_converged,"residuals":residuals,"trace":selected.trace.iter().enumerate().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledResidual":maximum})).collect::<Vec<_>>(),
+        "converged":selected.converged&&force_converged&&continuous_converged&&mixed_continuous_converged,"residuals":residuals,"trace":selected.trace.iter().enumerate().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledResidual":maximum})).collect::<Vec<_>>(),
         "constraintVelocityChange":selected.velocity_change,"constraintGeneralizedImpulse":selected.impulses,
         "forceVerification":{"state":if force_converged{"converged"}else{"unresolved"},"evaluatedForces":evaluated_forces,"discreteBalanceResidual":force_residual,"maximumScaledResidual":force_maximum,"maximumScaledStateChange":state_maximum,
             "trace":force_trace.iter().map(|(iteration,force,state)|json!({"iteration":iteration,"maximumScaledForceResidual":force,"maximumScaledStateChange":state})).collect::<Vec<_>>(),"time":time,"residualScale":force_scale,"integrationTruncationErrorBounded":false},
@@ -427,7 +435,10 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
          "integration":{"method":if viscous.is_some(){"mixed-inertial-and-overdamped-implicit-step-with-directed-balance"}else if !affine_observation.is_null(){"actual-affine-time-force-cubic-drift-with-directed-independent-balance"}else if ballistic{"exact-constant-force-ballistic-drift-and-sparse-position-projection"}else{"same-state-force-and-sparse-compliant-position-projection"},"dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
              "observations":observations,"initialContactImpact":initial_impact,"affineTimeForceObservation":affine_observation,
             "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}});
-    if let Some(viscous)=&viscous{result["integration"]["viscousMetric"]=viscous.receipt();}
+    if let Some(viscous)=&viscous{
+        result["integration"]["viscousMetric"]=viscous.receipt();
+        if !viscous_continuous.is_null(){result["integration"]["independentViscousContinuousBalance"]=viscous_continuous;}
+    }
     if staged.is_some(){b.reserve(4096)?;Ok(json!({"state":"completed","frontier":null,"solution":result}))}else{Ok(result)}
 }
 
