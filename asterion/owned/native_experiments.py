@@ -570,7 +570,7 @@ class NativeExperimentSession:
             if scope is not None:
                 from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
                 from .wp04_d23_seed_observation import D23_SCOPE,admit_precreator_host
-                from .wp04_d15_candidate import D15_CLEAN_SCOPE
+                from .wp04_d15_candidate import D15_CLEAN_SCOPE,admit_d15_acquisition
                 from .wp04_k01_measured_reuse import EXECUTION_SCOPE as K01_REUSE_SCOPE,admit_measured_k01_reuse
                 from .wp04_g02_retained_character import EXECUTION_SCOPE as G02_RETAINED_SCOPE,admit_retained_character_reuse
                 if scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
@@ -580,16 +580,7 @@ class NativeExperimentSession:
                     execution_scope={"schema":scope,**admit_precreator_host(self.files,self.options,self.paths,fixed,self.budget,
                                                                        maximum_seed_bytes=self.grant.read_bytes)}
                 elif scope==D15_CLEAN_SCOPE:
-                    if (self.primary!="motion" or set(self.files)!=set(fixed) or set(fixed)!={"original","creator","motion","receiver"}
-                            or self.files["motion"].profile!="K06" or self.files["creator"].profile!="E09"
-                            or self.files["receiver"].profile=="E09"
-                            or len({f.namespace for f in self.files.values()})!=4
-                            or len(set(self.paths.values()))!=4
-                            or any(f.allowed_effects or f.operation_capabilities or any(self.options[role].get(key)
-                                for key in ("dependencies","edit","construct","publication","signingKeyFile","taskRuntime"))
-                                for role,f in self.files.items())):
-                        fail("invalid_experiment", "D15 exact Creator replay and clean receiving files may not grant package mounts, training or mutation")
-                    execution_scope={"schema":scope,"immutableFileRoles":sorted(self.files)}
+                    execution_scope=admit_d15_acquisition(self,fixed,experiment)
                 elif scope==K01_REUSE_SCOPE:
                     execution_scope=admit_measured_k01_reuse(self,fixed)
                 elif scope==G02_RETAINED_SCOPE:

@@ -229,3 +229,50 @@ def observe_independent_receiver_state(step,pointer,identity,receiver,budget):
             verify.update(prefix)
         if identity!={"kind":"supplied-native-state","digest":verify.hexdigest()}:
             _fail("D15 actual receiving solver substituted the signed measured receiver state")
+
+
+def validate_d15_attachment(attachment):
+    if (not isinstance(attachment,dict) or set(attachment)!={"method","namespace","revision","manifestChunk","policy"}
+            or attachment["method"]!="clipAttach" or not all(_sha(attachment[k]) for k in ("revision","manifestChunk"))
+            or not isinstance(attachment["namespace"],str) or not attachment["namespace"]
+            or not isinstance(attachment["policy"],dict) or not attachment["policy"].get("activeLease")):
+        _fail("D15 normal E09 acquisition must use the one exact original owner's actual readonly signed lease")
+    return attachment
+
+
+def admit_d15_acquisition(runner,fixed,experiment):
+    files,options=runner.files,runner.options
+    if (runner.primary!="motion" or set(files)!=set(fixed)
+            or set(fixed)!={"original","acquisition-original","creator","motion","receiver"}
+            or files["motion"].profile!="K06" or files["creator"].profile!="E09"
+            or any(f.profile=="E09" for role,f in files.items() if role!="creator")
+            or len({f.namespace for f in files.values()})!=5 or len(set(runner.paths.values()))!=5):
+        _fail("D15 requires separate immutable original acquisition, untouched original evidence, Creator and receiving files")
+    for role,file in files.items():
+        runner.budget.charge(work=64)
+        supplied=options[role]
+        grants=frozenset({"clipAttach"}) if role=="creator" else frozenset()
+        if (file.operation_capabilities or file.allowed_effects!=grants
+                or any(supplied.get(key) for key in ("construct","publication","signingKeyFile","taskRuntime"))
+                or bool(supplied.get("edit"))!=(role=="creator")
+                or (role!="creator" and supplied.get("dependencies"))):
+            _fail("D15 only permits a disposable Creator clip attachment; other packages cannot mount dependencies",role=role)
+    mounted=options["creator"].get("dependencies")
+    acquisition=files["acquisition-original"]
+    if (not isinstance(mounted,list) or len(mounted)!=1 or not isinstance(mounted[0],dict)
+            or set(mounted[0])!={"path","revision"} or not isinstance(mounted[0]["path"],str)
+            or Path(mounted[0]["path"]).resolve(strict=True)!=runner.paths["acquisition-original"]
+            or mounted[0]["revision"]!=acquisition.revision):
+        _fail("D15 Creator may mount only the precise acquisition original package, never the untouched acceptance originals")
+    attached=[row for row in experiment["steps"] if row.get("id")=="d15-attach-acquisition"]
+    if len(attached)!=1 or attached[0].get("kind")!="request" or attached[0].get("file")!="creator":
+        _fail("D15 exact acquisition lease is absent or not scoped to the Creator")
+    attachment=validate_d15_attachment(attached[0].get("request"))
+    closure=runner.closure_observation("acquisition-original",include_manifest_profiles=True)
+    if (any(k["profile"]=="E09" or k.get("namespace")==files["original"].namespace for k in closure["requiredManifestProfiles"])
+            or (attachment["namespace"],attachment["revision"],attachment["manifestChunk"])!=(
+                acquisition.namespace,acquisition.revision,closure["signedManifestChunk"])):
+        _fail("D15 acquired originals' actual signed closure or attachment would expose the untouched acceptance package")
+    return {"schema":D15_CLEAN_SCOPE,"immutableFileRoles":sorted(files),
+            "acquisitionOriginalNamespace":acquisition.namespace,"acquisitionOriginalRevision":acquisition.revision,
+            "acquisitionOriginalManifest":closure["signedManifestChunk"]}

@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from copy import deepcopy
+import shutil
 from dataclasses import replace
 
 import pytest
@@ -16,7 +18,7 @@ from asterion.owned.native_backend import SessionBackend
 from asterion.owned.native_experiments import ExperimentFile,ExperimentGrant,NativeExperimentSession
 from asterion.owned.package import OwnedNeutralMaterializer
 from asterion.owned.portable_creator import NativeConstructionProvider
-from asterion.owned.wp04_d15_candidate import prepare_d15_candidate
+from asterion.owned.wp04_d15_candidate import prepare_d15_candidate,validate_d15_attachment
 from asterion.owned.wp04_spatial_qualification import (
     compile_spatial_qualification,seal_spatial_task,spatial_measurement_input,
 )
@@ -29,7 +31,7 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
         raise OwnedFault("unacquired_acceptance_case","D15 needs the actual enrolled stereo, K06 constructor and E09 file")
     case=json.loads(Path(config).read_text(encoding="utf-8"))
     grants=frozenset(case.get("phaseGrants",()))
-    if (case.get("schema")!="asterion.wp04.d15-portable-candidate/1" or not
+    if (case.get("schema")!="asterion.wp04.d15-portable-candidate/2" or not
             {"product_execution","independent_evaluation","private_fixture_construction"}<=grants):
         raise OwnedFault("execution_not_authorized","D15 actual private signed candidate preparation is a later qualification operation")
     library=NativeLibrary(case["nativeLibrary"])
@@ -37,14 +39,36 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
     creator=case["creator"]
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-d15-") as directory:
         scratch=Path(directory)
-        with library.open(creator["path"],**{**creator["opening"],"revision":creator["revision"]}) as session:
+        replay=case["replayFiles"]
+        assert set(replay)=={"creator","acquisition-original","original","receiver"}
+        originals=replay["acquisition-original"]
+        withheld=replay["original"]
+        source_file=Path(originals["path"]).resolve(strict=True)
+        assert source_file!=Path(withheld["path"]).resolve(strict=True)
+        attachment=validate_d15_attachment(case["trial"]["d15_attachment"])
+        assert (attachment["namespace"],attachment["revision"])==(originals["namespace"],originals["revision"])
+        acquisition=[{"path":str(source_file),"revision":originals["revision"]}]
+        creator_copy=scratch/"creator-private.asterion"
+        shutil.copyfile(creator["path"],creator_copy)
+        opening={**creator["opening"],"revision":creator["revision"],"dependencies":acquisition}
+        assert opening.get("edit") is True
+        with library.open(creator_copy,**opening) as session:
             backend=SessionBackend(session,expected_namespace=creator["namespace"],expected_revision=creator["revision"])
             context=NativeContext(backend,{creator["namespace"]:creator["revision"]},(),(),grants,budget)
+            attached=backend._request(attachment,budget)
+            leases={key:attached[key] for key in ("lease","lease_epoch","generation")}
+            fitted_sources=deepcopy(case["fitSourceRecords"])
+            fit_hashes=set(case["fitCaptureDigests"]+case["selectionCaptureDigests"])
+            assert {row["sha256"] for row in fitted_sources}==fit_hashes and len(fitted_sources)==4
+            for row in fitted_sources:
+                handle=row["native"]["nativeResource"]["source"]
+                assert (handle["namespace"],handle["revision"])==(originals["namespace"],originals["revision"])
+                handle.update(leases)
             item=WorkItem(**case["workItem"])
             provider=NativeConstructionProvider("K06",creator["fileOperation"],None,scratch/"copied",
                 maximum_chunk_bytes=case["maximumChunkBytes"],authority=case["creatorAuthority"],
                 acquired_assets=case.get("acquiredAssets"),acquired_graphs=case.get("acquiredGraphs"),
-                reconstruction_operation=creator["fitOperation"],source_records=case["fitSourceRecords"])
+                reconstruction_operation=creator["fitOperation"],source_records=fitted_sources)
             publication={**case["privatePublication"],"namespace":item.authority,
                          "path":str(scratch/"not-published.asterion"),"stagingPath":str(scratch/"candidate.asterion")}
             materializer=OwnedNeutralMaterializer(library,publication,None,budget=budget)
@@ -58,13 +82,15 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
         assert prepared.experiment_file.allowed_effects==frozenset()
         assert not (scratch/"not-published.asterion").exists()
 
-        # The replay host gets only the exact three additional readonly roles.
-        # The Creator used to construct the signed candidate has closed above.
-        replay=case["replayFiles"]
-        assert set(replay)=={"creator","original","receiver"}
+        # The original fitting session closed above; the independent replay
+        # starts from a separate disposable exact E09 copy and same source lease.
         assert (replay["creator"]["namespace"], replay["creator"]["revision"])==(creator["namespace"],creator["revision"])
         files={role:ExperimentFile(Path(row["path"]),row["namespace"],row["revision"],row["profile"],row["opening"])
-               for role,row in replay.items()}
+               for role,row in replay.items() if role!="creator"}
+        creator_replay=scratch/"creator-replay.asterion"
+        shutil.copyfile(replay["creator"]["path"],creator_replay)
+        files["creator"]=ExperimentFile(creator_replay,creator["namespace"],creator["revision"],"E09",{**replay["creator"]["opening"],
+            "dependencies":acquisition},writable_root=scratch,allowed_effects=frozenset({"clipAttach"}))
         files["motion"]=prepared.experiment_file
         trial_grant=ExperimentGrant(**case["experimentGrant"])
         evaluator=case["instrumentFile"]
@@ -100,5 +126,12 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
                 "dependencies":[{"path":str(files["creator"].path),"revision":files["creator"].revision}]})}
             with NativeExperimentSession(library,contaminated,primary="motion",grant=trial_grant,
                                          phase_grants=grants,budget=budget) as runner:
-                with pytest.raises(OwnedFault,match="package mounts"):
+                with pytest.raises(OwnedFault,match="cannot mount dependencies"):
+                    runner.run(experiment)
+
+            wrong={**files,"creator":replace(files["creator"],options={**files["creator"].options,
+                "dependencies":[{"path":withheld["path"],"revision":withheld["revision"]}]})}
+            with NativeExperimentSession(library,wrong,primary="motion",grant=trial_grant,
+                                         phase_grants=grants,budget=budget) as runner:
+                with pytest.raises(OwnedFault,match="never the untouched acceptance originals"):
                     runner.run(experiment)

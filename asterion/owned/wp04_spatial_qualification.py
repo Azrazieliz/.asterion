@@ -158,7 +158,7 @@ def _d15(truth):
 
 def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equation_tolerances,
                                   owner_policy,max_input_bytes,maximum_elements=4096,maximum_checks=64,
-                                  prepared_motion=None,d09_attachment=None):
+                                  prepared_motion=None,d09_attachment=None,d15_attachment=None):
     if (fixture not in SCHEMAS or not isinstance(truth,dict)
             or set(truth)&{"worked","wp04SpatialAdmission","wp04PreparedD15Motion","wp04D15ReceiverStatePointer"}):
         _fail("Only real D09/D15 scoped G06 instruments are supported")
@@ -170,7 +170,7 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         motion=validate_d15_enrollment(prepared_motion.enrollment)
         if (prepared_motion.experiment_file.namespace,prepared_motion.experiment_file.revision)!=(motion["namespace"],motion["revision"]):
             _fail("D15 staged role differs from the frozen signed private K06 revision")
-    request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers,admitted_motion=motion,d09_attachment=d09_attachment)
+    request=bind_worked_request(fixture,stages=stages,exports=exports,readers=readers,admitted_motion=motion,d09_attachment=d09_attachment,d15_attachment=d15_attachment)
     request["wp04Qualification"]=SCHEMAS[fixture]
     admitted,groups=_d09(truth,readers) if fixture=="D09" else _d15(truth)
     receiving_state_pointer=None
@@ -214,8 +214,9 @@ def compile_spatial_qualification(fixture,*,stages,exports,readers,truth,equatio
         # Native stage inputs may refer to other native reconstruction steps,
         # but every source edge feeding this stage is checked transitively by
         # walking all its authored requests before allowing qualification.
-        involved={x for row in stages["reconstruct-motion"] for x in origins(row["request"]) if x.startswith("evidence")}
-        if involved!=fit_steps|selection_steps:
+        dependencies={x for row in stages["reconstruct-motion"] for x in origins(row["request"])}
+        involved={x for x in dependencies if x.startswith("evidence")}
+        if involved!=fit_steps|selection_steps or "d15-attach-acquisition" not in dependencies:
             _fail("D15 native E09 replay cannot see any independent withheld stereo source")
         admitted.update(candidateManifest=motion["manifestChunk"],fitEnvelope=motion["fitEnvelopeDigest"])
         groups[0][0].extend((_assert("/actualPreparedMotion/actualCandidateManifest","equal",truth="candidateManifest"),

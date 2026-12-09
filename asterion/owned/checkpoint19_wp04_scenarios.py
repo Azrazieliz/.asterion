@@ -179,7 +179,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -266,15 +266,33 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         steps.append({"id":"d19-signed-replacement","kind":"d19SignedReplacement","file":"animation",
                       "operation":replacement_export})
     if admitted_motion is not None:
-        from .wp04_d15_candidate import D15_CLEAN_SCOPE,validate_d15_enrollment
+        from .wp04_d15_candidate import D15_CLEAN_SCOPE,validate_d15_enrollment,validate_d15_attachment
         if fixture!="D15":
             fail("A signed prepared Motion can bind only its worked D15 producer/receiver trial")
         validate_d15_enrollment(admitted_motion)
+        validate_d15_attachment(d15_attachment)
+        fixed.add("acquisition-original")
+        evidence_steps={("evidence" if index==len(stages["evidence"])-1 else "evidence:"+str(index))
+                        for index in range(len(stages["evidence"]))}
+        acquisition_steps=set()
+        reconstruction_steps={("reconstruct-motion" if index==len(stages["reconstruct-motion"])-1 else "reconstruct-motion:"+str(index))
+                              for index in range(len(stages["reconstruct-motion"]))}
+        for row in stages["reconstruct-motion"]:
+            acquisition_steps.update(_references(row["request"],evidence_steps|reconstruction_steps|{"d15-attach-acquisition"})&evidence_steps)
+        if len(evidence_steps)!=6 or len(acquisition_steps)!=4:
+            fail("D15 source split requires exactly four admitted acquisition originals and two wholly held-out originals")
         steps.append({"id":"d15-prepared-motion","kind":"closure","file":"motion","includeReplay":False})
+    elif d15_attachment is not None:
+        fail("D15 acquisition may not be attached without the exact new signed K06")
     if d05_attachments is not None:
         if fixture!="D05" or not isinstance(d05_attachments,dict) or set(d05_attachments)!={"character","breathing","wind","conflicting"}:
             fail("D05 exact signed clip attachments belong only to its normal native scenario")
     for stage, role, methods, dependencies in recipe:
+        if admitted_motion is not None and stage=="reconstruct-motion":
+            identity="d15-attach-acquisition"
+            steps.append({"id":identity,"kind":"request","file":"creator","request":deepcopy(d15_attachment)})
+            available.add(identity)
+            origin[identity]=identity
         if d09_attachment is not None and stage=="reconstruct":
             identity="d09-attach-depth"
             steps.append({"id":identity,"kind":"request","file":role,"request":deepcopy(d09_attachment)})
@@ -395,7 +413,12 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             if admitted_motion is not None and stage in {"sample-motion","receiver","retarget-motion"}:
                 if not {origin[name] for name in refs}<={"sample-motion","receiver","retarget-motion"}:
                     fail("D15 receiving requests cannot use E09 fit or original session outputs as runtime inputs",stage=stage)
-            step = {"id": identity, "file": role, "kind": "request", **deepcopy(row)}
+            step_role=role
+            if admitted_motion is not None and stage=="evidence":
+                if request.get("method")!="nativeResourceRead":
+                    fail("D15 independent evidence must use actual original byte reads")
+                step_role="acquisition-original" if identity in acquisition_steps else "original"
+            step = {"id": identity, "file": step_role, "kind": "request", **deepcopy(row)}
             if d24_native is not None:
                 if stage in d24_native["tasks"]:
                     step.update(kind="d24Task",controller=deepcopy(d24_native["tasks"][stage]))
@@ -462,7 +485,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
+                        replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -474,6 +497,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["replacement_export"]=replacement_export
     if admitted_motion is not None:
         binding["admitted_motion"]=deepcopy(admitted_motion)
+    if d15_attachment is not None:
+        binding["d15_attachment"]=deepcopy(d15_attachment)
     if d05_attachments is not None:
         binding["d05_attachments"]=deepcopy(d05_attachments)
     if d01_attachment is not None:
@@ -506,7 +531,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
