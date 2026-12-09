@@ -192,7 +192,18 @@ class NativeConstructionProvider:
             provenance=row.get("provenance") or {}
             if withheld.intersection([row["root"],row["sha256"],*provenance.get("sources",())]):
                 raise OwnedFault("evidence_leakage","Withheld original reconstruction evidence reached the E09 producer inputs")
-            actual.append({"root":row["root"], "sha256":row["sha256"], "native":row["native"], "provenance":row.get("provenance"), "uncertainty":row.get("uncertainty", [])})
+            original_extent={}
+            if self.derivative=="K06" and self.reconstruction_operation is not None:
+                original=row["native"].get("nativeResource") if isinstance(row["native"],dict) else None
+                if original is not None:
+                    descriptor=original.get("descriptor") if isinstance(original,dict) else None
+                    extent=row.get("bytes")
+                    if (not isinstance(descriptor,dict) or type(extent) is not int or extent<=0
+                            or descriptor.get("size")!=extent or descriptor.get("sha256")!=row["sha256"]):
+                        raise OwnedFault("stale_receipt","Ordinary Motion source must preserve its actual authorized original size and descriptor")
+                    original_extent={"bytes":extent}
+            actual.append({"root":row["root"], "sha256":row["sha256"], "native":row["native"], "provenance":row.get("provenance"), "uncertainty":row.get("uncertainty", []),
+                           **original_extent})
         source_pin={"method":"nativeInvoke","namespace":context.backend.namespace,"revision":context.backend.revision}
         inputs={"evidence":actual,"objective":objective,"seed":item.seed,"revision":context.backend.revision}
         reconstruction=None
