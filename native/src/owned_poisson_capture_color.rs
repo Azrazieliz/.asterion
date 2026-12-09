@@ -198,12 +198,13 @@ pub(crate) fn apply(asset:&Value,reconstruction:&Value,sources:&Value,policy:&Va
             diagnostics.push(json!({"component":&name,"authority":"captured-linear-radiance-not-intrinsic-reflectance",
                 "initialFitObservedVertexIndices":observed_vertices,"initialFitUnobservedVertexCount":colors.len()-observed_vertices.len(),
                 "unknownDisplayColor":[0.5,0.5,0.5,1.], "heldoutViews":checks,
+                "displayLaw":"unlit-captured-linear-radiance-not-relightable-material",
                 "fitMethod":"box-constrained-barycentric-original-view-least-squares","fitIterations":fit_iterations,"fitConverged":fit_converged,"heldoutUsedForFit":false,
                 "originalFitSha256":captures.iter().filter(|v|!v.heldout).map(|v|v.digest).collect::<Vec<_>>(),
                 "empiricalAcceptance":"pending"}));
             mesh["colors"]=json!(colors);
             attachments.push((mesh["id"].clone(),json!({"id":format!("captured-appearance:{name}"),"base_color":[1.,1.,1.,1.],
-                "metallic":0.,"roughness":1.})));
+                "unlit":true,"metallic":0.,"roughness":1.})));
         }
         for (name,material) in attachments{
             let materials=result["materials"].as_array_mut().ok_or("E_TYPE: calibrated native appearance material catalogue")?;
@@ -240,6 +241,11 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         // has identical COLOR_0 and that each face keeps its intended material.
         if document_nodes.iter().filter(|node|node["mesh"].as_u64()==Some(i as u64)&& &node["name"]==name).count()!=1{
             return Err("E_EXPORT: captured appearance escaped its exact original editable component".into());
+        }
+        let material=count(&part["material"])?;
+        if asset["materials"][material]["unlit"]==true&&
+            !decoded["document"]["materials"][material]["extensions"]["KHR_materials_unlit"].is_object(){
+            return Err("E_EXPORT: captured radiance was given a false relightable material on conventional reopen".into());
         }
         let source=array(&component["colors"])?;let actual=array(&part["colors"]["0"])?;
         if source.len()!=actual.len(){return Err("E_EXPORT: captured appearance vertex count changed".into());}
@@ -289,7 +295,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert!((real(&proof["heldoutViews"][0]["maximumAbsoluteChannelResidual"])?-0.7).abs()<1e-12);
         assert_eq!(proof["heldoutUsedForFit"],false);
         let recovered=field.iter().map(|row|vector::<4>(row).map(|p|p.map(|v|f64::from(v as f32)))).collect::<Result<Vec<_>>>()?;
-        let mut reopened=json!({"document":{"extras":got["asset"]["extras"]},"nodes":[{"mesh":0,"name":"sheet"}],
+        let mut reopened=json!({"document":{"extras":got["asset"]["extras"],"materials":[{},{"extensions":{"KHR_materials_unlit":{}}}]},"nodes":[{"mesh":0,"name":"sheet"}],
             "parts":[{"mesh":0,"material":1,"colors":{"0":recovered}}]});
         assert!(verify_reopened(&got["asset"],&reopened,&mut b,&c)?.is_some());
         reopened["parts"][0]["colors"]["0"][1][0]=json!(0.7);
