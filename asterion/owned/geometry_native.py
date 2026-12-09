@@ -27,8 +27,9 @@ def surface_program(namespace,plan,operations):
     enabled=plan["solid_reconstruction"].get("requireExplicitDepthPartition") and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None
     stereo="produce/calibrated-stereo/"+plan["operation"].rsplit("/",1)[-1] if plan.get("stereo_reconstruction_enabled") else None
     inherited="produce/from-character/"+plan["operation"].rsplit("/",1)[-1]
+    assembly="produce/axis-assembly/"+plan["operation"].rsplit("/",1)[-1]
     functions.update(edit_source_functions(namespace,plan["operation"],staged_depth=staged if enabled else None,stereo=stereo,
-        character=inherited))
+        character=inherited,assembly=assembly))
     acquisition=reference_policy(plan["reference_acquisition"])
     bundle_policy=acquisition.get("bundle_adjustment")
     if bundle_policy is not None:

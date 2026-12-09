@@ -708,6 +708,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-editable-depth-task":
         from .geometry_depth_task_native import measured_depth_task_program
         return measured_depth_task_program(namespace,plan,operations)
+    if plan.get("kind") == "native-editable-axis-assembly":
+        from .geometry_axis_assembly_native import axis_assembly_program
+        return axis_assembly_program(namespace,plan,operations)
     if plan.get("kind") == "native-editable-character-surface":
         from .geometry_character_native import inherited_character_geometry_program
         return inherited_character_geometry_program(namespace,plan,operations)

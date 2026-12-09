@@ -10,6 +10,7 @@ use sha2::{Digest,Sha256};
 #[path="native_assignment.rs"]pub(crate) mod assignment;
 #[path="native_affine.rs"]mod affine;
 #[path="native_surface_fit.rs"]mod surface_fit;
+#[path="owned_axis_assembly.rs"]mod axis_assembly;
 #[path="native_camera_fit.rs"]mod camera_fit;
 #[path="native_grammar.rs"]mod grammar;
 #[path="native_acoustic_fit.rs"]mod acoustic_fit;
@@ -215,7 +216,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.assemble-attached-material"|"geometry.prepare-surface"|"geometry.prepare-retained-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.reconstruct-solid"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.recover-depth-color"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.assemble-attached-material"|"geometry.prepare-surface"|"geometry.prepare-retained-surface"|"geometry.construct-axis-assembly"|"geometry.verify-export"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.reconstruct-solid"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.recover-depth-color"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -1020,6 +1021,15 @@ impl Machine<'_,'_,'_>{
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: measured hinge live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=crate::owned_skin::bind_radial_hinges(&asset,&rig,&surface,&surface_policy,&rig_policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.construct-axis-assembly"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact editable assembly memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=axis_assembly::construct(&request,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
             "geometry.prepare-retained-surface"=>{

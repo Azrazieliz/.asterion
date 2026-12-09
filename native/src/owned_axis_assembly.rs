@@ -1,0 +1,210 @@
+//! Typed metric parts and actual revolved profiles for editable E03 assemblies.
+//! Their production closure can be invoked without a learned proposal; the
+//! independent surface/radial/GLB observations consume the real triangles.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
+
+type V3=[f64;3];
+fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite metric part input".into())}
+fn positive(v:&Value)->Result<f64>{number(v).and_then(|n|if n>0.{Ok(n)}else{Err("E_RANGE: positive part extent".into())})}
+fn vector(v:&Value)->Result<V3>{let row=v.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: exact metric part frame vector")?;
+    Ok([number(&row[0])?,number(&row[1])?,number(&row[2])?])}
+fn cap(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().filter(|n|*n>0).ok_or("E_LIMIT: explicit metric assembly grant")?)?)}
+fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}
+fn sub(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]-b[i])}
+fn scale(a:V3,s:f64)->V3{a.map(|u|s*u)}
+fn dot(a:V3,b:V3)->f64{(0..3).map(|i|a[i]*b[i]).sum()}
+fn cross(a:V3,b:V3)->V3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn length(a:V3)->f64{a[0].hypot(a[1]).hypot(a[2])}
+fn unit(v:V3)->Result<V3>{let n=length(v);if n<=0.||!n.is_finite(){return Err("E_GEOMETRY: nonsingular metric part frame normal".into());}Ok(scale(v,1./n))}
+struct Frame{origin:V3,u:V3,v:V3,axis:V3}
+impl Frame{
+    fn apply(&self,p:V3)->V3{add(self.origin,add(scale(self.u,p[0]),add(scale(self.v,p[1]),scale(self.axis,p[2]))))}
+}
+struct MetricPart{vertices:Vec<V3>,faces:Vec<([usize;3],&'static str)>}
+fn quad(part:&mut MetricPart,a:usize,z:usize,q:usize,w:usize,label:&'static str){
+    part.faces.push(([a,z,q],label));
+    part.faces.push(([a,q,w],label));
+}
+fn cuboid(dimensions:V3,center:V3)->Result<MetricPart>{
+    if dimensions.into_iter().any(|d|d<=0.){return Err("E_RANGE: positive authored rectangular section".into());}
+    let mut part=MetricPart{vertices:Vec::with_capacity(8),faces:Vec::with_capacity(12)};
+    for p in [[-1.,-1.,-1.],[1.,-1.,-1.],[1.,1.,-1.],[-1.,1.,-1.],
+              [-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.]]{
+        part.vertices.push(std::array::from_fn(|i|center[i]+p[i]*dimensions[i]*0.5));
+    }
+    for f in [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]]{
+        quad(&mut part,f[0],f[1],f[2],f[3],"rectangular-section");
+    }
+    Ok(part)
+}
+fn sleeve(outer:f64,inner:Option<f64>,z0:f64,z1:f64,n:usize,b:&mut Budget,c:&AtomicBool)->Result<MetricPart>{
+    if z0>=z1||n<8{return Err("E_RANGE: actual positive axial section and editable facet count".into());}
+    // The bore field specifies the minimum aperture, rather than a sampled
+    // vertex radius. Its polygon therefore circumscribes the requested circle.
+    let bore=inner.map(|r|r/libm::cos(std::f64::consts::PI/n as f64));
+    if bore.is_some_and(|r|!r.is_finite()||r>=outer){return Err("E_RANGE: actual finite bearing wall thickness".into());}
+    let mut part=MetricPart{vertices:Vec::with_capacity(4*n+2),faces:Vec::with_capacity(8*n)};
+    for (r,z) in [(outer,z0),(outer,z1),(bore.unwrap_or(0.),z0),(bore.unwrap_or(0.),z1)]{
+        if r==0.{continue;}
+        for k in 0..n{
+            b.charge(96,c)?;
+            let angle=std::f64::consts::TAU*k as f64/n as f64;
+            part.vertices.push([r*libm::cos(angle),r*libm::sin(angle),z]);
+        }
+    }
+    let bottom=2*n;let top=bottom+1;
+    if bore.is_none(){part.vertices.push([0.,0.,z0]);part.vertices.push([0.,0.,z1]);}
+    for i in 0..n{
+        b.charge(1,c)?;let j=(i+1)%n;
+        quad(&mut part,i,j,n+j,n+i,"outer-wall");
+        if bore.is_some(){
+            quad(&mut part,2*n+i,3*n+i,3*n+j,2*n+j,"bore-wall");
+            quad(&mut part,i,2*n+i,2*n+j,j,"base-annular-ring");
+            quad(&mut part,n+i,n+j,3*n+j,3*n+i,"top-annular-ring");
+        }else{
+            part.faces.push(([bottom,j,i],"shaft-base"));
+            part.faces.push(([top,n+i,n+j],"shaft-end"));
+        }
+    }
+    Ok(part)
+}
+
+fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let f=part.faces.len();let size=part.faces.len().checked_mul(3072).ok_or("E_LIMIT: editable assembly output")?;
+    b.reserve(u64::try_from(size)?)?;
+    let positions=part.vertices.iter().map(|p|frame.apply(*p)).collect::<Vec<_>>();
+    if positions.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite metric assembly vertices".into());}
+    // Each face keeps a disjoint explicit chart cell. Topological seam aliases
+    // preserve true welded incidence independently of the conventional split.
+    let mut width=1usize;
+    while width.checked_mul(width).is_none_or(|v|v<f){width=width.checked_add(1).ok_or("E_LIMIT: editable chart grid")?;}
+    let mut vertices=Vec::with_capacity(3*f);let mut normals=Vec::with_capacity(3*f);
+    let mut uv=Vec::with_capacity(3*f);let mut faces=Vec::with_capacity(f);
+    let mut topology=Vec::with_capacity(3*f);let mut labels=Vec::with_capacity(f);
+    for (i,(indices,label)) in part.faces.into_iter().enumerate(){
+        b.charge(96,c)?;
+        let local=indices.map(|v|positions[v]);
+        let normal=unit(cross(sub(local[1],local[0]),sub(local[2],local[0])))?;
+        let first=vertices.len();
+        let base=[(i%width)as f64,(i/width)as f64];
+        for (k,[u,v]) in [[0.08,0.08],[0.92,0.08],[0.08,0.92]].into_iter().enumerate(){
+            vertices.push(local[k]);normals.push(normal);topology.push(indices[k]);
+            uv.push([(base[0]+u)/width as f64,(base[1]+v)/width as f64]);
+        }
+        faces.push([first,first+1,first+2]);labels.push(label);
+    }
+    let (ji,w)=if attached{
+        (json!(vec![[0,0,0,0];vertices.len()]),json!(vec![[1.,0.,0.,0.];vertices.len()]))
+    }else{(json!([]),json!([]))};
+    Ok(json!({"id":id,"material":material,"vertices":vertices,"normals":normals,"triangles":faces,
+        "uv":uv,"topologyVertices":topology,"faceLabels":labels,"weights":w,"joint_indices":ji,
+        "attachedToHinge":attached,"editableChartMethod":"separate-positive-face-charts-with-original-topology-aliases"}))
+}
+
+pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let out=b.with_live_scope(|b|{
+        if request["schema"]!="asterion.native-axis-assembly/1"{return Err("E_TYPE: typed metric axis assembly request".into());}
+        let axis=unit(vector(&request["axisDirection"])?)?;
+        let u=vector(&request["radialReference"])?;
+        let u=unit(sub(u,scale(axis,dot(axis,u))))?;
+        let frame=Frame{origin:vector(&request["axisOriginMetres"])?,u,v:unit(cross(axis,u))?,axis};
+        let scene_frame=request["frame"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: exact source assembly frame")?;
+        let materials=request["materials"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: authored assembly material roster")?;
+        let parts=request["components"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: authored typed assembly parts")?;
+        if parts.len()>cap(limits,"maximumComponents")?||materials.len()>cap(limits,"maximumMaterials")?{
+            return Err("E_LIMIT: actual assembly parts and material roster".into());
+        }
+        let max_faces=cap(limits,"maximumFaces")?.min(cap(limits,"maximumVertices")?/3);
+        let max_segments=cap(limits,"maximumRingSegments")?;
+        let mut counters=0usize;let mut assets=Vec::with_capacity(parts.len());let mut ids=BTreeSet::new();
+        let mut attached_count=0usize;
+        for row in parts{
+            b.charge(1,c)?;
+            let id=row["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_BINDING: actual editable axis assembly part ID")?;
+            if !ids.insert(id){return Err("E_IDENTITY: duplicate editable assembly part".into());}
+            let material=usize::try_from(row["material"].as_u64().ok_or("E_TYPE: authored part material binding")?)?;
+            let attached=row["attachedToHinge"].as_bool().ok_or("E_TYPE: explicit fixed or hinge-attached part authority")?;
+            if attached{attached_count+=1;}
+            if material>=materials.len(){return Err("E_BINDING: authored assembly material index outside asset".into());}
+            let shape=row["shape"].as_str().ok_or("E_TYPE: actual metric part constructor")?;
+            let reservation=if shape=="box"{12usize}else{
+                let n=cap(row,"segments")?;
+                if n>max_segments||n>max_faces/8{return Err("E_LIMIT: actual requested sectional facet count".into());}
+                n.checked_mul(8).ok_or("E_LIMIT: actual sectional face extent")?
+            };
+            b.reserve(u64::try_from(reservation)?.checked_mul(192).ok_or("E_LIMIT: temporary source assembly buffers")?)?;
+            let part=match shape{
+                "box"=>cuboid(vector(&row["dimensionsMetres"])?,vector(&row["centerMetres"])?)?,
+                "sleeve"=>sleeve(positive(&row["outerRadiusMetres"])?,Some(positive(&row["innerRadiusMetres"])?),
+                    number(&row["startMetres"])?,number(&row["endMetres"])?,cap(row,"segments")?,b,c)?,
+                "shaft"=>sleeve(positive(&row["radiusMetres"])?,None,number(&row["startMetres"])?,number(&row["endMetres"])?,
+                    cap(row,"segments")?,b,c)?,
+                _=>return Err("E_TYPE: unsupported typed native axis assembly shape".into()),
+            };
+            counters=counters.checked_add(part.faces.len()).filter(|n|*n<=max_faces).ok_or("E_LIMIT: complete editable assembly face budget")?;
+            assets.push(output_part(part,id,&frame,material,attached,b,c)?);
+        }
+        let hinge=request["hinge"].as_str().filter(|s|!s.is_empty());
+        if (attached_count>0)!=hinge.is_some(){return Err("E_BINDING: declared articulation and actual attached part disagree".into());}
+        let mut joint_rows=json!([]);let mut inverse=json!([]);
+        if let Some(name)=hinge{
+            if name.len()>256||ids.contains(name){return Err("E_IDENTITY: distinct exact articulated assembly role".into());}
+            let [x,y,z]=frame.origin;
+            joint_rows=json!([{"id":name,"name":name,"parent":null,"translation":frame.origin,
+                "rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.],
+                "nativeLocalHingeAxis":axis,"role":"actual-radial-articulation"}]);
+            inverse=json!([[[1.,0.,0.,-x],[0.,1.,0.,-y],[0.,0.,1.,-z],[0.,0.,0.,1.]]]);
+        }
+        let interfaces=request["radialInterfaces"].as_array().ok_or("E_TYPE: explicitly authored radial assembly interfaces")?;
+        if interfaces.len()>parts.len().saturating_mul(2){return Err("E_LIMIT: actual radial assembly interface extent".into());}
+        let interfaces=interfaces.iter().map(|row|{
+            let bore=row["outerComponent"].as_str().filter(|n|ids.contains(n)).ok_or("E_BINDING: authored outer bore component")?;
+            let shaft=row["innerComponent"].as_str().filter(|n|ids.contains(n)&&*n!=bore).ok_or("E_BINDING: authored inner shaft component")?;
+            Ok(json!({"outerComponent":bore,"innerComponent":shaft,"axisOriginMetres":frame.origin,"axisDirection":frame.axis,
+                "minimumRadialClearanceMetres":positive(&row["minimumRadialClearanceMetres"])?}))
+        }).collect::<Result<Vec<_>>>()?;
+        Ok(json!({"asset":{"frame":scene_frame,"lengthUnit":"m","matrixConvention":"row-major","materials":materials,"components":assets,
+            "joints":joint_rows,"inverse_bind_matrices":inverse,"extras":{"asterionAxisAssembly":{"frame":scene_frame,"axis":frame.axis,
+                "origin":frame.origin,"radialReference":frame.u,"inputSchema":request["schema"],"nativeInputs":request,
+                "manifestScope":"authored explicit primitive construction, not inferred original anatomy"}}},
+            "radialInterfaces":interfaces,"canonicalWrite":false,"actualFaces":counters}))
+    })?;
+    let bytes=crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(out)
+}
+
+#[cfg(test)]
+mod authored_fixture {
+    use super::*;
+    #[test]
+    fn actual_bearing_triangles_establish_clearance_and_preserve_distinct_editable_parts() {
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<28,1<<29);
+        let limits=json!({"maximumFaces":8192,"maximumVertices":32768,"maximumComponents":5,
+            "maximumMaterials":4,"maximumRingSegments":256});
+        let mut recipe=json!({"schema":"asterion.native-axis-assembly/1","frame":"bench-metric","axisDirection":[0,0,1],
+            "radialReference":[1,0,0],"axisOriginMetres":[0.05,0.07,0.03],"hinge":"rotation",
+            "materials":[{"id":"steel","base_color":[0.3,0.3,0.34,1],"roughness":0.4,"metallic":0.9}],
+            "components":[
+                {"id":"plate","shape":"box","dimensionsMetres":[0.24,0.12,0.02],"centerMetres":[0.15,0,-0.01],"material":0,"attachedToHinge":false},
+                {"id":"bore","shape":"sleeve","outerRadiusMetres":0.022,"innerRadiusMetres":0.014,"startMetres":0.,"endMetres":0.08,"segments":32,"material":0,"attachedToHinge":false},
+                {"id":"pin","shape":"shaft","radiusMetres":0.010,"startMetres":0.001,"endMetres":0.079,"segments":32,"material":0,"attachedToHinge":true}],
+            "radialInterfaces":[{"outerComponent":"bore","innerComponent":"pin","minimumRadialClearanceMetres":0.003}]});
+        let policy=json!({"maximumPairChecks":100000,"maximumFaces":8192,"maximumVertices":32768,"maximumComponents":5});
+        let positive=construct(&recipe,&limits,&mut b,&c).unwrap();
+        assert_eq!(positive["asset"]["components"][2]["weights"][0],json!([1.,0.,0.,0.]));
+        assert_eq!(positive["asset"]["inverse_bind_matrices"][0][0][3],json!(-0.05));
+        let req=json!({"radialInterfaces":positive["radialInterfaces"]});
+        let observation=crate::owned_surface::verify_radial_interfaces(&positive["asset"],&req,&policy,&mut b,&c).unwrap();
+        let lower=observation["interfaces"][0]["radialClearanceLowerMetres"].as_f64().unwrap();
+        assert!((0.0039..=0.004001).contains(&lower));
+        recipe["components"][1]["innerRadiusMetres"]=json!(0.012);
+        let adverse=construct(&recipe,&limits,&mut b,&c).unwrap();
+        assert_eq!(adverse["asset"]["components"][2],positive["asset"]["components"][2]);
+        let error=crate::owned_surface::verify_radial_interfaces(&adverse["asset"],&req,&policy,&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("radial clearance"));
+    }
+}

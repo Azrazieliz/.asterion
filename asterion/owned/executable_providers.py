@@ -1596,6 +1596,13 @@ class ExecutableNativeConstructor:
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
                 native_entries["depth_fields"]=tensor(prefix+"depth-fields","geometry.depth-context",{"media":[1,6,*depth_extent]},outputs=["context"])
+                axis_assembly="produce/axis-assembly/"+label
+                plans.append({**base,"operation":axis_assembly,"kind":"native-editable-axis-assembly",
+                    "surface_preparation":preparation,"surface_limits":deepcopy(profile["surface_limits"]),
+                    "entries":{key:native_entries[key] for key in ("export","export_decode")},
+                    "mode":"creative","input_defaults":{},
+                    "contract":contract(axis_assembly,["revision","seed","assembly"],
+                        ["artifacts","objects","outputs","construction","state"])})
                 from .geometry_character_native import character_geometry_slots
                 inherited="produce/from-character/"+label
                 character_defaults={"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeCharacterElements":None}

@@ -1,0 +1,124 @@
+"""Normal D09: independently opened original depth and actual typed bracket construction."""
+from __future__ import annotations
+
+from copy import deepcopy
+from fractions import Fraction
+
+from .contracts import OwnedFault
+from .native_experiments import exact_pointer
+from .wp04_depth_observation import number
+from .wp04_radial_rejection_observation import _replace_pointer
+from .wp04_spatial_qualification import compile_spatial_qualification
+
+
+def _fail(detail):
+    raise OwnedFault("incomplete_worked_fixture","D09 ordinary editable 3D trial: "+detail)
+
+
+def _sha(value):
+    return isinstance(value,str) and len(value)==64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _seen(step,pointer):
+    return {"observedStep":step,"pointer":pointer}
+
+
+def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,construct_settings,reconstruction_settings,
+                       readers,truth,equation_tolerances,owner_policy,max_input_bytes):
+    """Compile the real enrolled camera/geometry chain, never inject evaluator truth.
+
+    Actual original bytes are independently opened from their native owner.
+    The E03 producer gets exact resource references through its live clip,
+    not the independent depth predictions, topology assertions, or ray truth.
+    """
+    required={"originalNamespace","originalRevision","originalManifest","surfaceNamespace","surfaceRevision",
+              "constructOperation","reconstructOperation"}
+    if (not isinstance(authority,dict) or set(authority)!=required or any(
+            not isinstance(value,str) or not value for value in authority.values())
+            or not all(_sha(authority[k]) for k in ("originalRevision","originalManifest","surfaceRevision"))
+            or authority["originalNamespace"]==authority["surfaceNamespace"]
+            or not authority["constructOperation"].startswith("produce/axis-assembly/")
+            or not authority["reconstructOperation"].startswith("produce/")
+            or authority["constructOperation"]==authority["reconstructOperation"]):
+        _fail("exact separately signed E03 and original source operations")
+    if (not isinstance(attachment,dict) or attachment.get("method")!="clipAttach"
+            or any(attachment.get(key)!=authority[field] for key,field in (
+                ("namespace","originalNamespace"),("revision","originalRevision"),("manifestChunk","originalManifest")))
+            or not isinstance(attachment.get("policy"),dict) or not attachment["policy"].get("activeLease")):
+        _fail("original calibration and resource access must use a real authorized exact E03 clip")
+    if (not isinstance(captures,list) or not 2<=len(captures)<=64
+            or not isinstance(truth,dict) or {"wp04D09BracketAdverse","worked","wp04SpatialAdmission"}&truth.keys()):
+        _fail("actual source and independent gates are separately frozen")
+    if (not isinstance(accepted_assembly,dict) or accepted_assembly.get("schema")!="asterion.native-axis-assembly/1"
+            or not isinstance(accepted_assembly.get("components"),list) or not isinstance(accepted_assembly.get("radialInterfaces"),list)):
+        _fail("actual metric axis assembly must supply editable independently measurable native parts")
+    if (not isinstance(construct_settings,dict) or set(construct_settings)!={"seed"}
+            or not isinstance(reconstruction_settings,dict) or "seed" not in reconstruction_settings or
+            {"revision","nativeInputs","nativeSurfaceCorrection","directDepthPreset","directDepthConstruction","solidReconstruction"}&reconstruction_settings.keys()):
+        _fail("positive and adverse use the same owned seed; reconstruction only uses its actual original library")
+    depth=deepcopy(truth)
+    reference=depth.get("wp04DepthReconstruction")
+    if not isinstance(reference,dict) or not isinstance(reference.get("captures"),list) or len(reference["captures"])!=len(captures) or type(reference.get("maximumBytes")) is not int:
+        _fail("all actual originals need separate discoverable independent rays")
+    roles=set();ids=set();hashes=set()
+    stage=[]
+    pinned=[]
+    attached="d09-attach-depth"
+    for index,(source,witness) in enumerate(zip(captures,reference["captures"],strict=True)):
+        if (not isinstance(source,dict) or set(source)!={"object","sha256","bytes","role"}
+                or not isinstance(witness,dict) or not isinstance(source["object"],str)
+                or not source["object"].startswith(authority["originalNamespace"]+":") or source["object"] in ids
+                or not _sha(source["sha256"]) or source["sha256"] in hashes
+                or type(source["bytes"]) is not int or not 0<source["bytes"]<=min(reference["maximumBytes"],1<<20)
+                or source["role"] not in ("fit","heldout") or source["role"]!=witness.get("role")
+                or source["sha256"]!=witness.get("sha256")):
+            _fail("the disjoint original-resource census must match its separately authorized metric evidence")
+        roles.add(source["role"]);ids.add(source["object"]);hashes.add(source["sha256"])
+        name="depth" if index==len(captures)-1 else "depth:"+str(index)
+        witness.update(step=name,pointer="/bytes")
+        stage.append({"request":{"method":"nativeResourceRead","revision":authority["originalRevision"],
+            "id":source["object"],"start":0,"end":source["bytes"]}})
+        pinned.append({"namespace":_seen(attached,"/namespace"),"revision":_seen(attached,"/revision"),
+            "lease":_seen(attached,"/lease"),"lease_epoch":_seen(attached,"/lease_epoch"),
+            "generation":_seen(attached,"/generation"),"object":source["object"]})
+        # The independently hashed source read is an explicit dependency of
+        # this invocation, without passing raw truth or reference ray data.
+        pinned[-1]["object"]=_seen(name,"/resource")
+    if roles!={"fit","heldout"}:
+        _fail("constructive depth and independent checking depth must be separate")
+    constructive={"method":"nativeInvoke","operation":authority["constructOperation"],
+        "inputs":{"revision":authority["surfaceRevision"],**deepcopy(construct_settings),"assembly":deepcopy(accepted_assembly)}}
+    parts=accepted_assembly["components"]
+    interfaces=accepted_assembly["radialInterfaces"]
+    if len(interfaces)!=1 or not isinstance(interfaces[0],dict) or not all(isinstance(part,dict) for part in parts):
+        _fail("the admitted bracket needs independent plate, pin and bore with one measured clearance")
+    shapes=[part.get("shape") for part in parts]
+    if shapes.count("sleeve")!=1 or shapes.count("shaft")!=1 or shapes.count("box")!=1:
+        _fail("actual native D09 bracket parts are missing or aliased")
+    sleeve=shapes.index("sleeve")
+    shaft=shapes.index("shaft")
+    plate=parts[shapes.index("box")]
+    if (interfaces[0].get("outerComponent")!=parts[sleeve].get("id")
+            or interfaces[0].get("innerComponent")!=parts[shaft].get("id")
+            or not any(abs(number(n)-Fraction(24,100))<=Fraction(1,10**12) for n in (plate.get("dimensionsMetres") if isinstance(plate.get("dimensionsMetres"),list) else ()))):
+        _fail("preserve actual independent .24m plate, fixed shaft and bore native bindings")
+    roots=("/inputs/assembly/components/"+str(sleeve)+"/innerRadiusMetres",
+           "/inputs/assembly/components/"+str(shaft)+"/radiusMetres",
+           "/inputs/assembly/radialInterfaces/0/minimumRadialClearanceMetres")
+    for path,expected in zip(roots,(Fraction(14,1000),Fraction(10,1000),Fraction(3,1000)),strict=True):
+        if abs(number(exact_pointer(constructive,path))-expected)>Fraction(1,10**12):
+            _fail("the actual positive assembly request must use the worked physical dimensions")
+    adverse=deepcopy(constructive)
+    _replace_pointer(adverse,roots[0],.012)
+    depth["wp04D09BracketAdverse"]={"acceptedRequest":deepcopy(constructive),"probedRadiusPointer":roots[0],
+        "fixedShaftRadiusPointer":roots[1],"fixedClearancePointer":roots[2],"maximumRequestBytes":min(max_input_bytes,8<<20)}
+    reconstruct={"method":"nativeInvoke","operation":authority["reconstructOperation"],"inputs":{
+        **deepcopy(reconstruction_settings),"revision":authority["surfaceRevision"],"directDepthPreset":"selected-depth","nativeInputs":{"depth":pinned}}}
+    result=compile_spatial_qualification("D09",stages={
+        "depth":stage,"construct":[{"request":constructive}],"adverse":[{"request":adverse,"expectedError":"E_EVIDENCE"}],
+        "reconstruct":[{"request":reconstruct}]},
+        exports={name:{"kind":"inline-codec","pointer":"/result/artifacts/0"}
+                 for name in ("constructed-glb","reconstructed-glb")},
+        readers=readers,truth=depth,equation_tolerances=equation_tolerances,owner_policy=owner_policy,
+        max_input_bytes=max_input_bytes,d09_attachment=attachment)
+    return result

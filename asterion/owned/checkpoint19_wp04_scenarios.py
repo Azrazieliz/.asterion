@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -209,6 +209,13 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         recipe=(recipe[0],recipe[1],("solve","animation",_PRODUCE,
             ("breathing","wind","d10-attach-breathing","d10-attach-wind","d10-attach-art-style")))
         outputs={identity:("solve",media) for identity,(_,media) in outputs.items()}
+    if d09_attachment is not None:
+        if (fixture!="D09" or not isinstance(d09_attachment,dict)
+                or set(d09_attachment)!={"method","namespace","revision","manifestChunk","policy"}
+                or d09_attachment["method"]!="clipAttach"):
+            fail("D09 must attach the actual signed depth owner to the ordinary E03 receiver")
+        recipe=tuple((stage,role,methods,(*deps,"d09-attach-depth") if stage=="reconstruct" else deps)
+                     for stage,role,methods,deps in recipe)
     if not isinstance(stages, dict) or set(stages) != {row[0] for row in recipe}:
         fail("Worked trace needs every actual native stage", fixture=fixture)
     if not isinstance(exports, dict) or set(exports) != set(outputs) or not isinstance(readers, dict) or set(readers) != set(outputs):
@@ -235,6 +242,11 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if fixture!="D05" or not isinstance(d05_attachments,dict) or set(d05_attachments)!={"character","breathing","wind","conflicting"}:
             fail("D05 exact signed clip attachments belong only to its normal native scenario")
     for stage, role, methods, dependencies in recipe:
+        if d09_attachment is not None and stage=="reconstruct":
+            identity="d09-attach-depth"
+            steps.append({"id":identity,"kind":"request","file":role,"request":deepcopy(d09_attachment)})
+            available.add(identity)
+            origin[identity]=identity
         if d10_attachments is not None and stage=="solve":
             for clip_role in ("breathing","wind","art-style"):
                 attachment=d10_attachments[clip_role]
@@ -392,7 +404,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None):
+                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -414,6 +426,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d19_attachments"]=deepcopy(d19_attachments)
     if d10_attachments is not None:
         binding["d10_attachments"]=deepcopy(d10_attachments)
+    if d09_attachment is not None:
+        binding["d09_attachment"]=deepcopy(d09_attachment)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -432,7 +446,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
