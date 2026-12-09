@@ -4,10 +4,10 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 03:48 UTC)
+## Current source continuation (2026-12-09 03:57 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the following source additions: `356aa6bc8dff53eb49c92cb8d4138b52871835a7`.
+checkpoint before the following source additions: `444eb239c38ba2404f2b643a9180eaa5c93f6086`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -4924,3 +4924,10 @@ existing independent original and reopened GLB rasterizer. Exact step
 coverage is not continuous between-key or cross-viewer image equivalence.
 Fixtures cover multiple disjoint clocks and an actual STEP camera output;
 they remain unexecuted.
+
+Step sampling now orders the union of all original discrete clocks
+before placing left-side probes. An independent camera/light/cloth or
+joint event close to another is verified from its proper combined
+scene state instead of a local midpoint that predates a neighboring
+event. The disjoint-clock source fixture checks the intervening exact
+global rational sample; continuous appearance remains a separate gate.

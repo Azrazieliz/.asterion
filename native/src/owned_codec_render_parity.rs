@@ -99,7 +99,7 @@ fn authored_step_schedule(native:&Value,limit:usize,b:&mut Budget,c:&AtomicBool)
     let timeline=&native["timeline"];
     let end=Clock(time(&timeline["duration"])?);
     let global=&timeline["times"];
-    let mut required=BTreeSet::new();
+    let mut events=BTreeSet::new();
     let mut admit=|keys:&Value,b:&mut Budget|->Result<()>{
         let rows=keys.as_array().filter(|v|!v.is_empty()).ok_or("E_CLOCK: nonempty exact authored step track")?;
         let mut old=time(&rows[0])?;
@@ -108,19 +108,12 @@ fn authored_step_schedule(native:&Value,limit:usize,b:&mut Budget,c:&AtomicBool)
             b.charge(192,c)?;
             let next=time(key)?;
             if !lt(old,next)||Clock(next)>end{return Err("E_CLOCK: actual step events need ordered keys inside the retained duration".into());}
-            let middle=(u128::from(old.0)*u128::from(next.1))
-                .checked_add(u128::from(next.0)*u128::from(old.1))
-                .zip((u128::from(old.1)*u128::from(next.1)).checked_mul(2));
-            let probe=if let Some((n,d))=middle{rational(n,d).ok()}else{None};
-            let probe=match probe{
-                Some(p)=>p,
-                None=>rational(u128::from(old.0)+u128::from(next.0),u128::from(old.1)+u128::from(next.1))?,
-            };
-            for next in [Clock(time(&probe)?),Clock(next)]{
-                b.charge(64,c)?;
-                if required.contains(&next){continue;}
-                if required.len()>=limit{return Err("E_CAPABILITY: signed raster parity grant cannot cover both sides of every authored step".into());}
-                b.reserve(160)?;required.insert(next);
+            let clock=Clock(next);
+            if !events.contains(&clock){
+                // Each nonzero distinct event needs at least its exact
+                // key, regardless of how many tracks share that key.
+                if events.len()>=limit{return Err("E_CAPABILITY: signed raster parity grant cannot cover both sides of every authored step".into());}
+                b.reserve(160)?;events.insert(clock);
             }
             old=next;
         }
@@ -154,6 +147,33 @@ fn authored_step_schedule(native:&Value,limit:usize,b:&mut Budget,c:&AtomicBool)
         }
     }
     drop(admit);
+    let event_map_bytes=u64::try_from(events.len())?.checked_mul(160).ok_or("E_LIMIT: actual authored step event map")?;
+    let needed=events.len().checked_mul(2).ok_or("E_LIMIT: step event side coverage")?;
+    if needed>limit{return Err("E_CAPABILITY: signed raster parity grant cannot cover both sides of every authored step".into());}
+    let mut required=BTreeSet::new();
+    let mut old=(0,1);
+    for Clock(next) in events{
+        b.charge(256,c)?;
+        // The left observation lies after the preceding *global*
+        // discrete boundary. Two independent tracks may jump close
+        // together, and a local midpoint on one could predate the other.
+        let middle=(u128::from(old.0)*u128::from(next.1)).checked_add(u128::from(next.0)*u128::from(old.1))
+            .zip((u128::from(old.1)*u128::from(next.1)).checked_mul(2));
+        let probe=if let Some((n,d))=middle{rational(n,d).ok()}else{None};
+        let probe=match probe{
+            Some(p)=>p,
+            None=>rational(u128::from(old.0)+u128::from(next.0),u128::from(old.1)+u128::from(next.1))?,
+        };
+        b.reserve(320)?;
+        let previous=Clock(time(&probe)?);
+        if !(Clock(old)<previous&&previous<Clock(next)){
+            return Err("E_INVARIANT: step probe escaped the original adjacent event interval".into());
+        }
+        required.insert(previous);
+        required.insert(Clock(next));
+        old=next;
+    }
+    b.release(event_map_bytes);
     Ok(required)
 }
 
@@ -365,7 +385,7 @@ mod future_raster_parity_source{
                 "times":[t(0,1),t(1,2),t(1,1)]}}]}});
         let policy=json!({"samples":[t(0,1),t(7,8),t(1,1)],"maximumStepParitySamples":6});
         let selected=sample_clock(&native,&policy,&mut b,&c).unwrap();
-        assert_eq!(selected,vec![t(0,1),t(1,8),t(1,4),t(1,2),t(5,8),t(3,4),t(7,8),t(1,1)]);
+        assert_eq!(selected,vec![t(0,1),t(1,8),t(1,4),t(3,8),t(1,2),t(3,4),t(7,8),t(1,1)]);
         let mut depleted=policy;
         depleted["maximumStepParitySamples"]=json!(5);
         assert!(sample_clock(&native,&depleted,&mut b,&c).unwrap_err().to_string().contains("both sides of every authored step"));
