@@ -67,6 +67,7 @@ impl NativeSession{
         if slot["semanticRole"]!="asterion:spatial/retained-scene"||slot["multiple"]!=false||
             slot["requiresQuery"]!=true{return Err("E_BINDING: actual editable 3D scene selector".into());}
         let memory=b.limits.memory_bytes;let mut retained=0u64;
+        let allow_measured=slot["nativeOnlyMeasuredOptics"]==true;
         for offer in slot["offers"].as_array_mut().ok_or("E_TYPE: saved editable 3D scene offers")?{
             let mut options=Vec::new();let mut unique=BTreeSet::new();
             let mut q=cooperation_handle(offer);
@@ -79,7 +80,9 @@ impl NativeSession{
                 for row in response["records"].as_array().ok_or("E_TYPE: saved editable 3D results")?{
                     b.charge(1,0)?;
                     let item=&row["payload"];
-                    if item["representation"]!="editable-metric-scene"{continue;}
+                    let measured=allow_measured&&item["representation"]=="native-inspectable-metric-scene"&&
+                        item["conventionalExportAvailable"]==false;
+                    if item["representation"]!="editable-metric-scene"&&!measured{continue;}
                     let Some(id)=item["construction"].as_str().filter(|id|id.starts_with(&format!("{}:",offer["namespace"].as_str().unwrap_or(""))))
                         else{continue;};
                     if !unique.contains(id){

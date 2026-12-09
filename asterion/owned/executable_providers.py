@@ -1079,7 +1079,7 @@ class ExecutableNativeConstructor:
                         spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                             "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
                         from .geometry_character_native import character_geometry_slots
-                        spatial_cooperation=[retained_3d_slot(),*character_geometry_slots(),
+                        spatial_cooperation=[retained_3d_slot(allow_native_optical=True),*character_geometry_slots(),
                             {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
                             "multiple":True,"required":False,"requiredContract":ordinary_contract("motion","mechanical-fields",
                             ["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],

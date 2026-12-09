@@ -22,13 +22,14 @@ def source_program(namespace):
             objectType=C("owned:E03-construction"),nativePath=C("/payload/asset"),representation=C("editable-metric-scene")))}
 
 
-def slot():
+def slot(*, allow_native_optical=False):
     return {"id":INPUT,"label":"Saved editable 3D scene","semanticRole":ROLE,"requiresQuery":True,
         "multiple":False,"required":False,"operation":SOURCE_OPERATION,"requiredProfile":"E03",
-        "requiredContract":source_contract(),"nativeRetainedSceneChoice":True}
+        "requiredContract":source_contract(),"nativeRetainedSceneChoice":True,
+        **({"nativeOnlyMeasuredOptics":True} if allow_native_optical else {})}
 
 
-def source_functions():
+def source_functions(*, allow_native_optical=False):
     q,handle,r,pin=map(V,("reply","handle","record","pin"))
     # Legacy files without a catalogue can still be addressed by exact
     # object. Bounded fallback emits only the identity of each matched row.
@@ -66,6 +67,43 @@ def source_functions():
         ("record",At(Require(check,G(q,"/records"),"actual scoped saved 3D construction"),C(0))),
     ],Require(Both(G(r,"/present"),Q("eq",G(r,"/id"),selected),Q("eq",G(r,"/pointer"),V("pointer"))),
         G(r,"/value"),"actual exact saved 3D field under the clipped lease"))
+    optional_query_field=L([
+        ("reply",request(operation=C("get"),id=selected,pointer=V("pointer"))),
+        ("record",At(Require(check,G(q,"/records"),"actual scoped saved 3D optional field"),C(0))),
+    ],Require(Both(Q("eq",G(r,"/id"),selected),Q("eq",G(r,"/pointer"),V("pointer"))),
+        T(G(r,"/present"),G(r,"/value",C(None)),C(None)),"same signed retained scene optional scope"))
+    no_interchange=C("not-claimed-for-variable-world-chord-length")
+    closure=V("saveProof")
+    absorption=V("absorptionProof")
+    independently_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-optical-closure/1"))
+    verified=L([
+        ("saveProof",Call("retained-scene.optional-field",handle,selected,C("/payload/nativeSaveVerification"))),
+    ],T(independently_reopened,L([
+        ("absorptionProof",field("/payload/measuredNativeAbsorption")),
+        ("native",Require(Both(
+            Q("eq",G(closure,"/state"),C("reopened-native-structure")),
+            Q("eq",G(closure,"/mechanism"),C("isolated-resource-free-native-mesh-readback")),
+            Q("eq",G(absorption,"/schema"),C("asterion.observed-native-homogeneous-absorption/1")),
+            Q("eq",G(absorption,"/exactGeometryPathUsedByRenderer"),C(True)),
+            Q("eq",G(absorption,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",G(absorption,"/conventionalReadback"),no_interchange),
+            Q("eq",field("/payload/asset/extras/asterionMeasuredAbsorption"),absorption),
+            Q("eq",field("/payload/conventionalExport/state"),C("unavailable")),
+            Q("eq",field("/payload/conventionalExport/reason"),no_interchange)),
+            C(True),"exact signed native-only optical/save verification is not conventional approval")),
+    ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-optical-scope/v1",
+        "value":R(save=closure,absorption=absorption)})),
+        Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),
+            R(nativeOpticalSource=C(False),scope=C(None)),"only a signed exact E03 scene with independently reopened conventional structure")))
+    conventional_only=Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),
+        C(True),"only a signed exact E03 scene with independently reopened conventional structure")
+    scene_pin=R(namespace=G(handle,"/namespace"),revision=G(handle,"/revision"),object=selected,
+        producer=V("producer"),grantEvidenceDigest=grant,
+        nativeDigest={"op":"digest","domain":"E03-to-E04-native-scene/v1","value":V("asset")},
+        receiverTrainingRequired=C(False),originalRetained=C(True))
+    if allow_native_optical:
+        scene_pin=Merge(scene_pin,T(G(V("verified"),"/nativeOpticalSource"),
+            R(nativeMeasuredOpticalScope=G(V("verified"),"/scope")),C({})))
     chosen=L([
         ("exact",Require(Both(Q("ne",G(handle,"/revision"),C("self")),Q("ne",G(handle,"/revision"),C(None)),
             Q("eq",G(handle,"/operation"),C(SOURCE_OPERATION)),Q("gt",Len(G(handle,"/lease")),C(0)),
@@ -77,17 +115,13 @@ def source_functions():
         ("providerPin",Call("retained-scene.verify-offer",handle,selected)),
         ("type",Require(Q("eq",field("/type"),C("owned:E03-construction")),C(True),
             "only the actual saved E03 construction record can provide a scene")),
-        ("verified",Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),
-            C(True),"only a signed exact E03 scene with independently reopened conventional structure")),
+        ("verified",verified if allow_native_optical else conventional_only),
         ("producer",field("/payload/surfaceProducer")),
         ("asset",field("/payload/asset")),
         ("native",Require(Both(Q("eq",G(V("asset"),"/lengthUnit"),C("m")),
             Q("gt",Len(G(V("asset"),"/components")),C(0)),Q("gt",Len(V("producer")),C(0))),C(True),
             "actual retained editable metric scene and producing operation")),
-    ],R(scene=Merge(V("asset"),R(nativeRetainedScene=R(namespace=G(handle,"/namespace"),
-        revision=G(handle,"/revision"),object=selected,producer=V("producer"),grantEvidenceDigest=grant,
-        nativeDigest={"op":"digest","domain":"E03-to-E04-native-scene/v1","value":V("asset")},
-        receiverTrainingRequired=C(False),originalRetained=C(True))))))
+    ],R(scene=Merge(V("asset"),R(nativeRetainedScene=scene_pin))))
     # Recheck the identical invoke and query scope, not a new query-only lease.
     renew=L([
         ("object",G(pin,"/object")),
@@ -95,11 +129,15 @@ def source_functions():
             Q("eq",grant,G(pin,"/grantEvidenceDigest")),Q("eq",G(pin,"/namespace"),G(handle,"/namespace")),
             Q("eq",G(pin,"/revision"),G(handle,"/revision"))),C(True),"same live authority for the exact retained scene")),
         ("offer",Call("retained-scene.verify-offer",handle,selected)),
-    ],Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),C(True),
-        "saved E03 scene authority changed while animation was suspended"))
+    ],L([("verified",verified)],Require(Q("eq",G(V("verified"),"/scope"),G(pin,"/nativeMeasuredOpticalScope",C(None))),
+        C(True),"saved E03 scene authority changed while animation was suspended")) if allow_native_optical else
+        Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),C(True),
+            "saved E03 scene authority changed while animation was suspended"))
     return {"retained-scene.find":{"parameters":["handle","cursor","seen","remaining"],"body":find},
         "retained-scene.verify-offer":{"parameters":["handle","object"],"body":provider},
         "retained-scene.field":{"parameters":["handle","object","pointer"],"body":query_field},
+        **({"retained-scene.optional-field":{"parameters":["handle","object","pointer"],"body":optional_query_field}}
+            if allow_native_optical else {}),
         "retained-scene.read":{"parameters":["handle","object"],"body":chosen},
         "retained-scene.renew":{"parameters":["handle","pin"],"body":renew}}
 
@@ -123,7 +161,8 @@ def environment_function():
         *[Q("eq",Q("in",G(depth,"/"+key,C(None)),C([None,[]])),C(False))
           for key in ("joints","weights","joint_indices","morph_targets","morphTargets")],
         Q("ne",G(depth,"/skin",C(None)),C(None))),"part")
-    compatible=Both(Q("eq",G(source,"/frame"),G(character,"/frame")),
+    compatible=Both(Q("eq",G(pin,"/nativeMeasuredOpticalScope",C(None)),C(None)),
+        Q("eq",G(source,"/frame"),G(character,"/frame")),
         Q("eq",G(source,"/lengthUnit"),C("m")),Q("in",G(source,"/componentCoordinates",C(None)),C([None,"bind-world","final-world"])),
         Q("in",G(source,"/joints",C(None)),C([None,[]])),Q("in",G(source,"/inverse_bind_matrices",C(None)),C([None,[]])),
         Q("eq",G(source,"/timeline",C(None)),C(None)),Q("eq",G(source,"/sourceGltf",C(None)),C(None)),Q("eq",Len(invalid),C(0)))

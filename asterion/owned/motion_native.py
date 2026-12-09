@@ -1302,7 +1302,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .spatial_style_visibility_native import style_sampling_functions
     functions.update(style_sampling_functions(namespace))
     from .spatial_retained_scene_native import source_functions,environment_function
-    functions.update(source_functions())
+    functions.update(source_functions(allow_native_optical=True))
     functions["retained-scene.environment"]=environment_function()
     inputs={"op":"input","path":""}
     decoded_scene=get(native_invocation(namespace,entries["spatial_scene"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result")
