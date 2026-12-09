@@ -104,7 +104,7 @@ fn uv_orientation(parent:[[f64;2];3],middle:[f64;2],b:&mut Budget,c:&AtomicBool)
     Ok(())
 }
 fn next_id(values:&[Value])->Result<u64>{
-    values.iter().try_fold(0u64,|m,v|Ok(m.max(exact_id(v)?)))?
+    values.iter().try_fold(0u64,|m,v|->Result<u64>{Ok(m.max(exact_id(v)?))})?
         .checked_add(1).ok_or_else(||"E_LIMIT: actual new correspondence identity".into())
 }
 fn ancestry(part:&Value,indices:[usize;3],w:Point,b:&mut Budget,c:&AtomicBool)->Result<Value>{
