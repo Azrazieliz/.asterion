@@ -302,6 +302,9 @@ def drawing_program(namespace,plan,operations):
     from .construction_native import native_functions,condition_bindings
     p=drawing_profile(plan["drawing_profile"]);entries={key:operations[name] for key,name in plan["entries"].items()}
     functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"])}
+    if "drawing_pixel_decode" in entries:
+        from .illustration_character_mark_native import character_mark_functions
+        functions.update(character_mark_functions(namespace,entries,p))
     inputs=I("")
     # Foreign construction remains native computation. The source verifier is
     # invoked on this actual image state and the retained structural state,
@@ -345,10 +348,13 @@ def drawing_program(namespace,plan,operations):
             operation=G(V("check"),"/source/operation"),inputs=R(native=V("native"),construction=G(V("chosen"),"/solution"),protectedFeatures=protected))})],
             R(source=G(V("check"),"/source"),reply=V("reply"),accepted=Q("eq",At(G(V("reply"),"/result"),G(V("check"),"/acceptedRole")),C(True)))),"check")),
         ("admitted",Require(Q("eq",Len(Filter(V("authority"),G(V("item"),"/accepted"))),Len(V("authority"))),C(True),"actual-foreign-native-identity-authority-rejected-drawing")),
-        ("encoded_output",G(native_invocation(namespace,entries["drawing_export"],R(media=V("native"))),"/result"))],
+        ("encoded_output",G(native_invocation(namespace,entries["drawing_export"],R(media=V("native"))),"/result")),
+        ("nativeCharacterAttribution",T(Q("eq",G(inputs,"/nativeCharacterMark",C(None)),C(None)),C(None),
+            Call("drawing.character-mark.observe",G(inputs,"/nativeCharacterMark"),V("native"),V("encoded_output"))))],
         native_result("E01",namespace,plan,payload=Merge(V("native"),R(native2D=C(True),analyticConstruction=C(True),independentOutputVerification=C("pending"))),
             construction=R(native=V("native"),trials=V("trials"),selected=V("chosen"),styleInvocation=V("styled"),authorityInvocations=V("authority"),
-                sourceNativeConstruction=G(V("construction_context"),"/retained"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending")),
+                sourceNativeConstruction=G(V("construction_context"),"/retained"),protectedFeatures=protected,
+                nativeCharacterAttribution=V("nativeCharacterAttribution"),independentAnatomyAppearanceAcceptance=C("pending")),
             encoded=V("encoded_output"),format_="png",medium="media:image"))
     unresolved=native_result("E01",namespace,plan,payload=R(state=C("unresolved-analytic-drawing"),globalInfeasibilityProved=C(False),
         reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=R(trials=V("trials"),sourceNativeConstruction=G(V("construction_context"),"/retained")))

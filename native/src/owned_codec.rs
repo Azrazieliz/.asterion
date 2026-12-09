@@ -1318,6 +1318,30 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     for item in encoded{bytes.push(u8::try_from(item.as_u64().ok_or("E_TYPE: encoded byte")?)?);}
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
+        "png-pixels"=>{
+            let maximum=usize::try_from(program["maximumPixels"].as_u64().filter(|n|*n>0)
+                .ok_or("E_LIMIT: explicit captured PNG pixel bound")?)?;
+            let points=inputs["points"].as_array().ok_or("E_TYPE: exact nominated PNG coordinates")?;
+            let samples=usize::try_from(program["maximumPointSamples"].as_u64().filter(|n|*n>0)
+                .ok_or("E_LIMIT: explicit PNG sample count")?)?;
+            if points.is_empty()||points.len()>samples||image::guess_format(&bytes)?!=image::ImageFormat::Png{
+                return Err("E_TYPE: bounded nominated coordinates in actual PNG bytes".into());
+            }
+            let image=crate::owned_video::decode_image(&bytes,image::ImageFormat::Png,maximum,maximum,None,b,c)?;
+            let (width,height)=image.dimensions();
+            b.reserve(u64::try_from(points.len())?.checked_mul(384).ok_or("E_LIMIT: PNG sample readback state")?)?;
+            let mut observed=Vec::with_capacity(points.len());
+            for point in points{
+                b.charge(32,c)?;
+                let xy=point.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact PNG sample coordinates")?;
+                let x=u32::try_from(xy[0].as_u64().ok_or("E_TYPE: actual PNG column")?)?;
+                let y=u32::try_from(xy[1].as_u64().ok_or("E_TYPE: actual PNG row")?)?;
+                if x>=width||y>=height{return Err("E_SCOPE: PNG sample lies outside the actual retained picture".into());}
+                observed.push(json!({"point":[x,y],"rgba":image.get_pixel(x,y).0}));
+            }
+            b.charge(u64::try_from(bytes.len())?,c)?;
+            Ok(json!({"width":width,"height":height,"samples":observed,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+        },
         "image"=>{
             let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let maximum=usize::try_from(program["maximumPixels"].as_u64().unwrap_or(b.max_bytes/64))?;

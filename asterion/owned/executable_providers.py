@@ -353,9 +353,15 @@ class ExecutableNativeConstructor:
                         native_entries["drawing"]=decoder(prefix+"analytic-drawing",drawing_schema(drawing),"analytic_drawing",
                             {**profile,"decode_policy":drawing["decodePolicy"]},native_capacity)
                         native_entries["drawing_export"]=codec(prefix+"analytic-png","png",layout="native-illustration")
+                        pixel_reader=prefix+"drawing-verify-png-pixel"
+                        native_entries["drawing_pixel_decode"]=pixel_reader
+                        codecs.append({"operation":pixel_reader,"program": {"schema":"asterion.codec/1","format":"png-pixels",
+                            "maximumPixels":math.prod(extent),"maximumPointSamples":1},
+                            "kernel":"media.decode","max_input_bytes":maximum_input,
+                            "contract":contract(pixel_reader,["bytes","points"],["width","height","samples","sourceSha256"])})
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
-                            "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[]}
+                            "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":None}
                         drawing_plan={**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
                             "input_defaults":drawing_defaults,"acquisition":provenance,
                             "contract":contract(drawing_operation,["instruction","seed","revision",*drawing_defaults],
