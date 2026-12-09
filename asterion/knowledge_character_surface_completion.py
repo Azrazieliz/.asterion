@@ -6,7 +6,7 @@ from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None):
+def completion_program(policy, witnesses, occlusion_capture=None, texture_captures=None, shape_prior=None, body_attachment=None, attached_pose=None, registration_collar=None, combined_rig=None):
     functions = resource_functions() if occlusion_capture is not None else {}
     define = lambda name, args, body: functions.update({"completion."+name: {"parameters":args,"body":body}})
     root, request, vertex, source, row = map(V, ("root","request","vertex","source","row"))
@@ -172,6 +172,17 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
                 G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
                     G(found,"/records"),"exact-independent-registered-measured-collar-"+role),C(0)),"/value"))
         collar_observation=R(fit=collar_record("fit"),heldout=collar_record("heldout"))
+    combined_rig_requested=Q("eq",G(request,"/verifyAttachedBodyRig",C(False)),C(True))
+    rig_observations=C(None)
+    if combined_rig is not None:
+        def rig_record(role):
+            pin=C(combined_rig[role])
+            found=V("foundRig"+role)
+            return L([("foundRig"+role,{"op":"native.query","request":scoped_request(pin,
+                operation=const("get"),kind=const("objects"),id=get(pin,"/object"),pointer=const("/payload"))})],
+                G(At(Require(Both(G(found,"/complete"),Q("eq",Len(G(found,"/records")),C(1))),
+                    G(found,"/records"),"exact-independent-combined-attached-body-rig-"+role),C(0)),"/value"))
+        rig_observations=R(fit=rig_record("fit"),heldout=rig_record("heldout"))
     body=C(None)
     if body_attachment is not None:
         scope=policy["bodyAttachment"]
@@ -195,7 +206,9 @@ def completion_program(policy, witnesses, occlusion_capture=None, texture_captur
             poseObservation=T(pose_requested,Require(C(attached_pose is not None),pose_observation,
                 "enrolled-independent-alternate-pose-not-caller-coordinates"),C(None)),
             registrationCollar=T(collar_requested,Require(C(registration_collar is not None),collar_observation,
-                "enrolled-original-collar-fit-and-heldout-not-caller-generated-gap-surface"),C(None))))
+                "enrolled-original-collar-fit-and-heldout-not-caller-generated-gap-surface"),C(None)),
+            rigPoseReadback=T(combined_rig_requested,Require(C(combined_rig is not None),rig_observations,
+                "enrolled-retained-combined-rig-and-independent-actual-metric-poses"),C(None))))
     measured = V("measured")
     return Program(L([
         ("request",I("/request")),
@@ -404,6 +417,7 @@ def install_surface_completion(assembly, character, authorized):
     body_handle=None
     pose_handle=None
     collar_handles=None
+    combined_handles=None
     attachment=source.get("bodyAttachment")
     if attachment is not None:
         schema="asterion.character-hidden-body-attachment-policy/1"
@@ -517,5 +531,61 @@ def install_surface_completion(assembly, character, authorized):
                 collar_handles[role]={k:witness[k] for k in required+optional if witness.get(k) is not None}
                 retained[role]={k:original[k] for k in ("evidenceRoot",*digest_keys)}
             policy["bodyAttachment"]["registrationCollar"]=retained
-    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles),
+        combined=attachment.get("rigPoseReadback")
+        if combined is not None:
+            schema="asterion.character-separately-enrolled-combined-rig-pose-policy/1"
+            integer_limits=("maximumVertices","maximumFaces","maximumJoints","maximumInfluences","maximumComponents",
+                "maximumPoses","maximumIterations","maximumPairChecks","maximumPolarIterations")
+            numeric_limits=("minimumEdgeLength","minimumDoubleArea","minimumScale","maximumScale","weightTolerance",
+                "quaternionTolerance","matrixTolerance","inverseTolerance","polarTolerance","solverTolerance","minimumEdgeRatio",
+                "maximumEdgeRatio","minimumAreaRatio","maximumAreaRatio","maximumDualLinearDifference")
+            skin=combined.get("skinPolicy") if isinstance(combined,dict) else None
+            pairs=combined.get("maximumPosePairs") if isinstance(combined,dict) else None
+            if (not isinstance(combined,dict) or combined.get("schema")!=schema or not isinstance(skin,dict)
+                    or type(pairs) is not int or not 1<=pairs<=16777216 or any(type(skin.get(k)) is not int
+                        or not 1<=skin[k]<=16777216 for k in integer_limits) or skin["maximumPoses"]<2):
+                fail("invalid_character_combined_rig_pose","Bound the existing owned hierarchy, influence and posed-surface work")
+            length_error=finite(combined.get("maximumCoordinateErrorMetres"))
+            geometry_limits={k:finite(skin.get(k)) for k in numeric_limits}
+            if not 0<length_error or any(v<0 or v==0 and k!="maximumDualLinearDifference" for k,v in geometry_limits.items()):
+                fail("invalid_character_combined_rig_pose","Require calibrated pose and native rig tolerances")
+            prior_roots=set(evidence)|{root,occlusion["evidenceRoot"],occlusion["originalDepthRoot"],
+                policy.get("shapeReference",{}).get("evidenceRoot")}
+            prior_media={occlusion["sha256"]}
+            for capture_root,capture_pin in policy.get("hiddenTexture",{}).get("capturePins",{}).items():
+                prior_roots.add(capture_root)
+                for channel in ("color","depth"):
+                    prior_roots.add(capture_pin[channel]["sourceRoot"])
+                    prior_media.add(capture_pin[channel]["sha256"])
+            earlier_handles=[body_handle,*witnesses.values()]
+            earlier_handles.extend(v for v in (prior_handle,pose_handle) if v is not None)
+            for original in ([pose] if pose is not None else [])+([collar[k] for k in ("fit","heldout")] if collar is not None else []):
+                prior_roots.add(original["evidenceRoot"])
+                prior_media.add(original["sourceMediaSha256"])
+            if collar_handles is not None:
+                earlier_handles.extend(collar_handles.values())
+            witness_ids={tuple(v[k] for k in required) for v in earlier_handles}
+            combined_handles={}
+            fitted={"schema":schema,"maximumCoordinateErrorMetres":length_error,"maximumPosePairs":pairs,
+                "skinPolicy":{**{k:skin[k] for k in integer_limits},**geometry_limits}}
+            for role in ("fit","heldout"):
+                original=combined.get(role)
+                witness=original.get("witness") if isinstance(original,dict) else None
+                original_root=original.get("evidenceRoot") if isinstance(original,dict) else None
+                digest_keys=("sourceMediaSha256","recordDigest")
+                if (not isinstance(original,dict) or not isinstance(original_root,str) or original_root not in authorized
+                        or original_root in prior_roots or any(not isinstance(original.get(k),str) or len(original[k])!=64
+                            or any(v not in "0123456789abcdef" for v in original[k]) for k in digest_keys)
+                        or original["sourceMediaSha256"] in prior_media or not isinstance(witness,dict)
+                        or any(not isinstance(witness.get(k),str) or not witness[k] for k in required)
+                        or witness["revision"]=="self" or not witness["object"].startswith(witness["namespace"]+":")
+                        or tuple(witness[k] for k in required) in witness_ids):
+                    fail("unscoped_character_combined_rig_pose","Require separate pinned original fit and heldout files for the assembled anatomy")
+                prior_roots.add(original_root)
+                prior_media.add(original["sourceMediaSha256"])
+                witness_ids.add(tuple(witness[k] for k in required))
+                combined_handles[role]={k:witness[k] for k in required+optional if witness.get(k) is not None}
+                fitted[role]={k:original[k] for k in ("evidenceRoot",*digest_keys)}
+            policy["bodyAttachment"]["rigPoseReadback"]=fitted
+    assembly.program("character.surface.complete",completion_program(policy,witnesses,capture,texture_captures,prior_handle,body_handle,pose_handle,collar_handles,combined_handles),
         ordinary_contract("character","surface-complete",["request"],["state","canonicalMutation","representation","diagnostics","sourceAuthority"]))

@@ -11,6 +11,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 #[path="owned_character_exact_body_seam.rs"]mod exact_seam;
 #[path="owned_character_attached_pose.rs"]mod attached_pose;
 #[path="owned_character_registration_collar.rs"]mod registration_collar;
+#[path="owned_character_attached_rig.rs"]mod attached_rig;
 
 struct Settings{parts:usize,vertices:usize,faces:usize,outputs:usize,pairs:usize,conflicts:usize}
 impl Settings {
@@ -1404,6 +1405,11 @@ pub(super) fn attach_hidden_completion(completed:&Value,request:&Value,grant:&Va
             })?;
             b.reserve(crate::native_program::value_bytes(&found,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             assembled["attachedBodySamples"]=found;
+        }
+        if request["verifyAttachedBodyRig"]==true{
+            let verified=attached_rig::verify(&assembled,request,grant,b,c)?;
+            b.reserve(crate::native_program::value_bytes(&verified,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            assembled["combinedRigPoseVerification"]=verified;
         }
         assembled["combinedMaterialAndRigVerified"]=json!(false);
         assembled["measuredIdentityAuthorityUnchanged"]=json!(true);
