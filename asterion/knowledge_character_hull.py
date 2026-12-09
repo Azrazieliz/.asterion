@@ -14,6 +14,10 @@ def _reflectance_candidate_digest(value):
     return {"op":"digest","domain":"K01-retained-controlled-reflectance-candidate/v1","value":value}
 
 
+def _mixed_subregion_digest(value):
+    return {"op":"digest","domain":"K01-retained-measured-mixed-subregions/v1","value":value}
+
+
 def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, membership_pairs=None, membership_rig=None, membership_appearance=None, namespace=None, population=False):
     request = I("/request")
     item = V("source")
@@ -241,12 +245,15 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
                     Map(V("textureLocations"),Call("hull.sample-texture",V("texture"),V("item"))),
                     "bounded-K01-hull-owned-texture-query"))),
             ("studyBindings",Call("hull.study.resolve",V("hull"),G(request,"/studyBindings",C([])))),
+            ("mixedSubregions",G(V("hull"),"/representation/bodyEquipmentMembership/independentlyMeasuredMixedFacetSubregions",C(None))),
+            ("mixedSubregionDigest",T(Q("eq",V("mixedSubregions"),C(None)),C(None),_mixed_subregion_digest(V("mixedSubregions")))),
             ("material",G(V("hull"),"/representation/regionalReflectance",C(None))),
             ("reflectanceCandidateDigest",T(Q("gt",G(V("material"),"/supportedRegions",C(0)),C(0)),
                 _reflectance_candidate_digest(G(V("hull"),"/representation")),C(None))),
         ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
             diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),
-                textureSamples=V("textureSamples"),studyBindings=V("studyBindings"),reflectanceCandidateDigest=V("reflectanceCandidateDigest"))),
+                textureSamples=V("textureSamples"),studyBindings=V("studyBindings"),reflectanceCandidateDigest=V("reflectanceCandidateDigest"),
+                mixedSubregionCandidateDigest=V("mixedSubregionDigest"))),
             canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
@@ -298,6 +305,59 @@ def install_retained_reflectance_view(assembly, grant, policy, authorized):
         receiverTrainingRequired=C(False),canonicalMutation=C(False)))))
     assembly.program("character.surface.evaluate-reflectance",assembled,
         ordinary_contract("character","surface-evaluate-reflectance",["request"],["state","samples","nativeMesh","source","receiverTrainingRequired","canonicalMutation"]))
+
+
+def install_retained_mixed_subregions(assembly, grant, membership, authorized):
+    """Read retained native subregions without replaying acquisition.
+
+    This is a scoped read of an unchanged prior candidate, not a new
+    canonical Character assertion or an automatic complete body merge.
+    """
+    if grant is None:
+        return
+    if (not isinstance(grant,dict) or grant.get("schema")!="asterion.character-retained-measured-subregions/1"
+            or not membership or "maximumMixedFacetSubcells" not in membership):
+        fail("unscoped_character_membership","Retained native subregions need the original controlled acquisition enrollment")
+    candidate,root,witness=grant.get("candidate"),grant.get("evidenceRoot"),grant.get("candidateDigest")
+    maximum=grant.get("maximumReadRegions")
+    required=("namespace","revision","object")
+    optional=("lease","lease_epoch","generation","selector","binding")
+    if (not isinstance(candidate,dict) or not isinstance(root,str) or root not in authorized
+            or not isinstance(witness,str) or len(witness)!=64 or any(v not in "0123456789abcdef" for v in witness)
+            or type(maximum) is not int or not 0<maximum<=membership["maximumMixedFacetSubcells"]
+            or any(not isinstance(candidate.get(k),str) or not candidate[k] for k in required)
+            or candidate["revision"]=="self" or not candidate["object"].startswith(candidate["namespace"]+":")):
+        fail("unscoped_character_membership","Retained candidates require the exact prior revision and enrolled digest")
+    pin={key:candidate[key] for key in required+optional if candidate.get(key) is not None}
+    pinned=C(pin)
+    query={"op":"native.query","request":scoped_request(pinned,operation=const("get"),kind=const("objects"),
+        id=get(pinned,"/object"),pointer=const("/payload/representation/bodyEquipmentMembership/independentlyMeasuredMixedFacetSubregions"))}
+    compiled=Program(L([
+        ("query",query),
+        ("row",At(Require(Both(G(V("query"),"/complete"),Q("eq",Len(G(V("query"),"/records")),C(1))),
+            G(V("query"),"/records"),"exact-retained-Character-mixed-subregion-source"),C(0))),
+        ("candidate",G(V("row"),"/value")),
+        ("authority",Require(Both(*[Q("eq",G(V("candidate"),"/"+key),C(membership[key]))
+            for key in ("characterForm","registeredPoseSha256","bareConfigurationSha256","equippedConfigurationSha256")]),
+            C(True),"original-Character-and-controlled-configurations")),
+        ("admitted",Require(Both(Q("eq",G(V("candidate"),"/schema"),C("asterion.character-measured-mixed-facet-subregions/1")),
+            Q("eq",_mixed_subregion_digest(V("candidate")),C(witness)),
+            Q("eq",G(V("candidate"),"/canonicalMutation"),C(False))),
+            G(V("candidate"),"/nativeConnectedSubregions"),"same-exact-retained-native-subregion-bytes")),
+        ("indices",G(I("/request"),"/regionIndices",C([]))),
+        ("selection",Require(Both(Q("le",Len(V("indices")),C(maximum)),
+            Q("eq",Len({"op":"unique","value":V("indices")}),Len(V("indices")))),
+            V("indices"),"distinct-bounded-native-subregion-selection")),
+        ("selected",Map(V("selection"),L([
+            ("index",Require(Both(Q("ge",V("item"),C(0)),Q("lt",V("item"),Len(V("admitted"))),
+                Q("eq",Z("rem",V("item"),C(1)),C(0))),V("item"),"actual-native-connected-subregion-index")),
+        ],R(index=V("index"),observed=At(V("admitted"),V("index")))))),
+    ],R(state=C("retained-native-subregions"),regionCount=Len(V("admitted")),regions=V("selected"),
+        source=R(namespace=C(pin["namespace"]),revision=C(pin["revision"]),object=C(pin["object"]),
+            evidenceRoot=C(root),candidateDigest=C(witness)),receiverTrainingRequired=C(False),
+        canonicalMutation=C(False))))
+    assembly.program("character.surface.read-measured-subregions",compiled,ordinary_contract("character",
+        "surface-read-measured-subregions",["request"],["state","regionCount","regions","source","receiverTrainingRequired","canonicalMutation"]))
 
 
 def install_silhouette_hull(assembly, character, authorized):
@@ -613,6 +673,7 @@ def install_silhouette_hull(assembly, character, authorized):
         {**originals,**depth_originals})
     if membership is not None:
         policy["bodyEquipmentMembership"]=membership
+    install_retained_mixed_subregions(assembly,source.get("retainedMixedSubregions"),membership,authorized)
     enrolled_view=policy.get("appearance",{}).get("reflectance",{}).get("view")
     install_retained_reflectance_view(assembly,source.get("retainedReflectanceView"),
         {**enrolled_view,"maximumShellFaces":policy["maximumFaces"]} if enrolled_view is not None else None,authorized)

@@ -210,6 +210,8 @@ pub(super) fn construct(votes:&[FaceDecision],s:&Settings,pairs:&[Pair<'_>],vert
     let surfaces=group_children(&topology,frame,&policy["existingEquipment"]["elementIdentity"],b,c)?;
     b.reserve(1024)?;
     Ok(json!({"schema":"asterion.character-measured-mixed-facet-subregions/1","mixedSourceFaces":mixed,
+        "characterForm":policy["characterForm"],"registeredPoseSha256":policy["registeredPoseSha256"],
+        "bareConfigurationSha256":policy["bareConfigurationSha256"],"equippedConfigurationSha256":policy["equippedConfigurationSha256"],
         "nativeConnectedSubregions":surfaces,"independentlyWitnessedSubcells":output,"unresolvedSubcells":unresolved,"parentFacetRemainsUnresolved":true,
         "doesNotDefineUnobservedBoundaries":true,"canonicalMutation":false}))
 }

@@ -3562,3 +3562,13 @@ reflections, with observed ray-kernel work and peak bytes. The receipt
 comes from the completed renderer rather than its configured feature
 flags. Future source checks that the analytic one-bounce scene really
 casts 16 primary and 16 secondary rays.
+
+K01 can now expose already observed mixed subregions through a
+dedicated native read. The acquisition issues an exact candidate
+digest; an explicit retained grant binds its authorized evidence,
+immutable revision and the same registered Character/controlled
+configurations. The reader queries only that nested region field
+and returns the bounded selected native geometry and its unchanged
+evidence. No reconstructor or receiver training runs on read, and no
+canonical body revision is created. Future compiler source checks
+the pinned query and refuses a self-referential revision.
