@@ -55,6 +55,7 @@ impl NativeSession{
             b.check()?;
             let start=(i as u64).checked_mul(PAGE).ok_or("E_LIMIT: saved GLB page offset")?;
             let end=start.checked_add(PAGE).ok_or("E_LIMIT: saved GLB page end")?.min(buffer.len());
+            let _page=self.reserve_external((end-start).checked_mul(2).ok_or("E_LIMIT: simultaneous saved GLB input and encoder")?)?;
             let bytes=buffer.read(start,end,b)?;
             b.charge((end-start).checked_mul(2).ok_or("E_LIMIT: native GLB validation work")?,0)?;
             let hash=Digest::chunk(ChunkKind::NATIVE,&bytes);
@@ -113,7 +114,7 @@ impl NativeSession{
         let resource_id=save_id(owner,output_id,"glb").to_string();
         let catalogue_id=save_id(owner,output_id,"catalogue").to_string();
         let pages=buffer.len().div_ceil(PAGE);
-        let projection=[result,payload,artifact,export].iter().try_fold(0u64,|held,value|{
+        let projection=[result,payload,artifact,export].iter().try_fold(0u64,|held,value|->Result<u64>{
             let extent=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
             held.checked_add(extent).ok_or_else(||"E_LIMIT: owned scene Save payload projection".into())
         })?;
@@ -126,6 +127,7 @@ impl NativeSession{
         for index in 0..pages{
             let start=index.checked_mul(PAGE).ok_or("E_LIMIT: native Save GLB page offset")?;
             let end=start.checked_add(PAGE).ok_or("E_LIMIT: native Save GLB page end")?.min(buffer.len());
+            let _page=self.reserve_external(end-start)?;
             let bytes=buffer.read(start,end,b)?;b.charge((end-start).div_ceil(16)+1,0)?;
             chunks.push(json!({"chunk":Digest::chunk(ChunkKind::NATIVE,&bytes).to_string(),"kind":ChunkKind::NATIVE.0,"bytes":end-start}));
         }
@@ -147,11 +149,11 @@ impl NativeSession{
             "title":result["title"],"construction":construction_id,"producer":producer,"representation":"editable-metric-scene",
             "sourceProduction":origin}));
         let origin_id=old_resource.to_owned();
-        drop(projected);
-
-        let before=self.snapshot_source_bounded(&self.source,None,b)?;
-        let needed=crate::native_program::value_bytes(&before,b.limits.memory_bytes,0)?.checked_mul(2)
-            .and_then(|n|n.checked_add(admission)).filter(|n|*n<=b.limits.memory_bytes/2)
+        let baseline_budget=b.limits.memory_bytes.checked_sub(admission).filter(|n|*n>=65536)
+            .ok_or("E_RESOURCE_EXHAUSTED: staged baseline and owned scene outputs")?;
+        let before=b.with_memory_cap(baseline_budget,|b|self.snapshot_source_bounded(&self.source,None,b))?;
+        let needed=crate::native_program::value_bytes(&before,baseline_budget,0)?.checked_mul(2)
+            .filter(|n|n.checked_add(admission).is_some_and(|total|total<=b.limits.memory_bytes/2))
             .ok_or("E_RESOURCE_EXHAUSTED: staged baseline and owned scene outputs")?;
         let reserved=self.reserve_external(needed)?;
         let mut candidate=before.clone();
@@ -168,7 +170,11 @@ impl NativeSession{
         candidate["retainedE03Media"]=json!({"actualResource":origin_id,"savedResource":resource_id});
         let required=before["mandatoryReconciliation"].as_array().into_iter().flatten().map(|value|
             value.as_str().map(str::to_owned).ok_or("E_TYPE: signed E03 reconciliation operation")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
-        candidate["stagedBehaviorAdmission"]=self.validate_staged_behavior(&before,&candidate,&affected,&required,b,cancel)?;
+        // Private staging takes its own exact reservation for these same
+        // two trees and the native writer, without double-counting copies.
+        drop(projected);drop(reserved);
+        let protected=self.validate_staged_behavior(&before,&candidate,&affected,&required,b,cancel)?;
+        candidate["stagedBehaviorAdmission"]=protected;
         let candidate_revision=candidate["stagedBehaviorAdmission"]["candidate"].clone();
         let ids=json!({"object":output_id_new,"construction":construction_id,"catalogue":catalogue_id,"resource":resource_id});
         if operation=="prepare"{
@@ -177,7 +183,7 @@ impl NativeSession{
             b.output(&result)?;return Ok(result);
         }
         if q["candidateRevision"]!=candidate_revision{return Err("E_CONFLICT: confirm the exact privately staged scene revision before publishing".into());}
-        drop(before);drop(reserved);
+        drop(before);
         let mut result=self.publish(&candidate,&expected,b)?;
         result["savedScene"]=ids;result["candidateRevision"]=candidate_revision;
         Ok(result)
