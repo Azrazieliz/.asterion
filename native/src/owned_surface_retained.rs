@@ -28,6 +28,85 @@ fn row_weights(part:&Value)->Result<(Vec<Vec<usize>>,Vec<Vec<f64>>)>{
     Ok((joints,positive))
 }
 
+// The retained ordinary surface need not store faces in chart order. Keep
+// original ordinals for semantic anchors and export, and carry connected
+// chart identity across multiple stable contiguous runs.
+fn observe_chart_runs(faces:&[Value],geometry:&[[Value;3]],texture:&[[usize;3]],p:&Policy,b:&mut Budget,c:&AtomicBool)
+    ->Result<(Vec<Value>,usize)>{
+    if faces.len()!=geometry.len()||geometry.len()!=texture.len()||faces.is_empty(){
+        return Err("E_BINDING: actual retained chart face incidence".into());
+    }
+    let output=b.with_live_scope(|b|{
+        b.reserve(bytes(faces.len(),2048)?.checked_add(65536).ok_or("E_LIMIT: bounded retained actual UV incidence")?)?;
+        fn root(parents:&mut [usize],mut i:usize)->usize{
+            while parents[i]!=i{parents[i]=parents[parents[i]];i=parents[i];}
+            i
+        }
+        let mut parents=(0..faces.len()).collect::<Vec<_>>();
+        let mut uses=BTreeMap::<[usize;4],(usize,bool,usize)>::new();
+        for (face,(native,uv)) in geometry.iter().zip(texture).enumerate(){
+            let world=[count(&native[0])?,count(&native[1])?,count(&native[2])?];
+            for corner in 0..3{
+                b.charge(48,c)?;
+                let next=(corner+1)%3;
+                let forward=world[corner]<world[next];
+                let (a,z)=if forward{(corner,next)}else{(next,corner)};
+                let key=[world[a],world[z],uv[a],uv[z]];
+                if world[a]==world[z]||uv[a]==uv[z]{
+                    return Err("E_UV: actual retained chart cannot collapse a world or UV edge".into());
+                }
+                if let Some((other,previous,incidence))=uses.get_mut(&key){
+                    if *incidence!=1||*previous==forward||*other==face{
+                        return Err("E_UV: retained chart edge has inconsistent actual directed incidence".into());
+                    }
+                    let (a,z)=(root(&mut parents,*other),root(&mut parents,face));
+                    parents[a.max(z)]=a.min(z);
+                    *incidence+=1;
+                }else{uses.insert(key,(face,forward,1));}
+            }
+        }
+        let mut grouped=BTreeMap::new();let mut chart=vec![0usize;faces.len()];let mut sizes=Vec::new();
+        for (i,id) in chart.iter_mut().enumerate(){
+            b.charge(32,c)?;
+            let actual=root(&mut parents,i);
+            let next=grouped.len();
+            let ordinal=*grouped.entry(actual).or_insert(next);
+            if ordinal==sizes.len(){sizes.push(0usize);}
+            sizes[ordinal]+=1;*id=ordinal;
+        }
+        if grouped.len()>p.charts||sizes.iter().any(|n|*n>p.chart_faces){
+            return Err("E_LIMIT: actual retained connected UV chart population".into());
+        }
+        let mut boundary=vec![BTreeSet::new();sizes.len()];
+        for (edge,(face,_,incidence)) in uses{
+            b.charge(24,c)?;
+            if incidence==1{boundary[chart[face]].insert(edge[2]);boundary[chart[face]].insert(edge[3]);}
+        }
+        let mut seen=BTreeSet::new();
+        let mut charts=Vec::new();let mut first=0usize;
+        while first<faces.len(){
+            let id=chart[first];let mut end=first+1;
+            while end<faces.len()&&chart[end]==id{end+=1;}
+            let mut vertices=BTreeSet::new();
+            for f in &faces[first..end]{for v in array(f)?{b.charge(12,c)?;vertices.insert(count(v)?);}}
+            let first_run=seen.insert(id);
+            charts.push(json!({"index":charts.len(),"firstFace":first,"faceCount":end-first,
+                "connectedChart":id,"actualChartTotalFaces":sizes[id],"sourceFaces":(first..end).collect::<Vec<_>>(),
+                "sourceVertices":vertices,"sourceBoundary":[],
+                "connectedBoundaryUvVertexIDs":if first_run{boundary[id].iter().copied().collect::<Vec<_>>()}else{Vec::new()},
+                "solverIterations":0,"sourceCoordinatesPreserved":true}));
+            first=end;
+        }
+        Ok((charts,grouped.len()))
+    })?;
+    let retained=output.0.iter().try_fold(0u64,|total,record|->Result<u64>{
+        let record=crate::native_program::value_bytes(record,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        total.checked_add(record).ok_or_else(||"E_LIMIT: retained actual chart records".into())
+    })?;
+    b.reserve(retained)?;
+    Ok(output)
+}
+
 pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let out=b.with_live_scope(|b|{
         let p=Policy::read(policy)?;
@@ -117,16 +196,16 @@ pub(crate) fn prepare_retained(asset:&Value,policy:&Value,b:&mut Budget,c:&Atomi
             let topo=topology(&mesh,&p,b,c)?;
             wanted["connectedComponents"]=json!(topo.components);
             wanted["boundaryLoops"]=json!(topo.boundaries.len());wanted["genusSum"]=json!(topo.genus);
+            let (charts,connected_uv_charts)=observe_chart_runs(faces,&topology_faces,&uv_faces,&p,b,c)?;
             let ancestry=(0..faces.len()).map(|i|[i]).collect::<Vec<_>>();
             let origins=(0..extent).map(|i|[(i,1.0)]).collect::<Vec<_>>();
             part["faceLabels"]=wanted["faceLabels"].clone();part["uvMode"]=json!("preserved");
             part["topologyFaces"]=json!(topology_faces);
             part["sourceVertexWeights"]=json!(origins);part["sourceFaces"]=json!(ancestry);
-            part["uvCharts"]=json!([{"index":0,"firstFace":0,"faceCount":ancestry.len(),"sourceFaces":(0..ancestry.len()).collect::<Vec<_>>(),
-                "sourceVertices":(0..extent).collect::<Vec<_>>(),"sourceBoundary":[],"solverIterations":0,"sourceCoordinatesPreserved":true}]);
+            part["uvCharts"]=json!(charts);
             reports.push(json!({"component":id,"retainedNativeTopology":topology_value(&topo),
                 "renderPositionsAndIndicesUnchanged":true,"preservedSkinAndAppearance":true,
-                "originalUVCoordinatePairsObserved":tested,"independentEmpiricalAcceptance":"pending"}));
+                "originalUVCoordinatePairsObserved":tested,"actualRetainedUVConnectedCharts":connected_uv_charts,"independentEmpiricalAcceptance":"pending"}));
             requirements.push(wanted);
         }
         if output["extras"].is_null(){output["extras"]=json!({});}
@@ -168,5 +247,15 @@ mod future_retained_check{
             assert_eq!(result["asset"]["components"][0][field],original["components"][0][field]);
         }
         assert_eq!(result["requirements"]["components"][0]["boundaryLoops"],1);
+        // Distinct UV islands may interleave by original face order; they
+        // must keep stable adjacency without rewriting face selectors.
+        let all_faces=vec![json!([0,1,2]),json!([4,5,6]),json!([0,2,3])];
+        let topo=[[json!(0),json!(1),json!(2)],[json!(4),json!(5),json!(6)],[json!(0),json!(2),json!(3)]];
+        let texture=[[0,1,2],[4,5,6],[0,2,3]];
+        let (chart_groups,distinct)=observe_chart_runs(&all_faces,&topo,&texture,&Policy::read(&policy).unwrap(),&mut b,&c).unwrap();
+        assert_eq!(distinct,2);
+        assert_eq!(chart_groups.iter().map(|row|row["connectedChart"].clone()).collect::<Vec<_>>(),
+            vec![json!(0),json!(1),json!(0)]);
+        assert_eq!(chart_groups[2]["sourceFaces"],json!([2]));
     }
 }

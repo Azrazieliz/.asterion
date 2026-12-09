@@ -63,7 +63,9 @@ impl Domain{
         let mut face_chart=Vec::new();face_chart.try_reserve_exact(faces.len())?;
         for (index,chart) in charts.iter().enumerate(){
             b.charge(32,c)?;
-            let id=u32::try_from(index)?;let first=count(&chart["firstFace"])?;let count=count(&chart["faceCount"])?;
+            let id=chart.get("connectedChart").map(count).transpose()?.unwrap_or(index);
+            if id>index{return Err("E_UV: actual retained chart group cannot anticipate an unobserved earlier chart".into());}
+            let id=u32::try_from(id)?;let first=count(&chart["firstFace"])?;let count=count(&chart["faceCount"])?;
             if id>=MIXED||first!=face_chart.len()||count==0||first.checked_add(count).is_none_or(|v|v>faces.len()){
                 return Err("E_UV: complete actual ordered editable atlas chart-to-face incidence".into());
             }
