@@ -167,7 +167,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -203,6 +203,12 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             fail("D19 signed replacement needs the exact ordinary old/new and unfamiliar Motion clip sequence")
         recipe=tuple((stage,role,methods,(*deps,"d19-attach-"+stage) if stage in ATTACHMENTS else deps)
                      for stage,role,methods,deps in recipe)
+    if d10_attachments is not None:
+        if fixture!="D10" or not isinstance(d10_attachments,dict) or set(d10_attachments)!={"breathing","wind","art-style"}:
+            fail("D10 one-playback production needs the actual enrolled independent K06s and K04")
+        recipe=(recipe[0],recipe[1],("solve","animation",_PRODUCE,
+            ("breathing","wind","d10-attach-breathing","d10-attach-wind","d10-attach-art-style")))
+        outputs={identity:("solve",media) for identity,(_,media) in outputs.items()}
     if not isinstance(stages, dict) or set(stages) != {row[0] for row in recipe}:
         fail("Worked trace needs every actual native stage", fixture=fixture)
     if not isinstance(exports, dict) or set(exports) != set(outputs) or not isinstance(readers, dict) or set(readers) != set(outputs):
@@ -229,6 +235,15 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         if fixture!="D05" or not isinstance(d05_attachments,dict) or set(d05_attachments)!={"character","breathing","wind","conflicting"}:
             fail("D05 exact signed clip attachments belong only to its normal native scenario")
     for stage, role, methods, dependencies in recipe:
+        if d10_attachments is not None and stage=="solve":
+            for clip_role in ("breathing","wind","art-style"):
+                attachment=d10_attachments[clip_role]
+                if not isinstance(attachment,dict) or set(attachment)!={"method","namespace","revision","manifestChunk","policy"} or attachment["method"]!="clipAttach":
+                    fail("D10 must use actual signed native attach operations")
+                identity="d10-attach-"+clip_role
+                steps.append({"id":identity,"kind":"request","file":role,"request":deepcopy(attachment)})
+                available.add(identity)
+                origin[identity]=identity
         if d08_enrollment is not None and stage=="before":
             steps.append({"id":"d08-private-authority","kind":"d08AdmitFile","file":"character"})
         if d08_enrollment is not None and stage=="stage":
@@ -377,7 +392,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None):
+                        replacement_export=None, admitted_motion=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -397,6 +412,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d08_enrollment"]=deepcopy(d08_enrollment)
     if d19_attachments is not None:
         binding["d19_attachments"]=deepcopy(d19_attachments)
+    if d10_attachments is not None:
+        binding["d10_attachments"]=deepcopy(d10_attachments)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -415,7 +432,7 @@ def validate_worked_request(request, frozen):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -1303,6 +1320,11 @@ def observe_worked_scenario(fixture, native_state, records, budget, *, truth=Non
         if agreement is not None:
             from .wp04_d10_playback_agreement import observe_decoded_playback
             result["actualDecodedPlaybackAgreement"] = observe_decoded_playback(records, agreement, budget)
+        enrolled=(truth or {}).get("wp04D10NativeEnrollment")
+        if enrolled is not None:
+            from .wp04_d10_native_trial import observe_d10_native_trial
+            result["actualNativeSignedStylePlayback"]=observe_d10_native_trial(native_state,records,enrolled,
+                truth.get("wp04D10StyleCalibration"),truth["wp04PaintedTrack"],budget)
         return result
     if fixture == "D15":
         from .wp04_motion_fit_observation import observe_motion_acquisition

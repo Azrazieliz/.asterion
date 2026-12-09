@@ -111,7 +111,8 @@ def observe_brightness_material(native,reference,budget):
 
 
 def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances,owner_policy,
-                              max_input_bytes,maximum_elements=4096,maximum_checks=64):
+                              max_input_bytes,maximum_elements=4096,maximum_checks=64,
+                              d10_attachments=None,native_enrollment=None):
     """Return concrete native instruments plus the immutable candidate trial."""
     from .wp04_d10_frame_projection import MODE,OUTPUTS
     required={"wp04PaintedTrack","wp04PeriodicDynamics","wp04ContinuousModeCalibration","wp04ContinuousMaterialContact",
@@ -122,7 +123,9 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
             not isinstance(row,dict) or row.get("retainFrames")!=MODE or type(row.get("maximumRetainedProjectionBytes")) is not int
             or row["maximumRetainedProjectionBytes"]<=0 for row in readers.values()):
         _fail("D10 normal qualification must use actual bounded decoded readback for all formats")
-    request=bind_worked_request("D10",stages=stages,exports=exports,readers=readers)
+    if (native_enrollment is None)!=(d10_attachments is None) or "wp04D10NativeEnrollment" in truth:
+        _fail("D10 exact ordinary scope and its actual clip sequence must enroll together")
+    request=bind_worked_request("D10",stages=stages,exports=exports,readers=readers,d10_attachments=d10_attachments)
     request["wp04Qualification"]=SCHEMA
     points=truth["wp04DecodedPlaybackAgreement"]
     contact=truth["wp04ContinuousMaterialContact"]
@@ -190,6 +193,16 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
         playback.extend((_assert(at+"/identity","equal",truth=gate+"/identity"),
                          _assert(at+"/actualLosslessRgbaComparedPixels","equal",truth=gate+"/pixels"),
                          _assert(at+"/actualMaximumVideoAbsoluteChannelError","less-or-equal",truth=gate+"/video")))
+    if native_enrollment is not None:
+        admitted.update(nativeScope=deepcopy(native_enrollment["scope"]),nativeOperation=native_enrollment["operation"],
+                        nativeStyleSampleCount=native_enrollment["styleSampleCount"])
+        base="/actualNativeSignedStylePlayback"
+        playback.extend((_assert(base+"/actualNativeSignedScope","equal",truth="/nativeScope"),
+                         _assert(base+"/actualSignedOperation","equal",truth="/nativeOperation"),
+                         _assert(base+"/actualSingleSolveMediaCount","equal",literal=3),
+                         _assert(base+"/actualStyleSampleCount","equal",truth="/nativeStyleSampleCount"),
+                         _assert(base+"/sampledVisible","greater-or-equal",literal=2),
+                         _assert(base+"/sampledOccluded","greater-or-equal",literal=1)))
     groups=(contact_checks,loop,playback)
     if any(len(group)>maximum_checks for group in groups):
         _fail("D10 exact signed evaluator checks exceed the independently admitted extent")
@@ -201,15 +214,18 @@ def compile_d10_qualification(*,stages,exports,readers,truth,equation_tolerances
     equations=compile_worked_fixture("D10",selectors={name:ROOT+"/"+name for name in equation_tolerances},
         tolerances=equation_tolerances,export_policy=owner_policy,max_input_bytes=max_input_bytes,
         maximum_elements=maximum_elements,maximum_checks=maximum_checks)
+    frozen={**deepcopy(truth),**equations["protectedTruth"],"wp04D10Admission":admitted}
+    if native_enrollment is not None:
+        frozen["wp04D10NativeEnrollment"]=deepcopy(native_enrollment)
     return {"schema":SCHEMA,"independent_measurements":[*independent,*equations["independent_measurements"]],
-            "request":request,"truth":{**deepcopy(truth),**equations["protectedTruth"],"wp04D10Admission":admitted}}
+            "request":request,"truth":frozen}
 
 
 def seal_d10_task(compiled,*,identity,evidence,independent_group,stratum,annex_clauses,instruments,budget):
     """Use actual independently opened native instruments; emit the real plan row."""
     if (compiled.get("schema")!=SCHEMA or not all(isinstance(v,str) and v for v in (identity,independent_group,stratum))
-            or not evidence):
-        _fail("D10 task seal needs actual frozen case, evidence and independent cohort")
+            or not evidence or "wp04D10NativeEnrollment" not in compiled.get("truth",{})):
+        _fail("D10 task seal needs actual native enrollment, frozen case, evidence and independent cohort")
     metrics={item["specification"]["metric"] for item in compiled["independent_measurements"]}
     if not isinstance(instruments,dict) or set(instruments)!=metrics:
         _fail("D10 actual signed instrument allocation is incomplete")

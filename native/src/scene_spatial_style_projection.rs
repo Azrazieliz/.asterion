@@ -70,7 +70,7 @@ pub(super) fn observe(native:&Value, settings:&Value, request:&Value, frame:&Nat
             let orientation=corners.map(|world|Screen{xy:[0.;2],inverse_depth:0.,camera_depth:0.,world,normal:[0.;3]});
             let camera_opaque=camera.clipped(orientation)?.iter().any(|(screen,_)|{
                 let area=edge(screen[0].xy,screen[1].xy,screen[2].xy);
-                area.is_finite()&&area.abs()>=1.e-6&&(material.double_sided||((area>0.)^mirrored))
+                area.is_finite()&&area.abs()>=1e-6&&(material.double_sided||((area>0.)^mirrored))
             });
             let declared=semantics.and_then(|rows|rows.get(face));
             let role=labels.and_then(|v|v.get(face)).and_then(Value::as_str)
