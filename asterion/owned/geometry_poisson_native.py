@@ -140,7 +140,7 @@ def poisson_functions(namespace,plan,entries):
 
 
 def depth_slot(maximum_bytes):
-    return {"id":"depth","label":"Original calibrated depth observations","acceptedMimeTypes":["application/json"],
+    return {"id":"depth","label":"Original calibrated depth or RGB-D captures","acceptedMimeTypes":["application/json"],
         "extensions":[".json"],"required":False,"multiple":True,"maxBytes":maximum_bytes,"nativeRoles":["depth"]}
 
 
@@ -156,7 +156,7 @@ def direct_depth_presets(value, policy, authorized=()):
     def label(v):
         return isinstance(v,str) and 0<len(v)<=p["maximumLabelBytes"]
     for key,preset in value.items():
-        if not label(key) or key=="auto" or not isinstance(preset,dict) or set(preset)!={"scope","solidReconstruction"}:
+        if not label(key) or key in {"auto","selected-depth"} or not isinstance(preset,dict) or set(preset)!={"scope","solidReconstruction"}:
             raise OwnedFault("invalid_resource_profile","Choose distinct labelled direct depth presets")
         scope=preset["scope"]
         request=preset["solidReconstruction"]

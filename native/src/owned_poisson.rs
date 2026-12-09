@@ -18,6 +18,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_poisson_completion.rs"]mod completion;
 #[path="owned_poisson_depth.rs"]mod depth;
 #[path="owned_poisson_capture_color.rs"]pub(crate) mod capture_color;
+#[path="owned_poisson_direct_plan.rs"]pub(crate) mod direct_plan;
 #[path="owned_poisson_frame.rs"]mod frame_registration;
 #[path="owned_poisson_open_patch.rs"]mod open_patch;
 pub use depth::conditioning;

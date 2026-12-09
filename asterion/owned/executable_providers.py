@@ -1518,9 +1518,11 @@ class ExecutableNativeConstructor:
                 preparation=surface_policy(profile["surface_preparation"])
                 solid=poisson_policy(profile["solid_reconstruction"])
                 direct_depth=direct_depth_presets(profile.get("direct_depth_presets"),solid,actual.keys())
-                if direct_depth:
-                    controls.append({"id":"directDepthPreset","label":"Measured-depth reconstruction","type":"choice","default":"auto",
-                        "options":[{"value":"auto","label":"From reference or direction"}]+[{"value":key,"label":key} for key in direct_depth]})
+                if solid.get("requireExplicitDepthPartition") and solid.get("maximumClosedHeldoutFirstHitSigma") is not None:
+                    controls.append({"id":"directDepthPreset","label":"Reconstruction source","type":"choice","default":"auto",
+                        "options":[{"value":"auto","label":"From reference or direction"},
+                            {"value":"selected-depth","label":"Reconstruct from selected depth captures"}]+
+                            [{"value":key,"label":key} for key in direct_depth]})
                 rig=skin_policy(profile["rig_acquisition"])
                 depth_conditioning=profile["depth_conditioning"]
                 depth_extent=depth_conditioning.get("extent") if isinstance(depth_conditioning,dict) else None

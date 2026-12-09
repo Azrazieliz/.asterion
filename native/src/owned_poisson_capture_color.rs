@@ -242,6 +242,7 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         let result=json!({"components":[{"component":"sheet","sources":[receipt(0,&fit,"fit"),receipt(1,&hold,"heldout")]}]});
         let originals=json!([fit,hold]);
         let mut policy=crate::owned_poisson::tests::policy();policy["maximumClosedHeldoutFirstHitSigma"]=json!(2.);
+        policy["requireExplicitDepthPartition"]=json!(true);policy["minimumHeldoutSamples"]=json!(1);
         let asset=json!({"frame":"world","materials":[{"id":"unmeasured-diagnostic-surface"}],"components":[{
             "id":"sheet","material":0,"vertices":[[-1.,-1.,1.],[-1.,5.,1.],[5.,-1.,1.]],"triangles":[[0,1,2]]}]});
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<27);
