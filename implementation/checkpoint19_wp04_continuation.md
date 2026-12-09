@@ -4647,3 +4647,13 @@ and metric point are kept on the corresponding extracted face. Edge or
 vertex ambiguity, misses and unsupported faces remain separate, and a
 shared Poisson cell no longer makes all its faces observed under this
 profile. Held-out observations are not reused as fitting evidence.
+
+### Periodic native liquid appearance is independently gated
+
+The signed E04 liquid profile can now require exact prior-limit and
+terminal MASK agreement with the actual entry material values, plus
+directed color and derivative continuity against the original first and
+last clock intervals. The final authored liquid pass, including after
+staged warm-pass resume, assesses its real native material tracks and
+vetoes visible seam defects even if raw depth and tracer tolerances pass.
+It does not claim unsampled wet/dry topology or two-way interaction.

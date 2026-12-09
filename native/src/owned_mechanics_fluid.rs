@@ -232,6 +232,73 @@ fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:
     }
     Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
 }
+// Depth/tracer closure is not sufficient for appearance: trace divided
+// by a shallow depth can amplify small physical residuals, and any
+// zero/nonzero depth change can toggle a whole authored MASK face.
+fn observe_periodic_material_seam(track:&Value,clock:&[Value],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if policy["schema"]!="asterion.native-periodic-liquid-material-policy/1"||
+        policy.as_object().is_none_or(|row|row.len()!=3)||clock.len()<2||track["times"].as_array().is_none_or(|v|v.as_slice()!=clock){
+        return Err("E_SCOPE: periodic liquid material verification needs its exact independent policy and source clock".into());
+    }
+    let color_limit=real(&policy["maximumColorDifference"])?;
+    let rate_limit=real(&policy["maximumColorRateDifferencePerSecond"])?;
+    if !(0. ..=1.).contains(&color_limit)||rate_limit<0.{
+        return Err("E_TYPE: bounded normalized periodic material seam tolerances".into());
+    }
+    let terminal=clock.len()-1;
+    let duration=|start:usize,stop:usize|->Result<interval::Range>{
+        let left=interval::rational_clock_key(cycle::rational(&clock[start])?);
+        let right=interval::rational_clock_key(cycle::rational(&clock[stop])?);
+        let dt=right.sub(left);
+        if !dt.defined||dt.low<=0.{return Err("E_CLOCK: independently enclosed periodic material interval".into());}
+        Ok(dt)
+    };
+    let opening=duration(0,1)?;
+    let closing=duration(terminal-1,terminal)?;
+    let mut masks=0usize;
+    let mut colors=0usize;
+    let mut max_color=0f64;
+    let mut max_rate=0f64;
+    for row in array(&track["channels"])?{
+        b.charge(128,c)?;
+        let values=array(&row["values"])?;
+        if values.len()!=clock.len(){return Err("E_BINDING: exact periodic liquid material key coverage".into());}
+        match (row["property"].as_str(),row["interpolation"].as_str()){
+            (Some("surface-visibility"),Some("step"))=>{
+                let mask=|at:usize|->Result<bool>{let v=array(&values[at])?;
+                    if v.len()!=1||!(v[0]==0.||v[0]==1.){return Err("E_BINDING: binary liquid mask seam".into());}
+                    Ok(v[0]==1.)};
+                let at_entry=mask(0)?;
+                if mask(terminal)?!=at_entry||mask(terminal-1)?!=at_entry{
+                    return Err("E_UNIDENTIFIED: actual liquid MASK has a periodic wrap discontinuity".into());
+                }
+                masks+=1;
+            }
+            (Some("base-color-linear-rgb"),Some("linear"))=>{
+                let a=read(&values[0])?;let b1=read(&values[1])?;
+                let y=read(&values[terminal-1])?;let z=read(&values[terminal])?;
+                for k in 0..3{
+                    let delta=|a:f64,z:f64|if a==z{interval::Range::exact(0.)}
+                        else{interval::Range::exact(a).sub(interval::Range::exact(z))};
+                    let difference=delta(z[k],a[k]);
+                    let rate=delta(b1[k],a[k]).div(opening).sub(delta(z[k],y[k]).div(closing));
+                    if !difference.defined||!rate.defined{return Err("E_NUMERIC: bounded periodic liquid material seam".into());}
+                    max_color=max_color.max(difference.low.abs().max(difference.high.abs()));
+                    max_rate=max_rate.max(rate.low.abs().max(rate.high.abs()));
+                }
+                colors+=1;
+            }
+            _=>return Err("E_BINDING: actual independent liquid material seam encountered a foreign channel".into()),
+        }
+    }
+    if colors+masks==0{return Err("E_EVIDENCE: no visible owned liquid channels to observe".into());}
+    if max_color>color_limit||max_rate>rate_limit{
+        return Err("E_UNIDENTIFIED: actual liquid dye color or its source-clock derivative does not close".into());
+    }
+    Ok(json!({"checkedVisibilitySlots":masks,"checkedDyeSlots":colors,"maximumColorDifferenceUpper":max_color,
+        "maximumColorRateDifferencePerSecondUpper":max_rate,"scope":"actual liquid MASK and linear dye trajectories across the periodic wrap"}))
+}
+
 #[derive(Default)]
 struct RunEvidence{steps:usize,energy:Value,momentum:Value}
 impl RunEvidence{
@@ -382,9 +449,13 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,crests:Option<&
         let Value::Array(mut channels)=wetness["channels"].take()else{return Err("E_BINDING: actual wetness curves".into())};
         materials["channels"].as_array_mut().ok_or("E_BINDING: actual dye curves")?.append(&mut channels);
     }
+    let material_seam=if periodic{
+        config.get("periodicMaterialVerification").map(|policy|
+            observe_periodic_material_seam(&materials,clock,policy,b,c)).transpose()?.unwrap_or(Value::Null)
+    }else{Value::Null};
     let mut result=json!({"state":"native-conserved-channel-dynamics","initialState":initial_state,"dyeMaterialChannels":materials,
         "initialTargets":initial_targets,"frames":frames,"exactSourceClock":clock,
-        "closureRequired":periodic,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"wetOnly":config["allowDryCells"]!=true,
+        "closureRequired":periodic,"independentPeriodicMaterialSeam":material_seam,"actualCellBedLevelsMetres":bed,"wellBalancedBedPressureSource":true,"wetOnly":config["allowDryCells"]!=true,
         "wetnessObservation":"step-values-at-declared-render-clock; no unsampled dry-front pixel claim","geometryMutated":false});
     let Value::Object(fields)=evidence else{return Err("E_INTEGRITY: actual independent liquid evidence")};
     for (key,value) in fields{result[key.as_str()]=value;}
@@ -655,6 +726,24 @@ fn array(value:&Value)->Result<&[Value]>{
 #[cfg(test)]
 mod future_liquid_source_fixtures{
     use super::*;
+    #[test]
+    fn liquid_mask_left_limit_and_dye_rate_must_close_before_periodic_publication(){
+        let c=AtomicBool::new(false);let mut budget=Budget::new(1<<22,1<<24);
+        let times=[(0,1),(1,4),(3,4),(1,1)].map(|(n,d)|json!({"numerator":n,"denominator":d}));
+        let policy=json!({"schema":"asterion.native-periodic-liquid-material-policy/1",
+            "maximumColorDifference":0.,"maximumColorRateDifferencePerSecond":1e-10});
+        let mut track=json!({"times":times,"channels":[
+            {"property":"surface-visibility","interpolation":"step","values":[[0.],[1.],[0.],[0.]]},
+            {"property":"base-color-linear-rgb","interpolation":"linear","values":[[0.5,0.,0.],[0.75,0.,0.],[0.25,0.,0.],[0.5,0.,0.]]}]});
+        let receipt=observe_periodic_material_seam(&track,&times,&policy,&mut budget,&c).unwrap();
+        assert_eq!(receipt["checkedVisibilitySlots"],1);
+        track["channels"][0]["values"][2]=json!([1.]);
+        assert!(observe_periodic_material_seam(&track,&times,&policy,&mut budget,&c).unwrap_err().to_string().contains("MASK"));
+        track["channels"][0]["values"][2]=json!([0.]);
+        track["channels"][1]["values"][2]=json!([0.5,0.,0.]);
+        assert!(observe_periodic_material_seam(&track,&times,&policy,&mut budget,&c).unwrap_err().to_string().contains("derivative"));
+    }
+
     #[test]
     fn periodic_warm_trials_cannot_reset_independent_liquid_evidence_grants(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<27);

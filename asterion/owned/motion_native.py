@@ -166,6 +166,9 @@ def mechanical_schema(limits):
         "maximumCumulativeAbsoluteResidualPerDensity"]=positive
     schema["properties"]["liquidChannel"]["properties"]["materialIncidence"]=object_schema({
         "schema":{"const":"asterion.native-liquid-material-incidence/1"},"maximumNeighbourCellSteps":integer_})
+    schema["properties"]["liquidChannel"]["properties"]["periodicMaterialVerification"]=object_schema({
+        "schema":{"const":"asterion.native-periodic-liquid-material-policy/1"},
+        "maximumColorDifference":{**nonnegative,"maximum":1},"maximumColorRateDifferencePerSecond":nonnegative})
     schema["properties"]["liquidChannel"]["properties"]["allowDryCells"]={"type":"boolean"}
     schema["properties"]["liquidChannel"]["properties"]["wetnessMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_}),limits["coordinates"])
