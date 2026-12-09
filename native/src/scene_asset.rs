@@ -144,7 +144,7 @@ impl RenderBudget{
 pub struct AssetCache{entries:VecDeque<(String,Arc<Asset>)>,frame:Option<(String,Arc<Rendered>)>}
 #[derive(Clone)]
 struct Geometry{positions:Vec<V3>,normals:Option<Vec<V3>>,tangents:Option<Vec<[f32;4]>>,uvs:BTreeMap<u32,Vec<[f32;2]>>,
-    colors:Option<Vec<[f32;4]>>,triangles:Vec<[u32;3]>,attributes:Vec<String>,deformation:dynamic::Deformation}
+    colors:Option<Vec<[f32;4]>>,triangles:Vec<[u32;3]>,attributes:Vec<String>,observed_face_roles:Option<Arc<Vec<String>>>,deformation:dynamic::Deformation}
 #[derive(Clone)]
 struct Instance{node:usize,node_name:String,mesh:usize,primitive:usize,material:usize,face_materials:Option<Vec<usize>>,geometry:Arc<Geometry>,world:M4,normal:[V3;3]}
 impl Instance{
@@ -222,7 +222,9 @@ impl RetainedScene{
     fn geometry(&mut self,value:&Geometry)->Result<()>{self.add(std::mem::size_of::<Geometry>()as u64+64)?;self.vec(&value.positions)?;
         if let Some(values)=&value.normals{self.vec(values)?;}if let Some(values)=&value.tangents{self.vec(values)?;}if let Some(values)=&value.colors{self.vec(values)?;}
         if !value.uvs.is_empty(){self.add(1024)?;}for values in value.uvs.values(){self.add(256)?;self.vec(values)?;}
-        self.vec(&value.triangles)?;self.vec(&value.attributes)?;for text in &value.attributes{self.text(text)?;}self.add(value.deformation.resident_bytes()?)?;Ok(())}
+        self.vec(&value.triangles)?;self.vec(&value.attributes)?;for text in &value.attributes{self.text(text)?;}
+        if let Some(roles)=&value.observed_face_roles{self.add(64)?;self.vec(roles)?;for text in roles.iter(){self.text(text)?;}}
+        self.add(value.deformation.resident_bytes()?)?;Ok(())}
     fn asset_clone_shell(&mut self,value:&Asset)->Result<()>{
         self.add(std::mem::size_of::<Asset>()as u64+64)?;self.value(&value.description)?;self.value(&value.bindings)?;
         self.vec(&value.instances)?;for instance in &value.instances{self.text(&instance.node_name)?;if let Some(rows)=&instance.face_materials{self.vec(rows)?;}}
@@ -453,7 +455,7 @@ fn geometry(p:&gltf::Primitive,blob:&[u8],budget:&RenderBudget,available_bytes:u
     };
     if triangles.len()>budget.triangles{return Err("E_LIMIT: triangle budget".into());}
     let deformation=dynamic::deformation(p,blob,count,available_bytes,c)?;
-    Ok(Geometry{positions,normals,tangents,uvs,colors,triangles,attributes,deformation})
+    Ok(Geometry{positions,normals,tangents,uvs,colors,triangles,attributes,observed_face_roles:None,deformation})
 }
 
 impl Asset{
@@ -1799,6 +1801,23 @@ impl NativeAsset{
                 .and_then(|n|n.checked_add(usize::from(color_values.is_some())*16)).and_then(|n|n.checked_add(uv_count.checked_mul(8)?)).ok_or("E_LIMIT: explicit vertex attribute bytes")?;
             bytes=bytes.checked_add(count.checked_mul(per_vertex).and_then(|n|n.checked_add(face_count.checked_mul(12)?)).ok_or("E_LIMIT: explicit geometry allocation")?)
                 .filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes)).ok_or("E_LIMIT: explicit decoded bytes")?;
+            let authored=&part["reconstructionEvidence"]["semanticAttachments"];
+            let restored=&part["editableRoleProvenance"];
+            let established=authored["authority"]=="signed-naming-on-actual-two-original-surface-correspondence"&&authored["canonicalFact"]==false;
+            let reimported=restored["state"]=="exact-original-face-label-incidence"&&restored["taxonomyAuthority"]==false&&
+                restored["originalAcquisitionAuthorityEstablished"]==false&&restored["faceLabels"]==part["faceLabels"];
+            let observed_face_roles=if established||reimported{
+                let labels=part["faceLabels"].as_array().filter(|v|v.len()==face_count).ok_or("E_BINDING: exact observed face-role incidence")?;
+                let role_bytes=face_count.checked_mul(256).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: retained viewport face roles")?;
+                bytes=bytes.checked_add(role_bytes).filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes))
+                    .ok_or("E_LIMIT: actual decoded geometry and selected stereo semantics")?;
+                let mut ids=Vec::new();ids.try_reserve_exact(face_count)?;
+                for (i,label) in labels.iter().enumerate(){
+                    if i%1024==0{check(c)?;}
+                    ids.push(label.as_str().filter(|s|!s.is_empty()&&s.len()<=128).ok_or("E_BINDING: valid observed face-role label")?.to_owned());
+                }
+                Some(Arc::new(ids))
+            }else{None};
             let positions=native::floats::<3>(position_values,c)?;let faces=native::indices::<3>(face_values,c)?;
             if positions.is_empty()||faces.is_empty()||positions.iter().flatten().any(|n|!n.is_finite())||faces.iter().flatten().any(|i|*i as usize>=positions.len()){
                 return Err("E_INTEGRITY: explicit mesh topology or coordinates".into());
@@ -1856,7 +1875,7 @@ impl NativeAsset{
             }
             for p in &positions{let p=position(world,*p);for k in 0..3{bounds[0][k]=bounds[0][k].min(p[k]);bounds[1][k]=bounds[1][k].max(p[k]);}}
             let mut attributes=vec!["POSITION".into()];if normals.is_some(){attributes.push("NORMAL".into());}for set in uvs.keys(){attributes.push(format!("TEXCOORD_{set}"));}
-            let geometry=Arc::new(Geometry{positions,normals,tangents,uvs,colors,triangles:faces,attributes,deformation});
+            let geometry=Arc::new(Geometry{positions,normals,tangents,uvs,colors,triangles:faces,attributes,observed_face_roles,deformation});
             let node=part["node"].as_u64().map(usize::try_from).transpose()?.unwrap_or(index);let primitive=part["primitive"].as_u64().map(usize::try_from).transpose()?.unwrap_or(0);
             if node>=budget.nodes||!identities.insert((node,primitive))||has_graph&&!object_nodes.insert(node){return Err("E_IDENTITY: native component node/primitive".into());}
             instances.push(Instance{node,node_name:part["name"].as_str().or_else(||part["id"].as_str()).unwrap_or("Surface").into(),mesh:index,primitive,material:mat,face_materials,geometry,world,normal:normal_matrix(world)?});
@@ -2110,6 +2129,12 @@ impl NativeAsset{
             "triangle":triangle,"indices":indices,"positions":positions,"barycentric":weights,"point":point,"uvSets":uv,
             "material":instance.face_material(triangle),"materialState":frame.material_at(instance.node,instance.primitive,triangle)?,
             "semanticBindings":bindings,"semanticState":if bindings.is_empty(){"unbound geometry"}else{"authored correspondence"}});
+        if let Some(role)=instance.geometry.observed_face_roles.as_ref().and_then(|roles|roles.get(triangle)){
+            let state=match role.as_str(){"stereo-region-unobserved"=>"unknown","stereo-region-conflicted"=>"conflicted",_=>"observed-source-correspondence"};
+            result["selection"]["observedFaceRole"]=json!({"state":state,
+                "label":if state=="observed-source-correspondence"{Some(role)}else{None},
+                "triangle":triangle,"taxonomyAuthority":false});
+        }
         if frame.view.mode==NativeMode::Uv{
             // UV islands may overlap. The viewport's visible triangle remains
             // precise; no uniqueness claim is made from the UV projection.
