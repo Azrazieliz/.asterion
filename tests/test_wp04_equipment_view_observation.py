@@ -54,3 +54,82 @@ def test_equipment_correspondence_observer_discriminates_copied_other_asset_rela
     swapped["palette"]["native"]["swatches"][0]["feature"]="other:trim"
     with pytest.raises(OwnedFault,match="same exact selected feature"):
         _feature_links(steps,mesh,swapped,"own:trim",witness,{"triangle":1},budget)
+
+
+# This is a future real runtime fixture, not a substitute for owner D29
+# qualification. Only an authorized compiled native library may run it.
+from io import BytesIO
+import unittest
+
+from asterion.knowledge_providers import ordinary_contract
+import test_knowledge_portable as _portable_test_host
+
+
+class NativeEquipmentCardSwitch(unittest.TestCase):
+    _seed=_portable_test_host.PortableKnowledgeTests._seed
+    _public=_portable_test_host.PortableKnowledgeTests._public
+    setUp=_portable_test_host.PortableKnowledgeTests.setUp
+
+    def test_selecting_the_second_exact_pair_clears_old_surface_and_draws_its_own_swatch(self):
+        from PIL import Image
+
+        assembly=self.assembly
+        cards=[]
+        features={}
+        edges=[]
+        expected=[
+            ("engraved trim",[160,32,55],[[0,0,0],[1,0,0],[0,1,0]],[[0,1,2]]),
+            ("raised inlay",[33,83,151],[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],[[0,2,1],[0,1,3],[0,3,2],[1,2,3]])]
+        for i,(name,rgb,vertices,faces) in enumerate(expected):
+            feature=assembly.object(f"equipment-feature/{i}","character:feature",
+                {"role":"independent-equipment-feature","name":name,"native":{"position":[0.25,0.25,0.0]}})
+            features[feature]={"role":"independent-equipment-feature","name":name,"native":{"position":[0.25,0.25,0.0]}}
+            mesh=assembly.object(f"equipment-mesh/{i}","native:representation",{"title":name,
+                "vertices":vertices,"faces":faces,"material":{"baseColorFactor":[v/255 for v in rgb]+[1.0]},
+                "semanticBindings":[{"node":0,"primitive":0,"triangle":0,"target":feature}]})
+            plate=assembly.object(f"equipment-plate/{i}","native:representation",{"width":16,"height":16,
+                "kind":"native-illustration","independent":True,
+                "paths":[{"id":"outline","points":[[2,2],[14,2],[8,14]],"closed":True,"fill":[v/255 for v in rgb]+[1.0]}],
+                "palette":[{"id":"swatch","label":name,"rgb":rgb}],"legend":[{"text":"Original "+name}]})
+            card=assembly.object(f"equipment/{i}","native:representation",{"title":name,
+                "isolation":{"includesCharacterBody":False},"representations":{"2d":plate,"3d":mesh}})
+            for rep,locator in ((mesh,{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.5,0.25,0.25]}),
+                (plate,{"kind":"point","coordinateSpace":"pixels","point":[2,2],"tolerance":2,"swatch":"swatch",
+                    "path":"/paths/0","id":"outline","index":0})):
+                edges.append({"feature":feature,"representation":rep,"locator":locator,
+                    "scope":"independent-equipment-original-registration"})
+            assembly.record("relations",f"equipment-registration/{i}","character:independent-equipment-registration",
+                {"subject":feature,"ports":{"plate":plate,"mesh":mesh}})
+            cards.append((card,plate,mesh,feature))
+
+        assembly.object("asterion.profile","asterion:profile",{"content":{"character.equipment":[c[0] for c in cards]},
+            "data":{"character":{"features":features,"correspondences":edges}},"operations":{}})
+        native=assembly.finish()
+        profile_export={"object":self.profile_id,"contract":ordinary_contract("future-regression","profile",[],["native"]),
+            "policy":{},"closureRoots":[{"table":"objects","id":self.profile_id}]}
+        path=self.root/"equipment-card-regression.astk"
+        trust={self.namespace:[self._public]}
+        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"K01",
+            "signingKeyFile":str(self.key),"trustedKeys":trust,"records":native["records"],"chunks":native["chunks"],
+            "exports":{**native["exports"],"asterion.profile":profile_export},"ownedRoots":native["ownedRoots"],
+            "evidenceRoots":[],"validationReceipts":[]})
+        with self.library.open(path,trustedKeys=trust) as session:
+            raw_meshes=[]
+            for i,(card,plate,mesh,feature) in enumerate(cards):
+                value=session.request({"method":"viewSelect","object":card,"feature":feature,"pane":"representation"})
+                self.assertEqual(value["selection"]["object"],card)
+                self.assertEqual(value["content"]["illustration"]["id"],plate)
+                self.assertEqual(value["content"]["mesh"]["id"],mesh)
+                self.assertEqual({row["representation"] for row in value["correspondence"]["correspondences"]},{plate,mesh})
+                self.assertTrue(value["featureRelations"])
+                info=session.request({"method":"sceneDescribe","object":mesh})
+                self.assertEqual(info["triangles"],len(expected[i][3]))
+                with Image.open(BytesIO(session.frame(720,780))) as frame:
+                    self.assertEqual(frame.convert("RGBA").getpixel((46,638)),tuple(expected[i][1])+ (255,))
+                    raw_meshes.append(frame.crop((376,174,675,604)).tobytes())
+                state=session.request({"method":"viewState"})
+                self.assertEqual(state.get("isolation",[]),[])
+                if i==0:
+                    session.request({"method":"viewIsolate","isolation":[{"node":0,"primitive":0}]})
+                    self.assertEqual(session.request({"method":"viewState"})["isolation"],[{"node":0,"primitive":0}])
+            self.assertNotEqual(raw_meshes[0],raw_meshes[1])
