@@ -5,7 +5,7 @@ use super::*;
 
 fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     for key in ["state","actualGrid","actualCellBedLevelsMetres","stationaryOriginalBaffleFaces",
-        "independentlyRecountedLiquidCompartments","admittedOvertoppingCrests","wetOnly","closureRequired"]{
+        "independentlyRecountedLiquidCompartments","admittedOvertoppingCrests","wetOnly","closureRequired","materialIncidence"]{
         if before[key]!=win[key]{return Err("E_BINDING: resumed liquid topology or source profile changed".into());}
     }
     energy::merge(&mut before["mechanicalEnergy"],&win["mechanicalEnergy"])?;
@@ -184,12 +184,13 @@ mod future_source_window_fixtures{
             "collisionGeometry":{"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world",
                 "sourceBindings":bindings,"vertices":vertices,
                 "triangles":[{"id":{"component":"water","triangle":0},"source":{"component":"water","triangle":0},
-                    "vertices":[0,1,2],"thickness":0.}],"surfacePhysics":{"water":{"domain":"surface"}}},
+                    "vertices":[0,1,2],"thickness":0.,"sourceMaterial":0}],"surfacePhysics":{"water":{"domain":"surface"}}},
             "channel":{"schema":"asterion.native-conserved-shallow-liquid-channel/1","boundary":"reflecting",
                 "component":"water","verticalAxis":1,"initialState":[[0.25,0.,0.125],[0.15625,0.,0.05],[0.125,0.,0.]],
                 "minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":1.,"gravityMetresPerSecondSquared":8.,
                 "linearDragPerSecond":0.125,"courantLimit":0.3,"accelerationMetresPerSecondSquared":[0.,0.2],
                 "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+                "materialIncidence":{"schema":"asterion.native-liquid-material-incidence/1","maximumNeighbourCellSteps":1},
                 "momentumVerification":{"schema":"asterion.native-shallow-liquid-momentum-policy/1",
                     "maximumMomentumResidualPerDensityPerSubstep":1e-9},
                 "energyVerification":{"schema":"asterion.native-shallow-liquid-energy-policy/1",
@@ -221,6 +222,8 @@ mod future_source_window_fixtures{
         assert_eq!(final_stage["frame"],whole["frames"][1]);
         assert_eq!(final_stage["conservation"]["dyeMaterialChannels"],whole["conservation"]["dyeMaterialChannels"]);
         assert_eq!(final_stage["conservation"]["verifiedSubsteps"],whole["conservation"]["verifiedSubsteps"]);
+        assert_eq!(final_stage["conservation"]["materialIncidence"],whole["conservation"]["materialIncidence"]);
+        assert_eq!(final_stage["conservation"]["materialIncidence"]["actualSourceMaterialFaces"][0]["actualSourceFaces"],1);
         assert_eq!(final_stage["conservation"]["mechanicalEnergy"]["observedSubsteps"],
             whole["conservation"]["mechanicalEnergy"]["observedSubsteps"]);
         assert!(final_stage["conservation"]["mechanicalEnergy"]["driveEnergyChangePerDensity"].is_array());

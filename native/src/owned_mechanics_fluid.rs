@@ -345,6 +345,85 @@ fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,reference:Optio
     Ok(result)
 }
 
+fn verify_material_incidence(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let config=&input["channel"];
+    let Some(policy)=config.get("materialIncidence")else{return Ok(Value::Null)};
+    if policy["schema"]!="asterion.native-liquid-material-incidence/1"||policy.as_object().is_none_or(|v|v.len()!=2){
+        return Err("E_SCOPE: separately signed original liquid material incidence authority".into());
+    }
+    let neighbour=usize::try_from(policy["maximumNeighbourCellSteps"].as_u64().ok_or("E_SCOPE: signed local cell-face neighbourhood")?)?;
+    let component=config["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: actual liquid appearance source component")?;
+    let cells=array(&config["initialState"])?.len();
+    let columns=if config["grid"].is_null(){cells}else{size(&config["grid"]["columns"])?};
+    if cells==0||columns>cells||neighbour>=cells{return Err("E_LIMIT: actual liquid local material cell domain".into());}
+    let targets=array(&config["coordinateTargets"])?;
+    let binding=array(&input["bindings"])?;
+    let geometry=&input["collisionGeometry"];
+    let vertices=array(&geometry["vertices"])?;
+    let faces=array(&geometry["triangles"])?;
+    let result=b.with_live_scope(|b|{
+        let mut slots=std::collections::BTreeMap::<usize,(usize,usize)>::new();
+        for name in ["dyeMaterialTargets","wetnessMaterialTargets"]{
+            for row in config[name].as_array().into_iter().flatten(){
+                b.charge(64,c)?;
+                let cell=usize::try_from(row["cell"].as_u64().ok_or("E_BINDING: actual liquid appearance cell identity")?)?;
+                let material=usize::try_from(row["material"].as_u64().ok_or("E_BINDING: actual liquid material slot identity")?)?;
+                if cell>=cells{return Err("E_BINDING: real liquid material targets a nonexistent cell".into());}
+                match slots.entry(material){
+                    std::collections::btree_map::Entry::Occupied(prior) if prior.get().0==cell=>{},
+                    std::collections::btree_map::Entry::Occupied(_)=>return Err("E_BINDING: one original liquid material cannot be driven by different cells".into()),
+                    std::collections::btree_map::Entry::Vacant(row)=>{b.reserve(128)?;row.insert((cell,0));},
+                }
+            }
+        }
+        if slots.is_empty(){return Err("E_SCOPE: actual signed cell-material proof needs at least one native appearance channel".into());}
+        let source_index=|value:&Value|->Result<usize>{
+            Ok(usize::try_from(value.as_u64().ok_or("E_BINDING: exact liquid source vertex identity")?)?)
+        };
+        let mut vertex_cells=std::collections::BTreeMap::<usize,usize>::new();
+        for target in targets{
+            b.charge(64,c)?;
+            let row=binding.get(source_index(&target["coordinate"])?).ok_or("E_BINDING: actual fluid height coordinate")?;
+            if row["kind"]!="component"||row["id"]!=component||row["axis"]!=config["verticalAxis"]{
+                return Err("E_BINDING: actual local liquid appearance source vertex height".into());
+            }
+            let vertex=source_index(&row["vertex"])?;let cell=source_index(&target["cell"])?;
+            if cell>=cells||vertex_cells.get(&vertex).is_some_and(|prior|*prior!=cell){
+                return Err("E_BINDING: actual liquid material vertex has contradictory cell ownership".into());
+            }
+            if !vertex_cells.contains_key(&vertex){b.reserve(128)?;vertex_cells.insert(vertex,cell);}
+        }
+        for face in faces{
+            b.charge(64,c)?;
+            if face["source"]["component"]!=component{continue;}
+            let slot=source_index(&face["sourceMaterial"])?;
+            let Some((cell,count))=slots.get_mut(&slot)else{continue;};
+            let ids=face["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual liquid material face incidence")?;
+            let mut owned=false;
+            for id in ids{
+                b.charge(48,c)?;
+                let v=vertices.get(source_index(id)?).ok_or("E_BINDING: actual liquid material source triangle vertex")?;
+                if v["source"]["component"]!=component{return Err("E_BINDING: liquid material crosses an independent component".into());}
+                let sourced=*vertex_cells.get(&source_index(&v["source"]["vertex"])?)
+                    .ok_or("E_BINDING: liquid material face contains an independently unbound source vertex")?;
+                let distance=(sourced/columns).abs_diff(*cell/columns)+(sourced%columns).abs_diff(*cell%columns);
+                if distance>neighbour{return Err("E_EVIDENCE: actual liquid material face lies outside its signed source-cell neighbourhood".into());}
+                owned|=sourced==*cell;
+            }
+            if !owned{return Err("E_EVIDENCE: actual liquid material face not incident on the driven source cell".into());}
+            *count=count.checked_add(1).ok_or("E_LIMIT: actual local liquid material source triangles")?;
+        }
+        if slots.values().any(|(_,n)|*n==0){return Err("E_BINDING: actual liquid material slot has no local source triangle".into());}
+        b.reserve(bytes(slots.len(),512)?.checked_add(1024).ok_or("E_LIMIT: actual local liquid material incidence receipt")?)?;
+        b.charge(u64::try_from(slots.len())?*48,c)?;
+        Ok(json!({"schema":"asterion.observed-liquid-material-incidence/1","component":component,
+            "maximumNeighbourCellSteps":neighbour,"actualSourceMaterialFaces":slots.into_iter().map(|(material,(cell,n))|
+                json!({"material":material,"cell":cell,"actualSourceFaces":n})).collect::<Vec<_>>(),
+            "wholeCellDrawableSurfaceIndependentlyProved":false}))
+    })?;
+    let retained=super::held(&result,b,c)?;b.reserve(retained)?;Ok(result)
+}
+
 pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     animate_window(program,input,None,b,c)
 }
@@ -418,7 +497,9 @@ fn animate_window(program:&Value,input:&Value,reference:Option<&Value>,b:&mut Bu
         }
         grid::bind_barriers(&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],b,c)?
     }else{grid::BarrierMap::new()};
-    let water=channel(program,input,&baffles,reference,b,c)?;
+    let material_incidence=verify_material_incidence(input,b,c)?;
+    let mut water=channel(program,input,&baffles,reference,b,c)?;
+    if !material_incidence.is_null(){water["materialIncidence"]=material_incidence;}
     let source=array(&water["frames"])?;
     if source.len()+1!=times.len(){return Err("E_BINDING: actual solved liquid timeline extent".into());}
     let coordinates=|targets:&Value,b:&mut Budget|->Result<Vec<f64>>{
@@ -511,6 +592,29 @@ fn array(value:&Value)->Result<&[Value]>{
 #[cfg(test)]
 mod future_liquid_source_fixtures{
     use super::*;
+    #[test]
+    fn liquid_appearance_must_bind_actual_local_original_surface_material_faces(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);
+        let mut input=json!({"channel":{"component":"water","verticalAxis":1,"initialState":[0,0,0],
+            "materialIncidence":{"schema":"asterion.native-liquid-material-incidence/1","maximumNeighbourCellSteps":1},
+            "coordinateTargets":[{"coordinate":0,"cell":0},{"coordinate":1,"cell":1},{"coordinate":2,"cell":2}],
+            "dyeMaterialTargets":[{"cell":1,"material":4}],"wetnessMaterialTargets":[{"cell":1,"material":4}]},
+            "bindings":[{"kind":"component","id":"water","axis":1,"vertex":0},{"kind":"component","id":"water","axis":1,"vertex":1},
+                {"kind":"component","id":"water","axis":1,"vertex":2}],
+            "collisionGeometry":{"vertices":[{"source":{"component":"water","vertex":0}},{"source":{"component":"water","vertex":1}},
+                {"source":{"component":"water","vertex":2}}],"triangles":[
+                    {"source":{"component":"water","triangle":0},"vertices":[0,1,2],"sourceMaterial":4}]}});
+        let observed=verify_material_incidence(&input,&mut b,&c).unwrap();
+        assert_eq!(observed["actualSourceMaterialFaces"],json!([{"material":4,"cell":1,"actualSourceFaces":1}]));
+        input["channel"]["dyeMaterialTargets"][0]["cell"]=json!(2);
+        assert!(verify_material_incidence(&input,&mut b,&c).is_err());
+        input["channel"]["wetnessMaterialTargets"][0]["cell"]=json!(2);
+        assert!(verify_material_incidence(&input,&mut b,&c).unwrap_err().to_string().contains("neighbourhood"));
+        input["channel"]["materialIncidence"]["maximumNeighbourCellSteps"]=json!(2);
+        input["collisionGeometry"]["triangles"][0]["sourceMaterial"]=json!(8);
+        assert!(verify_material_incidence(&input,&mut b,&c).unwrap_err().to_string().contains("no local source triangle"));
+    }
+
     #[test]
     fn a_real_head_gradient_moves_wet_depth_and_passive_tracer_but_preserves_both_totals(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<24);

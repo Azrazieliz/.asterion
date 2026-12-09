@@ -4,26 +4,28 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
-## Current source continuation (2026-12-09 00:08 UTC)
+## Current source continuation (2026-12-09 01:53 UTC)
 
 WP04 remains source-open. Most recent independently preserved operative
-checkpoint before the following source additions: `ff220ddbd6369b4d55b2699b64d723e1353a18ed`.
+checkpoint before the following source additions: `12229350f0c1863e521bca2de43b4a59eb3e55a0`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
 WP09 independently remained at `1682607deec030a3fd6dbe8dabcad02765bf2fdc`;
 do not integrate WP04 before genuine closure.
 
-- K01: incident original seam rechecks, independent multi-influence
-  articulation and native sampled shading are connected. Mixed
-  body/equipment facets, unsupported hidden topology/material and
-  general semantic/equipment acquisition stay open. Start at
+- K01: exact rational measured seams, scoped multi-chart junctions,
+  measured influence fitting beyond four joints, appearance binding and
+  actual active conventional geometry checks are connected. Evidence-poor
+  nonmatching seams, unsupported hidden topology/material and general
+  semantic/equipment acquisition stay open. Start at
   `owned_character_equipment_membership.rs::FaceDecision` and
   `extract_regions`, then reconcile all newly retained measured regions
   with `owned_character_independent_body.rs::compose`. Don't replace
   mixed evidence with one face-wide label.
-- E03: exact midpoint splits preserve admitted directional morphs and
-  verified native semantic face/point locations. Other topology changes
+- E03: exact fractional splits preserve admitted directional morphs,
+  native semantic face/point locations and independently rechecked
+  decoded per-edge attributes. Other topology changes
   still need their own independent feature, contact, shading and
   correspondence maps. See `owned_surface_topology_edit.rs`,
   `owned_surface_plane_boolean.rs` and `owned_skin_cap_direct.rs`.
@@ -4228,3 +4230,14 @@ palette search, frozen held-out verification and actual retained
 weights carry their resource extents explicitly. The authored
 fixture distinguishes a fully identified five-joint result from
 an insufficient signed support grant and a rank-deficient source.
+
+### Bind native liquid appearance to actual local face materials
+
+The signed E04 scene builder can now retain each original liquid face's
+actual native material slot. The independent liquid observer requires
+dye and wetness controls on that slot to agree on the driven cell,
+and checks every matching face's actual source vertices. A material
+slot with no original face or with a remote, unrelated face cannot
+masquerade as a cell display. The binding survives native window
+recovery. This proves local material incidence, not a reconstructed
+continuous wet/dry boundary or complete cell coverage.

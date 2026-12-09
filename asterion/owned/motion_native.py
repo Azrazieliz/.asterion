@@ -152,6 +152,8 @@ def mechanical_schema(limits):
         "maximumMomentumResidualPerDensityPerSubstep":positive})
     schema["properties"]["liquidChannel"]["properties"]["momentumVerification"]["properties"][
         "maximumCumulativeAbsoluteResidualPerDensity"]=positive
+    schema["properties"]["liquidChannel"]["properties"]["materialIncidence"]=object_schema({
+        "schema":{"const":"asterion.native-liquid-material-incidence/1"},"maximumNeighbourCellSteps":integer_})
     schema["properties"]["liquidChannel"]["properties"]["allowDryCells"]={"type":"boolean"}
     schema["properties"]["liquidChannel"]["properties"]["wetnessMaterialTargets"]=arr(object_schema({
         "cell":integer_,"material":integer_}),limits["coordinates"])
