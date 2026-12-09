@@ -80,7 +80,8 @@ public final class PackageView extends View implements AutoCloseable {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription("Asterion representation");
     }
-    void openResearch(){researchPane.open();}
+    /** Existing owner research pane; no implicit grant is created by UI. */
+    public void openResearch(){researchPane.open();}
     void openPortraitReference(){if(portraitReferencePane!=null)portraitReferencePane.open();}
     public void refresh() { render(null); }
     private void render(String event) {
@@ -1250,10 +1251,14 @@ public final class PackageView extends View implements AutoCloseable {
         return super.onKeyDown(key,e);
     }
     @Override public boolean performClick() { super.performClick(); return true; }
-    @Override public void close() {
+    @Override public void close() {closeWithRelease(null);}
+    /** A host that owns the file and descriptor scopes releases them only
+     * after the view's serialized worker has actually drained. */
+    public void closeWithRelease(Runnable release) {
+        if(closed){if(release!=null)throw new IllegalStateException("View already closed");return;}
         closed=true;
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())bitmap=null;
         else post(()->bitmap=null);
-        ForeignMemory.collect();frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        ForeignMemory.collect();frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close(); removeCallbacks(advance); file.cancel(); worker.execute(()->{try{audio.close();}finally{if(release!=null)release.run();}}); worker.shutdown();
     }
 }

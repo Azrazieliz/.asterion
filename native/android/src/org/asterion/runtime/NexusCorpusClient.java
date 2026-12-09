@@ -421,6 +421,36 @@ public final class NexusCorpusClient implements Closeable {
                 "E_PERMISSION: granted corpus query or purpose changed");return copy(snapshot);
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: immutable Nexus snapshot",error);}
     }
+    /** Explicit owner-host research authority, distinct from inherited
+     * Library read. The Nexus provider independently checks its persisted
+     * authorization record, exact query, purpose set and expiry. */
+    public synchronized JSONObject beginEmbeddedResearch(JSONObject query,JSONArray purposes,String authorizationId)throws IOException{
+        try{
+            requireEmbedded();if(capabilities==null)capabilities();
+            require(capabilities.optBoolean("separateResearchAuthorization"),"E_UNSUPPORTED: explicit embedded research authority unavailable");
+            require(authorizationId!=null&&authorizationId.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
+                "E_PERMISSION: exact owner research authorization");
+            require(purposes.length()>=1&&purposes.length()<=2&&"research".equals(purposes.getString(0))&&
+                (purposes.length()==1||"construct_owned_file".equals(purposes.getString(1))),"E_PERMISSION: distinct research and construction uses");
+            JSONObject result=call("researchBegin",request().put("query",query).put("purposes",purposes).put("authorizationId",authorizationId));
+            JSONObject snapshot=result.getJSONObject("snapshot");validateSnapshot(snapshot);
+            require(sha256(query).equals(snapshot.getString("queryDigest"))&&canonical(purposes).equals(canonical(snapshot.getJSONArray("purposes"))),
+                "E_PERMISSION: research query or purpose changed");
+            validateResearchAuthorization(snapshot,authorizationId,purposes.length()==2);
+            return copy(snapshot);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: explicit embedded research snapshot",error);}
+    }
+    static void validateResearchAuthorization(JSONObject snapshot,String id,boolean construction)throws Exception{
+        JSONObject authority=snapshot.getJSONObject("researchAuthorization");
+        long expiry=authority.getLong("expiresAtEpochMs");
+        require(id.equals(authority.getString("id"))&&snapshot.getString("queryDigest").equals(authority.getString("queryDigest"))&&
+            expiry>System.currentTimeMillis()&&snapshot.getLong("expiresAtEpochMs")<=expiry&&
+            !nonempty(authority,"researchRightsReceipt").isEmpty()&&
+            authority.getBoolean("constructionAuthorized")==construction,
+            "E_PERMISSION: exact current research rights and purpose required");
+        if(construction)nonempty(authority,"constructionRightsReceipt");
+        else require(authority.isNull("constructionRightsReceipt"),"E_PERMISSION: unapproved construction rights");
+    }
     private void validateSnapshot(JSONObject snapshot)throws Exception {
         nonempty(snapshot,"id");nonempty(snapshot,"revision");nonempty(snapshot,"taxonomyRevision");nonempty(snapshot,"grant");digest(snapshot.getString("queryDigest"));
         require(snapshot.getLong("assetCount")>=0&&snapshot.getLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_EXPIRED: exact corpus snapshot requires renewal");
@@ -437,8 +467,11 @@ public final class NexusCorpusClient implements Closeable {
         require(!asset.optBoolean("generatedCanonicalTruth"),"E_EVIDENCE: metadata is not generated canonical truth");
     }
     private static void sameSnapshot(JSONObject expected,JSONObject actual)throws Exception {
-        for(String key:new String[]{"id","revision","taxonomyRevision","queryDigest","canonicalAuthority","authorityEpoch"})
+        for(String key:new String[]{"id","revision","taxonomyRevision","queryDigest","canonicalAuthority","authorityEpoch","assetCount"})
             require(expected.get(key).equals(actual.get(key)),"E_STALE: immutable corpus "+key+" changed");
+        require(canonical(expected.getJSONArray("purposes")).equals(canonical(actual.getJSONArray("purposes")))&&
+            canonical(expected.opt("researchAuthorization")).equals(canonical(actual.opt("researchAuthorization"))),
+            "E_STALE: immutable source use authority changed");
     }
     public synchronized JSONObject page(JSONObject snapshot,Object cursor,int limit)throws IOException {
         try{require(limit>0,"E_RESOURCE: positive corpus page slice required");JSONObject result=call("page",scoped(snapshot).put("cursor",cursor==null?JSONObject.NULL:cursor).put("limit",limit));

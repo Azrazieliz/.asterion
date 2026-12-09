@@ -663,7 +663,9 @@ public final class NexusCorpusStore implements Closeable {
                 if(cursor.moveToFirst()){JSONObject prior=new JSONObject(cursor.getString(0));
                     for(String key:new String[]{"revision","taxonomyRevision","queryDigest","canonicalAuthority","authorityEpoch","assetCount"})
                         NexusCorpusClient.require(prior.get(key).equals(snapshot.get(key)),"E_CONFLICT: existing immutable corpus snapshot cannot be replaced");
-                    NexusCorpusClient.require(NexusCorpusClient.canonical(prior.getJSONArray("purposes")).equals(NexusCorpusClient.canonical(snapshot.getJSONArray("purposes"))),"E_PERMISSION: renewal cannot change acquisition scope");
+                    NexusCorpusClient.require(NexusCorpusClient.canonical(prior.getJSONArray("purposes")).equals(NexusCorpusClient.canonical(snapshot.getJSONArray("purposes")))&&
+                        NexusCorpusClient.canonical(prior.opt("researchAuthorization")).equals(NexusCorpusClient.canonical(snapshot.opt("researchAuthorization"))),
+                        "E_PERMISSION: renewal cannot change acquisition or research scope");
                     ContentValues values=new ContentValues();values.put("pin",encoded);db.update("snapshots",values,"id=?",new String[]{id});
                 }else{ContentValues values=new ContentValues();values.put("id",id);values.put("pin",encoded);values.put("query_digest",snapshot.getString("queryDigest"));db.insertOrThrow("snapshots",null,values);}
             }checkStorage();db.setTransactionSuccessful();}finally{db.endTransaction();}

@@ -472,6 +472,15 @@
       "standaloneDefault": "<applicationId>.asterion.bridge",
       "cohostedWithControl": "<applicationId>.asterion.asset",
       "invariant": "Native provider resolves its own actual manifest declaration; producer, validation and URI grant use that same authority. The established Control endpoint is not repurposed."
+    },
+    "separateResearchAuthorization": {
+      "operation": "researchBegin",
+      "request": [
+        "query",
+        "purposes",
+        "authorizationId"
+      ],
+      "invariant": "Provider must independently verify a live persisted explicit owner grant. Ordinary begin still admits only library_read. Research snapshot preserves exact authorizationId, query digest, rights receipts and finite expiry, including separate construct_owned_file grant if approved. Native E09 opens with NativePackage.openEmbedded, no external canonical delegation."
     }
   },
   "nativeLegacyMigration": {

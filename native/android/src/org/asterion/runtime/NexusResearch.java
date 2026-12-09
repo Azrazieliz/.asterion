@@ -48,7 +48,13 @@ public final class NexusResearch {
         JSONObject c=options.getJSONObject("taskRuntime").getJSONObject("research");
         JSONObject grant=c.optJSONObject("nexusOriginalCapture"),webGrant=c.optJSONObject("webOriginalCapture");
         NexusCorpusClient.require((grant!=null||webGrant!=null)&&c.getBoolean("executionAuthorized")&&c.getBoolean("researchGrant")&&
-            (grant==null||(client!=null&&store!=null&&!client.isEmbedded())),"E_PERMISSION: explicit authorized research transport required");
+            (grant==null||(client!=null&&store!=null)),"E_PERMISSION: explicit authorized research transport required");
+        if(client!=null&&client.isEmbedded()){
+            NexusCorpusClient.require(grant!=null&&!options.getJSONObject("taskRuntime").has("canonicalAuthority"),
+                "E_PERMISSION: embedded research cannot delegate canonical effects");
+            NexusCorpusClient.require(!c.has("externalCanonicalAuthority")&&!c.has("canonicalAuthority"),
+                "E_PERMISSION: embedded research uses native K07, never external delegation");
+        }
         issuer=NexusCorpusClient.nonempty(c,"hostIssuer");networkScope=NexusCorpusClient.nonempty(c,"networkScope");
         providerPackage=grant==null?null:NexusCorpusClient.nonempty(grant,"providerPackage");providerSigner=grant==null?null:NexusCorpusClient.nonempty(grant,"providerSigner");
         if(grant!=null)NexusCorpusClient.digest(providerSigner);NexusCorpusClient.digest(publicKey);
@@ -77,7 +83,8 @@ public final class NexusResearch {
         try{
             JSONObject frozen=NexusCorpusClient.copy(ownerOptions);
             NexusResearch research=new NexusResearch(frozen,client,store,publicKey,signingKey,pageSize,maximumReceiptBytes);
-            NativePackage runtime=new NativePackage(file,frozen.toString());
+            NativePackage runtime=client!=null&&client.isEmbedded()
+                ?NativePackage.openEmbedded(file,frozen.toString(),client):new NativePackage(file,frozen.toString());
             try{runtime.bindNexusResearch(research);return runtime;}
             catch(IOException|RuntimeException error){runtime.close();throw error;}
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_AUTHORITY: exact E09 Nexus research host opening",error);}
@@ -111,6 +118,8 @@ public final class NexusResearch {
             NexusCorpusClient.require(exactFile.isFile()&&!this.options.has("create"),"E_PERMISSION: existing exact native research file required");
             this.client=client;this.store=store;this.publicKey=publicKey;this.key=key;
             this.pageSize=pageSize;this.receiptBytes=receiptBytes;this.canonical=canonical;this.calibration=calibration;
+            NexusCorpusClient.require(client==null||!client.isEmbedded()||canonical==null,
+                "E_PERMISSION: embedded research cannot delegate canonical writes");
             if(calibration!=null)NexusCorpusClient.require(this.options.getJSONObject("taskRuntime").getJSONObject("research")
                 .getJSONObject("portraitCalibrationCapture").getBoolean("enabled"),"E_PERMISSION: native calibration transfer must be separately authorized");
         }
@@ -124,6 +133,9 @@ public final class NexusResearch {
         }
     }
 
+    boolean bindsLibrary(NexusCorpusClient library){
+        return client!=null&&client.isEmbedded()?client==library:library==null;
+    }
     private void validateSnapshot(JSONObject approved,JSONObject actual,JSONObject capabilities)throws Exception{
         for(String key:new String[]{"id","revision","taxonomyRevision","queryDigest"})
             NexusCorpusClient.require(approved.getString(key).equals(actual.getString(key)),"E_STALE: immutable research snapshot "+key+" changed");
@@ -133,6 +145,11 @@ public final class NexusResearch {
         for(int i=0;i<purposes.length();i++){allowed|="research".equals(purposes.getString(i));construction|="construct_owned_file".equals(purposes.getString(i));}
         NexusCorpusClient.require(!approved.optBoolean("constructionAuthorized",false)||construction,"E_PERMISSION: owner-approved construction use requires actual separate snapshot authority");
         NexusCorpusClient.require(allowed&&actual.getLong("assetCount")>=0,"E_PERMISSION: existing research purpose grant required");
+        if(client.isEmbedded()){
+            NexusCorpusClient.require(construction==approved.getBoolean("constructionAuthorized"),
+                "E_PERMISSION: exact separately approved construction scope required");
+            NexusCorpusClient.validateResearchAuthorization(actual,approved.getString("authorizationId"),construction);
+        }
     }
     private JSONObject approved(String id)throws Exception{
         for(int i=0;i<snapshots.length();i++){JSONObject row=snapshots.getJSONObject(i);if(id.equals(row.getString("id")))return row;}
@@ -207,16 +224,12 @@ public final class NexusResearch {
     }
     private JSONObject hit(JSONObject snapshot,JSONObject asset,String requested)throws Exception{
         if(!media(requested,asset.getString("mime"))||asset.getLong("originalBytes")<=0||asset.getLong("originalBytes")>maximumOriginalBytes)return null;
-        JSONObject frozen=pin(snapshot,asset);String group=null;
-        for(String key:new String[]{"sourceGroups","groups"}){
-            if(frozen.isNull(key))continue;JSONArray groups=frozen.getJSONArray(key);
-            for(int i=0;i<groups.length();i++){
-                Object actual=groups.get(i);
-                if(!(actual instanceof String)||!validLabel((String)actual,4096))throw new IOException("E_EVIDENCE: actual source-work lineage is missing or malformed");
-                if(group==null&&validLabel((String)actual,512))group=(String)actual;
-            }
-        }
-        NexusCorpusClient.require(group!=null,"E_EVIDENCE: bounded actual source-work lineage required");
+        JSONObject frozen=pin(snapshot,asset);
+        // Nexus sourceGroups are structural collection/location witnesses,
+        // not independent work identities. Preserve the full objects in the
+        // pin; choose a label only from actual asserted work/subject lineage.
+        String group=researchGroup(frozen,client.isEmbedded());
+        if(group==null)return null; // No research admission; ordinary Library reading remains available.
         String identity=NexusCorpusClient.sha256(frozen);
         JSONObject metadata=asset.getJSONObject("metadata"),provenance=asset.optJSONObject("provenance");
         String locator=label(provenance,"originalLocator",2048);
@@ -227,6 +240,24 @@ public final class NexusResearch {
         String title=label(metadata,"title",8192),snippet=label(metadata,"description",8192);
         if(title!=null)h.put("title",title);if(snippet!=null)h.put("snippet",snippet);
         return h;
+    }
+    static String researchGroup(JSONObject pin,boolean embedded)throws Exception{
+        String group=label(pin.optJSONObject("provenance"),"sourceWork",512);
+        JSONArray groups=pin.optJSONArray("groups");
+        if(groups!=null)for(int i=0;i<groups.length();i++){
+            Object value=groups.get(i);
+            NexusCorpusClient.require(value instanceof String&&validLabel((String)value,4096),
+                "E_EVIDENCE: actual source grouping malformed");
+            if(group==null&&validLabel((String)value,512))group=(String)value;
+        }
+        if(!embedded&&group==null){
+            JSONArray legacy=pin.getJSONArray("sourceGroups");
+            for(int i=0;i<legacy.length();i++){
+                Object value=legacy.get(i);
+                if(value instanceof String&&validLabel((String)value,512)){group=(String)value;break;}
+            }
+        }
+        return group;
     }
     private static long now(){return System.currentTimeMillis()/1000;}
     private JSONObject discover(JSONObject action,CancellationSignal signal,long token)throws Exception{

@@ -101,4 +101,14 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
         catch(IOException expected){assertTrue(expected.getMessage().startsWith("E_INTEGRITY:"));}
     }
 
+    public void testStructuredSourceGroupsAreNotInventedWorkLineage()throws Exception{
+        JSONObject pin=new JSONObject().put("sourceGroups",new org.json.JSONArray().put(new JSONObject()
+            .put("collectionId","collection-A").put("kind","registry-all").put("sourceIdentity","registry-location:42")));
+        assertNull(NexusResearch.researchGroup(pin,true));
+        pin.put("provenance",new JSONObject().put("sourceWork","actual-work"));
+        pin.put("groups",new org.json.JSONArray().put("actual-subject"));
+        assertEquals("actual-work",NexusResearch.researchGroup(pin,true));
+        assertEquals("registry-all",pin.getJSONArray("sourceGroups").getJSONObject(0).getString("kind"));
+    }
+
 }

@@ -139,7 +139,7 @@ public final class NativePackage implements Closeable {
      * and bind the actual next originals automatically on this phone. */
     public void bindNexusAcquisition(NexusAcquisition acquisition){if(acquisition!=null&&portraitReference!=null)throw new IllegalStateException("Independent reviewer cannot be an acquisition producer");nexusAcquisition=acquisition;}
     boolean hasResearchCalibration(){NexusResearch research=nexusResearch;return handle.get()!=0&&research!=null&&research.hasCalibrationGrant();}
-    synchronized void bindResearchCalibration(NexusResearch.CalibrationGrant grant)throws IOException{
+    public synchronized void bindResearchCalibration(NexusResearch.CalibrationGrant grant)throws IOException{
         NexusResearch research=nexusResearch;
         NexusCorpusClient.require(handle.get()!=0&&research!=null,"E_AUTHORITY: exact producer research workspace required");
         research.bindCalibrationGrant(grant);
@@ -156,8 +156,9 @@ public final class NativePackage implements Closeable {
     }
     /** Bind only the explicit host grant supplied by NexusResearch.open. */
     synchronized void bindNexusResearch(NexusResearch research)throws IOException{
-        NexusCorpusClient.require(handle.get()!=0&&research!=null&&nexusResearch==null&&nexusLibrary==null&&portraitReference==null,
-            "E_AUTHORITY: one exact external research opening binding required");
+        NexusCorpusClient.require(handle.get()!=0&&research!=null&&nexusResearch==null&&portraitReference==null&&
+            research.bindsLibrary(nexusLibrary)&& (nexusLibrary==null||canonicalActions==null),
+            "E_AUTHORITY: one exact research opening and matching embedded Library required");
         nexusResearch=research;
     }
     /** Persist only disposable compiled mechanisms after an authorized task;
