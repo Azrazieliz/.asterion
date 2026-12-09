@@ -4789,3 +4789,13 @@ averaging contradictory placements or hiding them in a solver residual.
 General state-dependent laws continue through their existing verified
 solver. D05's authored third-source regression also exercises the
 compatible breathing-position and separately applied wind force.
+
+### K01 visible planar feature registrations preserve perspective
+
+A signed K01 plate may now fit a normalized planar projective map from
+actual separate fitting landmarks. Directed denominator, orientation,
+local scale/stretch and rotation bounds hold over the independently
+observed support hull, and held-out landmark residuals remain separate.
+Linear paths are transported only inside that hull. Curved controls
+must not be naively projected as ordinary Béziers; those candidates
+remain unresolved until bounded rational-curve transport is available.

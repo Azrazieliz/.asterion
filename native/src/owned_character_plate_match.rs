@@ -9,6 +9,7 @@ use sha2::{Digest,Sha256};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 
 #[path="owned_character_visible_contour.rs"]mod visible_contour;
+#[path="owned_character_plate_projective.rs"]mod projective;
 const PPM:u128=1_000_000;
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: actual registered Character mask extent")?)?)}
 fn rows(value:&Value)->Result<&[Value]>{Ok(value.as_array().ok_or("E_TYPE: actual registered Character rows")?.as_slice())}
@@ -29,13 +30,14 @@ fn positive(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&*v>0.).ok
 fn strkey(v:&Value)->Result<&str>{v.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or_else(||"E_EVIDENCE: exact registration landmark or provenance identity".into())}
 fn inside_extent(point:Point,extent:Point)->bool{(0..2).all(|k|point[k]>=0.&&point[k]<=extent[k])}
 #[derive(Clone,Copy)]struct Landmark{prototype:Point,target:Point,error:f64}
-struct Calibration{scale:f64,linear:[Point;2],stretch:Point,mode:&'static str,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
+struct Calibration{projective:Option<projective::Projective>,scale:f64,linear:[Point;2],stretch:Point,mode:&'static str,rotation:Option<f64>,offset:Point,held_hull:Vec<Point>,pad:usize,holdout:f64,fit:f64,uncertainty:f64}
 impl Calibration{
     fn payload(&self,catalog:&Value)->Value{
         json!({"model":self.mode,"scale":self.scale,"principalStretches":self.stretch,
-            "areaEquivalentScale":self.scale,"rotationRadians":self.rotation,"linearTransform":self.linear,
-            "linearSimilarity":(!self.mode.starts_with("proper measured planar affine")).then_some(self.linear),
-            "offsetPixels":self.offset,"admittedHoldoutConvexHull":self.held_hull,"envelopePixels":self.uncertainty,
+            "areaEquivalentScale":self.scale,"rotationRadians":self.rotation,"linearTransform":self.projective.is_none().then_some(self.linear),
+            "linearSimilarity":(self.projective.is_none()&&!self.mode.starts_with("proper measured planar affine")).then_some(self.linear),
+            "projectiveTransform":self.projective.map(|model|model.payload()),
+            "offsetPixels":self.projective.is_none().then_some(self.offset),"admittedHoldoutConvexHull":self.held_hull,"envelopePixels":self.uncertainty,
             "rasterUncertaintyPaddingPixels":self.pad,"maximumFittingResidualWithUncertainty":self.fit,
             "maximumHeldoutResidualWithUncertainty":self.holdout,"calibrationEvidence":catalog["geometricRegistration"]["calibrationEvidence"],
             "calibrationSource":catalog["calibrationHandle"],"prototypeFrame":catalog["geometricRegistration"]["prototypeFrame"],"targetFrame":catalog["frame"]})
@@ -86,7 +88,8 @@ fn spread(rows:&[Landmark],weighted:bool,b:&mut Budget,c:&AtomicBool)->Result<Op
 fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibration>>{
     let policy=&catalog["geometricRegistration"];let witness=&catalog["verifiedCalibration"];
     let is_affine=policy["mode"]=="bounded-proper-planar-affine";
-    let anisotropy=if is_affine{
+    let is_projective=policy["mode"]=="bounded-proper-planar-projective";
+    let anisotropy=if is_affine||is_projective{
         let ratio=positive(&policy["maximumPrincipalStretchRatio"])?;
         if ratio<1.{return Err("E_SCOPE: actual orientation-preserving affine stretch ratio".into());}
         Some(ratio)
@@ -95,7 +98,7 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     }else{None};
     let rotation_bound=match policy["mode"].as_str(){
         Some("bounded-positive-scale-plus-translation") if policy["maximumRotationRadians"].is_null()=>None,
-        Some("bounded-proper-planar-similarity"|"bounded-proper-planar-affine")=>{
+        Some("bounded-proper-planar-similarity"|"bounded-proper-planar-affine"|"bounded-proper-planar-projective")=>{
             let max=positive(&policy["maximumRotationRadians"])?;
             if max>std::f64::consts::PI{return Err("E_SCOPE: actual maximum principal planar rotation".into());}
             Some(max)
@@ -169,6 +172,38 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     let Some(fit)=spread(&partitions[0],true,b,c)?else{return Ok(None);};
     let Some(check)=spread(&partitions[1],false,b,c)?else{return Ok(None);};
     if fit.spread<minimum_spread||check.spread<minimum_spread{return Ok(None);}
+    if is_projective{
+        let Some(model)=b.with_live_scope(|b|projective::fit(&partitions[0],fit.from,fit.to,proto[0].max(proto[1]),
+            target[0].max(target[1]),policy,b,c))?else{return Ok(None);};
+        let held_hull=convex_hull(partitions[1].iter().map(|x|x.prototype).collect(),b,c)?;
+        if held_hull.len()<3{return Ok(None);}
+        let Some(proof)=projective::prove(model,&held_hull,policy,b,c)?else{return Ok(None);};
+        let worst=|samples:&[Landmark],b:&mut Budget|->Result<Option<f64>>{
+            use crate::owned_mechanics::interval::Range;
+            let mut worst=0f64;
+            for point in samples{
+                b.charge(144,c)?;
+                let Some(actual)=model.projected(point.prototype)else{return Ok(None);};
+                for (value,expected) in actual.into_iter().zip(point.target){
+                    let delta=value.sub(Range::exact(expected));
+                    let residual=Range::exact(delta.low.abs().max(delta.high.abs())).add(Range::exact(point.error));
+                    if !delta.defined||!residual.defined{return Ok(None);}
+                    worst=worst.max(residual.high);
+                }
+            }
+            Ok(Some(worst))
+        };
+        let Some(fitting)=worst(&partitions[0],b)?else{return Ok(None);};
+        let Some(heldout)=worst(&partitions[1],b)?else{return Ok(None);};
+        if fitting>positive(&policy["maximumFitErrorPixels"])?||heldout>positive(&policy["maximumHeldoutErrorPixels"])?{return Ok(None);}
+        let displacement=fitting.max(heldout);
+        let padding=(displacement+(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
+        let pad=padding.checked_add(1).ok_or("E_LIMIT: calibrated projective raster guard")?;
+        if pad>count(&policy["maximumRasterPaddingPixels"])?{return Ok(None);}
+        return Ok(Some(Calibration{projective:Some(model),scale:proof.area_scale,linear:[[0.;2];2],offset:[0.;2],
+            stretch:[proof.minimum_scale,proof.maximum_scale],mode:"proper measured planar projective; no hidden extrapolation",
+            rotation:Some(proof.rotation),held_hull,pad,holdout:heldout,fit:fitting,uncertainty:displacement}));
+    }
     let [xx,xy,yy]=fit.source;let cross=fit.cross;
     let (linear,mode)=if is_affine{
         let det=xx*yy-xy*xy;
@@ -227,15 +262,22 @@ fn calibrate(catalog:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Calibrat
     let padding=(displacement+(target[0]+target[1])*f64::from(f32::EPSILON)).ceil()as usize;
     let pad=padding.checked_add(1).ok_or("E_LIMIT: calibrated raster guard")?;
     if pad>count(&policy["maximumRasterPaddingPixels"])?{return Ok(None);}
-    Ok(Some(Calibration{scale,linear,stretch:[smallest,largest],mode,rotation,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
+    Ok(Some(Calibration{projective:None,scale,linear,stretch:[smallest,largest],mode,rotation,offset,held_hull,pad,holdout,fit,uncertainty:displacement}))
 }
 fn position_registered(raw:&Value,model:&Calibration,canvas:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     let point=coordinate(raw)?;b.charge(32,c)?;
     for (&a,&z) in model.held_hull.iter().zip(model.held_hull.iter().cycle().skip(1)).take(model.held_hull.len()){
         if crate::native_geometry::orientation_2d([a,z,point],b,c)?==Ordering::Less{return Ok(None);}
     }
-    let q=transform(point,model.linear,model.offset);
     let margin=model.pad as f64;
+    if let Some(projective)=model.projective{
+        let Some(q)=projective.projected(point)else{return Ok(None);};
+        if q.iter().enumerate().any(|(k,v)|v.low-margin<0.||v.high+margin>canvas[k]){
+            return Ok(None);
+        }
+        return Ok(Some(json!(q.map(|v|v.low*0.5+v.high*0.5))));
+    }
+    let q=transform(point,model.linear,model.offset);
     if q.iter().enumerate().any(|(k,&value)|!value.is_finite()||value-margin<0.||value+margin>canvas[k]){
         return Ok(None);
     }
@@ -249,6 +291,11 @@ fn registered_path(path:&Value,model:&Calibration,canvas:Point,b:&mut Budget,c:&
         if converted_path_points_also_supplied(path){return Err("E_SCOPE: competing prototype geometry path coordinates".into());}
         let commands=commands.as_array_mut().ok_or("E_TYPE: actual native line/curve command path")?;
         for command in commands{
+            if model.projective.is_some()&&matches!(command["op"].as_str(),Some("quadratic"|"Q"|"cubic"|"C")){
+                // Rational Bézier forms are not equivalent to their
+                // projected ordinary controls; leave these paths unresolved.
+                return Ok(None);
+            }
             let keys:&[&str]=match command["op"].as_str(){
                 Some("move"|"M"|"line"|"L")=>&["point"],Some("quadratic"|"Q")=>&["control","point"],
                 Some("cubic"|"C")=>&["control1","control2","point"],Some("close"|"Z")=>&[],

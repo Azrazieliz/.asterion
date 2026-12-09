@@ -125,7 +125,8 @@ def _calibrated_registration(spec, allowed, *, source, prototype, frame, extent,
     if type(maximum) is not int or not 6<=maximum<=128 or max(len(fit),len(heldout))>maximum or type(padding) is not int or not 1<=padding<=32:
         fail("invalid_character_plate_features","Signed registration and conservative uncertainty footprints require explicit bounded sizes")
     mode=spec.get("mode","bounded-positive-scale-plus-translation")
-    if mode not in ("bounded-positive-scale-plus-translation","bounded-proper-planar-similarity","bounded-proper-planar-affine"):
+    if mode not in ("bounded-positive-scale-plus-translation","bounded-proper-planar-similarity","bounded-proper-planar-affine",
+                    "bounded-proper-planar-projective"):
         fail("invalid_character_plate_features","Enroll the exact positive Character plate transformation class")
     approved={"mode":mode,"targetFrame":target_frame,"targetExtent":target,
         "prototypeFrame":frame,"prototypeExtent":extent,"prototypeDigest":prototype_digest,"form":form,
@@ -136,20 +137,28 @@ def _calibrated_registration(spec, allowed, *, source, prototype, frame, extent,
         if not 0<value<=32 or key=="minimumNormalizedLandmarkSpread" and value>=.25:
             fail("invalid_character_plate_features","Real calibration limits must be finite within the registered pixel profile",field=key)
         approved[key]=value
-    if mode in ("bounded-proper-planar-similarity","bounded-proper-planar-affine"):
+    if mode in ("bounded-proper-planar-similarity","bounded-proper-planar-affine","bounded-proper-planar-projective"):
         rotation=finite(spec.get("maximumRotationRadians"))
         if not 0<rotation<=3.141592653589793:
             fail("invalid_character_plate_features","Proper planar similarity needs a positive signed principal rotation bound")
         approved["maximumRotationRadians"]=rotation
     elif spec.get("maximumRotationRadians") is not None:
         fail("invalid_character_plate_features","A rotation limit does not authorize a rotation in a translation-only registration")
-    if mode=="bounded-proper-planar-affine":
+    if mode in ("bounded-proper-planar-affine","bounded-proper-planar-projective"):
         ratio=finite(spec.get("maximumPrincipalStretchRatio"))
         if ratio<1:
             fail("invalid_character_plate_features","Proper affine calibration must bound the actual stretch ratio from one upwards")
         approved["maximumPrincipalStretchRatio"]=ratio
     elif spec.get("maximumPrincipalStretchRatio") is not None:
         fail("invalid_character_plate_features","A stretch ratio is only meaningful with separately signed affine registration")
+    if mode=="bounded-proper-planar-projective":
+        pivot=finite(spec.get("minimumProjectivePivotRatio"))
+        denominator=finite(spec.get("minimumProjectiveDenominator"))
+        if not 0<pivot<1 or not 0<denominator<=1 or maximum<7:
+            fail("invalid_character_plate_features","Projective registration needs signed source-rank and normalized denominator bounds")
+        approved.update(minimumProjectivePivotRatio=pivot,minimumProjectiveDenominator=denominator)
+    elif any(spec.get(key) is not None for key in ("minimumProjectivePivotRatio","minimumProjectiveDenominator")):
+        fail("invalid_character_plate_features","Projective bounds cannot silently authorize a different registration")
     if approved["minimumScale"]>approved["maximumScale"]:
         fail("invalid_character_plate_features","Contradictory physical scale limits in calibration policy")
     return {"handle":{key:grant[key] for key in required+optional if grant.get(key) is not None},"policy":approved}
