@@ -15,7 +15,7 @@ pub(super) fn stitch_overlay(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Val
 }
 
 fn exact_point(point:MetricPosition)->[f64;3]{point.map(f64::from_bits)}
-fn shell(faces:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
+pub(super) fn shell(faces:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
     shell_support(faces,vertices,false,b,c)
 }
 fn shell_support(faces:&[[usize;3]],vertices:usize,allow_closed:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{

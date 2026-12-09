@@ -9,6 +9,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 #[path="owned_character_bare_near.rs"]mod near_support;
 #[path="owned_character_bare_partial.rs"]mod partial_support;
 #[path="owned_character_bare_fusion.rs"]mod surface_fusion;
+#[path="owned_character_bare_folded.rs"]mod folded;
 
 pub(super) struct Settings{
     primary:String,alternates:Vec<String>,near_support:Option<near_support::Limits>,exact_partial_support:bool,exact_planar_overlay_steps:usize,exact_planar_projection_tolerance:f64,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
@@ -453,16 +454,18 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
                     let retained=crate::native_program::value_bytes(&original,b.max_bytes.saturating_sub(b.live_bytes),0)?;
                     b.reserve(retained)?;
                     let mut next=original.as_array().ok_or("E_BINDING: actual unmodified primary original charts")?.clone();
-                    let mut locators=Vec::new();
+                    let mut locators=Vec::new();let mut remeshed=false;
                     for (primary,patch) in groups{
+                        remeshed|=patch["checkedSurfaceFusion"]["schema"]=="asterion.character-checked-metric-surface-fusion/1";
                         b.reserve(1024)?;
-                        locators.push(json!({"primaryPatch":primary,"originalFitLocators":patch["checkedSurfaceFusion"]["originalFitLocators"]}));
+                        locators.push(json!({"primaryPatch":primary,"originalFitLocators":patch["checkedSurfaceFusion"]["originalFitLocators"],
+                            "unchangedOriginalRepresentative":patch["checkedSurfaceFusion"]["originalRepresentativeGeometryUnchanged"]==true}));
                         next[primary]=patch;
                     }
                     output["patches"]=Value::Array(next);
                     output["unmodifiedPrimaryPatches"]=original;
                     supplemental["state"]=json!("independently-checked-nonmatching-surface-fusion");
-                    supplemental["overlapFusionIsDerivedNotOriginal"]=json!(true);
+                    supplemental["overlapFusionIsDerivedNotOriginal"]=json!(remeshed);
                     supplemental["overlappingAlternativesRetainedInFull"]=json!(true);
                     supplemental["independentlyFusedLocalCharts"]=Value::Array(locators);
                     supplemental["noncoincidentFoldBridgesConstructed"]=json!(false);
@@ -565,6 +568,11 @@ fn fuse_competing_charts(primary:&Value,charts:&[Value],supplemental:&Value,pair
                         else{json!({"primaryPatch":index})});
                 }
                 let patch=surface_fusion::fuse_bank(&selected,&originals,&fit_ids,pairs,clouds,mapping,s,limits,near,band,frame,b,c)?;
+                let patch=if patch.is_some(){patch}else{
+                    let (depth,cells)=limits.folded_qualification();
+                    folded::retain(&selected,&originals,&fit_ids,pairs,clouds,mapping,s,limits.worst_local_motion()*0.5,
+                        depth,cells,near,band,b,c)?
+                };
                 Ok(patch.map(|mut p|{
                     p["checkedSurfaceFusion"]["originalFitLocators"]=Value::Array(locators);p
                 }))

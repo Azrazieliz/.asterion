@@ -667,7 +667,9 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                 piece.partial_face_incidence=Some(observations);piece.rational_refinement=rational;piece
             }else{
                 let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
-                let family=if patch["checkedSurfaceFusion"].is_object(){"observed-fused-bare-surface"}else{"measured-bare-counterpart"};
+                let family=if patch["checkedSurfaceFusion"]["schema"]=="asterion.character-checked-metric-surface-fusion/1"{
+                    "observed-fused-bare-surface"
+                }else{"measured-bare-counterpart"};
                 Piece::read(family,i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
                     indices,frame,&mut vertices,&mut faces,b,c)?
             };
@@ -698,22 +700,37 @@ fn pieces(visible:&Value,bare:&Value,assemblies:&Value,frame:&Value,s:&Settings,
                         alternates.get(chart).and_then(|v|v["patches"].as_array()).and_then(|v|v.get(part))
                             .ok_or("E_BINDING: actual original patch in fused view")?
                     };
+                    if i==0&&fusion["schema"]=="asterion.character-checked-nonprojective-surface-agreement/1"&&
+                        (patch["geometry"]!=original["geometry"]||patch["actualFaceEvidence"]!=original["actualFaceEvidence"]||
+                         patch["actualSourceVertexRays"]!=original["actualSourceVertexRays"]){
+                        return Err("E_BINDING: a nonprojective folded original agreement cannot change its measured representative".into());
+                    }
                     if fit["pair"]!=original["sourceFitPair"]||fit["originalSha256"]!=original["sourceFitBareSha256"]
                         ||original.get("priorEquippedRegionKey").unwrap_or(&original["priorEquippedRegionSeedFace"])
                             !=patch.get("priorEquippedRegionKey").unwrap_or(&patch["priorEquippedRegionSeedFace"]){
                         return Err("E_BINDING: reopened fusion proof does not identify the exact original regional charts in order".into());
                     }
                 }
-                if fusion["coobservedFitBankConnected"]!=true||fusion["coobservedFitAdjacencyMasks"].as_array().is_none_or(|r|r.len()!=fits.len()){
-                    return Err("E_BINDING: retained connected fit support of actual editable fusion".into());
-                }
                 if bare["multiViewSupplement"]["state"]!="independently-checked-nonmatching-surface-fusion"
-                    ||fusion["schema"]!="asterion.character-checked-metric-surface-fusion/1"
-                    ||fusion["unobservedFilled"]!=false||fusion["heldoutUsedForProposals"]!=false
-                    ||fusion["completeProjectedOriginalFootprints"]!=true
-                    ||count(&fusion["overlapFaces"])?==0
-                    ||fusion["actualOriginalTrianglePointAuthority"].as_array().is_none_or(|v|v.len()!=source.vertices.len()){
-                    return Err("E_BINDING: fused measured local body surface must retain exact independent original support".into());
+                    ||fusion["coobservedFitBankConnected"]!=true||fusion["unobservedFilled"]!=false||fusion["heldoutUsedForProposals"]!=false{
+                    return Err("E_BINDING: local vetted body surface needs a connected original fit bank and no unknown fills".into());
+                }
+                match fusion["schema"].as_str(){
+                    Some("asterion.character-checked-metric-surface-fusion/1")=>{
+                        if fusion["coobservedFitAdjacencyMasks"].as_array().is_none_or(|r|r.len()!=fits.len())||
+                            fusion["completeProjectedOriginalFootprints"]!=true||count(&fusion["overlapFaces"])?==0||
+                            fusion["actualOriginalTrianglePointAuthority"].as_array().is_none_or(|v|v.len()!=source.vertices.len()){
+                            return Err("E_BINDING: fused measured local body surface must retain exact independent original support".into());
+                        }
+                    }
+                    Some("asterion.character-checked-nonprojective-surface-agreement/1")=>{
+                        if fusion["originalRepresentativeGeometryUnchanged"]!=true||fusion["completeOrientedBothDirections"]!=true||
+                            fusion["actualReciprocalContinuousAndOriginalDepthWitnesses"].as_array()
+                                .is_none_or(|r|r.len()!=fits.len()*(fits.len()-1)){
+                            return Err("E_BINDING: actual original fold selection needs separate complete orientation and reciprocal evidence".into());
+                        }
+                    }
+                    _=>return Err("E_BINDING: recognized independently checked source surface reconciliation".into()),
                 }
             }
             if !patch["sourceFitPair"].is_null(){

@@ -24,7 +24,7 @@ pub(super) struct Context<'a,'p>{
     pub(super) clouds:&'a [BareRays],pub(super) regions:&'a RegionMap,pub(super) near:f64,pub(super) band:usize,
 }
 
-fn mesh(proof:&ExactPatch<'_>,patch:&Value,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
+pub(super) fn mesh(proof:&ExactPatch<'_>,patch:&Value,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,settings:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Option<Mesh>>{
     let Some(rows)=patch["actualSourceVertexRays"].as_array().filter(|v|v.len()==proof.positions.len())else{return Ok(None);};
     b.reserve(u64::try_from(rows.len())?.checked_mul(192)
         .and_then(|v|v.checked_add(u64::try_from(proof.oriented.len()).ok()?.checked_mul(192)?))

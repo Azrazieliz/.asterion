@@ -12,6 +12,7 @@ const MAX_VIEWS:usize=8;
 pub(super) struct Limits{step:f64,overlap:f64,nodes:usize,pub(super) views:usize}
 impl Limits {
     pub(super) fn worst_local_motion(&self)->f64{self.overlap}
+    pub(super) fn folded_qualification(&self)->(usize,usize){(8,self.nodes)}
     pub(super) fn read(scope:&Value)->Result<Option<Self>>{
         if scope.is_null(){return Ok(None);}
         if scope["schema"]!="asterion.character-depth-surface-fusion/1"{
