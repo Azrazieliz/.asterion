@@ -44,11 +44,12 @@ pub(super) fn calibrated(contacts:&[Contact<'_>],metric:&Metric,n:usize,exact_cl
         b.reserve(bytes(contacts.len(),64)?)?;
         return Ok(vec![(0..contacts.len()).collect()]);
     }
-    if !metric.coordinate_diagonal(){
-        return Err("E_UNIDENTIFIED: larger Coulomb support cannot assume independent response under a coupled mass inverse".into());
-    }
     let result=b.with_live_scope(|b|{
-        b.reserve(bytes(contacts.len(),256)?.checked_add(bytes(n,64)?).ok_or("E_LIMIT: actual initial contact component catalog")?)?;
+        b.reserve(bytes(contacts.len(),256)?.checked_add(bytes(n,96)?).ok_or("E_LIMIT: actual initial contact component catalog")?)?;
+        let mut coordinate_blocks=Components{parent:(0..n).collect(),rank:vec![0;n]};
+        if !metric.visit_exact_inverse_links(|i,j,b|coordinate_blocks.join(i,j,b,c),b,c)?{
+            return Err("E_UNIDENTIFIED: larger Coulomb support needs an exact inverse-metric block authority".into());
+        }
         let mut graphs=Components{parent:(0..contacts.len()).collect(),rank:vec![0;contacts.len()]};
         let mut seen=BTreeMap::<usize,usize>::new();
         for(i,row)in contacts.iter().enumerate(){
@@ -62,7 +63,13 @@ pub(super) fn calibrated(contacts:&[Contact<'_>],metric:&Metric,n:usize,exact_cl
                 position_only(e,exact_clock,program,b,c)?;
                 coordinates(e,n,|index,b|{
                     if !metric.fixed(index){
-                        if let Some(other)=seen.insert(index,i){graphs.join(i,other,b,c)?;}
+                        // Contacts touching any coordinates in one exact
+                        // inverse block belong to the same impulse solve.
+                        // Transitive links through unmentioned coordinates
+                        // are retained, so disjoint contact supports cannot
+                        // silently erase a cross-body inertial connection.
+                        let block=coordinate_blocks.root(index,b,c)?;
+                        if let Some(other)=seen.insert(block,i){graphs.join(i,other,b,c)?;}
                     }
                     Ok(())
                 },b,c)?;

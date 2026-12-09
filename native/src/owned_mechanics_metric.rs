@@ -92,6 +92,23 @@ impl Metric{
         }
     }
     pub(super) fn coordinate_diagonal(&self)->bool{matches!(&self.kind,Kind::InverseDiagonal(_))}
+    /// Only exact input inverse entries can establish a structural zero
+    /// here. The inverse of a state-evaluated forward M(q,t) is not inferred
+    /// block-diagonal from rounded values or the sparsity of its factor.
+    pub(super) fn visit_exact_inverse_links(&self,mut visit:impl FnMut(usize,usize,&mut Budget)->Result<()>,
+        b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        match &self.kind{
+            Kind::InverseDiagonal(_)=>Ok(true),
+            Kind::InverseDense{values,..}=>{
+                for i in 0..self.length{for j in 0..i{
+                    b.charge(4,c)?;
+                    if values[i*self.length+j]!=0.{visit(i,j,b)?;}
+                }}
+                Ok(true)
+            },
+            Kind::MassDense{..}=>Ok(false),
+        }
+    }
     pub fn fixed(&self,index:usize)->bool{matches!(&self.kind,Kind::InverseDiagonal(values) if values[index]==0.)}
     /// Local cloth constraints retain local work under a diagonal metric. A
     /// genuinely coupled dense metric uses its actual nonlocal response.

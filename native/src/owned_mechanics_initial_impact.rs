@@ -633,6 +633,29 @@ mod fixtures{
         assert_eq!(groups.len(),9);
         assert!(groups.iter().all(|block|block.as_array().unwrap().len()==1));
         assert_eq!(proof["coupledContacts"].as_array().unwrap().len(),9);
+        let mut dense=vec![vec![0.;27];27];
+        for i in 0..27{dense[i][i]=0.5;}
+        for block in 0..9{
+            // Exact within-body normal/tangent coupling, no generalization
+            // from diagonal contact mobility or count of source meshes.
+            let i=block*3;
+            dense[i][i+1]=0.02;dense[i+1][i]=0.02;
+        }
+        input["inverseMass"]=json!({"matrix":dense});
+        let (actual,proof)=apply(&input,&program,&position,&velocity,&mut b,&c)?.unwrap();
+        assert_eq!(proof["independentCoulombSupportBlocks"].as_array().unwrap().len(),9);
+        for row in actual.chunks_exact(3){
+            assert!((row[0]-0.5).abs()<1e-8&&row[1]<2.&&row[1]>1.6&&row[2]==0.);
+        }
+        // These exact cross-body entries connect all nine supports and
+        // invalidate the physical premise of the independent block solve.
+        for block in 0..8{
+            let i=block*3;
+            dense[i][i+3]=0.005;dense[i+3][i]=0.005;
+        }
+        input["inverseMass"]=json!({"matrix":dense});
+        let failure=apply(&input,&program,&position,&velocity,&mut b,&c).unwrap_err();
+        assert!(failure.to_string().contains("exceeds its independently admitted block solver"));
         Ok(())
     }
 
