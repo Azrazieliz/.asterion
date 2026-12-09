@@ -22414,5 +22414,73 @@
       "WP09 combined acceptance fixtures and gates",
       "Runtime, creative and Samsung qualification"
     ]
+  },
+  "wp04LatestParallelSource": {
+    "preservedSourceCheckpoint": "5aa146e5d22dfbada94f0f12181bf76ad755d8d0",
+    "state": "partial",
+    "buildOrTestsExecuted": false,
+    "wp09Changed": false,
+    "sourceCuts": [
+      {
+        "sha": "d46748a2fd24a432fde63d04f288f1270e034e12",
+        "scope": "E04 independently rendered/decoded GLB can require exact visible named component ownership, not just matching pixel/depth extent. Rejects same-looking renamed surfaces and ambiguous active node identity.",
+        "entry": "native/src/owned_codec_render_parity.rs"
+      },
+      {
+        "sha": "f809657ba917c41df6507597a7fcd12ed9604674",
+        "scope": "E03 bounds shared-clock residual between native rotation-driven corrective fields and actual decoded GLB morph coefficients through directed second derivatives; posed skin and whole-shell checks still required.",
+        "entry": "native/src/owned_cap_corrective.rs"
+      },
+      {
+        "sha": "f4816db8fe22b5c8f39cc8bbe9bd419b6ff3df2b",
+        "scope": "E04 preserves live-memory grants and partial numerical work on failure or cancellation of optional GLB reinspection; admits simultaneous binary and returned octet-plane storage.",
+        "entry": "native/src/owned_codec.rs"
+      },
+      {
+        "sha": "d8da935d07e418c045f2edd693393d8659f247fc",
+        "scope": "E04 moving whole-cell bed panels exchange passive spring/damping force alongside hydrostatic pressure. Independently observes signed impulse/work and dissipation with journal and cancellation handling.",
+        "entry": "native/src/owned_mechanics_fluid_bottom.rs"
+      },
+      {
+        "sha": "7c4fc68dc26a951e4de1dd71bdbb09385579c15d",
+        "scope": "K01 reopens exact original-face ownership and barycentric correspondence for attached body faces, including split seams, and recovers original inferred UV/color only on applicable charts.",
+        "entry": "native/src/owned_character_independent_body.rs"
+      },
+      {
+        "sha": "47797f0ce8862909abc27539be35a111435e0570",
+        "scope": "E04 derives source color from independently recomposed committed sRGB pigment/opacity, preserving first/latest evidence across windows and reappearance.",
+        "entry": "native/src/owned_animation_material_continuity.rs"
+      },
+      {
+        "sha": "7e4fca18aeb9e63fd72b92ac2d0ddf5cdf2ee8d4",
+        "scope": "K06/E04 independently verifies recovered finite normal force on each actual admitted contact handoff cell; proximity and mere geometric contact do not certify load.",
+        "entry": "native/src/owned_mechanics_manifold.rs"
+      },
+      {
+        "sha": "a5a15e95685269721deafb81d7daedd57c00b37b",
+        "scope": "A load-bearing spatial hold can follow an enrolled handoff roster. Every closed force cell must witness sufficient actual normal load on the same pair; no sum over differing normals.",
+        "entry": "native/src/owned_spatial_action_program.rs"
+      },
+      {
+        "sha": "4b0b0c44c1069a6e65389b951a29c17647f2a208",
+        "scope": "E04 executes admitted nonrepresentable contact roots on constant diagonal inertia with multiple coordinates and exact finite geometry, comparing a real whole-vector impulse and whole-cell flight error.",
+        "entry": "native/src/owned_mechanics_bounded_event.rs"
+      },
+      {
+        "sha": "21591d451d8694aaa598d6b67275cf7936eaaa1e",
+        "scope": "E03 verifies rank and convexity on the actual default and signed finite morph poses, independently repeating on reopened binary32 native export; near-flat collapse is a failure.",
+        "entry": "native/src/owned_surface_diagonal_morph_pose.rs"
+      },
+      {
+        "sha": "5aa146e5d22dfbada94f0f12181bf76ad755d8d0",
+        "scope": "E04 linear-light pigment continuity recomposes actual retained frames and recovers a directed bounded source color only where identifiable, without claiming clipped samples.",
+        "entry": "native/src/owned_animation_material_continuity.rs"
+      }
+    ],
+    "openDefects": [
+      "ASRC-008",
+      "ASRC-012",
+      "ASRC-013"
+    ]
   }
 }
