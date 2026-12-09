@@ -1024,17 +1024,14 @@ pub(crate) fn production_camera_basis(value:&Value)->Result<[[f32;3];3]>{
     let c=Camera::configured([[0.;3];2],1,1,&view)?;
     Ok([c.right,c.up,c.forward])
 }
-/// Reopen the precise static perspective projection also used by the
-/// native viewport. An auto-framed, isolated, orthographic or alternate
-/// inspection view has a different line-of-sight contract.
-pub(crate) struct EventPerspective{
+/// Bind the explicit surface projection used by the production viewport.
+pub(crate) struct EventCamera{
     pub eye:[f64;3],pub right:[f64;3],pub up:[f64;3],pub forward:[f64;3],
-    pub scale:f64,pub near:f64,pub far:f64,pub width:f64,pub height:f64,pub vertical_fov_degrees:f32,
+    pub scale:f64,pub near:f64,pub far:f64,pub width:f64,pub height:f64,pub vertical_fov_degrees:f32,pub orthographic:bool,
 }
-pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspective>{
+pub(crate) fn event_camera(view:&Value,extent:&Value)->Result<EventCamera>{
     let view=NativeView::from_value(view)?;
-    let explicit=view.camera.as_ref().filter(|v|v.orthographic_height.is_none())
-        .ok_or("E_SCOPE: continuous spatial visibility requires the actual explicit perspective camera")?;
+    let explicit=view.camera.as_ref().ok_or("E_SCOPE: continuous spatial visibility requires the actual explicit native camera")?;
     if view.mode!=NativeMode::Surface||!view.isolation.is_empty(){
         return Err("E_SCOPE: continuous spatial visibility requires the same unisolated surface view".into());
     }
@@ -1045,9 +1042,10 @@ pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspect
         return Err("E_TYPE: positive projection-exact viewport extent and camera near plane".into());
     }
     let actual=Camera::configured([[0.;3];2],width,height,&view)?;
-    Ok(EventPerspective{eye:actual.eye.map(f64::from),right:actual.right.map(f64::from),up:actual.up.map(f64::from),
+    if !actual.scale.is_finite()||actual.scale<=0.{return Err("E_RANGE: finite positive production viewport scale".into());}
+    Ok(EventCamera{eye:actual.eye.map(f64::from),right:actual.right.map(f64::from),up:actual.up.map(f64::from),
         forward:actual.forward.map(f64::from),scale:f64::from(actual.scale),near:f64::from(actual.near),far:f64::from(actual.far),
-        width:f64::from(width),height:f64::from(height),vertical_fov_degrees:explicit.vertical_fov_degrees})
+        width:f64::from(width),height:f64::from(height),vertical_fov_degrees:explicit.vertical_fov_degrees,orthographic:actual.orthographic})
 }
 fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
 struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64,

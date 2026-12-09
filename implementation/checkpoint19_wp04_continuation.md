@@ -6,8 +6,8 @@ continuation. No other branch is merged or changed.
 
 ## Current source continuation (2026-12-09)
 
-WP04 remains source-open. Latest verified remote parent before pose-bound visible material probes:
-`41c13e7ca38e955ba3be4698af723480ccd6d046`.
+WP04 remains source-open. Latest verified remote parent before clipped native visibility correction:
+`c12b1e1d7a6ba3558a4e690cff75417d60dedb2c`.
 Controlling Checkpoint 19 SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The directed source changes below do not establish general completeness.
@@ -42,6 +42,14 @@ do not integrate WP04 before genuine closure.
   identity/appearance and conventional parity beyond admitted cases,
   starting in `owned_animation_windows.rs` and
   `asterion/owned/artwork_motion_native.py`.
+- E04/D10 continuous spatial visibility now uses the actual explicit
+  perspective or orthographic production viewport with the correct
+  depth-clipped ray and lens family. Geometry wholly in front of the
+  near plane is not allowed to pass as opaque in either projection.
+  Unresolved near-plane contact is not asserted as occluded. See
+  `scene_asset.rs::event_camera` and `owned_spatial_visibility.rs`;
+  analytic differential and frustum cases are authored, not run.
+
 - ASRC-008 and WP04 portions of ASRC-012 remain open; ASRC-013
   source/qualification is not passed. No product, build, test,
   training, acquisition, migration, CI dispatch or device execution.

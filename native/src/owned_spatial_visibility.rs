@@ -2,7 +2,7 @@
 //! No sample is allowed to stand for continuous path coverage, and a
 //! material can still make a geometrically visible point transparent.
 use super::{bytes,clock_projection,evaluate,real,shape,size,Anchor,Budget,Path,Range,Result,State,Value,ZERO};
-use crate::scene_asset::{event_perspective,production_rotating_axes,EventPerspective};
+use crate::scene_asset::{event_camera,production_rotating_axes,EventCamera};
 use crate::scene_camera_dolly::{exact_time,Dolly,Interpolation};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
@@ -14,7 +14,7 @@ fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i].sub(z[i]))}
 fn dot(a:Point,z:Point)->Range{a.into_iter().zip(z).fold(ZERO,|sum,(a,z)|sum.add(a.mul(z)))}
 fn cross(a:Point,z:Point)->Point{std::array::from_fn(|i|a[(i+1)%3].mul(z[(i+2)%3]).sub(a[(i+2)%3].mul(z[(i+1)%3])))}
 
-pub(super) struct Scope<'a>{camera:EventPerspective,dolly:Option<Dolly>,subject:&'a Value,chosen:&'a Anchor<'a>,phases:BTreeSet<&'a str>,margin:f64,triangles:Vec<[usize;3]>,target:usize}
+pub(super) struct Scope<'a>{camera:EventCamera,dolly:Option<Dolly>,subject:&'a Value,chosen:&'a Anchor<'a>,phases:BTreeSet<&'a str>,margin:f64,triangles:Vec<[usize;3]>,target:usize}
 impl<'a> Scope<'a>{
     pub(super) fn read(scope:&'a Value,request:&'a Value,actor:&'a Anchor<'a>,target:&'a Anchor<'a>,recovery:&'a Anchor<'a>,geometry:&Value,
         view:&Value,extent:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -55,7 +55,7 @@ impl<'a> Scope<'a>{
         if chosen.weights.iter().any(|v|!v.defined||v.low<=0.){
             return Err("E_SCOPE: continuous visible anchor must lie strictly inside its actual oriented face".into());
         }
-        let camera=event_perspective(view,extent)?;
+        let camera=event_camera(view,extent)?;
         let dolly=if view["cameraDolly"].is_null(){None}else{
             let count=Dolly::count(&view["cameraDolly"])?;
             b.reserve(bytes(count,192)?)?;b.charge(u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: moving camera evidence admission")?,c)?;
@@ -70,7 +70,7 @@ impl<'a> Scope<'a>{
             if track.keys[0].eye.map(f64::from)!=camera.eye{
                 return Err("E_BINDING: actual moving visibility eye starts outside the authored view basis".into());
             }
-            if track.keys[0].fov.is_some_and(|fov|fov!=camera.vertical_fov_degrees){
+            if (camera.orthographic&&track.has_lens())||track.keys[0].fov.is_some_and(|fov|fov!=camera.vertical_fov_degrees){
                 return Err("E_BINDING: signed visibility optical trajectory starts outside the production lens".into());
             }
             Some(track)
@@ -97,7 +97,7 @@ impl<'a> Scope<'a>{
     }
     pub(super) fn applies(&self,phase:&str)->bool{self.phases.contains(phase)}
     pub(super) fn identity(&self)->Value{json!({"subject":self.subject,"nativeViewBasisPinned":true,
-        "projection":"perspective","minimumScreenMarginPixels":self.margin,"geometryOnly":true,
+        "projection":if self.camera.orthographic{"orthographic"}else{"perspective"},"minimumScreenMarginPixels":self.margin,"geometryOnly":true,
         "movingCameraEyeBound":self.dolly.is_some()})}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -413,7 +413,7 @@ impl<'a> MaskTimeline<'a>{
 fn optional_material(value:&Value)->Result<Option<usize>>{if value.is_null(){Ok(None)}else{Ok(Some(size(value)?))}}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum ResultCell{Clear,Unknown,Obstructed}
-fn ray_against(eye:Point,p:Point,tri:[Point;3])->ResultCell{
+fn ray_against(eye:Point,p:Point,tri:[Point;3],near:f64)->ResultCell{
     if eye.iter().chain(&p).chain(tri.iter().flatten()).any(|v|!v.defined){return ResultCell::Unknown;}
     for i in 0..3{
         let min=tri.iter().map(|v|v[i].low).fold(f64::INFINITY,f64::min);
@@ -435,7 +435,13 @@ fn ray_against(eye:Point,p:Point,tri:[Point;3])->ResultCell{
     let w=Range::exact(1.).sub(u).sub(r);
     if [t,u,r,w].iter().any(|v|!v.defined){return ResultCell::Unknown;}
     if t.high<0.||t.low>1.||[u,r,w].iter().any(|v|v.high<0.){return ResultCell::Clear;}
-    if t.low>0.&&t.high<1.&&[u,r,w].iter().all(|v|v.low>0.){return ResultCell::Obstructed;}
+    // Camera-space ray origins have depth zero. Occlusion must lie on
+    // the actual clipped production frustum, not between eye and near plane.
+    let hit_depth=t.mul(p[2]);
+    if hit_depth.defined&&hit_depth.high<near{return ResultCell::Clear;}
+    if hit_depth.defined&&hit_depth.low>near&&t.low>0.&&t.high<1.&&[u,r,w].iter().all(|v|v.low>0.){
+        return ResultCell::Obstructed;
+    }
     ResultCell::Unknown
 }
 fn cell(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<ResultCell>{
@@ -470,9 +476,15 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
             let Some(axes)=track.linear_basis_range(clock,b,c)?else{return Ok(ResultCell::Unknown);};
             axes
         }else{[scope.camera.right,scope.camera.up,scope.camera.forward].map(exact)};
-        let offset=sub(p,eye);
-        let depth=dot(offset,forward);
-        let axis=dot(cross(sub(z,a),sub(q,a)),sub(eye,a));
+        let project=|point|{let v=sub(point,eye);[dot(v,right),dot(v,up),dot(v,forward)]};
+        let projected=project(p);
+        let depth=projected[2];
+        let orthographic=scope.camera.orthographic;
+        // The inverse of the actual raster XY projection has this
+        // direction, even when its quantized basis is not exactly orthogonal.
+        let parallel_to_viewer=cross(right,up);
+        let towards_viewer=|point|if orthographic{parallel_to_viewer}else{sub(eye,point)};
+        let axis=dot(cross(sub(z,a),sub(q,a)),towards_viewer(a));
         if !depth.defined||depth.low<=scope.camera.near||depth.high>=scope.camera.far||!axis.defined||axis.low<=0.{
             return Ok(ResultCell::Unknown);
         }
@@ -482,22 +494,26 @@ fn cell_with_masks(scope:&Scope<'_>,vertices:&[Value],path:&Path<'_>,time:f64,u:
                 let Some(scale)=track.linear_optical_scale(clock,scope.camera.height as u32,b,c)?else{return Ok(ResultCell::Unknown);};
                 scale
             }else{Range::exact(scope.camera.scale)};
-        let x=Range::exact(scope.camera.width*0.5).add(scale.mul(dot(offset,right)).div(depth));
-        let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(dot(offset,up)).div(depth));
+        let divisor=if orthographic{Range::exact(1.)}else{depth};
+        let x=Range::exact(scope.camera.width*0.5).add(scale.mul(projected[0]).div(divisor));
+        let y=Range::exact(scope.camera.height*0.5).sub(scale.mul(projected[1]).div(divisor));
+        let ray_start=if orthographic{[projected[0],projected[1],ZERO]}else{[ZERO;3]};
         if !x.defined||!y.defined||x.low<=scope.margin||x.high>=scope.camera.width-scope.margin
             ||y.low<=scope.margin||y.high>=scope.camera.height-scope.margin{return Ok(ResultCell::Unknown);}
         let mut complete=!masks.is_some_and(|(m,key)|m.alpha(scope.target,key)!=AlphaSupport::Solid);
         for (i,triangle) in scope.triangles.iter().enumerate(){
             let alpha=masks.map_or(AlphaSupport::Solid,|(m,key)|m.alpha(i,key));
             if i==scope.target||alpha==AlphaSupport::Hidden{continue;}
-            b.charge(244,c)?;
+            b.charge(384,c)?;
             let corner=triangle.map(|v|world[v]);
-            let front=dot(cross(sub(corner[1],corner[0]),sub(corner[2],corner[0])),sub(eye,corner[0]));
+            let front=dot(cross(sub(corner[1],corner[0]),sub(corner[2],corner[0])),towards_viewer(corner[0]));
+            let corner_camera=corner.map(project);
+            if corner_camera.iter().all(|p|p[2].defined&&p[2].high<scope.camera.near){continue;}
             let two_sided=masks.is_some_and(|(m,_)|m.double_sided.get(i).copied()==Some(true));
             // An unambiguously backfacing single-sided surface does not
             // obscure the actual native production viewport.
             if masks.is_some()&&!two_sided&&front.defined&&front.high<0.{continue;}
-            match ray_against(eye,p,corner){
+            match ray_against(ray_start,projected,corner_camera,scope.camera.near){
                 ResultCell::Clear=>(),ResultCell::Unknown=>complete=false,
                 ResultCell::Obstructed if alpha==AlphaSupport::Solid&&(two_sided||masks.is_none()||front.defined&&front.low>0.)=>return Ok(ResultCell::Obstructed),
                 ResultCell::Obstructed=>complete=false,
@@ -602,6 +618,37 @@ pub(super) fn observe_state(scope:&Scope<'_>,geometry:&Value,times:&[Value],stat
 mod tests{
     use super::*;
     use super::super::Axis;
+    #[test]
+    fn orthographic_parallel_columns_and_near_clipping_bind_actual_visibility(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let point=|position|json!({"position":position});
+        let mut vertices=[
+            point([0.75,-0.25,0.]),point([1.25,-0.25,0.]),point([1.,0.5,0.]),
+            point([0.75,-0.25,1.]),point([1.25,-0.25,1.]),point([1.,0.5,1.])];
+        let geometry=json!({"vertices":vertices,"triangles":[
+            {"source":{"component":"subject","triangle":0},"vertices":[0,1,2]},
+            {"source":{"component":"obstruction","triangle":0},"vertices":[3,4,5]}]});
+        let a=Anchor{axes:[[Axis::Static(ZERO);3];3],weights:[Range::exact(1.).div(Range::exact(3.));3]};
+        let request=json!({"actor":{"component":"subject","triangle":0}});
+        let rule=json!({"schema":"asterion.native-spatial-event-visibility/1","subject":"actor","phases":["hold"],
+            "minimumScreenMarginPixels":1.,"maximumTriangles":2});
+        let mut view=json!({"camera":{"projection":"orthographic","position":[0.,0.,2.],"target":[0.,0.,0.],
+            "up":[0.,1.,0.],"height":4.,"near":0.1,"far":10.}});
+        let extent=json!([128,128]);
+        let path=Path{previous:&[0.],previous_velocity:&[0.],current:&[0.],current_velocity:&[0.],dt:1.,cubic:false};
+        let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":16});
+        let orthographic=Scope::read(&rule,&request,&a,&a,&a,&geometry,&view,&extent,&mut b,&c).unwrap();
+        assert_eq!(orthographic.identity()["projection"],"orthographic");
+        let u=Range::interval(0.,1.);
+        assert!(cell(&orthographic,&vertices,&path,0.,u,&program,&mut b,&c).unwrap()==ResultCell::Obstructed);
+        view["camera"]["projection"]=json!("perspective");
+        view["camera"]["verticalFovDegrees"]=json!(90.);
+        let perspective=Scope::read(&rule,&request,&a,&a,&a,&geometry,&view,&extent,&mut b,&c).unwrap();
+        assert!(cell(&perspective,&vertices,&path,0.,u,&program,&mut b,&c).unwrap()==ResultCell::Clear);
+        vertices[3]=point([-2.,-2.,1.99]);vertices[4]=point([2.,-2.,1.99]);vertices[5]=point([0.,2.,1.99]);
+        assert!(cell(&orthographic,&vertices,&path,0.,u,&program,&mut b,&c).unwrap()==ResultCell::Clear);
+        assert!(cell(&perspective,&vertices,&path,0.,u,&program,&mut b,&c).unwrap()==ResultCell::Clear);
+    }
     #[test]
     fn actual_event_visibility_covers_all_geometry_and_rejects_an_obstructing_face(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
