@@ -1,18 +1,55 @@
-//! Actual bounded chart cutting, positive weighted harmonic maps and measured
+//! Actual intrinsic and conformal chart recovery with bounded cuts and measured
 //! distortion. Chart coordinates replace no geometry, skin or source identity.
 //! Bad charts are split only while the explicit seam and chart budgets allow.
 use super::*;
+#[path="owned_surface_uv_intrinsic.rs"]mod intrinsic;
 
 struct Chart{vertices:Vec<usize>,faces:Vec<usize>,triangles:Vec<[usize;3]>,uv:Vec<[f64;2]>,boundary:Vec<usize>,iterations:usize,residual:f64,
-    stretch:f64,area_ratio:f64}
-fn connected_groups(mesh:&Mesh,t:&Topology,limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<usize>>>{
-    let mut adjacency=vec![Vec::new();mesh.faces.len()];for(e,uses)in &t.edges{b.charge(1,c)?;if uses.len()==2&&!mesh.features.contains_key(e){adjacency[uses[0].face].push(uses[1].face);adjacency[uses[1].face].push(uses[0].face);}}
-    let mut seen=vec![false;mesh.faces.len()];let mut groups=Vec::new();
-    for root in 0..mesh.faces.len(){if seen[root]{continue;}let mut queue=VecDeque::from([root]);let mut group=Vec::new();
-        while let Some(i)=queue.pop_front(){b.charge(1,c)?;if seen[i]{continue;}seen[i]=true;group.push(i);
+    stretch:f64,area_ratio:f64,solver:&'static str}
+fn dual(mesh:&Mesh,t:&Topology,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<usize>>>{
+    let mut adjacency=vec![Vec::new();mesh.faces.len()];
+    for(e,uses)in &t.edges{
+        b.charge(32,c)?;
+        if uses.len()==2&&!mesh.features.contains_key(e){
+            adjacency[uses[0].face].push(uses[1].face);adjacency[uses[1].face].push(uses[0].face);
+        }
+    }
+    Ok(adjacency)
+}
+fn connected_groups(adjacency:&[Vec<usize>],limit:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Vec<usize>>>{
+    let mut seen=vec![false;adjacency.len()];let mut groups=Vec::new();
+    for root in 0..adjacency.len(){if seen[root]{continue;}let mut queue=VecDeque::from([root]);let mut group=Vec::new();
+        while let Some(i)=queue.pop_front(){b.charge(4,c)?;if seen[i]{continue;}seen[i]=true;group.push(i);
             if group.len()==limit{break;}for &next in &adjacency[i]{if !seen[next]{queue.push_back(next);}}}
         groups.push(group);
     }Ok(groups)
+}
+fn connected_cut(adjacency:&[Vec<usize>],group:&[usize],b:&mut Budget,c:&AtomicBool)->Result<(Vec<usize>,Vec<usize>)>{
+    let members=group.iter().copied().collect::<BTreeSet<_>>();
+    let mut index=BTreeMap::new();let mut order=Vec::new();let mut parents=Vec::<Option<usize>>::new();
+    let mut stack=vec![(group[0],None)];
+    while let Some((v,parent))=stack.pop(){
+        b.charge(64,c)?;
+        if index.contains_key(&v){continue;}
+        let local=order.len();index.insert(v,local);order.push(v);parents.push(parent);
+        for &next in adjacency[v].iter().rev(){
+            if members.contains(&next)&&!index.contains_key(&next){stack.push((next,Some(local)));}
+        }
+    }
+    if order.len()!=group.len(){return Err("E_TOPOLOGY: chart split needs one connected physical face region".into());}
+    let mut sizes=vec![1usize;order.len()];
+    for i in (1..order.len()).rev(){
+        b.charge(16,c)?;
+        let parent=parents[i].ok_or("E_INVARIANT: actual connected chart cut tree")?;
+        sizes[parent]=sizes[parent].checked_add(sizes[i]).ok_or("E_LIMIT: actual chart subregion size")?;
+    }
+    let cut=(1..order.len()).min_by_key(|&i|sizes[i].abs_diff(order.len()-sizes[i]))
+        .ok_or("E_INVARIANT: actual chart split needs two regions")?;
+    let end=cut.checked_add(sizes[cut]).ok_or("E_LIMIT: actual connected chart cut range")?;
+    let right=order[cut..end].to_vec();order.drain(cut..end);
+    // Deleting one tree edge gives two connected pieces. DFS visit order
+    // makes the detached subtree contiguous even with non-tree dual edges.
+    Ok((order,right))
 }
 fn multiply(diagonal:&[f64],edges:&[(usize,usize,f64)],value:&[[f64;2]],b:&mut Budget,c:&AtomicBool)->Result<Vec<[f64;2]>>{
     b.charge((diagonal.len()*4+edges.len()*4)as u64,c)?;let mut result=diagonal.iter().zip(value).map(|(d,v)|[d*v[0],d*v[1]]).collect::<Vec<_>>();
@@ -35,9 +72,10 @@ fn solve(diagonal:&[f64],edges:&[(usize,usize,f64)],rhs:&[[f64;2]],p:&Policy,b:&
     let projected=multiply(diagonal,edges,&value,b,c)?;let actual=libm::sqrt(projected.iter().zip(rhs).map(|(a,z)|(a[0]-z[0]).powi(2)+(a[1]-z[1]).powi(2)).sum::<f64>());
     if !actual.is_finite()||actual>target{return Ok(None);}Ok(Some((value,iterations,actual)))
 }
-fn metrics(mesh:&Mesh,vertices:&[usize],faces:&[[usize;3]],uv:&[[f64;2]],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,f64)>>{
+fn metrics(faces:&[[usize;3]],uv:&[[f64;2]],position:impl Fn(usize)->Point,
+    p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<(f64,f64)>>{
     let mut stretch=1f64;let mut scales=Vec::new();let mut source_area=0.;let mut target_area=0.;
-    for face in faces{b.charge(128,c)?;let v=face.map(|i|mesh.vertices[vertices[i]].position);let q=face.map(|i|uv[i]);
+    for face in faces{b.charge(128,c)?;let v=face.map(|i|position(i));let q=face.map(|i|uv[i]);
         if crate::native_geometry::orientation_2d(q,b,c)?!=std::cmp::Ordering::Greater{return Ok(None);}
         let x=sub(v[1],v[0]);let y=sub(v[2],v[0]);let length_=length(x);let area=length(cross(x,y));
         if !length_.is_finite()||!area.is_finite()||length_==0.||area<=p.area{return Ok(None);}
@@ -53,12 +91,77 @@ fn metrics(mesh:&Mesh,vertices:&[usize],faces:&[[usize;3]],uv:&[[f64;2]],p:&Poli
     let average=target_area/source_area;let mut ratio=1f64;for value in scales{let relative=value/average;ratio=ratio.max(relative).max(1./relative);}
     if !stretch.is_finite()||!ratio.is_finite(){return Ok(None);}Ok(Some((stretch,ratio)))
 }
+/// Independent reconstruction of the distortion certificate from decoded
+/// POSITION/TEXCOORD_0/index accessors. Only the exact face address ranges
+/// come from the already matched native chart catalog, never its metrics.
+pub(super) fn observe_decoded_distortion(component:&Value,positions:&[Value],uv:&[Value],indices:&[Value],
+    p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let charts=array(&component["uvCharts"])?;
+        if charts.is_empty()||charts.len()>p.charts||positions.len()!=uv.len()||indices.len()%3!=0{
+            return Err("E_EXPORT: exact decoded atlas/chart incidence".into());
+        }
+        let mut side=1usize;
+        while side.checked_mul(side).ok_or("E_LIMIT: decoded atlas grid extent")?<charts.len(){side+=1;b.charge(1,c)?;}
+        b.reserve(bytes(positions.len(),64)?.checked_add(bytes(indices.len(),12)?)
+            .and_then(|n|n.checked_add(bytes(charts.len(),512).ok()?)).ok_or("E_LIMIT: decoded chart measurement workspace")?)?;
+        let unpack=side as f64/(1.-2.*p.padding);
+        let mut points=Vec::new();let mut coordinates=Vec::new();
+        points.try_reserve_exact(positions.len())?;coordinates.try_reserve_exact(uv.len())?;
+        for (v,q) in positions.iter().zip(uv){
+            b.charge(64,c)?;
+            points.push(vector::<3>(v)?);coordinates.push(vector::<2>(q)?.map(|x|x*unpack));
+        }
+        let mut faces=Vec::new();faces.try_reserve_exact(indices.len()/3)?;
+        for row in indices.chunks_exact(3){
+            b.charge(24,c)?;
+            let face=[count(&row[0])?,count(&row[1])?,count(&row[2])?];
+            if face.iter().any(|&v|v>=points.len()){return Err("E_EXPORT: actual decoded chart triangle vertex".into());}
+            faces.push(face);
+        }
+        let mut covered=0usize;let mut proof=Vec::new();
+        for row in charts{
+            b.charge(32,c)?;
+            let first=count(&row["firstFace"])?;let count=count(&row["faceCount"])?;
+            let end=first.checked_add(count).filter(|n|*n<=faces.len()).ok_or("E_EXPORT: decoded chart address range")?;
+            if first!=covered||count==0{return Err("E_EXPORT: chart ranges must cover actual UV primitives exactly once".into());}
+            let Some((stretch,area_ratio))=metrics(&faces[first..end],&coordinates,|i|points[i],p,b,c)?
+            else{return Err("E_EXPORT: decoded atlas degenerates in the actual conventional metric domain".into());};
+            if stretch>p.stretch||area_ratio>p.area_ratio{
+                return Err("E_EXPORT: actual decoded atlas exceeds signed stretch or area-distortion bounds".into());
+            }
+            proof.push(json!({"firstFace":first,"actualFaceCount":count,"maximumConformalStretch":stretch,"maximumAreaRatio":area_ratio}));
+            covered=end;
+        }
+        if covered!=faces.len(){return Err("E_EXPORT: one or more actual conventional UV faces lack an exact chart".into());}
+        Ok(json!({"state":"observed-actual-decoded-chart-distortion","actualAccessorGeometryUsed":true,
+            "actualAccessorUvUsed":true,"charts":proof}))
+    })
+}
+
+fn admission(faces:&[[usize;3]],uv:&[[f64;2]],points:&[Point],p:&Policy,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<(f64,f64)>>{
+    let Some((stretch,area_ratio))=metrics(faces,uv,|i|points[i],p,b,c)?else{return Ok(None);};
+    if stretch>p.stretch||area_ratio>p.area_ratio{return Ok(None);}
+    let hierarchy=crate::native_geometry::Bvh::build(faces.len(),8,|i|Ok(faces[i].map(|v|[uv[v][0],uv[v][1],0.])),b,c)?;
+    let proof=hierarchy.surface_intersections(faces,p.pairs,1,b,c);
+    b.release(hierarchy.resident_bytes());
+    if !proof?.1.is_empty(){return Ok(None);}
+    Ok(Some((stretch,area_ratio)))
+}
 fn map_chart(mesh:&Mesh,t:&Topology,faces:Vec<usize>,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Option<Chart>>{
     let chosen=faces.iter().copied().collect::<BTreeSet<_>>();
     // A named seam must actually cut the parameterization; it may not be
     // traversed indirectly and disappear merely because both sides are in
     // the same graph component.
-    for e in mesh.features.keys(){if t.edges[e].iter().filter(|u|chosen.contains(&u.face)).count()==2{return Ok(None);}}
+    for &face in &faces{
+        let tri=mesh.faces[face].vertices;
+        for k in 0..3{
+            b.charge(16,c)?;
+            let e=edge(tri[k],tri[(k+1)%3]);
+            if mesh.features.contains_key(&e)&&t.edges[&e].iter().filter(|u|chosen.contains(&u.face)).count()==2{return Ok(None);}
+        }
+    }
     let vertices=faces.iter().flat_map(|i|mesh.faces[*i].vertices).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     let local=vertices.iter().enumerate().map(|(i,v)|(*v,i)).collect::<BTreeMap<_,_>>();
     let triangles=faces.iter().map(|i|mesh.faces[*i].vertices.map(|v|local[&v])).collect::<Vec<_>>();
@@ -70,6 +173,19 @@ fn map_chart(mesh:&Mesh,t:&Topology,faces:Vec<usize>,p:&Policy,b:&mut Budget,c:&
     let mut boundary=Vec::new();let root=*outgoing.keys().next().ok_or("E_INVARIANT: chart boundary")?;let mut cursor=root;let mut visited=BTreeSet::new();
     loop{b.charge(1,c)?;if !visited.insert(cursor){break;}boundary.push(cursor);let Some(next)=outgoing.get(&cursor)else{return Ok(None)};cursor=*next;}
     if cursor!=root||boundary.len()!=outgoing.len(){return Ok(None);}
+    let points=vertices.iter().map(|&i|mesh.vertices[i].position).collect::<Vec<_>>();
+    if let Some(uv)=intrinsic::unfold(&points,&triangles,b,c)?{
+        if let Some((stretch,area_ratio))=admission(&triangles,&uv,&points,p,b,c)?{
+            return Ok(Some(Chart{vertices,faces,triangles,uv,boundary,iterations:0,residual:0.,stretch,area_ratio,solver:"intrinsic-ordered-edge-development"}));
+        }
+    }
+    if faces.len()>1{
+        if let Some((uv,iterations,residual))=intrinsic::conformal(&points,&triangles,&boundary,p,b,c)?{
+            if let Some((stretch,area_ratio))=admission(&triangles,&uv,&points,p,b,c)?{
+                return Ok(Some(Chart{vertices,faces,triangles,uv,boundary,iterations,residual,stretch,area_ratio,solver:"area-weighted-conformal-least-squares"}));
+            }
+        }
+    }
     let mut uv=vec![[0.;2];vertices.len()];let mut iterations=0;let mut residual=0.;
     if faces.len()==1{
         let f=triangles[0];let points=f.map(|i|mesh.vertices[vertices[i]].position);let x=sub(points[1],points[0]);let y=sub(points[2],points[0]);let length_=length(x);
@@ -91,21 +207,20 @@ fn map_chart(mesh:&Mesh,t:&Topology,faces:Vec<usize>,p:&Policy,b:&mut Budget,c:&
             for(&vertex,value)in interior.iter().zip(solved){uv[vertex]=value;}
         }
     }
-    let Some((stretch,area_ratio))=metrics(mesh,&vertices,&triangles,&uv,p,b,c)?else{return Ok(None)};
-    if stretch>p.stretch||area_ratio>p.area_ratio{return Ok(None);}
-    let hierarchy=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i].map(|v|[uv[v][0],uv[v][1],0.])),b,c)?;
-    let proof=hierarchy.surface_intersections(&triangles,p.pairs,1,b,c);b.release(hierarchy.resident_bytes());if !proof?.1.is_empty(){return Ok(None);}
-    Ok(Some(Chart{vertices,faces,triangles,uv,boundary,iterations,residual,stretch,area_ratio}))
+    let Some((stretch,area_ratio))=admission(&triangles,&uv,&points,p,b,c)?else{return Ok(None);};
+    Ok(Some(Chart{vertices,faces,triangles,uv,boundary,iterations,residual,stretch,area_ratio,solver:"convex-boundary-weighted-harmonic"}))
 }
 fn recover(mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Chart>,Value)>{
-    let mut pending=VecDeque::from(connected_groups(mesh,t,p.chart_faces,b,c)?);let mut charts=Vec::new();let mut cuts=0usize;
+    let adjacency=dual(mesh,t,b,c)?;
+    let mut pending=VecDeque::from(connected_groups(&adjacency,p.chart_faces,b,c)?);let mut charts=Vec::new();let mut cuts=0usize;
     if pending.len()>p.charts{return Err("E_INCOMPLETE: actual semantic charts exceed the owned chart budget".into());}
     while let Some(group)=pending.pop_front(){b.charge(group.len()as u64,c)?;
         if let Some(chart)=map_chart(mesh,t,group.clone(),p,b,c)?{charts.push(chart);}
         else{
             if group.len()==1{return Err("E_NUMERIC: even the actual intrinsic triangle chart cannot meet the declared UV tolerance".into());}
             if charts.len()+pending.len()+2>p.charts{return Err("E_INCOMPLETE: no valid low-distortion atlas within the actual chart budget".into());}
-            let middle=group.len()/2;pending.push_back(group[..middle].to_vec());pending.push_back(group[middle..].to_vec());cuts+=1;
+            let (left,right)=connected_cut(&adjacency,&group,b,c)?;
+            pending.push_back(left);pending.push_back(right);cuts+=1;
         }
     }
     let mut assignment=vec![usize::MAX;mesh.faces.len()];for(i,chart)in charts.iter().enumerate(){for &face in &chart.faces{assignment[face]=i;}}
@@ -115,7 +230,7 @@ fn recover(mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result
     }}
     if seams.len()>p.seam_edges||seam_length>p.seam_length{return Err("E_INCOMPLETE: actual atlas cuts exceed the declared seam count or metric length".into());}
     Ok((charts,json!({"mode":"recovered","cuts":cuts,"seamEdges":seams,"seamLengthUpperBound":seam_length,"actualOverlapCheck":"exact finite-coordinate triangle predicates",
-        "solver":"positive inverse-edge-length harmonic energy with exact source incidence; low-distortion chart splitting"})))
+        "solver":"intrinsic development, area-weighted conformal least squares or convex-boundary harmonic energy; topology-connected chart cuts"})))
 }
 fn preserved(mesh:&Mesh,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Chart>,Value)>{
     let vertices=mesh.vertices.iter().enumerate().filter(|(_,v)|v.active).map(|(i,_)|i).collect::<Vec<_>>();let local=vertices.iter().enumerate().map(|(i,v)|(*v,i)).collect::<BTreeMap<_,_>>();
@@ -125,7 +240,7 @@ fn preserved(mesh:&Mesh,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Char
     let mut pairs=0;if p.unique_uv{let hierarchy=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i].map(|v|[uv[v][0],uv[v][1],0.])),b,c)?;
         let result=hierarchy.surface_intersections(&triangles,p.pairs,1,b,c);b.release(hierarchy.resident_bytes());let(tested,overlap)=result?;pairs=tested;
         if !overlap.is_empty(){return Err("E_UV: actual authored chart overlap violates the target contract".into());}}
-    Ok((vec![Chart{vertices,faces:(0..mesh.faces.len()).collect(),triangles,uv,boundary:vec![],iterations:0,residual:0.,stretch:0.,area_ratio:0.}],
+    Ok((vec![Chart{vertices,faces:(0..mesh.faces.len()).collect(),triangles,uv,boundary:vec![],iterations:0,residual:0.,stretch:0.,area_ratio:0.,solver:"preserve-authored-coordinates"}],
         json!({"mode":"preserved","coordinates":"actual authored UVs with source-weighted split interpolation","positiveOrientationRequired":p.positive_uv,
             "nonoverlapRequired":p.unique_uv,"testedPairs":pairs,"distortionFitPerformed":false})))
 }
@@ -208,7 +323,7 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
             faces.push(face);face_ids.push(source_face);ancestry.push(mesh.faces[source_face].sources.clone());labels.push(mesh.faces[source_face].label.clone());face_materials.push(mesh.faces[source_face].material);
         }
         chart_records.push(json!({"index":i,"firstFace":first_face,"faceCount":face_ids.len(),"sourceFaces":face_ids,"sourceVertices":chart.vertices,
-            "sourceBoundary":chart.boundary.iter().map(|j|chart.vertices[*j]).collect::<Vec<_>>(),"solverIterations":chart.iterations,"actualSolverResidual":chart.residual,
+            "sourceBoundary":chart.boundary.iter().map(|j|chart.vertices[*j]).collect::<Vec<_>>(),"solver":chart.solver,"solverIterations":chart.iterations,"actualSolverResidual":chart.residual,
             "maximumConformalStretch":if mesh.recover_uv{json!(chart.stretch)}else{Value::Null},"maximumAreaRatio":if mesh.recover_uv{json!(chart.area_ratio)}else{Value::Null}}));
     }
     // Packing itself changes actual finite coordinates. Recheck all emitted
@@ -237,4 +352,75 @@ pub(super) fn construct(source:&Value,mesh:&Mesh,t:&Topology,p:&Policy,b:&mut Bu
     result["uvMode"]=json!(if mesh.recover_uv{"recovered"}else{"preserved"});
     result["surfaceFeatureIndexSpace"]=json!("topologyVertices values; UV/normal seams are explicit duplicated vertices");
     report["charts"]=json!(chart_records);report["outputVertices"]=json!(positions.len());report["complete"]=json!(true);Ok((result,report))
+}
+
+#[cfg(test)]
+mod developed_atlas_fixtures{
+    use super::*;
+    fn policy()->Value{
+        json!({"maximumVertices":32,"maximumFaces":24,"maximumComponents":2,"maximumOperations":1,
+            "maximumSweeps":8,"maximumCharts":1,"maximumChartFaces":24,"maximumPairChecks":128,
+            "maximumConstraintEdges":64,"maximumVertexSources":8,"maximumFaceSources":8,
+            "maximumSkinInfluences":8,"maximumSolverIterations":64,"maximumOutputVertices":64,"maximumLabelBytes":64,
+            "minimumDoubleArea":1e-8,"splitRatio":32.,"collapseRatio":0.01,"maximumSurfaceDeviation":0.005,
+            "minimumFaceNormalCosine":0.35,"creaseCosine":-0.1,"maximumSkinWeightChange":0.25,"minimumFlipImprovement":0.0,
+            "uvTolerance":1e-8,"uvSolverTolerance":1e-9,"maximumConformalStretch":1.005,"maximumAreaRatio":1.005,
+            "maximumSeamLength":0.,"maximumSeamEdges":0,"atlasPadding":0.01,"requireTargetBand":false,
+            "requireUniqueUV":true,"requirePositiveUV":true,"maximumEditTrials":16,"exportEditRatio":0.0001,
+            "maximumExportCoordinateError":1e-6,"maximumExportNormalError":1e-6,
+            "maximumExportUVError":1e-6,"maximumExportWeightError":1e-6})
+    }
+    #[test]
+    fn folded_concave_skinless_surface_keeps_one_metric_atlas_through_real_glb_roundtrip()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"joints":[],"frame":"metered","lengthUnit":"m","materials":[{"id":"shell","base_color":[1.,1.,1.,1.]}],
+            "components":[{"id":"bent-panel","material":0,
+                "vertices":[[0.,0.,0.],[12.,0.,0.],[12.,1.,0.],[1.,1.,0.],[1.,1.,1.],[0.,1.,1.],[0.,1.,0.]],
+                "triangles":[[0,1,2],[0,2,3],[0,3,6],[6,3,4],[6,4,5]],"weights":[],"joint_indices":[]}]});
+        let requirements=json!({"components":[{
+            "component":"bent-panel","targetEdgeLength":2.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["shell","shell","shell","shell","shell"],"uvMode":"recover"}]});
+        let mut policy=policy();
+        let prepared=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let atlas=&prepared["components"][0]["atlas"];
+        assert_eq!(atlas["cuts"],0);
+        assert_eq!(atlas["seamEdges"],json!([]));
+        assert_eq!(atlas["charts"][0]["solver"],"intrinsic-ordered-edge-development");
+        let asset=&prepared["asset"];let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        let reopened=&proof["components"][0]["decodedUvDistortion"];
+        assert_eq!(reopened["actualAccessorGeometryUsed"],true);
+        assert_eq!(reopened["charts"][0]["actualFaceCount"],5);
+        assert!(reopened["charts"][0]["maximumConformalStretch"].as_f64().unwrap()<1.001);
+        assert!(reopened["charts"][0]["maximumAreaRatio"].as_f64().unwrap()<1.001);
+        // Keep the output explicitly editable and orientation-preserving.
+        // Broad byte/UV equivalence here cannot stand in for the separately
+        // signed low-distortion constraint on the actual decoded geometry.
+        let mut distorted=asset.clone();
+        let coordinates=distorted["components"][0]["uv"].as_array_mut().unwrap();
+        for row in coordinates{row[0]=json!(row[0].as_f64().unwrap()*0.5);}
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":distorted}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        policy["maximumExportUVError"]=json!(1.);
+        assert!(super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)
+            .unwrap_err().to_string().contains("exceeds signed stretch or area-distortion bounds"));
+        Ok(())
+    }
+
+    #[test]
+    fn conformal_fallback_solves_actual_curved_faces_with_positive_uv()->Result<()>{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<27);let mut policy=Policy::read(&policy())?;
+        policy.stretch=1.3;policy.area_ratio=1.3;
+        let points=[[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.],[0.5,0.5,0.25]];
+        let faces=[[0,1,4],[1,2,4],[2,3,4],[3,0,4]];
+        let (uv,steps,actual)=intrinsic::conformal(&points,&faces,&[0,1,2,3],&policy,&mut b,&c)?
+            .ok_or("E_FIXTURE: actual curved disk solve")?;
+        assert!(steps>0&&actual<1e-8);
+        let (stretch,area_ratio)=admission(&faces,&uv,&points,&policy,&mut b,&c)?
+            .ok_or("E_FIXTURE: independently observed curved atlas quality")?;
+        assert!(stretch<1.3&&area_ratio<1.3);
+        Ok(())
+    }
 }

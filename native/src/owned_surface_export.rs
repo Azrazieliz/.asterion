@@ -1066,6 +1066,10 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                     if !findings.is_empty(){return Err("E_EXPORT: independently decoded UVs overlap within one actual original atlas".into());}
                 }
             }
+            let uv_distortion=if component["uvMode"]=="recovered"{
+                uv::observe_decoded_distortion(component,positions,coordinate_uv,&indices,&p,b,c)?
+            }else{Value::Null};
+            b.reserve(crate::native_program::value_bytes(&uv_distortion,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let component_id=component["id"].as_str().ok_or("E_TYPE: exact final decoded component")?;
             let observed_depth=if let Some(row)=depth_rows.remove(component_id){
                 let extra=bytes(mesh.vertices.len(),std::mem::size_of::<[f64;3]>())?
@@ -1119,7 +1123,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                "uvPairChecks":tested,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"interiorSubdivisionVerification":interior,"diagonalMaterialPointVerification":diagonal_point_observation,"diagonalFieldVerification":diagonal_field_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                "uvPairChecks":tested,"decodedUvDistortion":uv_distortion,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"interiorSubdivisionVerification":interior,"diagonalMaterialPointVerification":diagonal_point_observation,"diagonalFieldVerification":diagonal_field_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !diagonal_fields_envelope.is_null()&&observed_diagonal_fields!=array(&diagonal_fields_envelope["domains"])?.len(){
             return Err("E_BINDING: an original diagonal field domain has no actual active decoded component".into());
