@@ -515,9 +515,89 @@ mod tests{
 /// Check pigment observations against the actual editable cubic contour,
 /// not just against the alpha of some nearby region in the source raster.
 #[path="owned_character_curve_refit.rs"]mod observed_curve_refit;
+fn verify_occluded_landmark(request:&Value,width:u32,height:u32,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use crate::owned_mechanics::interval::Range;
+    let study=&request["study"];
+    if study["width"].as_u64()!=Some(u64::from(width))||study["height"].as_u64()!=Some(u64::from(height))
+        ||!study["resource"].is_null()||!study["transform"].is_null()
+        ||study["visible"]==false||study["included"]==false
+        ||!study["opacity"].is_null()&&study["opacity"]!=1.
+        ||!study["blend"].is_null()&&study["blend"]!="normal"{
+        return Err("E_BINDING: actual unchanged independent normal-composited study canvas".into());
+    }
+    let paths=study["paths"].as_array().ok_or("E_BINDING: actual ordered independent garment paths")?;
+    let source=|selector:&Value|->Result<(usize,&Value)>{
+        let at=usize::try_from(selector["index"].as_u64().ok_or("E_BINDING: actual study path index")?)?;
+        let path=paths.get(at).ok_or("E_BINDING: occlusion path outside actual study ordering")?;
+        if path["id"].as_str().filter(|v|!v.is_empty()).is_none()||path["id"]!=selector["id"]{
+            return Err("E_BINDING: actual enrolled ordered occlusion path identity".into());
+        }
+        Ok((at,path))
+    };
+    let (front,occluder)=source(&request["foreground"])?;
+    let (behind,underlay)=source(&request["underlying"])?;
+    if front<=behind||occluder["id"]==underlay["id"]||occluder["visible"]==false||occluder["included"]==false
+        ||underlay["visible"]==false||underlay["included"]==false{
+        return Err("E_BINDING: no actual foreground garment over the enrolled underlying study path".into());
+    }
+    let u=finite(&request["sourceCoordinate"])?;
+    let sigma=finite(&request["sourceUncertainty"])?;
+    let margin=finite(&request["minimumPixelMargin"])?;
+    let scale=point(&request["scale"])?;let offset=point(&request["offset"])?;
+    if sigma<0.||margin<1.||margin>f64::from(width.min(height)){
+        return Err("E_RANGE: actual canonical uncertainty and bounded independent pixel margin".into());
+    }
+    let s=Range::exact;
+    let canonical=s(u).add(Range::interval(-sigma,sigma));
+    let coordinates=std::array::from_fn::<_,2,_>(|i|offset[i]+scale[i]*u);
+    let extent=std::array::from_fn::<_,2,_>(|i|canonical.mul(s(scale[i])).add(s(offset[i])).add(Range::interval(-margin,margin)));
+    let mut patch=[[0u32;2];2];
+    for i in 0..2{
+        let range=extent[i];let limit=[width,height][i];
+        let first=libm::floor(range.low);let last=libm::ceil(range.high);
+        if !range.defined||!coordinates[i].is_finite()||first<0.||last>=f64::from(limit){
+            b.reserve(1024)?;
+            return Ok(json!({"complete":false,"state":"projected-uncertainty-outside-actual-study","visibleMarkInferred":false}));
+        }
+        patch[i]=[first as u32,last as u32];
+    }
+    let size=crate::native_program::value_bytes(occluder,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(size.checked_mul(3).and_then(|x|x.checked_add(4096)).ok_or("E_LIMIT: actual opaque foreground path storage")?)?;
+    b.charge(size.div_ceil(16)+1,c)?;
+    // Keep the actual fill, stroke and opacity. Unlike a contour-membership
+    // test, forcing an opaque color would silently overlook transparent
+    // clothing. Only the actual foreground is rasterized; nothing is edited.
+    let illustration=json!({"width":width,"height":height,"paths":[occluder]});
+    let never_read=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_PERMISSION: isolated native occlusion must not read unrelated resources".into())};
+    let mut work=0;
+    let result=crate::neutral_view::rasterize_illustration_observed(&illustration,Some([width,height]),&never_read,c,
+        b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work),&mut work);
+    b.charge(work,c)?;
+    let (mask,peak)=result?;
+    b.reserve(peak)?;
+    let mut covered=true;
+    for y in patch[1][0]..=patch[1][1]{
+        b.charge(u64::from(patch[0][1]-patch[0][0])+1,c)?;
+        if (patch[0][0]..=patch[0][1]).any(|x|mask.get_pixel(x,y).0[3]!=255){covered=false;break;}
+    }
+    b.reserve(4096)?;
+    Ok(json!({"complete":covered,"state":if covered{"occluded-under-actual-opaque-study-paint"}else{"unproved-opaque-occlusion"},
+        "projectedNativePoint":coordinates,"outwardNativeFootprint":extent.map(|r|[r.low,r.high]),"coveredNativePixelPatch":patch,
+        "foreground":request["foreground"],"underlying":request["underlying"],"visibleMarkInferred":false,"studyPixelsEdited":false}))
+}
+
 pub fn verify_coverage(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let width=u32::try_from(count(request,"width")?)?;let height=u32::try_from(count(request,"height")?)?;
+    if let Some(probe)=request.get("occludedLandmark").filter(|row|!row.is_null()){
+        if request.get("witnesses").is_some()||request.get("exteriorProtection").is_some()||request.get("observedBoundaryRefit").is_some(){
+            return Err("E_TYPE: separate independently observed occluded-landmark request".into());
+        }
+        let result=b.with_live_scope(|b|verify_occluded_landmark(probe,width,height,b,c))?;
+        let observed=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.reserve(observed)?;
+        return Ok(result);
+    }
     if let Some(exterior)=request.get("exteriorProtection").filter(|v|!v.is_null()){
         if request.get("witnesses").is_some(){return Err("E_TYPE: separate sparse membership and whole native study exterior proofs".into());}
         return plate_preservation::observe(exterior,width,height,b,c);
@@ -565,6 +645,30 @@ pub fn verify_coverage(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value
 #[cfg(test)]
 mod pigment_tests{
     use super::*;
+    #[test]
+    fn actual_layered_clothing_has_to_stay_opaque_over_the_entire_projected_uncertainty(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut request=json!({"width":160,"height":60,"occludedLandmark":{
+            "study":{"width":160,"height":60,"paths":[
+                {"id":"body","points":[[90,7],[147,7],[147,52],[90,52]],"closed":true,"fill":"#8899aaff"},
+                {"id":"cloth","points":[[105,10],[130,10],[130,44],[105,44]],"closed":true,"fill":"#304050ff"}]},
+            "foreground":{"index":1,"id":"cloth"},"underlying":{"index":0,"id":"body"},
+            "sourceCoordinate":0.32,"sourceUncertainty":0.03,"scale":[60.,0.],"offset":[100.,22.],"minimumPixelMargin":1.}});
+        let accepted=verify_coverage(&request,&mut b,&c).unwrap();
+        assert_eq!(accepted["state"],"occluded-under-actual-opaque-study-paint");
+        assert_eq!(accepted["visibleMarkInferred"],false);
+        request["occludedLandmark"]["sourceUncertainty"]=json!(0.21);
+        let uncertain=verify_coverage(&request,&mut b,&c).unwrap();
+        assert_eq!(uncertain["complete"],false);
+        request["occludedLandmark"]["sourceUncertainty"]=json!(0.03);
+        request["occludedLandmark"]["study"]["paths"][1]["opacity"]=json!(0.7);
+        let pigment=verify_coverage(&request,&mut b,&c).unwrap();
+        assert_eq!(pigment["complete"],false);
+        request["occludedLandmark"]["foreground"]=json!({"index":0,"id":"body"});
+        request["occludedLandmark"]["underlying"]=json!({"index":1,"id":"cloth"});
+        assert!(verify_coverage(&request,&mut b,&c).is_err());
+    }
+
     #[test]
     fn paint_fit_excludes_partial_alpha_and_probes_outside_the_actual_path(){
         let cancel=AtomicBool::new(false);

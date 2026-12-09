@@ -5472,3 +5472,16 @@ binds that pair to the active geometry and nontrivial discrete
 constraint solve. No continuous load or strength is inferred from
 a success flag or discrete multiplier. Acquisition and execution
 of the signed positive and contradictory cases remain deferred.
+
+K01 canonical correction now supports the D08 occluded clothed study
+as a genuine no-redraw target. The original signed scalar anatomical
+chart, side and orientation resolve to a conservative pixel footprint
+on the exact independent flat clothed illustration. The actual
+foreground path is reopened from the unchanged painter order using its
+real transparency, not forced alpha. The native revision can update
+only its occluded correspondence metadata after proving coverage of the
+whole footprint. The independent validator recomputes old and candidate
+coverage and verifies exact unchanged art; the K01 read operation can
+also observe the current revision before any edit. Mirror, incomplete,
+unapproved and translucent occlusion do not pass. This does not claim
+general unmeasured/layered occlusion or completed D08 empirical acceptance.

@@ -387,6 +387,49 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertEqual(absent["source"]["nodeMinimumUniqueness"],"unique-under-signed-cost")
         self.assertTrue(all(row["state"]=="unmatched-observation" and not row["alternatives"] for row in absent["assignments"]))
 
+    def test_canonical_occluded_mark_retests_actual_opaque_clothing_without_editing_art(self):
+        from asterion.knowledge_character_studies import compile_study_reconstruction,prepare_occluded_model
+
+        def feature(u,side="left"):
+            return {"extent":u,"sigma":0.03,"side":side,"orientation":"outward","frame":"signed-shoulder","units":"unit"}
+        def shape(name,a,z,fill):
+            return {"id":name,"points":[a,[z[0],a[1]],z,[a[0],z[1]]],"closed":True,"fill":fill}
+        canvas={"width":160,"height":60,"frame":"measured-plate","units":"px","paths":[
+            shape("torso",[90,7],[147,52],"#8899aaff"),shape("cloth",[105,10],[130,44],"#304050ff")]}
+        model={"kind":"occluded-native-illustration","representation":"cloth-study","feature":"mark","scope":"heldout-clothed-view",
+            "frame":"measured-plate","units":"px","evidence":["signed-garment-occlusion"],"minimumPixelMargin":1.,
+            "foreground":{"index":1,"id":"cloth"},"underlying":{"index":0,"id":"torso"},
+            "projection":{"kind":"scoped-affine-scalar","sourcePath":"/features/mark/extent",
+                "uncertaintyPath":"/features/mark/sigma","sidePath":"/features/mark/side","orientationPath":"/features/mark/orientation",
+                "sourceFramePath":"/features/mark/frame","sourceUnitsPath":"/features/mark/units","side":"left","orientation":"outward",
+                "sourceFrame":"signed-shoulder","sourceUnits":"unit","scale":[60.,0.],"offset":[100.,22.]}}
+        old={"features":{"mark":feature(0.20)}}
+        class Admission:
+            def charge(self,**amount):
+                pass
+        prepared=prepare_occluded_model(model,canvas,old,{},{"signed-garment-occlusion"},Admission())
+        specification={"models":{"clothed":prepared},"profileObject":"existing-character-profile"}
+        old["nativeStudies"]=specification
+        current={"features":{"mark":feature(0.32)},"nativeStudies":specification}
+        record={"id":"cloth-study","authority":self.namespace,"kind":"object","type":"character:study","payload":canvas}
+        def edit(candidate,record):
+            return self.invoke(compile_study_reconstruction(self.namespace,specification),
+                {"before":old,"candidate":candidate,"records":[record],"affected":["/features/mark/extent"],"allocated":[],"seed":5},
+                ["knowledge","records","chunks","witnesses","uncertainty"])["records"]["objects"]["cloth-study"]["payload"]
+        output=edit(current,record)
+        proof=output["studyOcclusion"]["proof"]
+        self.assertAlmostEqual(proof["projectedNativePoint"][0],119.2)
+        self.assertEqual(proof["state"],"occluded-under-actual-opaque-study-paint")
+        self.assertEqual({key:value for key,value in output.items() if key!="studyOcclusion"},canvas)
+        with self.assertRaisesRegex(Exception,"(?i)mirror|side"):
+            edit({**current,"features":{"mark":feature(0.32,"right")}},record)
+        with self.assertRaisesRegex(Exception,"(?i)behind-independent-garment"):
+            edit({**current,"features":{"mark":feature(0.50)}},record)
+        translucent=deepcopy(record)
+        translucent["payload"]["paths"][1]["fill"]="#3040507f"
+        with self.assertRaisesRegex(Exception,"(?i)behind-independent-garment"):
+            edit(current,translucent)
+
     def test_graph_task_rejects_caller_asserted_checkpoint_authority(self):
         graph, request = self._graph_inputs(1)
         mechanism = self.assembly.identity("mechanism/regression")

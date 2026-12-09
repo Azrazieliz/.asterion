@@ -178,8 +178,79 @@ def _locator(locator, geometry):
     return result
 
 
+def prepare_occluded_model(model, native, character, feature_ids, allowed_evidence, budget):
+    actual=model.get("evidence")
+    if (not isinstance(actual,list) or not actual or not set(actual)<=set(allowed_evidence) or not model.get("scope")
+            or native.get("frame")!=model.get("frame") or native.get("units")!=model.get("units")
+            or not model.get("frame") or model.get("units")!="px" or native.get("resource")):
+        fail("unscoped_occluded_study","Occlusion needs independent signed editable clothed study and exact pixel frame")
+    feature=feature_ids.get(model["feature"],model["feature"])
+    if feature not in character["features"]:
+        fail("unbound_study_feature","An occluded correspondence still needs an actual semantic feature")
+    target=deepcopy(model["projection"])
+    fields=("sourcePath","uncertaintyPath","sourceFramePath","sourceUnitsPath","sidePath","orientationPath")
+    for field in fields:
+        target[field]=_source_path(target[field],feature_ids,feature)
+    if (target.get("kind")!="scoped-affine-scalar" or not target.get("sourceFrame") or not target.get("sourceUnits")
+            or target["sourceFrame"]!=_read(character,target["sourceFramePath"])
+            or target["sourceUnits"]!=_read(character,target["sourceUnitsPath"])):
+        fail("incompatible_occluded_study","Require the actual original anatomical chart and compatible affine pixel projection")
+    finite(_read(character,target["sourcePath"]))
+    if finite(_read(character,target["uncertaintyPath"]))<0.:
+        fail("invalid_occluded_study","A measured uncertainty cannot be negative")
+    side=_read(character,target["sidePath"]);orientation=_read(character,target["orientationPath"])
+    if side not in ("left","right") or side!=target.get("side") or orientation is None or orientation!=target.get("orientation"):
+        fail("wrong_occluded_study_anatomical_side","The approved same-sided chart and orientation must not be mirrored")
+    target["scale"]=_vector(target["scale"],2,"occluded landmark scale")
+    target["offset"]=_vector(target["offset"],2,"occluded landmark offset")
+    if not any(target["scale"]):
+        fail("invalid_occluded_study","The signed projection must follow the actual changing canonical coordinate")
+    for axis in ("width","height"):
+        if type(native.get(axis)) is not int or native[axis]<=0:
+            fail("invalid_occluded_study","The actual native study must have a bounded pixel canvas",field=axis)
+    margin=finite(model["minimumPixelMargin"])
+    if not 1<=margin<=min(native["width"],native["height"]):
+        fail("invalid_occluded_study","The signed footprint needs an actual conservative pixel margin")
+    paths=native.get("paths")
+    if not isinstance(paths,list):
+        fail("invalid_occluded_study","The independent garment and its underlying path need an actual paint order")
+    def selector(name):
+        row=model[name];i=row.get("index")
+        if type(i) is not int or not 0<=i<len(paths) or not row.get("id") or not isinstance(paths[i],dict) or paths[i].get("id")!=row["id"]:
+            fail("unbound_occluded_study_path","The enrolled occlusion path identity must match the independent clothed plate",field=name)
+        return {"index":i,"id":row["id"]}
+    front,under=selector("foreground"),selector("underlying")
+    if front["index"]<=under["index"] or front["id"]==under["id"]:
+        fail("invalid_occluded_study_order","A foreground garment must actually be painted over its underlying path")
+    budget.charge(work=len(paths)*2,reserve=4096)
+    return {"kind":"occluded-native-illustration","representation":model["representation"],"feature":feature,
+        "frame":model["frame"],"units":"px","width":native["width"],"height":native["height"],"scope":model["scope"],
+        "evidence":sorted(set(actual)),"projection":target,"foreground":front,"underlying":under,"minimumPixelMargin":margin,
+        "triggerPaths":sorted({target[field] for field in fields})}
+
+
+def _occluded_functions(model,prefix):
+    native,knowledge=V("native"),V("knowledge")
+    projection=model["projection"]
+    anatomical=Both(Q("eq",G(native,"/frame"),C(model["frame"])),Q("eq",G(native,"/units"),C("px")),
+        Q("eq",G(knowledge,projection["sourceFramePath"]),C(projection["sourceFrame"])),
+        Q("eq",G(knowledge,projection["sourceUnitsPath"]),C(projection["sourceUnits"])),
+        Q("eq",G(knowledge,projection["sidePath"]),C(projection["side"])),
+        Q("eq",G(knowledge,projection["orientationPath"]),C(projection["orientation"])))
+    probe={"op":"media.verify-plate-coverage","request":R(width=C(model["width"]),height=C(model["height"]),
+        occludedLandmark=R(study=native,foreground=C(model["foreground"]),underlying=C(model["underlying"]),
+            sourceCoordinate=G(knowledge,projection["sourcePath"]),sourceUncertainty=G(knowledge,projection["uncertaintyPath"]),
+            scale=C(projection["scale"]),offset=C(projection["offset"]),minimumPixelMargin=C(model["minimumPixelMargin"])))}
+    result=L([("proof",Require(anatomical,probe,"occluded-study-mirror-or-chart-authority-rejected"))],
+        R(feature=C(model["feature"]),visible=C(False),visibility=C("occluded"),side=C(projection["side"]),
+            orientation=C(projection["orientation"]),scope=C(model["scope"]),sourceEvidence=C(model["evidence"]),proof=V("proof")))
+    return {prefix+".observe":{"parameters":["native","knowledge"],"body":result}}
+
+
 def prepare_model(model, native, character, feature_ids, allowed_evidence, budget):
     """Resolve an acquired correction law against actual independently owned data."""
+    if model.get("kind")=="occluded-native-illustration":
+        return prepare_occluded_model(model,native,character,feature_ids,allowed_evidence,budget)
     if model.get("kind", "native-illustration") != "native-illustration" or native.get("resource"):
         fail("incompatible_native_study", "A native study refit needs retained editable independent curves, not flattened image bytes")
     if not model.get("evidence") or not set(model["evidence"]) <= set(allowed_evidence) or not model.get("frame") or not model.get("units"):
@@ -518,10 +589,24 @@ def compile_study_reconstruction(namespace, specification):
     functions, records, witnesses = {}, [], []
     for name, model in sorted(specification["models"].items()):
         prefix = "character.study."+name
-        functions.update(_functions(model, prefix))
+        occluded=model.get("kind")=="occluded-native-illustration"
+        functions.update(_occluded_functions(model,prefix) if occluded else _functions(model,prefix))
         call = lambda suffix, *args: Call(prefix+"."+suffix, *args)
         source = L([("matches", Filter(I("/records"), Q("eq", G(V("item"), "/id"), C(model["representation"]))))],
             Require(Q("eq", Len(V("matches")), C(1)), At(V("matches"), C(0)), "exact-independent-study-source-record"))
+        if occluded:
+            construction=L([("original",G(V("source"),"/payload")),
+                ("observation",call("observe",V("original"),I("/candidate")))],
+                Require(G(V("observation"),"/proof/complete"),
+                    Merge(V("source"),R(payload=Merge(V("original"),R(studyOcclusion=V("observation"))))),
+                    "candidate-canonical-mark-no-longer-proved-behind-independent-garment"))
+            result=L([("source",source)],Require(Q("eq",G(V("source"),"/authority"),C(namespace)),
+                T(_changed(model,I("/before"),I("/candidate")),construction,V("source")),
+                "independent-occluded-study-write-authority"))
+            records.append(List(C(model["representation"]),result))
+            witnesses.append(R(model=C(name),representation=C(model["representation"]),
+                scope=C("observed-opaque-garment-preserves-original-clothed-study"),evidence=C(model["evidence"])))
+            continue
         changes = [{"path":path, "expected":G(V("native"), path), "replacement":T(Both(*[
             Q("eq", At(At(G(V("solution"), "/delta"), C(index)), C(axis)), C(0.0)) for axis in (0, 1)]), G(V("native"), path), Map(C([0, 1]),
             A("add", At(G(V("native"), path), V("axis")), At(At(G(V("solution"), "/delta"), C(index)), V("axis"))), "axis"))}
@@ -554,7 +639,8 @@ def compile_study_verification(namespace, specification):
             Require(Q("eq", Len(V("matches")), C(1)), At(V("matches"), C(0)), "actual-independent-study-verification-record"))
     for name, model in sorted(specification["models"].items()):
         prefix = "character.study."+name
-        functions.update(_functions(model, prefix))
+        occluded=model.get("kind")=="occluded-native-illustration"
+        functions.update(_occluded_functions(model,prefix) if occluded else _functions(model,prefix))
         profile = I("/knowledge")
         # The rule's before snapshot may already carry the projected candidate
         # profile. Canonical delta comes from the actual current signed file,
@@ -563,6 +649,20 @@ def compile_study_verification(namespace, specification):
             id=C(specification["profileObject"]), revision=C("self"), limit=C(1))})],
             Require(Q("eq", Len(G(V("page"), "/records")), C(1)), G(At(G(V("page"), "/records"), C(0)), "/payload/data/character"),
                 "actual-current-canonical-study-source"))
+        if occluded:
+            original,target=V("source"),V("target")
+            expected=Merge(original,R(payload=Merge(G(original,"/payload"),R(studyOcclusion=V("newObservation")))))
+            verify=L([("oldObservation",Call(prefix+".observe",G(original,"/payload"),V("beforeKnowledge"))),
+                ("newObservation",Call(prefix+".observe",G(target,"/payload"),profile))],
+                R(valid=Both(G(V("oldObservation"),"/proof/complete"),G(V("newObservation"),"/proof/complete"),Q("eq",target,expected)),
+                    preservedActualClothedArt=C(True),occlusion=V("newObservation")))
+            check=L([("source",read(I("/before"),model["representation"])),("target",read(I("/candidate"),model["representation"])),
+                ("beforeKnowledge",before_knowledge)],Require(Both(Q("eq",G(original,"/authority"),C(namespace)),
+                    Q("eq",G(target,"/authority"),C(namespace))),
+                    T(_changed(model,V("beforeKnowledge"),profile),verify,R(valid=Q("eq",original,target),scope=C("unchanged-independent-study"))),
+                    "actual-independent-occluded-study-verifier-authority"))
+            checks.append(R(model=C(name),verification=check))
+            continue
         check = L([("source", read(I("/before"), model["representation"])), ("target", read(I("/candidate"), model["representation"])),
             ("beforeKnowledge", before_knowledge)],
             Require(Both(Q("eq", G(V("source"), "/authority"), C(namespace)), Q("eq", G(V("target"), "/authority"), C(namespace)),
@@ -578,6 +678,32 @@ def compile_study_verification(namespace, specification):
         complete=C(True), valid=Q("eq", Len(Filter(V("checks"), {"op":"not", "value":G(V("item"), "/verification/valid")})), C(0)),
         checks=V("checks"), scope=C("independent-native-study-equations-and-preservation"), empiricalIdentityAccepted=C(False))),
         "current-native-study-verification-law"), functions)
+
+
+def compile_study_occlusion_query(namespace,specification):
+    """Reopen the original independent cloth at the current canonical feature."""
+    functions={}
+    active={name:model for name,model in specification["models"].items() if model.get("kind")=="occluded-native-illustration"}
+    query=lambda identity:{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),
+        id=C(identity),revision=C("self"),limit=C(1))}
+    one=lambda page,reason:At(Require(Both(G(page,"/complete"),Q("eq",Len(G(page,"/records")),C(1))),
+        G(page,"/records"),reason),C(0))
+    dispatch=C(None)
+    for name,model in sorted(active.items(),reverse=True):
+        prefix="character.study."+name
+        functions.update(_occluded_functions(model,prefix))
+        branch=L([("studyPage",query(model["representation"])),
+            ("study",one(V("studyPage"),"exact-current-independent-clothed-study-object")),
+            ("observation",Require(Q("eq",G(V("study"),"/authority"),C(namespace)),
+                Call(prefix+".observe",G(V("study"),"/payload"),V("knowledge")),"exact-clothed-study-owner"))],
+            R(state=T(G(V("observation"),"/proof/complete"),C("actual-occluded-native-study-feature"),C("unresolved-opaque-occlusion")),
+                observation=V("observation"),source=R(namespace=G(V("studyPage"),"/namespace"),revision=G(V("studyPage"),"/revision"),
+                    object=C(model["representation"])),canonicalMutation=C(False)))
+        dispatch=T(Q("eq",I("/model"),C(name)),branch,dispatch)
+    return Program(Require(Q("in",I("/model"),C(sorted(active))),
+        L([("profilePage",query(specification["profileObject"])),
+            ("knowledge",G(one(V("profilePage"),"exact-current-canonical-occlusion-profile"),"/payload/data/character"))],
+            dispatch),"known-enrolled-native-study-occlusion-model"),functions)
 
 
 def compile_study_local_correction(namespace, specification):
@@ -709,7 +835,24 @@ def install_studies(assembly, character, representations, feature_ids, allowed_e
             fail("unbound_native_study", "Study correction addresses an independently absent Character object")
         model["representation"] = representation
         prepared[name] = prepare_model(model, assembly.records["objects"][representation]["payload"], character, feature_ids, allowed_evidence, assembly.budget)
-        for anchor in prepared[name]["boundAnchors"]:
+        if prepared[name].get("kind")=="occluded-native-illustration":
+            occluded=prepared[name]
+            same=[edge for edge in character["correspondences"] if edge["feature"]==occluded["feature"] and edge["representation"]==representation]
+            if any(edge.get("visibility")!="occluded" or edge.get("frame")!=occluded["frame"] for edge in same) or len(same)>1:
+                fail("conflicting_occluded_study_correspondence","A known visible or ambiguous study link cannot become occluded without owner reconciliation")
+            if not same:
+                edge={"feature":occluded["feature"],"representation":representation,
+                     "locator":{"kind":"verified-occlusion-projection","pointer":"/studyOcclusion",
+                        "operation":"character.studies.occlusion","model":name},
+                    "frame":occluded["frame"],"units":"px","tolerance":occluded["minimumPixelMargin"],
+                    "scope":occluded["scope"],"evidence":occluded["evidence"],"quantity":"native-occluded-feature-position",
+                    "canonicalFact":False,"visibility":"occluded","status":"requires-independent-verification"}
+                character["correspondences"].append(edge)
+                assembly.record("relations","character/correspondence/"+digest(edge),"character:semantic-correspondence",
+                    {"ports":{"feature":edge["feature"],"representation":representation},
+                     **{field:deepcopy(edge[field]) for field in ("locator","frame","units","tolerance","scope","quantity","visibility","status")}},
+                    evidence=edge["evidence"])
+        for anchor in prepared[name].get("boundAnchors",()):
             matching = [edge for edge in character["correspondences"] if edge["feature"] == anchor["feature"] and
                 edge["representation"] == representation and edge["locator"] == anchor["locator"]]
             if len(matching) > 1:
@@ -739,6 +882,10 @@ def install_studies(assembly, character, representations, feature_ids, allowed_e
     assembly.program("character.studies.verify", compile_study_verification(assembly.namespace, specification),
         ordinary_contract("character", "study-verify", ["before", "candidate", "knowledge", "affected", "witnesses"],
             ["complete", "valid", "checks", "scope", "empiricalIdentityAccepted"]), dependencies=[specification["profileObject"], *[row["id"] for row in reads]])
+    if any(model.get("kind")=="occluded-native-illustration" for model in prepared.values()):
+        assembly.program("character.studies.occlusion",compile_study_occlusion_query(assembly.namespace,specification),
+            ordinary_contract("character","study-occlusion",["model"],["state","observation","source","canonicalMutation"]),
+            dependencies=[specification["profileObject"], *[row["id"] for row in reads]])
     if any(model.get("localCorrection") for model in prepared.values()):
         assembly.program("character.studies.correct", compile_study_local_correction(assembly.namespace, specification),
             ordinary_contract("character", "study-correct", ["request"],
