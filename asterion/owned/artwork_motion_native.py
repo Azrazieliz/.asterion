@@ -811,7 +811,7 @@ def _raster_functions(functions, define, call, plan, policy):
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
-    composite_receipts=material_policy is not None and material_policy["schema"].endswith("/2")
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3"))
     material_payload=R(region=V("region"),originalOccluder=G(V("visible"),"/cell/region"),
         sourceCoordinate=V("position"),currentLayer=G(V("hit"),"/cell/layer"),sourceCoverLayer=G(V("visible"),"/cell/layer"),
         completionWasGenerated=C(True),completionSample=V("generated"),surfaceOpacity=G(V("hit"),"/cell/opacity"),

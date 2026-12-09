@@ -39,18 +39,25 @@ def animation_window_policy(value, extent, factor):
     if "revealedMaterialContinuity" in out:
         material=out["revealedMaterialContinuity"]
         common={"schema","maximumAtlasSamples","maximumWindowSamples","maximumAppearanceDifference"}
+        composite=common|{"minimumEffectiveOpacity","maximumSourceUncertainty","maximumPigmentLawsPerSample"}
         schemas={"asterion.native-revealed-material-continuity-policy/1":common,
-            "asterion.native-revealed-material-continuity-policy/2":common|{"minimumEffectiveOpacity","maximumSourceUncertainty","maximumPigmentLawsPerSample"}}
+            "asterion.native-revealed-material-continuity-policy/2":composite,
+            "asterion.native-revealed-material-continuity-policy/3":composite|{"maximumLinearOutputError","maximumLinearSearchNodes"}}
         if (not isinstance(material,dict) or not isinstance(material.get("schema"),str)
                 or set(material)!=schemas.get(material["schema"])
                 or any(type(material[k]) is not int or not 1<=material[k]<=1_048_576 for k in ("maximumAtlasSamples","maximumWindowSamples"))
                 or type(material["maximumAppearanceDifference"]) not in (int,float)
                 or not math.isfinite(material["maximumAppearanceDifference"]) or not 0<=material["maximumAppearanceDifference"]<=2):
             raise OwnedFault("invalid_resource_profile","Disoccluded material continuity needs independently calibrated appearance bounds and retained sample limits")
-        if material["schema"].endswith("/2") and (any(type(material[k]) not in (int,float) or not math.isfinite(material[k])
+        if not material["schema"].endswith("/1") and (any(type(material[k]) not in (int,float) or not math.isfinite(material[k])
                 or not 0<material[k]<=1 for k in ("minimumEffectiveOpacity","maximumSourceUncertainty"))
                 or type(material["maximumPigmentLawsPerSample"]) is not int or not 1<=material["maximumPigmentLawsPerSample"]<=1024):
             raise OwnedFault("invalid_resource_profile","Composited revealed material needs calibrated observability and bounded pigment evaluation")
+        if material["schema"].endswith("/3") and (
+                type(material["maximumLinearOutputError"]) not in (int,float) or not math.isfinite(material["maximumLinearOutputError"])
+                or not 0<material["maximumLinearOutputError"]<=0.01 or type(material["maximumLinearSearchNodes"]) is not int
+                or not 32<=material["maximumLinearSearchNodes"]<=4096):
+            raise OwnedFault("invalid_resource_profile","Linear-light material comparison needs a calibrated compositor tolerance and bounded inverse search")
     if "committedFeatureTracking" in out:
         from .animation_feature_tracking_native import checked_feature_tracks
         out["committedFeatureTracking"]=checked_feature_tracks(out["committedFeatureTracking"], extent)
@@ -592,7 +599,7 @@ def window_program(namespace, plan, entries, functions):
             artworkMaterialSamples=T(Both(has_motion,C("revealedMaterialContinuity" in policy)),
                 Require(Q("ne",G(V("rendered"),"/materialSamples",C(None)),C(None)),
                     G(V("rendered"),"/materialSamples"),"actual-enrolled-complete-material-correspondence-roster"),C(None)),
-            originalArtworkPixels=T(Both(has_motion,C(policy.get("revealedMaterialContinuity",{}).get("schema","").endswith("/2"))),
+            originalArtworkPixels=T(Both(has_motion,C(policy.get("revealedMaterialContinuity",{}).get("schema","").endswith(("/2","/3")))),
                 G(V("renderSource"),"/pixels"),C(None)),
             deferFrameProjection=progressive)))),
         ("phaseExit",T(Both(C(phased),Q("eq",G(V("retained"),"/nextIndex"),G(state,"/total"))),

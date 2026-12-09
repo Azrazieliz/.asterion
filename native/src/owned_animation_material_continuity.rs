@@ -6,21 +6,32 @@ use serde_json::json;
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Clone,Copy)]
-struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize}
+struct LinearLimits{output_error:f64,nodes:usize}
+#[derive(Clone,Copy)]
+struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>}
 struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>}
 impl Limits{
     fn read(value:&Value)->Result<Self>{
         let fields=value.as_object().map(|v|v.len());
         let composite=match (value["schema"].as_str(),fields){
             (Some("asterion.native-revealed-material-continuity-policy/1"),Some(4))=>None,
-            (Some("asterion.native-revealed-material-continuity-policy/2"),Some(7))=>{
+            (Some("asterion.native-revealed-material-continuity-policy/2"),Some(7))|
+            (Some("asterion.native-revealed-material-continuity-policy/3"),Some(9))=>{
+                let linear=if fields==Some(9){
+                    let output_error=finite(&value["maximumLinearOutputError"])?;
+                    let nodes=count(&value["maximumLinearSearchNodes"])?;
+                    if output_error<=0.||output_error>0.01||!(32..=4096).contains(&nodes){
+                        return Err("E_SCOPE: signed independent linear-light inverse bounds".into());
+                    }
+                    Some(LinearLimits{output_error,nodes})
+                }else{None};
                 let visible=finite(&value["minimumEffectiveOpacity"])?;
                 let uncertainty=finite(&value["maximumSourceUncertainty"])?;
                 let laws=count(&value["maximumPigmentLawsPerSample"])?;
                 if visible<=0.||visible>1.||uncertainty<=0.||uncertainty>1.||!(1..=1024).contains(&laws){
                     return Err("E_SCOPE: signed composited appearance observability budget".into());
                 }
-                Some(CompositeLimits{visible,uncertainty,laws})
+                Some(CompositeLimits{visible,uncertainty,laws,linear})
             },
             _=>return Err("E_SCOPE: signed revealed material continuity policy".into()),
         };
@@ -92,6 +103,101 @@ fn signed_unit(v:&Value)->Result<f64>{
     if !(-1. ..=1.).contains(&v){return Err("E_BINDING: signed-unit committed artwork raster".into());}
     Ok(v)
 }
+// Verify an independent real fractional power without trusting the
+// approximation used by the forward renderer. libm only proposes the
+// center of a bracket; directed integer powers authorize both ends.
+fn integer_power(base:Range,mut n:u32)->Range{
+    let mut out=Range::exact(1.);let mut factor=base;
+    while n!=0{
+        if n&1!=0{out=out.mul(factor);}
+        n>>=1;
+        if n!=0{factor=factor.square();}
+    }out
+}
+fn fractional_point(value:f64,numerator:u32,denominator:u32)->Result<Range>{
+    if value==0.||value==1.{return Ok(Range::exact(value));}
+    if value<0.||!value.is_finite(){return Err("E_NUMERIC: valid independent sRGB fractional domain".into());}
+    let target=integer_power(Range::exact(value),numerator);
+    let guess=libm::pow(value,numerator as f64/denominator as f64);
+    let epsilon=2f64.powi(-40);
+    let low=(guess-epsilon).max(0.);let high=guess+epsilon;
+    if target.defined&&integer_power(Range::exact(low),denominator).high<=target.low&&
+        integer_power(Range::exact(high),denominator).low>=target.high{
+        return Ok(Range::interval(low,high));
+    }
+    Err("E_NUMERIC: could not independently certify sRGB fractional power".into())
+}
+fn fractional(value:Range,numerator:u32,denominator:u32)->Result<Range>{
+    if !value.defined{return Err("E_NUMERIC: actual interval sRGB transfer".into());}
+    let lo=fractional_point(value.low,numerator,denominator)?;
+    let hi=fractional_point(value.high,numerator,denominator)?;
+    Ok(Range::interval(lo.low,hi.high))
+}
+// Decode/encode over split domains: the two standard approximations are
+// not assumed to be exactly joined at either breakpoint.
+fn transfer(value:Range,encode:bool)->Result<Range>{
+    if !value.defined{return Err("E_NUMERIC: actual interval sRGB transfer".into());}
+    let knee=if encode{0.0031308}else{0.04045};
+    let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;
+    if value.low<=knee{
+        let side=Range::interval(value.low,value.high.min(knee));
+        let out=if encode{side.mul(Range::exact(12.92))}else{side.div(Range::exact(12.92))};
+        low=low.min(out.low);high=high.max(out.high);
+    }
+    if value.high>knee{
+        // Include the limit from above when the interval crosses the knee.
+        let side=Range::interval(value.low.max(knee),value.high);
+        let offset=Range::exact(0.055);let scale=Range::exact(1.055);
+        let out=if encode{fractional(side,5,12)?.mul(scale).sub(offset)}
+            else{fractional(side.add(offset).div(scale),12,5)?};
+        low=low.min(out.low);high=high.max(out.high);
+    }
+    Ok(Range::interval(low,high))
+}
+struct LinearChannel{
+    coefficient:Range,additive:bool,clamp:bool,shared:bool,background:Range,
+    front:Range,back:Range,out:Range,error:Range,
+}
+impl LinearChannel{
+    fn rendered(&self,source:Range)->Result<Range>{
+        let one=Range::exact(1.);let two=Range::exact(2.);
+        let unit=source.add(one).div(two);
+        let decoded=transfer(Range::interval(unit.low.max(0.),unit.high.min(1.)),false)?;
+        let adjusted=if self.additive{decoded.add(self.coefficient)}else{decoded.mul(self.coefficient)};
+        if !adjusted.defined{return Err("E_NUMERIC: independent linear-light pigment domain".into());}
+        // With a reject boundary, any source in an entirely out-of-domain
+        // cell is inadmissible. Mixed boundary cells retain their valid subset.
+        if !self.clamp&&(adjusted.high<0.||adjusted.low>1.){return Ok(Range::interval(1.,-1.));}
+        let adjusted=Range::interval(adjusted.low.clamp(0.,1.),adjusted.high.clamp(0.,1.));
+        let foreground=transfer(adjusted,true)?.mul(two).sub(one);
+        let background=if self.shared{source}else{self.background};
+        let composed=self.front.mul(foreground).add(self.back.mul(background)).div(self.out);
+        if !composed.defined{return Err("E_NUMERIC: independent linear-light composite".into());}
+        Ok(composed.add(self.error))
+    }
+    fn observe(&self,observed:f64,maximum:f64,nodes:usize,b:&mut Budget<'_>)->Result<Option<Range>>{
+        let mut stack=Vec::with_capacity(65);
+        stack.push(Range::interval(-1.,1.));
+        let mut answer:Option<Range>=None;let mut evaluated=0;
+        while let Some(cell)=stack.pop(){
+            if evaluated==nodes{return Ok(None);}
+            evaluated+=1;
+            b.charge(2048,0)?;
+            if !contains(self.rendered(cell)?,observed){continue;}
+            let width=cell.sub(Range::exact(cell.low)).high;
+            if width<=maximum*0.25{
+                let hull=match answer{Some(r)=>Range::interval(r.low.min(cell.low),r.high.max(cell.high)),None=>cell};
+                if hull.sub(Range::exact(hull.low)).high>maximum{return Ok(None);}
+                answer=Some(hull);
+                continue;
+            }
+            let mid=cell.low+(cell.high-cell.low)*0.5;
+            if mid<=cell.low||mid>=cell.high||stack.len()>=63{return Ok(None);}
+            stack.push(Range::interval(mid,cell.high));stack.push(Range::interval(cell.low,mid));
+        }
+        Ok(answer)
+    }
+}
 fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&[f64],
     opacity:f64,limits:CompositeLimits,b:&mut Budget<'_>)->Result<Option<Vec<Range>>>{
     let shared=sample["usesGeneratedBackground"].as_bool().ok_or("E_BINDING: actual compositor background provenance")?;
@@ -136,9 +242,29 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
         }
         linear|=units=="linear-rgb";
     }
-    // Linear-light transfer has nonlinear power terms. Do not treat those
-    // samples as independently invertible sRGB or count them as evidence.
-    if linear{return Ok(None);}
+    if linear{
+        let Some(calibration)=limits.linear else{return Ok(None);};
+        let mut recovered=Vec::with_capacity(observed.len());
+        let error=Range::interval(-calibration.output_error,calibration.output_error);
+        for ch in 0..3{
+            let model=LinearChannel{coefficient:coefficients[ch],additive:laws[0]["operator"]=="add",
+                clamp:laws[0]["boundary"]=="clamp",shared,background:Range::exact(background[ch]),
+                front:fg,back:bg,out,error};
+            b.charge(2048,0)?;
+            if !contains(model.rendered(Range::exact(generated[ch]))?,observed[ch]){
+                return Err("E_EVIDENCE: independently recomposed linear-light sample differs from actual committed color".into());
+            }
+            if invertible{
+                match model.observe(observed[ch],limits.uncertainty,calibration.nodes,b)?{
+                    Some(enclosure) if contains(enclosure,generated[ch])=>recovered.push(enclosure),
+                    _=>invertible=false,
+                }
+            }
+        }
+        if !invertible{return Ok(None);}
+        if observed.len()==4{recovered.push(Range::exact(generated[3]));}
+        return Ok(Some(recovered));
+    }
     let mut result=Vec::with_capacity(observed.len());
     for ch in 0..3{
         let original=Range::exact(generated[ch]);let bg_observed=Range::exact(background[ch]);
@@ -232,8 +358,11 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     }
     let [channels,frames,width,height]=shape;let [offset,skip,append]=clock;
     let v2=limits.composite.is_some();
+    let v3=limits.composite.is_some_and(|v|v.linear.is_some());
     let sample_schema=if v2{"asterion.native-artwork-revealed-material-samples/2"}else{"asterion.native-artwork-revealed-material-samples/1"};
-    let frontier_schema=if v2{"asterion.native-committed-material-frontier/2"}else{"asterion.native-committed-material-frontier/1"};
+    let frontier_schema=if v3{"asterion.native-committed-material-frontier/3"}else if v2{
+        "asterion.native-committed-material-frontier/2"
+    }else{"asterion.native-committed-material-frontier/1"};
     if input["schema"]!=sample_schema||!matches!(channels,3|4)
         ||width==0||height==0||append==0||skip.checked_add(append).is_none_or(|n|n>frames)
         ||proposal.len()!=product(&[channels,frames,height,width])?{
@@ -276,7 +405,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let origin=offset.checked_sub(skip).ok_or("E_CLOCK: artwork material observation cannot use uncommitted preroll")?;
     if rows.len()<skip+append||rows.len()>frames{return Err("E_BINDING: actual material sample frame coverage".into());}
     let mut total=0usize;let mut comparable=0usize;let mut repeated=0usize;let mut reappeared=0usize;let mut skipped=0usize;
-    let mut largest=0f64;let mut composited=0usize;
+    let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;
     for (local,row) in rows.iter().enumerate(){
         b.charge(64,0)?;
         let frame=origin.checked_add(local).ok_or("E_LIMIT: material source frame clock")?;
@@ -313,6 +442,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                 match compare_composite(sample,&generated,&observed,&background,opacity,calibration,b)?{
                     Some(enclosure)=>{
                         if opacity!=1.||pigmentation!=0||!fully_visible(&generated,channels){composited+=1;}
+                        if v3&&sample["pigmentLaws"][0]["units"]=="linear-rgb"{nonlinear+=1;}
                         // Keep the inverse enclosure, not the renderer's proposed raw colour.
                         comparable+=1;
                         retain_observation(&mut atlas,id,frame,enclosure,limits.atlas,limits.difference,
@@ -353,6 +483,11 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         observation["scope"]=json!("task-local generated material at identical source coordinates; observable from actual committed raster under signed sRGB pigment and alpha composition");
         observation["recoveredCompositedSourceSamples"]=json!(composited);
         observation["nonlinearOrNoninvertibleSamplesNotProved"]=json!(skipped);
+    }
+    if v3{
+        observation["schema"]=json!("asterion.native-committed-material-continuity-observation/3");
+        observation["scope"]=json!("task-local generated material at identical source coordinates; signed observable sRGB and linear-light recomposition of actual committed raster");
+        observation["recoveredLinearLightSourceSamples"]=json!(nonlinear);
     }
     Ok((json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
         "extent":[channels,height,width],"policy":policy,"entries":entries}),observation))
@@ -453,4 +588,47 @@ mod compositor_tests{
         assert_eq!(skip["nonlinearOrNoninvertibleSamplesNotProved"],1);
         assert_eq!(skip["actualMaterialReappearancesAfterVisibilityGap"],0);
     }
+    #[test]
+    fn linear_light_inverse_preserves_color_and_reports_clipping_as_unobserved(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/3",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.001,
+            "minimumEffectiveOpacity":0.1,"maximumSourceUncertainty":0.000001,
+            "maximumPigmentLawsPerSample":6,"maximumLinearOutputError":0.00000000001,"maximumLinearSearchNodes":256});
+        let original=json!({"shape":[1,3,1,1],"values":[-0.5,-0.5,-0.5]});
+        // sRGB 0.5 -> 0.21404114048223255 linear; adding the
+        // following amount gives linear 0.25, encoding to sRGB
+        // 0.5370987304831942. Independently mix with the original.
+        let sample=json!({"region":"rear","originalOccluder":"front","sourceCoordinate":[0.,0.],
+            "pixelIndex":0,"completionWasGenerated":true,"completionSample":[0.,0.,0.],
+            "surfaceOpacity":0.5,"usesGeneratedBackground":false,"pigmentOperationCount":1,
+            "pigmentLaws":[{"value":[0.03595885951776745],"units":"linear-rgb",
+                "operator":"add","boundary":"clamp","composition":"exclusive"}]});
+        let input=json!({"schema":"asterion.native-artwork-revealed-material-samples/2",
+            "sourceSha256":"a".repeat(64),"frames":[
+            {"frame":0,"sampleCount":1,"samples":[sample.clone()]},
+            {"frame":1,"sampleCount":0,"samples":[]}]});
+        let v0= -0.2129012695168058;
+        let actual=json!([v0,0.,v0,0.,v0,0.]);
+        let (prior,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[3,2,1,1],[0,0,2],&mut b).unwrap();
+        assert_eq!(receipt["recoveredLinearLightSourceSamples"],1);
+        let mut next=input;
+        let mut updated=sample;
+        updated["surfaceOpacity"]=json!(0.25);
+        next["frames"].as_array_mut().unwrap().push(json!({"frame":2,"sampleCount":1,"samples":[updated]}));
+        let v1= -0.3564506347584029;
+        let actual=json!([v0,0.,v1,v0,0.,v1,v0,0.,v1]);
+        let (_,receipt)=observe(&policy,&next,&prior,actual.as_array().unwrap(),&original,[3,3,1,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["actualMaterialReappearancesAfterVisibilityGap"],1);
+        let false_color=json!([v0,0.,0.,v0,0.,0.,v0,0.,0.]);
+        assert!(observe(&policy,&next,&prior,false_color.as_array().unwrap(),&original,[3,3,1,1],[2,2,1],&mut b).is_err());
+        next["frames"][2]["samples"][0]["pigmentLaws"][0]["value"]=json!([1.]);
+        let clipped=json!([v0,0.,-0.125,v0,0.,-0.125,v0,0.,-0.125]);
+        let (_,receipt)=observe(&policy,&next,&prior,clipped.as_array().unwrap(),&original,[3,3,1,1],[2,2,1],&mut b).unwrap();
+        assert_eq!(receipt["recoveredLinearLightSourceSamples"],0);
+        assert_eq!(receipt["nonlinearOrNoninvertibleSamplesNotProved"],1);
+    }
+
 }
