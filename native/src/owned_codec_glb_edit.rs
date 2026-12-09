@@ -1113,4 +1113,50 @@ mod tests{
         request["edits"][0]["pose"]=json!({"clip":0,"time":{"numerator":1,"denominator":2}});
         assert!(revise(&bytes,&digest,&request,&extremes,&mut b,&stop).unwrap_err().to_string().contains("world-boundary intersection"));
     }
+    #[test]
+    fn swept_original_surface_reopens_actual_skin_morph_and_normalized_cubic_articulation_together(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<33);
+        let template=original(&mut b,&c);let core=original_core(&template).unwrap();
+        let mut doc:Value=serde_json::from_slice(&core.json).unwrap();let mut bin=core.bin.as_deref().unwrap().to_vec();
+        let f32s=|values:&[f32]|values.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>();
+        let mut append=|data:&[u8],kind:&str,component:usize,count:usize,target:Option<usize>,bounds:Option<([f32;3],[f32;3])>|{
+            let offset=bin.len();bin.extend_from_slice(data);
+            let mut view=json!({"buffer":0,"byteOffset":offset,"byteLength":data.len()});
+            if let Some(target)=target{view["target"]=json!(target);}
+            let views=doc["bufferViews"].as_array_mut().unwrap();let view_index=views.len();views.push(view);
+            let mut entry=json!({"bufferView":view_index,"componentType":component,"type":kind,"count":count});
+            if let Some((min,max))=bounds{entry["min"]=json!(min);entry["max"]=json!(max);}
+            let access=doc["accessors"].as_array_mut().unwrap();let index=access.len();access.push(entry);index
+        };
+        let joints=append(&[0;12],"VEC4",5121,3,Some(34962),None);
+        let weights=append(&f32s(&[1.,0.,0.,0.,1.,0.,0.,0.,1.,0.,0.,0.]),"VEC4",5126,3,Some(34962),None);
+        let morph=append(&f32s(&[0.,0.,0.,0.,0.,0.,0.,0.,0.125]),"VEC3",5126,3,Some(34962),Some(([0.;3],[0.,0.,0.125])));
+        let rotation=append(&f32s(&[
+            0.,0.,0.,0., 0.,0.,0.,1., 0.,0.,0.,0.,
+            0.,0.,0.,0., 0.,0.,0.70710677,0.70710677, 0.,0.,0.,0.
+        ]),"VEC4",5126,6,None,None);
+        let morph_timing=append(&f32s(&[0.,0.75]),"SCALAR",5126,2,None,None);
+        drop(append);doc["buffers"][0]["byteLength"]=json!(bin.len());
+        doc["skins"]=json!([{"joints":[3]}]);doc["nodes"][1]["skin"]=json!(0);
+        doc["meshes"][0]["weights"]=json!([0]);
+        let primitive=&mut doc["meshes"][0]["primitives"][0];
+        primitive["attributes"]["JOINTS_0"]=json!(joints);primitive["attributes"]["WEIGHTS_0"]=json!(weights);
+        primitive["targets"]=json!([{"POSITION":morph}]);
+        doc["animations"][0]["samplers"].as_array_mut().unwrap().extend([
+            json!({"input":1,"output":rotation,"interpolation":"CUBICSPLINE"}),
+            json!({"input":1,"output":morph_timing,"interpolation":"LINEAR"})]);
+        doc["animations"][0]["channels"].as_array_mut().unwrap().extend([
+            json!({"sampler":1,"target":{"node":3,"path":"rotation"}}),
+            json!({"sampler":2,"target":{"node":1,"path":"weights"}})]);
+        let raw=material_glb::serialize(&doc,&bin,&[],&mut b,&c).unwrap();
+        let sha=json!(format!("{:x}",Sha256::digest(&raw)));let bytes=json!({"nativeBytes":raw});
+        let mut guard=policy();guard["maximumChangedGeometryPairs"]=json!(2048);
+        let request=json!({"schema":"asterion.e03-edit-original-glb/1","scene":0,"edits":[{
+            "action":"set-world-swept-vertex-position","node":1,"primitive":0,"vertex":0,"expected":[-1,-1,0],"value":[-1,-1,-0.25],
+            "sweep":{"clip":0,"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1}}}]});
+        let output=revise(&bytes,&sha,&request,&guard,&mut b,&c).unwrap();
+        let proof=&output["proof"]["independentContinuousOriginalWorldGuard"][0]["reopenedEdited"];
+        assert_eq!(proof["wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence"],true);
+        assert!(proof["closedTimeCellsCertified"].as_u64().unwrap()>1);
+    }
 }

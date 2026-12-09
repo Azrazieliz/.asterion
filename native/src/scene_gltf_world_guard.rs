@@ -55,12 +55,9 @@ pub(crate) fn scoped_world_sweep(raw:&[u8],scene:usize,clip:usize,start:Rational
                 .ok_or("E_SCOPE: original swept source could not certify its whole window within the signed cell budget")?;
             points.clear();
             let cleared=b.with_live_scope(|b|{
-                let world=dynamic::world_sweep::bounds(rig,clip,window,&active,b,c)?;
+                let Some(world)=dynamic::world_sweep::bounds(rig,clip,window,&active,b,c)?else{return Ok(false);};
                 for entry in &source.asset.instances{
-                    let matrix=world[entry.node];
-                    for &vertex in &entry.geometry.positions{
-                        b.charge(256,c)?;points.push(dynamic::world_sweep::position(matrix,vertex));
-                    }
+                    dynamic::world_sweep::positions(&world,rig,entry,&mut points,b,c)?;
                 }
                 crate::owned_mechanics::verify_directed_shell_cell(&points,&faces,maximum,&mut remaining,b,c)
             })?;
@@ -78,7 +75,7 @@ pub(crate) fn scoped_world_sweep(raw:&[u8],scene:usize,clip:usize,start:Rational
         Ok(json!({"scene":scene,"clip":clip,"start":start,"end":end,"editedOriginalNode":target,
             "authoredBinary32PoseEnclosure":[time.low,time.high],"closedTimeCellsCertified":proven,"visitedCells":visited,
             "wholeActiveWorldBoundaryIntersectionFreeApartFromExplicitIncidence":true,"actualTriangles":triangles,"testedNarrowCells":maximum-remaining,
-            "authority":"independently reopened actual original native placement and standard translation/scale curves; no sampled-frame equivalence",
+            "authority":"independently reopened native original placements, standard geometry curves, compatible quaternion handling and actual weighted skin/morph evaluation; no sampled-frame equivalence",
             "solidContainmentCertified":false}))
     })?;
     let size=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
