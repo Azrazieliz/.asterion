@@ -77,10 +77,6 @@ def _element_plate(grant, owner, scope):
     # palette and legend travel with it, independently of the 3D source.
     evidence=V("plate_record")
     original=G(evidence,"/illustration")
-    paths=G(original,"/paths")
-    palette=G(original,"/palette")
-    legend=G(original,"/legend")
-    width, height = G(original,"/width"),G(original,"/height")
     predicate=Both(
         Q("eq",G(evidence,"/schema"),C("asterion.character-independent-element-illustration/1")),
         Q("eq",G(evidence,"/elementIdentity"),owner),
@@ -89,17 +85,7 @@ def _element_plate(grant, owner, scope):
         Q("eq",G(evidence,"/sourceKind"),C("independently-authored-native-illustration")),
         Q("eq",G(evidence,"/bodyGeometryIncluded"),C(False)),
         Q("eq",G(evidence,"/canonicalMutation"),C(False)),
-        Q("eq",G(grant,"/candidateDigest"),{"op":"digest","domain":"K01-retained-independent-element-illustration/v1","value":evidence}),
-        Q("eq",G(original,"/kind"),C("native-illustration")),
-        Q("eq",G(original,"/independent"),C(True)),
-        kind_is(width,"integer"),kind_is(height,"integer"),
-        Q("gt",width,C(0)),Q("gt",height,C(0)),
-        Q("le",Z("mul",width,height),C(67_108_864)),
-        kind_is(paths,"array"),Q("gt",Len(paths),C(0)),
-        kind_is(palette,"array"),Q("gt",Len(palette),C(0)),
-        kind_is(legend,"array"),Q("gt",Len(legend),C(0)),
-        All({"op":"keys","value":original},Q("in",V("item"),C(
-            ["kind","independent","width","height","paths","palette","legend"]))))
+        Q("eq",G(grant,"/candidateDigest"),{"op":"digest","domain":"K01-retained-independent-element-illustration/v1","value":evidence}))
     return L([("plate_page",_query_pinned_element(grant)),
         ("plate_record",_single_element_record(V("plate_page"),"one-actual-independently-retained-element-illustration"))],
         Require(predicate,R(native={"op":"media.verify-independent-element-plate","native":original},

@@ -22,15 +22,18 @@ pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Va
         }
         Ok(())
     }
-    if native["kind"]!="native-illustration"||native["independent"]!=true||
+    if native["kind"]!="native-illustration"||native["independent"]!=true||native["construction"]["method"]=="crop"||
         native.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),
-            "kind"|"independent"|"width"|"height"|"paths"|"palette"|"legend")))||
-        native["paths"].as_array().is_none_or(|rows|rows.is_empty()){
+            "kind"|"independent"|"title"|"width"|"height"|"extent"|"paths"|"layers"|"regions"|"background"|
+            "palette"|"legend"|"frame"|"units"|"construction"|"transform"|"opacity"|"blend")))||
+        !["paths","layers","regions"].iter().any(|field|native[*field].as_array().is_some_and(|rows|!rows.is_empty())){
         return Err("E_EVIDENCE: exact self-contained native element illustration required".into());
     }
     self_contained(native,b,c,0)?;
-    let palette=native["palette"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independently authored element palette")?;
-    for row in palette{
+    let palette=&native["palette"];
+    let swatches=palette.as_array().or_else(||palette["swatches"].as_array()).or_else(||palette["colors"].as_array())
+        .filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independently authored element palette")?;
+    for row in swatches{
         b.charge(1,c)?;
         let rgb=row["rgb"].as_array().is_some_and(|v|v.len()==3&&v.iter().all(|n|n.as_u64().is_some_and(|n|n<=255)));
         let hex=row["hex"].as_str().or_else(||row["color"].as_str()).is_some_and(|s|{
@@ -40,11 +43,15 @@ pub(crate) fn verify_plate(native:&Value,b:&mut Budget,c:&AtomicBool)->Result<Va
             return Err("E_TYPE: retained element palette color".into());
         }
     }
-    let legend=native["legend"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: independently authored element legend")?;
-    for row in legend{
-        b.charge(1,c)?;
-        if row["text"].as_str().or_else(||row["description"].as_str()).is_none_or(|s|s.trim().is_empty()){
-            return Err("E_TYPE: retained element legend entry".into());
+    let legend=&native["legend"];
+    if legend["text"].as_str().is_none_or(|s|s.trim().is_empty()){
+        let entries=legend.as_array().or_else(||legend["entries"].as_array()).filter(|v|!v.is_empty())
+            .ok_or("E_EVIDENCE: independently authored element legend")?;
+        for row in entries{
+            b.charge(1,c)?;
+            if row["text"].as_str().or_else(||row["description"].as_str()).is_none_or(|s|s.trim().is_empty()){
+                return Err("E_TYPE: retained element legend entry".into());
+            }
         }
     }
     let deny=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_PERMISSION: isolated element vectors cannot read resources".into())};
@@ -503,6 +510,14 @@ mod independent_illustration_tests {
         let mut invisible=original.clone();
         invisible["paths"][0]["included"]=json!(false);
         assert!(verify_plate(&invisible,&mut b,&c).is_err());
+        let mut layered=original.clone();
+        let paths=layered["paths"].take();
+        layered["layers"]=json!([{"id":"seam-lines","paths":paths,"transform":[0.75,0.,0.,0.75,4.,1.]}]);
+        layered["palette"]=json!({"swatches":[{"label":"Burgundy","hex":"#761a29"}]});
+        layered["legend"]=json!({"text":"Exterior trim; own element plate."});
+        assert_eq!(verify_plate(&layered,&mut b,&c)?,layered);
+        layered["layers"][0]["resource"]=json!("foreign");
+        assert!(verify_plate(&layered,&mut b,&c).is_err());
         let mut wrong=original;
         wrong["palette"][0]["rgb"]=json!([256,0,0]);
         assert!(verify_plate(&wrong,&mut b,&c).is_err());
