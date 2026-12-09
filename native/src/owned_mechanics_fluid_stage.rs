@@ -513,6 +513,11 @@ mod future_source_window_fixtures{
         let mut overlap=mixed.clone();
         overlap["channel"]["movingBottomCoupling"]["bodies"][0]["meshFootprint"]["cells"]=json!([0,1]);
         assert!(animate(&program,&overlap,&mut budget(),&c).is_err());
+        let mut omitted=mixed.clone();
+        let geometry=omitted["collisionGeometry"]["triangles"].as_array_mut().unwrap();
+        geometry.push(source["collisionGeometry"]["triangles"].as_array().unwrap().iter().find(|row|
+            row["source"]["component"]=="floor"&&row["source"]["triangle"]==4).unwrap().clone());
+        assert!(animate(&program,&omitted,&mut budget(),&c).is_err());
         let mut wrong_fraction=subcell.clone();
         wrong_fraction["channel"]["movingBottomCoupling"]["bodies"][0]["partialFootprint"]["patches"][0]["areaFraction"]=json!(0.75);
         assert!(animate(&program,&wrong_fraction,&mut budget(),&c).is_err());

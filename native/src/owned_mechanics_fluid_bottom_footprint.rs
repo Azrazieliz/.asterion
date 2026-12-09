@@ -101,6 +101,51 @@ pub(super) fn reject_extra_in_cell(mut p:Triangle,cell:usize,columns:usize,origi
     }
     Ok(())
 }
+/// Compare the complete actual horizontal-face remainder against all
+/// matching hydraulic datums. Open intersection (not a touching seam)
+/// is displaced area even when it lies in a cell absent from the enrollment.
+pub(super) fn reject_unassigned_bed(unassigned:&[(Triangle,f64)],base:&[f64],offset:f64,columns:usize,
+    origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if unassigned.is_empty(){return Ok(());}
+    if columns==0||base.len()<columns||base.len()%columns!=0{return Err("E_BINDING: actual rectangular hydraulic footprint".into());}
+    let rows=base.len()/columns;
+    b.with_live_scope(|b|{
+        b.reserve(bytes(columns.checked_add(rows).ok_or("E_LIMIT: hydraulic remainder axis extent")?,16)?)?;
+        let mut edges=[Vec::<[f64;2]>::with_capacity(columns),Vec::<[f64;2]>::with_capacity(rows)];
+        for (axis,count) in [columns,rows].into_iter().enumerate(){
+            for index in 0..count{
+                b.charge(24,c)?;
+                let center=origin[axis]+index as f64*spacing[axis];
+                let lo=center-0.5*spacing[axis];
+                let hi=center+0.5*spacing[axis];
+                if !lo.is_finite()||!hi.is_finite()||lo>=hi||edges[axis].last().is_some_and(|p|p[0]>=lo||p[1]>=hi){
+                    return Err("E_BINDING: independently resolved monotone actual bed cell extents".into());
+                }
+                edges[axis].push([lo,hi]);
+            }
+        }
+        for &(mut triangle,plane) in unassigned{
+            match orientation_2d(triangle,b,c)?{
+                Ordering::Equal=>continue,
+                Ordering::Less=>triangle.swap(1,2),
+                Ordering::Greater=>{},
+            }
+            let bbox=bounds(&triangle);
+            let search=|axis:usize|edges[axis].partition_point(|p|p[1]<=bbox[axis][0])..
+                edges[axis].partition_point(|p|p[0]<bbox[axis][1]);
+            b.charge(bytes(columns.ilog2()as usize+rows.ilog2()as usize+2,12)?,c)?;
+            let xs=search(0);
+            let ys=search(1);
+            for y in ys{for x in xs.clone(){
+                b.charge(30,c)?;
+                if base[y*columns+x]+offset==plane&&overlaps_cell(&triangle,[edges[0][x],edges[1][y]],b,c)?{
+                    return Err("E_BINDING: actual unassigned moving floor face has positive area at an enrolled hydraulic bed datum".into());
+                }
+            }}
+        }
+        Ok(())
+    })
+}
 struct Grid{axis:[Vec<[f64;2]>;2],columns:usize,rows:usize}
 impl Grid{
     fn new(total:usize,columns:usize,origin:[f64;2],spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Self>{
@@ -243,5 +288,21 @@ mod fixtures{
         assert!(!may_touch_corridor(floor,[[0.125,0.25],[0.625,0.875]],&mut b,&c).unwrap());
         assert!(may_touch_corridor(floor,[[0.125,0.25],[0.25,0.875]],&mut b,&c).unwrap());
         assert!(may_touch_corridor(floor,[[0.125,0.25],[0.125,0.875]],&mut b,&c).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod future_unassigned_bed_fixtures{
+    use super::*;
+    #[test]
+    fn actual_bed_ownership_includes_omitted_neighbour_but_not_edge_contact_or_other_heights(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<25);
+        let datum=[0.,0.];
+        let near=[[1.,0.],[2.,0.],[1.,1.]];
+        assert!(reject_unassigned_bed(&[(near,0.125)],&datum,0.125,2,[0.5,0.5],[1.,1.],&mut b,&c).is_err());
+        assert!(reject_unassigned_bed(&[(near,0.25)],&datum,0.125,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
+        let edge=[[2.,0.],[3.,0.],[2.,1.]];
+        assert!(reject_unassigned_bed(&[(edge,0.125)],&datum,0.125,2,[0.5,0.5],[1.,1.],&mut b,&c).is_ok());
     }
 }

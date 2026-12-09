@@ -222,6 +222,41 @@ impl Plan{
                     }}
                 }
                 if seen.len()!=body.vertices.len(){return Err("E_BINDING: moving body collision mesh omits native vertices".into());}
+                // The original body may include vertical sides and dry
+                // geometry. A horizontal source facet with positive open
+                // area at an actual wet bed datum cannot move unnoticed
+                // merely because the request omitted its triangle ID.
+                let selected_count=body.faces.len().checked_mul(2).and_then(|n|n.checked_add(
+                    body.mesh_footprint.as_ref().map_or(0,Vec::len))).and_then(|n|
+                    body.partial_faces.iter().try_fold(n,|sum,patch|sum.checked_add(patch.triangles.len())))
+                    .ok_or("E_LIMIT: actual enrolled moving floor source face population")?;
+                b.with_live_scope(|b|{
+                    b.reserve(bytes(selected_count,96)?)?;
+                    let mut selected=BTreeSet::new();
+                    for faces in body.faces.iter().filter_map(|(_,pair)|*pair){
+                        b.charge(14,c)?;
+                        selected.extend(faces);
+                    }
+                    if let Some(mesh)=&body.mesh_footprint{
+                        b.charge(bytes(mesh.len(),8)?,c)?;
+                        selected.extend(mesh.iter().copied());
+                    }
+                    for partial in &body.partial_faces{
+                        b.charge(bytes(partial.triangles.len(),8)?,c)?;
+                        selected.extend(partial.triangles.iter().copied());
+                    }
+                    let mut unassigned=Vec::new();
+                    for (&(name,index),&face) in &triangle_map{
+                        b.charge(19,c)?;
+                        if name!=body.name||selected.contains(&index){continue;}
+                        let Some((projected,elevations))=project_footprint(body,face,source_vertices,q,[axes[0],axes[1]],self.axis,b,c)?else{continue;};
+                        if elevations==[elevations[0];3]{
+                            b.reserve(128)?;
+                            unassigned.push((projected,elevations[0]));
+                        }
+                    }
+                    footprint::reject_unassigned_bed(&unassigned,&self.base,body.entry.offset,columns,origin,spacing,b,c)
+                })?;
                 if !body.partial_faces.is_empty(){
                     partial::locate(body,&triangle_map,source_vertices,q,[axes[0],axes[1]],self.axis,origin,spacing,columns,&self.base,
                         &mut self.partial_support,b,c)?;
