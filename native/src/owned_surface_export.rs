@@ -284,6 +284,12 @@ fn active_scene_instances(decoded:&Value,components:&[Value],joint_count:usize,b
                 }
                 let identity=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
                 equal_numbers(&node["matrix"],&identity,0.,b,c)?;
+                // The owned encoder publishes morph defaults on the mesh.
+                // A legal glTF node override can change the active default
+                // without changing any mesh accessor or certified morph row.
+                if !node["weights"].is_null()||!document["nodes"][index]["weights"].is_null(){
+                    return Err("E_EXPORT: active scene overrides the owned mesh morph defaults".into());
+                }
                 let skinned=array(&expected["joint_indices"])?.iter().any(|row|row.as_array().is_some_and(|r|!r.is_empty()));
                 if (skinned&&(joint_count==0||node["skin"].as_u64()!=Some(0)))||(!skinned&&!node["skin"].is_null()){
                     return Err("E_EXPORT: actual scene instance skin ownership differs".into());
@@ -915,5 +921,13 @@ mod wp04_scene_source_tests{
         decoded["nodes"][0]["matrix"][3][0]=json!(0.);
         decoded["nodes"][0]["skin"]=json!(0);
         assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).is_err());
+        decoded["nodes"][0]["skin"]=Value::Null;
+        decoded["document"]["nodes"]=json!([{"weights":[1.]}]);
+        assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).unwrap_err().to_string().contains("morph defaults"));
+        decoded["document"]["nodes"][0]["weights"]=Value::Null;
+        decoded["nodes"][0]["weights"]=json!([1.]);
+        assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).is_err());
+        decoded["nodes"][0]["weights"]=Value::Null;
+        assert_eq!(active_scene_instances(&decoded,&components,0,&mut budget,&c).unwrap(),1);
     }
 }
