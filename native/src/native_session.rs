@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::FromStr,
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 #[path="native_edit.rs"]mod edit;
+#[path="native_save_e03.rs"]mod save_e03;
 #[path="native_task_stage.rs"]mod task_stage;
 #[path="native_mechanism_continuation.rs"]mod mechanism_continuation;
 #[path="native_action_tasks.rs"]mod action_tasks;
@@ -875,6 +876,7 @@ impl NativeSession {
             }
             "derivativeProfiles"=>crate::derivatives::request(&Value::Null,&q),
             "nativeInvoke"=>self.invoke_metered(&q,&mut b,cancel.clone()),
+            "nativeSaveE03Scene"=>self.save_local_e03_scene(&q,&mut b,cancel.clone()),
             "derivativeInvoke"=>self.derivative_invoke(&q,&mut b,cancel.clone()),
             "conversationResolve"|"contextCommand"=>self.resolve(&q,&mut b,cancel.clone()),
             "conversationCommit"=>self.commit_conversation(&q,&mut b,cancel.clone()),
