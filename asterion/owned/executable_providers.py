@@ -663,6 +663,8 @@ class ExecutableNativeConstructor:
                             "height":extent[1],"width":extent[2],"maximumFrames":extent[0],
                             "maximumCells":artwork["limits"]["regions"]*artwork["limits"]["triangles"],
                             "minimumArea":artwork["numerics"]["minimumArea"],
+                            "sourceChartMaterialContinuation":{"schema":"asterion.native-planar-source-chart-continuation/1",
+                                "radiusPx":8,"maximumPremultipliedDisagreement":0.035},
                             **({"maximumLearnedMaterialRegions":window_policy["learnedLayerCompletion"]["maximumRegions"]}
                                if "long_animation" in profile and "learnedLayerCompletion" in window_policy else {})},
                             "kernel":"media.render","max_input_bytes":maximum_input,
