@@ -183,7 +183,7 @@ fn character_metric_port_admitted(profile:&Value,identity:Option<&str>,handle:&V
 fn metric_native_original(handle:&Value,digest:&Value,record:&Value,rights:&Value)->Value{
     json!({"root":digest,"sha256":digest,"source":handle,"native":record,
         "rightsReceipt":rights,"provenance":{"sources":[digest]},
-        "epistemic":"retained-signed-native-source","claimsCanonicalTruth":false})
+        "epistemic":"retained-signed-native-source","characterMetricPort":true,"claimsCanonicalTruth":false})
 }
 fn metric_native_occurrence(source:&Value,handle:&Value)->Value{
     json!({"source":handle,"root":source["digest"],"sourceGroups":source["groups"],
@@ -200,7 +200,7 @@ fn metric_media_original(source:&Value,handle:&Value,descriptor:&Value,rights:&V
         "provenance":{"sources":[root]},"rightsReceipt":rights,"claimsCanonicalTruth":false});
     if let Some(value)=source.get("memoryRights"){asset["memoryRights"]=value.clone();}
     let port=json!({"root":root,"sha256":root,"source":handle,"mime":source["mime"],"bytes":source["bytes"],
-        "rightsReceipt":rights,"provenance":{"sources":[root]},
+        "rightsReceipt":rights,"provenance":{"sources":[root]},"characterMetricPort":true,
         "native":{"observations":[],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
             "calibratedOriginalAdmission":"signed-K01-metric-input-descriptor-only",
             "epistemic":"uninterpreted-calibrated-original","claimsCanonicalTruth":false}});
@@ -417,6 +417,44 @@ impl NativeSession{
         if !metric_media_occurrences.is_empty(){sample["characterMetricMediaOccurrences"]=Value::Object(metric_media_occurrences);}
         for key in ["provenance","memoryRights"]{if let Some(value)=row.get(key){sample[key]=value.clone();}}
         if crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?>maximum{return Err("E_RESOURCE_EXHAUSTED: complete sample and actual provenance retention".into());}Ok(sample)
+    }
+    /// Reopen just the admitted port metadata under current construction
+    /// authority after long-running numerical acquisition or interruption.
+    /// Actual geometry and color readers still hash the consumed originals.
+    fn revalidate_character_metric_ports(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if state["characterMetricExclusion"].is_null(){return Ok(());}
+        let now=if self.live_clock{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs()}else{self.now};
+        for entry in state["request"]["evidence"].as_array().ok_or("E_INTEGRITY: exact acquisition source occurrences")?{
+            b.charge(1,0)?;
+            if !is_character_metric_reference(entry,"K01")?{continue;}
+            let name=operative::field(entry,"corpus")?;let declared=&configuration["corpora"][name];
+            if declared["notBefore"].as_u64().is_none_or(|v|v>now)||declared["expires"].as_u64().is_none_or(|v|v<=now)||
+                !declared["purposes"].as_array().is_some_and(|v|v.iter().any(|purpose|purpose=="construct_owned_file")){
+                return Err("E_REVOKED: the calibrated Character construction scope expired before fitting or assembly".into());
+            }
+            let index=self.corpus_info(configuration,name,b,cancel)?;
+            if index!=state["proposalCorpora"][name]{return Err("E_STALE: exact calibrated Character corpus index no longer bound".into());}
+        }
+        let mut count=0usize;
+        for port in state["evidence"].as_array().ok_or("E_INTEGRITY: exact acquisition evidence")?{
+            b.charge(1,0)?;
+            if port["characterMetricPort"]!=true{continue;}
+            count+=1;
+            let mut query=scoped(&port["source"],configuration)?;query["id"]=query["object"].clone();
+            if port["mime"].is_string(){
+                query["operation"]=json!("resourceInfo");let info=self.query_metered_retained(&query,b,cancel.clone(),"export")?;
+                if info["info"]["sha256"]!=port["sha256"]||info["info"]["size"]!=port["bytes"]||info["info"]["mime"]!=port["mime"]{
+                    return Err("E_STALE: renewed Character calibrated original does not match the retained source descriptor".into());
+                }
+            }else{
+                query["operation"]=json!("get");let actual=self.query_metered_retained(&query,b,cancel.clone(),"export")?;
+                let rows=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_STALE: exact signed Character calibration record no longer bound")?;
+                let size=crate::native_program::value_bytes(&rows[0],b.limits.memory_bytes,0)?;b.charge(size.div_ceil(16)+1,0)?;
+                if rows[0]!=port["native"]{return Err("E_STALE: renewed Character calibration record differs from the original".into());}
+            }
+        }
+        if count==0{return Err("E_INTEGRITY: missing retained Character metric original ports".into());}
+        Ok(())
     }
     fn corpus_enrollment(&self,profile:&Value,operation:&str,b:&mut Budget<'_>)->Result<(String,Value)>{
         let entry=&profile["payload"]["data"]["nativeAcquisitionOperations"][operation];
@@ -641,14 +679,21 @@ impl NativeSession{
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}
             }
             "fitting"=>{
+                self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;
                 let mut fit=json!({"request":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],
                     "objective":request["constructionObjective"],"seed":request["seed"],"evidence":state["evidence"],"reconstructionOperation":request["reconstructionOperation"]},
                     "sourceEvidence":state["evidence"]});
                 self.creator_fit(configuration,&mut fit,b,&cancel)?;
+                if !state["characterMetricExclusion"].is_null()&&fit["phase"]=="assembly"&&
+                    fit["fitting"]["fittedKnowledge"].as_object().is_none_or(|fits|!fits.values().any(|candidate|candidate["kind"]=="measured-metric-reconstruction")){
+                    fit["phase"]=json!("rejected");
+                    fit["pending"]=json!({"reason":"registered Character originals did not construct a unique supported metric reconstruction",
+                        "uncertainty":fit["fitting"]["uncertainty"]});
+                }
                 state["fitting"]=fit["fitting"].clone();state["fittingReceipt"]=fit["fittingReceipt"].clone();
                 state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
             }
-            "assembly"=>{self.assemble_corpus_candidate(work,configuration,state,&profile,b,&cancel)?;state["phase"]=json!("complete");}
+            "assembly"=>{self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;self.assemble_corpus_candidate(work,configuration,state,&profile,b,&cancel)?;state["phase"]=json!("complete");}
             _=>return Err("E_INTEGRITY: unknown native corpus-acquisition checkpoint phase".into()),
         }Ok(())
     }
