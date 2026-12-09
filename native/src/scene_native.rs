@@ -254,7 +254,8 @@ impl<'a> Textures<'a>{
             Ok(rgb)
         }).transpose()?;
         let rough_conductor=value.get("nativeRoughConductorReflectance").map(|law|->Result<V3>{
-            if law["schema"]!="asterion.native-ggx-conductor-reflectance/1"||law.as_object().is_none_or(|v|v.len()!=2){
+            if law["schema"]!="asterion.native-ggx-conductor-reflectance/1"||law.as_object().is_none_or(|v|
+                v.keys().any(|key|!matches!(key.as_str(),"schema"|"linearNormalFresnelRGB"|"anisotropy"))){
                 return Err("E_SCOPE: actual authored native rough conductor interface".into());
             }
             let f0=super::vector3(&law["linearNormalFresnelRGB"])?;
@@ -266,8 +267,19 @@ impl<'a> Textures<'a>{
             if scalar("roughness",1.)?<=0.{return Err("E_SCOPE: a delta interface requires the separate ideal-mirror law".into());}
             Ok(f0)
         }).transpose()?;
+        let rough_axes=value["nativeRoughConductorReflectance"].get("anisotropy").map(|port|->Result<super::RoughAxes>{
+            if port["schema"]!="asterion.native-world-tangent-ggx-axes/1"||port.as_object().is_none_or(|row|row.len()!=3){
+                return Err("E_SCOPE: actual native anisotropy axis and GGX widths".into());
+            }
+            let world=super::vector3(&port["worldTangentReference"])?;
+            let alpha=serde_json::from_value::<[f32;2]>(port["alpha"].clone())?;
+            if world.iter().all(|v|*v==0.)||alpha.iter().any(|v|!v.is_finite()||*v<=0.||*v>1.){
+                return Err("E_SCOPE: finite nonzero source direction and positive passive GGX widths".into());
+            }
+            Ok(super::RoughAxes{world,alpha})
+        }).transpose()?;
         Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
             mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
-            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor})
+            ray_transmission,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes})
     }
 }

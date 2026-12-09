@@ -4020,3 +4020,11 @@ visible area emission and enrolled mirror or diffuse successors
 are resolved from actual posed geometry. The authored future
 fixture independently observes linear radiance ratios and ray
 admission; general anisotropic or repeated rough paths remain open.
+
+The same native conductor now accepts a separately signed anisotropic
+GGX basis: two actual principal widths and a world tangent projected
+on the posed interface. The hemisphere sampler, Smith visibility and
+directional distribution all use that same axis basis; a collapsed
+projection abstains instead of selecting an arbitrary axis. Future
+source compares the actual equal-angle light response in the two
+different material directions.

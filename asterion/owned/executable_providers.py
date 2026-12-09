@@ -65,6 +65,10 @@ def spatial_schema(limits):
             "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)
         })
     })
+    material["properties"]["nativeRoughConductorReflectance"]["properties"]["anisotropy"] = object_schema({
+        "schema":{"const":"asterion.native-world-tangent-ggx-axes/1"},
+        "worldTangentReference":vec(3),"alpha":array({**number,"exclusiveMinimum":0,"maximum":1},2,2)
+    })
     joint = object_schema({"id": label, "parent": {"oneOf":[{"type":"null"},integer]}, "translation":vec(3),
         "rotation":vec(4),"scale":array({**number,"minimum":1e-8},3,3),"axis":vec(3),"limits":vec(2)})
     component = object_schema({"id":label,"vertices":array(vec(3),limits["vertices"],3),

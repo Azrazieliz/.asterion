@@ -2,7 +2,7 @@
 //! The same admitted posed geometry also supports sampled environmental
 //! diffuse irradiance, posed area emission and an explicitly bounded
 //! bounded diffuse reflection paths, without claiming viewer equivalence.
-use super::{cross,dot,norm,position,sample,vector3,Asset,Coord,NativeMode,NativeView,V3};
+use super::{cross,dot,norm,position,sample,vector3,Asset,Coord,NativeMode,NativeView,RoughAxes,V3};
 use crate::{native_geometry::{orientation_3d,Bvh,Interval,Ray},owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
@@ -433,30 +433,42 @@ impl Shadow{
         Ok(value)
     }
     pub(super) fn rough_conductor(&mut self,asset:&Asset,face:u32,point:V3,outgoing:V3,normal:V3,f0:V3,roughness:f32,
-        work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
+        axes:Option<RoughAxes>,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         let samples=self.policy.rough_samples;
         if samples==0{return Err("E_SCOPE: actual native rough-conductor path law is not enrolled".into());}
         let nv=f64::from(dot(normal,outgoing));
-        let a=f64::from(roughness).powi(2);
-        let a2=a*a;
-        if !nv.is_finite()||nv<=0.||!a2.is_finite()||a2<=0.||a>1.{
+        let isotropic=f64::from(roughness).powi(2);
+        let (alpha_x,alpha_y,tangent)=if let Some(axes)=axes{
+            let size=axes.world.iter().map(|v|v.abs()).fold(0f32,f32::max);
+            if !size.is_finite()||size<=0.{return Err("E_SCOPE: actual native anisotropy world tangent reference".into());}
+            let direction=norm(axes.world.map(|v|v/size));
+            let in_plane=std::array::from_fn(|i|direction[i]-dot(direction,normal)*normal[i]);
+            if dot(in_plane,in_plane)<=64.*f32::EPSILON*f32::EPSILON{
+                return Err("E_UNIDENTIFIED: actual rough surface cannot resolve the signed anisotropy tangent".into());
+            }
+            (f64::from(axes.alpha[0]),f64::from(axes.alpha[1]),norm(in_plane))
+        }else{(isotropic,isotropic,norm(cross(if normal[1].abs()<0.9{[0.,1.,0.]}else{[1.,0.,0.]},normal)))};
+        if !nv.is_finite()||nv<=0.||[alpha_x,alpha_y].iter().any(|a|!a.is_finite()||*a<=0.||*a>1.){
             return Err("E_UNIDENTIFIED: actual geometric rough conductor has invalid viewing or distribution state".into());
         }
-        let geometry=|cosine:f64|2.*cosine/(cosine+(a2+(1.-a2)*cosine*cosine).sqrt());
+        let bitangent=cross(normal,tangent);
+        let geometry=|vector:V3,cosine:f64|{
+            let x=alpha_x*f64::from(dot(tangent,vector));let y=alpha_y*f64::from(dot(bitangent,vector));
+            2.*cosine/(cosine+x.hypot(y).hypot(cosine))
+        };
+        let gv=geometry(outgoing,nv);
         let fresnel=|vh:f64|f0.map(|f|f64::from(f)+(1.-f64::from(f))*(1.-vh).powi(5));
         let mut radiance=[0f64;3];
-        let tangent=norm(cross(if normal[1].abs()<0.9{[0.,1.,0.]}else{[1.,0.,0.]},normal));
-        let bitangent=cross(normal,tangent);
         let local_budget=u64::try_from(samples)?.checked_mul(640).ok_or("E_LIMIT: GGX native sample work")?;
         *work=work.checked_add(local_budget).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native GGX sample work")?;
         for i in 0..samples{
             if c.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED: actual native rough conductor paths".into());}
             let t=(i as f64+0.5)/samples as f64;
-            let z=((1.-t)/((1.-t)+a2*t)).sqrt();
-            let r=(1.-z*z).max(0.).sqrt();
+            let slope=(t/(1.-t)).sqrt();
             let phase=i as f64*2.399_963_229_728_653;
-            let (x,y)=(r*libm::cos(phase),r*libm::sin(phase));
-            let h=norm(std::array::from_fn(|k|(x*f64::from(tangent[k])+y*f64::from(bitangent[k])+z*f64::from(normal[k]))as f32));
+            let (x,y)=(alpha_x*slope*libm::cos(phase),alpha_y*slope*libm::sin(phase));
+            let normalization=x.hypot(y).hypot(1.);
+            let h=norm(std::array::from_fn(|k|((x*f64::from(tangent[k])+y*f64::from(bitangent[k])+f64::from(normal[k]))/normalization)as f32));
             let vh=dot(outgoing,h);
             if vh<=0.{continue;}
             let l=norm(std::array::from_fn(|k|2.*vh*h[k]-outgoing[k]));
@@ -478,7 +490,7 @@ impl Shadow{
             }
             // Primary GGX half-vector density D(h)*(n·h), transformed
             // through specular reflection. D cancels against the BRDF.
-            let weight=geometry(nv)*geometry(nl)*f64::from(vh)/(nv*nh*samples as f64);
+            let weight=gv*geometry(l,nl)*f64::from(vh)/(nv*nh*samples as f64);
             let specular=fresnel(f64::from(vh).clamp(0.,1.));
             for k in 0..3{
                 radiance[k]+=weight*specular[k]*(f64::from(environment[k])*f64::from(visible[k])+emission[k]+secondary[k]);
@@ -496,9 +508,11 @@ impl Shadow{
                 let h=norm(std::array::from_fn(|k|outgoing[k]+l[k]));
                 let nh=f64::from(dot(normal,h)).clamp(0.,1.);
                 let vh=f64::from(dot(outgoing,h)).clamp(0.,1.);
-                let denominator=(1.-nh*nh)+a2*nh*nh;
-                let distribution=a2/(std::f64::consts::PI*denominator*denominator);
-                let weight=distribution*geometry(nv)*geometry(nl)/(4.*nv*total as f64);
+                let hx=f64::from(dot(tangent,h))/alpha_x;
+                let hy=f64::from(dot(bitangent,h))/alpha_y;
+                let denominator=hx*hx+hy*hy+nh*nh;
+                let distribution=1./(std::f64::consts::PI*alpha_x*alpha_y*denominator*denominator);
+                let weight=distribution*gv*geometry(l,nl)/(4.*nv*total as f64);
                 let seen=self.transport(asset,face,point.map(f64::from),l,false,false,work,limit,c)?.0;
                 let reflectance=fresnel(vh);
                 for k in 0..3{radiance[k]+=weight*reflectance[k]*f64::from(source[k])*f64::from(seen[k]);}
@@ -853,12 +867,34 @@ mod future_directional_shadow_source{
                     "skyRadiance":[0.5,1.,0.25],"groundRadiance":[0.,0.,0.],"samples":8}}}})).unwrap();
         let mut shadow=Shadow::new(&asset.asset,&view,view.directional_shadow.unwrap(),1<<24,&mut work,1<<31,&c).unwrap();
         let normal=[0.,0.,1.];
-        let actual=shadow.rough_conductor(&asset.asset,0,[0.;3],normal,normal,[1.;3],0.5,&mut work,1<<31,&c).unwrap();
+        let actual=shadow.rough_conductor(&asset.asset,0,[0.;3],normal,normal,[1.;3],0.5,None,&mut work,1<<31,&c).unwrap();
         assert!(actual[1]>0.&&actual[1]<1.);
         assert!((actual[0]-0.5*actual[1]).abs()<1e-6&&(actual[2]-0.25*actual[1]).abs()<1e-6);
         assert!(shadow.observation().value()["tracedRays"].as_u64().unwrap()>0);
     }
 
+    #[test]
+    fn signed_world_tangent_rotates_actual_anisotropic_conductor_directional_response(){
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut work=0;
+        let asset=NativeAsset::from_mesh(&json!({"components":[
+            {"id":"anisotropic","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],"material":0}],
+            "materials":[{"id":"brushed","roughness":0.5,"nativeRoughConductorReflectance":{
+                "schema":"asterion.native-ggx-conductor-reflectance/1","linearNormalFresnelRGB":[1.,1.,1.],
+                "anisotropy":{"schema":"asterion.native-world-tangent-ggx-axes/1","worldTangentReference":[1.,0.,0.],"alpha":[0.1,0.5]}}}]}),
+            Value::Null,&budget,&c).unwrap();
+        let setting=|direction|json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+            "directional":[{"direction":direction,"radiance":[1.,1.,1.]}],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":128,
+                "maximumIntersectionsPerRay":4,"surfaceBiasMetres":0.00001,"roughReflectionSamples":8}}});
+        let normal=[0.,0.,1.];let mut actual=Vec::new();
+        let axes=asset.asset.materials[0].rough_axes.unwrap();
+        for direction in [[0.6,0.,0.8],[0.,0.6,0.8]]{
+            let profile=NativeView::from_value(&setting(direction)).unwrap();
+            let mut shadow=Shadow::new(&asset.asset,&profile,profile.directional_shadow.unwrap(),1<<24,&mut work,1<<30,&c).unwrap();
+            actual.push(shadow.rough_conductor(&asset.asset,0,[0.;3],normal,normal,[1.;3],0.5,Some(axes),&mut work,1<<30,&c).unwrap()[0]);
+        }
+        assert!(actual[0]>0.&&actual[1]>actual[0]*4.);
+    }
     #[test]
     fn actual_two_colored_interfaces_combine_full_rgb_and_explicit_coverage(){
         let c=AtomicBool::new(false);let mut work=0;
