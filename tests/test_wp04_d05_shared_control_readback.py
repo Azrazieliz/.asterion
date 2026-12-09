@@ -207,6 +207,12 @@ def test_d05_real_character_body_cloth_and_two_motion_files_keep_one_coupled_nat
         authority = rest["nativeCharacterSource"]
         assert all(authority[key] == character[key] for key in ("namespace","revision","object","bindingGeometryDigest","candidateDigest"))
         assert authority["receiverTrainingRequired"] is False
+        assert authority["appearanceCoverage"] == {
+            "independentlySupportedFaces": original["supportedNativeFaces"],
+            "unresolvedFaces": original["unresolvedNativeFaces"],
+            "unresolvedFacesUseDiagnosticAppearanceOnly": original["unresolvedNativeFaces"] > 0,
+            "wholeCharacterAppearanceCertified": False,
+        }
         original_body = original["nativeRiggedAppearanceBody"]
         assert rest["joints"] == original_body["joints"]
         assert rest["components"][:len(original_body["components"])] == original_body["components"]

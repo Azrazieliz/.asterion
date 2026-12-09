@@ -567,6 +567,12 @@ def character_scene_function():
                 branch(metric,const("native-measured-rig-and-diffuse-operate-on-the-same-metric-surface"),
                 const("native-measured-rig-and-diffuse-operate-on-the-same-attached-body")))),
             compare("eq",get(actual,"/canonicalMutation"),const(False)),
+            kind_is(get(actual,"/supportedNativeFaces"),"integer"),
+            kind_is(get(actual,"/unresolvedNativeFaces"),"integer"),
+            compare("gt",get(actual,"/supportedNativeFaces"),const(0)),
+            compare("ge",get(actual,"/unresolvedNativeFaces"),const(0)),
+            branch(compare("gt",get(actual,"/unresolvedNativeFaces"),const(0)),
+                compare("eq",get(actual,"/unknownAppearanceUsesNeutralDiagnosticOnly"),const(True)),const(True)),
             compare("eq",get(actual,"/bindingGeometryDigest"),get(selection,"/bindingGeometryDigest")),
             compare("eq",get(actual,"/actualRigCatalogDigest"),get(selection,"/rigCatalogDigest")),
             branch(composed,and_(compare("eq",get(actual,"/attachmentCorrespondenceDigest"),get(selection,"/attachmentCorrespondenceDigest")),
@@ -583,6 +589,11 @@ def character_scene_function():
         nativeCharacterSource=record(namespace=get(var("nativeCharacterHandle"),"/namespace"),revision=get(var("nativeCharacterHandle"),"/revision"),
             object=get(var("nativeCharacterHandle"),"/object"),candidateDigest=get(selection,"/candidateDigest"),
             bindingGeometryDigest=get(actual,"/bindingGeometryDigest"),rigCatalogDigest=get(actual,"/actualRigCatalogDigest"),
+            appearanceCoverage=record(
+                independentlySupportedFaces=get(actual,"/supportedNativeFaces"),
+                unresolvedFaces=get(actual,"/unresolvedNativeFaces"),
+                unresolvedFacesUseDiagnosticAppearanceOnly=compare("gt",get(actual,"/unresolvedNativeFaces"),const(0)),
+                wholeCharacterAppearanceCertified=const(False)),
             receiverTrainingRequired=const(False))))))
 
 
