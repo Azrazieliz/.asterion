@@ -27,9 +27,9 @@ fn triangle(v:&Value)->Result<[Point;3]>{
     Ok([vector(&row[0])?,vector(&row[1])?,vector(&row[2])?])
 }
 
-#[derive(Clone,Copy)]
+#[derive(Clone,Copy,PartialEq)]
 enum PigmentLaw{Add,Multiply}
-#[derive(Clone,Copy)]
+#[derive(Clone,Copy,PartialEq)]
 struct Pigment{amount:[f64;3],law:PigmentLaw,linear:bool,clamp:bool}
 impl Pigment{
     fn from_value(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
@@ -107,6 +107,20 @@ impl<'a> Field<'a>{
                 field.tile_map[row*columns+col].push(cell);
             }}
         }
+        // Sort each already-budgeted tile by complete layer order, then by
+        // original cell ordinal. An occluder encountered first must never
+        // hide incompatible same-depth lower regions from the ray observer.
+        // Sorting is in place; charge the comparison work at the tile
+        // construction boundary rather than allocating a per-pixel map.
+        for tile in &mut field.tile_map{
+            if tile.len()>1{
+                let levels=u64::from(usize::BITS-tile.len().leading_zeros());
+                let work=u64::try_from(tile.len())?.checked_mul(levels).and_then(|n|n.checked_mul(32))
+                    .ok_or("E_LIMIT: actual planar tile depth ordering work")?;
+                b.charge(work,c)?;
+                tile.sort_unstable_by_key(|&i|(field.cells[i].layer,i));
+            }
+        }
         Ok(field)
     }
     fn hit(&self,p:Point,b:&mut Budget,c:&AtomicBool)->Result<Option<(&Cell<'a>,[f64;3])>>{
@@ -131,7 +145,10 @@ impl<'a> Field<'a>{
                 if prior.layer>cell.layer{continue;}
                 if prior.layer==cell.layer{
                     b.charge(u64::try_from(prior.region.len().max(cell.region.len()))?.div_ceil(8)+1,c)?;
-                    if prior.region!=cell.region{return Err("E_EVIDENCE: coincident planar coverage needs owner layer order".into());}
+                    if prior.region!=cell.region||prior.opacity!=cell.opacity||prior.flow!=cell.flow
+                        ||prior.pigment!=cell.pigment||prior.pigment_count!=cell.pigment_count{
+                        return Err("E_EVIDENCE: coincident planar coverage needs coherent owner layer order and material state".into());
+                    }
                     continue;
                 }
             }
@@ -210,6 +227,30 @@ fn inverse_coordinate(cell:&Cell<'_>,bary:[f64;3],point:Point)->Point{
     if cell.points==cell.original&&cell.flow==[0.;2]{point}
     else{std::array::from_fn(|k|(0..3).map(|i|bary[i]*cell.original[i][k]).sum::<f64>()+cell.flow[k])}
 }
+/// An unchanged ray is already observed as a whole in the original raster.
+    /// It need not be reconstructed from invented isolated translucent paint.
+    /// Only actual equivalent ordered material coordinates qualify; a moving
+    /// lower layer invalidates equivalence even with a stationary foreground.
+fn unchanged_ray<'a>(original:&Field<'a>,posing:&Field<'a>,point:Point,
+    mut old:Option<(&Cell<'a>,[f64;3])>,mut now:Option<(&Cell<'a>,[f64;3])>,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    loop{
+        b.charge(96,c)?;
+        match (old,now){
+            (None,None)=>return Ok(true),
+            (Some((a,aw)),Some((z,zw)))=>{
+                if a.region!=z.region||a.layer!=z.layer||a.opacity!=z.opacity||
+                    a.pigment.is_some()||z.pigment.is_some()||
+                    inverse_coordinate(a,aw,point)!=inverse_coordinate(z,zw,point){
+                    return Ok(false);
+                }
+                old=original.hit_under(point,Some(a.layer),b,c)?;
+                now=posing.hit_under(point,Some(z.layer),b,c)?;
+            },
+            _=>return Ok(false),
+        }
+    }
+}
 fn signed_alpha(p:Pixel,channels:usize)->f64{
     if channels==4{((p[3]+1.)/2.).clamp(0.,1.)}else{1.}
 }
@@ -269,6 +310,9 @@ fn composite<'a>(source:&Media<'_>,completion:&Media<'_>,original:&Field<'a>,pos
     let same=pp==p&&old_region.is_some_and(|(previous,_)|previous.region==cell.region);
     if same&&cell.opacity==1.&&cell.pigment.is_none()&&signed_alpha(old,source.channels)==1.
         &&old_region.is_some_and(|(owner,_)|owner.opacity==1.){return Ok((old,"",None));}
+    if same&&unchanged_ray(original,posing,p,old_region,Some((cell,bary)),b,c)?{
+        return Ok((old,"",None));
+    }
     let can_reuse_exact=same&&old_region.is_some_and(|(owner,_)|owner.opacity==1.)
         &&(signed_alpha(old,source.channels)==1.||original.hit_under(p,Some(cell.layer),b,c)?.is_none());
     let (paint,mut reason)=if can_reuse_exact{(Some(old),"")}else{shaped_source(original,source,pp,cell.region,b,c)?};
@@ -466,6 +510,38 @@ mod future_indexed_artwork_raster_fixtures{
         assert!(inspected["media"].is_null());
         input["source"]["locality"]["editable"][0]=json!(false);
         assert!(render(&program,&input,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn all_intersected_depths_are_checked_and_local_unchanged_translucency_preserves_original(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<25);
+        let same=[[0.,0.],[2.,0.],[0.,2.]];
+        let separate=[[4.,0.],[5.,0.],[4.,2.]];
+        let cell=|region,layer,opacity,points,original|json!({"region":region,"layer":layer,"points":points,
+            "original":original,"opacity":opacity,"flow":[0.,0.],"pigment":[]});
+        let front=cell("front",3,0.5,same,same);
+        let lower=cell("lower",1,0.6,same,same);
+        let conflict=cell("unrelated",1,1.,same,same);
+        let ambiguous=json!([front.clone(),lower.clone(),conflict]);
+        let field=Field::read(&ambiguous,6,3,16,0.01,&mut b,&c).unwrap();
+        assert!(field.hit([1.,0.],&mut b,&c).is_err());
+        let make=|pixels:[Pixel;18]|(0..4).flat_map(|k|pixels.into_iter().map(move |p|p[k])).collect::<Vec<_>>();
+        let mut pixels=[[-1.,1.,-1.,1.];18];
+        pixels[1]=[0.25,-0.25,0.5,0.2];
+        let unrelated=cell("moving",5,1.,separate,separate);
+        let moved=cell("moving",5,1.,[[3.,0.],[4.,0.],[3.,2.]],separate);
+        let mut allowed=vec![true;18];allowed[1]=false;
+        let input=json!({"source":{"pixels":{"shape":[1,4,3,6],"values":make(pixels)},"locality":{"editable":allowed}},
+            "completion":{"shape":[1,4,1,3,6],"values":make([[-1.,-1.,1.,1.];18])},
+            "originalCells":[front.clone(),lower.clone(),unrelated],
+            "frames":[[lower,front,moved]],"origin":0,"emitMedia":true});
+        let program=json!({"schema":"asterion.native-artwork-raster-window/1","channels":4,"height":3,"width":6,
+            "maximumFrames":1,"maximumCells":16,"minimumArea":0.01});
+        let out=render(&program,&input,&mut b,&c).unwrap();
+        for(k,truth)in pixels[1].into_iter().enumerate(){assert_eq!(out["media"]["values"][18*k+1],truth);}
+        let mut changed=input.clone();
+        changed["frames"][0][0]["flow"]=json!([0.25,0.]);
+        assert!(render(&program,&changed,&mut b,&c).is_err());
     }
 
     #[test]
