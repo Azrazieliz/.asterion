@@ -21368,7 +21368,8 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "5ebf998b9f82c7aea62d707a2d7a4cc4cd7b39e0",
+      "current_verified_checkpoint_before_source_update": "e8a5634383b3b4fae648455dde448b3c91321b00",
+      "e04_owned_optical_candidate_wiring": "e8a5634383b3b4fae648455dde448b3c91321b00",
       "affine_time_force_with_fixed_dense_kinetic_coupling": "5ebf998b9f82c7aea62d707a2d7a4cc4cd7b39e0",
       "indexed_exact_face_semantic_highlight": "4fe8c6b70a9d052294d6692466bcf11f6cae14d5",
       "sampled_native_posed_emissive_area_lighting": "a899fed20c9caf09f5da47a46176964e79589b80",

@@ -361,7 +361,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let single=coulomb_single||law["schema"]=="asterion.native-initial-frictionless-contact-impact/1";
     let multi=coulomb_manifold||law["schema"]=="asterion.native-initial-frictionless-impact-manifold/1";
     if !(single||multi)||optional(inputs,"initialContactImpact").is_some()||optional(inputs,"contactImpactBoundary").is_some()||
-        ["potentialExpression","massMatrix","frontier"].iter().any(|key|optional(inputs,key).is_some())||
+        ["potentialExpression","frontier"].iter().any(|key|optional(inputs,key).is_some())||
         inputs["controlReceipts"].as_array().is_some_and(|v|!v.is_empty())||real(&inputs["damping"])?!=0.||
         inputs["trajectory"]["interpolation"]!="cubic-hermite"||program["warmStart"]==true||
         program["continuous"].is_null()||program["collision"]["allowBoundSurfaceContact"]!=true{
@@ -403,7 +403,8 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let n=state["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: affine impact start coordinate extent")?.len();
     let _=state["velocity"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact velocity extent")?;
     let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,0.,b,c)?;
-    if optional(inputs,"forceExpressions").is_some()&&(affine_time.is_none()||program["continuous"]["allowPolynomialContactDiscovery"]!=true){
+    if (optional(inputs,"forceExpressions").is_some()||optional(inputs,"massMatrix").is_some())&&
+        (affine_time.is_none()||program["continuous"]["allowPolynomialContactDiscovery"]!=true){
         return Err("E_SCOPE: variable-force impact needs an independently admitted affine-time source and signed polynomial clock authority".into());
     }
     let forces=inputs["forces"].as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: affine impact source force extent")?;

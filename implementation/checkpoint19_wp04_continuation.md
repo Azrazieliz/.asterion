@@ -3363,3 +3363,14 @@ used by ordinary and task-continuation rendering. The structured
 candidate fixtures check legacy omission and actual bound values;
 render admission still requires the hemisphere sample grant and signed
 view/material law. This does not invent lighting evidence for a model.
+
+An explicitly enrolled constant direct mass matrix can now drive the
+same native cubic flight without supplying a duplicate inverse.
+Production accepts only actually constant source entries for that
+optimization, uses the existing kinetic factor and separately checks
+M times observed acceleration against the original source forces in
+Newtons. The independent predicate does not re-use the factor. Fixed
+direct mass can also participate in the existing exact ballistic event
+discovery without bypassing its polynomial and contact grants. Future
+source covers both coupled two-axis flight and an exact event restart;
+state-dependent masses retain the coupled numerical path.

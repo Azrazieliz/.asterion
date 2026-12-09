@@ -525,6 +525,18 @@ mod fixtures{
         assert_eq!(cells[1]["state"]["coordinates"],json!([1.171875]));
         assert_eq!(cells[1]["state"]["velocity"],json!([-0.1875]));
         assert!(cells.iter().all(|f|f["integration"]["affineTimeForceObservation"]["independentSourceForceExpressionsReopened"]==true));
+        let mut direct=input.clone();
+        direct.as_object_mut().unwrap().remove("inverseMass");
+        direct["massMatrix"]=json!({"entries":[[{"op":"constant","value":4.}]]});
+        direct["forceExpressions"]=json!([{"op":"mul","args":[-24.,{"op":"time"}]}]);
+        program["continuous"]["allowConstantDirectMassForAffineFlight"]=json!(true);
+        program["continuous"]["maximumAffineForceResidualNewtons"]=json!(1e-8);
+        let direct=super::super::execute(&program,&direct,&mut b,&c).unwrap();
+        let direct_cells=direct["segmentFrames"].as_array().unwrap();
+        assert_eq!(direct_cells.len(),2);
+        assert_eq!(direct_cells[0]["integration"]["sourceClock"]["end"],json!({"numerator":1,"denominator":1}));
+        assert_eq!(direct_cells[1]["state"]["coordinates"],cells[1]["state"]["coordinates"]);
+        assert!(direct_cells.iter().all(|f|f["integration"]["affineTimeForceObservation"]["usesAuthoredDirectConstantMass"]==true));
         program["continuous"]["allowPolynomialContactDiscovery"]=json!(false);
         assert!(super::super::execute(&program,&input,&mut b,&c).is_err());
     }

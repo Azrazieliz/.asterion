@@ -212,6 +212,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
     let dependent=super::optional(inputs,"forceExpressions").is_some()||super::optional(inputs,"potentialExpression").is_some()||super::optional(inputs,"massMatrix").is_some();
     let affine_time=super::affine_time::ForceLaw::read(inputs,program,n,damping,b,c)?;
     let coupled=dependent&&affine_time.is_none();
+    let requires_state_iteration=coupled&&super::optional(inputs,"massMatrix").is_some();
     let ballistic=inputs["signedBallisticFlight"]==true;
     if ballistic&&(dependent||damping!=0.||staged.is_some()||program["warmStart"]==true||
         program["continuous"]["allowConstantForceBallisticDiscovery"]!=true||inputs["trajectory"]["interpolation"]!="cubic-hermite"){
@@ -307,7 +308,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         b.live_bytes=start;b.reserve(retained)?;
         if let Some(old)=selected.take(){let old_bytes=old.bytes()?;drop(old);b.release(old_bytes);}let old_bytes=bytes(evaluated_forces.capacity().checked_add(force_residual.capacity()).ok_or("E_LIMIT: prior force state")?,8)?;drop(evaluated_forces);drop(force_residual);b.release(old_bytes);
         force_maximum=maximum;state_maximum=change;force_trace.push((iteration,maximum,change));
-        let ready=projection.converged&&maximum<=tolerance&&(!dependent||super::optional(inputs,"massMatrix").is_none()||change<=tolerance);
+        let ready=projection.converged&&maximum<=tolerance&&(!requires_state_iteration||change<=tolerance);
         for index in 0..n{b.charge(4,c)?;guess[index]+=relaxation*(projection.coordinates[index]-guess[index]);guess_velocity[index]+=relaxation*(projection.velocity[index]-guess_velocity[index]);}
         selected=Some(projection);evaluated_forces=forces;force_residual=residual;if ready{done=true;break;}
     }
@@ -318,7 +319,7 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         let digest=digest.as_ref().ok_or("E_INVARIANT: actual bounded force scheduler")?;
         return force_yield(digest,&guess,&guess_velocity,&force_trace,Value::Null,b);
     }
-    let selected=selected.ok_or("E_INVARIANT: actual coupled physical candidate is absent")?;let force_converged=force_maximum<=tolerance&&(!dependent||super::optional(inputs,"massMatrix").is_none()||state_maximum<=tolerance);
+    let selected=selected.ok_or("E_INVARIANT: actual coupled physical candidate is absent")?;let force_converged=force_maximum<=tolerance&&(!requires_state_iteration||state_maximum<=tolerance);
     let output_bytes=bytes(n,1024)?.checked_add(bytes(source.len(),4096)?).and_then(|v|v.checked_add(bytes(iterations.checked_add(selected.trace.len())?,2048).ok()?)).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual mechanical output projection")?;b.reserve(output_bytes)?;
     for constraint in &constraints{b.reserve(u64::try_from(constraint.id.len())?.checked_mul(4).ok_or("E_LIMIT: actual constraint label extent")?)?;}
     for unit in units{b.charge(1,c)?;b.reserve(u64::try_from(unit.as_str().ok_or("E_TYPE: actual coordinate unit")?.len())?.checked_mul(2).ok_or("E_LIMIT: coordinate unit projection")?)?;}
