@@ -129,14 +129,12 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
             # reachable as an ambient host dependency is not clean reuse.
             contaminated={**files,"motion":replace(files["motion"],options={**files["motion"].options,
                 "dependencies":[{"path":str(files["creator"].path),"revision":files["creator"].revision}]})}
-            with NativeExperimentSession(library,contaminated,primary="motion",grant=trial_grant,
-                                         phase_grants=grants,budget=budget) as runner:
-                with pytest.raises(OwnedFault,match="cannot mount dependencies"):
-                    runner.run(experiment)
+            with pytest.raises(OwnedFault,match="cannot mount dependencies"):
+                NativeExperimentSession(library,contaminated,primary="motion",grant=trial_grant,
+                                        phase_grants=grants,budget=budget)
 
             wrong={**files,"creator":replace(files["creator"],options={**files["creator"].options,
                 "dependencies":[{"path":withheld["path"],"revision":withheld["revision"]}]})}
-            with NativeExperimentSession(library,wrong,primary="motion",grant=trial_grant,
-                                         phase_grants=grants,budget=budget) as runner:
-                with pytest.raises(OwnedFault,match="never the untouched acceptance originals"):
-                    runner.run(experiment)
+            with pytest.raises(OwnedFault,match="never the untouched acceptance originals"):
+                NativeExperimentSession(library,wrong,primary="motion",grant=trial_grant,
+                                        phase_grants=grants,budget=budget)

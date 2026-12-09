@@ -240,7 +240,7 @@ def validate_d15_attachment(attachment):
     return attachment
 
 
-def admit_d15_acquisition(runner,fixed,experiment):
+def preflight_d15_acquisition(runner,fixed):
     files,options=runner.files,runner.options
     if (runner.primary!="motion" or set(files)!=set(fixed)
             or set(fixed)!={"original","acquisition-original","creator","motion","receiver"}
@@ -264,18 +264,29 @@ def admit_d15_acquisition(runner,fixed,experiment):
             or Path(mounted[0]["path"]).resolve(strict=True)!=runner.paths["acquisition-original"]
             or mounted[0]["revision"]!=acquisition.revision):
         _fail("D15 Creator may mount only the precise acquisition original package, never the untouched acceptance originals")
+    closure=runner.closure_observation("acquisition-original",include_manifest_profiles=True)
+    if (not closure.get("materialized") or closure.get("authority")!="authorized-for-observation"
+            or (closure["namespace"],closure["revision"])!=(acquisition.namespace,acquisition.revision)
+            or any(k["profile"]=="E09" or k.get("namespace")==files["original"].namespace
+                   for k in closure["requiredManifestProfiles"])):
+        _fail("D15 acquired original signed closure would expose an unrelated or the untouched acceptance package")
+    return {"schema":D15_CLEAN_SCOPE,"immutableFileRoles":sorted(files),
+            "acquisitionOriginalNamespace":acquisition.namespace,"acquisitionOriginalRevision":acquisition.revision,
+            "acquisitionOriginalManifest":closure["signedManifestChunk"]}
+
+
+def admit_d15_acquisition(runner,fixed,experiment):
+    prepared=getattr(runner,"_d15_original_preflight",None)
+    if not prepared or frozenset(prepared["immutableFileRoles"])!=fixed:
+        _fail("D15 acquisition host did not preflight its separate raw original scopes before native package loading")
     attached=[row for row in experiment["steps"] if row.get("id")=="d15-attach-acquisition"]
     if len(attached)!=1 or attached[0].get("kind")!="request" or attached[0].get("file")!="creator":
         _fail("D15 exact acquisition lease is absent or not scoped to the Creator")
     attachment=validate_d15_attachment(attached[0].get("request"))
-    closure=runner.closure_observation("acquisition-original",include_manifest_profiles=True)
-    if (any(k["profile"]=="E09" or k.get("namespace")==files["original"].namespace for k in closure["requiredManifestProfiles"])
-            or (attachment["namespace"],attachment["revision"],attachment["manifestChunk"])!=(
-                acquisition.namespace,acquisition.revision,closure["signedManifestChunk"])):
-        _fail("D15 acquired originals' actual signed closure or attachment would expose the untouched acceptance package")
-    return {"schema":D15_CLEAN_SCOPE,"immutableFileRoles":sorted(files),
-            "acquisitionOriginalNamespace":acquisition.namespace,"acquisitionOriginalRevision":acquisition.revision,
-            "acquisitionOriginalManifest":closure["signedManifestChunk"]}
+    if (attachment["namespace"],attachment["revision"],attachment["manifestChunk"])!=(
+            prepared["acquisitionOriginalNamespace"],prepared["acquisitionOriginalRevision"],prepared["acquisitionOriginalManifest"]):
+        _fail("D15 Creator acquisition lease must match the independently reopened actual signed source manifest")
+    return prepared
 
 
 def d15_replay_source_record(record,original_read_step):

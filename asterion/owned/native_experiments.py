@@ -270,6 +270,14 @@ class NativeExperimentSession:
                     fail("stale_receipt", "Host options and frozen file revision differ", role=role)
                 options.update(revision=file.revision, compute=True, budget=grant.native())
                 self.options[role] = options
+            if primary=="motion" and "acquisition-original" in self.files:
+                # Positively establish raw-pair closure before _open makes
+                # any Creator dependency visible. A contaminated host fails
+                # before any native session is allocated.
+                from .wp04_d15_candidate import preflight_d15_acquisition
+                self._d15_original_preflight=preflight_d15_acquisition(self,frozenset(self.files))
+                self._retained.claim(self._d15_original_preflight)
+            for role in self.files:
                 self._open(role)
         except BaseException:
             self.close()
