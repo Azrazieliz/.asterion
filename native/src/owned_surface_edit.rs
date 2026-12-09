@@ -7,6 +7,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_surface_target_retriangulation.rs"]mod target_retriangulation;
 #[path="owned_surface_local_collapse.rs"]mod local_collapse;
 #[path="owned_surface_edge_split.rs"]mod edge_split;
+#[path="owned_surface_interior_refinement.rs"]pub(crate) mod interior_refinement;
 #[path="owned_surface_semantic_refinement.rs"]mod semantic_refinement;
 #[path="owned_surface_boundary_weld.rs"]mod boundary_weld;
 #[path="owned_surface_halfspace_trim.rs"]mod halfspace_trim;
@@ -205,155 +206,6 @@ fn material_edits(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Resul
 fn push(component:&mut Value,key:&str,value:Value)->Result<()>{
     component[key].as_array_mut().ok_or("E_TYPE: actual editable surface attribute array")?.push(value);Ok(())
 }
-fn simplex_attribute<const N:usize>(part:&Value,key:&str,vertices:[usize;3])->Result<[f64;N]>{
-    let rows=rows(part,key)?;let mut result=[0.;N];
-    for vertex in vertices{
-        let row=rows.get(vertex).and_then(Value::as_array).filter(|v|v.len()==N).ok_or("E_SHAPE: complete scoped vertex data")?;
-        for axis in 0..N{result[axis]+=row[axis].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite actual scoped vertex data")?/3.;}
-    }
-    if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: valid scoped barycentric attribute".into());}
-    Ok(result)
-}
-fn local_refinement(source:&Value,scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let maximum=usize::try_from(scope["maximumInsertedVertices"].as_u64().filter(|v|*v>0)
-        .ok_or("E_TYPE: bounded selected refinement extent")?)?;
-    let mut scopes=BTreeMap::<&str,Option<BTreeSet<&str>>>::new();
-    for row in rows(scope,"regions")?{
-        let component=id(row,"component")?;
-        let labels=if row["faceLabels"].is_null(){None}else{
-            let mut labels=BTreeSet::new();
-            for label in rows(row,"faceLabels")?{
-                b.charge(1,c)?;let label=label.as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual selected face label")?;
-                if !labels.insert(label){return Err("E_SCOPE: repeated local refinement face label".into());}
-            }
-            if labels.is_empty(){return Err("E_SCOPE: local refinement needs selected faces".into());}
-            Some(labels)
-        };
-        if scopes.insert(component,labels).is_some(){return Err("E_SCOPE: repeated local refinement component".into());}
-    }
-    let parts=rows(source,"components")?;let mut result=source.clone();
-    let mut inserted=0usize;let mut receipts=Vec::new();
-    for (pi,part) in parts.iter().enumerate(){
-        let name=id(part,"id")?;
-        let Some(labels)=scopes.remove(name)else{continue;};
-        if part["morphTargets"].as_array().is_some_and(|v|!v.is_empty())||
-           part["morph_targets"].as_array().is_some_and(|v|!v.is_empty())||!part["tangents"].is_null()||
-           !part["colors"].is_null()||!part["texcoords"].is_null()||!part["uvSets"].is_null(){
-            return Err("E_CAPABILITY: scoped refinement must preserve the additional actual vertex attribute domains".into());
-        }
-        let count=rows(part,"vertices")?.len();let faces=rows(part,"triangles")?;
-        let face_labels=rows(part,"faceLabels")?;let old_faces=rows(part,"sourceFaces")?;
-        let topology=rows(part,"topologyVertices")?;let uv_ids=rows(part,"uvVertices")?;
-        if topology.len()!=count||uv_ids.len()!=count||face_labels.len()!=faces.len()||old_faces.len()!=faces.len(){
-            return Err("E_INTEGRITY: exact native source, face and atlas incidence".into());}
-        let next=|rows:&[Value]|->Result<usize>{let mut latest=0usize;
-            for x in rows{latest=latest.max(usize::try_from(x.as_u64().ok_or("E_TYPE: exact native correspondence id")?)?);}
-            latest.checked_add(1).ok_or_else(||"E_LIMIT: actual new correspondence identity".into())};
-        let(mut next_geometry,mut next_uv)=(next(topology)?,next(uv_ids)?);
-        let mut next_topology=topology.clone();
-        let mut output_faces=Vec::<[usize;3]>::new();let mut output_labels=Vec::new();let mut lineage=Vec::new();
-        let face_materials=if part["faceMaterials"].is_null(){None}else{
-            Some(part["faceMaterials"].as_array().filter(|v|v.len()==faces.len()).ok_or("E_INTEGRITY: complete scoped refinement face materials")?)
-        };
-        let mut new_face_materials=Vec::new();
-        let mut charts=Vec::new();let mut seen=BTreeSet::new();let mut expected_first=0usize;let mut edits=Vec::new();let mut retained_faces=Vec::new();
-        let old_weights=rows(part,"weights")?;let old_joints=rows(part,"joint_indices")?;
-        let skin=!old_weights.is_empty()||!old_joints.is_empty();
-        if skin&&(old_weights.len()!=count||old_joints.len()!=count){return Err("E_SHAPE: actual skinned vertex evidence".into());}
-        for chart in rows(part,"uvCharts")?{
-            let first=usize::try_from(chart["firstFace"].as_u64().ok_or("E_TYPE: exact original atlas face offset")?)?;
-            let n=usize::try_from(chart["faceCount"].as_u64().ok_or("E_TYPE: actual atlas chart face count")?)?;
-            let limit=first.checked_add(n).filter(|z|*z<=faces.len()&&n>0&&first==expected_first).ok_or("E_INTEGRITY: original UV chart face partition")?;
-            expected_first=limit;
-            let start=output_faces.len();let mut chart_sources=Vec::new();
-            let original_chart_faces=rows(chart,"sourceFaces")?;
-            if original_chart_faces.len()!=n{return Err("E_INTEGRITY: complete chart source face identities".into());}
-            for face in first..limit{
-                b.charge(64,c)?;
-                let label=face_labels[face].as_str().ok_or("E_TYPE: exact original native face role")?;
-                let row=faces[face].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: actual scoped triangle")?;
-                let indices=[vertex(&row[0],count)?,vertex(&row[1],count)?,vertex(&row[2],count)?];
-                if labels.as_ref().is_some_and(|labels|!labels.contains(label)){
-                    retained_faces.push([face,output_faces.len()]);
-                    output_faces.push(indices);output_labels.push(face_labels[face].clone());lineage.push(old_faces[face].clone());
-                    chart_sources.push(original_chart_faces[face-first].clone());
-                    if let Some(old)=face_materials{new_face_materials.push(old[face].clone());}
-                    continue;
-                }
-                seen.insert(label);
-                inserted=inserted.checked_add(1).filter(|n|*n<=maximum).ok_or("E_LIMIT: selected topology refinement exceeds actual owned extent")?;
-                b.reserve(8192)?;
-                let output=&mut result["components"][pi];let id=rows(output,"vertices")?.len();
-                let position=simplex_attribute::<3>(part,"vertices",indices)?;
-                let uv=simplex_attribute::<2>(part,"uv",indices)?;
-                let mut n=simplex_attribute::<3>(part,"normals",indices)?;
-                let norm=n[0].hypot(n[1]).hypot(n[2]);if !norm.is_finite()||norm<=0.{return Err("E_NUMERIC: selected refinement normal is unresolved".into());}
-                for x in &mut n{*x/=norm;}
-                push(output,"vertices",json!(position))?;push(output,"uv",json!(uv))?;push(output,"normals",json!(n))?;
-                push(output,"topologyVertices",json!(next_geometry))?;next_topology.push(json!(next_geometry));
-                push(output,"uvVertices",json!(next_uv))?;
-                next_geometry=next_geometry.checked_add(1).ok_or("E_LIMIT: local topology ids")?;
-                next_uv=next_uv.checked_add(1).ok_or("E_LIMIT: local UV ids")?;
-                let mut source_weights=BTreeMap::<u64,f64>::new();
-                for index in indices{
-                    for term in rows(part,"sourceVertexWeights")?.get(index).and_then(Value::as_array).ok_or("E_INTEGRITY: actual source vertex weights")?{
-                        b.charge(8,c)?;b.reserve(64)?;
-                        let pair=term.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: native source vertex weight row")?;
-                        let identity=pair[0].as_u64().ok_or("E_TYPE: native source vertex id")?;
-                        let value=pair[1].as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_TYPE: native source vertex weight")?;
-                        *source_weights.entry(identity).or_default()+=value/3.;
-                    }
-                }
-                push(output,"sourceVertexWeights",json!(source_weights.into_iter().collect::<Vec<_>>()))?;
-                if skin{
-                    let mut influence=BTreeMap::<u64,f64>::new();
-                    for i in indices{
-                        let ids=old_joints[i].as_array().ok_or("E_SHAPE: actual joint ids")?;
-                        let strengths=old_weights[i].as_array().filter(|v|v.len()==ids.len()).ok_or("E_SHAPE: aligned actual joint strengths")?;
-                        for (joint,weight) in ids.iter().zip(strengths){
-                            b.charge(8,c)?;b.reserve(64)?;
-                            let joint=joint.as_u64().ok_or("E_TYPE: scoped native joint id")?;
-                            let weight=weight.as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_TYPE: scoped joint influence")?;
-                            *influence.entry(joint).or_default()+=weight/3.;
-                        }
-                    }
-                    push(output,"joint_indices",json!(influence.keys().copied().collect::<Vec<_>>()))?;
-                    push(output,"weights",json!(influence.values().copied().collect::<Vec<_>>()))?;
-                }
-                let begin=output_faces.len();
-                output_faces.extend([[indices[0],indices[1],id],[indices[1],indices[2],id],[indices[2],indices[0],id]]);
-                for _ in 0..3{
-                    output_labels.push(face_labels[face].clone());lineage.push(old_faces[face].clone());
-                    chart_sources.push(original_chart_faces[face-first].clone());
-                    if let Some(old)=face_materials{new_face_materials.push(old[face].clone());}
-                }
-                edits.push(json!({"sourceFace":face,"faces":[begin,begin+1,begin+2],"insertedVertex":id}));
-            }
-            let mut updated=chart.clone();updated["firstFace"]=json!(start);updated["faceCount"]=json!(output_faces.len()-start);
-            updated["sourceFaces"]=Value::Array(chart_sources);
-            charts.push(updated);
-        }
-        if expected_first!=faces.len()||labels.as_ref().is_some_and(|requested|requested!=&seen)||edits.is_empty(){
-            return Err("E_SCOPE: exact selected source faces and chart coverage required".into());
-        }
-        let output=&mut result["components"][pi];
-        output["topologyFaces"]=json!(output_faces.iter().map(|f|(*f).map(|i|&next_topology[i])).collect::<Vec<_>>());
-        output["triangles"]=json!(output_faces);output["faceLabels"]=Value::Array(output_labels);
-        output["sourceFaces"]=Value::Array(lineage);output["uvCharts"]=Value::Array(charts);
-        if face_materials.is_some(){output["faceMaterials"]=Value::Array(new_face_materials);}
-        receipts.push(json!({"component":name,"operation":"interior-face-star-subdivision","edits":edits,
-            "retainedFaceIndicesBeforeAfter":retained_faces}));
-    }
-    if !scopes.is_empty()||inserted==0{return Err("E_SCOPE: no actual native faces selected for refinement".into());}
-    let updated=rows(&result,"components")?.iter().map(|component|json!({"id":component["id"],
-        "topologyVertices":component["topologyVertices"],"uvVertices":component["uvVertices"],
-        "sourceVertexWeights":component["sourceVertexWeights"],"sourceFaces":component["sourceFaces"],"charts":component["uvCharts"]})).collect::<Vec<_>>();
-    result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":updated});
-    Ok(json!({"asset":result,"changedVertices":0,"topologyChanges":receipts,"insertedVertices":inserted,
-        "untargetedState":"positions, vertex identities and unselected face incidence retained; selected component face order remapped",
-        "authority":"pinned-prior-native-surface"}))
-}
-
 pub(crate) fn verify_decoded_cut_attachments(cut:&Value,part:&Value,positions:&[Value],ids:&[Vec<usize>],weights:&[Vec<f64>],
     joints:&[Value],b:&mut Budget,c:&AtomicBool)->Result<()>{
     if cut["schema"]=="asterion.native-convex-solid-trim/1"{
@@ -436,7 +288,7 @@ pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     }
     if scope["mode"]=="refine"{
         if !request["proposal"].is_null(){return Err("E_SCOPE: local subdivision cannot import replacement geometry".into());}
-        return local_refinement(source,scope,b,c);
+        return interior_refinement::apply(source,scope,b,c);
     }
     if !scope["mode"].is_null()&&scope["mode"]!="geometry"{return Err("E_TYPE: exact scoped surface operation mode".into());}
     let domains=build(source,scope,b,c)?;
