@@ -763,7 +763,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
         "image"=>{
-            let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP|image::ImageFormat::Gif|image::ImageFormat::Bmp){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
+            let format=if bytes.starts_with(b"II\x2b\x00")||bytes.starts_with(b"MM\x00\x2b"){image::ImageFormat::Tiff}else{image::guess_format(&bytes)?};if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP|image::ImageFormat::Gif|image::ImageFormat::Bmp|image::ImageFormat::Tiff){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let maximum=usize::try_from(program["maximumPixels"].as_u64().unwrap_or(b.max_bytes/64))?;
             let conditioning=if let Some(value)=program.get("conditioningExtent"){
                 let values=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: explicit inference image extent")?;
@@ -772,6 +772,8 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             }else if format==image::ImageFormat::Gif{
                 let size=bytes.get(6..10).ok_or("E_TRUNCATED: GIF logical screen")?;
                 Some((u32::from(u16::from_le_bytes([size[0],size[1]])),u32::from(u16::from_le_bytes([size[2],size[3]]))))
+            }else if format==image::ImageFormat::Tiff{
+                let [w,h]=crate::owned_video::tiff_conditioning::dimensions(&mut crate::owned_video::SliceSource(&bytes),b,c)?;Some((w,h))
             }else if format==image::ImageFormat::Bmp{
                 let [w,h]=crate::owned_video::bmp_slice_dimensions(&bytes)?;Some((w,h))
             }else{None};
@@ -783,7 +785,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             // or bounded coefficient replay. WebP uses bounded VP8L entropy
             // history or rolling VP8 color/alpha reconstruction.
             if let Some((w,h))=conditioning{
-                if matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP|image::ImageFormat::Gif|image::ImageFormat::Bmp){
+                if matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP|image::ImageFormat::Gif|image::ImageFormat::Bmp|image::ImageFormat::Tiff){
                     let rgba_bytes=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: source conditioning RGBA extent")?;
                     let output_extent=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
                     let window=match program.get("conditioningWindowInput"){
@@ -805,7 +807,8 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                             else if format==image::ImageFormat::Jpeg{("jpeg","image/jpeg","bounded-jpeg-mcu-strips")}
                             else if format==image::ImageFormat::WebP{("webp","image/webp","bounded-webp-rolling-scanlines")}
                             else if format==image::ImageFormat::Gif{("gif","image/gif","bounded-gif-lzw-scanlines")}
-                            else{("bmp","image/bmp","bounded-bmp-native-rle-scanlines")};
+                            else if format==image::ImageFormat::Bmp{("bmp","image/bmp","bounded-bmp-native-rle-scanlines")}
+                            else{("tiff","image/tiff","bounded-tiff-strips-tiles")};
                         let(image,(width,height),selected,digest,profile_digest,png_color_digest)=crate::owned_video::image_color::condition_slice(&bytes,codec,maximum,window,[w,h],b,c)?;
                         let conversion=(||->Result<Vec<f32>>{
                             b.charge(output_extent,c)?;

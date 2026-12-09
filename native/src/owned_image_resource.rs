@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,image_color},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,decode_gif_projection,decode_gif_exact_tile,decode_bmp_managed_projection,decode_bmp_exact_tile,decode_tiff_projection,decode_tiff_exact_tile,image_color},operative::Budget,Result};
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
@@ -57,6 +57,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         (Some("jpeg"),Some("image/jpeg"))=>("jpeg","image/jpeg","authenticated-range-jpeg-mcu-strips"),
         (Some("webp"),Some("image/webp"))=>("webp","image/webp","authenticated-range-webp-rolling-scanlines"),
         (Some("gif"),Some("image/gif"))=>("gif","image/gif","authenticated-range-gif-lzw-scanlines"),
+        (Some("tiff"),Some("image/tiff"))=>("tiff","image/tiff","authenticated-range-tiff-strips-tiles"),
         (Some("bmp"),Some("image/bmp"|"image/x-ms-bmp"))=>("bmp",info["mime"].as_str().ok_or("E_TYPE: BMP MIME")?,"authenticated-range-bmp-native-rle-scanlines"),
         _=>return Err("E_UNSUPPORTED: bounded authenticated resource codec".into())
     };
@@ -128,7 +129,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 else if codec=="jpeg"{decode_jpeg_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
                 else if codec=="webp"{decode_webp_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
                 else if codec=="gif"{decode_gif_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
-                else{decode_bmp_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?};
+                else if codec=="bmp"{decode_bmp_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
+                else{decode_tiff_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?};
             let retained_bytes=pixels.checked_mul(8).ok_or("E_LIMIT: exact source tile allocation")?;
             let result=(||->Result<Value>{
                 if !tile.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: exact source tile digest mismatch".into());}
@@ -175,7 +177,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                         "originalResourcePreserved":true,"presentationOrientationApplied":true,
                         "conditioning":{"origin":origin,"extent":output,"validExtent":valid,
                             "padding":if source_window{"zero-conditioning-outside-canvas"}else{"replicated-edge-outside-canvas"},
-                            "implementation":match codec{"png"=>"authenticated-range-png-exact-tile","jpeg"=>"authenticated-range-jpeg-native-decoded-tile","webp"=>"authenticated-range-webp-native-decoded-tile","gif"=>"authenticated-range-gif-native-decoded-tile",_=>"authenticated-range-bmp-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
+                            "implementation":match codec{"png"=>"authenticated-range-png-exact-tile","jpeg"=>"authenticated-range-jpeg-native-decoded-tile","webp"=>"authenticated-range-webp-native-decoded-tile","gif"=>"authenticated-range-gif-native-decoded-tile","bmp"=>"authenticated-range-bmp-native-decoded-tile",_=>"authenticated-range-tiff-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
                             "fullOriginalCompressedProjectionRetained":false}}}))
             })();
             drop(tile);numeric.release(retained_bytes);return result;
@@ -185,7 +187,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
         else if codec=="webp"{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
         else if codec=="gif"{decode_gif_projection(&mut source,maximum,window,output,grid,&mut numeric,cancel)?}
-        else{decode_bmp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?};
+        else if codec=="bmp"{decode_bmp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
+        else{decode_tiff_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);

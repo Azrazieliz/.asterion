@@ -71,7 +71,7 @@ def resource_functions():
 
 def bounded_image_codec(mime):
     """One native-codec admission expression shared by direct and tiled producers."""
-    choices=(("image/png","png"),("image/jpeg","jpeg"),("image/webp","webp"),("image/gif","gif"),("image/bmp","bmp"),("image/x-ms-bmp","bmp"))
+    choices=(("image/png","png"),("image/jpeg","jpeg"),("image/webp","webp"),("image/gif","gif"),("image/bmp","bmp"),("image/x-ms-bmp","bmp"),("image/tiff","tiff"))
     result=require(compare("eq",mime,const(choices[-1][0])),const(choices[-1][1]),
                    "admitted-bounded-original-image-codec")
     for media_type,codec in reversed(choices[:-1]):

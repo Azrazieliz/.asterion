@@ -130,6 +130,7 @@ pub(crate) fn read_profile(source:&mut impl ImageByteSource,codec:&str,b:&mut Bu
         // authenticated scan; embedded ICC is not silently discarded.
         "gif"=>Ok(None),
         "bmp"=>super::bmp_conditioning::profile(source,b,c),
+        "tiff"=>super::tiff_conditioning::read_profile(source,b,c),
         _=>Err("E_TYPE: actual original ICC codec".into())};
     let retained=result.as_ref().ok().and_then(|v|v.as_ref()).map_or(0,|v|v.capacity())as u64;
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: original profile scratch")?);
@@ -341,6 +342,7 @@ pub(crate) fn condition_slice(raw:&[u8],codec:&str,maximum:usize,window:Option<[
             "webp"=>super::decode_webp_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
             "gif"=>super::decode_gif_projection(&mut source,maximum,window,output,None,b,c)?,
             "bmp"=>super::decode_bmp_managed_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
+            "tiff"=>super::decode_tiff_projection(&mut source,maximum,window,output,None,transform.as_ref(),true,b,c)?,
             _=>return Err("E_TYPE: actual original still-image codec".into())
         };
         Ok((image,extent,selected,digest,profile_digest,png_color.map(|v|v.digest())))
