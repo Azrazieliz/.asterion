@@ -114,12 +114,39 @@ fn encloses(row:&V3,expected:Point,tolerance:f64)->bool{
         r.defined&&low.defined&&high.defined&&r.low>=low.high&&r.high<=high.low
     })
 }
+// Reopened glTF weights use their actual independent clock, but the
+// hierarchical joint law is always evaluated on the original pose span.
+fn portable_range(knots:&[cap_corrective::PortableKnot],index:usize,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !u.defined||u.low<0.||u.high>1.{return Err("E_BINDING: actual portable parameter domain".into());}
+    let first=knots.partition_point(|k|k.parameter<u.low).saturating_sub(1);
+    let mut combined:Option<Range>=None;
+    for pair in knots[first..].windows(2){
+        b.charge(48,c)?;
+        let a=&pair[0];let z=&pair[1];
+        if a.parameter>u.high{break;}
+        let lo=a.parameter.max(u.low);let hi=z.parameter.min(u.high);
+        if lo>hi{continue;}
+        let start=*a.weights.get(index).ok_or("E_BINDING: actual portable coefficient width")?;
+        let end=*z.weights.get(index).ok_or("E_BINDING: actual portable coefficient width")?;
+        let parameter=if lo==hi&&lo==a.parameter{ZERO}else if lo==hi&&lo==z.parameter{ONE}else{
+            let r=Range::interval(lo,hi).sub(Range::exact(a.parameter))
+                .div(Range::exact(z.parameter).sub(Range::exact(a.parameter)));
+            if !r.defined{return Ok(r);}
+            Range::interval(r.low.max(0.),r.high.min(1.))
+        };
+        let actual=if parameter.low==0.&&parameter.high==0.{Range::exact(start)}else if parameter.low==1.&&parameter.high==1.{Range::exact(end)}
+            else{lerp(start,end,parameter)};
+        if !actual.defined{return Ok(actual);}
+        combined=Some(if let Some(prev)=combined{Range::interval(prev.low.min(actual.low),prev.high.max(actual.high))}else{actual});
+    }
+    combined.ok_or_else(||"E_BINDING: actual portable corrective interval omitted".into())
+}
 struct Path<'a>{
     joints:Vec<Local>,
     skin:Vec<Vec<(usize,f64)>>,
     rest:&'a [Point],
     corrective:Option<&'a cap_corrective::Field>,
-    portable:Option<(&'a [f64],&'a [f64],f64)>,
+    portable:Option<(&'a [cap_corrective::PortableKnot],f64)>,
 }
 impl Path<'_>{
     fn project(&self,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<V3>>>{
@@ -152,10 +179,10 @@ impl Path<'_>{
                 if !value.defined{return Ok(None);}
                 correction.push(value);
             }
-            if let Some((a,z,_))=self.portable{
-                if a.len()!=correction.len()||z.len()!=correction.len(){return Err("E_BINDING: actual portable corrective interval width".into());}
+            if let Some((knots,_))=self.portable{
                 for (i,native) in correction.iter_mut().enumerate(){
-                    let actual=lerp(a[i],z[i],u);
+                    let actual=portable_range(knots,i,u,b,c)?;
+                    if !actual.defined{return Ok(None);}
                     discrepancy.push(actual.sub(*native));*native=actual;
                 }
             }
@@ -179,7 +206,7 @@ impl Path<'_>{
                     }
                 }
             }
-            if let Some((_,_,limit))=self.portable{
+            if let Some((_,limit))=self.portable{
                 let squared=posed_difference.into_iter().fold(ZERO,|a,z|a.add(z.square()));
                 if !squared.defined{return Ok(None);}
                 let bound=sqrt_range(Range::interval(squared.low.max(0.),squared.high),b,c)?;
@@ -204,7 +231,7 @@ pub(super) fn observe_corrected(rig:&Value,first_joints:&[Value],last_joints:&[V
 /// proposed native values. Independently bound their complete posed error.
 pub(super) fn observe_portable_corrected(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
     indices:&[Value],weights:&[Value],faces:&[[usize;3]],base:&[[Point;3]],caps:&[usize],field:&cap_corrective::Field,
-    portable:(&[f64],&[f64],f64),limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    portable:(&[cap_corrective::PortableKnot],f64),limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),Some(field),Some(portable),limits,p,b,c)
 }
 pub(super) fn observe_surface(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
@@ -213,7 +240,7 @@ pub(super) fn observe_surface(rig:&Value,first_joints:&[Value],last_joints:&[Val
 }
 
 fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
-    indices:&[Value],weights:&[Value],faces:&[[usize;3]],cap:Option<(&[[Point;3]],&[usize])>,corrective:Option<&cap_corrective::Field>,portable:Option<(&[f64],&[f64],f64)>,limits:&Value,p:&Policy,
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],cap:Option<(&[[Point;3]],&[usize])>,corrective:Option<&cap_corrective::Field>,portable:Option<(&[cap_corrective::PortableKnot],f64)>,limits:&Value,p:&Policy,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let joints=array(&rig["joints"])?;
     let inverse=array(&rig["inverse_bind_matrices"])?;
@@ -229,6 +256,14 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
     b.reserve(u64::try_from(joints.len())?.checked_mul(768)
         .and_then(|n|n.checked_add(u64::try_from(rest.len()).ok()?.checked_mul(per_vertex)?))
         .ok_or("E_LIMIT: retained independent directed cap rig")?)?;
+    if let Some((knots,limit))=portable{
+        if !limit.is_finite()||limit<=0.||knots.len()<2||knots.first().is_none_or(|k|k.parameter!=0.)||
+            knots.last().is_none_or(|k|k.parameter!=1.)||
+            knots.windows(2).any(|p|p[0].parameter>=p[1].parameter||!p[0].parameter.is_finite())||
+            knots.iter().any(|k|corrective.is_none_or(|f|k.weights.len()!=f.drivers.len())||k.weights.iter().any(|w|!w.is_finite())){
+            return Err("E_BINDING: complete actual portable corrective subclock".into());
+        }
+    }
     let mut path=Path{joints:Vec::new(),skin:Vec::new(),rest,corrective,portable};
     path.joints.try_reserve_exact(joints.len())?;path.skin.try_reserve_exact(rest.len())?;
     for i in 0..joints.len(){
@@ -267,8 +302,14 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
             Ok(())
         })?;
     }
-    b.reserve(u64::try_from(depth+2)?.checked_mul(64).ok_or("E_LIMIT: directed cap cell frontier")?)?;
-    let mut stack=Vec::new();stack.try_reserve_exact(depth+2)?;stack.push((0.,1.,0usize));
+    let spans=portable.map_or(1,|(knots,_)|knots.len()-1);
+    if spans>maximum_cells{return Err("E_LIMIT: actual portable spans exceed independent cap cell grant".into());}
+    let capacity=spans.checked_add(depth+2).ok_or("E_LIMIT: directed cap cell frontier")?;
+    b.reserve(u64::try_from(capacity)?.checked_mul(64).ok_or("E_LIMIT: directed cap cell frontier")?)?;
+    let mut stack=Vec::new();stack.try_reserve_exact(capacity)?;
+    if let Some((knots,_))=portable{
+        for pair in knots.windows(2).rev(){stack.push((pair[0].parameter,pair[1].parameter,0usize));}
+    }else{stack.push((0.,1.,0usize));}
     let mut tested=0usize;let mut leaves=0usize;let mut narrow_remaining=maximum_pair_cells;
     while let Some((lo,hi,level))=stack.pop(){
         b.charge(128,c)?;tested+=1;
@@ -293,7 +334,8 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
         "actualQuadraticCorrectiveFieldBound":portable.is_none()&&corrective.is_some_and(|f|f.degree()<=2&&!f.rotational()),
         "actualPolynomialCorrectiveFieldBound":portable.is_none()&&corrective.is_some_and(|f|!f.rotational()),
         "actualRotationalCorrectiveFieldBound":portable.is_none()&&corrective.is_some_and(|f|f.rotational()),
-        "portablePosedDifferenceBoundMeters":portable.map(|(_,_,limit)|limit),
+        "portablePosedDifferenceBoundMeters":portable.map(|(_,limit)|limit),
+        "actualPortableMorphSpans":portable.map(|(knots,_)|knots.len()-1),
         "actualCorrectiveMaximumDegree":corrective.map(|f|f.degree()),
         "actualSweptShellPairUniverse":pairs,"actualSweptNarrowPhaseCells":maximum_pair_cells-narrow_remaining,
         "broadPhase":"whole-shell-directed-axis-sweep-over-time-cell","pairGrantScope":"remaining-overlap-candidates-per-cell",
@@ -305,6 +347,19 @@ fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Poi
 #[cfg(test)]
 mod qualification_source{
     use super::*;
+    #[test]
+    fn actual_piecewise_morph_range_preserves_knot_extrema_and_partial_span_clock(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let knots=vec![cap_corrective::PortableKnot{parameter:0.,weights:vec![0.]},
+            cap_corrective::PortableKnot{parameter:0.25,weights:vec![1.]},
+            cap_corrective::PortableKnot{parameter:1.,weights:vec![-1.]}];
+        let value=portable_range(&knots,0,Range::exact(0.25),&mut b,&c).unwrap();
+        assert_eq!((value.low,value.high),(1.,1.));
+        let span=portable_range(&knots,0,Range::interval(0.125,0.625),&mut b,&c).unwrap();
+        assert!(span.low<=0.&&span.high>=1.);
+        let mid=portable_range(&knots,0,Range::exact(0.625),&mut b,&c).unwrap();
+        assert!(mid.low<=0.&&mid.high>=0.&&mid.low>=-1e-12&&mid.high<=1e-12);
+    }
     #[test]
     fn directed_decoded_parent_child_arcs_rebind_actual_endpoints_and_sweep_the_shell(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);

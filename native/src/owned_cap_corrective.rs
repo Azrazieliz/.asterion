@@ -91,9 +91,10 @@ pub(crate) fn drivers(config:&Value,joints:&[Value],b:&mut Budget,c:&AtomicBool)
     let portable=config.get("rotationalPlayback");
     if rotational{
         let policy=portable.ok_or("E_SCOPE: rotation-dependent field needs a signed conventional posed-error grant")?;
-        if policy.as_object().is_none_or(|v|v.len()!=2)||policy["schema"]!="asterion.native-rotation-corrective-linear-playback/1"||number(&policy["maximumPosedDifferenceMeters"])?<=0.{
+        if policy.as_object().is_none_or(|v|v.len()!=2+(if v.contains_key("adaptiveKnots"){1}else{0}))||policy["schema"]!="asterion.native-rotation-corrective-linear-playback/1"||number(&policy["maximumPosedDifferenceMeters"])?<=0.{
             return Err("E_SCOPE: signed rotation corrective playback policy".into());
         }
+        AdaptivePolicy::read(policy)?;
     }else if portable.is_some(){return Err("E_SCOPE: rotation playback policy without rotation-dependent basis".into());}
     Ok(terms)
 }
@@ -405,6 +406,156 @@ fn duration(a:f64,z:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
     let dt=z-a;
     if dt<=0.||!same(&[1.,-1.,-1.],&[z,a,dt],b,c)?{return Err("E_CLOCK: exact corrective segment duration".into());}Ok(dt)
 }
+/// Adaptive conventional keys are additional morph controls, never additional
+/// joint samples. The original source pose clock and shortest-arc joint
+/// interpolation remain unchanged, including the sign of quaternion lifts.
+#[derive(Clone,Copy)]
+struct AdaptivePolicy{depth:usize,keys:usize,coefficient_error:f64}
+impl AdaptivePolicy{
+    fn read(policy:&Value)->Result<Option<Self>>{
+        let Some(row)=policy.get("adaptiveKnots") else{return Ok(None);};
+        let depth=count(&row["maximumSubdivisionDepth"])?;
+        let keys=count(&row["maximumKnots"])?;
+        let coefficient_error=number(&row["maximumAbsoluteCoefficientDifference"])?;
+        if row.as_object().is_none_or(|v|v.len()!=4)||row["schema"]!="asterion.native-adaptive-corrective-morph-clock/1"||
+            !(1..=20).contains(&depth)||!(2..=65536).contains(&keys)||coefficient_error<=0.{
+            return Err("E_SCOPE: bounded signed adaptive corrective clock grant".into());
+        }
+        Ok(Some(Self{depth,keys,coefficient_error}))
+    }
+}
+#[derive(Clone)]
+pub(crate) struct PortableKnot{pub parameter:f64,pub weights:Vec<f64>}
+struct CoefficientArc<'a>{
+    first:&'a [Value],last:&'a [Value],basis:&'a [Term],
+    rotations:Vec<super::cap_direct::RotationArc>,
+}
+impl<'a> CoefficientArc<'a>{
+    fn read(first:&'a [Value],last:&'a [Value],basis:&'a [Term],b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if first.len()!=last.len(){return Err("E_BINDING: adaptive corrective joint extent".into());}
+        b.reserve(u64::try_from(first.len())?.checked_mul(1024).ok_or("E_LIMIT: adaptive rotation arc bank")?)?;
+        let rotations=first.iter().zip(last).map(|(a,z)|super::cap_direct::RotationArc::read(a,z,b,c)).collect::<Result<Vec<_>>>()?;
+        Ok(Self{first,last,basis,rotations})
+    }
+    fn range(&self,term:&Term,u:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        term.range_with_rotation(|i,scaling|{
+            let field=if scaling{"scale"}else{"translation"};
+            Ok((vec3(&self.first.get(i).ok_or("E_BINDING: adaptive corrective joint")?[field])?,
+                vec3(&self.last.get(i).ok_or("E_BINDING: adaptive corrective joint")?[field])?))
+        },|i,row,column,b,c|{
+            Ok(self.rotations.get(i).ok_or("E_BINDING: adaptive corrective rotation")?.matrix(u,b,c)?[row][column])
+        },u,b,c)
+    }
+    fn key(&self,u:f64,b:&mut Budget,c:&AtomicBool)->Result<PortableKnot>{
+        b.reserve(u64::try_from(self.basis.len())?.checked_mul(16).and_then(|v|v.checked_add(64)).ok_or("E_LIMIT: adaptive corrective coefficients")?)?;
+        let mut weights=Vec::new();weights.try_reserve_exact(self.basis.len())?;
+        for term in self.basis{
+            b.charge(32,c)?;
+            let w=if u==0.{term.weight(self.first,b,c)?}else if u==1.{term.weight(self.last,b,c)?}else{
+                let v=self.range(term,Range::exact(u),b,c)?;
+                if !v.defined{return Err("E_UNIDENTIFIED: adaptive corrective key outside signed driver domain".into());}
+                centre(v)
+            };
+            let value=f64::from(w as f32);
+            if !value.is_finite(){return Err("E_NUMERIC: finite conventional adaptive corrective key".into());}
+            weights.push(value);
+        }
+        Ok(PortableKnot{parameter:u,weights})
+    }
+    fn covers(&self,a:&PortableKnot,z:&PortableKnot,policy:AdaptivePolicy,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        // This is a conservative coefficient-domain guide, not acceptance
+        // of a posed surface. Its interval contains every linear value
+        // on this candidate knot span, irrespective of the selected time.
+        for (i,term) in self.basis.iter().enumerate(){
+            let native=self.range(term,Range::interval(a.parameter,z.parameter),b,c)?;
+            let actual=Range::interval(a.weights[i].min(z.weights[i]),a.weights[i].max(z.weights[i]));
+            let error=actual.sub(native);
+            if !error.defined||error.low < -policy.coefficient_error||error.high>policy.coefficient_error{return Ok(false);}
+        }
+        Ok(true)
+    }
+}
+fn key_time(start:f64,width:f64,u:f64,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let time=exact32(start+width*u)?;
+    if !same(&[1.,width,-1.],&[start,u,time],b,c)?{return Err("E_UNIDENTIFIED: no exact binary32 conventional knot on source clock".into());}
+    Ok(time)
+}
+fn adaptive_span(arc:&CoefficientArc<'_>,a:PortableKnot,z:PortableKnot,start:f64,width:f64,policy:AdaptivePolicy,level:usize,
+    times:&mut Vec<f64>,weights:&mut Vec<Vec<f64>>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    b.charge(64,c)?;
+    if arc.covers(&a,&z,policy,b,c)?{
+        if times.len()>=policy.keys{return Err("E_LIMIT: adaptive corrective knot grant exhausted".into());}
+        let time=key_time(start,width,z.parameter,b,c)?;
+        if times.last().is_some_and(|t|*t>=time){return Err("E_CLOCK: adaptive corrective keys lose original ordering".into());}
+        b.reserve(u64::try_from(z.weights.len())?.checked_mul(32).and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: retained adaptive key")?)?;
+        times.push(time);weights.push(z.weights);return Ok(());
+    }
+    if level>=policy.depth{return Err("E_UNIDENTIFIED: adaptive corrective coefficient enclosure exceeds signed grant".into());}
+    let u=(a.parameter+z.parameter)*0.5;
+    key_time(start,width,u,b,c)?;
+    let middle=arc.key(u,b,c)?;
+    adaptive_span(arc,a,middle.clone(),start,width,policy,level+1,times,weights,b,c)?;
+    adaptive_span(arc,middle,z,start,width,policy,level+1,times,weights,b,c)
+}
+fn adaptive_bank(basis:&[Term],poses:&[Value],source:&[f64],policy:AdaptivePolicy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Vec<f64>>)>{
+    if poses.len()>policy.keys||poses.len()!=source.len(){return Err("E_LIMIT: original pose keys exceed adaptive clock grant".into());}
+    let mut times=vec![source[0]];
+    let mut weights=vec![basis.iter().map(|term|Ok(f64::from(term.weight(arr(&poses[0]["joints"])?,b,c)? as f32))).collect::<Result<Vec<_>>>()?];
+    for i in 0..source.len()-1{
+        let arc=CoefficientArc::read(arr(&poses[i]["joints"])?,arr(&poses[i+1]["joints"])?,basis,b,c)?;
+        let width=duration(source[i],source[i+1],b,c)?;
+        let a=arc.key(0.,b,c)?;let z=arc.key(1.,b,c)?;
+        if weights.last()!=Some(&a.weights){return Err("E_BINDING: adaptive corrective original pose continuity".into());}
+        adaptive_span(&arc,a,z,source[i],width,policy,0,&mut times,&mut weights,b,c)?;
+    }
+    Ok((times,weights))
+}
+fn reopened_rotation_bank(morph:&Value,basis:&[Term],poses:&[Value],source:&[f64],policy:Option<AdaptivePolicy>,
+    b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<f64>>,Vec<Vec<PortableKnot>>)>{
+    let samples=arr(&morph["samples"])?;let times=arr(&morph["times"])?;
+    if samples.len()!=times.len()||times.len()<source.len()||
+        policy.map_or(times.len()!=source.len(),|p|times.len()>p.keys){
+        return Err("E_EXPORT: bounded actual decoded corrective knot extent".into());
+    }
+    b.reserve(u64::try_from(times.len())?.checked_mul(u64::try_from(basis.len())?*64+128).ok_or("E_LIMIT: decoded adaptive coefficient bank")?)?;
+    let mut keys=Vec::new();let mut spans=Vec::new();let mut cursor=0usize;
+    for i in 0..source.len()-1{
+        let start=source[i];let end=source[i+1];let width=duration(start,end,b,c)?;
+        let arc=CoefficientArc::read(arr(&poses[i]["joints"])?,arr(&poses[i+1]["joints"])?,basis,b,c)?;
+        let mut span:Vec<PortableKnot>=Vec::new();
+        loop{
+            b.charge(64,c)?;
+            let time=exact32(number(times.get(cursor).ok_or("E_EXPORT: missing original corrective pose key")?)?)?;
+            let u=(time-start)/width;
+            if !(0. ..=1.).contains(&u)||!same(&[1.,width,-1.],&[start,u,time],b,c)?||
+                span.last().is_some_and(|k|k.parameter>=u)||span.is_empty()&&u!=0.||
+                policy.is_some_and(|p|{let grid=u*(1u64<<p.depth) as f64;grid.fract()!=0.})||
+                policy.is_none()&&u!=0.&&u!=1.{
+                return Err("E_EXPORT: actual decoded corrective knot does not rebind the signed original clock".into());
+            }
+            let expected=arc.key(u,b,c)?;
+            let row=arr(&samples[cursor])?;
+            if row.len()!=basis.len(){return Err("E_EXPORT: actual decoded corrective knot width".into());}
+            let actual=row.iter().map(number).collect::<Result<Vec<_>>>()?;
+            if actual!=expected.weights{return Err("E_EXPORT: changed decoded rotation corrective key".into());}
+            let knot=PortableKnot{parameter:u,weights:actual};
+            if let (Some(p),Some(previous))=(policy,span.last()){
+                if !arc.covers(previous,&knot,p,b,c)?{
+                    return Err("E_EXPORT: decoded adaptive knot span lacks the signed coefficient enclosure".into());
+                }
+            }
+            if u==0.{keys.push(knot.weights.clone());}
+            span.push(knot);
+            if time==end{break;}
+            cursor+=1;
+        }
+        if span.len()<2{return Err("E_EXPORT: empty actual decoded corrective span".into());}
+        spans.push(span);
+    }
+    if cursor+1!=times.len(){return Err("E_EXPORT: extra actual corrective keys outside original pose clock".into());}
+    keys.push(spans.last().and_then(|s|s.last()).ok_or("E_EXPORT: last corrective pose key")?.weights.clone());
+    Ok((keys,spans))
+}
 fn partial_products(x:[f64;3],b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
     Ok([multiply(x[1],x[2],b,c)?,multiply(x[0],x[2],b,c)?,multiply(x[0],x[1],b,c)?])
 }
@@ -443,7 +594,12 @@ pub(crate) fn timeline(config:&Value,component:&Value,joints:&[Value],poses:&[Va
             let local=arr(&pose["joints"])?;
             keys.push(basis.iter().map(|d|Ok(f64::from(d.weight(local,b,c)? as f32))).collect::<Result<Vec<_>>>()?);
         }
-        channels.push(json!({"target":{"kind":"component","id":component},"path":"weights","interpolation":"LINEAR","samples":keys}));
+        let mut channel=json!({"target":{"kind":"component","id":component},"path":"weights","interpolation":"LINEAR","samples":keys});
+        if let Some(policy)=AdaptivePolicy::read(&config["rotationalPlayback"])?{
+            let (clock,weights)=adaptive_bank(&basis,poses,&times,policy,b,c)?;
+            channel["times"]=json!(clock);channel["samples"]=json!(weights);
+        }
+        channels.push(channel);
         return Ok(json!({"schema":"asterion.native-cap-corrective-playback/1","units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
             "times":config["playbackTimes"],"duration":arr(&config["playbackTimes"])?.last().ok_or("E_CLOCK: actual corrective duration")?,
             "channels":channels,"sourcePins":poses.iter().map(|p|&p["id"]).collect::<Vec<_>>()}));
@@ -467,7 +623,7 @@ pub(crate) fn timeline(config:&Value,component:&Value,joints:&[Value],poses:&[Va
 
 /// Bind actual reopened animation accessors directly to the original pose
 /// controls and the exact polynomial. No encoder-side pass flag is used.
-pub(crate) struct Playback{pub key_weights:Vec<Vec<f64>>,pub maximum_posed_difference:f64}
+pub(crate) struct Playback{pub key_weights:Vec<Vec<f64>>,pub spans:Vec<Vec<PortableKnot>>,pub maximum_posed_difference:f64}
 pub(crate) fn observe_timeline(config:&Value,decoded:&Value,component:usize,joints:&[Value],poses:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Playback>>{
     let times=clock(config,poses.len(),b,c)?;let basis=drivers(config,joints,b,c)?;
     let animations=arr(&decoded["animations"])?;
@@ -490,15 +646,15 @@ pub(crate) fn observe_timeline(config:&Value,decoded:&Value,component:usize,join
         b.charge(128,c)?;
         let target=count(&channel["target"]["node"])?;let path=channel["target"]["path"].as_str().ok_or("E_EXPORT: actual corrective playback path")?;
         let actual_times=arr(&channel["times"])?;
-        if actual_times.len()!=times.len()||!seen.insert((target,path)){
+        if !seen.insert((target,path)){
             return Err("E_EXPORT: corrective playback clock extent or duplicate channel".into());
         }
-        let mut clock_matches=true;
+        if target==mesh_node&&path=="weights"{morph=Some(channel);continue;}
+        let mut clock_matches=actual_times.len()==times.len();
         for (a,z) in actual_times.iter().zip(&times){b.charge(8,c)?;clock_matches &= number(a)?==*z;}
         if !clock_matches{
             return Err("E_EXPORT: corrective playback clock or unique channel ownership changed".into());
         }
-        if target==mesh_node&&path=="weights"{morph=Some(channel);continue;}
         b.charge(u64::try_from(ids.len())?,c)?;
         let j=ids.iter().position(|v|v.as_u64()==Some(target as u64)).ok_or("E_EXPORT: foreign corrective playback target")?;
         let width=match path{"translation"|"scale"=>3,"rotation"=>4,_=>return Err("E_EXPORT: foreign corrective joint property".into())};
@@ -513,26 +669,20 @@ pub(crate) fn observe_timeline(config:&Value,decoded:&Value,component:usize,join
     let morph=morph.ok_or("E_EXPORT: actual corrective morph playback missing")?;
     let samples=arr(&morph["samples"])?;
     if basis.iter().any(Term::rotational){
-        if morph["interpolation"]!="LINEAR"||count(&morph["sampleWidth"])?!=basis.len()||samples.len()!=poses.len(){
+        if morph["interpolation"]!="LINEAR"||count(&morph["sampleWidth"])?!=basis.len(){
             return Err("E_EXPORT: actual rotation corrective weight accessor extent".into());
         }
-        b.reserve(u64::try_from(poses.len())?.checked_mul(u64::try_from(basis.len())?*16+64).ok_or("E_LIMIT: decoded rotation corrective key bank")?)?;
-        let mut key_weights=Vec::new();
-        for (pose,row) in poses.iter().zip(samples){
-            let row=arr(row)?;if row.len()!=basis.len(){return Err("E_EXPORT: rotation corrective key width".into());}
-            let local=arr(&pose["joints"])?;
-            let mut actual=Vec::new();
-            for (term,value) in basis.iter().zip(row){
-                b.charge(64,c)?;
-                let value=number(value)?;
-                if value!=f64::from(term.weight(local,b,c)? as f32){return Err("E_EXPORT: changed decoded rotation corrective key".into());}
-                actual.push(value);
-            }
-            key_weights.push(actual);
-        }
-        // Key agreement alone is not continuous acceptance. The caller must
-        // independently check native and actual decoded posed surfaces.
-        return Ok(Some(Playback{key_weights,maximum_posed_difference:number(&config["rotationalPlayback"]["maximumPosedDifferenceMeters"])?}));
+        let adaptive=AdaptivePolicy::read(&config["rotationalPlayback"])?;
+        let (key_weights,spans)=reopened_rotation_bank(morph,&basis,poses,&times,adaptive,b,c)?;
+        // Actual keys and continuous coefficient spans are only candidates:
+        // independently re-evaluate every complete posed surface interval.
+        return Ok(Some(Playback{key_weights,spans,maximum_posed_difference:number(&config["rotationalPlayback"]["maximumPosedDifferenceMeters"])?}));
+    }
+    let morph_times=arr(&morph["times"])?;
+    if morph_times.len()!=times.len(){return Err("E_EXPORT: actual polynomial corrective clock extent".into());}
+    for (actual,expected) in morph_times.iter().zip(&times){
+        b.charge(8,c)?;
+        if number(actual)?!=*expected{return Err("E_EXPORT: actual polynomial corrective clock changed".into());}
     }
     if morph["interpolation"]!="CUBICSPLINE"||count(&morph["sampleWidth"])?!=basis.len()||samples.len()!=poses.len()*3{
         return Err("E_EXPORT: actual cubic corrective weight accessor extent".into());
@@ -601,6 +751,36 @@ mod fixtures{
         assert!(observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).unwrap().is_some());
         decoded["animations"][0]["channels"][3]["samples"][0][0]=json!(0.0);
         assert!(observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).is_err());
+    }
+    #[test]
+    fn adaptive_rotation_morph_clock_keeps_original_joint_keys_and_rejects_tampered_interior(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let joint=|q:[f64;4]|json!({"id":"root","translation":[0.,0.,0.],"rotation":q,"scale":[1.,1.,1.]});
+        let joints=vec![joint([0.,0.,0.,1.])];let h=f64::from(std::f32::consts::FRAC_1_SQRT_2);
+        let mut config=json!({"quadraticDrivers":[{"joint":"root","jointIndex":0,"axis":1,"column":0,"property":"rotationMatrix",
+            "scaleRatio":1.,"maximumAbsoluteNormalizedDisplacement":1.5}],"basisTerms":[[0]],
+            "rotationalPlayback":{"schema":"asterion.native-rotation-corrective-linear-playback/1","maximumPosedDifferenceMeters":0.1,
+                "adaptiveKnots":{"schema":"asterion.native-adaptive-corrective-morph-clock/1","maximumSubdivisionDepth":12,
+                    "maximumKnots":4096,"maximumAbsoluteCoefficientDifference":0.125}},
+            "playbackTimes":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1}]});
+        let poses=vec![json!({"id":"first","joints":[joint([0.,0.,0.,1.])]}),json!({"id":"last","joints":[joint([0.,0.,h,h])]})];
+        let native=timeline(&config,&json!("part"),&joints,&poses,&mut b,&c).unwrap();
+        let channels=arr(&native["channels"]).unwrap().iter().map(|row|{
+            let morph=row["path"]=="weights";
+            json!({"target":{"node":if morph{0}else{1},"path":row["path"]},
+                "times":if morph{row["times"].clone()}else{json!([0.,1.])},
+                "interpolation":row["interpolation"],"sampleWidth":if morph{1}else if row["path"]=="rotation"{4}else{3},"samples":row["samples"]})
+        }).collect::<Vec<_>>();
+        let mut decoded=json!({"animations":[{"channels":channels}],"skins":[{"joints":[1]}],
+            "nodes":[{"index":0,"mesh":0},{"index":1}],"document":{"nodes":[{},{}]}});
+        let proof=observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).unwrap().unwrap();
+        assert_eq!(proof.key_weights.len(),2);
+        assert!(proof.spans[0].len()>2);
+        assert_eq!(decoded["animations"][0]["channels"][2]["times"],json!([0.,1.]));
+        decoded["animations"][0]["channels"][3]["samples"][1][0]=json!(-1.);
+        assert!(observe_timeline(&config,&decoded,0,&joints,&poses,&mut b,&c).is_err());
+        config["rotationalPlayback"]["adaptiveKnots"]["maximumKnots"]=json!(2);
+        assert!(timeline(&config,&json!("part"),&joints,&poses,&mut b,&c).is_err());
     }
     #[test]
     fn actual_nonlinear_capture_fit_has_independent_rank_and_rejects_flat_driver(){

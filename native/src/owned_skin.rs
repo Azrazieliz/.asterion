@@ -316,7 +316,7 @@ pub(crate) fn observe_decoded_cap_poses_with_playback(component:&Value,rig:&Valu
         if corrective.is_some()&&policy["continuousCapPoseChecks"]["schema"]!="asterion.native-decoded-cap-directed-trs-path-proof/1"{
             return Err("E_EVIDENCE: actual corrective cap requires directed continuous reopened path".into());
         }
-        if playback.is_some_and(|p|p.key_weights.len()!=poses.len()||!p.maximum_posed_difference.is_finite()||p.maximum_posed_difference<=0.)
+        if playback.is_some_and(|p|p.key_weights.len()!=poses.len()||p.spans.len()!=poses.len().saturating_sub(1)||!p.maximum_posed_difference.is_finite()||p.maximum_posed_difference<=0.)
             ||playback.is_some()&&!corrective.as_ref().is_some_and(|f|f.rotational()){
             return Err("E_BINDING: complete decoded rotation corrective key bank and signed error domain".into());
         }
@@ -430,7 +430,7 @@ pub(crate) fn observe_decoded_cap_poses_with_playback(component:&Value,rig:&Valu
                         if let Some(field)=&corrective{
                             if let Some(playback)=playback{
                                 cap_direct::observe_portable_corrected(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
-                                    &source_faces,&cap_faces,field,(&playback.key_weights[ordinal-1],&playback.key_weights[ordinal],playback.maximum_posed_difference),config,&p,b,c)?
+                                    &source_faces,&cap_faces,field,(&playback.spans[ordinal-1],playback.maximum_posed_difference),config,&p,b,c)?
                             }else{
                                 cap_direct::observe_corrected(rig,local_a,local_z,&mesh.positions,first,&positions,indices,weights,&mesh.faces,
                                     &source_faces,&cap_faces,field,config,&p,b,c)?
