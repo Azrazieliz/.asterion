@@ -5,19 +5,20 @@ from dataclasses import replace
 from fractions import Fraction
 import math
 import re
-import struct
+from pathlib import Path
 
 from .character_reconstruction_native import METRIC_FROZEN_OPERATION,METRIC_FROZEN_SCHEMA,METRIC_SCENE_OPERATION
 from .conformance import NativeIndependentInstrument,rational,reserved
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
 from .wp04_continuous_observation import _project,fail
-from .wp04_k01_measured_reuse import EXECUTION_SCOPE,PINS
+from .wp04_k01_measured_reuse import PINS
 
 SCHEMA="asterion.wp04.g02-retained-geometry-and-garment/1"
 OUTPUT="wp04-g02-retained-geometry-and-garment"
 METRICS={v:"G02/K01/ordinary-retained-geometry-and-garment/"+v for v in ("isolated_equipment","correspondence","provenance")}
-ROLES={"character","geometry","animation","original"}
+ROLES={"character","geometry","animation","original","conformance"}
+EXECUTION_SCOPE="asterion.wp04.g02-retained-k01-clean-signed-consumers/1"
 ELEMENT="character.element.measured"
 
 
@@ -45,10 +46,10 @@ def _invocation(role,name,operation,inputs,artifacts=()):
 def _recipe(binding):
     keys={"sources","attachments","configs","character","observer"}
     if not isinstance(binding,dict) or set(binding)!=keys:
-        fail("G02 paired frozen body and retained garment require four exact signed ordinary file roles")
+        fail("G02 paired frozen body and retained garment require exact signed ordinary file roles")
     sources,config,char,policy=(binding[k] for k in ("sources","configs","character","observer"))
     if not isinstance(sources,dict) or set(sources)!=ROLES:
-        fail("Only Character, two untrained ordinary recipients and a withheld original file belong in this cohort")
+        fail("Only Character, two ordinary recipients, independent conformance and withheld originals belong in this cohort")
     for name,pin in sources.items():
         extra={"operation","mechanism","lease","card"} if name in ("geometry","animation") else set()
         if (not isinstance(pin,dict) or set(pin)!=set(PINS)|extra or not isinstance(pin["namespace"],str) or not pin["namespace"]
@@ -58,7 +59,7 @@ def _recipe(binding):
                 "produce/from-character/" if name=="geometry" else "produce/spatial/") or
                 not _own(pin["mechanism"],pin) or not isinstance(pin["lease"],str) or not pin["lease"]):
             fail("A generic or substituted operation cannot stand in for ordinary spatial K01 reuse")
-    if len({row["namespace"] for row in sources.values()})!=4 or sources["geometry"]["lease"]==sources["animation"]["lease"]:
+    if len({row["namespace"] for row in sources.values()})!=len(ROLES) or sources["geometry"]["lease"]==sources["animation"]["lease"]:
         fail("The two consumers must hold distinct leases to the separate sovereign Character")
     owner=sources["character"]
     if (not isinstance(char,dict) or set(char)!={"profileObject","element","component","frozenDigest","riggedDigest","constructionMediaSha256"}
@@ -92,6 +93,12 @@ def _recipe(binding):
                 or not isinstance(clip["policy"],dict) or clip["policy"].get("activeLease")!=pin["lease"]
                 or not isinstance(clip["policy"].get("bindings"),dict) or not {METRIC_FROZEN_OPERATION,METRIC_SCENE_OPERATION,ELEMENT}<=set(clip["policy"]["bindings"])):
             fail("Actual owner-approved signed offers for frozen, rigged and measured element must be clipped before production")
+        for name in (METRIC_FROZEN_OPERATION,METRIC_SCENE_OPERATION,ELEMENT):
+            admitted=clip["policy"]["bindings"][name]
+            if (not isinstance(admitted,dict) or admitted.get("evaluatorNamespace")!=sources["conformance"]["namespace"]
+                    or not isinstance(admitted.get("witness"),dict) or
+                    admitted["witness"].get("evaluator_revision")!=sources["conformance"]["revision"]):
+                fail("Actual suitable frozen/rigged/element compatibility must have the separately signed admitted conformance source")
         attach="clip-"+role
         steps.append({"id":attach,"file":role,"kind":"request","request":clip})
         prepare="prepare-"+role
@@ -153,8 +160,33 @@ def _recipe(binding):
         "outputObservations":{"candidate":readers}}
 
 
-def _f32(v):
-    return struct.unpack("<f",struct.pack("<f",v))[0]
+def admit_retained_character_reuse(experiment,fixed):
+    """Permit the readonly witness required for exact signed invocation, never withheld originals or training."""
+    if set(experiment.files)!=ROLES or set(fixed)!=ROLES or experiment.primary!="character":
+        fail("G02 signed read-only conformance and raw withheld captures require separate exact roles")
+    profiles={"character":"K01","geometry":"E03","animation":"E04"}
+    if len(set(experiment.paths.values()))!=len(ROLES):
+        fail("An original/conformance file cannot alias the production or canonical Character path")
+    consumers={"geometry","animation"}
+    mounts={(experiment.paths[role],experiment.revisions[role]) for role in ("character","conformance")}
+    for role,file in experiment.files.items():
+        opening=experiment.options[role]
+        experiment.budget.charge(work=len(opening)+len(file.allowed_effects))
+        dependencies=opening.get("dependencies",[])
+        if ((role in profiles and file.profile!=profiles[role]) or file.profile=="E09"
+                or file.allowed_effects!=({"clipAttach"} if role in consumers else set()) or file.operation_capabilities
+                or any(opening.get(k) for k in ("edit","construct","publication","taskRuntime","signingKeyFile","inspectUntrusted"))
+                or not isinstance(dependencies,list)):
+            fail("G02 actual normal recipient cannot train or mutate a signed retained Character scope")
+        if role not in consumers:
+            if dependencies:fail("G02 source, conformance and withheld archives must open with distinct standalone media authority")
+            continue
+        if (len(dependencies)!=2 or any(not isinstance(dep,dict) or set(dep)!={"path","revision"}
+                                       for dep in dependencies) or
+                {(Path(dep["path"]).resolve(),dep["revision"]) for dep in dependencies}!=mounts):
+            fail("G02 ordinary recipients mount only exact K01 and its readonly conformance, never withheld originals or E09")
+    return {"schema":EXECUTION_SCOPE,"actualMountedDependencyRoles":sorted(consumers),
+        "actualReadonlyConformanceRevision":experiment.revisions["conformance"]}
 
 
 def _oriented(row):
@@ -218,6 +250,7 @@ def observe_retained_character(native,records,binding,budget):
     before=native["receiversBefore"]
     if (set(before)!=ROLES or before!=native["receiversAfter"] or
             native["executionScope"]["schema"]!=EXECUTION_SCOPE or native["executionScope"]["actualMountedDependencyRoles"]!=["animation","geometry"]
+            or native["executionScope"]["actualReadonlyConformanceRevision"]!=sources["conformance"]["revision"]
             or any(before[role].get("authority")!="authorized-for-observation" or before[role].get("materialized") is not True
                 or any(before[role].get(k)!=src[k] for k in PINS) for role,src in sources.items())):
         fail("G02 physical clean E03/E04 sessions or signed Character independently held-out ownership changed")
