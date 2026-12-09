@@ -4101,3 +4101,15 @@ Exact opposite-side tests reject overlapping faces even where their
 indices share a reversed edge; complete incidence excludes a third
 nontransmitting or transmitting facet alike. Future negative source
 preserves both independently authored overlapping layers.
+
+### Sew exact rational Character charts without equating rounded corners
+
+A stitched Character edge now checks the actual canonical rational
+endpoints. A binary64 source joins a rational endpoint only when the
+directed projection proves exact equality; rounded collisions never
+establish incidence. The assembled surface preserves exact coordinates
+and independently encloses global triangle separation and orientation
+before publication. Ordinary GLB abstains for a nonzero rational
+projection error until it has a separate binary32 proof. Future source
+compares a true shared one-third endpoint against the same displayed
+binary64 coordinate from a distinct original.

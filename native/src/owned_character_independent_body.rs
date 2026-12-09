@@ -825,9 +825,7 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
         let maximum_rational_error=membership["bareCounterpart"].get("maximumExactPlanarProjectionErrorMetres").map(positive).transpose()?.unwrap_or(0.);
         let pieces=pieces(regions,bare,frame,&s,maximum_rational_error,b,c)?;
         let has_rational=pieces.iter().any(|piece|piece.rational_refinement.is_some());
-        let mut stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else if has_rational{
-            json!({"state":"unavailable-exact-seam-law-does-not-treat-rounded-body-corners-as-unchanged","nativeBody":null})
-        }else{
+        let mut stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else{
             exact_seam::assemble(&pieces,frame,membership,&policy["exactSeamJoining"],s.outputs,b,c)?
         };
         if !stitched["nativeBody"].is_null(){
@@ -841,6 +839,9 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
             }
             let (artifact,proof)=if stitched["nativeBody"].is_null(){
                 (Value::Null,json!({"state":"unavailable-no-exact-measured-seam-surface","sourceSurface":"exact-measured-seam"}))
+            }else if stitched["hasExactRationalSourceGeometry"]==true&&stitched["nativeBody"]["components"].as_array().is_some_and(|rows|rows.iter().any(|part|
+                part.pointer("/sourceAuthority/rationalRefinement/maximumPortableProjectionErrorMetres").and_then(Value::as_f64).is_some_and(|error|error>0.))){
+                (Value::Null,json!({"state":"unavailable-body-glb-no-independent-exact-rational-to-binary32-proof","sourceSurface":"exact-measured-seam"}))
             }else{export_stitched(&stitched["nativeBody"],&s,&policy["glb"],b,c)?};
             stitched["glb"]=artifact;stitched["glbVerification"]=proof;
         }

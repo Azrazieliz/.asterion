@@ -1,7 +1,7 @@
 //! Exact cross-observation body seam assembly, separate from immutable
 //! acquisition inputs and the unstitched body/rig/material representation.
 use super::{size,source_receipt,Bvh,Piece,Point,Ref};
-use crate::{native_geometry::orientation_2d,owned_inference::Budget,Result};
+use crate::{native_geometry::{orientation_2d,RationalVertex},owned_inference::Budget,owned_mechanics::interval::Range,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
@@ -14,6 +14,21 @@ struct Boundary {piece:usize,face:usize,local:[usize;2],positions:[Position;2]}
 
 fn unresolved(state:&str)->Value{
     json!({"state":state,"nativeBody":null,"sourceObservationsRetained":true,"canonicalMutation":false})
+}
+fn same_original_vertex(a:&Piece,ai:usize,z:&Piece,zi:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    b.charge(32,c)?;
+    if a.vertices[ai]!=z.vertices[zi]{return Ok(false);}
+    match (&a.rational_refinement,&z.rational_refinement){
+        (Some(a),Some(z))=>{
+            let left=&a.vertices[ai];let right=&z.vertices[zi];
+            b.charge(left.resident_bytes()?.checked_add(right.resident_bytes()?)
+                .ok_or("E_LIMIT: exact Character seam endpoint comparison")?,c)?;
+            Ok(left==right)
+        },
+        (Some(source),None)=>Ok(source.bounds[ai].iter().zip(z.vertices[zi]).all(|(bound,v)|bound.defined&&bound.low==v&&bound.high==v)),
+        (None,Some(source))=>Ok(source.bounds[zi].iter().zip(a.vertices[ai]).all(|(bound,v)|bound.defined&&bound.low==v&&bound.high==v)),
+        (None,None)=>Ok(true),
+    }
 }
 fn seam_contacts(pieces:&[Piece],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[Boundary;2]>>>{
     let mut families=BTreeMap::<[Position;2],Vec<Boundary>>::new();
@@ -47,6 +62,10 @@ fn seam_contacts(pieces:&[Piece],maximum:usize,b:&mut Budget,c:&AtomicBool)->Res
         if !cross{continue;}
         let [a,z]=rows.as_slice()else{return Ok(None);};
         if a.positions!=[z.positions[1],z.positions[0]]{return Ok(None);}
+        if !same_original_vertex(&pieces[a.piece],a.local[0],&pieces[z.piece],z.local[1],b,c)?
+            ||!same_original_vertex(&pieces[a.piece],a.local[1],&pieces[z.piece],z.local[0],b,c)?{
+            continue;
+        }
         if pairs.len()>=maximum{return Err("E_LIMIT: actual measured Character seam edge count".into());}
         b.reserve(256)?;
         pairs.push([*a,*z]);
@@ -154,6 +173,7 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 "sourceEndpoints":[pieces[a.piece].vertices[a.local[0]],pieces[a.piece].vertices[a.local[1]]]}));
         }
         let mut remap=BTreeMap::<usize,usize>::new();let mut vertices=Vec::new();let mut origins=Vec::<Vec<Value>>::new();
+        let mut rational_sources=Vec::<Option<(usize,usize)>>::new();
         // An actual multi-chart junction is admissible when its complete link
         // is a manifold. It cannot, however, identify two different vertices
         // inside any single measured source piece.
@@ -171,7 +191,10 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
                 if !local_owners.insert((k,piece_id)){
                     return Ok(unresolved("unresolved-measured-seam-aliases-two-indices-in-one-source"));
                 }
-                let id=*remap.entry(k).or_insert_with(||{let id=vertices.len();vertices.push(point);origins.push(Vec::new());id});
+                let id=*remap.entry(k).or_insert_with(||{
+                    let id=vertices.len();vertices.push(point);origins.push(Vec::new());rational_sources.push(None);id
+                });
+                if piece.rational_refinement.is_some()&&rational_sources[id].is_none(){rational_sources[id]=Some((piece_id,i));}
                 if vertices[id]!=point{return Err("E_INTEGRITY: proposed seam moves measured Character geometry".into());}
                 origins[id].push(json!({"sourceKind":piece.family,"sourcePatchIndex":piece.source_object_index,
                     "sourceRegionSeed":piece.region,"sourceVertex":piece.vertex_source[i]}));
@@ -195,6 +218,26 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             result["firstConflict"]=json!({"first":source_receipt(pieces,face_refs[a]),"second":source_receipt(pieces,face_refs[z])});
             return Ok(result);
         }
+        let contains_rational=rational_sources.iter().any(Option::is_some);
+        let mut directed_pairs=0;
+        if contains_rational{
+            let mut remaining=pair_limit.checked_sub(tested).ok_or("E_INVARIANT: body seam native pair accounting")?;
+            let allowed=remaining;
+            let proven=b.with_live_scope(|b|{
+                b.reserve(u64::try_from(vertices.len())?.checked_mul(96).ok_or("E_LIMIT: directed assembled Character vertex trace")?)?;
+                let mut bounds=Vec::new();bounds.try_reserve_exact(vertices.len())?;
+                for (point,source) in vertices.iter().zip(&rational_sources){
+                    b.charge(48,c)?;
+                    let row=if let Some((p,i))=*source{
+                        pieces[p].rational_refinement.as_ref().ok_or("E_INVARIANT: actual exact assembled source chart")?.bounds[i]
+                    }else{point.map(Range::exact)};
+                    bounds.push(row);
+                }
+                crate::owned_mechanics::verify_directed_shell_cell(&bounds,&triangles,allowed,&mut remaining,b,c)
+            })?;
+            directed_pairs=allowed-remaining;
+            if !proven{return Ok(unresolved("unresolved-assembled-exact-rational-surface-has-no-directed-shell-proof"));}
+        }
         let mut vertex_domain=BTreeMap::<usize,usize>::new();
         for (&domain,faces) in &domains{for &face in faces{
             b.charge(24,c)?;
@@ -212,18 +255,44 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
         let mut output=Vec::new();let mut source_maps=Vec::new();
         for (domain,faces) in domains{
             let mut vertex_local=BTreeMap::new();let mut local_points=Vec::new();let mut local_origins=Vec::new();
-            let mut local_tris=Vec::new();let mut sources=Vec::new();
+            let mut local_authority=Vec::new();let mut local_tris=Vec::new();let mut sources=Vec::new();
             for face in faces{
                 b.charge(32,c)?;
                 local_tris.push(triangles[face].map(|v|*vertex_local.entry(v).or_insert_with(||{
-                    let n=local_points.len();local_points.push(vertices[v]);local_origins.push(std::mem::take(&mut origins[v]));n
+                    let n=local_points.len();local_points.push(vertices[v]);local_origins.push(std::mem::take(&mut origins[v]));
+                    local_authority.push(rational_sources[v]);n
                 })));
                 sources.push(source_receipt(pieces,face_refs[face]));
             }
             let empty=Vec::new();
             let edges=retained_boundaries.get(&domain).unwrap_or(&empty);
             let name=format!("body-seam-root-{domain}");
-            output.push(json!({"id":name,"vertices":local_points,"triangles":local_tris}));
+            let refinement=if local_authority.iter().any(Option::is_some){
+                let mut exact=Vec::new();let mut maximum_error=0f64;
+                for (displayed,source) in local_points.iter().zip(local_authority){
+                    let wire=if let Some((p,i))=source{
+                        let authority=pieces[p].rational_refinement.as_ref().ok_or("E_INVARIANT: retained stitched exact rational source chart")?;
+                        let mut error=Range::exact(0.);
+                        for (k,bound) in authority.bounds[i].iter().enumerate(){
+                            if bound.defined&&bound.low==displayed[k]&&bound.high==displayed[k]{continue;}
+                            let delta=bound.sub(Range::exact(displayed[k]));
+                            if !delta.defined{return Err("E_INVARIANT: invalid stitched exact rational presentation".into());}
+                            error=error.add(Range::exact(delta.low.abs().max(delta.high.abs())));
+                        }
+                        if !error.defined||error.high>authority.maximum_error{return Err("E_INTEGRITY: stitched rational presentation exceeds its measured source grant".into());}
+                        maximum_error=maximum_error.max(error.high);
+                        authority.vertices[i].wire(b,c)?
+                    }else{
+                        RationalVertex::from_binary64(*displayed,b,c)?.wire(b,c)?
+                    };
+                    exact.push(wire);
+                }
+                Some(json!({"schema":"asterion.character-exact-rational-chart-refinement/1","exactVertices":exact,
+                    "maximumPortableProjectionErrorMetres":maximum_error,"completeDirectedShellProof":true}))
+            }else{None};
+            let mut component=json!({"id":name,"vertices":local_points,"triangles":local_tris});
+            if let Some(refinement)=refinement{component["sourceAuthority"]=json!({"rationalRefinement":refinement});}
+            output.push(component);
             source_maps.push(json!({"component":name,
                 "faceSources":sources,"vertexSources":local_origins,
                 "nativeOpenBoundaryEdges":edges.iter().map(|edge|edge.map(|v|vertex_local[&v])).collect::<Vec<_>>()}));
@@ -232,7 +301,8 @@ pub(super) fn assemble(pieces:&[Piece],frame:&Value,membership:&Value,scope:&Val
             "nativeBody":{"schema":"asterion.character-independent-observed-body-mesh/1","characterForm":membership["characterForm"],
                 "frame":frame,"units":"m","space":"world","deformation":"final","registeredPoseSha256":membership["registeredPoseSha256"],
                 "bareConfigurationSha256":membership["bareConfigurationSha256"],"materials":[],"components":output},
-            "sourceMaps":source_maps,"measuredSeamEdgePairs":seam_faces,"actualPostStitchTrianglePairsTested":tested,"sourceObservationsRetained":true,
+            "sourceMaps":source_maps,"measuredSeamEdgePairs":seam_faces,"actualPostStitchTrianglePairsTested":tested,
+            "hasExactRationalSourceGeometry":contains_rational,"actualDirectedRationalPairChecks":directed_pairs,"sourceObservationsRetained":true,
             "sourceGeometryMoved":false,"newBoundaryCaps":false,"unobservedAnatomyInferred":false,"newMaterialOrRigBinding":false,
             "canonicalMutation":false,"empiricalAcceptance":"pending"}))
     })?;
@@ -264,6 +334,46 @@ mod tests{
         assert_eq!(output["measuredSeamEdgePairs"][0]["second"]["sourceFace"],9);
         assert_eq!(output["sourceGeometryMoved"],false);
     }
+    fn rational_corner(mut piece:Piece,corner:usize)->Piece{
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<26,1<<25);
+        let exact=piece.vertices.iter().enumerate().map(|(i,p)|{
+            if i==corner{RationalVertex::read(&json!({"numerators":["1","0","3"],"denominator":"3"}),&mut b,&c).unwrap()}
+            else{RationalVertex::from_binary64(*p,&mut b,&c).unwrap()}
+        }).collect::<Vec<_>>();
+        let mut maximum_error=0f64;
+        let bounds=exact.iter().enumerate().map(|(i,p)|{
+            let (display,bounds)=p.presentation(&mut b,&c).unwrap();
+            piece.vertices[i]=display;
+            let mut error=Range::exact(0.);
+            for k in 0..3{
+                if bounds[k]==[display[k];2]{continue;}
+                let delta=Range::interval(bounds[k][0],bounds[k][1]).sub(Range::exact(display[k]));
+                error=error.add(Range::exact(delta.low.abs().max(delta.high.abs())));
+            }
+            maximum_error=maximum_error.max(error.high);
+            bounds.map(|[low,high]|Range::interval(low,high))
+        }).collect::<Vec<_>>();
+        piece.rational_refinement=Some(super::super::RationalChart{vertices:exact,bounds,maximum_error});
+        piece
+    }
+
+    #[test]
+    fn rational_character_seam_keeps_exact_corners_and_rejects_equal_rounded_different_source(){
+        let a=[1./3.,0.,1.];let z=[1.,0.,1.];
+        let visible=||rational_corner(patch("visible-shared-body",4,[a,z,[0.,1.,1.]]),0);
+        let bare=||patch("measured-bare-counterpart",9,[z,a,[1.,-1.,1.25]]);
+        let checked=check(&[visible(),rational_corner(bare(),1)]);
+        assert_eq!(checked["state"],"independently-checked-exact-from-measured-body-seams");
+        assert_eq!(checked["actualDirectedRationalPairChecks"],1);
+        let authority=&checked["nativeBody"]["components"][0]["sourceAuthority"]["rationalRefinement"];
+        assert_eq!(authority["exactVertices"][0]["numerators"],json!(["1","0","3"]));
+        assert_eq!(authority["exactVertices"][0]["denominator"],"3");
+        assert!(authority["maximumPortableProjectionErrorMetres"].as_f64().unwrap()>0.);
+        let collision=check(&[visible(),bare()]);
+        assert_eq!(collision["state"],"unresolved-no-exact-measured-body-seam");
+        assert!(collision["nativeBody"].is_null());
+    }
+
     #[test]
     fn four_independent_charts_meet_at_a_complete_observed_manifold_fan(){
         let o=[0.,0.,1.];let e=[1.,0.,1.];let n=[0.,1.,1.];let w=[-1.,0.,1.];let s=[0.,-1.,1.];
