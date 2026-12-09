@@ -637,7 +637,7 @@
     "deferred_next": "WP06 has not started; WP05 must first source-close. WP07–WP09 and branch integration remain separate."
   },
   "wp04LatestParallelSource": {
-    "preservedSourceCheckpoint": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
+    "preservedSourceCheckpoint": "e854cc9cbb4983b8728513b84aed5edc6545e888",
     "state": "partial",
     "buildOrTestsExecuted": false,
     "wp09Changed": false,
@@ -1076,6 +1076,161 @@
         "sha": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
         "scope": "E03 uniform spatial palettes independently certify noncollapse of actual blended hierarchical transforms over asynchronous scale and rotation tracks, with independent decoded active GLB controls, determinant subdivision and authored positive/collapse/tampered-clock regressions. Equal weights alone no longer qualify noncollapse.",
         "entry": "native/src/owned_surface_diagonal_uniform_skin.rs"
+      },
+      {
+        "sha": "d464a12d85d672e53735615a3df689ba6d36099b",
+        "scope": "K01 enroll composed-body rest material and separately acquired posed first-hit checks with reusable signed field authority",
+        "entry": "asterion/knowledge_character_body_appearance.py"
+      },
+      {
+        "sha": "40e5b4b83690768d222aa52295e12f965f9417e8",
+        "scope": "K01 connect signed rest and posed material resource reads to actual composite surface production",
+        "entry": "asterion/knowledge_character_surface_completion.py"
+      },
+      {
+        "sha": "ba0561ac452d5f5eaf311a43df11f12d7cdb26fd",
+        "scope": "K01 persist immutable measured body original capture authority in both complete source composition routes",
+        "entry": "native/src/owned_character_equipment_membership.rs"
+      },
+      {
+        "sha": "62e6d453338c0a2d338f6107a4678a7582a0ec4c",
+        "scope": "K01 prevent caller-supplied or unbound posed material authority from entering native composition",
+        "entry": "native/src/owned_character_completion.rs"
+      },
+      {
+        "sha": "f42cb13e3d19f75763689a34d0af158452ac23d5",
+        "scope": "K01 bind posed material rays to the enrolled metric near-plane authority",
+        "entry": "asterion/knowledge_character_surface_completion.py"
+      },
+      {
+        "sha": "f4ea6d14e1f90f0a59b05484416900de9c08219d",
+        "scope": "K01 implement actual composed-body native material acquisition, retained-field replay and independently observed skinned material correspondence",
+        "entry": "native/src/owned_character_independent_body_appearance.rs"
+      },
+      {
+        "sha": "11e414d30631d10d0551ed6e1d391e7891e522cf",
+        "scope": "K01 expose actual independently acquired composed skin-material output on the native attachment operation",
+        "entry": "native/src/owned_character_independent_body.rs"
+      },
+      {
+        "sha": "309e1484a58e691e9ae972105d11623c187be7a7",
+        "scope": "K01 bind optional composed appearance preview to the explicitly selected native material operation",
+        "entry": "native/src/owned_character_completion.rs"
+      },
+      {
+        "sha": "1b993f11dfed5ea9f6c078e455b5bb41c8431b6b",
+        "scope": "qualify composite rest material domains and author independent posed RGB-D regressions",
+        "entry": "native/src/owned_character_independent_body_appearance.rs"
+      },
+      {
+        "sha": "79ea6cc1ac1792be688d0dd4af5222eb23e0699b",
+        "scope": "preserve face-interior material locators in the common semantic subdivision operation",
+        "entry": "native/src/owned_surface_semantic_refinement.rs"
+      },
+      {
+        "sha": "b14d315aa060a8c9623f957cf181a1f2da4726b3",
+        "scope": "route E03 interior refinements through shared source and reimport field authority",
+        "entry": "native/src/owned_surface_edit.rs"
+      },
+      {
+        "sha": "280adaf68d969eeee46fa79e28c482db38ef7b9a",
+        "scope": "implement original-domain interior topology refinement with retained appearance morph and semantic fields plus actual decoded observation",
+        "entry": "native/src/owned_surface_interior_refinement.rs"
+      },
+      {
+        "sha": "727dbff9b72f1baecc69f9855bc12ab0f66ab7cd",
+        "scope": "make retained topology identity fold explicitly typed",
+        "entry": "native/src/owned_surface_interior_refinement.rs"
+      },
+      {
+        "sha": "40be38b149d03b598a6e30766e3cbeeece5343b8",
+        "scope": "connect actual independently decoded interior fields to E03 final export acceptance",
+        "entry": "native/src/owned_surface_export.rs"
+      },
+      {
+        "sha": "932afc3ea6a5f094fa53bedde35769c559881ed2",
+        "scope": "complete independent source-to-decoded interior field comparison and author articulated refinement regressions",
+        "entry": "native/src/owned_surface_interior_refinement.rs"
+      },
+      {
+        "sha": "0610603c30be7883f46e8bb86f1b5c5ae11b869b",
+        "scope": "connect actual unpublished native codec results to independent conventional reimport in frozen WP04 experiments",
+        "entry": "asterion/owned/native_experiments.py"
+      },
+      {
+        "sha": "ec21c8c4deada99bd14138c92a1fc69b3f7e2815",
+        "scope": "Bind WP04 worked traces to actual native stages and independent decoded outputs",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "faaa2cc5d5e5083a1fcc82a5c35dc7550641a097",
+        "scope": "Distinguish D24 edit and motion authority and check D08 historical readback",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "d336b41f38f81e2a9bea902bdc40032edcedff1d",
+        "scope": "Seal WP04 scenario requests against their actual native sequence and reader binding",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "5591949fd6c476725a70aa3f04fa8a94dbab5c39",
+        "scope": "Execute independent WP04 worked observation in the frozen full-product validation runner",
+        "entry": "asterion/owned/full_product_validation.py"
+      },
+      {
+        "sha": "c9e75f6b10cd5fff6ef87834156577fe9b496346",
+        "scope": "Materialize reusable composed Character rig and independently qualified native diffuse scene",
+        "entry": "native/src/owned_character_independent_body_appearance.rs"
+      },
+      {
+        "sha": "69fcdeb3b865206c07edd5d4c3897d03b97d8735",
+        "scope": "Enroll immutable retained composed Character body in the native rig appearance cooperation contract",
+        "entry": "asterion/knowledge_character_surface_completion.py"
+      },
+      {
+        "sha": "59c821706467b56699afa18e491df86c6c29d73e",
+        "scope": "Consume the composed native Character rig and diffuse body directly in spatial animation",
+        "entry": "asterion/owned/motion_native.py"
+      },
+      {
+        "sha": "b120c3f80d76ba6e03b79e057820eaf2093619f0",
+        "scope": "Retain bounded independently decoded posed geometry for actual topology and clearance observations",
+        "entry": "asterion/owned/independent_glb.py"
+      },
+      {
+        "sha": "979f84cdc46c86286c6dbc8d54e107f1c4f4f1ff",
+        "scope": "Connect complete independently posed geometry to the frozen conventional reader",
+        "entry": "asterion/owned/conventional_observation.py"
+      },
+      {
+        "sha": "aef788f0032bd2c1c87b0943a511f78aef769633",
+        "scope": "Independently observe actual D09 triangle clearance and articulated GLB edit against heldout geometry truth",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "81e21088dd2db19a3d8d5cd8be72b114a661a01a",
+        "scope": "Supply separate protected geometry truth only to the independent worked observer",
+        "entry": "asterion/owned/full_product_validation.py"
+      },
+      {
+        "sha": "a1296a3ae34f95c537501ea451b07a3cb86b12af",
+        "scope": "Respect independent D09 construction and D10 export clocks without imposing extra constraints",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "524918b17586b488ac929937d80af37dd6bb2919",
+        "scope": "D10 independently tracks actual visible and occluded highlight pixels on each exact decoded export clock.",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "6e98c565e8ccab858aaa17137466de8e867e44da",
+        "scope": "D24 independently samples signed fixed feature anchors, both exact motion peak pairs, and new paint on the frozen disocclusion ray in lossless readback.",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
+      },
+      {
+        "sha": "e854cc9cbb4983b8728513b84aed5edc6545e888",
+        "scope": "D24 disocclusion readback binds to actual retained native frame provenance; D09 requires a real before-export radial clearance rejection.",
+        "entry": "asterion/owned/checkpoint19_wp04_scenarios.py"
       }
     ],
     "openDefects": [
@@ -1084,14 +1239,14 @@
       "ASRC-013"
     ],
     "currentRemaining": [
-      "K01: independent mounted equipment rosters and multiple individually retained completion charts now bind one actual assembled body and original chart ownership. Full acquisition and reusable canonical body/equipment material and rig composition, including pose-dependent appearance and correspondence beyond independently enrolled exact/registered attachment paths, remain open. No unseen canonical identity is claimed.",
-      "E03: actual uniform spatial skin blend rank now independently verifies real asynchronous hierarchical controls and GLB data. General protected articulated retessellation outside existing exact affine domains, nonlinear constitutive geometry and independently reopened material/geometry equivalence remain open.",
-      "K06/E04: independently ordered finite competing contact roots and resumable event-flight prefixes are connected. General state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, moving-solid/liquid coupling beyond admitted floor/particle models and periodic interacting motion remain open.",
-      "E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain open. Exact observed layered reuse is not proof of unseen content.",
-      "WP04-specific ASRC-008/012/013 and D08/D09/D10/D24 and applicable independent G gate source remain open. Existing source fixtures have not executed. WP09 and remaining derivative scope remain separately owned."
+      "K01: the composed native body rig, pose-conditioned RGB-D material checks and E04 consumption now connect. General acquisition of independent clothing/equipment, broader pose-dependent appearance, reconstruction and reusable semantic correspondence beyond enrolled evidence paths remain source-open.",
+      "E03: actual interior field refinement and reopened nonlinear rig/shading comparisons exist in admitted domains. General protected articulated retessellation, nonlinear constitutive geometry and independently reopened complete appearance/geometry beyond those domains remain source-open.",
+      "K06/E04: general state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, complete moving-solid/liquid coupling and periodic interacting motion remain source-open.",
+      "E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open.",
+      "WP04-specific ASRC-008/012/013 remain open. D09/D10/D24 have actual independent source observers; the complete signed actual fixtures, D08 coverage, continuous mechanics/loop and applicable independent G gate source still need reconciliation and correction. Fixture execution and device qualification are separate and unauthorized."
     ],
     "wp09Scope": "owned by parallel conversation; no modifications by WP04 session",
-    "latestBatchBase": "7228258283ecce3eab87359d74c1f506be22c20a",
-    "latestBatchSourceCommits": 34
+    "latestBatchBase": "f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1",
+    "latestBatchSourceCommits": 31
   }
 }

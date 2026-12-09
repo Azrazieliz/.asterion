@@ -6131,3 +6131,21 @@ Remaining assigned source obligations (not a source-complete handoff):
 - WP04-specific ASRC-008/012/013 and D08/D09/D10/D24 and applicable independent G gate source remain open. Existing source fixtures have not executed. WP09 and remaining derivative scope remain separately owned.
 
 No product execution, builds, compilation, tests, CI execution, acquisition, training, inference, migration, deployment or device operations were performed by this session. New regression fixtures are authored only; no runtime or creative-quality verdict.
+
+### WP04 source continuation: independent D09/D10/D24 playback and provenance
+
+Preserved product/fixture source checkpoint: `e854cc9cbb4983b8728513b84aed5edc6545e888`. The actual branch contains the independently verified `a1296a3ae34f95c537501ea451b07a3cb86b12af` input, with connected K01 composition and pose appearance, actual E03 interior field readback and native worked-scenario execution since `f5788ffa5be49f6e5ed1c5a0c3da4bc24669c1f1`.
+
+- `524918b17586b488ac929937d80af37dd6bb2919`: D10 independently tracks actual visible and occluded highlight pixels on each exact decoded export clock. See `asterion/owned/checkpoint19_wp04_scenarios.py` and `tests/test_checkpoint19_worked_fixtures.py`.
+- `6e98c565e8ccab858aaa17137466de8e867e44da`: D24 independently samples signed fixed feature anchors, both exact motion peak pairs, and new paint on the frozen disocclusion ray in lossless readback. See `asterion/owned/checkpoint19_wp04_scenarios.py` and `tests/test_checkpoint19_worked_fixtures.py`.
+- `e854cc9cbb4983b8728513b84aed5edc6545e888`: D24 disocclusion readback binds to actual retained native frame provenance; D09 requires a real before-export radial clearance rejection. See `asterion/owned/checkpoint19_wp04_scenarios.py` and `tests/test_checkpoint19_worked_fixtures.py`.
+
+For actual future WP04 trials, evaluator-only D10 truth uses `wp04PaintedTrack` with independently selected visible/occluded rays and format-specific exact times and RGB bands. D24 truth uses `wp04FlatMotionProbes` with independent original anchor and tip colors, normalized displacement direction, an independent occlusion ray, and the exact native continuation-window pointer. D09 adverse production must return the actual `E_EVIDENCE` radial clearance rejection. Decoded-media measurements are not continuous mechanical/identity guarantees.
+
+- K01: the composed native body rig, pose-conditioned RGB-D material checks and E04 consumption now connect. General acquisition of independent clothing/equipment, broader pose-dependent appearance, reconstruction and reusable semantic correspondence beyond enrolled evidence paths remain source-open.
+- E03: actual interior field refinement and reopened nonlinear rig/shading comparisons exist in admitted domains. General protected articulated retessellation, nonlinear constitutive geometry and independently reopened complete appearance/geometry beyond those domains remain source-open.
+- K06/E04: general state-dependent coupled impact discovery and replay, changing/deforming finite support and frictional load, complete moving-solid/liquid coupling and periodic interacting motion remain source-open.
+- E04: general native learned dynamic multilayer construction and independent noncoincident material/identity continuity across occlusion, arbitrary applicable edits and long windows remain source-open.
+- WP04-specific ASRC-008/012/013 remain open. D09/D10/D24 have actual independent source observers; the complete signed actual fixtures, D08 coverage, continuous mechanics/loop and applicable independent G gate source still need reconciliation and correction. Fixture execution and device qualification are separate and unauthorized.
+
+Static Python parse and diff checks only. No build, test, CI, product, acquisition, training, inference, migration, deployment or device operation. WP09 remains independently owned and untouched.
