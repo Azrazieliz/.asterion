@@ -49,10 +49,21 @@ impl Camera{
 struct Numerics{
     width:usize,radius:i32,texture:f64,correlation:f64,margin:f64,
     reciprocal_pixels:f64,reciprocal_metres:f64,edge:f64,depth_ratio:f64,alpha:u8,
+    slope_samples:usize,slope_limit:f64,refinement:usize,
 }
 impl Numerics{
     fn new(p:&Value)->Result<Self>{
-        let result=Self{width:cap(p,"inverseDepthSamples")?,radius:i32::try_from(cap(p,"patchRadiusPixels")?)?,
+        let opt=&p["slantedPatch"];
+        let (slope_samples,slope_limit,refinement)=if opt.is_null(){(1,0.,0)}else{
+            let count=cap(opt,"slopeSamplesPerAxis")?;
+            let limit=real(&opt["maximumRelativeInverseDepthSlope"])?;
+            let rounds=usize::try_from(opt["refinementLevels"].as_u64().ok_or("E_TYPE: slanted surface refinement grant")?)?;
+            if !matches!(count,3|5|7)||limit<=0.||limit>=0.5||rounds>5{
+                return Err("E_TYPE: finite positive slanted patch with bounded independent axis search".into());
+            }
+            (count,limit,rounds)
+        };
+        let result=Self{slope_samples,slope_limit,refinement,width:cap(p,"inverseDepthSamples")?,radius:i32::try_from(cap(p,"patchRadiusPixels")?)?,
             texture:real(&p["minimumTextureVariance"])?,correlation:real(&p["minimumCorrelation"])?,
             margin:real(&p["minimumDistinctCorrelationMargin"])?,reciprocal_pixels:real(&p["maximumReciprocalPixels"])?,
             reciprocal_metres:real(&p["maximumReciprocalMetres"])?,edge:real(&p["maximumSurfaceEdgeMetres"])?,
@@ -75,15 +86,24 @@ fn sample(view:&RgbaImage,[x,y]:[f64;2],alpha:u8)->Option<f64>{
     let s=luma(view.get_pixel(a+1,b+1).0,alpha)?;
     Some((1.-v)*((1.-u)*p+u*q)+v*((1.-u)*r+u*s))
 }
-fn score(from:View<'_>,to:View<'_>,xy:[i32;2],depth:f64,p:Numerics,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+fn score(from:View<'_>,to:View<'_>,xy:[f64;2],sample_model:Match,p:Numerics,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     let diameter=u64::try_from(2*p.radius+1)?;
-    b.charge(diameter.checked_mul(diameter).and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: stereo moment cost")?,c)?;
+    b.charge(diameter.checked_mul(diameter).and_then(|n|n.checked_mul(112)).ok_or("E_LIMIT: stereo moment cost")?,c)?;
     let (mut n,mut sx,mut sy,mut sxx,mut syy,mut sxy)=(0.,0.,0.,0.,0.,0.);
     for dy in -p.radius..=p.radius{for dx in -p.radius..=p.radius{
-        let (x,y)=(xy[0]+dx,xy[1]+dy);
-        if x<0||y<0||x as u32>=from.image.width()||y as u32>=from.image.height(){return Ok(None);}
-        let Some(a)=luma(from.image.get_pixel(x as u32,y as u32).0,p.alpha)else{return Ok(None);};
-        let Some(q)=to.camera.project(from.camera.unproject(x as f64,y as f64,depth))else{return Ok(None);};
+        let d=[f64::from(dx),f64::from(dy)];
+        let [x,y]=[xy[0]+d[0],xy[1]+d[1]];
+        let original=if x.fract()==0.&&y.fract()==0.&&x>=0.&&y>=0.
+            &&x<f64::from(from.image.width())&&y<f64::from(from.image.height()){
+            luma(from.image.get_pixel(x as u32,y as u32).0,p.alpha)
+        }else{sample(from.image,[x,y],p.alpha)};
+        let Some(a)=original else{return Ok(None);};
+        // The inverse projective denominator is affine over an actual
+        // physical plane. Search its two image-space slopes rather than
+        // assigning every texel in the patch the centre's metric depth.
+        let relative=1.+(sample_model.slopes[0]*d[0]+sample_model.slopes[1]*d[1])/f64::from(p.radius);
+        if relative<=0.||!relative.is_finite(){return Ok(None);}
+        let Some(q)=to.camera.project(from.camera.unproject(x,y,sample_model.depth/relative))else{return Ok(None);};
         let Some(z)=sample(to.image,q,p.alpha)else{return Ok(None);};
         n+=1.;sx+=a;sy+=z;sxx+=a*a;syy+=z*z;sxy+=a*z;
     }}
@@ -93,29 +113,55 @@ fn score(from:View<'_>,to:View<'_>,xy:[i32;2],depth:f64,p:Numerics,b:&mut Budget
     Ok(result.is_finite().then_some(result))
 }
 #[derive(Clone,Copy)]
-struct Match{depth:f64,correlation:f64}
-fn best(from:View<'_>,to:View<'_>,xy:[i32;2],range:[f64;2],p:Numerics,scores:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Match>>{
+struct Match{depth:f64,correlation:f64,slopes:[f64;2]}
+fn best(from:View<'_>,to:View<'_>,xy:[f64;2],range:[f64;2],p:Numerics,scores:&mut [f64],b:&mut Budget,c:&AtomicBool)->Result<Option<Match>>{
     let near=1./range[0];let step=(near-1./range[1])/(p.width-1)as f64;
     let depth=|sample:f64|1./(near-step*sample);
-    let mut index=0usize;let mut optimum=f64::NEG_INFINITY;
+    let at=|i:usize|if p.slope_samples==1{0.}else{p.slope_limit*(2.*i as f64/(p.slope_samples-1)as f64-1.)};
+    let mut index=0usize;let mut optimum=Match{depth:range[0],correlation:f64::NEG_INFINITY,slopes:[0.;2]};
     for (i,s) in scores.iter_mut().enumerate(){
-        *s=score(from,to,xy,depth(i as f64),p,b,c)?.unwrap_or(f64::NEG_INFINITY);
-        if *s>optimum{index=i;optimum=*s;}
+        *s=f64::NEG_INFINITY;
+        for x in 0..p.slope_samples{for y in 0..p.slope_samples{
+            let candidate=Match{depth:depth(i as f64),correlation:0.,slopes:[at(x),at(y)]};
+            let quality=score(from,to,xy,candidate,p,b,c)?.unwrap_or(f64::NEG_INFINITY);
+            *s=(*s).max(quality);
+            if quality>optimum.correlation{
+                index=i;optimum=Match{correlation:quality,..candidate};
+            }
+        }}
     }
-    if index==0||index==p.width-1||optimum<p.correlation{return Ok(None);}
+    if index==0||index==p.width-1||optimum.correlation<p.correlation{return Ok(None);}
     let distinguished=scores.iter().enumerate().filter(|(i,_)|i.abs_diff(index)>1)
         .map(|(_,x)|*x).fold(f64::NEG_INFINITY,f64::max);
-    if !distinguished.is_finite()||optimum-distinguished<p.margin{return Ok(None);}
-    let left=scores[index-1];let right=scores[index+1];let denominator=left+right-2.*optimum;
+    if !distinguished.is_finite()||optimum.correlation-distinguished<p.margin{return Ok(None);}
+    let left=scores[index-1];let right=scores[index+1];let denominator=left+right-2.*optimum.correlation;
     let shift=if denominator.is_finite()&&denominator<0.{(.5*(left-right)/denominator).clamp(-.5,.5)}else{0.};
-    let refined=depth(index as f64+shift);
-    if let Some(quality)=score(from,to,xy,refined,p,b,c)?.filter(|v|*v>=optimum){
-        return Ok(Some(Match{depth:refined,correlation:quality}));
+    let mut centre=index as f64;
+    let refined=Match{depth:depth(centre+shift),..optimum};
+    if let Some(quality)=score(from,to,xy,refined,p,b,c)?.filter(|v|*v>=optimum.correlation){
+        centre+=shift;optimum=Match{correlation:quality,..refined};
     }
-    Ok(Some(Match{depth:depth(index as f64),correlation:optimum}))
+    let mut slope_step=p.slope_limit/(p.slope_samples.saturating_sub(1).max(1)as f64);
+    let mut depth_step=0.25;
+    for _ in 0..p.refinement{
+        let (prior,prior_centre)=(optimum,centre);
+        for dz in -1..=1{for dx in -1..=1{for dy in -1..=1{
+            if (dx,dy,dz)==(0,0,0){continue;}
+            let coordinate=prior_centre+f64::from(dz)*depth_step;
+            if (coordinate-index as f64).abs()>1.{continue;}
+            let slopes=[prior.slopes[0]+f64::from(dx)*slope_step,prior.slopes[1]+f64::from(dy)*slope_step];
+            if slopes.iter().any(|v|v.abs()>p.slope_limit){continue;}
+            let candidate=Match{depth:depth(coordinate),correlation:0.,slopes};
+            if let Some(quality)=score(from,to,xy,candidate,p,b,c)?.filter(|v|*v>optimum.correlation){
+                centre=coordinate;optimum=Match{correlation:quality,..candidate};
+            }
+        }}}
+        depth_step*=0.5;slope_step*=0.5;
+    }
+    Ok(Some(optimum))
 }
 #[derive(Clone,Copy)]
-struct Sample{position:V3,uv:[f64;2],metric_depth:f64,correlation:f64,left_pixel:[i32;2],right_pixel:[f64;2]}
+struct Sample{position:V3,uv:[f64;2],metric_depth:f64,correlation:f64,left_pixel:[i32;2],right_pixel:[f64;2],slopes:[[f64;2];2]}
 fn first_hit(origin:V3,ray:V3,a:V3,b:V3,d:V3)->Option<f64>{
     let ab=sub(b,a);let ad=sub(d,a);let normal=cross(ab,ad);let denom=dot(normal,ray);
     if denom.abs()<=1.e-12*length(normal)*length(ray){return None;}
@@ -222,15 +268,14 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             b.charge(1,c)?;
             let x=i32::try_from(margin+column*spacing)?;let y=i32::try_from(margin+row*spacing)?;
             let found=(||->Result<Option<Sample>>{
-                let Some(forward)=best(a,z,[x,y],ra,p,&mut scores,b,c)?else{return Ok(None);};
+                let Some(forward)=best(a,z,[f64::from(x),f64::from(y)],ra,p,&mut scores,b,c)?else{return Ok(None);};
                 let point=ca.unproject(x as f64,y as f64,forward.depth);
                 let Some(other)=cb.project(point)else{return Ok(None);};
                 if other[0]<0.||other[1]<0.||other[0]>=f64::from(z.image.width())||other[1]>=f64::from(z.image.height()){
                     return Ok(None);
                 }
-                let rounded=[other[0].round()as i32,other[1].round()as i32];
-                let Some(reverse)=best(z,a,rounded,rb,p,&mut scores,b,c)?else{return Ok(None);};
-                let back=cb.unproject(rounded[0]as f64,rounded[1]as f64,reverse.depth);
+                let Some(reverse)=best(z,a,other,rb,p,&mut scores,b,c)?else{return Ok(None);};
+                let back=cb.unproject(other[0],other[1],reverse.depth);
                 let Some(xy)=ca.project(back)else{return Ok(None);};
                 if (xy[0]-x as f64).hypot(xy[1]-y as f64)>p.reciprocal_pixels||length(sub(back,point))>p.reciprocal_metres{
                     return Ok(None);
@@ -238,7 +283,7 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 let v=(y as f64+.5)/h as f64;
                 Ok(Some(Sample{position:point,metric_depth:forward.depth,
                     uv:[(x as f64+.5)/w as f64,if ca.flip_chart_v{1.-v}else{v}],correlation:forward.correlation.min(reverse.correlation),
-                    left_pixel:[x,y],right_pixel:other}))
+                    left_pixel:[x,y],right_pixel:other,slopes:[forward.slopes,reverse.slopes]}))
             })()?;
             matches.push(found);
         }}
@@ -287,7 +332,8 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
                 colors.push([linear(r),linear(g),linear(z),1.]);
             }
             correspondences.push(json!({"leftPixel":hit.left_pixel,"rightPixel":hit.right_pixel,"correlation":hit.correlation,
-                "opticalMetricDepthMetres":hit.metric_depth}));
+                "opticalMetricDepthMetres":hit.metric_depth,
+                "relativeInverseDepthSlopesInLeftAndRightPatches":hit.slopes}));
         }
         for face in &mut faces{for index in face{*index=remap[*index];}}
         let held=&inputs["heldout"];
@@ -303,7 +349,9 @@ pub(super) fn reconstruct(inputs:&Value,settings:&Value,b:&mut Budget,c:&AtomicB
             "triangles":faces,"uv":uv,"weights":[],"joint_indices":[],"reconstructionEvidence":{"stereoCorrespondences":correspondences,
                 "sourceAuthority":"calibrated-photometric-triangulation; not authored original depth",
                 "hiddenGeometryConstructed":false,"canonicalFact":false,
-                "geometryFacingReferenceCamera":true,"uvVReversedRelativeToOriginalRaster":ca.flip_chart_v}});
+                "geometryFacingReferenceCamera":true,"uvVReversedRelativeToOriginalRaster":ca.flip_chart_v,
+                "patchProjection":if p.slope_samples>1{"actual-affine-inverse-depth-plane-and-subpixel-reciprocal"}
+                    else{"actual-frontoparallel-plane-and-subpixel-reciprocal"}}});
         if appearance{component["colors"]=json!(colors);}
         Ok(json!({"components":[component],
             "frame":scope["frame"],"lengthUnit":"m","sourceSha256":hashes,"independentDepthObservation":check,
@@ -415,6 +463,43 @@ mod future_calibrated_fixture{
         "maximumVertices":256,"maximumTriangles":256,"minimumBaselineMetres":0.15,"sampleSpacingPixels":2,
         "maximumIndependentDepthPixels":4,"maximumIndependentErrorSigma":3.0,"minimumIndependentSamples":1,
         "minimumIndependentCoverage":1.0})
+    }
+
+    #[test]
+    fn actual_slanted_metric_patch_is_observed_in_two_calibrated_originals(){
+        let (w,h)=(64,54);
+        let point=[32.,26.];
+        let slope=[0.022,-0.012];
+        let offset=0.5-slope[0]*point[0]-slope[1]*point[1];
+        let gray=|x:f64,y:f64|{
+            let v=128.+32.*libm::sin(0.61*x+0.22*y)+30.*libm::cos(0.38*x-0.71*y)
+                +25.*libm::sin(0.18*x+1.12*y);
+            let value=v.round().clamp(0.,255.)as u8;
+            Rgba([value,value,value,255])
+        };
+        // Projection from a laterally separated camera is affine for this
+        // physical sloping plane. The second fixture is independently sampled
+        // by the analytic inverse raster mapping, not by the stereo fitter.
+        let left=RgbaImage::from_fn(w,h,|x,y|gray(f64::from(x),f64::from(y)));
+        let fb=4.;
+        let right=RgbaImage::from_fn(w,h,|x,y|{
+            let y=f64::from(y);
+            gray((f64::from(x)+fb*(offset+slope[1]*y))/(1.-fb*slope[0]),y)
+        });
+        let camera=|t|Camera::new(&json!([[40.,0.,32.,t],[0.,40.,26.,0.],[0.,0.,1.,0.]])).unwrap();
+        let a=View{image:&left,camera:camera(0.)};let z=View{image:&right,camera:camera(-fb)};
+        let mut policy=settings();policy["patchRadiusPixels"]=json!(5);policy["minimumCorrelation"]=json!(0.9);
+        policy["minimumDistinctCorrelationMargin"]=json!(0.00004);
+        policy["slantedPatch"]=json!({"slopeSamplesPerAxis":5,
+            "maximumRelativeInverseDepthSlope":0.3,"refinementLevels":4});
+        let p=Numerics::new(&policy).unwrap();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<32,1<<27);
+        let actual=Match{depth:2.,correlation:0.,slopes:[0.22,-0.12]};
+        let flat=Match{slopes:[0.;2],..actual};
+        assert!(score(a,z,point,actual,p,&mut b,&c).unwrap().unwrap()>
+            score(a,z,point,flat,p,&mut b,&c).unwrap().unwrap()+0.003);
+        let fit=best(a,z,point,[1.4,2.8],p,&mut vec![0.;p.width],&mut b,&c).unwrap().unwrap();
+        assert!((fit.depth-2.).abs()<0.13&&fit.correlation>0.97);
     }
 
     #[test]

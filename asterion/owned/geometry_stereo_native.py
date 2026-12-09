@@ -18,7 +18,7 @@ def stereo_enrollment(value, max_source_bytes, surface):
             "maximumReciprocalMetres","maximumSurfaceEdgeMetres","maximumNeighbourDepthRatio","minimumBaselineMetres",
             "maximumIndependentErrorSigma","minimumIndependentCoverage")
     if (not isinstance(value,dict) or set(value)!={"policy","collections"} or not isinstance(value["policy"],dict)
-            or set(value["policy"])!=set(integer)|set(scalar) or not isinstance(value["collections"],dict) or not value["collections"]):
+            or not set(integer)|set(scalar)<=set(value["policy"])<=(set(integer)|set(scalar)|{"slantedPatch"}) or not isinstance(value["collections"],dict) or not value["collections"]):
         raise OwnedFault("invalid_stereo_enrollment","Actual stereo reconstruction requires signed collection handles and whole-work bounds")
     p=value["policy"]
     if (any(type(p[k]) is not int or p[k]<=0 for k in integer)
@@ -29,6 +29,14 @@ def stereo_enrollment(value, max_source_bytes, surface):
             or p["minimumCorrelation"]>1 or p["minimumDistinctCorrelationMargin"]>=1
             or p["minimumIndependentCoverage"]>1 or p["maximumNeighbourDepthRatio"]<=1):
         raise OwnedFault("invalid_stereo_enrollment","Calibrated stereo numeric or resource policy leaves the owning E03 spatial profile")
+    if "slantedPatch" in p:
+        opt=p["slantedPatch"]
+        if (not isinstance(opt,dict) or set(opt)!={"slopeSamplesPerAxis","maximumRelativeInverseDepthSlope","refinementLevels"}
+                or type(opt["slopeSamplesPerAxis"]) is not int or opt["slopeSamplesPerAxis"] not in (3,5,7)
+                or type(opt["refinementLevels"]) is not int or not 0<=opt["refinementLevels"]<=5
+                or type(opt["maximumRelativeInverseDepthSlope"]) not in (int,float)
+                or not 0<opt["maximumRelativeInverseDepthSlope"]<.5):
+            raise OwnedFault("invalid_stereo_enrollment","Actual bounded slanted-patch search requires usable inverse-depth slope and refinement limits")
     for identity,handle in value["collections"].items():
         if (not isinstance(identity,str) or not identity or not isinstance(handle,dict)
                 or set(handle)!={"namespace","revision","object"} or any(not isinstance(n,str) or not n for n in handle.values())
