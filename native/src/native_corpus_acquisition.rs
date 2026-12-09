@@ -128,6 +128,30 @@ fn match_original_selection(expected:Option<&Value>,sample_digest:&Value,sources
     Ok(())
 }
 
+// Direct Creator and shared corpus acquisition use the same enrolled K01
+// metric source roster. The corpus may add prepared vectors, but those
+// cannot replace the original resource and independent camera/rig records.
+fn character_metric_port_admitted(profile:&Value,identity:Option<&str>,handle:&Value,sha:&Value,mime:Option<&str>,b:&mut Budget<'_>)->Result<bool>{
+    let Some(identity)=identity else{return Ok(false);};
+    let Some(rows)=profile["payload"]["data"]["characterMetricOriginalInputs"][identity].as_array() else{return Ok(false);};
+    let mut matched=false;
+    for row in rows{
+        b.charge(1,0)?;
+        if !["namespace","revision","object"].into_iter().all(|field|row["handle"][field]==handle[field]&&handle[field].is_string()){
+            continue;
+        }
+        let accepted=match mime{
+            Some("application/json"|"image/png")=>row["sha256"]==*sha&&!sha.is_null(),
+            Some(_)=>false,
+            None=>row["sha256"].is_null(),
+        };
+        if !accepted{continue;}
+        if matched{return Err("E_INTEGRITY: duplicate exact original authority in K01 metric preparation".into());}
+        matched=true;
+    }
+    Ok(matched)
+}
+
 impl NativeSession{
     fn corpus_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).ok_or("E_PERMISSION: native acquisition is a separately granted host effect")?;
@@ -151,7 +175,7 @@ impl NativeSession{
         }
         Ok(json!({"namespace":result["namespace"],"revision":result["revision"],"object":result["object"],"count":result["count"],"indexDigest":result["indexDigest"]}))
     }
-    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,expected:Option<&Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,expected:Option<&Value>,character_identity:Option<&str>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
         let result=if declaration["kind"]=="nexus-snapshot"{nexus::sample(self,configuration,corpus,ordinal,b)?}else{
             let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);self.query_metered(&query,b,cancel.clone())?};
@@ -171,28 +195,55 @@ impl NativeSession{
         match_original_selection(expected,&result["sampleDigest"],sources,b)?;
         let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
         let maximum=configuration["graphAcquisition"]["maximumSampleBytes"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE: actual prepared sample byte grant")?;
-        let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut evidence=BTreeSet::from([operative::field(&result,"sampleDigest")?.to_owned()]);
+        let mut originals=serde_json::Map::new();let mut media=serde_json::Map::new();let mut metric_ports=BTreeMap::new();
+        let mut port_reservations=Vec::new();
+        let mut evidence=BTreeSet::from([operative::field(&result,"sampleDigest")?.to_owned()]);
         let mut retained=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;let mut handles=BTreeMap::new();
         for(name,source)in sources{
             b.branch()?;let handle=scoped(&source["resource"],configuration)?;let mut query=handle.clone();query["id"]=handle["object"].clone();
+            let mut metric_port=None;
             if source["kind"]=="native-record"{
                 query["operation"]=json!("get");let actual=self.query_metered(&query,b,cancel.clone())?;
                 let record=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual paired native label record")?[0].clone();
                 if operative::digest("native-acquisition-native-record",&record)?!=operative::field(source,"digest")?{return Err("E_STALE: exact paired native source record changed".into());}
-                evidence.insert(operative::field(source,"digest")?.to_owned());originals.insert(name.clone(),record);
+                evidence.insert(operative::field(source,"digest")?.to_owned());
+                if character_metric_port_admitted(profile,character_identity,&handle,&source["digest"],None,b)?{
+                    metric_port=Some(json!({"root":source["digest"],"sha256":source["digest"],"source":handle,"native":record,
+                        "groups":groups,"rightsReceipt":row["rightsReceipt"],"provenance":source.get("provenance").unwrap_or(&row["provenance"]),
+                        "epistemic":"retained-signed-native-source","claimsCanonicalTruth":false}));
+                }
+                originals.insert(name.clone(),record);
             }else if source["kind"]=="original-media"{
                 query["operation"]=json!("resourceInfo");let actual=self.query_metered(&query,b,cancel.clone())?;
                 if actual["info"]["sha256"]!=source["sha256"]||actual["info"]["size"]!=source["bytes"]||actual["info"]["mime"]!=source["mime"]{
                     return Err("E_STALE: acquisition needs the actual original byte identity and media representation".into());
                 }
                 Digest::from_str(operative::field(source,"sha256")?)?;evidence.insert(operative::field(source,"sha256")?.to_owned());originals.insert(name.clone(),actual["info"].clone());
+                let asset_name=format!("source/{}@{}/{}",operative::field(&handle,"namespace")?,operative::field(&handle,"revision")?,operative::field(&handle,"object")?);
+                let descriptor=json!({"bytes":actual["info"]["size"],"size":actual["info"]["size"],"sha256":actual["info"]["sha256"],"chunks":actual["info"]["chunks"],"mime":actual["info"]["mime"]});
+                if character_metric_port_admitted(profile,character_identity,&handle,&source["sha256"],source["mime"].as_str(),b)?{
+                    metric_port=Some(json!({"root":source["sha256"],"sha256":source["sha256"],"source":handle,"mime":source["mime"],"bytes":source["bytes"],
+                        "groups":groups,"rightsReceipt":row["rightsReceipt"],"provenance":source.get("provenance").unwrap_or(&row["provenance"]),
+                        "native":{"observations":[],"nativeResource":{"name":asset_name,"descriptor":descriptor,"source":handle},
+                            "calibratedOriginalAdmission":"signed-K01-metric-input-descriptor-only",
+                            "epistemic":"uninterpreted-calibrated-original","claimsCanonicalTruth":false}}));
+                }
                 let mut asset=json!({"origin":"observed-input","state":"materialized-evidence",
-                    "resource":handle,"descriptor":{"bytes":actual["info"]["size"],"size":actual["info"]["size"],"sha256":actual["info"]["sha256"],"chunks":actual["info"]["chunks"],"mime":actual["info"]["mime"]},
+                    "resource":handle,"descriptor":descriptor,
                     "evidence":[source["sha256"]],"canonicalAssetId":source["canonicalAssetId"],"provenance":source["provenance"],"claimsCanonicalTruth":false});
                 for key in ["groups","memoryRights"]{if let Some(value)=source.get(key){asset[key]=value.clone();}}
-                media.insert(format!("source/{}@{}/{}",operative::field(&handle,"namespace")?,operative::field(&handle,"revision")?,operative::field(&handle,"object")?),asset);
+                media.insert(asset_name,asset);
             }else{return Err("E_EVIDENCE: descriptions or generated labels cannot replace actual acquisition sources".into());}
             retained=retained.checked_add(crate::native_program::value_bytes(originals.get(name).ok_or("E_INVARIANT: actual source")?,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: source preparation state")?;
+            if let Some(port)=metric_port{
+                let bytes=crate::native_program::value_bytes(&port,b.limits.memory_bytes,0)?;
+                retained=retained.checked_add(bytes).ok_or("E_LIMIT: actual K01 calibrated source port state")?;
+                port_reservations.push(self.reserve_external(bytes.checked_add(1024).ok_or("E_LIMIT: actual K01 calibrated source port")?)?);
+                let pin=format!("{}@{}/{}",operative::field(&handle,"namespace")?,operative::field(&handle,"revision")?,operative::field(&handle,"object")?);
+                if metric_ports.insert(pin,port.clone()).is_some_and(|earlier|earlier!=port){
+                    return Err("E_CONFLICT: actual original K01 source ports disagree on one immutable source".into());
+                }
+            }
             if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: paired original-source metadata working set".into());}handles.insert(name.clone(),handle);
         }
         let _sources=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: actual source preparation ownership")?)?;
@@ -227,7 +278,8 @@ impl NativeSession{
         }
         if used!=sources.keys().cloned().collect(){return Err("E_EVIDENCE: claimed acquisition source was never actually consumed".into());}
         let mut sample=json!({"ordinal":ordinal,"fields":fields,"evidence":evidence,"groups":groups,"preparation":receipts,
-            "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":"construction","mediaAssets":media});
+             "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":"construction","mediaAssets":media});
+        if !metric_ports.is_empty(){sample["characterMetricPorts"]=json!(metric_ports);}
         for key in ["provenance","memoryRights"]{if let Some(value)=row.get(key){sample[key]=value.clone();}}
         if crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?>maximum{return Err("E_RESOURCE_EXHAUSTED: complete sample and actual provenance retention".into());}Ok(sample)
     }
@@ -317,11 +369,25 @@ impl NativeSession{
                     return Err("E_PERMISSION: source file does not own this derivative's actual architecture construction operation".into());
                 }
                 let mut evidence=Vec::new();let mut observed=serde_json::Map::new();let mut retained=0u64;let mut evidence_memory=Vec::new();let mut media=serde_json::Map::new();
+                let mut metric_ports=BTreeMap::new();
+                let character_identity=if derivative=="K01"{Some(operative::field(request,"identity")?)}else{None};
                 let references=request["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=64).ok_or("E_RESOURCE: bounded actual initial architecture evidence")?;
                 for reference in references{
                     let corpus=operative::field(reference,"corpus")?;let ordinal=reference["ordinal"].as_u64().ok_or("E_TYPE: actual initial evidence ordinal")?;
                     if !observed.contains_key(corpus){observed.insert(corpus.to_owned(),self.corpus_info(configuration,corpus,b,&cancel)?);}
-                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,reference.get("evidenceRoots"),b,&cancel)?;
+                    let sample=self.corpus_sample(configuration,&profile,corpus,ordinal,reference.get("evidenceRoots"),character_identity,b,&cancel)?;
+                    for (key,value) in sample["characterMetricPorts"].as_object().into_iter().flatten(){
+                        b.charge(1,0)?;
+                        if let Some(prior)=metric_ports.get(key){
+                            if prior!=value{return Err("E_CONFLICT: actual K01 materialization selects conflicting original source authority".into());}
+                            continue;
+                        }
+                        let bytes=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;
+                        retained=retained.checked_add(bytes).ok_or("E_LIMIT: actual retained K01 calibrated source ports")?;
+                        if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete scoped K01 calibrated source ports".into());}
+                        evidence_memory.push(self.reserve_external(bytes)?);
+                        metric_ports.insert(key.clone(),value.clone());
+                    }
                     for(name,value)in sample["mediaAssets"].as_object().ok_or("E_TYPE: actual original input resources")?{
                         if media.insert(name.clone(),value.clone()).is_some_and(|prior|prior!=*value){return Err("E_CONFLICT: original media byte identity has conflicting native authority or provenance".into());}
                     }
@@ -340,6 +406,7 @@ impl NativeSession{
                     if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete source context for owned topology construction".into());}
                     evidence_memory.push(self.reserve_external(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?)?);evidence.push(row);
                 }
+                evidence.extend(metric_ports.into_values());
                 let _evidence=self.reserve_external(retained.checked_mul(2).ok_or("E_LIMIT: source context and actual owned input")?)?;
                 let inputs=json!({"evidence":evidence,"objective":request["architectureObjective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true});
                 let outcome=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel)?;
@@ -371,7 +438,7 @@ impl NativeSession{
                 let checkpoint=&state["acquisitionCheckpoint"];let requested=expected_window(&checked.recipe,checkpoint,&counts)?;
                 let mut rows=BTreeMap::new();let mut held=0u64;let mut sample_memory=Vec::new();
                 for(name,ordinal)in requested{
-                    let mut sample=self.corpus_sample(configuration,&profile,&stage_corpora[&name],ordinal,None,b,&cancel)?;sample["stage"]=json!(name);
+                    let mut sample=self.corpus_sample(configuration,&profile,&stage_corpora[&name],ordinal,None,None,b,&cancel)?;sample["stage"]=json!(name);
                     let sample_bytes=crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?;
                     if sample_bytes>state["proposal"]["result"]["architectureProposal"]["acquisition"]["maximum_sample_bytes"].as_u64().ok_or("E_MODEL: actual owned sample extent")?{
                         return Err("E_RESOURCE_EXHAUSTED: actual prepared source exceeds the owned curriculum's declared sample extent".into());
@@ -455,6 +522,21 @@ impl NativeSession{
         for selection in [json!(["wrong-source"]),json!(["unsupported-root"]),json!(["pose-evidence","pose-evidence"]),json!([])]{
             assert!(match_original_selection(Some(&selection),&sample,sources,&mut b).is_err());
         }
+    }
+
+    #[test]fn shared_corpus_only_ports_original_k01_sources_from_the_target_canonical_roster(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let depth=json!({"namespace":"owner","revision":"exact-depth","object":"depth"});
+        let witness=json!({"namespace":"owner","revision":"exact-registered-view","object":"camera"});
+        let profile=json!({"payload":{"data":{"characterMetricOriginalInputs":{"CH000047":[
+            {"handle":depth,"sha256":"original-depth-bytes"},{"handle":witness,"sha256":null}]}}}});
+        assert!(character_metric_port_admitted(&profile,Some("CH000047"),&depth,&json!("original-depth-bytes"),Some("application/json"),&mut b).unwrap());
+        assert!(character_metric_port_admitted(&profile,Some("CH000047"),&witness,&json!("original-native-record"),None,&mut b).unwrap());
+        assert!(!character_metric_port_admitted(&profile,None,&depth,&json!("original-depth-bytes"),Some("application/json"),&mut b).unwrap());
+        assert!(!character_metric_port_admitted(&profile,Some("CH000048"),&depth,&json!("original-depth-bytes"),Some("application/json"),&mut b).unwrap());
+        assert!(!character_metric_port_admitted(&profile,Some("CH000047"),&depth,&json!("changed-depth-bytes"),Some("application/json"),&mut b).unwrap());
+        assert!(!character_metric_port_admitted(&profile,Some("CH000047"),&witness,&json!("original-native-record"),Some("image/png"),&mut b).unwrap());
     }
 
 }
