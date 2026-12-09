@@ -267,17 +267,36 @@ def motion_functions(policy):
     # Ambiguous candidate periods compete on the same untouched selection
     # values. Refitting or time-warping the selection track would let
     # different candidates redefine the comparison that selects them.
+    summarize=lambda candidate: R(candidate=G(candidate,"/candidate/clock"),
+        selectionScore=G(candidate,"/selectionScore"),workMeans=G(candidate,"/workMeans"))
+    option_attempt={"op":"attempt","value":Call("motion.evaluate-candidate",V("fit"),V("selection"),V("option"))}
+    # Retain only the actual current winner's fit and the runner-up's
+    # score, not every candidate's aligned tensors and source checks.
+    # A failed alternative still blocks a choice; it never disappears.
+    check_option=L([("attempt",option_attempt)],T(G(V("attempt"),"/accepted"),L([
+        ("actual",G(V("attempt"),"/value")),
+        ("score",G(V("actual"),"/selectionScore")),
+        ("knownBest",G(V("acc"),"/best")),
+        ("previousScore",G(V("acc"),"/bestScore")),
+        ("previousNext",G(V("acc"),"/secondScore")),
+        ("wins",T(Q("eq",V("knownBest"),C(None)),C(True),Q("lt",V("score"),V("previousScore")))),
+    ],R(best=T(V("wins"),V("actual"),V("knownBest")),
+        bestScore=T(V("wins"),V("score"),V("previousScore")),
+        secondScore=T(V("wins"),V("previousScore"),
+            T(Q("eq",V("previousNext"),C(None)),V("score"),A("min",V("score"),V("previousNext")))),
+        complete=G(V("acc"),"/complete"),
+        evaluations=Concat(G(V("acc"),"/evaluations"),List(summarize(V("actual")))))),
+        Merge(V("acc"),R(complete=C(False),evaluations=Concat(G(V("acc"),"/evaluations"),
+            List(R(candidate=G(V("option"),"/clock"),state=C("unresolved-independent-original-coverage"))))))))
     select_with_actual_tracks=L([
-        ("ranked",Map(V("shortlist"),{"op":"attempt","value":Call("motion.evaluate-candidate",V("fit"),V("selection"),V("option"))},"option")),
-        ("complete",Require(All(V("ranked"),G(V("item"),"/accepted")),
-            Map(V("ranked"),G(V("item"),"/value")),"ambiguous-period-alternative-lacks-independent-visible-support")),
-        ("ordered",{"op":"sort","order":"numeric","value":V("complete"),"key":G(V("item"),"/selectionScore")}),
-        ("best",At(V("ordered"),C(0))),("next",At(V("ordered"),C(1)))],
-        Require(Q("ge",A("sub",G(V("next"),"/selectionScore"),G(V("best"),"/selectionScore")),C(selection_separation)),
-            R(chosen=V("best"),scope=C("independent-common-original-source-period-comparison"),
-                evaluations=Map(V("ordered"),R(candidate=G(V("item"),"/candidate/clock"),
-                    selectionScore=G(V("item"),"/selectionScore"),workMeans=G(V("item"),"/workMeans"))),
-                independentProducedCycleAcceptance=C(False)),"ambiguous-native-period-alternatives"))
+        ("ranking",Fold(V("shortlist"),R(best=C(None),bestScore=C(None),secondScore=C(None),
+            complete=C(True),evaluations=C([])),check_option,"option")),
+        ("complete",Require(Both(G(V("ranking"),"/complete"),Q("ne",G(V("ranking"),"/best"),C(None)),
+            Q("ne",G(V("ranking"),"/secondScore"),C(None))),V("ranking"),
+            "ambiguous-period-alternative-lacks-independent-visible-support")),
+    ],Require(Q("ge",A("sub",G(V("complete"),"/secondScore"),G(V("complete"),"/bestScore")),C(selection_separation)),
+        R(chosen=G(V("complete"),"/best"),scope=C("independent-common-original-source-period-comparison"),
+            evaluations=G(V("complete"),"/evaluations"),independentProducedCycleAcceptance=C(False)),"ambiguous-native-period-alternatives"))
     define("motion.select-period",["fit","candidates","selection"],L([
         ("leading",At(V("candidates"),C(0))),
         ("shortlist",Filter(V("candidates"),Q("lt",A("sub",G(V("item"),"/score"),G(V("leading"),"/score")),

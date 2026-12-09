@@ -3602,3 +3602,9 @@ phase origins, measured uncertainty and source-work balance. It
 neither refits a selection recording nor warps that recording to
 favor a candidate. The winner reuses the actual candidate fit; the
 independent whole-state produced-cycle gate remains separate.
+
+The native period shortlist now retains only the current winning fit
+and runner-up score while scanning actual alternatives. Rejected
+alternatives still block a fabricated winner; summaries retain exact
+period identities and independent work scores without holding all
+candidate alignment trees concurrently.
