@@ -12,6 +12,7 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_body_rig.rs"]mod body_rig;
 #[path="owned_character_independent_body_appearance.rs"]mod independent_body_appearance;
 #[path="owned_character_membership_subfacets.rs"]mod subfacets;
+#[path="owned_character_membership_attach.rs"]mod attachment;
 
 
 fn key(value:&Value)->Result<&str>{
@@ -545,7 +546,14 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,triangles.len(),near,s.band,&request["frame"],b,c)?
         }else{Value::Null};
         let body=if request["composeIndependentBody"]==true{
-            independent_body::compose(&regions,&bare,request,policy,&policy["independentBody"],b,c)?
+            let composition=&policy["independentBody"];
+            let mut assembled=independent_body::compose(&regions,&bare,request,policy,composition,b,c)?;
+            if !partial.is_null(){
+                let limit=size(&composition["maximumCrossIntersectionPairs"])?
+                    .saturating_sub(assembled.get("actualCrossDomainTrianglePairsChecked").map(count).transpose()?.unwrap_or(0));
+                assembled["actualLocallyAttachedMeasuredSurfaces"]=attachment::materialize(&partial,&regions,s.cells,limit,b,c)?;
+            }
+            assembled
         }else{Value::Null};
         let appearance=independent_body_appearance::apply_composed(&body,request,&policy["independentBody"],policy,&seen,
             vertices,triangles,texture,near,b,c)?;

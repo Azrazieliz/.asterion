@@ -914,6 +914,11 @@ fn export_stitched(mesh:&Value,s:&Settings,scope:&Value,b:&mut Budget,c:&AtomicB
     b.reserve(retained)?;Ok(result)
 }
 
+pub(super) fn verify_attachment_topology(triangles:&[[usize;3]],vertices:&[Point],b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<Vec<[usize;2]>>>{
+    exact_seam::verify_topology(triangles,vertices,b,c)
+}
+
 pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let result=b.with_live_scope(|b|->Result<Value>{

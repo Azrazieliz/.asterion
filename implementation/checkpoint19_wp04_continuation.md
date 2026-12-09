@@ -4361,3 +4361,12 @@ fractional coverage and exact native endpoints. The retained K01
 operation returns these attachments under the existing pinned
 candidate digest. Unobserved spans stay open; this does not weld,
 fill or reclassify the complete Character shell.
+
+Independently enrolled body composition now turns the compatible
+attachments into native local surfaces. The actual neighboring whole
+face is subdivided against the original measured edge, with exact
+positive interior weights, shared vertex IDs, independently checked
+manifold fans and reopened intersection checks. The result explicitly
+replaces whole faces only in that local view and retains any remaining
+open boundary. No new material, complete body, conventional export or
+canonical authority is inferred from these local assemblies.

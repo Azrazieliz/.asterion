@@ -88,7 +88,7 @@ impl Union{
     }
 }
 
-fn verify_topology(triangles:&[[usize;3]],vertices:&[Point],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[usize;2]>>>{
+pub(super) fn verify_topology(triangles:&[[usize;3]],vertices:&[Point],b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<[usize;2]>>>{
     let mut edges=BTreeMap::<[usize;2],([usize;2],bool)>::new();
     let mut links=BTreeMap::<usize,Vec<[usize;2]>>::new();
     for ids in triangles{

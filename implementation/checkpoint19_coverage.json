@@ -3296,6 +3296,7 @@
       "source_line": 731,
       "state": "source-reconciled-partial",
       "sources": [
+        "native/src/owned_character_membership_attach.rs",
         "native/src/owned_character_membership_subfacets.rs",
         "asterion/knowledge_articulated_projection.py",
         "asterion/knowledge_character.py",
