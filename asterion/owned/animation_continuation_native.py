@@ -42,12 +42,14 @@ def _check_material_charts(charts,extent):
             raise OwnedFault("unacquired_material_charts","The spatial envelope must pin authorized independent original calibration")
 
 
-def _check_isolated_backings(rows,extent,limit):
+def _check_isolated_backings(rows,extent,limit,subpixel=False):
     _,height,width=extent
     if not isinstance(rows,list) or not 1<=len(rows)<=1024 or type(limit) is not int or not 1<=limit<=1_048_576:
         raise OwnedFault("invalid_layer_backings","Isolated layer backing requires a bounded separately observed raster population")
     fields={"backingId","frontRegion","region","originalOccluder","artworkSha256",
         "sourceRect","channels","samples","independentCalibration"}
+    if subpixel:
+        fields.add("sampling")
     seen=set()
     total=0
     for row in rows:
@@ -68,6 +70,13 @@ def _check_isolated_backings(rows,extent,limit):
         if (total>limit or not isinstance(row["samples"],list) or len(row["samples"])!=count
                 or any(type(v) not in (int,float) or not math.isfinite(v) or not -1<=v<=1 for v in row["samples"])):
             raise OwnedFault("invalid_layer_backings","Isolated backing requires complete, bounded measured planar channel values")
+        if subpixel:
+            sampling=row["sampling"]
+            if (not isinstance(sampling,dict) or set(sampling)!={"mode","maximumTapPremultipliedDifference"}
+                    or sampling["mode"]!="bounded-premultiplied-bilinear/1"
+                    or type(sampling["maximumTapPremultipliedDifference"]) not in (int,float)
+                    or not 0<=sampling["maximumTapPremultipliedDifference"]<=2):
+                raise OwnedFault("invalid_layer_backings","Subpixel backing needs a signed observed-footprint premultiplied contrast limit")
         pin=row["independentCalibration"]
         if (not isinstance(pin,dict) or set(pin)!={"evidenceRoot","revision","mediaSha256","partition"}
                 or pin["partition"]!="protected-independent" or not _material_digest(pin["mediaSha256"])
@@ -148,12 +157,14 @@ def animation_window_policy(value, extent, factor):
         linear=composite|{"maximumLinearOutputError","maximumLinearSearchNodes"}
         alpha=linear|{"maximumAlphaSearchNodes"}
         local=alpha|{"coordinateCharts","maximumNeighbourCandidates"}
+        backing=local|{"isolatedBackings","maximumIsolatedBackingSamples"}
         schemas={"asterion.native-revealed-material-continuity-policy/1":common,
             "asterion.native-revealed-material-continuity-policy/2":composite,
             "asterion.native-revealed-material-continuity-policy/3":linear,
             "asterion.native-revealed-material-continuity-policy/4":alpha,
             "asterion.native-revealed-material-continuity-policy/5":local,
-            "asterion.native-revealed-material-continuity-policy/6":local|{"isolatedBackings","maximumIsolatedBackingSamples"}}
+            "asterion.native-revealed-material-continuity-policy/6":backing,
+            "asterion.native-revealed-material-continuity-policy/7":backing}
         if (not isinstance(material,dict) or not isinstance(material.get("schema"),str)
                 or set(material)!=schemas.get(material["schema"])
                 or any(type(material[k]) is not int or not 1<=material[k]<=1_048_576 for k in ("maximumAtlasSamples","maximumWindowSamples"))
@@ -164,21 +175,22 @@ def animation_window_policy(value, extent, factor):
                 or not 0<material[k]<=1 for k in ("minimumEffectiveOpacity","maximumSourceUncertainty"))
                 or type(material["maximumPigmentLawsPerSample"]) is not int or not 1<=material["maximumPigmentLawsPerSample"]<=1024):
             raise OwnedFault("invalid_resource_profile","Composited revealed material needs calibrated observability and bounded pigment evaluation")
-        if material["schema"].endswith(("/3","/4","/5","/6")) and (
+        if material["schema"].endswith(("/3","/4","/5","/6","/7")) and (
                 type(material["maximumLinearOutputError"]) not in (int,float) or not math.isfinite(material["maximumLinearOutputError"])
                 or not 0<material["maximumLinearOutputError"]<=0.01 or type(material["maximumLinearSearchNodes"]) is not int
                 or not 32<=material["maximumLinearSearchNodes"]<=4096):
             raise OwnedFault("invalid_resource_profile","Linear-light material comparison needs a calibrated compositor tolerance and bounded inverse search")
-        if material["schema"].endswith(("/4","/5","/6")) and (type(material["maximumAlphaSearchNodes"]) is not int
+        if material["schema"].endswith(("/4","/5","/6","/7")) and (type(material["maximumAlphaSearchNodes"]) is not int
                 or not 32<=material["maximumAlphaSearchNodes"]<=4096):
             raise OwnedFault("invalid_resource_profile","Independent RGBA continuity needs a bounded source-alpha inverse search")
-        if material["schema"].endswith(("/5","/6")):
+        if material["schema"].endswith(("/5","/6","/7")):
             if type(material["maximumNeighbourCandidates"]) is not int or not 1<=material["maximumNeighbourCandidates"]<=65536:
                 raise OwnedFault("invalid_material_charts","Noncoincident material checks need bounded neighbourhood search authority")
             if material["coordinateCharts"]!=[] or material["schema"].endswith("/5"):
                 _check_material_charts(material["coordinateCharts"],extent)
-        if material["schema"].endswith("/6"):
-            _check_isolated_backings(material["isolatedBackings"],extent,material["maximumIsolatedBackingSamples"])
+        if material["schema"].endswith(("/6","/7")):
+            _check_isolated_backings(material["isolatedBackings"],extent,material["maximumIsolatedBackingSamples"],
+                subpixel=material["schema"].endswith("/7"))
     if "committedFeatureTracking" in out:
         from .animation_feature_tracking_native import checked_feature_tracks
         out["committedFeatureTracking"]=checked_feature_tracks(out["committedFeatureTracking"], extent)
@@ -720,7 +732,7 @@ def window_program(namespace, plan, entries, functions):
             artworkMaterialSamples=T(Both(has_motion,C("revealedMaterialContinuity" in policy)),
                 Require(Q("ne",G(V("rendered"),"/materialSamples",C(None)),C(None)),
                     G(V("rendered"),"/materialSamples"),"actual-enrolled-complete-material-correspondence-roster"),C(None)),
-            originalArtworkPixels=T(Both(has_motion,C(policy.get("revealedMaterialContinuity",{}).get("schema","").endswith(("/2","/3","/4","/5","/6")))),
+            originalArtworkPixels=T(Both(has_motion,C(policy.get("revealedMaterialContinuity",{}).get("schema","").endswith(("/2","/3","/4","/5","/6","/7")))),
                 G(V("renderSource"),"/pixels"),C(None)),
             deferFrameProjection=progressive)))),
         ("phaseExit",T(Both(C(phased),Q("eq",G(V("retained"),"/nextIndex"),G(state,"/total"))),

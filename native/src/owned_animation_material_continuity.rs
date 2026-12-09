@@ -9,7 +9,7 @@ use std::collections::{BTreeMap,BTreeSet};
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
 struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
-struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>}
+struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool}
 impl Limits{
     fn read(value:&Value)->Result<Self>{
         let fields=value.as_object().map(|v|v.len());
@@ -19,7 +19,8 @@ impl Limits{
             (Some("asterion.native-revealed-material-continuity-policy/3"),Some(9))|
             (Some("asterion.native-revealed-material-continuity-policy/4"),Some(10))|
             (Some("asterion.native-revealed-material-continuity-policy/5"),Some(12))|
-            (Some("asterion.native-revealed-material-continuity-policy/6"),Some(14))=>{
+            (Some("asterion.native-revealed-material-continuity-policy/6"),Some(14))|
+            (Some("asterion.native-revealed-material-continuity-policy/7"),Some(14))=>{
                 let alpha_nodes=if matches!(fields,Some(10|12|14)){
                     let nodes=count(&value["maximumAlphaSearchNodes"])?;
                     if !(32..=4096).contains(&nodes){return Err("E_SCOPE: signed independent alpha inverse bounds".into());}
@@ -54,7 +55,8 @@ impl Limits{
             Some(limit)
         }else{None};
         let out=Self{atlas:count(&value["maximumAtlasSamples"])?,window:count(&value["maximumWindowSamples"])?,
-            difference:finite(&value["maximumAppearanceDifference"])?,composite,neighbours,backing_samples};
+            difference:finite(&value["maximumAppearanceDifference"])?,composite,neighbours,backing_samples,
+            subpixel:value["schema"]=="asterion.native-revealed-material-continuity-policy/7"};
         if !(1..=1048576).contains(&out.atlas)||!(1..=1048576).contains(&out.window)||!(0. ..=2.).contains(&out.difference){
             return Err("E_SCOPE: bounded revealed material appearance and actual sample population".into());
         }Ok(out)
@@ -223,20 +225,69 @@ impl NeighbourObservation{
 }
 struct Backing<'a>{
     front:&'a str,region:&'a str,occluder:&'a str,artwork:&'a str,
-    rect:[usize;4],channels:usize,samples:&'a [Value],
+    rect:[usize;4],channels:usize,samples:&'a [Value],tap_contrast:Option<f64>,
 }
 impl Backing<'_>{
-    fn contains(&self,[x,y]:[usize;2])->bool{
-        x>=self.rect[0]&&x-self.rect[0]<self.rect[2]&&y>=self.rect[1]&&y-self.rect[1]<self.rect[3]
+    fn contains(&self,[x,y]:[f64;2])->bool{
+        x>=self.rect[0]as f64&&x<=(self.rect[0]+self.rect[2]-1)as f64&&
+            y>=self.rect[1]as f64&&y<=(self.rect[1]+self.rect[3]-1)as f64
+    }
+    fn pixel(&self,point:[usize;2])->Result<Vec<f64>>{
+        let [x,y,w,h]=self.rect;
+        if point[0]<x||point[0]-x>=w||point[1]<y||point[1]-y>=h{
+            return Err("E_BINDING: a positive filter tap lacks independently isolated layer coverage".into());
+        }
+        let offset=(point[1]-y)*w+point[0]-x;let plane=w*h;
+        (0..self.channels).map(|ch|signed_unit(&self.samples[ch*plane+offset])).collect()
+    }
+    fn subpixel(&self,point:[f64;2],opacity:f64,b:&mut Budget<'_>)->Result<Vec<Range>>{
+        let one=Range::exact(1.);let zero=Range::exact(0.);let two=Range::exact(2.);
+        let x=point[0].floor();let y=point[1].floor();
+        let dx=Range::exact(point[0]).sub(Range::exact(x));let dy=Range::exact(point[1]).sub(Range::exact(y));
+        let fx=point[0]>x;let fy=point[1]>y;
+        let mut min=[f64::INFINITY;4];let mut max=[f64::NEG_INFINITY;4];
+        let mut sums=[zero;4];
+        for iy in 0..=usize::from(fy){for ix in 0..=usize::from(fx){
+            b.charge(96,0)?;
+            let raw=self.pixel([x as usize+ix,y as usize+iy])?;
+            let ax=if !fx{one}else if ix==0{one.sub(dx)}else{dx};
+            let ay=if !fy{one}else if iy==0{one.sub(dy)}else{dy};
+            let weight=ax.mul(ay);
+            let coverage=if self.channels==4{alpha_unit(Range::exact(raw[3]))}else{one};
+            for ch in 0..self.channels{
+                let premult=if ch==3{coverage}else{Range::exact(raw[ch]).mul(coverage)};
+                min[ch]=min[ch].min(premult.low);max[ch]=max[ch].max(premult.high);
+                sums[ch]=sums[ch].add(weight.mul(premult));
+            }
+        }}
+        let maximum=self.tap_contrast.ok_or("E_SCOPE: no enrolled subpixel layer reconstruction")?;
+        for ch in 0..self.channels{
+            if Range::exact(max[ch]).sub(Range::exact(min[ch])).high>maximum{
+                return Err("E_UNACCEPTED: isolated subpixel support crosses the acquired layer contrast bound".into());
+            }
+        }
+        let alpha=if self.channels==4{sums[3]}else{one};
+        if !alpha.defined||alpha.low<=0.{return Err("E_UNACCEPTED: no observable isolated subpixel backing coverage".into());}
+        let mut observed=Vec::with_capacity(self.channels);
+        for ch in 0..self.channels{
+            let value=if ch==3{
+                let stored=two.mul(alpha).sub(one);
+                let stored=Range::interval(stored.low.max(-1.),stored.high.min(1.));
+                two.mul(Range::exact(opacity).mul(alpha_unit(stored))).sub(one)
+            }else{sums[ch].div(alpha)};
+            if !value.defined{return Err("E_NUMERIC: directed premultiplied backing reconstruction".into());}
+            observed.push(Range::interval(value.low.max(-1.),value.high.min(1.)));
+        }
+        Ok(observed)
     }
 }
-fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
+fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpixel:bool,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
     let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
         .ok_or("E_SCOPE: signed separately observed layers")?;
     let mut total=0usize;let mut result=BTreeMap::new();
     for row in rows{
         b.charge(96,0)?;
-        if row.as_object().is_none_or(|v|v.len()!=9){return Err("E_BINDING: signed isolated layer descriptor".into());}
+        if row.as_object().is_none_or(|v|v.len()!=9+usize::from(subpixel)){return Err("E_BINDING: signed isolated layer descriptor".into());}
         let id=label(&row["backingId"])?;let front=label(&row["frontRegion"])?;
         let region=label(&row["region"])?;let occluder=label(&row["originalOccluder"])?;
         let artwork=digest(&row["artworkSha256"])?;
@@ -257,15 +308,24 @@ fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,b:&mu
             .ok_or("E_BINDING: exact native source sample extent for isolated layer")?;
         total=total.checked_add(samples.len()).filter(|n|*n<=limit).ok_or("E_LIMIT: isolated layer sample grant")?;
         for chunk in samples.chunks(256){b.charge(u64::try_from(chunk.len())?*8,0)?;for p in chunk{signed_unit(p)?;}}
-        if result.insert(id,Backing{front,region,occluder,artwork,rect,channels,samples}).is_some(){
+        let tap_contrast=if subpixel{
+            let sampling=&row["sampling"];
+            let maximum=finite(&sampling["maximumTapPremultipliedDifference"])?;
+            if sampling.as_object().is_none_or(|v|v.len()!=2)||sampling["mode"]!="bounded-premultiplied-bilinear/1"
+                ||!(0. ..=2.).contains(&maximum){
+                return Err("E_BINDING: signed isolated subpixel footprint contrast".into());
+            }
+            Some(maximum)
+        }else{None};
+        if result.insert(id,Backing{front,region,occluder,artwork,rect,channels,samples,tap_contrast}).is_some(){
             return Err("E_BINDING: unique independent layer observation".into());
         }
     }
     Ok(result)
 }
 fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
-    b:&mut Budget<'_>)->Result<Vec<f64>>{
-    if proof.as_object().is_none_or(|v|v.len()!=8)||proof["noInterveningLayers"]!=true||front["usesGeneratedBackground"]!=false{
+    subpixel:bool,b:&mut Budget<'_>)->Result<(Vec<Range>,bool)>{
+    if proof.as_object().is_none_or(|v|v.len()!=8+usize::from(subpixel))||proof["noInterveningLayers"]!=true||front["usesGeneratedBackground"]!=false{
         return Err("E_BINDING: separately observed backing cannot reuse generated foreground paint or skip another layer".into());
     }
     let id=label(&proof["backingId"])?;
@@ -276,7 +336,11 @@ fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&V
         return Err("E_BINDING: actual compositor layer ordering and originally hidden backing".into());
     }
     let xy=proof["sourceCoordinate"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: exact source lattice backing coordinate")?;
-    let point=[count(&xy[0])?,count(&xy[1])?];
+    let point=if subpixel{[finite(&xy[0])?,finite(&xy[1])?]}else{[count(&xy[0])? as f64,count(&xy[1])? as f64]};
+    let interpolate=point.iter().any(|v|v.floor()!=*v);
+    if subpixel&&proof["sampling"]!=if interpolate{"bounded-premultiplied-bilinear/1"}else{"exact-lattice"}{
+        return Err("E_BINDING: actual backing sample filter differs from its original source coordinate".into());
+    }
     let mut found=None;
     for (candidate,entry) in observations{
         b.charge(32,0)?;
@@ -292,16 +356,15 @@ fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&V
     if !(0. ..=1.).contains(&opacity)||opacity==0.||channels==3&&opacity!=1.{
         return Err("E_BINDING: actual effective lower layer opacity in its native channel model".into());
     }
-    let [x,y,w,h]=observed.rect;
-    let offset=(point[1]-y)*w+point[0]-x;let plane=w*h;
-    let mut values=Vec::with_capacity(channels);
-    for channel in 0..channels{
-        let raw=signed_unit(&observed.samples[channel*plane+offset])?;
-        values.push(if channel==3{2.*(opacity*((raw+1.)/2.))-1.}else{raw});
+    if interpolate{return Ok((observed.subpixel(point,opacity,b)?,true));}
+    let mut values=observed.pixel([point[0]as usize,point[1]as usize])?;
+    if channels==4{
+        values[3]=2.*(opacity*((values[3]+1.)/2.))-1.;
+        if values[3]== -1.{return Err("E_BINDING: fully transparent backing was not independently sampled as a visible contributor".into());}
     }
-    if channels==4&&values[3]== -1.{return Err("E_BINDING: fully transparent backing was not independently sampled as a visible contributor".into());}
-    Ok(values)
+    Ok((intervals(&values),false))
 }
+
 fn signed_unit(v:&Value)->Result<f64>{
     let v=finite(v)?;
     if !(-1. ..=1.).contains(&v){return Err("E_BINDING: signed-unit committed artwork raster".into());}
@@ -440,7 +503,7 @@ fn source_alpha_from_output(opacity:f64,shared:bool,original_background:Range,ob
         Ok(mix.out.mul(Range::exact(2.)).sub(Range::exact(1.)))
     },observed,limits.uncertainty*0.0625,nodes,128,b)
 }
-fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&[f64],
+fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&[Range],
     opacity:f64,limits:CompositeLimits,b:&mut Budget<'_>)->Result<Option<Vec<Range>>>{
     let shared=sample["usesGeneratedBackground"].as_bool().ok_or("E_BINDING: actual compositor background provenance")?;
     let laws=sample["pigmentLaws"].as_array().filter(|v|v.len()<=limits.laws)
@@ -450,7 +513,7 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
     }
     let one=Range::exact(1.);let zero=Range::exact(0.);let two=Range::exact(2.);
     let alpha=|s:&[f64]|if s.len()==4{alpha_unit(Range::exact(s[3]))}else{one};
-    let original_alpha=alpha(background);
+    let original_alpha=if background.len()==4{alpha_unit(background[3])}else{one};
     let AlphaMix{front:fg,back:bg,out}=alpha_mix(opacity,alpha(generated),original_alpha);
     if observed.len()==4&&!contains(out.mul(two).sub(one),observed[3]){
         return Err("E_EVIDENCE: compositor alpha does not equal actual committed output".into());
@@ -500,7 +563,7 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
         let error=Range::interval(-calibration.output_error,calibration.output_error);
         for ch in 0..3{
             let model=LinearChannel{coefficient:coefficients[ch],additive:laws[0]["operator"]=="add",
-                clamp:laws[0]["boundary"]=="clamp",shared,background:Range::exact(background[ch]),
+                clamp:laws[0]["boundary"]=="clamp",shared,background:background[ch],
                 front:fg,back:bg,out,error};
             b.charge(2048,0)?;
             if !contains(model.rendered(Range::exact(generated[ch]))?,observed[ch]){
@@ -520,7 +583,7 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
     }
     let mut result=Vec::with_capacity(observed.len());
     for ch in 0..3{
-        let original=Range::exact(generated[ch]);let bg_observed=Range::exact(background[ch]);
+        let original=Range::exact(generated[ch]);let bg_observed=background[ch];
         let additive=laws.first().is_some_and(|law|law["operator"]=="add");
         let (m,k)=if additive{(one,coefficients[ch].mul(two))}
             else{(coefficients[ch],coefficients[ch].sub(one))};
@@ -634,7 +697,8 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let v4=limits.composite.is_some_and(|v|v.alpha_nodes.is_some());
     let v5=limits.neighbours.is_some();let v6=limits.backing_samples.is_some();
     let sample_schema=if v2{"asterion.native-artwork-revealed-material-samples/2"}else{"asterion.native-artwork-revealed-material-samples/1"};
-    let frontier_schema=if v6{"asterion.native-committed-material-frontier/6"}
+    let frontier_schema=if limits.subpixel{"asterion.native-committed-material-frontier/7"}
+        else if v6{"asterion.native-committed-material-frontier/6"}
         else if v5{"asterion.native-committed-material-frontier/5"}
         else if v4{"asterion.native-committed-material-frontier/4"}
         else if v3{"asterion.native-committed-material-frontier/3"}else if v2{
@@ -647,7 +711,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     }
     let source=digest(&input["sourceSha256"])?;
     let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,v6,b)?}else{Vec::new()};
-    let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,b)).transpose()?.unwrap_or_default();
+    let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,b)).transpose()?.unwrap_or_default();
     let mut neighbours=NeighbourObservation::default();
     let plane=product(&[width,height])?;
     let original=if v2{
@@ -685,7 +749,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let origin=offset.checked_sub(skip).ok_or("E_CLOCK: artwork material observation cannot use uncommitted preroll")?;
     if rows.len()<skip+append||rows.len()>frames{return Err("E_BINDING: actual material sample frame coverage".into());}
     let mut total=0usize;let mut comparable=0usize;let mut repeated=0usize;let mut reappeared=0usize;let mut skipped=0usize;
-    let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;let mut separated_layers=0usize;
+    let mut largest=0f64;let mut composited=0usize;let mut nonlinear=0usize;let mut independently_observed_alpha=0usize;let mut separated_layers=0usize;let mut subpixel_backings=0usize;
     for (local,row) in rows.iter().enumerate(){
         b.charge(64,0)?;
         let frame=origin.checked_add(local).ok_or("E_LIMIT: material source frame clock")?;
@@ -714,15 +778,15 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                 }
                 let shared=sample["usesGeneratedBackground"].as_bool().ok_or("E_BINDING: actual compositor background provenance")?;
                 let backing=&sample["isolatedBacking"];
-                let mut background=if backing.is_null(){Vec::with_capacity(channels)}else{
+                let (mut background,interpolated)=if backing.is_null(){(Vec::with_capacity(channels),false)}else{
                     if !v6{return Err("E_SCOPE: independently observed layers require signed backing authority".into());}
-                    backing_sample(&backings,backing,sample,source,channels,b)?
+                    backing_sample(&backings,backing,sample,source,channels,limits.subpixel,b)?
                 };
                 if backing.is_null(){
                     for ch in 0..channels{
-                        background.push(if shared{generated[ch]}else{
+                        background.push(Range::exact(if shared{generated[ch]}else{
                             signed_unit(&original.ok_or("E_BINDING: verified original artwork")?[ch*plane+index])?
-                        });
+                        }));
                     }
                 }
                 match compare_composite(sample,&generated,&observed,&background,opacity,calibration,b)?{
@@ -733,7 +797,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                         if !backing.is_null(){
                             let front=if channels==4{alpha_unit(Range::exact(generated[3])).mul(Range::exact(opacity))}
                                 else{Range::exact(opacity)};
-                            if front.high<1.{separated_layers+=1;}
+                            if front.high<1.{separated_layers+=1;if interpolated{subpixel_backings+=1;}}
                         }
                         // Keep the inverse enclosure, not the renderer's proposed raw colour.
                         comparable+=1;
@@ -802,6 +866,11 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
         observation["schema"]=json!("asterion.native-committed-material-continuity-observation/6");
         observation["separatelyObservedBackingComparisons"]=json!(separated_layers);
         observation["unobservedLowerLayersNotReconstructed"]=json!(true);
+    }
+    if limits.subpixel{
+        observation["schema"]=json!("asterion.native-committed-material-continuity-observation/7");
+        observation["verifiedIsolatedBackingSubpixelComparisons"]=json!(subpixel_backings);
+        observation["interpolatedValuesAreNotDirectSourceObservations"]=json!(true);
     }
     Ok((json!({"schema":frontier_schema,"sourceSha256":source,"nextFrame":next,
         "extent":[channels,height,width],"policy":policy,"entries":entries}),observation))
@@ -1087,6 +1156,52 @@ mod compositor_tests{
         input["frames"][0]["samples"][0]["isolatedBacking"]["sourceCoordinate"]=json!([0,0]);
         input["frames"][0]["samples"][0]["isolatedBacking"]["noInterveningLayers"]=json!(false);
         assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,1,1],[0,0,1],&mut b).is_err());
+    }
+
+    #[test]
+    fn isolated_subpixel_backing_uses_all_observed_premultiplied_taps(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let mut policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/7",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.001,
+            "minimumEffectiveOpacity":0.1,"maximumSourceUncertainty":0.000001,
+            "maximumPigmentLawsPerSample":6,"maximumLinearOutputError":0.00000000001,
+            "maximumLinearSearchNodes":256,"maximumAlphaSearchNodes":512,"maximumNeighbourCandidates":16,
+            "coordinateCharts":[],"maximumIsolatedBackingSamples":16,
+            "isolatedBackings":[{"backingId":"isolated-rear-cloth","frontRegion":"ribbon","region":"rear-cloth",
+                "originalOccluder":"original-front","artworkSha256":"a".repeat(64),"sourceRect":[0,0,2,2],
+                "channels":4,"samples":[1.,-1.,0.,0.5, 0.,1.,0.5,0., 0.,-1.,0.5,0.5, 1.,-1.,0.,0.],
+                "sampling":{"mode":"bounded-premultiplied-bilinear/1","maximumTapPremultipliedDifference":1.1},
+                "independentCalibration":{"evidenceRoot":"calibration/isolated-original","revision":"isolated-original-revision",
+                    "mediaSha256":"b".repeat(64),"partition":"protected-independent"}}]});
+        let original=json!({"shape":[1,4,2,2],"values":vec![0.;16]});
+        let witness=json!({"region":"ribbon","originalOccluder":"original-front","sourceCoordinate":[0.5,0.5],
+            "pixelIndex":0,"completionWasGenerated":true,"completionSample":[0.5,-0.25,0.25,0.],
+            "currentLayer":2,"surfaceOpacity":0.5,"usesGeneratedBackground":false,"pigmentOperationCount":0,"pigmentLaws":[],
+            "isolatedBacking":{"backingId":"isolated-rear-cloth","region":"rear-cloth","originalOccluder":"original-front",
+                "sourceCoordinate":[0.5,0.5],"currentLayer":1,"originalCoverLayer":4,"surfaceOpacity":0.5,
+                "noInterveningLayers":true,"sampling":"bounded-premultiplied-bilinear/1"}});
+        let mut input=json!({"schema":"asterion.native-artwork-revealed-material-samples/2",
+            "sourceSha256":"a".repeat(64),"frames":[{"frame":0,"sampleCount":1,"samples":[witness]}]});
+        // True filtered backing is [.625,.125,.25] at alpha .5;
+        // the independently observed fully transparent tap may not affect
+        // chroma. Layer opacity halves backing alpha before upper compositing.
+        let actual=json!([(31./56.),0.,0.,0., (-5./56.),0.,0.,0., 0.25,0.,0.,0., -0.125,0.,0.,0.]);
+        let (_,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,2,2],[0,0,1],&mut b).unwrap();
+        assert_eq!(receipt["verifiedIsolatedBackingSubpixelComparisons"],1);
+        assert_eq!(receipt["interpolatedValuesAreNotDirectSourceObservations"],true);
+        let wrong_unassociated_color=json!([0.3,0.,0.,0., 0.1,0.,0.,0., 0.25,0.,0.,0., -0.125,0.,0.,0.]);
+        assert!(observe(&policy,&input,&Value::Null,wrong_unassociated_color.as_array().unwrap(),&original,[4,1,2,2],[0,0,1],&mut b).is_err());
+        input["frames"][0]["samples"][0]["isolatedBacking"]["sampling"]=json!("exact-lattice");
+        assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,2,2],[0,0,1],&mut b).is_err());
+        input["frames"][0]["samples"][0]["isolatedBacking"]["sampling"]=json!("bounded-premultiplied-bilinear/1");
+        policy["isolatedBackings"][0]["sampling"]["maximumTapPremultipliedDifference"]=json!(0.9);
+        assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,2,2],[0,0,1],&mut b).is_err());
+        policy["isolatedBackings"][0]["sampling"]["maximumTapPremultipliedDifference"]=json!(1.1);
+        policy["isolatedBackings"][0]["sourceRect"]=json!([0,0,1,2]);
+        policy["isolatedBackings"][0]["samples"]=json!([1.,0., 0.,0.5, 0.,0.5, 1.,0.]);
+        assert!(observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[4,1,2,2],[0,0,1],&mut b).is_err());
     }
 
 }

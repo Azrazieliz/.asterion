@@ -811,23 +811,26 @@ def _raster_functions(functions, define, call, plan, policy):
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
     material_policy=plan.get("animation_windows",{}).get("revealedMaterialContinuity")
-    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6"))
+    composite_receipts=material_policy is not None and material_policy["schema"].endswith(("/2","/3","/4","/5","/6","/7"))
     isolated_backings=material_policy.get("isolatedBackings") if material_policy is not None else None
     if isolated_backings:
+        subpixel_backing=material_policy["schema"].endswith("/7")
         # The lower layer is the immediately underlying actual moved region.
         # An independently measured patch is not a new guess from the flattened
         # completion, and its unsupported neighbouring pixels stay unresolved.
         lower=V("lower")
         rect=G(V("item"),"/sourceRect")
         metadata=[{k:v for k,v in row.items() if k not in ("samples","independentCalibration")} for row in isolated_backings]
+        within=lambda x,y: Both(
+            Q("ge",x,At(rect,C(0))),Q("lt",x,Z("add",At(rect,C(0)),At(rect,C(2)))),
+            Q("ge",y,At(rect,C(1))),Q("lt",y,Z("add",At(rect,C(1)),At(rect,C(3)))))
+        support=_all(V("backingTaps"),within(At(G(V("tap"),"/point"),C(0)),At(G(V("tap"),"/point"),C(1))),"tap") if subpixel_backing else within(V("x"),V("y"))
         matches=Filter(C(metadata),Both(
             Q("eq",G(V("item"),"/frontRegion"),G(V("front"),"/cell/region")),
             Q("eq",G(V("item"),"/region"),G(lower,"/cell/region")),
             Q("eq",G(V("item"),"/originalOccluder"),G(V("cover"),"/cell/region")),
             Q("eq",G(V("item"),"/artworkSha256"),G(V("source"),"/sourceSha256")),
-            Q("eq",G(V("item"),"/channels"),C(channels)),
-            Q("ge",V("x"),At(rect,C(0))),Q("lt",V("x"),Z("add",At(rect,C(0)),At(rect,C(2)))),
-            Q("ge",V("y"),At(rect,C(1))),Q("lt",V("y"),Z("add",At(rect,C(1)),At(rect,C(3))))))
+            Q("eq",G(V("item"),"/channels"),C(channels)),support))
         # Select lazily into a signed tile's authored row. The symbolic
         # evaluator copies values, so never materialize every measured tile
         # (or every channel plane) on each output pixel.
@@ -846,32 +849,62 @@ def _raster_functions(functions, define, call, plan, policy):
             left=[tile["backingId"] for tile in tiles[:pivot]]
             return T(Q("in",G(V("chart"),"/backingId"),C(left)),
                 exact_backing_tile(tiles[:pivot]),exact_backing_tile(tiles[pivot:]))
-        observed=At(exact_backing_tile(isolated_backings),
-            Z("sub",V("x"),At(G(V("chart"),"/sourceRect"),C(0))))
+        define("isolated-backing-pixel",["chart","x","y"],
+            At(exact_backing_tile(isolated_backings),Z("sub",V("x"),At(G(V("chart"),"/sourceRect"),C(0)))))
+        read_pixel=lambda point: call("isolated-backing-pixel",V("chart"),At(point,C(0)),At(point,C(1)))
+        if subpixel_backing:
+            alpha=lambda values: A("div",A("add",At(values,C(3)),C(1.)),C(2.)) if channels==4 else C(1.)
+            premult=L([("values",read_pixel(G(V("tap"),"/point"))),("coverage",alpha(V("values")))],R(
+                weight=G(V("tap"),"/weight"),values=Map(Range(C(0),C(channels)),
+                    T(Q("eq",V("axis"),C(3)),V("coverage"),A("mul",V("coverage"),At(V("values"),V("axis")))),"axis")))
+            lhs=At(G(V("left"),"/values"),V("axis"))
+            rhs=At(G(V("right"),"/values"),V("axis"))
+            within_contrast=Q("le",A("abs",A("sub",lhs,rhs)),
+                G(V("chart"),"/sampling/maximumTapPremultipliedDifference"))
+            contrast=_all(V("premultTaps"),
+                _all(V("premultTaps"),_all(Range(C(0),C(channels)),within_contrast,"axis"),"right"),"left")
+            def sum_channel(axis):
+                return _sum(Map(V("premultTaps"),A("mul",G(V("item"),"/weight"),At(G(V("item"),"/values"),axis))))
+            clamp=lambda v: A("max",C(-1.),A("min",C(1.),v))
+            filtered=L([("premultTaps",Map(V("backingTaps"),premult,"tap")),
+                ("coverage",sum_channel(C(3)) if channels==4 else C(1.))],
+                T(Both(contrast,Q("gt",V("coverage"),C(0.))),Map(Range(C(0),C(channels)),
+                    T(Q("eq",V("axis"),C(3)),clamp(A("sub",A("mul",C(2.),V("coverage")),C(1.))),
+                        clamp(A("div",sum_channel(V("axis")),V("coverage")))),"axis"),C(None)))
+            observed=T(Q("eq",Len(V("backingTaps")),C(1)),read_pixel(List(V("x"),V("y"))),filtered)
+            proof_scope={"sampling":T(Q("eq",Len(V("backingTaps")),C(1)),C("exact-lattice"),C("bounded-premultiplied-bilinear/1"))}
+            proof_point=V("position")
+        else:
+            observed=read_pixel(List(V("x"),V("y")))
+            proof_scope={}
+            proof_point=List(V("x"),V("y"))
         rgba_observed=Map(Range(C(0),C(channels)),T(Q("eq",V("item"),C(3)),
             A("sub",A("mul",C(2.),A("mul",V("lowerOpacity"),A("div",A("add",At(V("observed"),C(3)),C(1.)),C(2.)))),C(1.)),
             At(V("observed"),V("item")))) if channels==4 else V("observed")
         read_backing=L([("charts",matches)],T(Q("eq",Len(V("charts")),C(1)),L([
-            ("chart",At(V("charts"),C(0))),("observed",observed),
-            ("effective",rgba_observed)],
-            T(Q("gt",At(V("effective"),C(3)),C(-1.)) if channels==4 else C(True),
-                R(values=V("effective"),proof=R(backingId=G(V("chart"),"/backingId"),region=G(lower,"/cell/region"),
-                    originalOccluder=G(V("cover"),"/cell/region"),sourceCoordinate=List(V("x"),V("y")),
-                    currentLayer=G(lower,"/cell/layer"),originalCoverLayer=G(V("cover"),"/cell/layer"),
-                    surfaceOpacity=V("lowerOpacity"),noInterveningLayers=C(True))),C(None))),C(None)))
+            ("chart",At(V("charts"),C(0))),("observed",observed)],
+            T(Q("ne",V("observed"),C(None)),L([("effective",rgba_observed)],
+                T(Q("gt",At(V("effective"),C(3)),C(-1.)) if channels==4 else C(True),
+                    R(values=V("effective"),proof=R(backingId=G(V("chart"),"/backingId"),region=G(lower,"/cell/region"),
+                        originalOccluder=G(V("cover"),"/cell/region"),sourceCoordinate=proof_point,
+                        currentLayer=G(lower,"/cell/layer"),originalCoverLayer=G(V("cover"),"/cell/layer"),
+                        surfaceOpacity=V("lowerOpacity"),noInterveningLayers=C(True),**proof_scope)),
+                    C(None))),C(None))),C(None)))
+        original_lower=Filter(V("originalCells"),Q("eq",G(V("item"),"/region"),G(lower,"/cell/region")))
+        complete_footprint=_all(V("backingTaps"),
+            Q("ne",call("hit",original_lower,G(V("tap"),"/point")),C(None)),"tap")
         eligible=L([("position",L([("hit",lower)],source_position)),
             ("cover",T(inside,call("hit",V("originalCells"),V("position")),C(None))),
             ("lowerOpacity",G(lower,"/cell/opacity")),
             ("xFloor",A("floor",At(V("position"),C(0)))),("yFloor",A("floor",At(V("position"),C(1)))),
-            ("x",_integer(V("xFloor"))),("y",_integer(V("yFloor")))],
+            ("x",_integer(V("xFloor"))),("y",_integer(V("yFloor"))),
+            ("backingTaps",T(inside,call("bilinear-taps",V("position")),C([])) if subpixel_backing else C([]))],
             T(Both(Q("ne",V("cover"),C(None)),Q("ne",G(V("cover"),"/cell/region",C(None)),G(lower,"/cell/region")),
                 Q("ge",G(V("cover"),"/cell/opacity",C(None)),C(1.)),
                 Q("gt",G(V("cover"),"/cell/layer",C(-1)),G(lower,"/cell/layer")),
-                # Compare represented real coordinates; an unwarped
-                # integer lattice coordinate need not have the same JSON
-                # number type as floor()'s binary64 result.
-                Q("le",At(V("position"),C(0)),V("xFloor")),Q("ge",At(V("position"),C(0)),V("xFloor")),
-                Q("le",At(V("position"),C(1)),V("yFloor")),Q("ge",At(V("position"),C(1)),V("yFloor")),
+                Both(Q("gt",Len(V("backingTaps")),C(0)),complete_footprint) if subpixel_backing else Both(
+                    Q("le",At(V("position"),C(0)),V("xFloor")),Q("ge",At(V("position"),C(0)),V("xFloor")),
+                    Q("le",At(V("position"),C(1)),V("yFloor")),Q("ge",At(V("position"),C(1)),V("yFloor"))),
                 Q("eq",Len(G(lower,"/cell/pigment")),C(0)),
                 Q("ge",V("lowerOpacity"),C(1.)) if channels==3 else Q("gt",V("lowerOpacity"),C(0.)),
                 # No unobserved, distinct lower layer beneath the isolated backing.
