@@ -689,8 +689,9 @@ mod independent_illustration_tests {
         let mut png=Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
             .write_image(&[235,30,40,255,235,30,40,255,235,30,40,255,235,30,40,255],2,2,image::ExtendedColorType::Rgba8)?;
+        let sha=format!("{:x}",Sha256::digest(&png));
         let bitmap=json!({"schema":"asterion.registered-original-plate-png/1","mime":"image/png",
-            "bytes":png,"sha256":format!("{:x}",Sha256::digest(&png)),"width":2,"height":2});
+            "bytes":png,"sha256":sha,"width":2,"height":2});
         let plate=json!({"kind":"native-illustration","independent":true,"width":12,"height":12,
             "palette":[{"label":"ink","rgb":[3,4,5]}],"legend":{"text":"A retained original paired with editable ink."},
             "layers":[{"id":"frozen-original","registeredBitmap":bitmap},{"id":"line","paths":[

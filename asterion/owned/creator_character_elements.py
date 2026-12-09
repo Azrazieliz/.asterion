@@ -72,9 +72,9 @@ def _single_element_record(page, code):
 
 
 def _element_plate(grant, owner, scope, mesh, mesh_digest):
-    # This first portable source profile is actual self-contained vector data;
-    # reject media refs or reconstruction from the chosen mesh. The original
-    # palette and legend travel with it, independently of the 3D source.
+    # The independent exact original retains its editable vectors, optional
+    # embedded signed still-PNG layer, palette and legend. Arbitrary external
+    # media refs and a raster-only substitute for the plate are rejected.
     evidence=V("plate_record")
     original=G(evidence,"/illustration")
     predicate=Both(

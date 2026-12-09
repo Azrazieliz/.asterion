@@ -444,6 +444,50 @@ pub(super) fn registered_bitmap(value:&Value,maximum:u64,work:&mut u64,maximum_w
         format!("{:x}",digest.finalize())!=expected{
         return Err("E_INTEGRITY: registered original PNG signature, extent or bytes changed".into());
     }
+    // A material backing is a still original, never the default frame of an
+    // animation or a prefix followed by another payload. Validate the entire
+    // admitted wire envelope, including currently hidden registered layers.
+    let mut at=8usize;
+    let mut have_image_data=false;
+    let mut ended=false;
+    while at<raw.len(){
+        check(c)?;
+        let header=raw.get(at..at.checked_add(8).ok_or("E_LIMIT: original PNG chunk header")?)
+            .ok_or("E_ENCODING: original PNG incomplete chunk header")?;
+        let length=u32::from_be_bytes(header[..4].try_into()?) as usize;
+        let kind:&[u8;4]=header[4..8].try_into()?;
+        let end=at.checked_add(12).and_then(|n|n.checked_add(length)).filter(|n|*n<=raw.len())
+            .ok_or("E_ENCODING: original PNG checked chunk extent")?;
+        if !kind.iter().all(u8::is_ascii_alphabetic)||matches!(kind,b"acTL"|b"fcTL"|b"fdAT"){
+            return Err("E_EVIDENCE: original plate raster must be a complete still PNG".into());
+        }
+        let mut crc=!0u32;
+        for block in raw[at+4..end-4].chunks(8192){
+            check(c)?;
+            *work=work.checked_add((block.len()as u64).checked_mul(10).ok_or("E_LIMIT: original PNG CRC work")?)
+                .filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: registered original PNG complete checksum")?;
+            for byte in block{
+                crc^=u32::from(*byte);
+                for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}
+            }
+        }
+        if !crc!=u32::from_be_bytes(raw[end-4..end].try_into()?){
+            return Err("E_INTEGRITY: registered original PNG chunk checksum changed".into());
+        }
+        match kind{
+            b"IHDR" if at!=8=>return Err("E_ENCODING: unexpected repeated original PNG image header".into()),
+            b"IDAT"=>have_image_data|=length>0,
+            b"IEND"=>{
+                if length!=0||!have_image_data||end!=raw.len(){
+                    return Err("E_ENCODING: original PNG does not end at its exact image boundary".into());
+                }
+                ended=true;
+            },
+            _=>(),
+        }
+        at=end;
+    }
+    if !ended{return Err("E_ENCODING: original PNG lacks its complete terminal chunk".into());}
     Ok((raw,[width,height]))
 }
 fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool,vector_only:bool)->Result<()>{
@@ -1048,6 +1092,26 @@ mod deferred_media_contracts{
             observed.set(work);cancel.store(true,std::sync::atomic::Ordering::Release);Ok(())
         });
         assert!(result.is_err());assert!(observed.get()>=256);
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_plate_rejects_an_animated_default_frame_and_signed_trailing_payload()->Result<()>{
+        use sha2::{Digest,Sha256};
+        let cancel=AtomicBool::new(false);
+        let source=|raw:Vec<u8>|{
+            let sha=format!("{:x}",Sha256::digest(&raw));
+            json!({"schema":"asterion.registered-original-plate-png/1","mime":"image/png",
+                "width":1,"height":1,"bytes":raw,"sha256":sha})
+        };
+        let mut work=0;
+        assert!(registered_bitmap(&source(two_frame_apng()?),1<<20,&mut work,1_000_000,&cancel).is_err());
+        let mut still=Vec::new();
+        use image::ImageEncoder;
+        image::codecs::png::PngEncoder::new(&mut still).write_image(&[0,0,0,255],1,1,image::ExtendedColorType::Rgba8)?;
+        assert!(registered_bitmap(&source(still.clone()),1<<20,&mut work,1_000_000,&cancel).is_ok());
+        still.push(1);
+        assert!(registered_bitmap(&source(still),1<<20,&mut work,1_000_000,&cancel).is_err());
         Ok(())
     }
 
