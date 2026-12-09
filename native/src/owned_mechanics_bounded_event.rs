@@ -298,9 +298,11 @@ pub(super) fn competing_boundary(staged:&[(&Value,&Value)],interval:&Value,previ
     for (i,root) in roots.iter().enumerate(){
         b.charge(192,c)?;
         if let Some((lo,_))=root{
-            if first.is_none_or(|j|order(lo,&roots[j].as_ref().expect("selected root").0).is_lt()){
-                first=Some(i);
-            }
+            let earlier=if let Some(j)=first{
+                let (previous,_)=roots[j].as_ref().ok_or("E_INTEGRITY: nominated root enclosure")?;
+                order(lo,previous).is_lt()
+            }else{true};
+            if earlier{first=Some(i);}
         }
     }
     let index=first.ok_or("E_EVIDENCE: no physical inward boundary in the complete competing flight")?;
@@ -1061,6 +1063,36 @@ mod deferred{
             "end":{"numerator":9000000000000000003i64,"denominator":4000000000000000001u64},"units":"s"});
         program["shooting"]=json!({"allowBoundedInwardEventCycle":true});
         (input,program)
+    }
+
+    #[test]
+    fn staged_actual_bounded_impact_reopens_original_prefix_and_publishes_same_complete_flight()->Result<()>{
+        let (mut input,mut program)=repeating_fixture();
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<34);
+        let direct=super::super::super::execute(&program,&input,&mut b,&c)?;
+        program["operation"]=json!("constrained-step-stage");
+        let first=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(first["state"],"yielded");
+        assert_eq!(first["frontier"]["schema"],"asterion.native-affine-impact-frontier/1");
+        assert_eq!(first["frontier"]["nextSegment"],1);
+        assert!(first["solution"].is_null());
+        input["frontier"]=first["frontier"].clone();
+        let mut damaged=input.clone();
+        damaged["frontier"]["frames"][0]["state"]["coordinates"]=json!([1.125]);
+        assert!(super::super::super::execute(&program,&damaged,&mut b,&c).is_err());
+        let mut damaged=input.clone();
+        damaged["frontier"]["frames"][0]["continuousVerification"]["path"]["endVelocity"]=json!([-3.]);
+        assert!(super::super::super::execute(&program,&damaged,&mut b,&c).is_err());
+        let mut damaged=input.clone();
+        damaged["frontier"]["frames"][0]["integration"]["boundedInwardEvent"]["physicalRoot"]["earlierInwardRootsExcluded"]=json!(false);
+        assert!(super::super::super::execute(&program,&damaged,&mut b,&c).is_err());
+        let mut changed=input.clone();changed["forces"]=json!([-8.]);
+        assert!(super::super::super::execute(&program,&changed,&mut b,&c).is_err());
+        let completed=super::super::super::execute(&program,&input,&mut b,&c)?;
+        assert_eq!(completed["state"],"completed");
+        assert_eq!(completed["solution"],direct);
+        assert!(completed["frontier"].is_null());
+        Ok(())
     }
 
     #[test]
