@@ -10,12 +10,24 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet}};
 struct LinearLimits{output_error:f64,nodes:usize}
 #[derive(Clone,Copy)]
 struct CompositeLimits{visible:f64,uncertainty:f64,laws:usize,linear:Option<LinearLimits>,alpha_nodes:Option<usize>}
-struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>,heldout:bool,cross_occluder:bool,mixed_original:bool}
+struct Limits{atlas:usize,window:usize,difference:f64,composite:Option<CompositeLimits>,neighbours:Option<usize>,backing_samples:Option<usize>,subpixel:bool,stack:Option<StackLimits>,heldout:bool,cross_occluder:bool,mixed_original:bool,backing_consensus:Option<BackingConsensus>}
+#[derive(Clone,Copy)]
+struct BackingConsensus{minimum:usize,maximum:usize,disagreement:f64}
 #[derive(Clone,Copy)]
 struct StackLimits{layers:usize,cells:usize}
 impl Limits{
     fn read(value:&Value)->Result<Self>{
-        let fields=value.as_object().map(|v|v.len());
+        let backing_consensus=if let Some(spec)=value.get("registeredBackingConsensus"){
+            let minimum=count(&spec["minimumViews"])?;let maximum=count(&spec["maximumViews"])?;
+            let disagreement=finite(&spec["maximumPremultipliedDisagreement"])?;
+            if value["schema"]!="asterion.native-revealed-material-continuity-policy/11"
+                ||spec.as_object().is_none_or(|v|v.len()!=4)||spec["schema"]!="asterion.native-registered-backing-consensus/1"
+                ||minimum<2||maximum<minimum||maximum>8||disagreement<=0.||disagreement>0.25{
+                return Err("E_SCOPE: signed independent registered original backing consensus".into());
+            }
+            Some(BackingConsensus{minimum,maximum,disagreement})
+        }else{None};
+        let fields=value.as_object().map(|v|v.len()-usize::from(backing_consensus.is_some()));
         let composite=match (value["schema"].as_str(),fields){
             (Some("asterion.native-revealed-material-continuity-policy/1"),Some(4))=>None,
             (Some("asterion.native-revealed-material-continuity-policy/2"),Some(7))|
@@ -80,7 +92,7 @@ impl Limits{
                 "asterion.native-revealed-material-continuity-policy/10"|"asterion.native-revealed-material-continuity-policy/11")),
             cross_occluder:matches!(value["schema"].as_str(),Some("asterion.native-revealed-material-continuity-policy/10"|
                 "asterion.native-revealed-material-continuity-policy/11")),
-            mixed_original:value["schema"]=="asterion.native-revealed-material-continuity-policy/11"};
+            mixed_original:value["schema"]=="asterion.native-revealed-material-continuity-policy/11",backing_consensus};
         if !(1..=1048576).contains(&out.atlas)||!(1..=1048576).contains(&out.window)||!(0. ..=2.).contains(&out.difference){
             return Err("E_SCOPE: bounded revealed material appearance and actual sample population".into());
         }Ok(out)
@@ -328,10 +340,12 @@ impl Backing<'_>{
         Ok(observed)
     }
 }
-fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpixel:bool,b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
+fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpixel:bool,consensus:Option<BackingConsensus>,
+    b:&mut Budget<'_>)->Result<BTreeMap<&'a str,Backing<'a>>>{
     let rows=policy["isolatedBackings"].as_array().filter(|v|!v.is_empty()&&v.len()<=1024)
         .ok_or("E_SCOPE: signed separately observed layers")?;
     let mut total=0usize;let mut result=BTreeMap::new();
+    let mut distinct_roots=BTreeSet::new();let mut distinct_media=BTreeSet::new();
     for row in rows{
         b.charge(96,0)?;
         if row.as_object().is_none_or(|v|v.len()!=9+usize::from(subpixel)){return Err("E_BINDING: signed isolated layer descriptor".into());}
@@ -339,9 +353,12 @@ fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpi
         let region=label(&row["region"])?;let occluder=label(&row["originalOccluder"])?;
         let artwork=digest(&row["artworkSha256"])?;
         let calibration=&row["independentCalibration"];
-        let media=digest(&calibration["mediaSha256"])?;
+        let media=digest(&calibration["mediaSha256"])?;let root=label(&calibration["evidenceRoot"])?;
+        if consensus.is_some()&&(!distinct_roots.insert(root)||!distinct_media.insert(media)){
+            return Err("E_BINDING: overlapping backing views are aliases of the same original evidence".into());
+        }
         if calibration.as_object().is_none_or(|p|p.len()!=4)||calibration["partition"]!="protected-independent"
-            ||label(&calibration["evidenceRoot"])?=="self"||label(&calibration["revision"])?=="self"
+            ||root=="self"||label(&calibration["revision"])?=="self"
             ||media==artwork||front==region||region==occluder{
             return Err("E_BINDING: protected original isolated layer separate from the animated composite".into());
         }
@@ -369,11 +386,51 @@ fn load_backings<'a>(policy:&'a Value,limit:usize,width:usize,height:usize,subpi
             return Err("E_BINDING: unique independent layer observation".into());
         }
     }
+    if consensus.is_some_and(|limits|result.len()<limits.minimum){
+        return Err("E_BINDING: incomplete signed original backing consensus population".into());
+    }
     Ok(result)
 }
+fn backing_color(observed:&Backing<'_>,point:[f64;2],opacity:f64,interpolate:bool,b:&mut Budget<'_>)->Result<Vec<Range>>{
+    if interpolate{return observed.subpixel(point,opacity,b);}
+    let mut values=observed.pixel([point[0]as usize,point[1]as usize])?;
+    if observed.channels==4{
+        values[3]=2.*(opacity*((values[3]+1.)/2.))-1.;
+        if values[3]== -1.{return Err("E_BINDING: fully transparent backing was not independently sampled as a visible contributor".into());}
+    }
+    Ok(intervals(&values))
+}
+/// Compare independently registered original source rasters before using any
+/// one to materialize the output. Checking all channels of all full native
+/// taps (not merely the final filtered color) prevents cancelling differences.
+fn verify_backing_views(observed:&[(&str,&Backing<'_>)],point:[f64;2],channels:usize,maximum:f64,
+    b:&mut Budget<'_>)->Result<()>{
+    let [x,y]=point.map(|v|v.floor()as usize);
+    let include_x=usize::from(point[0]>x as f64);
+    let include_y=usize::from(point[1]>y as f64);
+    for dy in 0..=include_y{for dx in 0..=include_x{
+        let mut min=[f64::INFINITY;4];let mut max=[f64::NEG_INFINITY;4];
+        let mut first=None;let mut all_equal=true;
+        for &(_,view) in observed{
+            b.charge(96,0)?;
+            let raw=view.pixel([x+dx,y+dy])?;
+            if let Some(values)=&first{all_equal&=values==&raw;}else{first=Some(raw.clone());}
+            let alpha=if channels==4{alpha_unit(Range::exact(raw[3]))}else{Range::exact(1.)};
+            for ch in 0..channels{
+                let value=if ch==3{alpha}else{Range::exact(raw[ch]).mul(alpha)};
+                min[ch]=min[ch].min(value.low);max[ch]=max[ch].max(value.high);
+            }
+        }
+        if !all_equal&&min[..channels].iter().zip(&max).any(|(&low,&high)|
+            Range::exact(high).sub(Range::exact(low)).high>maximum){
+            return Err("E_UNACCEPTED: independently reopened original layer views disagree at an actual source tap".into());
+        }
+    }}
+    Ok(())
+}
 fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
-    subpixel:bool,stacked:bool,b:&mut Budget<'_>)->Result<(Vec<Range>,bool)>{
-    if proof.as_object().is_none_or(|v|v.len()!=8+usize::from(subpixel))||
+    subpixel:bool,stacked:bool,consensus:Option<BackingConsensus>,b:&mut Budget<'_>)->Result<(Vec<Range>,bool)>{
+    if proof.as_object().is_none_or(|v|v.len()!=8+usize::from(subpixel)+usize::from(consensus.is_some()))||
         proof["noInterveningLayers"].as_bool()!=Some(!stacked)||front["usesGeneratedBackground"]!=false{
         return Err("E_BINDING: separately observed backing cannot reuse generated foreground paint or skip another layer".into());
     }
@@ -390,28 +447,38 @@ fn backing_sample(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&V
     if subpixel&&proof["sampling"]!=if interpolate{"bounded-premultiplied-bilinear/1"}else{"exact-lattice"}{
         return Err("E_BINDING: actual backing sample filter differs from its original source coordinate".into());
     }
-    let mut found=None;
+    let mut found=Vec::new();found.try_reserve_exact(consensus.map_or(1,|limits|limits.maximum))?;
     for (candidate,entry) in observations{
         b.charge(32,0)?;
         if entry.front==foreground&&entry.region==region&&entry.occluder==occluder&&entry.artwork==source
             &&entry.channels==channels&&entry.contains(point){
-            if found.is_some(){return Err("E_BINDING: ambiguous independently observed lower layer coverage".into());}
-            found=Some((*candidate,entry));
+            if found.len()==consensus.map_or(1,|limits|limits.maximum){
+                return Err("E_BINDING: ambiguous or over-budget independently observed lower layer coverage".into());
+            }
+            found.push((*candidate,entry));
         }
     }
-    let (observed_id,observed)=found.ok_or("E_BINDING: no exact independently observed source sample for lower layer")?;
+    let (observed_id,observed)=*found.first().ok_or("E_BINDING: no exact independently observed source sample for lower layer")?;
     if id!=observed_id{return Err("E_BINDING: exact lower layer authority differs from compositor receipt".into());}
     let opacity=finite(&proof["surfaceOpacity"])?;
     if !(0. ..=1.).contains(&opacity)||opacity==0.||channels==3&&!stacked&&opacity!=1.{
         return Err("E_BINDING: actual effective lower layer opacity in its native channel model".into());
     }
-    if interpolate{return Ok((observed.subpixel(point,opacity,b)?,true));}
-    let mut values=observed.pixel([point[0]as usize,point[1]as usize])?;
-    if channels==4{
-        values[3]=2.*(opacity*((values[3]+1.)/2.))-1.;
-        if values[3]== -1.{return Err("E_BINDING: fully transparent backing was not independently sampled as a visible contributor".into());}
+    if let Some(limits)=consensus{
+        let roster=proof["registeredBackingViews"].as_array().filter(|v|v.len()==found.len()&&v.len()>=limits.minimum)
+            .ok_or("E_BINDING: complete actual independently registered backing roster per ray")?;
+        for (claimed,&(actual,_)) in roster.iter().zip(&found){
+            b.charge(16,0)?;
+            if claimed.as_str()!=Some(actual){return Err("E_BINDING: registered original backing roster was substituted".into());}
+        }
+        verify_backing_views(&found,point,channels,limits.disagreement,b)?;
+        for &(_,other) in &found[1..]{
+            // Comparing raw taps cannot replace each original view's own
+            // independently bounded subpixel eligibility.
+            backing_color(other,point,opacity,interpolate,b)?;
+        }
     }
-    Ok((intervals(&values),false))
+    Ok((backing_color(observed,point,opacity,interpolate,b)?,interpolate))
 }
 
 struct RayCell<'a>{region:&'a str,layer:usize,points:[[f64;2];3],original:[[f64;2];3],flow:[f64;2],opacity:f64,pigment:usize}
@@ -625,7 +692,7 @@ impl OriginalBacking<'_>{
 struct VerifiedStack{color:Vec<Range>,layers:Vec<(Range,bool)>,original_members:usize,masked_members:usize}
 fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Value,source:&str,channels:usize,
     cells:&[RayCell<'_>],pixel:[f64;2],authority:StackLimits,original:Option<&OriginalBacking<'_,'_>>,
-    b:&mut Budget<'_>)->Result<VerifiedStack>{
+    consensus:Option<BackingConsensus>,b:&mut Budget<'_>)->Result<VerifiedStack>{
     let layers=proof.as_array().filter(|p|!p.is_empty()&&p.len()<=authority.layers)
         .ok_or("E_LIMIT: exact bounded backing stack population")?;
     // Validate the full geometry, then select actual positive-opacity
@@ -655,7 +722,7 @@ fn backing_stack(observations:&BTreeMap<&str,Backing<'_>>,proof:&Value,front:&Va
             original_members+=1;result
         }else{
             if let Some(original)=original{original.check_hidden_footprint(hit,row,pixel,b)?;}
-            let result=backing_sample(observations,row,front,source,channels,true,true,b)?;
+            let result=backing_sample(observations,row,front,source,channels,true,true,consensus,b)?;
             let id=label(&row["backingId"])?;
             let media=observations.get(id).ok_or("E_BINDING: independent lower backing observation")?.media;
             if !seen.insert(media){return Err("E_BINDING: distinct backing ray members need separate protected layer evidence".into());}
@@ -1215,7 +1282,7 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
     let prior_held_out=if limits.heldout{held_out.completed_count(offset)}else{0};
     let policy_sha=if v6{Some(policy_identity(policy,b)?)}else{None};
     let charts=if v5{Chart::enrolled(&policy["coordinateCharts"],width,height,v6,limits.cross_occluder,b)?}else{Vec::new()};
-    let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,b)).transpose()?.unwrap_or_default();
+    let backings=limits.backing_samples.map(|limit|load_backings(policy,limit,width,height,limits.subpixel,limits.backing_consensus,b)).transpose()?.unwrap_or_default();
     let mut neighbours=NeighbourObservation::default();
     let plane=product(&[width,height])?;
     let original=if v2{
@@ -1329,14 +1396,14 @@ pub(super) fn observe(policy:&Value,input:&Value,prior:&Value,proposal:&[Value],
                 let (mut background,interpolated)=if !stack.is_null(){
                     let authority=limits.stack.ok_or("E_SCOPE: independently backed ray requires signed stack authority")?;
                     let observed=backing_stack(&backings,stack,sample,source,channels,&geometry,
-                        [(index%width)as f64,(index/width)as f64],authority,original_backing.as_ref(),b)?;
+                        [(index%width)as f64,(index/width)as f64],authority,original_backing.as_ref(),limits.backing_consensus,b)?;
                     original_backing_members+=observed.original_members;
                     masked_backing_members+=observed.masked_members;
                     proofs=observed.layers;
                     (observed.color,proofs.iter().any(|&(_,interpolated)|interpolated))
                 }else if !backing.is_null(){
                     if !v6{return Err("E_SCOPE: independently observed layers require signed backing authority".into());}
-                    backing_sample(&backings,backing,sample,source,channels,limits.subpixel,false,b)?
+                    backing_sample(&backings,backing,sample,source,channels,limits.subpixel,false,None,b)?
                 }else{(Vec::with_capacity(channels),false)};
                 if backing.is_null()&&stack.is_null(){
                     for ch in 0..channels{
@@ -2014,6 +2081,44 @@ mod mixed_original_backing_source_fixtures{
     use std::sync::atomic::AtomicBool;
 
     #[test]
+    fn registered_consensus_reopens_each_original_tap_and_preserves_a_measured_color(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<24,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let source="a".repeat(64);
+        let tile=|id:&str,media:&str,red:[f64;2]|json!({
+            "backingId":id,"frontRegion":"ribbon","region":"rear","originalOccluder":"mask",
+            "artworkSha256":source,"sourceRect":[0,0,2,1],"channels":4,
+            "samples":[red[0],red[1],0.,0.,0.,0.,1.,1.],
+            "sampling":{"mode":"bounded-premultiplied-bilinear/1","maximumTapPremultipliedDifference":1.},
+            "independentCalibration":{"evidenceRoot":id,"revision":"protected-original",
+                "mediaSha256":media,"partition":"protected-independent"}});
+        let mut policy=json!({"isolatedBackings":[tile("view-b",&"c".repeat(64),[0.1328125,0.3828125]),
+            tile("view-a",&"b".repeat(64),[0.125,0.375])]});
+        let limits=Some(BackingConsensus{minimum:2,maximum:3,disagreement:0.02});
+        let front=json!({"region":"ribbon","currentLayer":2,"usesGeneratedBackground":false});
+        let mut proof=json!({"backingId":"view-a","region":"rear","originalOccluder":"mask",
+            "sourceCoordinate":[0.5,0.],"sampling":"bounded-premultiplied-bilinear/1",
+            "currentLayer":1,"originalCoverLayer":4,"surfaceOpacity":1.,
+            "noInterveningLayers":false,"registeredBackingViews":["view-a","view-b"]});
+        let observations=load_backings(&policy,16,2,1,true,limits,&mut b).unwrap();
+        let (color,fractional)=backing_sample(&observations,&proof,&front,&source,4,true,true,limits,&mut b).unwrap();
+        assert!(fractional&&contains(color[0],0.25)&&!contains(color[0],0.25390625));
+        proof["registeredBackingViews"]=json!(["view-b","view-a"]);
+        assert!(backing_sample(&observations,&proof,&front,&source,4,true,true,limits,&mut b).is_err());
+        proof["registeredBackingViews"]=json!(["view-a"]);
+        assert!(backing_sample(&observations,&proof,&front,&source,4,true,true,limits,&mut b).is_err());
+        proof["registeredBackingViews"]=json!(["view-a","view-b"]);
+        // Opposite tap errors would give exactly the same filtered RGB.
+        policy["isolatedBackings"][0]["samples"][0]=json!(0.5);
+        policy["isolatedBackings"][0]["samples"][1]=json!(0.);
+        let observations=load_backings(&policy,16,2,1,true,limits,&mut b).unwrap();
+        assert!(backing_sample(&observations,&proof,&front,&source,4,true,true,limits,&mut b).is_err());
+        policy["isolatedBackings"][0]["independentCalibration"]["mediaSha256"]=json!("b".repeat(64));
+        assert!(load_backings(&policy,16,2,1,true,limits,&mut b).is_err());
+    }
+
+    #[test]
     fn directly_visible_moving_backing_reopens_actual_nonlattice_original_footprint(){
         let c=AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
@@ -2077,12 +2182,12 @@ mod mixed_original_backing_source_fixtures{
         let mut proof=json!([{"region":"near","currentLayer":2,"surfaceOpacity":1.,
             "sourceKind":"visible-original-footprint","sourceCoordinate":[0.5,0.5]}]);
         let limit=StackLimits{layers:4,cells:10};
-        let result=backing_stack(&BTreeMap::new(),&proof,&front,&source,4,&posed,[1.,1.],limit,Some(&sources),&mut b).unwrap();
+        let result=backing_stack(&BTreeMap::new(),&proof,&front,&source,4,&posed,[1.,1.],limit,Some(&sources),None,&mut b).unwrap();
         assert_eq!(result.masked_members,1);
         assert!(contains(result.color[0],1.));
         posed[1].opacity=0.75;
         proof[0]["surfaceOpacity"]=json!(0.75);
-        assert!(backing_stack(&BTreeMap::new(),&proof,&front,&source,4,&posed,[1.,1.],limit,Some(&sources),&mut b).is_err());
+        assert!(backing_stack(&BTreeMap::new(),&proof,&front,&source,4,&posed,[1.,1.],limit,Some(&sources),None,&mut b).is_err());
     }
 
 }

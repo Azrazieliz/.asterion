@@ -92,6 +92,24 @@ def _check_isolated_backings(rows,extent,limit,subpixel=False):
             raise OwnedFault("unacquired_layer_backings","A separately observed layer cannot treat the animated composite as its direct evidence")
 
 
+def _check_registered_backing_consensus(material):
+    agreement=material["registeredBackingConsensus"]
+    fields={"schema","minimumViews","maximumViews","maximumPremultipliedDisagreement"}
+    if (not isinstance(agreement,dict) or set(agreement)!=fields
+            or agreement["schema"]!="asterion.native-registered-backing-consensus/1"
+            or any(type(agreement[k]) is not int for k in ("minimumViews","maximumViews"))
+            or not 2<=agreement["minimumViews"]<=agreement["maximumViews"]<=8
+            or type(agreement["maximumPremultipliedDisagreement"]) not in (int,float)
+            or not 0<agreement["maximumPremultipliedDisagreement"]<=0.25):
+        raise OwnedFault("invalid_layer_backing_consensus",
+            "Registered original layer views need a signed bounded premultiplied agreement and distinct-view population")
+    pins=[row["independentCalibration"] for row in material["isolatedBackings"]]
+    if (len(pins)<agreement["minimumViews"] or any(len({pin[key] for pin in pins})!=len(pins)
+            for key in ("evidenceRoot","mediaSha256"))):
+        raise OwnedFault("invalid_layer_backing_consensus",
+            "Each declared consensus tile must be its own independently registered original view, not a crop alias")
+
+
 def _check_held_out_rays(rows,extent,maximum_frames,maximum_layers):
     _,height,width=extent
     if not isinstance(rows,list) or not 1<=len(rows)<=4096:
@@ -271,8 +289,11 @@ def animation_window_policy(value, extent, factor):
             "asterion.native-revealed-material-continuity-policy/9":stacks|{"heldOutRayTraces"},
             "asterion.native-revealed-material-continuity-policy/10":stacks|{"heldOutRayTraces"},
             "asterion.native-revealed-material-continuity-policy/11":stacks|{"heldOutRayTraces"}}
+        registered=isinstance(material,dict) and "registeredBackingConsensus" in material
+        if registered:
+            schemas["asterion.native-revealed-material-continuity-policy/11"]|={"registeredBackingConsensus"}
         if (not isinstance(material,dict) or not isinstance(material.get("schema"),str)
-                or set(material)!=schemas.get(material["schema"])
+                or set(material)!=schemas.get(material["schema"]) or registered and not material["schema"].endswith("/11")
                 or any(type(material[k]) is not int or not 1<=material[k]<=1_048_576 for k in ("maximumAtlasSamples","maximumWindowSamples"))
                 or type(material["maximumAppearanceDifference"]) not in (int,float)
                 or not math.isfinite(material["maximumAppearanceDifference"]) or not 0<=material["maximumAppearanceDifference"]<=2):
@@ -297,6 +318,8 @@ def animation_window_policy(value, extent, factor):
         if material["schema"].endswith(("/6","/7","/8","/9","/10","/11")):
             _check_isolated_backings(material["isolatedBackings"],extent,material["maximumIsolatedBackingSamples"],
                 subpixel=material["schema"].endswith(("/7","/8","/9","/10","/11")))
+        if registered:
+            _check_registered_backing_consensus(material)
         if material["schema"].endswith(("/8","/9","/10","/11")) and (
                 type(material["maximumBackedLayersPerRay"]) is not int or not 1<=material["maximumBackedLayersPerRay"]<=1024
                 or type(material["maximumBackedRayCellsPerWindow"]) is not int or not 1<=material["maximumBackedRayCellsPerWindow"]<=1_048_576):

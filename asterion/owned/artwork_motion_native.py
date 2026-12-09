@@ -940,6 +940,10 @@ def _raster_functions(functions, define, call, plan, policy):
     mixed_original=bool(stacked_backings and material_policy["schema"].endswith("/11"))
     if isolated_backings:
         subpixel_backing=material_policy["schema"].endswith(("/7","/8","/9","/10","/11"))
+        registered=material_policy.get("registeredBackingConsensus")
+        if registered is not None:
+            # Same canonical ID ordering as the independent native reader.
+            isolated_backings=sorted(isolated_backings,key=lambda row:row["backingId"])
         # The lower layer is the immediately underlying actual moved region.
         # An independently measured patch is not a new guess from the flattened
         # completion, and its unsupported neighbouring pixels stay unresolved.
@@ -1007,7 +1011,30 @@ def _raster_functions(functions, define, call, plan, policy):
         rgba_observed=Map(Range(C(0),C(channels)),T(Q("eq",V("item"),C(3)),
             A("sub",A("mul",C(2.),A("mul",V("lowerOpacity"),A("div",A("add",At(V("observed"),C(3)),C(1.)),C(2.)))),C(1.)),
             At(V("observed"),V("item")))) if channels==4 else V("observed")
-        read_backing=L([("charts",matches)],T(Q("eq",Len(V("charts")),C(1)),L([
+        adequate=Q("eq",Len(V("charts")),C(1))
+        if registered is not None:
+            # Each original view must support every positive filter tap; no
+            # assembling unverified parts from different captures. Compare
+            # actual separate view taps before choosing one original raster.
+            adequate=Both(Q("ge",Len(V("charts")),C(registered["minimumViews"])),
+                Q("le",Len(V("charts")),C(registered["maximumViews"])))
+            samples=L([("chart",V("view"))],
+                R(filtered=observed,taps=Map(V("backingTaps"),G(premult,"/values"),"tap")))
+            difference=A("sub",At(V("a"),V("channel")),At(V("z"),V("channel")))
+            comparison=L([("a",At(G(V("leftView"),"/taps"),V("tapIndex"))),
+                ("z",At(G(V("rightView"),"/taps"),V("tapIndex")))],
+                _all(Range(C(0),C(channels)),Q("le",A("abs",difference),
+                    C(registered["maximumPremultipliedDisagreement"])),"channel"))
+            all_agree=_all(V("sampledViews"),_all(V("sampledViews"),
+                _all(Range(C(0),Len(V("backingTaps"))),comparison,"tapIndex"),"rightView"),"leftView")
+            view_color=G(V("item"),"/filtered")
+            positive_coverage=T(Q("ne",view_color,C(None)),
+                Q("gt",At(view_color,C(3)),C(-1.)) if channels==4 else C(True),C(False))
+            observed=L([("sampledViews",Map(V("charts"),samples,"view"))],
+                T(Both(_all(V("sampledViews"),positive_coverage),all_agree),
+                    G(At(V("sampledViews"),C(0)),"/filtered"),C(None)))
+            proof_scope["registeredBackingViews"]=Map(V("charts"),G(V("item"),"/backingId"))
+        read_backing=L([("charts",matches)],T(adequate,L([
             ("chart",At(V("charts"),C(0))),("observed",observed)],
             T(Q("ne",V("observed"),C(None)),L([("effective",rgba_observed)],
                 T(Q("gt",At(V("effective"),C(3)),C(-1.)) if channels==4 else C(True),

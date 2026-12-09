@@ -61,3 +61,47 @@ class PlanarOcclusionFootprint(unittest.TestCase):
         observed=inspect()
         assert observed["inferredReason"]=="underlying-layer-not-observed"
         assert observed["values"][0]>0.99 and observed["values"][1]<-0.99
+
+    def test_registered_original_views_recover_only_a_corroborated_complete_lower_footprint(self):
+        def tile(name, red, media):
+            return {"backingId":name,"frontRegion":"ribbon","region":"rear","originalOccluder":"mask",
+                    "artworkSha256":"a"*64,"sourceRect":[0,0,2,1],"channels":4,
+                    "samples":[*red,0.,0.,0.,0.,1.,1.],
+                    "sampling":{"mode":"bounded-premultiplied-bilinear/1","maximumTapPremultipliedDifference":1.},
+                    "independentCalibration":{"evidenceRoot":name,"revision":"original","mediaSha256":media*64,
+                                              "partition":"protected-independent"}}
+        primary=tile("view-a",[0.125,0.375],"b")
+        secondary=tile("view-b",[0.1328125,0.3828125],"c")
+        points=[[0.,0.],[3.,0.],[0.,2.]]
+        def cell(region,layer,flow):
+            return {"region":region,"role":region,"layer":layer,"points":points,"original":points,
+                    "flow":flow,"pigment":[],"opacity":1.}
+        lower=cell("rear",1,[0.5,0.])
+        request={"front":{"cell":cell("ribbon",2,[0.,0.])},"lower":{"cell":lower,"weights":[1.,0.,0.]},
+                 "cells":[lower],"originalCells":[cell("rear",1,[0.,0.]),cell("mask",4,[0.,0.])],
+                 "source":{"sourceSha256":"a"*64,"pixels":{"shape":[1,4,3,4],"values":[1.]*48}},"point":[0,0]}
+        def read(originals):
+            functions=style_math()
+            define=lambda name,args,body: functions.update({"artwork."+name:{"parameters":args,"body":body}})
+            call=lambda name,*args:Call("artwork."+name,*args)
+            _appearance_functions(functions,define,call)
+            authority={"schema":"asterion.native-revealed-material-continuity-policy/11","isolatedBackings":originals,
+                "registeredBackingConsensus":{"schema":"asterion.native-registered-backing-consensus/1",
+                    "minimumViews":2,"maximumViews":3,"maximumPremultipliedDisagreement":0.02}}
+            _raster_functions(functions,define,call,{"extent":[1,3,4],"artwork_profile":{"channels":4},
+                "animation_windows":{"revealedMaterialContinuity":authority}},{"minimumArea":0.01})
+            for name in ("cells","render-frame","render-window","render-terminal","render"):
+                del functions["artwork."+name]
+            program=Program(R(sample=call("isolated-backed-layer",
+                *(I("/"+key) for key in ("front","lower","cells","originalCells","source","point")))),functions)
+            return self.invoke(program,request,["sample"])["sample"]
+        got=read([secondary,primary])
+        assert got["values"]==[0.25,0.,0.,1.]
+        assert got["proof"]["registeredBackingViews"]==["view-a","view-b"]
+        assert got["proof"]["sourceCoordinate"]==[0.5,0.]
+        assert read([primary]) is None
+        # Identical blended output would not establish per-tap agreement.
+        assert read([primary,tile("view-b",[0.5,0.],"c")]) is None
+        # A partial original cannot vouch for a neighbouring unseen texel.
+        one_tap={**secondary,"sourceRect":[0,0,1,1],"samples":[0.125,0.,0.,1.]}
+        assert read([primary,one_tap]) is None
