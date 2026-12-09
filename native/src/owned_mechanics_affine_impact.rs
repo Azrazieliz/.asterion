@@ -110,7 +110,7 @@ fn coefficient_gcd(a:BigInt,z:BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt
     Ok(a)
 }
 
-fn rational_gap(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],
+fn rational_gap(expr:&Value,state:&Value,quadratic_jet:&[f64],cubic_jet:&[f64],divisors:[u8;2],
     clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,
     visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<RationalGap>{
     *visited=visited.checked_add(1).ok_or("E_LIMIT: automatic impact expression nodes")?;
@@ -132,15 +132,20 @@ fn rational_gap(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displace
     }
     if expr["op"]=="coordinate"{
         let i=size(&expr["index"])?;
-        if i>=half_acceleration.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
-        let mut p=RationalGap::sparse([(0,value(&state["coordinates"][i])?),(1,value(&state["velocity"][i])?),
-            (2,dyadic_scaled(half_acceleration[i])),(3,dyadic_scaled(cubic_displacement.get(i).copied().unwrap_or(0.)))],denom());
+        if i>=quadratic_jet.len(){return Err("E_BINDING: sourced impact equation coordinate extent".into());}
+        let square=quadratic_jet[i];let cube=cubic_jet.get(i).copied().unwrap_or(0.);
+        if !square.is_finite()||!cube.is_finite()||divisors.contains(&0){
+            return Err("E_NUMERIC: finite actual Cartesian contact jets and positive original Taylor divisors".into());
+        }
+        let weight=u16::from(divisors[0])*u16::from(divisors[1]);
+        let mut p=RationalGap::sparse([(0,value(&state["coordinates"][i])?*weight),(1,value(&state["velocity"][i])?*weight),
+            (2,dyadic_scaled(square)*divisors[1]),(3,dyadic_scaled(cube)*divisors[0])],denom()*weight);
         p.normalize(b,c)?;
         return Ok(p);
     }
     let op=expr["op"].as_str().ok_or("E_TYPE: actual affine contact equation")?;
     let args=expr["args"].as_array().filter(|v|!v.is_empty()&&v.len()<=limits[1]).ok_or("E_SHAPE: exact contact operands")?;
-    let mut recurse=|arg:&Value,b:&mut Budget|rational_gap(arg,state,half_acceleration,cubic_displacement,clock_origin,limits,degree_limit,depth+1,visited,b,c);
+    let mut recurse=|arg:&Value,b:&mut Budget|rational_gap(arg,state,quadratic_jet,cubic_jet,divisors,clock_origin,limits,degree_limit,depth+1,visited,b,c);
     let mut a=recurse(&args[0],b)?;
     match op{
         "neg" if args.len()==1=>a.numerators=a.numerators.map(|v|-v),
@@ -157,11 +162,16 @@ fn rational_gap(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displace
     }
     Ok(a)
 }
-fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
-    let gap=rational_gap(expr,state,half_acceleration,cubic_displacement,clock_origin,limits,degree_limit,depth,visited,b,c)?;
+fn along_jets(expr:&Value,state:&Value,quadratic_jet:&[f64],cubic_jet:&[f64],divisors:[u8;2],
+    clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)
+    ->Result<Polynomial>{
+    let gap=rational_gap(expr,state,quadratic_jet,cubic_jet,divisors,clock_origin,limits,degree_limit,depth,visited,b,c)?;
     // Positive common scaling is irrelevant to the independently checked
     // zero, trend, open-side sign and ranking of candidate source clocks.
     Ok(gap.numerators)
+}
+fn along(expr:&Value,state:&Value,half_acceleration:&[f64],cubic_displacement:&[f64],clock_origin:Option<crate::operative::contracts::Rational>,limits:[usize;2],degree_limit:usize,depth:usize,visited:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Polynomial>{
+    along_jets(expr,state,half_acceleration,cubic_displacement,[1,1],clock_origin,limits,degree_limit,depth,visited,b,c)
 }
 fn exact_nonnegative_sqrt(target:&BigInt,b:&mut Budget,c:&AtomicBool)->Result<BigInt>{
     if target.sign()==Sign::Minus{return Err("E_NUMERIC: negative exact square root".into());}
@@ -708,12 +718,9 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
         })?
     }else{vec![0.;n]};
     b.reserve(bytes(n,16)?)?;
-    let mut half_acceleration=Vec::new();half_acceleration.try_reserve_exact(n)?;
     for &value in &acceleration{
         b.charge(8,c)?;
-        let half=value*0.5;
-        if !value.is_finite()||half*2.!=value{return Err("E_NUMERIC: exact ballistic quadratic coefficient".into());}
-        half_acceleration.push(half);
+        if !value.is_finite(){return Err("E_NUMERIC: finite original ballistic acceleration".into());}
     }
     let limits=[size(&program["maximumExpressionDepth"])?.min(64),size(&program["maximumExpressionNodes"])?.min(16384)];
     let polynomial_policy=isolation_policy(&program["continuous"])?;
@@ -772,19 +779,16 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 })?;
                 b.reserve(bytes(n,32)?)?;
                 let (a,j)=actual;
-                let mut half=Vec::new();let mut third=Vec::new();half.try_reserve_exact(n)?;third.try_reserve_exact(n)?;
                 for (&a,&j) in a.iter().zip(&j){
-                    b.charge(256,c)?;
-                    let h=a*0.5;let k=j/6.;
-                    if dyadic_scaled(h)*BigInt::from(2)!=dyadic_scaled(a)||dyadic_scaled(k)*BigInt::from(6)!=dyadic_scaled(j){
-                        return Err("E_UNIDENTIFIED: actual affine-time impact cubic coefficients cannot be represented exactly in its admitted clock source".into());
+                    b.charge(16,c)?;
+                    if !a.is_finite()||!j.is_finite(){
+                        return Err("E_NUMERIC: finite original acceleration and jerk of signed affine-time flight".into());
                     }
-                    half.push(h);third.push(k);
                 }
-                Some((a,j,half,third))
+                Some((a,j))
             }else{None};
-            let square=time_coefficients.as_ref().map_or(half_acceleration.as_slice(),|value|value.2.as_slice());
-            let cube=time_coefficients.as_ref().map_or(&[][..],|value|value.3.as_slice());
+            let accel=time_coefficients.as_ref().map_or(acceleration.as_slice(),|value|value.0.as_slice());
+            let jerk=time_coefficients.as_ref().map_or(&[][..],|value|value.1.as_slice());
             let preview=json!({"coordinates":state["coordinates"],"velocity":current_velocity});
             let mut candidates=Vec::new();candidates.try_reserve_exact(staged.len())?;
             for &(request,equation) in &staged{
@@ -792,7 +796,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                     b.reserve(bytes(48,1024)?)?;
                     let mut visited=0;
                     let permitted=polynomial_policy.map_or(2,|(_,_,degree)|degree);
-                    let polynomial=along(equation,&preview,square,cube,Some(origin),limits,permitted,0,&mut visited,b,c)?;
+                    let polynomial=along_jets(equation,&preview,accel,jerk,[2,6],Some(origin),limits,permitted,0,&mut visited,b,c)?;
                     if degree(&polynomial)>permitted{
                         return Err("E_SCOPE: actual free-flight gap exceeds the signed polynomial degree".into());
                     }
@@ -823,7 +827,7 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
                 (!pending.is_null()&&observed["actualPostImpactVelocity"]!=preview["velocity"])||
                 result["state"]["velocity"].as_array().is_none_or(|v|v.len()!=n||
                     v.iter().zip(&current_velocity).enumerate().any(|(i,(j,x))|{
-                        let expected=if let Some((a,jerk,_,_))=&time_coefficients{
+                        let expected=if let Some((a,jerk))=&time_coefficients{
                             *x+dt*(a[i]+0.5*dt*jerk[i])
                         }else{*x+dt*acceleration[i]};
                         j.as_f64()!=Some(expected)
@@ -950,6 +954,18 @@ mod source_fixtures{
         let invalid=json!({"op":"div","args":[time,{"op":"sub","args":[time,time]}]});
         work=0;
         assert!(along(&invalid,&state,&[0.],&[],Some(origin),[16,128],4,0,&mut work,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn exact_actual_jerk_divisor_does_not_round_a_cubic_material_event(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<29);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        let gap=json!({"op":"sub","args":[{"op":"div","args":[1.,48.]},{"op":"coordinate","index":0}]});
+        let state=json!({"coordinates":[0.],"velocity":[0.]});
+        let mut work=0;
+        let p=along_jets(&gap,&state,&[0.],&[1.],[2,6],Some(cycle::rational(&start).unwrap()),[16,128],4,0,&mut work,&mut b,&c).unwrap();
+        assert_eq!([p[0].clone(),p[3].clone()],[BigInt::from(1),BigInt::from(-8)]);
+        assert_eq!(polynomial_clock(&start,&end,p,128,24,&mut b,&c).unwrap(),Some(json!({"numerator":1,"denominator":2})));
     }
 
     #[test]

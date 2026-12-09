@@ -4426,3 +4426,10 @@ root search. The independent directed finite geometry, signed impulse
 and world pose checks still gate publication. Substituted divisors are
 rejected; irrational and otherwise unrepresentable hard impact times
 remain source-open.
+
+The automatic flight event path now inserts the actual admitted
+acceleration and jerk with their exact Taylor divisors, including
+the common non-binary `jerk/6` case. It no longer rejects an otherwise
+exact event simply because an intermediate cubic coefficient cannot
+be stored in binary64. Actual flight and independently observed
+finite geometry and impulse remain separate publication gates.
