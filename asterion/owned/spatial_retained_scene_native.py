@@ -76,7 +76,7 @@ def source_functions(*, allow_native_optical=False):
     closure=V("saveProof")
     absorption=V("absorptionProof")
     independently_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-optical-closure/1"))
-    verified=L([
+    native_verification=L([
         ("saveProof",Call("retained-scene.optional-field",handle,selected,C("/payload/nativeSaveVerification"))),
     ],T(independently_reopened,L([
         ("absorptionProof",field("/payload/measuredNativeAbsorption")),
@@ -93,8 +93,12 @@ def source_functions(*, allow_native_optical=False):
             C(True),"exact signed native-only optical/save verification is not conventional approval")),
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-optical-scope/v1",
         "value":R(save=closure,absorption=absorption)})),
-        Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),
-            R(nativeOpticalSource=C(False),scope=C(None)),"only a signed exact E03 scene with independently reopened conventional structure")))
+        Require(C(False),C(None),"exact native-only optical/save verification is missing")))
+    verified=L([
+        ("conventionalState",Call("retained-scene.optional-field",handle,selected,C("/payload/exportVerification/state"))),
+    ],T(Q("eq",V("conventionalState"),C("verified-structure")),
+        R(nativeOpticalSource=C(False),scope=C(None)),native_verification))
+
     conventional_only=Require(Q("eq",field("/payload/exportVerification/state"),C("verified-structure")),
         C(True),"only a signed exact E03 scene with independently reopened conventional structure")
     scene_pin=R(namespace=G(handle,"/namespace"),revision=G(handle,"/revision"),object=selected,
