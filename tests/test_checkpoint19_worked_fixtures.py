@@ -296,7 +296,7 @@ def test_d24_readback_projection_keeps_only_frozen_probes_and_protected_receipt(
     from asterion.owned.conformance import DecodedFrames
     from asterion.owned.contracts import Budget
     _,_,_,truth = _d24_flat_motion_observation_fixture()
-    budget=Budget(96<<20,32_000_000,0)
+    budget=Budget(96<<20,64_000_000,0)
     width,height=1600,2400
     plate={"width":width,"height":height,"rgba":bytes([5,6,7,255])*(width*height)}
     mask={"width":width,"height":height,"rgba":bytes([0,0,0,255])*(width*height)}
@@ -310,7 +310,7 @@ def test_d24_readback_projection_keeps_only_frozen_probes_and_protected_receipt(
         assert "rgba" not in frames[0]
         assert frames.retained == 1024
         corrupted={**plate,"rgba":bytes([8])+plate["rgba"][1:]}
-        with pytest.raises(OwnedFault):
+        with pytest.raises(OwnedFault,match="protected plate"):
             frames.retain(corrupted)
         assert len(frames)==1
     assert budget.reservations==0

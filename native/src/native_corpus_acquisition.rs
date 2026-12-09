@@ -68,6 +68,43 @@ fn select(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Valu
     Ok(value.clone())
 }
 
+// Acquisition can pair observations across modalities, but a top-level row
+// cannot relabel a protected camera, work, identity or source cohort carried
+// by an actual original. Preserve the union as native sample provenance.
+fn construction_groups(row:&Value,protected:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let declared=|v:&Value|v.as_array().is_some_and(|rows|!rows.is_empty());
+    if !declared(&row["groups"]){return Err("E_EVIDENCE: actual source/identity/work evidence groups required".into());}
+    let protected=protected.as_array().ok_or("E_PERMISSION: explicit independent source-group exclusion required")?;
+    let sources=row["sources"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: real original media or native source observations required")?;
+    let mut groups=BTreeSet::<String>::new();let mut retained=0u64;
+    let mut add=|value:&Value,b:&mut Budget<'_>|->Result<()>{
+        let cohort=value.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact nonempty original acquisition cohort")?;
+        b.charge(u64::try_from(cohort.len())?.div_ceil(16)+1,0)?;
+        for withheld in protected { b.charge(1,0)?;if withheld==value{return Err("E_EVIDENCE: acquisition cannot consume a protected original source group".into());} }
+        if !groups.contains(cohort){
+            retained=retained.checked_add(u64::try_from(cohort.len())?.checked_mul(2).and_then(|n|n.checked_add(160)).ok_or("E_LIMIT: actual acquisition cohort")?)
+                .filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: exact original acquisition cohorts")?;
+            groups.insert(cohort.to_owned());
+        } Ok(())
+    };
+    for group in row["groups"].as_array().into_iter().flatten(){add(group,b)?;}
+    for source in sources.values(){
+        b.branch()?;
+        for cohort in [source.get("groups"),source.get("pin").and_then(|pin|pin.get("sourceGroups"))].into_iter().flatten(){
+            for value in cohort.as_array().ok_or("E_EVIDENCE: exact source-level acquisition cohort list")?{add(value,b)?;}
+        }
+        // Original work and source groups are distinct even when unification
+        // puts them in the same independent partition exclusion closure.
+        for provenance in [source.get("provenance"),source.get("pin").and_then(|pin|pin.get("provenance"))].into_iter().flatten(){
+            if !provenance.is_null()&&!provenance.is_object(){return Err("E_EVIDENCE: exact source-level acquisition provenance".into());}
+            for field in ["source_group","work_group","sourceWork"]{
+                if let Some(value)=provenance.get(field).filter(|v|!v.is_null()){add(value,b)?;}
+            }
+        }
+    }
+    Ok(json!(groups))
+}
+
 impl NativeSession{
     fn corpus_configuration(&self)->Result<Value>{
         let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).ok_or("E_PERMISSION: native acquisition is a separately granted host effect")?;
@@ -101,9 +138,12 @@ impl NativeSession{
             declaration["notBefore"].as_u64().is_none_or(|time|time>self.now)||declaration["expires"].as_u64().is_none_or(|time|time<=self.now){
             return Err("E_PERMISSION: actual original corpus sample is not currently granted construction evidence".into());
         }
-        let groups=row["groups"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual source/identity/work evidence groups required")?;
-        let protected=configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: explicit independent source-group exclusion required")?;
-        if groups.iter().any(|group|group.as_str().is_none_or(str::is_empty)||protected.contains(group)){return Err("E_EVIDENCE: acquisition cannot consume a protected or unidentified source group".into());}
+        let groups={
+            let bytes=crate::native_program::value_bytes(row,b.limits.memory_bytes,0)?;
+            let _temporary=self.reserve_external(bytes.checked_mul(4).ok_or("E_LIMIT: original cohort comparison")?)?;
+            construction_groups(row,&configuration["protectedGroups"],b)?
+        };
+        let _cohorts=self.reserve_external(crate::native_program::value_bytes(&groups,b.limits.memory_bytes,0)?)?;
         let sources=row["sources"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: real original media or native source observations required")?;
         let prepared=profile["payload"]["data"]["nativePreparationOperations"].as_object().ok_or("E_INCOMPLETE: actual owned raw-source preparation mechanisms")?;
         let maximum=configuration["graphAcquisition"]["maximumSampleBytes"].as_u64().filter(|n|*n>0).ok_or("E_RESOURCE: actual prepared sample byte grant")?;
@@ -264,6 +304,7 @@ impl NativeSession{
                     let mut provenance=sample.get("provenance").cloned().unwrap_or_else(||json!({}));
                     if !provenance.is_object(){return Err("E_TYPE: actual original acquisition provenance".into());}
                     provenance["nativeAcquisition"]=json!({"corpus":observed[corpus],"ordinal":ordinal,"sources":sample["evidence"],"groups":sample["groups"],"preparation":sample["preparation"]});
+                    if provenance.get("groups").is_none(){provenance["groups"]=sample["groups"].clone();}
                     // Retain original source/work and optional memory grants
                     // exactly. A construction grant never invents them.
                     if provenance.get("sources").is_none(){provenance["sources"]=sample["evidence"].clone();}
@@ -363,4 +404,19 @@ impl NativeSession{
         let mut wider=resource.clone();wider["path"]=json!("/ambient/source");configuration["resourceCapabilities"][&key]=wider;
         assert!(scoped(&resource,&configuration).is_err());
     }
+    #[test]fn paired_construction_cannot_relabel_hidden_original_independent_groups(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:10_000,read_bytes:0,output_bytes:1<<20,memory_bytes:8<<20,branches:100,depth:32},&cancel);
+        let row=json!({"groups":["construction-row"],"sources":{
+            "registered-rgbd":{"groups":["camera-group"],"provenance":{"source_group":"capture-group"},
+                "pin":{"sourceGroups":["source-frame-group"],"provenance":{"sourceWork":"rgbd-original-work"}}},
+            "native-pose":{"groups":["independent-pose-group"],"provenance":{"work_group":"trajectory-work"}}}});
+        let groups=construction_groups(&row,&json!([]),&mut b).unwrap();
+        assert_eq!(groups,json!(["camera-group","capture-group","construction-row","independent-pose-group",
+            "rgbd-original-work","source-frame-group","trajectory-work"]));
+        for group in ["source-frame-group","rgbd-original-work","trajectory-work"]{
+            assert!(construction_groups(&row,&json!([group]),&mut b).unwrap_err().to_string().contains("protected original"));
+        }
+    }
+
 }
