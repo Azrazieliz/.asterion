@@ -27,6 +27,63 @@ def metric_reconstruction_contract():
         nullable=["independentMaterial","independentRig","riggedAppearanceScene","reusablePose"])
 
 
+METRIC_SCENE_OPERATION="character.surface.read-measured-metric-scene"
+METRIC_SCENE_PATH="/payload/data/character/measuredMetricAcquisition/riggedScene"
+METRIC_SCENE_SCHEMA="asterion.character-metric-matched-spatial-source/1"
+METRIC_SCENE_RECORD_SCHEMA="asterion.character-measured-metric-rig-and-diffuse/1"
+METRIC_SCENE_STATE="native-measured-rig-and-diffuse-operate-on-the-same-metric-surface"
+METRIC_SCENE_DOMAIN="K01-retained-metric-rig-diffuse/v1"
+
+
+def metric_scene_contract():
+    # Exact existing E03/E04 cooperation requirements, not another derivative
+    # or a call into the constructing E09.
+    return ordinary_contract("character","surface-read-matched-rig-appearance",["request"],
+        ["state","nativeMesh","bindingGeometryDigest","rigCatalogDigest","supportedNativeFaces",
+         "unresolvedNativeFaces","spatialSceneSource","source","receiverTrainingRequired","canonicalMutation"])
+
+
+def portable_metric_scene_program():
+    profile=C({"nativeRef":"$profile"})
+    scene=V("scene")
+    release=V("release")
+    mesh=G(scene,"/nativeRiggedAppearanceBody")
+    def read(object_,pointer):
+        return {"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
+            id=object_,pointer=C(pointer))}
+    def entry(page,condition):
+        return G(At(Require(Both(Q("eq",G(page,"/complete"),C(True)),Q("eq",Len(G(page,"/records")),C(1))),
+            G(page,"/records"),condition),C(0)),"/value")
+    return Program(L([
+        ("registration",read(profile,METRIC_SCENE_PATH)),
+        ("release",entry(V("registration"),"exact-retained-K01-metric-scene-registration")),
+        ("sceneObject",Require(Both(Q("eq",G(release,"/schema"),C(METRIC_SCENE_SCHEMA)),
+            Q("eq",G(release,"/requiresExactClippedRevision"),C(True)),
+            Q("eq",G(I("/request"),"/candidateDigest",G(release,"/candidateDigest")),G(release,"/candidateDigest"))),
+            G(release,"/object"),"actual-selected-published-measured-K01-scene")),
+        ("readback",read(V("sceneObject"),"/payload")),
+        ("scene",entry(V("readback"),"exact-local-character-native-rig-and-material-object")),
+        ("mesh",Require(Both(Q("eq",G(scene,"/schema"),C(METRIC_SCENE_RECORD_SCHEMA)),
+            Q("eq",G(scene,"/state"),C(METRIC_SCENE_STATE)),Q("eq",G(scene,"/canonicalMutation"),C(False)),
+            Q("eq",G(scene,"/bindingGeometryDigest"),G(release,"/bindingGeometryDigest")),
+            Q("eq",G(scene,"/actualRigCatalogDigest"),G(release,"/rigCatalogDigest")),
+            Q("eq",G(release,"/candidateDigest"),{"op":"digest","domain":METRIC_SCENE_DOMAIN,"value":scene}),
+            Q("eq",G(mesh,"/units"),C("m")),Q("eq",G(mesh,"/space"),C("rig-bind-world")),
+            Q("eq",G(mesh,"/matrixConvention"),C("row-major")),
+            Q("gt",G(scene,"/supportedNativeFaces"),C(0)),Q("ge",G(scene,"/unresolvedNativeFaces"),C(0)),
+            T(Q("gt",G(scene,"/unresolvedNativeFaces"),C(0)),
+                Q("eq",G(scene,"/unknownAppearanceUsesNeutralDiagnosticOnly"),C(True)),C(True))),
+            mesh,"published-K01-rig-native-geometry-material-digests-and-unresolved-face-boundary")),
+        ("handle",R(namespace=G(V("readback"),"/namespace"),revision=G(V("readback"),"/revision"),object=V("sceneObject"))),
+    ],R(state=G(scene,"/state"),nativeMesh=V("mesh"),bindingGeometryDigest=G(release,"/bindingGeometryDigest"),
+        rigCatalogDigest=G(release,"/rigCatalogDigest"),supportedNativeFaces=G(scene,"/supportedNativeFaces"),
+        unresolvedNativeFaces=G(scene,"/unresolvedNativeFaces"),
+        spatialSceneSource=R(schema=C(METRIC_SCENE_SCHEMA),handle=V("handle"),candidateDigest=G(release,"/candidateDigest"),
+            rigCatalogDigest=G(release,"/rigCatalogDigest"),bindingGeometryDigest=G(release,"/bindingGeometryDigest")),
+        source=Merge(V("handle"),R(candidateDigest=G(release,"/candidateDigest"))),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+
+
 def metric_fit_program():
     # The target K01 executes its own retained field/candidate, without a
     # dependency on the E09 producer or its model.

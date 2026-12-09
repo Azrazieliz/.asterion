@@ -42,3 +42,25 @@ def test_native_character_scene_uses_same_owned_provider_and_preserves_its_obser
     assert any(node.get("op")=="geometry.verify-export" for node in body)
     assert not any(node.get("op") in ("geometry.fit-skin","geometry.fit-surface","geometry.prepare-surface") for node in body)
     assert {row["id"] for row in character_geometry_slots()}=={"nativeCharacterScene","nativeEditableCharacterScene"}
+
+
+def test_e09_measured_scene_exports_the_exact_e03_e04_contract_and_clipped_owner():
+    from asterion.owned.character_reconstruction_native import (
+        METRIC_SCENE_DOMAIN,METRIC_SCENE_OPERATION,METRIC_SCENE_PATH,
+        metric_scene_contract,portable_metric_scene_program,
+    )
+    from asterion.owned.motion_native import character_scene_function
+
+    assert METRIC_SCENE_OPERATION=="character.surface.read-measured-metric-scene"
+    assert metric_scene_contract()==character_geometry_slots()[0]["requiredContract"]
+    nodes=list(terms(portable_metric_scene_program()))
+    queries=[node for node in nodes if node.get("op")=="native.query"]
+    assert len(queries)==2
+    assert {q["request"]["fields"]["pointer"]["value"] for q in queries}=={METRIC_SCENE_PATH,"/payload"}
+    assert all(q["request"]["fields"]["revision"]["value"]=="self" for q in queries)
+    assert any(node.get("domain")==METRIC_SCENE_DOMAIN for node in nodes)
+    consumer=list(terms(character_scene_function()))
+    assert any(node.get("domain")==METRIC_SCENE_DOMAIN for node in consumer)
+    assert any(node.get("path")=="/revision" for node in nodes)
+    assert any(node.get("path")=="/unknownAppearanceUsesNeutralDiagnosticOnly" for node in nodes)
+    assert not any(node.get("op") in ("native.invoke","geometry.fit-skin","geometry.fit-surface") for node in nodes)
