@@ -319,7 +319,16 @@ fn verify_unaffected(source:&Value,old:&[Action],current:&[Action],motions:&[Mot
 
 pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let source=&input["source"];
-    let frames=usize_value(&program["frames"])?;let w=usize_value(&source["width"])?;let h=usize_value(&source["height"])?;
+    let maximum_frames=usize_value(&program["frames"])?;
+    let frame_sampling=program["frameSampling"]==true;
+    let (frames,selected)=if frame_sampling{
+        let count=usize_value(&input["frameCount"])?;
+        if !(4..=maximum_frames).contains(&count){return Err("E_LIMIT: actual chosen staged vector frame count".into());}
+        let frame=usize_value(&input["frame"])?;
+        if frame>count{return Err("E_RANGE: vector frame outside exact 0-through-terminal clock".into());}
+        (count,Some(frame))
+    }else{(maximum_frames,None)};
+    let w=usize_value(&source["width"])?;let h=usize_value(&source["height"])?;
     let maximum_pixels=usize_value(&program["maximumPixels"])?;
     let max_shift=number(&program["maximumDisplacement"])?;
     let parts=source["parts"].as_array().ok_or("E_TYPE: independent E01 parts roster")?;
@@ -409,7 +418,64 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         return Err("E_STALE: complete saved vector renderer observations required".into());
     }
     let area=w.checked_mul(h).ok_or("E_LIMIT: vector frame area")?;
-    let samples=area.checked_mul(frames).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: vector animation tensor")?;
+    let bytes_per_frame=area.checked_mul(4).ok_or("E_LIMIT: exact observed vector RGBA bytes")?;
+    let motion_closed=motions.iter().all(|motion|motion.closed);
+    let authored_closed=actions.iter().all(|a|a.terminal==REST);
+    let piecewise=motions.iter().filter(|motion|!motion.influence.knots.is_empty()).count();
+    let settle_prior=|k:usize,hash:&str,image:&image::RgbaImage,b:&mut Budget|->Result<(bool,usize)>{
+        if prior.is_none(){return Ok((false,0));}
+        b.charge((actions.len() as u64).checked_mul(old.len()as u64+1).ok_or("E_LIMIT: exact unchanged schedule inspection")?,c)?;
+        let expected=if k==frames{&old_render["terminalRasterDigest"]}else{&old_render["nativeRasterDigests"][k]};
+        let expected=expected.as_str().ok_or("E_STALE: missing saved frame digest")?;
+        if immutable_or_selected(k,&old,&actions,&edited){
+            if expected!=hash{return Err("E_INTEGRITY: selective vector revision changed unaffected native pixels".into());}
+            Ok((true,area))
+        }else{
+            let count=verify_unaffected(source,&old,&actions,&motions,&edited,k,image,expected,max_shift,b,c)?;
+            Ok((false,count))
+        }
+    };
+    let digest=|image:&image::RgbaImage,b:&mut Budget|->Result<String>{
+        if image.as_raw().len()!=bytes_per_frame{return Err("E_INTEGRITY: actual vector renderer extent".into());}
+        let mut sha=Sha256::new();
+        for bytes in image.as_raw().chunks(16*1024){b.charge(bytes.len()as u64,c)?;sha.update(bytes);}
+        Ok(format!("{:x}",sha.finalize()))
+    };
+    if let Some(frame)=selected{
+        // Never allocate the complete time tensor, not even at the terminal
+        // observation: independently rerender frame zero first, drop its
+        // pixels, then render only the requested frame under the same laws.
+        let start=if frame==frames{Some(b.with_live_scope(|b|{
+            let image=render(source,&actions,&motions,0,None,max_shift,b,c)?;
+            digest(&image,b)
+        })?)}else{None};
+        let (image,hash,protected)=b.with_live_scope(|b|{
+            let image=render(source,&actions,&motions,frame,None,max_shift,b,c)?;
+            let hash=digest(&image,b)?;
+            let protected=settle_prior(frame,&hash,&image,b)?;
+            Ok((image,hash,protected))
+        })?;
+        let closed=start.as_ref().map(|digest|digest==&hash&&authored_closed&&motion_closed);
+        let terminal=(frame==frames).then_some(hash.as_str());
+        // Byte schema transports this one raster as compact native bytes;
+        // debit its transient JSON Value representation before assembly.
+        let bytes=(bytes_per_frame as u64).checked_mul(std::mem::size_of::<Value>()as u64+1)
+            .and_then(|bytes|bytes.checked_add(8192)).ok_or("E_LIMIT: selected vector byte projection")?;
+        b.reserve(bytes)?;b.charge(bytes_per_frame as u64,c)?;
+        let rgba=Value::Array(image.into_raw().into_iter().map(|byte|Value::from(u64::from(byte))).collect());
+        let mut out=json!({"media":{"width":w,"height":h},"timeline":timeline,
+            "observation":{"frame":frame,"frameCount":frames,"width":w,"height":h,"rawDigest":hash,"rasterDigest":hash,
+                "digestCodec":"raw-straight-rgba8-row-major-sha256","startRasterDigest":start,"terminalRasterDigest":terminal,
+                "closed":closed,"endpointIsObservationOnly":frame==frames,"terminalFrameEmitted":false,
+                "exactAuthoredSeam":authored_closed,"exactClippedValueAndDerivativeSeam":motion_closed,
+                "actualK06ClippedFields":motions.len(),"nativePiecewiseWeightLaws":piecewise,
+                "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSampleExactlyRechecked":protected.0,
+                "protectedPixelSamplesExactlyRechecked":protected.1}});
+        let mut plane=serde_json::Map::new();plane.insert("nativeBytes".into(),rgba);
+        out["media"]["frames"]=Value::Array(vec![Value::Object(plane)]);
+        return Ok(out);
+    }
+    let samples=bytes_per_frame.checked_mul(frames).ok_or("E_LIMIT: vector animation tensor")?;
     b.reserve((samples as u64).checked_mul(64).ok_or("E_LIMIT: retained vector samples")?)?;
     let mut media=vec![Value::Null;samples];
     b.reserve((frames as u64+1).checked_mul(256).ok_or("E_LIMIT: vector frame receipts")?)?;
@@ -429,25 +495,15 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
                 }}
             }
             let hash=format!("{:x}",sha.finalize());
-            if prior.is_none(){return Ok((hash,false,0_usize));}
-            b.charge((actions.len() as u64).checked_mul(old.len()as u64+1).ok_or("E_LIMIT: exact unchanged schedule inspection")?,c)?;
-            let expected=if k==frames{&old_render["terminalRasterDigest"]}else{&old_render["nativeRasterDigests"][k]};
-            let expected=expected.as_str().ok_or("E_STALE: missing saved frame digest")?;
-            if immutable_or_selected(k,&old,&actions,&edited){
-                if expected!=hash{return Err("E_INTEGRITY: selective vector revision changed unaffected native pixels".into());}
-                Ok((hash,true,area))
-            }else{
-                let count=verify_unaffected(source,&old,&actions,&motions,&edited,k,&image,expected,max_shift,b,c)?;
-                Ok((hash,false,count))
-            }
+            let protected=settle_prior(k,&hash,&image,b)?;
+            Ok((hash,protected.0,protected.1))
         })?;
         if observed.1{protected_frames+=1;}
         protected_pixels=protected_pixels.checked_add(observed.2 as u64).ok_or("E_LIMIT: verified protected pixels")?;
         hashes.push(observed.0);
     }
     let terminal=hashes.pop().ok_or("E_INVARIANT: vector terminal observation")?;
-    let motion_closed=motions.iter().all(|motion|motion.closed);
-    let closed=hashes[0]==terminal&&actions.iter().all(|a|a.terminal==REST)&&motion_closed;
+    let closed=hashes[0]==terminal&&authored_closed&&motion_closed;
     b.charge(samples as u64,c)?;
     let media=Value::Array(media);
     let mut result=json!({"media":{"shape":[1,4,frames,h,w]},"timeline":timeline,
@@ -455,7 +511,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
             "scope":"same-native-vector-renderer-actual-start-and-terminal-pixels; independent export decode pending","width":w,"height":h,
             "digestCodec":"raw-straight-rgba8-row-major-sha256","terminalFrameEmitted":false,
             "actualK06ClippedFields":motions.len(),"exactClippedValueAndDerivativeSeam":motion_closed,
-            "nativePiecewiseWeightLaws":motions.iter().filter(|m|!m.influence.knots.is_empty()).count(),
+            "nativePiecewiseWeightLaws":piecewise,
             "revisionRetainedOtherLayerLaws":prior.is_some(),"unchangedClockSamplesExactlyRechecked":protected_frames,
             "protectedPixelSamplesExactlyRechecked":protected_pixels}});
     result["media"]["values"]=media;Ok(result)
@@ -543,6 +599,35 @@ mod future {
             "previous":{"timeline":prior["timeline"],"render":poisoned}}),
             &mut Budget::new(16<<20,16<<20),&cancel).expect_err("incorrect saved raster cannot be revised").to_string()
             .contains("no longer reproduce"));
+        Ok(())
+    }
+
+    #[test]
+    fn staged_vector_sampling_keeps_only_one_actual_rgba_raster_and_reopens_terminal_pair() -> Result<()> {
+        let (source,mut program)=vector_fixture();
+        let mut input=json!({"source":source,"actions":[{"layer":1,"start":0,"reach":1,"release":2,"end":4,
+            "target":{"offset":{"x":8,"y":0},"angle":0,"opacity":1},"terminal":{"offset":{"x":0,"y":0},"angle":0,"opacity":1}}]});
+        let cancel=AtomicBool::new(false);
+        let full=run(&program,&input,&mut Budget::new(16<<20,16<<20),&cancel)?;
+        program["frameSampling"]=json!(true);program["frames"]=json!(480);input["frameCount"]=json!(4);
+        input["frame"]=json!(1);
+        let observed=run(&program,&input,&mut Budget::new(16<<20,16<<20),&cancel)?;
+        assert_eq!(observed["media"]["width"],24);
+        assert_eq!(observed["media"]["height"],16);
+        assert_eq!(observed["media"]["frames"].as_array().map(Vec::len),Some(1));
+        assert_eq!(observed["media"]["frames"][0]["nativeBytes"].as_array().map(Vec::len),Some(24*16*4));
+        assert_eq!(observed["observation"]["rawDigest"],full["observation"]["nativeRasterDigests"][1]);
+        assert!(observed["observation"]["closed"].is_null());
+        input["frame"]=json!(4);
+        let terminal=run(&program,&input,&mut Budget::new(16<<20,16<<20),&cancel)?;
+        assert_eq!(terminal["observation"]["rawDigest"],full["observation"]["terminalRasterDigest"]);
+        assert_eq!(terminal["observation"]["startRasterDigest"],full["observation"]["nativeRasterDigests"][0]);
+        assert_eq!(terminal["observation"]["closed"],true);
+        assert_eq!(terminal["observation"]["endpointIsObservationOnly"],true);
+        input["frame"]=json!(5);
+        assert!(run(&program,&input,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
+        input["frame"]=json!(0);input["frameCount"]=json!(481);
+        assert!(run(&program,&input,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
         Ok(())
     }
 
