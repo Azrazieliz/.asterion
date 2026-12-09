@@ -2,6 +2,68 @@
 //! already assembled Character body. Never use a fresh proxy hull for linking.
 use super::*;
 
+
+use crate::owned_mechanics::interval::{Range,sqrt_range};
+
+fn cross(a:[Range;3],z:[Range;3])->[Range;3]{
+    std::array::from_fn(|i|a[(i+1)%3].mul(z[(i+2)%3]).sub(a[(i+2)%3].mul(z[(i+1)%3])))
+}
+fn length(v:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    sqrt_range(v.into_iter().fold(Range::exact(0.),|sum,v|sum.add(v.square())),b,c)
+}
+fn ray_bank(matrix:&Matrix,pixel:[usize;2])->[Range;3]{
+    // The complete original top-left sensor cell, not just its centre. A
+    // projective camera's world ray follows the intersection of both back-
+    // projecting image coordinate planes, invariant to positive scale/crop.
+    let [x,y]=pixel.map(|p|Range::interval(p as f64,p as f64+1.));
+    let normal=|row:usize,cell:Range|std::array::from_fn(|k|
+        Range::exact(matrix[row][k]).sub(cell.mul(Range::exact(matrix[2][k]))));
+    cross(normal(0,x),normal(1,y))
+}
+fn different_rays(first:[Range;3],second:[Range;3],b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    b.charge(384,c)?;
+    let magnitude=length(first,b,c)?.mul(length(second,b,c)?);
+    Ok(length(cross(first,second),b,c)?.div(magnitude))
+}
+fn original_pixel(anchor:&Value,view:&View<'_>)->Result<Option<[usize;2]>>{
+    let Some(rows)=anchor[if view.heldout{"heldoutOriginals"}else{"fitOriginals"}].as_array()else{return Ok(None);};
+    let mut selected=rows.iter().filter(|row|row["evidenceRoot"]==view.source);
+    let Some(row)=selected.next()else{return Ok(None);};
+    if selected.next().is_some(){return Err("E_INTEGRITY: duplicate K01 original landmark projection in one capture".into());}
+    let fields=values(&row["ray"]["pixel"],2)?;
+    let pixel=[count(&fields[0])?,count(&fields[1])?];
+    if pixel[0]>=view.width||pixel[1]>=view.height||pixel.iter().any(|p|*p>=(1usize<<30)){
+        return Err("E_INTEGRITY: exact K01 projected landmark inside original sensor cell domain".into());
+    }
+    Ok(Some(pixel))
+}
+fn anchored_view_pairs(anchor:&Value,views:&[View<'_>],spec:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let pairs=spec["pairs"].as_object().filter(|m|(1..=64).contains(&m.len()))
+        .ok_or("E_SCOPE: bounded separately enrolled K01 editable study-view pairs")?;
+    let minimum=positive(&spec["minimumViewSeparationSine"])?;
+    if minimum>=1.{return Err("E_SCOPE: positive enclosing K01 source direction separation".into());}
+    let mut result=Vec::new();
+    for (id,pair) in pairs{
+        b.charge(u64::try_from(views.len())?.checked_mul(96).and_then(|n|n.checked_add(512))
+            .ok_or("E_LIMIT: exact enrolled K01 camera-pair identity search")?,c)?;
+        if pair["feature"]!=anchor["feature"]{continue;}
+        let fit=views.iter().find(|v|!v.heldout&&pair["fit"]["capture"]==v.source)
+            .ok_or("E_SCOPE: retained fit camera in signed reconstructed K01 cohort")?;
+        let heldout=views.iter().find(|v|v.heldout&&pair["heldout"]["capture"]==v.source)
+            .ok_or("E_SCOPE: retained held-out camera in signed reconstructed K01 cohort")?;
+        b.charge(u64::try_from(views.len())?.checked_mul(112).ok_or("E_LIMIT: exact original anchor ray selection")?,c)?;
+        let (Some(fit_pixel),Some(heldout_pixel))=(original_pixel(anchor,fit)?,original_pixel(anchor,heldout)?)else{continue;};
+        let separation=different_rays(ray_bank(&fit.matrix,fit_pixel),ray_bank(&heldout.matrix,heldout_pixel),b,c)?;
+        if !separation.defined||separation.low<=minimum{continue;}
+        b.reserve(1024)?;
+        result.push(json!({"pair":id,"fitCapture":fit.source,"heldoutCapture":heldout.source,
+            "fitSensorCell":fit_pixel,"heldoutSensorCell":heldout_pixel,"minimumRequiredDirectionSeparationSine":minimum,
+            "certifiedRayDirectionSeparationSine":[separation.low,separation.high.min(1.)],
+            "wholeOriginalPixelCellsChecked":true,"heldoutAdjustedNativeLandmark":false}));
+    }
+    Ok(json!(result))
+}
+
 pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let scope=&candidate["reconstructionIdentity"];
     let frame=scope["frame"].as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual reconstructed native frame")?;
@@ -86,7 +148,12 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
             let seed=count(&region["regionSeedFace"])?;
             let anchor=&region["independentLocalizedAnchor"];
             let exact_anchor=if anchor.is_null(){Value::Null}else{
-                let mut out=anchor.clone();out["nativeBodyLocator"]=location(count(&anchor["triangle"])?)?;out
+                let mut out=anchor.clone();out["nativeBodyLocator"]=location(count(&anchor["triangle"])?)?;
+                let pairs=&policy["editableSemanticSurface"]["independentStudyViews"];
+                if !pairs.is_null(){
+                    out["qualifiedDifferentCameraPairs"]=anchored_view_pairs(anchor,&views,pairs,b,c)?;
+                }
+                out
             };
             let mut members=Vec::new();
             for face in region["faces"].as_array().ok_or("E_INTEGRITY: native semantic member face")?{
@@ -115,4 +182,21 @@ pub(super) fn bind(candidate:&Value,request:&Value,policy:&Value,b:&mut Budget,c
             "receiverTrainingRequired":false,"canonicalMutation":false}))
     })?;
     b.reserve(crate::native_program::value_bytes(&out,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(out)
+}
+
+#[cfg(test)]
+mod diverse_original_camera_tests{
+    use super::*;
+    #[test]
+    fn oblique_camera_rays_are_physically_independent_but_recrop_is_not(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);
+        let anterior=[[100.,0.,50.,0.],[0.,100.,50.,0.],[0.,0.,1.,0.]];
+        let lateral=[[-50.,0.,100.,0.],[-50.,100.,0.,0.],[-1.,0.,0.,0.]];
+        let recrop=[[200.,0.,110.,0.],[0.,200.,90.,0.],[0.,0.,1.,0.]];
+        let anchor=ray_bank(&anterior,[49,49]);
+        let oblique=different_rays(anchor,ray_bank(&lateral,[49,49]),&mut b,&c).unwrap();
+        assert!(oblique.defined&&oblique.low>0.95);
+        let same_view=different_rays(anchor,ray_bank(&recrop,[108,88]),&mut b,&c).unwrap();
+        assert!(same_view.defined&&same_view.low<0.01);
+    }
 }

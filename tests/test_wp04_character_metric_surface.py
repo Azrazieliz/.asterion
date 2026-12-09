@@ -735,3 +735,55 @@ def test_observed_element_articulation_is_an_explicit_independent_native_region(
     assert "/originalArticulationCorrespondence/originalFaces" in active
     assert "/originalArticulationCorrespondence/originalVertices" in active
     assert "asterion.character.measured-element/1" in active
+
+
+def test_distinct_reconstructed_camera_plates_join_the_ordinary_editable_character_operation():
+    from copy import deepcopy
+    from asterion.knowledge_character_hull import hull_program
+    from asterion.knowledge_character_study_binding import prepare_reconstructed_study_views
+    from asterion.knowledge_providers import _validate_program, compile_correspondence
+
+    model=lambda role,evidence:{"units":"px","frame":role,"representation":"character:"+role,
+        "geometry":{"paths":{"/layers/0/paths/0":{"id":role+"-path"}}},
+        "boundAnchors":[{"id":"landmark","feature":"existing","scope":"primary","evidence":[evidence],
+            "locator":{"path":"/layers/0/paths/0","id":role+"-path"}}]}
+    character={"nativeStudies":{"models":{"front":model("front","front-authoring"),
+        "oblique":model("oblique","oblique-authoring")}}}
+    capture=lambda root,rev:{"namespace":"metrology","revision":rev*64,"object":"metrology:"+root,"evidenceRoot":root}
+    bind=lambda role,original,reg:{"model":role,"anchor":"landmark","requireLocalizedAnchor":True,
+        "registrationWitnesses":{original:reg}}
+    side=lambda role,source,rev:{"binding":role,"capture":source,
+        "studySource":{"namespace":"character","revision":rev*64,"object":"character:"+role}}
+    witness=[{"evidence":root,"partition":side} for root,side in
+        (("fit-a","fit"),("fit-b","fit"),("heldout-side","heldout"))]
+    raw={"schema":"asterion.character-reconstructed-study-views/1","minimumViewSeparationSine":.25,
+        "studyBinding":{"schema":"asterion.character-depth-study-binding-policy/1",
+            "maximumBindings":4,"maximumMappedRaysPerBinding":8,"maximumPatchRadiusPixels":6,
+            "minimumAbsoluteDeterminant":1e-6,"maximumRegisteredErrorPixels":.5,
+            "bindings":{"front":bind("front","fit-a",capture("front-registration","a")),
+                "oblique":bind("oblique","heldout-side",capture("oblique-registration","b"))}},
+        "pairs":{"same-existing-landmark":{"fit":side("front","fit-a","c"),
+            "heldout":side("oblique","heldout-side","d")}}}
+    roots={"front-registration","oblique-registration","front-authoring","oblique-authoring"}
+    prepared=prepare_reconstructed_study_views(raw,character,witness,roots,"character")
+    program=hull_program({"maximumViews":3,"appearance":{},"originalDepth":{},
+        "editableSemanticSurface":{"witnesses":witness,"captureComponent":"rest","independentStudyViews":prepared}},
+        {row["evidence"]:capture(row["evidence"],"e") for row in witness},namespace="character",
+        editable_semantic_operation="character:native-body")
+    _validate_program(program,set())
+    terms=list(walk(program))
+    assert "geometry.measure-character-metric-appearance" in terms
+    assert "/qualifiedDifferentCameraPairs" in terms and "editableStudyLandmark" in terms
+    assert "active-editable-study-differs-from-the-qualified-original-revision" in terms
+    consumer=compile_correspondence({},"character:profile",
+        retained_study_reader=("character","character:registered-semantics",["character:front","character:oblique"]))
+    _validate_program(consumer,set())
+    assert "study-view" in list(walk(consumer))
+    wrong=deepcopy(raw)
+    wrong["pairs"]["same-existing-landmark"]["heldout"]["capture"]="fit-a"
+    with pytest.raises(OwnedFault):
+        prepare_reconstructed_study_views(wrong,character,witness,roots,"character")
+    reused=deepcopy(character)
+    reused["nativeStudies"]["models"]["oblique"]["boundAnchors"][0]["evidence"]=["front-authoring"]
+    with pytest.raises(OwnedFault):
+        prepare_reconstructed_study_views(raw,reused,witness,roots,"character")

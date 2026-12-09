@@ -1021,12 +1021,28 @@ def compile_character_voice(identity_operation):
             "actual-owned-vocal-realization-clock-and-controls")))
 
 
-def compile_correspondence(character, profile_id=None):
+def compile_correspondence(character, profile_id=None, *, retained_study_reader=None):
     own = V("character") if profile_id is not None else C(character)
     records = G(own, "/correspondences")
+    selection=G(I(), "/representation", C(None))
     matches = Filter(records, Both(Q("eq", G(V("edge"), "/feature"), I("/feature")),
-        Either(Q("eq", G(I(), "/representation", C(None)), C(None)),
-               Q("eq", G(V("edge"), "/representation"), G(I(), "/representation", C(None))))), "edge")
+        Either(Q("eq", selection, C(None)),Q("eq", G(V("edge"), "/representation"), selection))), "edge")
+    if retained_study_reader is not None:
+        from .owned.production_native import native_invocation
+        namespace,reader,target_roles=retained_study_reader
+        observed=G(native_invocation(namespace,reader,R(request=R(mode=C("study-view"),
+            studySource=R(namespace=C(namespace),revision=C("self"),object=selection)))),"/result")
+        pair=V("observedStudyPair")
+        register=V("registeredStudyViews")
+        active=Filter(G(register,"/matches"),Q("eq",G(V("item"),"/feature"),I("/feature")))
+        selected=T(Q("eq",G(pair,"/studies/fit/studySource/object"),selection),
+            G(pair,"/studies/fit"),G(pair,"/studies/heldout"))
+        verified=Map(active,L([("activeStudy",selected)],R(feature=I("/feature"),representation=selection,
+            locator=R(kind=C("observed-editable-study-landmark"),path=G(V("activeStudy"),"/studyPath"),
+                nativeBodyLocator=G(pair,"/nativeBodyLocator"),nativeBarycentricEnclosure=G(pair,"/nativeBarycentricEnclosure")),
+            scope=C("same-confirmed-original-landmark-in-independent-editable-study-views"),
+            state=G(pair,"/state"),crossViewEvidence=pair,frozenNativeBody=G(register,"/source"),canonicalFact=C(False))),"observedStudyPair")
+        matches=Concat(matches,T(Q("in",selection,C(target_roles)),L([("registeredStudyViews",observed)],verified),C([])))
     result = R(feature=At(G(own, "/features"), I("/feature")), correspondences=matches,
                receiverModified=C(False), authority=G(own, "/authority"))
     return Program(L([("character", owned_profile_domain(profile_id, "character"))], result) if profile_id is not None else result)
@@ -3773,9 +3789,20 @@ class KnowledgeProvider:
         from .knowledge_character_triangulation import install_metric_triangulation
         install_metric_triangulation(assembly, character, vocal_evidence)
         profile_id = assembly.identity("asterion.profile")
-        assembly.program("character.correspondence", compile_correspondence(character, profile_id),
+        semantic_observation=(character.get("nativeSilhouetteHull") or {}).get("editableSemanticSurface") or {}
+        registered_study_reader=None
+        required_correspondence_sources=[profile_id,*representations.values()]
+        if semantic_observation.get("independentStudyViews") is not None:
+            from .knowledge_character_semantic_publication import READ
+            target_roles=sorted({pair[side]["studySource"]["object"] for pair in
+                semantic_observation["independentStudyViews"]["pairs"].values() for side in ("fit","heldout")})
+            registered_study_reader=(assembly.namespace,assembly.operation(READ),target_roles)
+            required_correspondence_sources.append({"table":"mechanisms","id":registered_study_reader[1]})
+        assembly.program("character.correspondence",
+                         compile_correspondence(character,profile_id,retained_study_reader=registered_study_reader),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],
-                             ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]), dependencies=[profile_id, *representations.values()])
+                             ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]),
+                         dependencies=required_correspondence_sources)
         completion = None
         if character.get("occlusionCompletion") is not None:
             from .knowledge_character_occlusion import prepare_completion

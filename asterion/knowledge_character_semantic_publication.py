@@ -2,6 +2,7 @@
 from .knowledge_providers import (At, Both, C, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
     Require, T, V, ordinary_contract)
 from .owned.knowledge_reconstruction_native import G as optional_get
+from .knowledge_character_study_binding import EDITABLE_STUDY_DOMAIN
 from .owned.production_native import native_invocation
 
 OBSERVE="character.surface.correspond-reconstructed-features"
@@ -152,11 +153,33 @@ def install_publication(assembly, layer_names, witnesses):
     qpixel=L([("pixel",G(select,"/pixel"))],Filter(pixels,Both(Q("ne",G(V("item"),"/locator"),C(None)),
         Q("gt",Len(Concat(G(V("item"),"/fitOriginals"),G(V("item"),"/heldoutOriginals"))),C(0)))))
     mode=G(select,"/mode")
+    pair=V("studyPair")
+    study=V("targetStudy")
+    study_side=V("studySide")
+    target=optional_get(select,"/studySource",None)
+    active_by_digest=V("currentStudyDigest")
+    role_match=lambda role:Both(*[Q("eq",G(study_side,"/studySource/"+key),G(study,"/"+key)) for key in ("namespace","object")],
+        T(Q("eq",G(study,"/revision"),C("self")),
+            Both(Q("ne",active_by_digest,C(None)),Q("eq",active_by_digest,G(study_side,"/studyNativeDigest"))),
+            Q("eq",G(study_side,"/studySource/revision"),G(study,"/revision"))),
+        T(Q("eq",optional_get(select,"/studyRole",None),C(None)),C(True),Q("eq",G(select,"/studyRole"),C(role))))
+    matches_study=lambda role:L([("studySide",G(pair,"/studies/"+role))],role_match(role))
+    qstudy=L([("targetStudy",Require(Both(Q("ne",target,C(None)),
+        T(Q("eq",G(target,"/revision"),C("self")),C(True),Q("eq",Len(G(target,"/revision")),C(64))),
+        Q("eq",G(target,"/namespace"),C(ns))),target,"exact-independent-editable-study-view-selection")),
+        ("currentStudyDigest",T(Q("eq",G(study,"/revision"),C("self")),L([
+            ("currentStudy",{"op":"native.query","request":R(revision=C("self"),operation=C("get"),kind=C("objects"),
+                id=G(study,"/object"),pointer=C("/payload"),limit=C(1))}),
+        ],T(Both(G(V("currentStudy"),"/complete"),Q("eq",Len(G(V("currentStudy"),"/records")),C(1))),
+            {"op":"digest","domain":EDITABLE_STUDY_DOMAIN,"value":G(At(G(V("currentStudy"),"/records"),C(0)),"/value")},C(None))),C(None)))],
+        Filter(optional_get(report,"/studyViewCorrespondences",[]),
+            T(Q("eq",G(pair,"/state"),C("independently-observed-editable-study-views")),
+                T(matches_study("fit"),C(True),matches_study("heldout")),C(False)),"studyPair"))
     choice=T(Q("eq",mode,C("face")),qface,T(Q("eq",mode,C("feature")),qregion,
-        T(Q("eq",mode,C("original-pixel")),qpixel,C([]))))
+        T(Q("eq",mode,C("original-pixel")),qpixel,T(Q("eq",mode,C("study-view")),qstudy,C([])))))
     main=L([("entry",_read_current(slot))],T(Q("eq",entry,empty),R(state=C("unacquired"),
         matches=C([]),correspondence=C(None),nativeGeometry=C(None),source=C(None),receiverTrainingRequired=C(False),canonicalMutation=C(False)),
-        Require(Both(_verified(entry),Q("in",mode,C(["face","feature","original-pixel","atlas"]))),R(
+        Require(Both(_verified(entry),Q("in",mode,C(["face","feature","original-pixel","atlas","study-view"]))),R(
             state=G(entry,"/state"),matches=choice,correspondence=T(Q("eq",mode,C("atlas")),report,C(None)),
             nativeGeometry=T(Q("eq",optional_get(select,"/includeNativeGeometry",False),C(True)),G(entry,"/body/geometry"),C(None)),
             source=R(record=C(slot),digest=G(entry,"/digest"),original=G(entry,"/body/source")),

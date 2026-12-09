@@ -4,7 +4,7 @@ from .knowledge_providers import (A, At, Both, C, Call, Filter, Fold, G, I, L, L
 from .knowledge_character_body_appearance import body_appearance_functions
 from .knowledge_character_body_rig import body_rig_functions
 from .knowledge_character_membership import membership_program_functions, prepare_membership
-from .knowledge_character_study_binding import prepare_study_binding, study_binding_functions
+from .knowledge_character_study_binding import prepare_reconstructed_study_views, prepare_study_binding, study_binding_functions
 from .owned.construction_native import flat
 from .owned.character_scene_cooperation import character_scene_contract
 from .owned.production_native import native_invocation, resource_functions, scoped_request
@@ -142,7 +142,12 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
     ]
     if editable_semantic_operation is not None:
         capture=policy["editableSemanticSurface"]
+        view_pairs=capture.get("independentStudyViews")
         expected_scope=G(V("candidate"),"/reconstructionIdentity")
+        if view_pairs is not None:
+            functions.update(study_binding_functions(namespace,view_pairs["binding"],editable_pairs=True))
+        result=V("observed") if view_pairs is None else Merge(V("observed"),R(studyViewCorrespondences=
+            Call("hull.study.resolve-editable-pairs",V("observed"),C(view_pairs["pairs"]))))
         return Program(L([
             ("candidate",G(native_invocation(namespace,editable_semantic_operation,R(request=R())),"/result")),
             ("request",R(frame=G(expected_scope,"/frame"),component=C(capture["captureComponent"]),
@@ -151,7 +156,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
             ("observed",{"op":"geometry.measure-character-metric-appearance","candidate":V("candidate"),
                 "request":R(schema=C("asterion.character-reconstructed-semantic-correspondence/1"),views=V("views"),
                     semanticLayer=G(request,"/layer")),"policy":C(policy)}),
-        ],V("observed")),functions)
+        ],result),functions)
     if metric_appearance_operation is not None:
         export_texture=G(V("request"),"/includePreviewGlb")
         preview=G(V("observed"),"/texturePreview")
@@ -942,14 +947,26 @@ def install_silhouette_hull(assembly, character, authorized):
                 or sum(row["partition"]=="fit" for row in rows)<semantic["minimumFitViews"]
                 or sum(row["partition"]=="heldout" for row in rows)<semantic["minimumHeldoutViews"]):
             fail("unscoped_character_hull","Bind one predefined disjoint fit and held-out semantic original cohort, not manual face correspondences")
-        scoped={**policy,"editableSemanticSurface":{"captureComponent":reconstruction_semantics["captureComponent"],"witnesses":rows}}
+        paired=prepare_reconstructed_study_views(reconstruction_semantics.get("independentStudyViews"),character,rows,authorized,assembly.namespace)
+        scoped={**policy,"editableSemanticSurface":{"captureComponent":reconstruction_semantics["captureComponent"],"witnesses":rows,
+            **({"independentStudyViews":paired} if paired is not None else {})}}
+        outputs=["state","scope","source","regions","faceBindings","sourceObservations","receiverTrainingRequired","canonicalMutation"]
+        targets=[];publications=list(rows)
+        if paired is not None:
+            outputs.append("studyViewCorrespondences")
+            targets=sorted({side["studySource"]["object"] for pair in paired["pairs"].values() for role,side in pair.items()
+                if role in ("fit","heldout")})
+            if any(target not in assembly.records["objects"] for target in targets):
+                fail("unscoped_reconstructed_study_view","Independent study targets must also exist in the new editable K01")
+            registrations=sorted({pin["evidenceRoot"] for binding in paired["binding"]["bindings"].values()
+                for pin in binding["registrationWitnesses"].values()})
+            publications.extend({"evidence":root,"partition":"study-registration"} for root in registrations)
         assembly.program("character.surface.correspond-reconstructed-features",
             hull_program(scoped,witnesses,originals=originals,depth_originals=depth_originals,namespace=assembly.namespace,
                 editable_semantic_operation=assembly.operation(operation)),
-            ordinary_contract("character","surface-correspond-reconstructed-features",["request"],
-                ["state","scope","source","regions","faceBindings","sourceObservations","receiverTrainingRequired","canonicalMutation"]))
+            ordinary_contract("character","surface-correspond-reconstructed-features",["request"],outputs),dependencies=targets)
         from .knowledge_character_semantic_publication import install_publication
-        install_publication(assembly,semantic["layers"],rows)
+        install_publication(assembly,semantic["layers"],publications)
     attach=source.get("appearanceOnRetainedMetricSurface",False)
     if type(attach) is not bool:
         fail("invalid_character_hull","Choose typed retained metric appearance authority")

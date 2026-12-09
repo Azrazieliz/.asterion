@@ -586,9 +586,92 @@ fn verify_occluded_landmark(request:&Value,width:u32,height:u32,b:&mut Budget,c:
         "foreground":request["foreground"],"underlying":request["underlying"],"visibleMarkInferred":false,"studyPixelsEdited":false}))
 }
 
+fn fully_opaque_role_fill(fill:&Value)->bool{
+    if let Some(hex)=fill.as_str(){
+        let hex=hex.trim_start_matches('#');
+        return hex.as_bytes().iter().all(u8::is_ascii_hexdigit)&&(hex.len()==6 || hex.len()==8&&hex[6..].eq_ignore_ascii_case("ff"));
+    }
+    let Some(values)=fill.as_array().filter(|v|matches!(v.len(),3|4))else{return false;};
+    let mut scale=1.;
+    for value in values{
+        let Some(value)=value.as_f64().filter(|v|v.is_finite()&&(0. ..=255.).contains(v))else{return false;};
+        if value>1.{scale=255.;}
+    }
+    values.len()==3||values[3].as_f64()==Some(scale)
+}
+
+fn verify_visible_study_role(request:&Value,width:u32,height:u32,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let original=&request["study"];
+    let pointer=request["path"].as_str().filter(|s|s.len()<=4096&&s.starts_with('/'))
+        .ok_or("E_SCOPE: exact authored editable study path pointer")?;
+    let id=request["pathId"].as_str().filter(|s|!s.is_empty())
+        .ok_or("E_SCOPE: exact authored editable study path identity")?;
+    let path=original.pointer(pointer).ok_or("E_SCOPE: the independent editable study path does not exist")?;
+    if path["id"]!=id{
+        return Err("E_SCOPE: the signed editable study role changed identity".into());
+    }
+    let key=if path.get("fill").is_none()&&path.get("color").is_some(){"color"}else{"fill"};
+    let closed=path["closed"]==true||path["commands"].as_array().and_then(|v|v.last())
+        .is_some_and(|v|matches!(v["op"].as_str(),Some("close"|"Z")));
+    if !closed||!fully_opaque_role_fill(&path[key]){
+        return Ok(json!({"complete":false,"reason":"unresolved-no-actual-opaque-closed-role"}));
+    }
+    let samples=request["witnesses"].as_array().filter(|v|(1..=64).contains(&v.len()))
+        .ok_or("E_EVIDENCE: actual bounded original calibrated footprint list")?;
+    b.reserve(u64::try_from(samples.len())?.checked_mul(128).ok_or("E_LIMIT: retained independent study footprints")?)?;
+    let mut rects=Vec::with_capacity(samples.len());
+    for sample in samples{
+        b.charge(64,c)?;
+        let xy=sample["pixel"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual registered study footprint")?;
+        let uint=|v:&Value|->Result<u32>{Ok(u32::try_from(v.as_u64().ok_or("E_TYPE: exact native footprint coordinates")?)?)};
+        let (x,y,r)=(uint(&xy[0])?,uint(&xy[1])?,uint(&sample["radius"])?);
+        let (Some(l),Some(t),Some(z),Some(d))=(x.checked_sub(r),y.checked_sub(r),
+            x.checked_add(r).filter(|n|*n<width),y.checked_add(r).filter(|n|*n<height)) else{
+            return Ok(json!({"complete":false,"reason":"original-uncertainty-crosses-the-study-canvas"}));
+        };
+        rects.push([l,t,z,d]);
+    }
+    let extent=crate::native_program::value_bytes(original,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(extent.checked_mul(2).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: actual editable study role render clone")?)?;
+    b.charge(extent,c)?;let mut controlled=original.clone();
+    let deny=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("E_PERMISSION: editable study proof cannot load unbound raster backing".into())};
+    for (fill,expected) in [("#000000ff",0),("#ffffffff",255)]{
+        // Counterfactual pigment change in the already signed geometry. A
+        // concealed path, insufficient alpha, outline or overpaint on any
+        // certified sample cannot yield both full opposing responses.
+        let selected=controlled.pointer_mut(pointer).ok_or("E_INTEGRITY: exact editable study path clone")?;
+        selected[key]=json!(fill);
+        let mut work=0u64;
+        let output=crate::neutral_view::rasterize_illustration_observed(&controlled,Some([width,height]),&deny,c,
+            b.max_bytes.saturating_sub(b.live_bytes),b.max_work.saturating_sub(b.work),&mut work);
+        b.charge(work,c)?;
+        let (rgba,peak)=output?;
+        b.reserve(peak)?;
+        for &[l,t,z,d] in &rects{
+            for row in t..=d{
+                b.charge(u64::from(z-l)+1,c)?;
+                if (l..=z).any(|x|rgba.get_pixel(x,row).0!=[expected,expected,expected,255]){
+                    return Ok(json!({"complete":false,"reason":"unresolved-role-not-visible-through-actual-study-composition"}));
+                }
+            }
+        }
+        drop(rgba);b.release(peak);
+    }
+    Ok(json!({"complete":true,"checkedPatches":rects.len(),
+        "method":"independently-observed-opaque-role-contribution-in-exact-study-composition","sourceStudyModified":false}))
+}
+
 pub fn verify_coverage(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let width=u32::try_from(count(request,"width")?)?;let height=u32::try_from(count(request,"height")?)?;
+    if let Some(probe)=request.get("editableStudyLandmark").filter(|row|!row.is_null()){
+        if ["witnesses","occludedLandmark","exteriorProtection","observedBoundaryRefit"].iter().any(|k|request.get(*k).is_some()){
+            return Err("E_TYPE: separate original-bound composed study landmark observation".into());
+        }
+        let result=b.with_live_scope(|b|verify_visible_study_role(probe,width,height,b,c))?;
+        b.reserve(crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        return Ok(result);
+    }
     if let Some(probe)=request.get("occludedLandmark").filter(|row|!row.is_null()){
         if request.get("witnesses").is_some()||request.get("exteriorProtection").is_some()||request.get("observedBoundaryRefit").is_some(){
             return Err("E_TYPE: separate independently observed occluded-landmark request".into());
@@ -667,6 +750,25 @@ mod pigment_tests{
         request["occludedLandmark"]["foreground"]=json!({"index":0,"id":"body"});
         request["occludedLandmark"]["underlying"]=json!({"index":1,"id":"cloth"});
         assert!(verify_coverage(&request,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn scoped_study_landmark_observes_actual_affine_layers_and_rejects_visible_overpaint(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let mut row=json!({"width":48,"height":40,"editableStudyLandmark":{
+            "study":{"width":48,"height":40,"layers":[{"transform":[1,0,0,1,15,0],
+                "paths":[{"id":"morphology","closed":true,"fill":"#af5096","points":[[1,5],[16,5],[16,26],[1,26]]}]}]},
+            "path":"/layers/0/paths/0","pathId":"morphology","witnesses":[{"pixel":[23,15],"radius":2}]}});
+        let accepted=verify_coverage(&row,&mut b,&c).unwrap();
+        assert_eq!(accepted["complete"],true);
+        assert_eq!(accepted["sourceStudyModified"],false);
+        assert_eq!(row["editableStudyLandmark"]["study"]["layers"][0]["paths"][0]["fill"],"#af5096");
+        row["editableStudyLandmark"]["study"]["layers"].as_array_mut().unwrap().push(json!({"paths":[
+            {"id":"other-role","closed":true,"fill":"#3099cc","points":[[19,8],[29,8],[29,25],[19,25]]}]}));
+        assert_eq!(verify_coverage(&row,&mut b,&c).unwrap()["complete"],false);
+        row["editableStudyLandmark"]["study"]["layers"][1]["included"]=json!(false);
+        row["editableStudyLandmark"]["study"]["layers"][0]["opacity"]=json!(0.5);
+        assert_eq!(verify_coverage(&row,&mut b,&c).unwrap()["complete"],false);
     }
 
     #[test]
