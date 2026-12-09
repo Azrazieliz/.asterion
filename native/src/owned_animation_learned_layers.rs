@@ -3,6 +3,7 @@
 //! source material. The measurable final composite has a separate gate.
 use super::{count,finite,product,Budget,Result,Value};
 use serde_json::json;
+use sha2::{Digest,Sha256};
 use std::collections::BTreeSet;
 
 struct Policy{regions:usize,pixels:usize,rms:f64,max:f64}
@@ -87,6 +88,11 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
     let tail_span=product(&[channels,overlap,limits.pixels])?;
     let mut ids=BTreeSet::new();let mut conditions=BTreeSet::new();let mut next_rows=Vec::new();
     let mut comparisons=Vec::new();
+    let mut digest_state=Sha256::new();
+    digest_state.update(b"ASTERION/E04/learned-layer-committed-probes/v1\0");
+    for length in [channels,limits.pixels,rows.len(),offset,append]{
+        digest_state.update(u64::try_from(length)?.to_le_bytes());
+    }
     for (i,row) in rows.iter().enumerate(){
         b.charge(96,0)?;
         let id=row["region"].as_str().filter(|r|!r.is_empty()&&r.len()<=256).ok_or("E_BINDING: exact learned layer region")?;
@@ -104,6 +110,17 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
             Ok(prior["samples"].as_array().filter(|v|v.len()==tail_span)
                 .ok_or("E_BINDING: complete retained material probe tensor")?.as_slice())
         }).transpose()?;
+        digest_state.update(u64::try_from(id.len())?.to_le_bytes());
+        digest_state.update(id.as_bytes());
+        digest_state.update(u64::try_from(depth)?.to_le_bytes());
+        digest_state.update(condition.as_bytes());
+        for ch in 0..channels{for local in skip..end{
+            b.charge(u64::try_from(limits.pixels)?.checked_mul(16).ok_or("E_LIMIT: committed layer probe digest work")?,0)?;
+            let index=(ch*frames+local)*limits.pixels;
+            for value in &live[index..index+limits.pixels]{
+                digest_state.update(signed_unit(value)?.to_bits().to_le_bytes());
+            }
+        }}
         let mut squares=0.;let mut absolute=0f64;
         for ch in 0..channels{for sample in 0..skip*limits.pixels{
             if sample%256==0{b.charge(u64::try_from((skip*limits.pixels-sample).min(256))?*16,0)?;}
@@ -139,6 +156,7 @@ pub(super) fn observe(policy:&Value,packet:&Value,previous:&Value,shape:[usize;5
     Ok((frontier,json!({"schema":"asterion.native-planar-learned-layer-overlap-observation/1",
         "probePixels":limits.pixels,"verifiedRegions":rows.len(),"checks":comparisons,
         "firstComparedFrame":origin,"comparedFrames":skip,
+        "committedProbeSha256":format!("{:x}",digest_state.finalize()),
         "scope":"calibrated shared-clock candidate consistency at measured probe addresses; not source appearance evidence"})))
 }
 
@@ -164,6 +182,13 @@ mod future_learned_layer_overlap_fixtures{
         assert_eq!(next["firstFrame"],2);
         assert_eq!(receipt["checks"][1]["sharedSamples"],6);
         assert_eq!(receipt["checks"][1]["maximum"],0.);
+        let (_,replayed)=observe(&policy,&same,&prior,shape,[3,2,1,5],&mut b).unwrap();
+        assert_eq!(receipt["committedProbeSha256"],replayed["committedProbeSha256"]);
+        let mut edited_hidden=same.clone();
+        edited_hidden["regions"][1]["samples"][2]=json!(-0.2);
+        let (_,edited_receipt)=observe(&policy,&edited_hidden,&prior,shape,[3,2,1,5],&mut b).unwrap();
+        assert_ne!(receipt["committedProbeSha256"],edited_receipt["committedProbeSha256"]);
+
         let mut hidden_drift=same.clone();
         hidden_drift["regions"][1]["samples"][1]=json!(-0.2);
         assert!(observe(&policy,&hidden_drift,&prior,shape,[3,2,1,5],&mut b).is_err());

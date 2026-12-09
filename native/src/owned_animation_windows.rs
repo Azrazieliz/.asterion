@@ -728,6 +728,10 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let (layer_frontier,layer_observation)=if let Some(policy)=layer_policy{
         learned_layers::observe(policy,layer_packet,prior_layer,layer_shape,[offset,skip,append,total],b)?
     }else{(Value::Null,Value::Null)};
+    if !input["correction"].is_null()&&
+        input["correction"]["priorLearnedLayerProbeSha256"]!=layer_observation["committedProbeSha256"]{
+        return Err("E_INTEGRITY: prior learned material probes do not reproduce the authenticated correction origin".into());
+    }
     let correction=verify_correction(input,proposal,replay.as_deref(),channels,frames,width,height,offset,skip,append,b)?;
     let (feature_frontier,feature_observation)=if let Some(policy)=feature_policy{
         feature_track::observe(policy,proposal,&previous["committedFeatureFrontier"],[channels,frames,width,height],[offset,skip,append],b)?
