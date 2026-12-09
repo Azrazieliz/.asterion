@@ -42,12 +42,46 @@ fn interface(a:State,z:State,g:f64,floor:f64)->Result<State>{
 fn bed_interface(a:State,z:State,beds:[f64;2],g:f64,floor:f64)->Result<[State;2]>{
     hydrostatic_interface(a,z,beds,beds[0].max(beds[1]),g,floor)
 }
+// The side of a representable bed/crest must be decided by the actual
+// binary64 operands, not by a twice-rounded subtraction of large bed levels.
+// Two-sum retains the addition residual when the free surface rounds to
+// the crest; a positive subnormal depth is not a dry cell.
+fn native_head_above(bed:f64,depth:f64,crown:f64)->Result<bool>{
+    let head=bed+depth;
+    if !head.is_finite()||!crown.is_finite()||depth<0.{
+        return Err("E_NUMERIC: actual liquid head at native crest".into());
+    }
+    if head!=crown{return Ok(head>crown);}
+    let rounded_depth=head-bed;
+    let residual=(bed-(head-rounded_depth))+(depth-rounded_depth);
+    if !residual.is_finite(){return Err("E_NUMERIC: exact native liquid head residual".into());}
+    Ok(residual>0.)
+}
+fn reconstructed_depth(depth:f64,bed:f64,crown:f64)->Result<f64>{
+    if !bed.is_finite()||!crown.is_finite()||!depth.is_finite()||depth<0.||crown<bed{
+        return Err("E_BINDING: actual finite nonnegative hydrostatic face depth".into());
+    }
+    if bed==crown{return Ok(depth);}
+    if !native_head_above(bed,depth,crown)?{return Ok(0.);}
+    let head=bed+depth;
+    let rounded_depth=head-bed;
+    let residual=(bed-(head-rounded_depth))+(depth-rounded_depth);
+    let primary=head-crown;
+    // Error-free difference of the rounded head and the crown.
+    let bv=head-primary;let av=primary+bv;
+    let correction=(head-av)+(bv-crown);
+    let h=primary+(residual+correction);
+    if !h.is_finite()||h<=0.||h>depth{
+        return Err("E_NUMERIC: actual positive reconstructed liquid depth is not representable within original column".into());
+    }
+    Ok(h)
+}
 fn hydrostatic_interface(a:State,z:State,beds:[f64;2],crown:f64,g:f64,floor:f64)->Result<[State;2]>{
     if beds==[crown;2]{let flux=interface(a,z,g,floor)?;return Ok([flux;2]);}
     let recover=|q:State,bed:f64|->Result<State>{
         primitive(q,g,floor)?;
         if q[0]==0.{return Ok(q);}
-        let h=(q[0]+(bed-crown)).max(0.);
+        let h=reconstructed_depth(q[0],bed,crown)?;
         let scale=h/q[0];
         let values=[h,q[1]*scale,q[2]*scale];
         // The wet-cell storage floor is not a lower bound on an

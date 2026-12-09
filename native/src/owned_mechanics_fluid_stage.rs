@@ -9,6 +9,7 @@ fn merge_conservation(mut before:Value,mut win:Value,step:usize,b:&mut Budget,c:
         if before[key]!=win[key]{return Err("E_BINDING: resumed liquid topology or source profile changed".into());}
     }
     energy::merge(&mut before["mechanicalEnergy"],&win["mechanicalEnergy"])?;
+    grid::merge_hydraulic(&mut before["hydraulicTopology"],&win["hydraulicTopology"])?;
     if !before["movingBottomExchange"].is_null()||!win["movingBottomExchange"].is_null(){
         if before["frames"][step-1]["movingBottomStates"]!=win["initialMovingBottomStates"]||
             before["frames"][step-1]["actualBedLevelsMetres"]!=win["initialActualBedLevelsMetres"]{
@@ -207,6 +208,9 @@ fn periodic_stage(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Res
     let actual=size(&proof["verifiedSubsteps"])?;
     energy::bind_receipt(&proof["mechanicalEnergy"],config,&proof["actualCellBedLevelsMetres"],actual,b,c)?;
     momentum::bind_receipt(&proof["independentMomentum"],config,axes,actual,b,c)?;
+    if axes==2&&proof["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(actual)?){
+        return Err("E_BINDING: actual periodic grid hydraulic substep coverage".into());
+    }
     aggregate.add(actual,&proof["mechanicalEnergy"],&proof["independentMomentum"],b,c)?;
     let total=used.checked_add(actual).filter(|n|*n<=maximum).ok_or("E_LIMIT: original aggregate verified periodic liquid substeps")?;
     b.reserve(4096)?;
@@ -274,6 +278,9 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
             particle::State::read(body)?;
         }
         momentum::bind_receipt(&prior["conservation"]["independentMomentum"],&source["channel"],axes,used,b,c)?;
+        if axes==2&&prior["conservation"]["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(used)?){
+            return Err("E_BINDING: retained actual hydraulic substep coverage".into());
+        }
         energy::bind_receipt(&prior["conservation"]["mechanicalEnergy"],&source["channel"],&prior["conservation"]["actualCellBedLevelsMetres"],used,b,c)?;
         bottom::bind_receipt(&prior["conservation"],&source["channel"],used,b,c)?;
         (step,used)
@@ -318,6 +325,9 @@ pub(in crate::owned_mechanics) fn stage(program:&Value,inputs:&Value,b:&mut Budg
         merge_conservation(super::super::copy(&prior["conservation"],b,c)?,win,step,b,c)?
     };
     momentum::bind_receipt(&conservation["independentMomentum"],&source["channel"],axes,total,b,c)?;
+    if axes==2&&conservation["hydraulicTopology"]["observedSubsteps"].as_u64()!=Some(u64::try_from(total)?){
+        return Err("E_BINDING: complete actual staged hydraulic substep coverage".into());
+    }
     energy::bind_receipt(&conservation["mechanicalEnergy"],&source["channel"],&conservation["actualCellBedLevelsMetres"],total,b,c)?;
     bottom::bind_receipt(&conservation,&source["channel"],total,b,c)?;
     conservation["verifiedSubsteps"]=json!(total);

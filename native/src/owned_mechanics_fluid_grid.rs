@@ -18,7 +18,7 @@ fn face(a:Cell,z:Cell,beds:[f64;2],direction:usize,g:f64,floor:f64)->Result<[Cel
 fn crest_face(a:Cell,z:Cell,beds:[f64;2],crown:f64,direction:usize,g:f64,floor:f64)->Result<[Cell;2]>{
     let l=axis(a,direction);let r=axis(z,direction);
     let base=hydrostatic_interface(l,r,beds,crown,g,floor)?;
-    let dl=(l[0]+(beds[0]-crown)).max(0.);let dr=(r[0]+(beds[1]-crown)).max(0.);
+    let dl=reconstructed_depth(l[0],beds[0],crown)?;let dr=reconstructed_depth(r[0],beds[1],crown)?;
     let recover=|cell:Cell,h:f64|->Result<(f64,f64,f64)>{
         let q=axis(cell,direction);
         if q[0]==0.{
@@ -305,6 +305,165 @@ fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]]
     Ok(())
 }
 
+// Independently recount the hydraulically connected cell set on the
+// actual face-time geometry, not the roster of potentially open crests.
+// This is a finite-volume substep observation, not continuous wet-front
+// or moving solid topology between source keys.
+#[derive(Default)]
+struct HydraulicLedger{
+    steps:usize,maximum_components:usize,maximum_closed:usize,wettings:usize,dryings:usize,
+    maximum_partition:[f64;2],maximum_cell:[f64;2],
+}
+fn root(parent:&mut [usize],mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    while parent[i]!=i{
+        b.charge(16,c)?;
+        parent[i]=parent[parent[i]];i=parent[i];
+    }Ok(i)
+}
+impl HydraulicLedger{
+    fn observe(&mut self,water:&[Cell],updated:&[Cell],bed:&[f64],barriers:&BarrierMap,
+        xflux:&[[Cell;2]],zflux:&[[Cell;2]],rows:usize,columns:usize,wrapped:bool,
+        dt:f64,spacing:[f64;2],area:f64,limits:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<()>{
+        use interval::Range;
+        let n=rows.checked_mul(columns).ok_or("E_LIMIT: hydraulic cell incidence")?;
+        if water.len()!=n||updated.len()!=n||bed.len()!=n||rows<2||columns<2||
+            xflux.len()!=rows*(columns+1)||zflux.len()!=(rows+1)*columns{
+            return Err("E_BINDING: actual finite-volume hydraulic topology incidence".into());
+        }
+        let (groups,closed,wettings,dryings,partition,cell_error)=b.with_live_scope(|b|->Result<_>{
+            b.reserve(bytes(n,160)?)?;
+            let mut parent=(0..n).collect::<Vec<_>>();let mut rank=vec![0usize;n];
+            let mut closed=0usize;
+            {
+                let mut edge=|a:usize,z:usize,solid:Option<&Barrier>,flux:[Cell;2],b:&mut Budget|->Result<()>{
+                    b.charge(224,c)?;
+                    if flux[0][0]!=flux[1][0]||flux[0][2]!=flux[1][2]{
+                        return Err("E_EVIDENCE: actual shared grid face does not conserve liquid and tracer".into());
+                    }
+                    let mut crown=bed[a].max(bed[z]);
+                    if let Some(wall)=solid{crown=crown.max(wall.top);}
+                    let blocked=solid.is_some_and(|wall|!wall.allows_overflow)||
+                        !head_above(bed[a],water[a][0],crown)?&&!head_above(bed[z],water[z][0],crown)?;
+                    if blocked{
+                        if flux.iter().any(|side|side[0]!=0.||side[2]!=0.){
+                            return Err("E_EVIDENCE: actual closed hydraulic face transported water or tracer".into());
+                        }
+                        closed+=1;
+                    }else{
+                        let mut p=root(&mut parent,a,b,c)?;let mut q=root(&mut parent,z,b,c)?;
+                        if p!=q{
+                            if rank[p]<rank[q]{std::mem::swap(&mut p,&mut q);}
+                            parent[q]=p;if rank[p]==rank[q]{rank[p]+=1;}
+                        }
+                    }Ok(())
+                };
+                for row in 0..rows{
+                    let start=row*columns;let face_start=row*(columns+1);
+                    for i in 1..columns{
+                        let a=start+i-1;edge(a,a+1,barriers.get(&(0,a)),xflux[face_start+i],b)?;
+                    }
+                    if wrapped{
+                        if xflux[face_start]!=xflux[face_start+columns]{return Err("E_BINDING: one actual periodic x-face flux".into());}
+                        edge(start+columns-1,start,None,xflux[face_start],b)?;
+                    }else{
+                        for side in [xflux[face_start],xflux[face_start+columns]]{
+                            b.charge(48,c)?;
+                            if side.iter().any(|f|f[0]!=0.||f[2]!=0.){return Err("E_EVIDENCE: reflecting x boundary transported liquid or tracer".into());}
+                        }
+                    }
+                }
+                for col in 0..columns{
+                    for row in 1..rows{
+                        let z=row*columns+col;let a=z-columns;
+                        edge(a,z,barriers.get(&(1,a)),zflux[z],b)?;
+                    }
+                    if wrapped{
+                        if zflux[col]!=zflux[rows*columns+col]{return Err("E_BINDING: one actual periodic z-face flux".into());}
+                        edge((rows-1)*columns+col,col,None,zflux[col],b)?;
+                    }else{
+                        for side in [zflux[col],zflux[rows*columns+col]]{
+                            b.charge(48,c)?;
+                            if side.iter().any(|f|f[0]!=0.||f[2]!=0.){return Err("E_EVIDENCE: reflecting z boundary transported liquid or tracer".into());}
+                        }
+                    }
+                }
+            }
+            let mut labels=Vec::with_capacity(n);let mut groups=0usize;
+            for i in 0..n{
+                let p=root(&mut parent,i,b,c)?;labels.push(p);
+                if p==i{groups+=1;}
+            }
+            let mut initial=vec![[Range::exact(0.);2];n];let mut terminal=initial.clone();
+            separate_totals(water,&labels,&mut initial,area,b,c)?;
+            separate_totals(updated,&labels,&mut terminal,area,b,c)?;
+            let mut partition=[0f64;2];let mut cell_error=[0f64;2];let mut wettings=0usize;let mut dryings=0usize;
+            for at in 0..n{
+                b.charge(240,c)?;
+                if labels[at]==at{
+                    let e=check_conserved(initial[at],terminal[at],limits)?;
+                    for k in 0..2{partition[k]=partition[k].max(e[k]);}
+                }
+                let row=at/columns;let col=at%columns;let x=row*(columns+1)+col;
+                let incoming=[xflux[x][1],xflux[x+1][0].map(|v|-v),zflux[at][1],zflux[at+columns][0].map(|v|-v)];
+                for (slot,k) in [0usize,2].into_iter().enumerate(){
+                    let dx=Range::exact(dt/spacing[0]);let dz=Range::exact(dt/spacing[1]);
+                    let expected=Range::exact(water[at][k])
+                        .add(dx.mul(Range::exact(incoming[0][k]).add(Range::exact(incoming[1][k]))))
+                        .add(dz.mul(Range::exact(incoming[2][k]).add(Range::exact(incoming[3][k]))));
+                    let e=Range::exact(updated[at][k]).sub(expected).mul(Range::exact(area));
+                    if !e.defined||e.low< -limits[slot]||e.high>limits[slot]{
+                        return Err("E_EVIDENCE: actual local hydraulic cell volume or tracer update exceeds independent flux budget".into());
+                    }
+                    cell_error[slot]=cell_error[slot].max(e.low.abs().max(e.high.abs()));
+                }
+                if water[at][0]==0.&&updated[at][0]>0.{
+                    if incoming.iter().all(|face|face[0]<=0.){
+                        return Err("E_EVIDENCE: dry cell rewetted without actual incoming water flux".into());
+                    }
+                    wettings+=1;
+                }
+                if water[at][0]>0.&&updated[at][0]==0.{dryings+=1;}
+            }
+            Ok((groups,closed,wettings,dryings,partition,cell_error))
+        })?;
+        self.steps=self.steps.checked_add(1).ok_or("E_LIMIT: actual hydraulic substeps")?;
+        self.maximum_components=self.maximum_components.max(groups);self.maximum_closed=self.maximum_closed.max(closed);
+        self.wettings=self.wettings.checked_add(wettings).ok_or("E_LIMIT: actual hydraulic wettings")?;
+        self.dryings=self.dryings.checked_add(dryings).ok_or("E_LIMIT: actual hydraulic dryings")?;
+        for k in 0..2{self.maximum_partition[k]=self.maximum_partition[k].max(partition[k]);self.maximum_cell[k]=self.maximum_cell[k].max(cell_error[k]);}
+        Ok(())
+    }
+    fn receipt(self)->Value{
+        json!({"schema":"asterion.native-grid-hydraulic-topology-observation/1",
+            "scope":"published actual finite-volume face-time substeps, including dry cells; no continuous wet-front or moving-solid sweep claim",
+            "observedSubsteps":self.steps,"maximumHydraulicComponents":self.maximum_components,
+            "maximumClosedInternalFaces":self.maximum_closed,"observedCellWettings":self.wettings,"observedCellDryings":self.dryings,
+            "maximumComponentVolumeAndTracerResidualCubicMetres":self.maximum_partition,
+            "maximumCellFluxResidualCubicMetres":self.maximum_cell})
+    }
+}
+pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
+    if before.is_null()&&after.is_null(){return Ok(());}
+    if before["schema"]!="asterion.native-grid-hydraulic-topology-observation/1"||before["schema"]!=after["schema"]||before["scope"]!=after["scope"]{
+        return Err("E_BINDING: resumed actual hydraulic topology observation domain changed".into());
+    }
+    for key in ["observedSubsteps","observedCellWettings","observedCellDryings"]{
+        let a=before[key].as_u64().ok_or("E_BINDING: actual hydraulic observation count")?;
+        let z=after[key].as_u64().ok_or("E_BINDING: actual hydraulic observation count")?;
+        before[key]=json!(a.checked_add(z).ok_or("E_LIMIT: aggregate actual hydraulic observation count")?);
+    }
+    for key in ["maximumHydraulicComponents","maximumClosedInternalFaces"]{
+        // Zero closed faces is legitimate; do not require a positive count.
+        let a=before[key].as_u64().ok_or("E_BINDING: actual hydraulic count")?;
+        let z=after[key].as_u64().ok_or("E_BINDING: actual hydraulic count")?;
+        before[key]=json!(a.max(z));
+    }
+    for key in ["maximumComponentVolumeAndTracerResidualCubicMetres","maximumCellFluxResidualCubicMetres"]{
+        for k in 0..2{before[key][k]=json!(real(&before[key][k])?.max(real(&after[key][k])?));}
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,crests:Option<&crest::Crests<'_>>,reference:Option<&Value>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
@@ -374,7 +533,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
     loop{
         let before=total_steps;
         let (final_state,frames,residual,seam,reaction,crest_reaction,crest_transport,partition_residual,
-            energy,momentum,maximum_crest_sweep,tracer_balance,bottom_balance)=b.with_live_scope(|b|->Result<_>{
+            energy,momentum,maximum_crest_sweep,tracer_balance,bottom_balance,hydraulic)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
@@ -385,7 +544,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             let mut crest_reaction=[interval::Range::exact(0.);2];
             let mut crest_transport=[[interval::Range::exact(0.);2];2];
             let mut partition_residual=[0f64;2];
-            let mut maximum_crest_sweep=0f64;
+            let mut maximum_crest_sweep=0f64;let mut hydraulic=HydraulicLedger::default();
             let mut tracer_state=particle.map(|plan|plan.entry);
             let mut bottom_state=bottom.map(bottom::Plan::entry);let mut bottom_ledger=bottom::Ledger::new();
             b.reserve(bytes(n,24)?)?;
@@ -515,6 +674,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                         tracer_state=Some(next);tracer_impulse=tracer_impulse.add(impulse);tracer_energy=tracer_energy.add(energy);
                         if !tracer_impulse.defined||!tracer_energy.defined{return Err("E_NUMERIC: aggregate reciprocal drag observations".into());}
                     }
+                    hydraulic.observe(&water,&updated,bed,active_baffles,&xflux,&zflux,rows,columns,wrapped,dt,[dx,dz],area,conservation,b,c)?;
                     let end_beds=if let (Some(p),Some(s))=(bottom,bottom_state.as_mut()){
                         p.half(s,&updated,gravity,dt*0.5,&mut bottom_ledger,b,c)?;Some(p.beds(s)?)
                     }else{None};
@@ -579,7 +739,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     "observedSubsteps":total_steps-before,
                     "bodyMomentumTransferNewtonSeconds":[tracer_impulse.low,tracer_impulse.high],
                     "dissipatedExchangeEnergyJoules":[tracer_energy.low,tracer_energy.high],
-                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false})).unwrap_or(Value::Null),bottom.map(|p|p.receipt(bottom_ledger)).unwrap_or(Value::Null)))
+                    "relativeLawIndependentlyObserved":true,"displacedVolumeModel":false})).unwrap_or(Value::Null),bottom.map(|p|p.receipt(bottom_ledger)).unwrap_or(Value::Null),hydraulic.receipt()))
         })?;
         let advanced=total_steps.checked_sub(before).ok_or("E_LIMIT: actual liquid pass substep count")?;
         run.add(advanced,&energy,&momentum,b,c)?;
@@ -589,7 +749,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
                 "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
                 "mechanicalEnergy":energy,"independentMomentum":momentum,
-                "immersedParticleExchange":tracer_balance,"movingBottomExchange":bottom_balance,
+                "immersedParticleExchange":tracer_balance,"movingBottomExchange":bottom_balance,"hydraulicTopology":hydraulic,
                 "publishedVerifiedSubsteps":scope["publishedVerifiedSubsteps"],"discardedWarmVerifiedSubsteps":scope["discardedWarmVerifiedSubsteps"],
                 "aggregateIndependentWarmAndPublishedEvidence":scope["aggregateIndependentWarmAndPublishedEvidence"],
                 "stationaryOriginalBaffleFaces":stationary,"actualPrescribedMovingCrests":moving_crests,
@@ -606,7 +766,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
         if one_trial{
             b.reserve(bytes(n,384)?.checked_add(4096).ok_or("E_LIMIT: exact conserved periodic grid preparation state")?)?;
             return Ok((Value::Null,Vec::new(),json!({"state":"actual-unclosed-periodic-liquid-trial",
-                "nextInitialState":final_state,"verifiedSubsteps":advanced,"mechanicalEnergy":energy,"independentMomentum":momentum,
+                "nextInitialState":final_state,"verifiedSubsteps":advanced,"mechanicalEnergy":energy,"independentMomentum":momentum,"hydraulicTopology":hydraulic,
                 "observedClosureResidual":seam,"observedVolumeAndTracerResidualCubicMetres":residual})));
         }
         if cycles==warm{return Err("E_UNIDENTIFIED: actual four-field liquid grid did not close within its original phase and work grant".into());}
@@ -670,6 +830,33 @@ mod future_grid_channel_fixtures{
         assert!(receipt["observedVolumeAndTracerResidualCubicMetres"][0].as_f64().unwrap()<1e-8);
         policy["fluid"]["maximumCells"]=json!(n-1);
         assert!(solve(&policy,&config,&clock,&beds,false,&BarrierMap::new(),None,None,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_bed_step_and_dry_side_are_recounted_at_each_face_state(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<26);
+        let clock=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":32})];
+        let mut config=json!({"grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1",
+            "rows":2,"columns":2,"maximumPlanarCellBindingErrorMetres":0.001,"accelerationAcrossMetresPerSecondSquared":[0.]},
+            "boundary":"reflecting","minimumDepthMetres":0.001,"allowDryCells":true,
+            "cellLengthMetres":1.,"channelWidthMetres":2.,"gravityMetresPerSecondSquared":8.,
+            "linearDragPerSecond":0.,"courantLimit":0.4,
+            "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+            "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,"maximumPeriodicDyeDifference":1e-6,
+            "accelerationMetresPerSecondSquared":[0.],"initialState":[[0.25,0.,0.125,0.],[0.,0.,0.,0.],[0.25,0.,0.125,0.],[0.,0.,0.,0.]]});
+        let program=json!({"fluid":{"maximumCells":16,"maximumSubsteps":64}});
+        let (_,frames,sealed)=solve(&program,&config,&clock,&[0.,1.,0.,1.],false,&BarrierMap::new(),None,None,&mut b,&c).unwrap();
+        assert_eq!(frames[0]["state"][1][0],0.);
+        assert_eq!(sealed["hydraulicTopology"]["maximumHydraulicComponents"],3);
+        assert_eq!(sealed["hydraulicTopology"]["observedCellWettings"],0);
+        config["initialState"][0][0]=json!(1.25);
+        let (_,frames,open)=solve(&program,&config,&clock,&[0.,1.,0.,1.],false,&BarrierMap::new(),None,None,&mut b,&c).unwrap();
+        assert!(frames[0]["state"][1][0].as_f64().unwrap()>0.);
+        assert!(open["hydraulicTopology"]["observedCellWettings"].as_u64().unwrap()>0);
+        assert_eq!(open["hydraulicTopology"]["observedSubsteps"],open["publishedVerifiedSubsteps"]);
+        assert_eq!(reconstructed_depth(0.5,0.5,1.).unwrap(),0.);
+        let small=f64::from_bits(1);
+        assert_eq!(reconstructed_depth(small,1.,1.).unwrap(),small);
     }
 
     #[test]
