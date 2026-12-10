@@ -2298,6 +2298,15 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E08":
                 from .perceptual_native import measurement_program
                 recognition_calibration(plan,label)
+                if assets.get("joint_identity_calibration_pin") is not None:
+                    from .recognition_calibration_native import joint_identity_prediction_program
+                    joint_operation=prefix+"joint-identity-posterior"
+                    joint_contract=contract(joint_operation,["slateSource","calibrationSource"],
+                        ["state","posterior","calibration","reason","scope","canonicalWrite"],nullable=["posterior","reason","scope"])
+                    for key in ("slateSource","calibrationSource"):
+                        joint_contract["inputs"][key].update(native_type="asterion:native-object-handle")
+                    assembly.program(joint_operation,joint_identity_prediction_program(assets["joint_identity_calibration_pin"]),joint_contract)
+                    native_entries["joint_identity_posterior"]=joint_operation
                 measurement_operation=prefix+"source-measurements"
                 assembly.program(measurement_operation,measurement_program(assets["measurement_policy"],maximum_source_bytes=maximum_input),
                     contract(measurement_operation,["pixels","masks","maskShape","landmarks","source"],
