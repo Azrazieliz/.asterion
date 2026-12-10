@@ -259,6 +259,31 @@ pub(super) fn wide_surface_normal(e:[f64;3],f:[f64;3],front:bool)->Result<V3>{
     }
     Ok(raw.map(|v|(if front{v/magnitude}else{-v/magnitude})as f32))
 }
+/// Deterministic equal-probability quadrature of the normalized HG phase.
+/// Ambient radiance is then averaged, not multiplied by an under-sampled
+/// near-delta peak. `axis` points toward the incident source direction for
+/// forward propagation into the camera ray.
+fn phase_direction(axis:[f64;3],g:f64,index:usize,count:usize)->V3{
+    let q=2.*(index as f64+0.5)/count as f64-1.;
+    let den=1.+g*q;
+    let cosine=if g.abs()>0.5{
+        let r=(1.-g)*(1.+g)/den;
+        (1.+g*g-r*r)/(2.*g)
+    }else{
+        // Cancellation-free limit at isotropy: mu(0,q)=q.
+        (2.*q+g*(q*q+3.)+2.*g*g*q+g*g*g*(q*q-1.))/(2.*den*den)
+    }.clamp(-1.,1.);
+    let r=libm::sqrt((1.-cosine*cosine).max(0.));
+    let phi=index as f64*2.399_963_229_728_653;
+    let seed=if axis[0].abs()<0.8{[1.,0.,0.]}else{[0.,1.,0.]};
+    let product=|a:[f64;3],b:[f64;3]|[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+    let tangent=product(axis,seed);
+    let extent=tangent[0].hypot(tangent[1]).hypot(tangent[2]);
+    let tangent=tangent.map(|v|v/extent);
+    let bitangent=product(axis,tangent);
+    let x=r*libm::cos(phi);let y=r*libm::sin(phi);
+    std::array::from_fn(|k|(axis[k]*cosine+tangent[k]*x+bitangent[k]*y)as f32)
+}
 fn cosine_samples(samples:usize,meter:&mut Budget,c:&AtomicBool)->Result<Vec<[f64;3]>>{
     let mut result=Vec::new();
     meter.reserve(u64::try_from(samples)?.checked_mul(32).ok_or("E_LIMIT: actual native cosine direction storage")?)?;
@@ -594,14 +619,11 @@ impl Shadow{
                 *work=work.checked_add(384).filter(|n|*n<=limit)
                     .ok_or("E_RESOURCE_EXHAUSTED: native scattered environment quadrature")?;
                 crate::component::check(c)?;
-                let z=1.-2.*(i as f64+0.5)/environment.samples as f64;
-                let r=libm::sqrt((1.-z*z).max(0.));
-                let a=i as f64*2.399_963_229_728_653;
-                let direction=[r*libm::cos(a),r*libm::sin(a),z].map(|v|v as f32);
+                let direction=phase_direction(outgoing.map(|v|-v),g,i,environment.samples);
                 let sky=if dot(environment.up,direction)>=0.{environment.sky}else{environment.ground};
                 if sky==[0.;3]&&!policy.emissive_area{continue;}
                 let (clear,emitted,_)=self.transport_segment(asset,None,point,direction,policy.emissive_area,false,false,None,work,limit,c)?;
-                let weight=phase(direction)*(4.*std::f64::consts::PI/environment.samples as f64);
+                let weight=1./environment.samples as f64;
                 for k in 0..3{result[k]+=weight*(f64::from(sky[k])*f64::from(clear[k])+emitted[k]);}
             }
         }

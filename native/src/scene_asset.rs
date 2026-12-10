@@ -2707,6 +2707,8 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
     let work=*observed;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
+    let actual_scattering=frame.evaluated.materials.iter().any(|material|
+        matches!(material.volume_absorption,Some(volume_absorption::Law::Participating{..})));
     let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"timedDirectLightingObservation":light_observation,"faces":faces,
         "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"sampledSurfacePointObservation":sampled_points,"posedStyleProjection":posed_style,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,
@@ -2714,7 +2716,8 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
             "direct GGX, explicit ambient, posed shadows and explicitly admitted sampled diffuse irradiance"
         }else if view.directional_shadow.is_some(){"direct GGX, explicit ambient and bounded posed directional visibility"}
             else{"direct GGX and explicit ambient; no shadows or global illumination"},
-        "directionalShadowObservation":view.directional_shadow.map(directional_shadow::Policy::describe),
+        "directionalShadowObservation":frame.view.directional_shadow.map(directional_shadow::Policy::describe),
+        "effectiveParticipatingView":actual_scattering.then(||frame.view.value()),
         "nativeLightTransportReceipt":frame.rendered.light_transport.map(directional_shadow::Observation::value),
         "authoredNativeRGBSurfaceTransmission":frame.evaluated.materials.iter().any(|v|v.ray_transmission.is_some()),
         "authoredNativeParallelDielectricSlabTransmission":frame.evaluated.materials.iter().any(|v|v.dielectric_slab.is_some()),
@@ -2725,8 +2728,7 @@ fn rasterize_native_scene_observation(native:&Value,settings:&Value,width:u32,he
         "authoredNativeGgxConductor":frame.evaluated.materials.iter().any(|v|v.rough_conductor.is_some()),
         "authoredNativeAnisotropicConductor":frame.evaluated.materials.iter().any(|v|v.rough_axes.is_some()),
         "authoredNativeVolumeAbsorption":frame.evaluated.materials.iter().any(|v|v.volume_absorption.is_some()),
-        "authoredNativeParticipatingMedia":frame.evaluated.materials.iter()
-            .any(|v|matches!(v.volume_absorption,Some(volume_absorption::Law::Participating{..}))),
+        "authoredNativeParticipatingMedia":actual_scattering,
         "authoredNativeWorldAffineVolumeAbsorption":frame.evaluated.materials.iter()
             .any(|v|matches!(v.volume_absorption,Some(volume_absorption::Law::Affine{..}))),
         "posedVisibleLightTransportOnly":true,
