@@ -7,7 +7,7 @@ use serde_json::json;
 
 struct Probe<'a>{
     id:&'a str, frame:usize, pixel:usize, original:[u8;4], native:[u8;4], limit:u8,
-    original_pixel:Option<[usize;2]>, readback:Option<[u8;4]>,
+    original_pixel:Option<[usize;2]>, without_target:Option<[u8;4]>, readback:Option<[u8;4]>,
 }
 struct PaintPair<'a>{
     source:&'a str, witness:&'a str, region:&'a str, rest:[usize;2],
@@ -55,8 +55,13 @@ impl<'a> PaintPair<'a>{
             let limit=byte(&row["maximumAllowedRgbaError"])?;
             let original=rgba(&row["independentVisibleRgba"])?;
             let native=rgba(&row["actualRgba"])?;
-            if frame>=frames||pixel>=pixels||limit>32||row["temporalRestMaterial"]!=true
-                ||row["region"]!=region||row["actualRestPixel"]!=json!(rest)
+            let without_target=row.get("withoutTargetPigmentRgba").map(rgba).transpose()?;
+            let coordinate_binding=if let Some(without)=without_target{
+                // Native vector compositing proves a causal pigment
+                // contribution, not the signed rest coordinate itself.
+                row["calibratedRestPixel"]==json!(rest)&&without[3]==native[3]
+            }else{row["temporalRestMaterial"]==true&&row["actualRestPixel"]==json!(rest)};
+            if frame>=frames||pixel>=pixels||limit>32||!coordinate_binding||row["region"]!=region
                 ||original[3]!=255||native[3]!=255||delta(original,native)>limit{
                 return Err("E_EVIDENCE: actual independently observed opaque material must match the accepted native appearance".into());
             }
@@ -71,9 +76,14 @@ impl<'a> PaintPair<'a>{
                     Some(p)
                 }
             };
-            Ok(Probe{id:label(&row["id"])?,frame,pixel,original,native,limit,original_pixel,readback:None})
+            Ok(Probe{id:label(&row["id"])?,frame,pixel,original,native,limit,original_pixel,without_target,readback:None})
         };
         let probes=[probe(&value["earlier"])?,probe(&value["later"])?];
+        let targeted=probes[0].without_target.is_some()||probes[1].without_target.is_some();
+        if targeted&&(probes.iter().any(|p|p.without_target.is_none()||p.original_pixel.is_none())
+            ||!probes.iter().any(|p|p.without_target.is_some_and(|without|without!=p.native))){
+            return Err("E_EVIDENCE: vector playback requires actual signed target pigment contribution in its observed phases".into());
+        }
         let difference=delta(probes[0].original,probes[1].original);
         let minimum=byte(&value["minimumOriginalColorChange"])?;
         if probes[0].id==probes[1].id||probes[0].frame>=probes[1].frame||difference<minimum
@@ -107,7 +117,8 @@ impl<'a> PaintPair<'a>{
         let measured=delta(first,last);
         if measured==0{return Err("E_UNACCEPTED: the two separately observed phases collapse into one playback pigment".into());}
         let rows=self.probes.iter().map(|p|json!({"id":p.id,"frame":p.frame,"pixelIndex":p.pixel,
-            "actualOriginalPixel":p.original_pixel,"reopenedRgba":p.readback,"maximumRgbaErrorObserved":p.readback.map(|v|delta(v,p.original))})).collect::<Vec<_>>();
+            "actualOriginalPixel":p.original_pixel,"withoutTargetPigmentRgba":p.without_target,
+            "reopenedRgba":p.readback,"maximumRgbaErrorObserved":p.readback.map(|v|delta(v,p.original))})).collect::<Vec<_>>();
         Ok(json!({"schema":"asterion.native-conventional-playback-paint-observation/1","witnessId":self.witness,
             "independentSourceSha256":self.source,"decodedOriginalTrack":self.original_track,
             "materialRegion":self.region,"restPixel":self.rest,
@@ -251,6 +262,23 @@ mod future_playback_paint{
         let mut late=early.clone();late.put_pixel(1,0,image::Rgba(green));
         verifier.visit(7,&late,&mut b)?;
         assert_eq!(verifier.finish("future bounded decoded rasters", &mut b)?["reopenedColorChange"],255);
+        let mut targeted=witness.clone();
+        targeted["decodedOriginalTrack"]=json!(1);
+        for phase in ["earlier","later"]{
+            let row=targeted[phase].as_object_mut().unwrap();
+            row.remove("temporalRestMaterial");
+            row.remove("actualRestPixel");
+            row.insert("calibratedRestPixel".into(),json!([0,0]));
+            row.insert("actualOriginalPixel".into(),json!([0,0]));
+            row.insert("withoutTargetPigmentRgba".into(),json!(red));
+        }
+        let mut vector=PlaybackPaint::read(&targeted,(2,1),10,&mut b)?.unwrap();
+        vector.visit(3,&early,&mut b)?;
+        vector.visit(7,&late,&mut b)?;
+        let proof=vector.finish("future selected-cause playback", &mut b)?;
+        assert_eq!(proof["actualPaintProbes"][1]["withoutTargetPigmentRgba"],json!(red));
+        targeted["later"]["withoutTargetPigmentRgba"]=json!(green);
+        assert!(PlaybackPaint::read(&targeted,(2,1),10,&mut b).is_err());
         Ok(())
     }
 }

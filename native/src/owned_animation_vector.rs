@@ -75,7 +75,7 @@ impl Scope{
     }
 }
 struct PaintTrack<'a>{units:&'a str,operator:&'a str,boundary:&'a str,composition:&'a str}
-struct Motion<'a>{layer:usize,scope:Scope,effect:Effect,composable:bool,samples:Vec<[f64;3]>,
+struct Motion<'a>{index:usize,layer:usize,scope:Scope,effect:Effect,composable:bool,samples:Vec<[f64;3]>,
     appearance:Option<PaintTrack<'a>>,hinge_pivot:Option<[f64;2]>,influence:Influence,closed:bool}
 fn painted_feature(part:&Value,role:&str)->bool{part["id"]==role||part["role"]==role||part["feature"]==role}
 fn curves(layer:&Value)->impl Iterator<Item=(CurveKey,&Value)>+'_{
@@ -109,11 +109,13 @@ fn inks(part:&Value,region:bool)->impl Iterator<Item=&'static str>+'_{
     let stroke=if region{None}else if part.get("strokeColor").is_some(){Some("strokeColor")}else{Some("stroke")};
     [fill,stroke].into_iter().flatten().filter(move |key|part.get(*key).is_some_and(|paint|!paint.is_null()&&paint.as_str()!=Some("none")))
 }
-fn paint_frame(part:&mut Value,region:bool,drivers:&[&Motion<'_>],frame:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+fn paint_frame(part:&mut Value,region:bool,drivers:&[&Motion<'_>],omitted:Option<&BTreeSet<usize>>,
+    frame:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let law=b.with_live_scope(|b|{
         let mut selected=Vec::new();
         for motion in drivers{
-            b.charge(2,c)?;
+            b.charge(2+omitted.map_or(0,|ids|u64::from(ids.len().max(1).ilog2())+1),c)?;
+            if omitted.is_some_and(|ids|ids.contains(&motion.index)){continue;}
             if let Some(paint)=motion.appearance.as_ref(){
                 b.reserve(1024)?;
                 selected.try_reserve(1)?;
@@ -283,7 +285,7 @@ fn clip_motion<'a>(input:&'a Value,layers:&[Value],frames:usize,max_actions:usiz
         }
         let last=&samples[frames];let first=&samples[0];
         let closed=row["periodChoice"]["valid"]==true&&first["value"]==last["value"]&&first["derivative"]==last["derivative"];
-        motions.push(Motion{layer,scope,effect,composable,samples:values,appearance,hinge_pivot,influence,closed});
+        motions.push(Motion{index:motions.len(),layer,scope,effect,composable,samples:values,appearance,hinge_pivot,influence,closed});
     }
     Ok(motions)
 }
@@ -546,8 +548,60 @@ fn multiply_opacity(element:&mut Value,coverage:f64,b:&mut Budget)->Result<()>{
     Ok(())
 }
 
+// A signed material role must resolve to one exact native layer. Within
+// it, omit only named laws on the matching original editable geometry.
+struct PaintKnockout{layer:usize,scope:Scope,drivers:BTreeSet<usize>}
+fn resolve_paint_knockout(layers:&[Value],motions:&[Motion],rows:&[Value],region:&str,laws:&[Value],
+    b:&mut Budget,c:&AtomicBool)->Result<PaintKnockout>{
+    let same_law=|row:&Value,law:&Value| row["source"]==law["source"]&&
+        row["driver"]==law["driver"]&&row["nativeLawDigest"]==law["nativeLawDigest"];
+    for law in laws{
+        let mut included=false;
+        for (motion,row) in motions.iter().zip(rows){
+            b.charge(64,c)?;
+            if motion.effect==Effect::Pigment&&same_law(row,law){included=true;break;}
+        }
+        if !included{return Err("E_EVIDENCE: calibrated source K06 pigment law is not active".into());}
+    }
+    let mut resolved=None;
+    let role_work=u64::try_from(region.len())?.checked_mul(3).and_then(|n|n.checked_add(6))
+        .ok_or("E_LIMIT: exact pigment material role comparison work")?;
+    for (layer_index,layer) in layers.iter().enumerate(){
+        b.charge(role_work,c)?;
+        let entire=layer["id"]==region||layer["role"]==region;
+        let mut scope=BTreeSet::new();
+        for (curve,part) in curves(layer){
+            b.charge(role_work,c)?;
+            if (entire||painted_feature(part,region))&&inks(part,curve.region).next().is_some(){
+                b.reserve(64)?;
+                scope.insert(curve);
+            }
+        }
+        if scope.is_empty(){continue;}
+        let scope_bytes=(scope.len()as u64).checked_mul(64).ok_or("E_LIMIT: exact retained pigment scope")?;
+        let scope=Scope::Curves(scope);
+        let mut drivers=BTreeSet::new();
+        for (motion,row) in motions.iter().zip(rows){
+            b.charge(1,c)?;
+            if motion.layer!=layer_index||motion.effect!=Effect::Pigment{continue;}
+            if !motion.scope.overlaps(&scope,b,c)?{continue;}
+            let mut matching=false;
+            for law in laws{
+                b.charge(64,c)?;
+                if same_law(row,law){matching=true;break;}
+            }
+            if matching{b.reserve(64)?;drivers.insert(motion.index);}
+        }
+        if drivers.is_empty(){drop(scope);b.release(scope_bytes);continue;}
+        if resolved.is_some(){return Err("E_EVIDENCE: calibrated vector material resolves to more than one active painted layer".into());}
+        resolved=Some(PaintKnockout{layer:layer_index,scope,drivers});
+    }
+    resolved.ok_or_else(||"E_EVIDENCE: calibrated vector material has no bound source K06 pigment on actual editable geometry".into())
+}
+#[derive(Clone,Copy)]
+enum PaintMode<'a>{Full,None,Without(&'a PaintKnockout)}
 fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selection:Option<&BTreeSet<usize>>,
-    max_shift:f64,paint_enabled:bool,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
+    max_shift:f64,paint:PaintMode<'_>,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
     let source_bytes=crate::native_program::value_bytes(source,b.max_bytes,0)?;
     b.reserve(source_bytes.checked_mul(2).ok_or("E_LIMIT: editable frame scratch")?)?;
     b.charge(source_bytes.div_ceil(16),c)?;
@@ -557,6 +611,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
     for action in actions{b.charge(1,c)?;layers.entry(action.layer).or_default().0=Some(action);}
     for motion in motions{b.charge(1,c)?;layers.entry(motion.layer).or_default().1.push(motion);}
     for (index,(action,drivers)) in layers{
+        let layer_index=index;
         b.charge(drivers.len()as u64+1,c)?;
         let alpha=|opacity:f64,m:&Motion<'_>|if m.effect==Effect::Opacity{opacity*m.samples[frame][0]}else{opacity};
         let layer_opacity=drivers.iter().filter(|m|m.scope.is_layer()).fold(Affine::authored(action,frame).opacity,|v,m|alpha(v,m));
@@ -585,7 +640,13 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
                     }
                 }
                 multiply_opacity(part,local_opacity,b)?;
-                if paint_enabled&&matched.iter().any(|m|m.effect==Effect::Pigment){paint_frame(part,key.region,&matched,frame,b,c)?;}
+                if !matches!(paint,PaintMode::None)&&matched.iter().any(|m|m.effect==Effect::Pigment){
+                    let omitted=match paint{
+                        PaintMode::Without(target) if target.layer==layer_index&&target.scope.contains(key)=>Some(&target.drivers),
+                        _=>None,
+                    };
+                    paint_frame(part,key.region,&matched,omitted,frame,b,c)?;
+                }
                 if local_geometry{
                     let actual=GeometryFrame::compose(action,&matched,frame,max_shift,b,c)?;
                     actual.apply(part,key.region,max_shift,b,c)?;
@@ -617,7 +678,7 @@ fn materialize(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,sel
 
 fn render(source:&Value,actions:&[Action],motions:&[Motion],frame:usize,selection:Option<&BTreeSet<usize>>,
     max_shift:f64,b:&mut Budget,c:&AtomicBool)->Result<image::RgbaImage>{
-    let image=b.with_live_scope(|b|materialize(source,actions,motions,frame,selection,max_shift,true,b,c))?;
+    let image=b.with_live_scope(|b|materialize(source,actions,motions,frame,selection,max_shift,PaintMode::Full,b,c))?;
     b.reserve((image.as_raw().capacity()as u64).checked_add(128).ok_or("E_LIMIT: retained vector sample")?)?;
     Ok(image)
 }
@@ -765,7 +826,8 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     }
     let area=w.checked_mul(h).ok_or("E_LIMIT: vector frame area")?;
     let bytes_per_frame=area.checked_mul(4).ok_or("E_LIMIT: exact observed vector RGBA bytes")?;
-    let mut paint_addresses=BTreeMap::<usize,BTreeSet<usize>>::new();
+    let mut paint_addresses=BTreeMap::<usize,BTreeMap<Option<&str>,BTreeSet<usize>>>::new();
+    let mut knockouts=BTreeMap::<&str,(&[Value],PaintKnockout)>::new();
     let mut paint_count=0usize;
     if !input["paintObservation"].is_null(){
         let addresses=input["paintObservation"].as_array().filter(|rows|rows.len()<=128)
@@ -773,33 +835,72 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         if !addresses.is_empty()&&!motions.iter().any(|m|m.effect==Effect::Pigment){
             return Err("E_SCOPE: vector paint observation must observe actual clipped pigment".into());
         }
-        b.reserve((addresses.len()as u64).checked_mul(192).ok_or("E_LIMIT: original vector paint address roster")?)?;
+        b.reserve((addresses.len()as u64).checked_mul(384).ok_or("E_LIMIT: original vector paint address roster")?)?;
         for address in addresses{
             b.charge(128,c)?;
             let frame=usize_value(&address["frame"])?;let pixel=usize_value(&address["pixelIndex"])?;
-            if frame>=frames||pixel>=area||!paint_addresses.entry(frame).or_default().insert(pixel){
-                return Err("E_EVIDENCE: distinct actual emitted vector paint addresses".into());
+            if frame>=frames||pixel>=area{
+                return Err("E_EVIDENCE: actual emitted vector paint address".into());
+            }
+            let region=match(address.get("materialRegion"),address.get("pigmentDrivers")){
+                (None,None)=>None, // Diagnostic only; never certifies a signed target.
+                (Some(material),Some(drivers))=>{
+                    let region=material.as_str().filter(|v|!v.is_empty()&&v.len()<=256)
+                        .ok_or("E_EVIDENCE: exact signed vector material region")?;
+                    let laws=drivers.as_array().filter(|v|!v.is_empty()&&v.len()<=64)
+                        .ok_or("E_LIMIT: bounded signed vector pigment law roster")?;
+                    let law_bytes=crate::native_program::value_bytes(drivers,b.max_bytes,0)?;
+                    b.charge(law_bytes.div_ceil(8),c)?;
+                    if laws.iter().any(|law| !law["source"].is_object()||!law["driver"].is_string()
+                        ||law["nativeLawDigest"].as_str().is_none_or(|v|v.len()!=64||
+                            !v.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))){
+                        return Err("E_EVIDENCE: exact signed source, driver and pigment law digest".into());
+                    }
+                    if let Some((existing,_))=knockouts.get(region){
+                        if *existing!=laws.as_slice(){
+                            return Err("E_EVIDENCE: inconsistent signed law roster for one vector material".into());
+                        }
+                    }else if selected.is_none_or(|current|current==frame){
+                        // Resolve only the material scopes rendered in this
+                        // selected frame; other scopes are checked at their phase.
+                        let rows=input["motion"].as_array().ok_or("E_EVIDENCE: exact clipped vector motion rows")?;
+                        let target=resolve_paint_knockout(layers,&motions,rows,region,laws,b,c)?;
+                        knockouts.insert(region,(laws,target));
+                    }
+                    Some(region)
+                }
+                _=>return Err("E_EVIDENCE: targeted vector pigment needs its material and law roster".into()),
+            };
+            if !paint_addresses.entry(frame).or_default().entry(region).or_default().insert(pixel){
+                return Err("E_EVIDENCE: distinct actual emitted vector paint addresses within each signed target".into());
             }
             paint_count+=1;
         }
     }
     let paint_sample=|frame:usize,image:&image::RgbaImage,b:&mut Budget|->Result<Vec<Value>>{
-        let Some(pixels)=paint_addresses.get(&frame) else{return Ok(Vec::new());};
-        // Materialize the exact counterfactual once per affected frame;
-        // every distinct original texel then gets its own actual comparison.
-        let rows=b.with_live_scope(|b|{
-            let alternative=materialize(source,&actions,&motions,frame,None,max_shift,false,b,c)?;
-            b.reserve((pixels.len()as u64).checked_mul(1024).ok_or("E_LIMIT: native vector paint samples")?)?;
-            let mut rows=Vec::new();rows.try_reserve_exact(pixels.len())?;
-            for &pixel in pixels{
-                b.charge(32,c)?;
-                let(x,y)=(u32::try_from(pixel%w)?,u32::try_from(pixel/w)?);
-                rows.push(json!({"frame":frame,"pixelIndex":pixel,"rgba":image.get_pixel(x,y).0,
-                    "withoutClippedPigmentRgba":alternative.get_pixel(x,y).0}));
-            }
-            Ok(rows)
-        })?;
-        b.reserve((rows.len()as u64).checked_mul(1024).ok_or("E_LIMIT: retained vector paint samples")?)?;
+        let Some(targets)=paint_addresses.get(&frame) else{return Ok(Vec::new());};
+        let count=targets.values().map(BTreeSet::len).sum::<usize>();
+        b.reserve((count as u64).checked_mul(1536).ok_or("E_LIMIT: retained vector paint samples")?)?;
+        let mut rows=Vec::new();rows.try_reserve_exact(count)?;
+        for (&region,pixels) in targets{
+            b.with_live_scope(|b|{
+                let mode=if let Some(region)=region{
+                    PaintMode::Without(&knockouts.get(region).ok_or("E_INVARIANT: resolved calibrated pigment target")?.1)
+                }else{PaintMode::None};
+                let alternative=materialize(source,&actions,&motions,frame,None,max_shift,mode,b,c)?;
+                for &pixel in pixels{
+                    b.charge(32,c)?;
+                    let(x,y)=(u32::try_from(pixel%w)?,u32::try_from(pixel/w)?);
+                    let actual=image.get_pixel(x,y).0;
+                    let without=alternative.get_pixel(x,y).0;
+                    rows.push(if let Some(region)=region{
+                        json!({"frame":frame,"pixelIndex":pixel,"rgba":actual,
+                            "materialRegion":region,"withoutTargetPigmentRgba":without})
+                    }else{json!({"frame":frame,"pixelIndex":pixel,"rgba":actual,"withoutClippedPigmentRgba":without})});
+                }
+                Ok(())
+            })?;
+        }
         Ok(rows)
     };
     let motion_closed=motions.iter().all(|motion|motion.closed);
@@ -847,7 +948,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         // debit its transient JSON Value representation before assembly.
         let bytes=(bytes_per_frame as u64).checked_mul(std::mem::size_of::<Value>()as u64+1)
             .and_then(|bytes|bytes.checked_add(8192)).ok_or("E_LIMIT: selected vector byte projection")?;
-        b.reserve(bytes.checked_add((paint_observation.len()as u64).checked_mul(1024)
+        b.reserve(bytes.checked_add((paint_observation.len()as u64).checked_mul(1536)
             .ok_or("E_LIMIT: selected native paint samples")?).ok_or("E_LIMIT: selected frame and paint residency")?)?;
         b.charge(bytes_per_frame as u64,c)?;
         let rgba=Value::Array(image.into_raw().into_iter().map(|byte|Value::from(u64::from(byte))).collect());
@@ -871,7 +972,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     b.reserve((frames as u64+1).checked_mul(256).ok_or("E_LIMIT: vector frame receipts")?)?;
     let mut hashes=Vec::<String>::new();let mut protected_frames=0;let mut protected_pixels=0_u64;
     let mut paint_observations=Vec::new();
-    b.reserve((paint_count as u64).checked_mul(1024).ok_or("E_LIMIT: native paint cohort receipt residency")?)?;
+    b.reserve((paint_count as u64).checked_mul(1536).ok_or("E_LIMIT: native paint cohort receipt residency")?)?;
     for k in 0..=frames{
         let observed=b.with_live_scope(|b|{
             let image=render(source,&actions,&motions,k,None,max_shift,b,c)?;
@@ -1010,6 +1111,24 @@ mod future {
         assert_eq!(output["observation"]["nativeVectorPigmentLaws"],2);
         assert_eq!(output["observation"]["paintSamples"][1]["rgba"],json!([128,128,0,255]));
         assert_eq!(output["observation"]["paintSamples"][1]["withoutClippedPigmentRgba"],json!([128,0,0,255]));
+
+        let mut signed=input.clone();
+        let authority=json!({"namespace":"motion-authority","revision":"exact-law"});
+        for (index,driver) in ["pigment-one","pigment-two"].iter().enumerate(){
+            signed["motion"][index]["source"]=authority.clone();
+            signed["motion"][index]["driver"]=json!(driver);
+            signed["motion"][index]["nativeLawDigest"]=json!((if index==0{"a"}else{"d"}).repeat(64));
+        }
+        signed["paintObservation"]=json!([{"frame":1,"pixelIndex":128,"materialRegion":"target-ink",
+            "pigmentDrivers":[{"source":authority,"driver":"pigment-one","nativeLawDigest":"a".repeat(64)}]}]);
+        let targeted=run(&program,&signed,&mut Budget::new(16<<20,16<<20),&cancel)?;
+        let sample=&targeted["observation"]["paintSamples"][0];
+        assert_eq!(sample["rgba"],json!([128,128,0,255]));
+        assert_eq!(sample["withoutTargetPigmentRgba"],json!([128,64,0,255]));
+        assert_eq!(sample["materialRegion"],json!("target-ink"));
+        assert!(sample.get("actualRestPixel").is_none());
+        signed["paintObservation"][0]["materialRegion"]=json!("other-stroke");
+        assert!(run(&program,&signed,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
         assert_eq!(output["observation"]["closed"],true);
         let value=|ch:usize,t:usize,x:usize,y:usize|->u8{
             let v=output["media"]["values"][(ch*4+t)*24*16+y*24+x].as_f64().unwrap();

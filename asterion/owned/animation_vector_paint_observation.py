@@ -95,7 +95,8 @@ def functions(namespace,entries,plan):
         Q("eq",G(V("item"),"/originalPixel"),G(probe,"/originalPixel"))))
     actual=At(Require(Q("eq",Len(raw),C(1)),raw,"independently-streamed-actual-original-visible-vector-pixel"),C(0))
     native_match=Filter(V("samples"),Both(Q("eq",G(V("item"),"/frame"),G(probe,"/frame")),
-        Q("eq",G(V("item"),"/pixelIndex"),G(probe,"/pixelIndex"))))
+        Q("eq",G(V("item"),"/pixelIndex"),G(probe,"/pixelIndex")),
+        Q("eq",G(V("item"),"/materialRegion"),G(calibration,"/claim/materialRegion"))))
     def max_delta(a,z):
         return A("max",*[A("abs",A("sub",At(a,C(i)),At(z,C(i)))) for i in range(4)])
     phase=L([("native",At(Require(Q("eq",Len(native_match),C(1)),native_match,"actual-retained-vector-pixel-at-enrolled-phase"),C(0))),
@@ -106,10 +107,9 @@ def functions(namespace,entries,plan):
                 actualOriginalPixel=G(actual,"/originalPixel"),
                 actualRgba=V("nativeRgba"),independentVisibleRgba=V("originalRgba"),
                 maximumAllowedRgbaError=G(probe,"/maximumVisibleRgbaError"),
-                region=G(calibration,"/claim/materialRegion"),actualRestPixel=G(calibration,"/claim/restPixel"),
-                actualK06PixelContribution=Q("ne",V("nativeRgba"),G(native,"/withoutClippedPigmentRgba")),
-                restPixelBasis=C("independently-enrolled-drawing-and-source-clock-correspondence"),
-                temporalRestMaterial=C(True)),
+                region=G(calibration,"/claim/materialRegion"),calibratedRestPixel=G(calibration,"/claim/restPixel"),
+                withoutTargetPigmentRgba=G(native,"/withoutTargetPigmentRgba"),
+                actualK06PixelContribution=Q("ne",V("nativeRgba"),G(native,"/withoutTargetPigmentRgba"))),
             "actual-vector-native-rgba-must-match-independent-original-visible-phase"))
     comparison=L([("phases",Map(G(calibration,"/probes"),phase,"probe"))],
         Require(Both(Q("ge",max_delta(G(At(V("phases"),C(0)),"/independentVisibleRgba"),
@@ -146,7 +146,9 @@ def functions(namespace,entries,plan):
 def addresses(witness):
     # Shared actual pixels are sampled once, not credited as extra evidence.
     project=lambda row:Map(G(row,"/calibration/probes",C([])),
-        R(frame=G(V("item"),"/frame"),pixelIndex=G(V("item"),"/pixelIndex")))
+        R(frame=G(V("item"),"/frame"),pixelIndex=G(V("item"),"/pixelIndex"),
+            materialRegion=G(row,"/calibration/claim/materialRegion"),
+            pigmentDrivers=G(row,"/calibration/claim/pigmentDrivers")))
     cohort=G(witness,"/witnesses",C(None))
     all_rows=T(Q("eq",cohort,C(None)),project(witness),
         Fold(cohort,C([]),Concat(V("acc"),project(V("calibrated"))),"calibrated"))
@@ -164,6 +166,7 @@ def reopened(receipt,comparison):
             *[Both(*(Q("eq",G(At(probes,C(i)),"/"+key),G(G(p,"/"+phase),"/"+key))
                 for key in ("id","frame","pixelIndex")),
                 Q("eq",G(At(probes,C(i)),"/actualOriginalPixel",C(None)),G(G(p,"/"+phase),"/actualOriginalPixel",C(None))),
+                Q("eq",G(At(probes,C(i)),"/withoutTargetPigmentRgba",C(None)),G(G(p,"/"+phase),"/withoutTargetPigmentRgba",C(None))),
                 Q("eq",G(At(probes,C(i)),"/reopenedRgba"),G(G(p,"/"+phase),"/actualRgba")),
                 Q("le",G(At(probes,C(i)),"/maximumRgbaErrorObserved"),G(G(p,"/"+phase),"/maximumAllowedRgbaError")))
                 for i,phase in enumerate(("earlier","later"))])
