@@ -151,7 +151,9 @@ def observe(native, records, configuration, pin, budget):
             or loop_payload.get("sha256") != media.get("sha256") or media.get("sha256") in acquired + pin["heldoutRoots"]
             or not isinstance(provenance, dict) or provenance.get("kind") != "generated-native-motion"
             or provenance.get("driver") != b["driver"] or sorted(provenance.get("sourceRoots", ())) != acquired
-            or provenance.get("claimsCanonicalTruth") is not False):
+            or provenance.get("claimsCanonicalTruth") is not False
+            or (provenance.get("measuredArticulation") or {}).get("armLengthsMetres") != [.30,.30]
+            or (provenance.get("measuredArticulation") or {}).get("registeredTwoArmGeometry") is not True):
         fail("a copied original or unrelated native resource cannot stand in for the actual generated signed Motion demonstration")
     nominal = _spectrum(motion_driver, budget)
     loop_observation = _loop_measure(media, b["calibration"], budget, require_repeat=True,

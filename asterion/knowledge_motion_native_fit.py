@@ -311,6 +311,11 @@ def motion_functions(policy):
             cos=Map(fitted,At(V("item"),Z("mul",V("order"),C(2))))),"order"))
         if basis_kind=="harmonic" else R(controls=Map(Range(C(0),C(control_count)),
             Map(fitted,At(V("item"),V("control"))),"control")))
+    original_geometry=G(At(V("fit"),C(0)),"/extraction/measuredArticulation",None)
+    corroborated_geometry=Both(Q("ne",original_geometry,C(None)),
+        All(Concat(V("fit"),V("selection")),Both(
+            Q("eq",G(V("item"),"/extraction/kind",None),C("actual-calibrated-original-stereo-hinge")),
+            Q("eq",G(V("item"),"/extraction/measuredArticulation",None),original_geometry))))
     define("motion.selected",["fit","selection","candidates","scope"],L([
         ("ranking",Call("motion.select-period",V("fit"),V("candidates"),V("selection"))),
         ("evaluated",G(V("ranking"),"/chosen")),("chosen",G(V("evaluated"),"/candidate")),
@@ -323,6 +328,7 @@ def motion_functions(policy):
              independentProducedCycleAcceptance=C(False)),
         numericalWitness=V("fitState"),selectionRms=V("rms"),selectionOriginalChecks=G(V("evaluated"),"/sourceChecks"),
         phaseGauge=R(sourceWork=G(At(V("fit"),C(0)),"/sourceWork"),origin=G(At(V("fit"),C(0)),"/phaseOrigin")),
+        knownObservedArticulation=T(corroborated_geometry,original_geometry,C(None)),
         hiddenGeometryAndForces=C("not-inferred-from-periodic-fields-alone"),wholeStateSeamAcceptance=C("required")),basis_state),
         "independent-native-motion-fit-not-supported")))
     define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":Call("motion.compute",V("rows"))})],
