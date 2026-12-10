@@ -92,9 +92,16 @@ fn inverse_camera(matrix:&Matrix)->Option<[[Interval;3];3]>{
 fn unproject(pair:&Pair<'_>,inverse:&[[Interval;3];3],pixel:usize,depth:[f64;2],limit:f64)->Option<Backprojected>{
     let x=(pixel%pair.width) as f64+0.5;let y=(pixel/pair.width) as f64+0.5;
     let z=Interval::enclosing(depth[0],depth[1]);
-    let rhs=[Interval::enclosing(x-pair.radius,x+pair.radius).mul(z),Interval::enclosing(y-pair.radius,y+pair.radius).mul(z),z];
-    let translate=std::array::from_fn::<_,3,_>(|k|rhs[k].sub(Interval::exact(pair.matrix[k][3])));
-    let intervals=inverse.map(|row|(0..3).fold(Interval::exact(0.),|a,k|a.add(row[k].mul(translate[k]))));
+    // All three homogeneous coordinates carry the SAME measured depth.
+    // Transform the original ray direction before multiplying that depth;
+    // boxing each homogeneous coordinate independently falsely widens
+    // calibrated principal-point cancellation in oblique cameras.
+    let ray=[Interval::enclosing(x-pair.radius,x+pair.radius),Interval::enclosing(y-pair.radius,y+pair.radius),Interval::exact(1.)];
+    let intervals=inverse.map(|row|{
+        let direction=(0..3).fold(Interval::exact(0.),|a,k|a.add(row[k].mul(ray[k])));
+        let origin=(0..3).fold(Interval::exact(0.),|a,k|a.add(row[k].mul(Interval::exact(pair.matrix[k][3]))));
+        direction.mul(z).sub(origin)
+    });
     if intervals.iter().any(|iv|!iv.finite()){return None;}
     let xyz=intervals.map(|r|r.lo*0.5+r.hi*0.5);
     let extent=intervals.iter().zip(xyz).map(|(r,v)|r.sub(Interval::exact(v))).fold(Interval::exact(0.),|a,z|
@@ -171,17 +178,26 @@ fn raster_support(i:usize,j:usize,w:usize,h:usize)->[bool;4]{
     [dy<=dx,dy>=dx,reverse<=w*h,reverse>=w*h]
 }
 
+// The signed edge extent is a metric Euclidean length. The retained L1
+// positional uncertainty bounds Euclidean displacement as well, so subtract
+// both endpoint uncertainty radii before the exact squared-distance check.
+// This is not a relaxation of the edge limit or the camera uncertainty.
+fn native_edge_with_uncertainty(a:Backprojected,z:Backprojected,limit:f64)->bool{
+    let remaining=Interval::exact(limit).sub(Interval::exact(a.uncertainty)).sub(Interval::exact(z.uncertainty));
+    if !remaining.finite()||remaining.lo<=0.{return false;}
+    let squared=(0..3).fold(Interval::exact(0.),|total,k|{
+        let d=Interval::exact(a.xyz[k]).sub(Interval::exact(z.xyz[k]));
+        let upper=d.lo.abs().max(d.hi.abs());
+        total.add(Interval::exact(upper).mul(Interval::exact(upper)))
+    });
+    let allowed=Interval::exact(remaining.lo).mul(Interval::exact(remaining.lo));
+    squared.finite()&&allowed.finite()&&squared.hi<=allowed.lo
+}
 fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b:&mut Budget,c:&AtomicBool)->Result<Mesh>{
     let Some(inverse)=inverse_camera(&pair.matrix)else{return Ok(Mesh{vertices:Vec::new(),faces:Vec::new()});};
     let stride=spec.stride;let mut mesh=Mesh{vertices:Vec::new(),faces:Vec::new()};
     let mut index=BTreeMap::<(usize,usize),usize>::new();
-    let edge_bound=|a:Backprojected,z:Backprojected|{
-        let pull=(0..3).fold(Interval::exact(0.),|total,k|{
-            let d=Interval::exact(a.xyz[k]).sub(Interval::exact(z.xyz[k]));
-            total.add(Interval::exact(d.lo.abs().max(d.hi.abs())))
-        });
-        pull.add(Interval::exact(a.uncertainty)).add(Interval::exact(z.uncertainty))
-    };
+    let edge_admitted=|a:Backprojected,z:Backprojected|native_edge_with_uncertainty(a,z,spec.max_edge);
     let outward=camera_sign(&pair.matrix)>0;
     // Sparse original pixels nominate actual incident grid cells. A missing
     // top-left corner must not suppress the opposite observed triangle;
@@ -214,7 +230,7 @@ fn candidates(spec:&Settings,pair:&Pair<'_>,cloud:&BareRays,regions:&RegionMap,b
             let [Some(a),Some(z),Some(u)]=tri.map(|k|corner[k])else{continue;};
             if a.0!=z.0||a.0!=u.0{continue;}
             let [p,q,r]=[a.1,z.1,u.1];
-            if [(p,q),(q,r),(r,p)].iter().any(|&(a,z)|{let d=edge_bound(a,z);!d.finite()||d.hi>spec.max_edge}){continue;}
+            if [(p,q),(q,r),(r,p)].iter().any(|&(a,z)|!edge_admitted(a,z)){continue;}
             let points=[p.xyz,q.xyz,r.xyz];
             let mut nondegenerate=false;
             for k in 0..3{
@@ -282,6 +298,7 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
         let pixel_bytes=u64::try_from(std::mem::size_of::<Pixel<'_>>())?.checked_mul(3).and_then(|v|v.checked_add(64))
             .ok_or("E_LIMIT: actual heldout paired-source ray bytes")?;
         let mut ray_count=0usize;let mut behind_original=0usize;let mut foreign_free_space=0usize;
+        let mut same_region_unresolved_occlusion=0usize;
         for start in (0..pair.height).step_by(band){
             let end=(start+band).min(pair.height);
             let mut rows=BTreeMap::<usize,Vec<Pixel<'_>>>::new();
@@ -310,7 +327,14 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
                 // A candidate definitely before an original return is
                 // inconsistent even if that original is a different region.
                 if difference.lo>spec.max_disagreement{
-                    behind_original+=1;continue;
+                    behind_original+=1;
+                    // In a distributed reciprocal equivalence check, an
+                    // unexplained nearer return belonging to the very same
+                    // original region prevents promotion of the entire face.
+                    // Ordinary partial acquisition may still preserve the
+                    // independently visible portion; this is not free space.
+                    if distributed&&same{conflicts[hit.face]=true;same_region_unresolved_occlusion+=1;}
+                    continue;
                 }
                 if difference.hi< -spec.max_disagreement{
                     conflicts[hit.face]=true;
@@ -345,6 +369,7 @@ fn observe(mesh:&Mesh,incidence:&[[usize;3]],pair:&Pair<'_>,cloud:&BareRays,regi
             "state":"actually-compared-bare-counterpart-first-hits","supportedFaces":supported,"contradictedFaces":contradicted,
             "definiteMeasurementMatches":ray_count,"requiredFourFaceSubcells":distributed,
             "cameraProjection":chart.receipt(),"originalForegroundOccludedRays":behind_original,
+            "unresolvedSameRegionForegroundInReciprocalProof":same_region_unresolved_occlusion,
             "incompatibleObservedFreeSpaceFromOtherRegions":foreign_free_space,"sourceBareRoot":pair.record["bare"]["nativeDepth"]["sourceRoot"],
             "sourceBareSha256":pair.record["bare"]["nativeDepth"]["sha256"]}))
     })?;
@@ -1147,6 +1172,13 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn metric_edge_admission_does_not_confuse_l1_uncertainty_with_edge_length(){
+        let point=|xyz,uncertainty|Backprojected{xyz,uncertainty,pixel:0,depth:[1.,1.]};
+        assert!(native_edge_with_uncertainty(point([0.,0.,1.],0.001),point([0.25,0.25,1.],0.001),0.5));
+        assert!(!native_edge_with_uncertainty(point([0.,0.,1.],0.001),point([0.5,0.,1.],0.001),0.5));
+        assert!(!native_edge_with_uncertainty(point([0.,0.,1.],0.),point([0.4,0.4,1.],0.),0.5));
+    }
     #[test]
     fn ordinary_cohort_fusion_keeps_two_separately_observed_regional_charts(){
         let sheet=|x:f64,z:f64,region:usize,root:&str,sha:&str|json!({
