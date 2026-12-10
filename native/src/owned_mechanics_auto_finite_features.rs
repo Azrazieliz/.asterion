@@ -227,12 +227,13 @@ fn resolve_features<'a>(cursors:impl Iterator<Item=FiniteCursor>,mut scan:impl F
     b.reserve(8192)?;
     let mut selected:Option<Feature<'a>>=None;
     let mut selected_held=0;
+    let mut selected_tied=false;
     let mut deferred=Vec::new();
     let mut failure=None;
-    let mut retain=|candidate:Feature<'a>,selected:&mut Option<Feature<'a>>,b:&mut Budget|->Result<bool>{
+    let mut retain=|candidate:Feature<'a>,selected:&mut Option<Feature<'a>>,tied:&mut bool,b:&mut Budget|->Result<bool>{
         if let Some(current)=selected.as_ref(){
             match cycle::rational(&candidate.clock)?.compare(&cycle::rational(&current.clock)?)?{
-                std::cmp::Ordering::Equal=>return Err("E_UNIDENTIFIED: same signed pair has simultaneous distinct finite impact features".into()),
+                std::cmp::Ordering::Equal=>{*tied=true;return Ok(false);},
                 std::cmp::Ordering::Greater=>return Ok(false),
                 std::cmp::Ordering::Less=>{},
             }
@@ -243,12 +244,13 @@ fn resolve_features<'a>(cursors:impl Iterator<Item=FiniteCursor>,mut scan:impl F
         *selected=Some(candidate);
         b.release(selected_held);
         selected_held=held;
+        *tied=false;
         Ok(true)
     };
     for cursor in cursors{
         b.charge(32,c)?;
         match scan(cursor,selected.as_ref().map(|one|&one.clock),b){
-            Ok(Some(candidate))=>{retain(candidate,&mut selected,b)?;},
+            Ok(Some(candidate))=>{retain(candidate,&mut selected,&mut selected_tied,b)?;},
             Ok(None)=>{},
             Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                 deferred.push(cursor);failure=Some(error);
@@ -263,7 +265,7 @@ fn resolve_features<'a>(cursors:impl Iterator<Item=FiniteCursor>,mut scan:impl F
         for cursor in deferred{
             b.charge(32,c)?;
             match scan(cursor,selected.as_ref().map(|one|&one.clock),b){
-                Ok(Some(candidate))=>{advanced|=retain(candidate,&mut selected,b)?;},
+                Ok(Some(candidate))=>{advanced|=retain(candidate,&mut selected,&mut selected_tied,b)?;},
                 Ok(None)=>{},
                 Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
                     next.push(cursor);failure=Some(error);
@@ -274,6 +276,7 @@ fn resolve_features<'a>(cursors:impl Iterator<Item=FiniteCursor>,mut scan:impl F
         if !next.is_empty()&&!advanced{return Err(failure.ok_or("E_INVARIANT: unresolved exact contact prefix without diagnostic")?);}
         deferred=next;
     }
+    if selected_tied{return Err("E_UNIDENTIFIED: same signed pair has simultaneous distinct finite impact features".into());}
     b.release(8192);
     Ok(selected)
 }
@@ -941,6 +944,16 @@ mod future_owned_workflow {
         geometry["vertices"][0]["position"][2]=q;
         let error=discover(&geometry).err().ok_or("tied original finite contacts were silently allocated")?;
         assert!(error.to_string().contains("simultaneous distinct finite impact features"));
+
+        // The same-clock pair is irrelevant when the third original
+        // corner has an independently witnessed earlier boundary.
+        let late=json!({"op":"sub","args":[e(0.75),{"op":"time"}]});
+        geometry["vertices"][0]["position"][2]=late.clone();
+        geometry["vertices"][1]["position"][2]=late;
+        geometry["vertices"][2]["position"][2]=json!({"op":"coordinate","index":0});
+        let event=discover(&geometry)?.ok_or("later tied pair masked earliest exact original corner")?;
+        assert_eq!(event.clock,hit);
+        assert_eq!(event.witness["actualFirstVertexCorner"],2);
         Ok(())
     }
 
