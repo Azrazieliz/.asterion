@@ -289,6 +289,25 @@ def full_file_program(namespace, plan, operations):
         finite_motion_setup=[("finite_motion_systems",system_keys),
             ("proposal",branch(compare("gt",length(var("finite_motion_systems")),const(0)),
                 require(unique,update,"finite-observed-Motion-may-not-replace-existing-operation-authority"),var("proposal")))]
+        from ..knowledge_motion_variation import OPERATION as VARIATION_OPERATION,ROLE as VARIATION_ROLE
+        from ..knowledge_motion_variation import contract as variation_contract,program as variation_program
+        variation_drivers=get(var("proposal"),"/data/motion/drivers",{})
+        variation_rows=filter_(keys(variation_drivers),"driver_key",
+            kind_is(get(at(variation_drivers,var("driver_key")),"/variationBounds",None),"object"))
+        variation_mechanism=record(key=const(VARIATION_ROLE),kernel=const("native.program"),mode=const("deterministic"),
+            program=const(variation_program({"nativeRef":"$profile"})),contract=const(variation_contract()))
+        variation_conflicts=filter_(get(var("proposal"),"/mechanisms"),"mechanism",
+            compare("eq",get(var("mechanism"),"/key"),const(VARIATION_ROLE)))
+        variation_update=merge(var("proposal"),record(
+            mechanisms=concat(get(var("proposal"),"/mechanisms"),array(variation_mechanism)),
+            operations=merge(get(var("proposal"),"/operations"),record(**{
+                VARIATION_OPERATION:record(nativeRef=const(VARIATION_ROLE))}))))
+        finite_motion_setup.extend([
+            ("variation_enabled",compare("gt",length(variation_rows),const(0))),
+            ("proposal",branch(var("variation_enabled"),require(and_(compare("eq",length(variation_conflicts),const(0)),
+                {"op":"not","value":compare("in",const(VARIATION_OPERATION),keys(get(var("proposal"),"/operations")))}),
+                variation_update,"periodic Motion variation cannot replace an existing operation"),var("proposal")))])
+
     groups = ("objects", "assertions", "relations", "mechanisms")
     metric_element_key=lambda item, suffix: concat(get(item,"/key"),const(suffix))
     metric_element_ref=lambda item, suffix: record(nativeRef=metric_element_key(item,suffix))
@@ -669,6 +688,14 @@ def full_file_program(namespace, plan, operations):
                     contract=const(finite_motion_contract()),policy=get(inputs,"/objective/export_policy"),
                     closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(FINITE_MOTION_ROLE)))))}),
             "native finite Motion stable export must not shadow an existing authority"),const({}))))]
+            if derivative=="K06" else []),
+        *([("exports",merge(var("exports"),branch(var("variation_enabled"),
+            require({"op":"not","value":compare("in",const(VARIATION_OPERATION),keys(var("exports")))},
+                record(**{VARIATION_OPERATION:record(object=at(var("ids"),const(VARIATION_ROLE)),
+                    contract=const(variation_contract()),policy=get(inputs,"/objective/export_policy"),
+                    closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(VARIATION_ROLE))),
+                        record(table=const("objects"),id=var("profile_id"))))}),
+                "permitted Motion variation must preserve its owning profile"),const({}))))]
             if derivative=="K06" else []),
         ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),

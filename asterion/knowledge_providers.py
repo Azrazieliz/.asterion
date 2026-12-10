@@ -4539,8 +4539,19 @@ class KnowledgeProvider:
                 driver[FORCE_ENVELOPE] = owned_force_envelope(driver, evidence)
             if driver.get(SOFT_ENVELOPE) is not None:
                 driver[SOFT_ENVELOPE] = owned_soft_target_envelope(driver, evidence)
+            actions={"Evaluate field":"motion.evaluate","Inspect trajectory":"motion.trace"}
+            variation={}
+            if "variationBounds" in driver:
+                from .knowledge_motion_variation import OPERATION,validate_variation
+                bounds=validate_variation(driver["variationBounds"])
+                if driver.get("units") not in ("rad",["rad"]):
+                    fail("invalid_motion_variation","Signed angle variation belongs to one native radian field",driver=identity)
+                actions["Inspect permitted amplitude variation"]=OPERATION
+                variation={"amplitudeControl":{"operation":OPERATION,"driver":identity,"minimum":bounds["minimumAmplitudeScale"],
+                    "maximum":bounds["maximumAmplitudeScale"],"default":1.0,"requiresExactObservationClock":True}}
             assembly.object("motion/dynamics/" + identity, "motion:periodic-field", {**driver, "id": identity,
-                "actions": {"Evaluate field": "motion.evaluate", "Inspect trajectory": "motion.trace"}}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity), preserve=["id", "actions", "demonstrations"])
+                "actions":actions,**variation}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity),
+                preserve=["id","actions","demonstrations","amplitudeControl"])
         motion["drivers"] = drivers
         retargeting = motion["retargeting"]
         prototypes = keyed(retargeting["prototypes"])
@@ -4594,6 +4605,9 @@ class KnowledgeProvider:
             dependencies=[profile_id, *([mechanical_operation] if mechanical_operation is not None else [])])
         assembly.program("motion.trace", compile_motion_trace(profile_id), ordinary_contract("motion", "trace", ["driver", "samples", "start", "end"],
             ["driver", "period", "points", "frame", "units", "scope", "includesInspectionEndpoint"]), dependencies=[profile_id])
+        if any("variationBounds" in driver for driver in drivers.values()):
+            from .knowledge_motion_variation import OPERATION,contract as variation_contract,program as variation_program
+            assembly.program(OPERATION,variation_program(profile_id),variation_contract(),dependencies=[profile_id])
         from .knowledge_motion_retarget import compile_motion_retarget
         assembly.program("motion.retarget", compile_motion_retarget(motion, profile_id), ordinary_contract("motion", "retarget",
             ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"], ["state", "mapped", "missing", "missingDependencies", "source", "receiver", "correspondence",
