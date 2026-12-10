@@ -142,8 +142,13 @@ pub(super) fn verify(request:&Value,width:u32,height:u32,b:&mut Budget,c:&Atomic
     let result=b.with_live_scope(|b|->Result<Value>{
         let fail=|status:&str|json!({"state":status,"complete":false,"actualSourceSha256":source,"canonicalMutation":false});
         let closed=old["closed"].as_bool().ok_or("E_TYPE: original observed contour topology")?;
-        if candidate["closed"].as_bool()!=Some(closed)||candidate["stroke"]!=old["stroke"]||candidate["strokeWidth"]!=old["strokeWidth"]
-            ||candidate["id"]!=old["id"]||candidate.get("fill").is_some()||candidate.get("points").is_some()||old["derivedFromPrototype"]!=false{
+        // Independently verify the renderer-visible paint contract, not just
+        // the descriptive contour fields. Geometry-only refinement cannot
+        // change widths, ink, visibility, caps, opacity or add a fill.
+        let paint=["stroke","strokeColor","strokeWidth","width","linecap","linejoin","miterlimit","included","visible","opacity","fillRule"];
+        if candidate["closed"].as_bool()!=Some(closed)||paint.iter().any(|field|candidate.get(*field)!=old.get(*field))
+            ||candidate["id"]!=old["id"]||[old,candidate].iter().any(|path|path.get("fill").is_some()||path.get("widths").is_some()||path.get("polygon").is_some())
+            ||old.get("commands").is_some()||candidate.get("points").is_some()||old["derivedFromPrototype"]!=false{
             return Ok(fail("unavailable-changed-observed-contour-topology-or-stroke"));
         }
         let source_points=old["points"].as_array().filter(|v|v.len()>=2&&v.len()<=max_commands+1)
@@ -208,34 +213,43 @@ mod tests{
         let witnesses=(1..7).map(|x|json!({"from":[x,3],"to":[x+1,3],"insideAndAdjacentPixels":[[x,3],[x,2]]})).collect::<Vec<_>>();
         json!({"actualSourceSha256":"a".repeat(64),"policy":{"schema":"asterion.character-observed-contour-refit-policy/1",
             "maximumCurvedCommands":32,"maximumRasterPixels":256,"maximumGeometryPairs":128,"maximumRasterDisplacementPixels":1},
-            "baseline":{"id":"visible-open","stroke":"#ffffffff","strokeWidth":1.0,"closed":false,"points":points,
+            "baseline":{"id":"visible-open","stroke":"#ffffffff","strokeWidth":1.0,"linecap":"butt","closed":false,"points":points,
                 "observedRasterInterfaces":witnesses,"derivedFromPrototype":false},
-            "candidate":{"id":"visible-open","stroke":"#ffffffff","strokeWidth":1.0,"closed":false,"commands":[
-                {"op":"move","point":[1,3]},{"op":"cubic","control1":[3,3.10],"control2":[5,3.20],"point":[7,3]}]}})
+            "candidate":{"id":"visible-open","stroke":"#ffffffff","strokeWidth":1.0,"linecap":"butt","closed":false,"commands":[
+                {"op":"move","point":[1,3]},{"op":"line","point":[2,3]},
+                {"op":"cubic","control1":[3,3.10],"control2":[5,3.20],"point":[6,3]},{"op":"line","point":[7,3]}]}})
     }
     #[test]
     fn actual_native_cubic_preserves_measured_open_interfaces_and_rerasterized_topology(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let source=sample_request();
         let reply=verify(&source,10,8,&mut b,&c).unwrap();
-        assert_eq!(reply["complete"],true);
+        assert_eq!(reply["complete"],true,"{reply}");
         assert_eq!(reply["actualCubicSegments"],1);
         assert_eq!(reply["exactSourceEndpointClosure"],false);
         assert_eq!(reply["verifiedObservedInterfaces"],6);
         let mut endpoints=source.clone();
-        endpoints["candidate"]["commands"][1]["point"]=json!([8,3]);
+        endpoints["candidate"]["commands"][3]["point"]=json!([8,3]);
         assert_eq!(verify(&endpoints,10,8,&mut b,&c).unwrap()["complete"],false);
         let mut outside=source.clone();
-        outside["candidate"]["commands"][1]["control1"]=json!([3,5]);
-        outside["candidate"]["commands"][1]["control2"]=json!([5,5]);
+        outside["candidate"]["commands"][2]["control1"]=json!([3,5]);
+        outside["candidate"]["commands"][2]["control2"]=json!([5,5]);
         assert_eq!(verify(&outside,10,8,&mut b,&c).unwrap()["complete"],false);
+    }
+    #[test]
+    fn actual_refinement_cannot_change_renderer_visible_paint(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        for(field,value)in [("width",json!(6)),("strokeColor",json!("#ff0000")),("opacity",json!(0.5)),("linecap",json!("round")),("included",json!(false)),("widths",json!([1,1,1,1]))]{
+            let mut source=sample_request();source["candidate"][field]=value;
+            assert_eq!(verify(&source,10,8,&mut b,&c).unwrap()["complete"],false,"{field}");
+        }
     }
     #[test]
     fn revisiting_a_native_interface_or_changing_closure_is_not_supported(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let mut source=sample_request();
-        source["candidate"]["commands"][1]["control1"]=json!([6,3]);
-        source["candidate"]["commands"][1]["control2"]=json!([0,3]);
+        source["candidate"]["commands"][2]["control1"]=json!([6,3]);
+        source["candidate"]["commands"][2]["control2"]=json!([0,3]);
         assert_eq!(verify(&source,10,8,&mut b,&c).unwrap()["complete"],false);
         let mut source=sample_request();
         source["candidate"]["closed"]=json!(true);

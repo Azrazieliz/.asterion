@@ -242,6 +242,13 @@ fn native_opacity(value:&Value)->Result<f32>{
             .map(|n|n as f32).ok_or_else(||"E_RANGE: native element opacity".into()),
     }
 }
+fn native_stroke_width(value:&Value)->Result<f64>{
+    let read=|field:&str|->Result<Option<f64>>{value.get(field).map(|width|width.as_f64()
+        .filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or_else(||"E_RANGE: native stroke width".into())).transpose()};
+    let width=read("width")?;let authored=read("strokeWidth")?;
+    if let(Some(a),Some(b))=(width,authored){if a!=b{return Err("E_CONFLICT: different authored stroke widths".into());}}
+    Ok(width.or(authored).unwrap_or(1.))
+}
 fn native_stroke_style(value:&Value)->Result<tiny_skia::Stroke>{
     let mut style=tiny_skia::Stroke::default();
     let choice=|name:&str|->Result<Option<&str>>{value.get(name).map(|value|value.as_str().ok_or_else(||"E_TYPE: native stroke style selector".into())).transpose()};
@@ -353,7 +360,7 @@ fn paint_vector_element(value:&Value,region:bool,canvas:&mut tiny_skia::Pixmap,w
         if variable{
             if let Some(outline)=variable_stroke_outline(value,&style,c)?{target.fill_path(&outline,&paint,FillRule::Winding,Transform::identity(),None);}
         }else{
-            let width=match value.get("width"){None=>1.,Some(width)=>width.as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: native stroke width")?};
+            let width=native_stroke_width(value)?;
             if width>0.{style.width=width as f32;
                 target.stroke_path(path.as_ref().ok_or("E_INVARIANT: native stroke contour")?,&paint,&style,Transform::identity(),None);}
         }
@@ -1052,6 +1059,17 @@ mod deferred_media_contracts{
         assert!((62..=65).contains(&closed.get_pixel(16,16).0[3]),"the authored last-to-first segment is painted once");
         let opacity=json!({"width":32,"height":32,"opacity":0.5,"regions":[{"points":[[2,2],[30,2],[30,30],[2,30]],"fill":"#00ff00","opacity":0.5}]});
         assert!((62..=65).contains(&vectors(&opacity)?.get_pixel(16,16).0[3]),"element opacity and containing-layer opacity each apply once");Ok(())
+    }
+    #[test]
+    fn authored_contour_width_reaches_the_actual_raster_and_conflicting_widths_fail()->Result<()>{
+        let mut source=json!({"width":32,"height":32,"paths":[{"points":[[5,16],[27,16]],"strokeWidth":6,"stroke":"#ffffffff","linecap":"butt"}]});
+        let authored=vectors(&source)?;
+        assert_eq!(authored.get_pixel(16,13).0[3],255);
+        assert_eq!(authored.get_pixel(16,12).0[3],0);
+        source["paths"][0]["width"]=json!(6);
+        assert_eq!(vectors(&source)?.into_raw(),authored.into_raw());
+        source["paths"][0]["width"]=json!(1);
+        assert!(vectors(&source).unwrap_err().to_string().contains("different authored stroke widths"));Ok(())
     }
     #[test]
     fn vector_scope_rejects_conflicting_geometry_and_obeys_work_and_cancellation()->Result<()>{

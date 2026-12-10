@@ -318,7 +318,8 @@ mod authored_fixture {
             "uvSolverTolerance":1.0e-9,"maximumConformalStretch":10.0,"maximumAreaRatio":10.0,
             "maximumSeamLength":100.0,"maximumSeamEdges":4096,"atlasPadding":0.04,"requireTargetBand":false,
             "requireUniqueUV":true,"requirePositiveUV":true,"maximumExportCoordinateError":1.0e-6,
-            "maximumExportNormalError":1.0e-6,"maximumExportUVError":1.0e-6,"maximumExportWeightError":1.0e-6});
+            "maximumExportNormalError":1.0e-6,"maximumExportUVError":1.0e-6,"maximumExportWeightError":1.0e-6,
+            "exportEditRatio":0.01,"maximumEditTrials":32});
         let designed=construct(&recipe,&limits,&mut b,&cancel)?;
         let prepared=crate::owned_surface::prepare_retained(&designed["asset"],&policy,&mut b,&cancel)?;
         let asset=&prepared["asset"];
