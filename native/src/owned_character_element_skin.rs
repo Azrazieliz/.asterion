@@ -1,6 +1,7 @@
 //! Independent clothing/equipment weights in an already registered Character
 //! pose bank. The captured garment is never replaced with the body surface.
 use super::*;
+use std::collections::BTreeMap;
 #[path="owned_character_element_rigid_region.rs"]mod rigid_region;
 
 // A material index is local to the extracted catalogue. Compare the
