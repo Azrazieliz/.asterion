@@ -93,7 +93,8 @@ fn correction_witness(prior:&Value,current:&Value,edit:&Value,b:&mut Budget<'_>)
     // Reconcile the independent owned verifier's result to the actual
     // retained source and camera. Do not duplicate its mechanical algorithm.
     for(left,right)in [(&native["restScene"],&previous["restScene"]),(&native["motionPins"],&previous["motionPins"]),
-        (&current["view"],&prior["view"]),(&current["mechanicalPlan"]["duration"],&prior["mechanicalPlan"]["duration"])]{
+        (&current["view"],&prior["view"]),(&current["mechanicalPlan"]["duration"],&prior["mechanicalPlan"]["duration"]),
+        (&current["mechanicalPlan"]["periodic"],&prior["mechanicalPlan"]["periodic"])]{
         if !same(left,right,b)?{return Err("E_SCOPE: corrected spatial result changed the protected scene, sources, camera or clock".into());}
     }
     if current["playback"]["requested"]!=prior["playback"]["requested"]||

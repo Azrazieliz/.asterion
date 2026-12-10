@@ -1353,6 +1353,26 @@ def spatial_character_composition_function():
         call("motion.compose-character-element-set",var("body"),legacy))))
 
 
+def protected_spatial_clock_function():
+    """Retiming is not an implicit side effect of a scoped interval edit."""
+    prior,requested,choice=map(var,("prior","requested","choice"))
+    duration=var("duration")
+    periodic=var("periodic")
+    exact_policy=var("policy")
+    selected=bind([
+        ("duration",{"op":"rational","value":get(prior,"/mechanicalPlan/duration")}),
+        ("periodic",require(kind_is(get(prior,"/mechanicalPlan/periodic"),"boolean"),
+            get(prior,"/mechanicalPlan/periodic"),"actual retained spatial periodicity")),
+        ("policy",branch(periodic,const("periodic"),const("finite"))),
+    ],require(and_(compare("gt",duration,const({"numerator":0,"denominator":1})),
+        branch(compare("eq",requested,const(None)),const(True),
+            compare("eq",{"op":"rational","value":requested},duration)),
+        or_(compare("eq",choice,const("native")),compare("eq",choice,exact_policy))),
+        record(duration=duration,policy=exact_policy),"protected-spatial-correction-retains-the-original-clock-and-periodicity"))
+    return function(["prior","requested","choice"],branch(compare("eq",prior,const(None)),
+        record(duration=requested,policy=choice),selected))
+
+
 def spatial_motion_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .mechanical_surface import surface_functions
@@ -1451,10 +1471,13 @@ def spatial_motion_program(namespace,plan,operations):
         ("policy",require(compare("in",var("loopPolicy"),const(["native","periodic","finite"])),var("loopPolicy"),"actual-native-loop-policy")),
     ],branch(compare("eq",var("policy"),const("native")),var("motion"),
         merge(var("motion"),record(periodic=compare("eq",var("policy"),const("periodic")))))))
-    functions["motion.apply-request-controls"]=function(["motion","sources"],
-        call("motion.bind-owner-periods",call("motion.bind-request-clock",var("motion"),
+    functions["motion.protected-edit-clock"]=protected_spatial_clock_function()
+    functions["motion.apply-request-controls"]=function(["motion","sources","prior"],bind([
+        ("clock",call("motion.protected-edit-clock",var("prior"),
             {"op":"input","path":"/duration","default":const(None)},
-            {"op":"input","path":"/loopPolicy","default":const("native")}),var("sources")))
+            {"op":"input","path":"/loopPolicy","default":const("native")})),
+    ],call("motion.bind-owner-periods",call("motion.bind-request-clock",var("motion"),
+        get(var("clock"),"/duration"),get(var("clock"),"/policy")),var("sources"))))
     frame_count,height,width=plan["extent"]
     candidate_times=concat(array(const({"numerator":0,"denominator":1})),
         map_(get(var("motion"),"/steps"),"step",get(var("step"),"/time")))
@@ -1475,8 +1498,8 @@ def spatial_motion_program(namespace,plan,operations):
         record(motion=var("motion"),solved=var("solved"),converged=and_(get(var("solved"),"/converged"),get(var("events"),"/complete",True)),
             eventAssessment=var("events"),admission=var("admission")))
     functions["motion.schedule-events"]=event_schedule_function(namespace,entries["spatial_action_schedule"])
-    functions["motion.assess"] = function(["scene","motion","sources","eventRequirements","viewOverride","materialChannels"],bind([
-        ("motion",call("motion.apply-request-controls",var("motion"),var("sources"))),
+    functions["motion.assess"] = function(["scene","motion","sources","eventRequirements","viewOverride","materialChannels","prior"],bind([
+        ("motion",call("motion.apply-request-controls",var("motion"),var("sources"),var("prior"))),
         ("eventRequirements",call("motion.schedule-events",var("motion"),var("eventRequirements"))),
         ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),
             call("spatial.action.bind-plan",var("motion"),var("eventRequirements")))}),
@@ -1570,15 +1593,16 @@ def spatial_motion_program(namespace,plan,operations):
         ("motion",branch(compare("eq",get(inputs,"/nativeDynamics",None),const(None)),bind([
             ("decoded",get(native_invocation(namespace,entries["spatial_plan"],record(context_tensor=get(var("scene_context"),"/context"),context_mask=get(var("scene_context"),"/mask"))),"/result")),
         ],get(call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")),get(inputs,"/nativeDynamics"))),
-        ("first",call("motion.assess",var("scene"),var("motion"),var("observations"),var("event_requirements"),view_override,var("material_channels"))),
+        ("first",call("motion.assess",var("scene"),var("motion"),var("observations"),var("event_requirements"),view_override,
+            var("material_channels"),var("prior_spatial"))),
     ]
     # The long-task entry uses the same admitted native proposal, but a
     # nonperiodic solve no longer has to complete before its first checkpoint.
     spatial_setup=bind(values[:-1],record(scene=var("scene"),
-        motion=call("motion.apply-request-controls",var("motion"),var("observations")),observations=var("observations"),
+        motion=call("motion.apply-request-controls",var("motion"),var("observations"),var("prior_spatial")),observations=var("observations"),
         prior=var("prior_spatial"),edit=var("spatial_edit"),baseEncoded=var("base_encoded"),eventRequirements=var("event_requirements"),
         materialChannels=var("material_channels")))
-    functions["motion.correction-proposal"]=function(["scene","base_encoded","observations","search","iteration","eventRequirements"],bind([
+    functions["motion.correction-proposal"]=function(["scene","base_encoded","observations","search","iteration","eventRequirements","prior"],bind([
         ("context",call("construction.context",record(scene=var("scene"),previous=get(var("search"),"/current"),
             sourceRequest=inputs,motionSources=var("observations"),ownedSpatialEvents=var("eventRequirements"),numericPolicy=const(profile["mechanics"])),
             get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask"))),
@@ -1586,11 +1610,13 @@ def spatial_motion_program(namespace,plan,operations):
         ("seed",record(original=get(inputs,"/seed"),stage=const("mechanical-correction"),iteration=var("iteration"),
             previous={"op":"digest","domain":"owned-E04-correction-frontier/v1","value":get(var("search"),"/current")})),
         ("proposal",get(call("choose",var("decoded"),var("seed"),get(inputs,"/deterministic")),"/value")),
-    ],record(motion=call("motion.apply-request-controls",var("proposal"),var("observations"))
+    ],record(motion=call("motion.apply-request-controls",var("proposal"),var("observations"),var("prior"))
         if plan.get("kind")=="native-spatial-render-task" else var("proposal"),seed=var("seed"))))
     correction=bind([
-        ("choice",call("motion.correction-proposal",var("scene"),var("base_encoded"),var("observations"),var("search"),var("iteration"),var("event_requirements"))),
-        ("assessment",call("motion.assess",var("scene"),get(var("choice"),"/motion"),var("observations"),var("event_requirements"),view_override,var("material_channels"))),
+        ("choice",call("motion.correction-proposal",var("scene"),var("base_encoded"),var("observations"),var("search"),var("iteration"),
+            var("event_requirements"),var("prior_spatial"))),
+        ("assessment",call("motion.assess",var("scene"),get(var("choice"),"/motion"),var("observations"),var("event_requirements"),
+            view_override,var("material_channels"),var("prior_spatial"))),
     ],record(current=var("assessment"),trace=concat(get(var("search"),"/trace"),array(record(iteration=var("iteration"),
         seed=get(var("choice"),"/seed"),previous=get(var("search"),"/current"))))))
     search={"op":"iterate","stateName":"search","indexName":"iteration","maximum":const(profile["correction_steps"]),

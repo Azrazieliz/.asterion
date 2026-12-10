@@ -31,7 +31,7 @@ class GeneratedSpatialFrontier(unittest.TestCase):
             "spatial.action.bind-plan":fn(["motion","requirements"],V("motion")),
             "motion.prepare-receiver":fn(["scene","motion","sources"],C(prepared)),
             "motion.prepare-solve":fn(["scene","motion","sources"],C(None)),
-             "motion.correction-proposal":fn(["scene","base","sources","search","iteration","eventRequirements"],C(None)),
+             "motion.correction-proposal":fn(["scene","base","sources","search","iteration","eventRequirements","prior"],C(None)),
         }
         stages = spatial_continuation("fixture",plan,entries,definitions,C(None),2)["functions"]
         prefix = "spatialTask."

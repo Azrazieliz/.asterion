@@ -59,6 +59,24 @@ class NativeAnimationCorrection(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"original-conventional-export-bundle"):
             formats({"outputFormat":"apng"},prior)
 
+    def test_protected_spatial_clock_cannot_be_changed_by_a_new_interval_candidate(self):
+        from asterion.owned.motion_native import protected_spatial_clock_function
+
+        selector=protected_spatial_clock_function()
+        program=Program(R(clock=Call("motion.protected-edit-clock",I("/prior"),I("/duration"),I("/policy"))),
+            {"motion.protected-edit-clock":selector})
+        def clock(prior,duration,policy):
+            return self.invoke(program,{"prior":prior,"duration":duration,"policy":policy},["clock"])["clock"]
+
+        previous={"mechanicalPlan":{"duration":{"numerator":6,"denominator":1},"periodic":True}}
+        expected={"duration":{"numerator":6,"denominator":1},"policy":"periodic"}
+        self.assertEqual(clock(previous,None,"native"),expected)
+        self.assertEqual(clock(previous,6.0,"periodic"),expected)
+        self.assertEqual(clock(None,5,"finite"),{"duration":5,"policy":"finite"})
+        for duration,policy in ((5,"native"),(6,"finite")):
+            with self.assertRaisesRegex(Exception,"original-clock-and-periodicity"):
+                clock(previous,duration,policy)
+
     def test_motion_bound_appearance_is_observed_without_splicing_after_verification(self):
         shape=[1,1,2,1,2]
         request={"proposed":{"shape":shape,"values":[0,0,9,0]}, "previous":{"shape":shape,"values":[0,0,0,0]},

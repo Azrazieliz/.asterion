@@ -177,7 +177,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
         ("setup",G(state,"/setup")),
         ("choice",T(Q("eq",search,C(None)),R(motion=G(base,"/motion"),seed=C(None)),
             Call("motion.correction-proposal",G(base,"/scene"),G(base,"/baseEncoded"),G(base,"/observations"),
-                search,Len(G(search,"/trace")),G(base,"/eventRequirements",C(None))))),
+                search,Len(G(search,"/trace")),G(base,"/eventRequirements",C(None)),G(base,"/prior",C(None))))),
         ("setup",Merge(base,R(eventRequirements=Call("motion.schedule-events",G(chosen,"/motion"),G(base,"/eventRequirements",C(None)))))),
         ("admission",{"op":"attempt","value":Call("motion.validate",G(base,"/scene"),
             Call("spatial.action.bind-plan",G(chosen,"/motion"),G(base,"/eventRequirements",C(None))))}),
