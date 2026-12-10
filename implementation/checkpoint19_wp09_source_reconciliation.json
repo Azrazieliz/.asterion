@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "444d4f07c7e0991ba33609ffa4cabd4120f47e46",
+  "sourceAnchor": "11a2f9504e58612c9874eef787430541573e39d6",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -387,6 +387,22 @@
     [
       "444d4f07c7e0991ba33609ffa4cabd4120f47e46",
       "Use authenticated original frame ranges for E04 loop observation [skip ci]"
+    ],
+    [
+      "4f50cc3a8e91797fe90e71dea2fce9bec64141eb",
+      "Record integrated WP09 source boundary and exact unresolved checks [skip ci]"
+    ],
+    [
+      "e0ec98e28a7b9c2e5ccb4fffc132386c5f5b25e6",
+      "Author observed isolated D22 crash and fresh-worker recovery [skip ci]"
+    ],
+    [
+      "04ed3c96bc77294c7653598fa32f4043752a5502",
+      "Feed K06 the exact authenticated original video regions [skip ci]"
+    ],
+    [
+      "11a2f9504e58612c9874eef787430541573e39d6",
+      "Require a real native coordinator journal for isolated crash admission [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -1941,15 +1957,6 @@
           "why": "Already-published completion is exact, but a pre-CURRENT old-coordinator-key decision needs independently anchored prior acceptance of the exact common outcome. Prepare votes authorize only preparation; the current stage endpoint has no participant signing grant for decision acceptance. Do not recover new current state from bare retired-key bytes."
         },
         {
-          "scope": "D22/ASRC-013",
-          "state": "open",
-          "entrypoints": [
-            "asterion/owned/process_trial.py::ProcessTrialHost",
-            "asterion/owned/d22_transaction_trials.py"
-          ],
-          "why": "Signed prepare/decision/delivery/current/history, conflict checks, rollback and measured historical geometry have source. Actual crash acceptance still needs a protected observed durable boundary, worker termination and fresh-worker resume; ordinary session reopen alone is insufficient."
-        },
-        {
           "scope": "ASRC-007",
           "state": "open",
           "entrypoints": [
@@ -1957,7 +1964,7 @@
             "asterion/owned/animation_phase_acquisition_native.py",
             "native/src/owned_video_resource.rs"
           ],
-          "why": "Original raster, audio, phase and loop paths gained authenticated bounded source routing. Need remaining K06/protected temporal-flow consumer integration and aggregate decoder path review."
+          "why": "Original raster, audio, E04 phase/loop and ordinary/calibrated K06 region consumers now use authenticated original ranges. Remaining specifically identified protected temporal-flow complete-byte staging and broader aggregate decoder/consumer accounting must still be reconciled against actual requirement scope."
         },
         {
           "scope": "ASRC-008/012/013",
@@ -1974,7 +1981,17 @@
       "qualification": {
         "unavailableWP04EmpiricalInputs": 96,
         "sourceBlocker": false,
-        "action": "Admit actual separately authorized originals, runnable signed packages and independent instruments for later execution. Do not repeat standalone hardware probes."
+        "action": "Admit actual separately authorized originals, runnable signed packages and independent instruments for later execution. Do not repeat standalone hardware probes.",
+        "d22ObservedCrash": {
+          "commit": "e0ec98e28a7b9c2e5ccb4fffc132386c5f5b25e6",
+          "coordinatorJournalAdmission": "11a2f9504e58612c9874eef787430541573e39d6",
+          "state": "authored-independent-source-not-executed",
+          "entrypoints": [
+            "asterion/owned/d22_crash_trials.py",
+            "asterion/owned/process_trial.py"
+          ],
+          "notes": "Uses real observed native durable stage boundaries, confined worker termination and fresh-worker resume. Exact eligible signed packages/process allocations remain empirical prerequisites; do not equate authored source to qualification."
+        }
       },
       "execution": {
         "phase": "strictly-code-only",
@@ -1983,6 +2000,15 @@
         "operationalAuthorizationNotYetGiven": true,
         "preparation": "qualification/sm8850/POST_SOURCE.md"
       }
+    },
+    "integratedRecentCorrections": {
+      "sourceAnchor": "11a2f9504e58612c9874eef787430541573e39d6",
+      "nativeCanonical": "6c532f40a95be8e8b174175a894b1182f446091e",
+      "ownerGrantedExistingCharacterIdentity": "e5bbe8fb7651d14a2fd0d95b55361725d67aec32",
+      "durableTaskCancellation": "7d5e98fb09bab91002079b0a7bcf63f25fa4589d",
+      "verifiedHistoricalRollbackEvidence": "a208ad396767375d0138e7683d9f381d046a774d",
+      "nativeK06RangeRegions": "04ed3c96bc77294c7653598fa32f4043752a5502",
+      "correctedNativeE04NullPrior": "956e41691113b9a6a1821ce9dfd9d56fb773841a"
     }
   },
   "defectsStillOpen": [
@@ -2078,5 +2104,5 @@
     "Actual source acquisition and competence learning",
     "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
   ],
-  "remaining": "Source closure remains open. Correct the actual source obligations and integration regressions above; defer empirical inputs, build, resolver, licensing, linkage, device qualification and Nexus adoption to the explicitly authorized phase. Isolated WP04 ended and remains unmodified."
+  "remaining": "WP09 source remains open. Finish the integrated semantic requirement reconciliation and actual implementation gaps; operational authorizations, independent empirical input and execution are separate. No final source completeness or product-delivery claim."
 }
