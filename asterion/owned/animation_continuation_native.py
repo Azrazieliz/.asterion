@@ -1567,10 +1567,10 @@ def window_program(namespace, plan, entries, functions):
         ("next",Z("add",V("index"),C(1))),
     ],R(state=Merge(state,R(offset=V("next"),pendingProjection=T(Q("eq",V("next"),G(V("pending"),"/stop")),C(None),V("pending")),
         journal=V("journal"))),artifacts=List(V("artifact")))))
-    bound=L([("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(V("frame"),"/name")),
-        Q("eq",G(V("item"),"/sha256"),G(V("frame"),"/sha256")))))],
-        R(index=G(V("frame"),"/index"),duration=G(V("frame"),"/duration"),retained=At(Require(Q("eq",Len(V("matches")),C(1)),
-            V("matches"),"actual-exact-task-retained-planar-frame"),C(0))))
+    # Resolve exact journal identities in the native encoder once, rather
+    # than repeatedly copying and scanning the entire checkpoint inventory.
+    bound=R(index=G(V("frame"),"/index"),duration=G(V("frame"),"/duration"),
+        journal=R(name=G(V("frame"),"/name"),sha256=G(V("frame"),"/sha256")))
     corrected=Q("ne",G(state,"/predecessor"),C(None))
     composed=Both(corrected,Q("eq",has_motion,C(False)))
     result=native_result("E04",namespace,plan,payload=R(width=C(width),height=C(height),frameCount=G(state,"/total"),
