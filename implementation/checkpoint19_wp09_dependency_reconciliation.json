@@ -7550,5 +7550,16 @@
   ],
   "cargoValidated": false,
   "productExecuted": false,
-  "testsExecuted": false
+  "testsExecuted": false,
+  "latestIntegratedStaticObservation": {
+    "sourceAnchor": "444d4f07c7e0991ba33609ffa4cabd4120f47e46",
+    "manifestBlob": "c8b79859790e987e675b2830e1507523c92cd279",
+    "lockBlob": "bbb56a007ca3d67e23770d35a5dc6ddbea3582b5",
+    "packages": 253,
+    "listedEdges": 494,
+    "staticallyMissingOrAmbiguousListedEdges": 0,
+    "declaredDirectDependencies": 35,
+    "missingRootDirectDependencies": [],
+    "note": "TOML parse, exact listed-name/version/source reference and registry checksum shape only; not Cargo-native resolution, package checksum verification, license, linkage or Android ABI acceptance."
+  }
 }

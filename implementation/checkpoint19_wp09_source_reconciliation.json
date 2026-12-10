@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "d35ff66da9a34a6b889dd92191661a83865c0484",
+  "sourceAnchor": "444d4f07c7e0991ba33609ffa4cabd4120f47e46",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -299,6 +299,94 @@
     [
       "d35ff66da9a34a6b889dd92191661a83865c0484",
       "Carry independently observed component scale through K06 and E04 [skip ci]"
+    ],
+    [
+      "9c8cee647b5bf1340cad25c8d0e5404351e5fa55",
+      "Reconcile integrated WP09 coverage with verified source corrections [skip ci]"
+    ],
+    [
+      "d97cff6ca6b457ff090c401489ccfef11aefad0c",
+      "Retain verified prepared observations across one signed acquisition job [skip ci]"
+    ],
+    [
+      "ad232a40cf334e978778c91f74cba938596e88ff",
+      "Enforce populated version selectors in the portable Theme view [skip ci]"
+    ],
+    [
+      "a85bdb7811c85265996fdee75156bf00b3abbb1d",
+      "Make native shared transaction locking cancellable and recoverable [skip ci]"
+    ],
+    [
+      "3f1a0c80854c567aec60092ac69dd6450359c5f2",
+      "Use authenticated original audio range decoding throughout E06 [skip ci]"
+    ],
+    [
+      "5f9f259498d83a928ec45a9e5c55dd1c3245eb65",
+      "Connect D22 to actual two-party durable transaction paths [skip ci]"
+    ],
+    [
+      "c5f45038c9995810e4787bf30721ac2f3e919f6b",
+      "Use signed K07 positive postings in ordinary and resumable E08 [skip ci]"
+    ],
+    [
+      "c419534f63b2e5fcbf98c7c4e69af7cb84d5f9bb",
+      "Recover completion for an already-published exact transaction [skip ci]"
+    ],
+    [
+      "24da122a24ea265d46e1f867c5360c43364e642d",
+      "Carry selective native 2D edits through recoverable E04 export [skip ci]"
+    ],
+    [
+      "0ede4577312cda6c4b46d6d512d181ebba25bccd",
+      "Extend D22 to actual conflict and unavailable historical bytes [skip ci]"
+    ],
+    [
+      "91dea3bfd544d830b5a90b5863f9a9433afa918f",
+      "Expose saved vector corrections through the existing E04 task control [skip ci]"
+    ],
+    [
+      "52b78e19020d04ca510ac610b7088d7dc69a1d5c",
+      "Range-decode pinned original artwork inside native E04 [skip ci]"
+    ],
+    [
+      "e5bbe8fb7651d14a2fd0d95b55361725d67aec32",
+      "Preserve owner-granted K01 identity through E09 publication and recovery [skip ci]"
+    ],
+    [
+      "7d5e98fb09bab91002079b0a7bcf63f25fa4589d",
+      "Honor the task watchdog through the final reversible promotion edge [skip ci]"
+    ],
+    [
+      "df2b6bd33a061c921ba27719a2b30ae3118417c1",
+      "Authorize guarded rollback as a fresh joint transaction [skip ci]"
+    ],
+    [
+      "5a289a38b7cb55e8a83ae9fe7a13b8d6d6204b35",
+      "Reopen exact retained planar controls and export formats [skip ci]"
+    ],
+    [
+      "b15d77f7899e7e2edafe7b4e73019101e3fe3063",
+      "Use original authenticated pixel windows for E04 phase acquisition [skip ci]"
+    ],
+    [
+      "f3832b3d45701dd53020ba8eebd7e00af63fa9a9",
+      "Measure D22 historical geometry from exact reopened packages [skip ci]"
+    ],
+    [
+      "6c532f40a95be8e8b174175a894b1182f446091e",
+      "Keep ordinary K07 edits under native canonical authority [skip ci]"
+    ],
+    [
+      "956e41691113b9a6a1821ce9dfd9d56fb773841a",
+      "Honor absent prior selections in real E04 vector production [skip ci]"
+    ],
+    [
+      "a208ad396767375d0138e7683d9f381d046a774d",
+      "Retain historical evidence roots in jointly signed rollback [skip ci]"
+    ],
+    [
+      "444d4f07c7e0991ba33609ffa4cabd4120f47e46",
+      "Use authenticated original frame ranges for E04 loop observation [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -1805,13 +1893,96 @@
     },
     "mergedPathAudit": {
       "sourceAnchor": "94957bb53f19b34fa2ac50697e3940c51ebf835c",
-      "normativeRegisterRows": 331,
-      "recognizedPathReferences": 8155,
+      "normativeRegisterRows": 337,
+      "recognizedPathReferences": 8238,
       "uniquePaths": 499,
       "missingPaths": 0,
       "explicitRustModulePathsInReconciledFiles": 155,
       "missingRustModulePaths": 0,
-      "limitation": "Presence and syntax checks do not establish functional coverage, runtime behavior, or final verification."
+      "limitation": "Presence and syntax checks do not establish functional coverage, runtime behavior, or final verification.",
+      "correctedCount": "R01–R06 each appear twice as separate controlling records, so rows are counted by the exact key rather than subsection ID alone."
+    },
+    "controllingSourceReadback": {
+      "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+      "requirementsAnchoredAtExactSourceLine": 102,
+      "decisionsAnchoredAtExactSourceLine": 93,
+      "annexClausesWithMatchingExactLineDigest": 117,
+      "ownerClarificationRows": 8,
+      "workedScenariosInOriginal": 29,
+      "gatesInOriginal": 17,
+      "semanticReconciliationComplete": false
+    },
+    "combinedChangedSourceStaticCheck": {
+      "sourceAnchor": "a208ad396767375d0138e7683d9f381d046a774d",
+      "codeFilesInspected": 95,
+      "pythonFilesParsed": 48,
+      "relativePythonReferencesChecked": 615,
+      "rustFilesStructurallyScanned": 37,
+      "explicitRustModulePathsChecked": 121,
+      "issuesInThoseChecks": 0,
+      "limits": "Python/JavaScript syntax and lexical/structural references are not compilation, contract behavior, test execution or independent acceptance."
+    },
+    "literalPlanDispatchReadback": {
+      "sourceAnchor": "5a289a38b7cb55e8a83ae9fe7a13b8d6d6204b35",
+      "literalPlanKinds": 67,
+      "missingLiteralMatches": 0,
+      "limit": "Names present in dispatcher source do not by themselves prove correct binding and operation for the full input domain."
+    },
+    "residualClassification": {
+      "source": [
+        {
+          "scope": "F13/F14 §8.2",
+          "state": "open",
+          "entrypoints": [
+            "native/src/native_transactions.rs::prepare_attestation",
+            "native/src/native_transactions.rs::verify_decision",
+            "native/src/operative/transactions.rs::recover_one_unlocked"
+          ],
+          "why": "Already-published completion is exact, but a pre-CURRENT old-coordinator-key decision needs independently anchored prior acceptance of the exact common outcome. Prepare votes authorize only preparation; the current stage endpoint has no participant signing grant for decision acceptance. Do not recover new current state from bare retired-key bytes."
+        },
+        {
+          "scope": "D22/ASRC-013",
+          "state": "open",
+          "entrypoints": [
+            "asterion/owned/process_trial.py::ProcessTrialHost",
+            "asterion/owned/d22_transaction_trials.py"
+          ],
+          "why": "Signed prepare/decision/delivery/current/history, conflict checks, rollback and measured historical geometry have source. Actual crash acceptance still needs a protected observed durable boundary, worker termination and fresh-worker resume; ordinary session reopen alone is insufficient."
+        },
+        {
+          "scope": "ASRC-007",
+          "state": "open",
+          "entrypoints": [
+            "asterion/knowledge_motion_native_evidence.py",
+            "asterion/owned/animation_phase_acquisition_native.py",
+            "native/src/owned_video_resource.rs"
+          ],
+          "why": "Original raster, audio, phase and loop paths gained authenticated bounded source routing. Need remaining K06/protected temporal-flow consumer integration and aggregate decoder path review."
+        },
+        {
+          "scope": "ASRC-008/012/013",
+          "state": "open",
+          "why": "Remaining per-derivative geometry, cooperation and complete D/G producer-to-independent-instrument requirements need exhaustive connected semantic review and correction; do not infer closure from added routes or static checks."
+        }
+      ],
+      "external": {
+        "nexusTouched": false,
+        "register": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
+        "provisionalGitlink": "ebb84bf9d9830455f5f4ec3054606c775cc53f84",
+        "next": "Final audited integration pin and authorized partner build and qualification only after WP09 source closure."
+      },
+      "qualification": {
+        "unavailableWP04EmpiricalInputs": 96,
+        "sourceBlocker": false,
+        "action": "Admit actual separately authorized originals, runnable signed packages and independent instruments for later execution. Do not repeat standalone hardware probes."
+      },
+      "execution": {
+        "phase": "strictly-code-only",
+        "integratedBuildOrTestsExecuted": false,
+        "productFilesConstructed": false,
+        "operationalAuthorizationNotYetGiven": true,
+        "preparation": "qualification/sm8850/POST_SOURCE.md"
+      }
     }
   },
   "defectsStillOpen": [
@@ -1907,5 +2078,5 @@
     "Actual source acquisition and competence learning",
     "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
   ],
-  "remaining": "WP04 specialist ancestry is integrated. ASRC-007, ASRC-008, ASRC-012 and ASRC-013 remain open in the combined WP09 source, alongside complete remaining normative semantic reconciliation. Empirical evidence, resolver/build, physical and Nexus partner adoption remain separate. No final source-complete or empirical-acceptance claim."
+  "remaining": "Source closure remains open. Correct the actual source obligations and integration regressions above; defer empirical inputs, build, resolver, licensing, linkage, device qualification and Nexus adoption to the explicitly authorized phase. Isolated WP04 ended and remains unmodified."
 }
