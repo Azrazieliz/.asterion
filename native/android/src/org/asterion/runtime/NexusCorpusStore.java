@@ -812,32 +812,86 @@ public final class NexusCorpusStore implements Closeable {
             }finally{db.endTransaction();}return response;
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_PENDING: canonical outbox retained for exact idempotent recovery",error);}
     }
-    /** Execute the existing file-owned native preparation mechanism on exact
-     * provider bytes. The cached observation is recipe/revision/source pinned;
-     * canon, observations, ratings and corrections stay separately attributed. */
+    private static JSONObject preparationProducer(NativePackage file,String revision)throws Exception{
+        JSONObject caps=new JSONObject(file.requestDirect("{\"method\":\"capabilities\"}"));
+        NexusCorpusClient.require(caps.getBoolean("compute")&&"Authorized".equals(caps.getString("authority"))
+            &&revision.equals(caps.getString("revision")),"E_PERMISSION: current trusted file-owned preparation producer is required");
+        NexusCorpusClient.nonempty(caps,"namespace");return caps;
+    }
+    /** The current original lease can reauthorize only that exact input.
+     * Other operative dependencies require their own live admission, so
+     * those observations are prepared anew rather than reused from SQLite. */
+    static boolean reusablePreparationDependencies(JSONArray dependencies,JSONObject input){
+        if(dependencies==null)return false;
+        for(int i=0;i<dependencies.length();i++){
+            JSONObject row=dependencies.optJSONObject(i);
+            if(row==null||!"query".equals(row.optString("leaseOperation"))
+                ||!row.has("namespace")||!row.has("revision")||!row.has("object")
+                ||!input.optString("namespace","missing").equals(row.optString("namespace"))
+                ||!input.optString("revision","missing").equals(row.optString("revision"))
+                ||!input.optString("object","missing").equals(row.optString("object")))return false;
+        }
+        return true;
+    }
+
+    /** Execute an exact file-owned preparation or reuse its prior
+     * observation. Cache reuse never reuses or supplies source authority. */
     public synchronized JSONObject prepare(NexusCorpusClient client,NativePackage file,String snapshotId,String assetId,String purpose,
             String operation,String executableRevision,JSONObject selection,long maximumOriginalBytes,CancellationSignal cancelled)throws IOException {
         JSONObject input=null;
-        try{JSONObject asset=asset(snapshotId,assetId),pin=snapshot(snapshotId);
-            JSONObject binding=new JSONObject().put("asset",asset).put("operation",operation).put("revision",executableRevision).put("selection",selection).put("purpose",purpose);
+        try{
+            if(cancelled!=null)cancelled.throwIfCanceled();
+            JSONObject asset=asset(snapshotId,assetId),pin=snapshot(snapshotId);
+            NexusCorpusClient.require(maximumOriginalBytes>0&&asset.getLong("originalBytes")<=maximumOriginalBytes,
+                "E_RESOURCE: original exceeds the current preparation grant");
+            if(client.isEmbedded())NexusCorpusClient.require(file.nexusLibrary()==client,
+                "E_AUTHORITY: prepared original and compute session must use the same embedded Library");
+            JSONObject producer=preparationProducer(file,executableRevision);String namespace=producer.getString("namespace");
+            JSONObject binding=new JSONObject().put("asset",asset).put("operation",operation).put("revision",executableRevision)
+                .put("producerNamespace",namespace).put("selection",selection).put("purpose",purpose);
             String recipe=NexusCorpusClient.sha256(binding);
-            try(Cursor cursor=db.rawQuery("SELECT observation,source_revision FROM prepared WHERE snapshot=? AND asset=? AND recipe=?",new String[]{snapshotId,assetId,recipe})){
-                if(cursor.moveToFirst()&&asset.getString("assetRevision").equals(cursor.getString(1)))return new JSONObject(cursor.getString(0));}
             if(pin.getLong("expiresAtEpochMs")<=System.currentTimeMillis()+30000){pin=client.renew(pin);retain(pin);}
+            // Reacquire permission for the current exact original before
+            // exposing retained observations. The reuse path never reads,
+            // decodes or reimports the descriptor's bytes.
             try(NexusCorpusClient.Original original=client.original(pin,asset,client.isEmbedded()?"library_read":purpose,cancelled)){
+                try(Cursor cursor=db.rawQuery("SELECT observation,source_revision FROM prepared WHERE snapshot=? AND asset=? AND recipe=?",new String[]{snapshotId,assetId,recipe})){
+                    if(cursor.moveToFirst()&&asset.getString("assetRevision").equals(cursor.getString(1))){
+                        JSONObject cached=new JSONObject(cursor.getString(0));
+                        NexusCorpusClient.require(cached.getBoolean("reusableOriginalOnly")&&namespace.equals(cached.getString("producerNamespace"))
+                            &&executableRevision.equals(cached.getString("producerRevision"))&&operation.equals(cached.getString("operation"))
+                            &&recipe.equals(cached.getString("recipeDigest")),"E_INTEGRITY: cached preparation binding changed");
+                        if(cancelled!=null)cancelled.throwIfCanceled();
+                        NexusCorpusClient.require(namespace.equals(preparationProducer(file,executableRevision).getString("namespace")),
+                            "E_STALE: retained preparation producer changed");
+                        original.checkLive();
+                        return cached.put("cacheReused",true).put("currentOriginalGrantExpiresAt",original.receipt.getLong("expiresAtEpochMs"));
+                    }
+                }
                 input=original.prepareInput(file,maximumOriginalBytes);
                 JSONObject handle=new JSONObject();for(String key:new String[]{"namespace","revision","object","lease","lease_epoch","generation","selector"})handle.put(key,input.get(key));
                 JSONObject request=new JSONObject().put("method","nativeInvoke").put("operation",operation).put("revision",executableRevision)
                     .put("inputs",new JSONObject().put("resource",handle).put("selection",selection).put("revision",executableRevision));
                 JSONObject output=new JSONObject(file.request(request.toString()));original.checkLive();
                 JSONObject observed=output.getJSONObject("result");NexusCorpusClient.require(!observed.getBoolean("canonicalWrite")&&observed.getBoolean("empiricalTruthNotInvented")&&
-                    executableRevision.equals(observed.getString("sourceRevision")),"E_INTEGRITY: preparation lost its actual operative producer");
+                    executableRevision.equals(observed.getString("sourceRevision"))&&NexusCorpusClient.sha256(handle).equals(
+                        NexusCorpusClient.sha256(observed.getJSONObject("source").getJSONObject("resource"))),
+                    "E_INTEGRITY: preparation lost its actual operative producer or original source");
+                boolean reusable=reusablePreparationDependencies(output.optJSONArray("dependencies"),handle);
                 JSONObject result=new JSONObject().put("schema","asterion.nexus-prepared-observation/1").put("asset",asset).put("recipeDigest",recipe)
-                    .put("producerRevision",executableRevision).put("operation",operation).put("observation",observed).put("execution",output.getJSONObject("receipt"))
-                    .put("originalReceipt",original.receipt).put("claimsCanonicalTruth",false).put("inputLifetime","released-after-preparation");
-                beginStorageTransaction();try{ContentValues value=new ContentValues();value.put("snapshot",snapshotId);value.put("asset",assetId);value.put("recipe",recipe);
-                    value.put("source_revision",asset.getString("assetRevision"));value.put("observation",result.toString());db.insertOrThrow("prepared",null,value);checkStorage();db.setTransactionSuccessful();
-                }finally{db.endTransaction();}return result;
+                    .put("producerNamespace",namespace).put("producerRevision",executableRevision).put("operation",operation).put("observation",observed)
+                    .put("execution",output.getJSONObject("receipt")).put("originalReceipt",original.receipt).put("claimsCanonicalTruth",false)
+                    .put("inputLifetime","released-after-preparation").put("reusableOriginalOnly",reusable).put("cacheReused",false);
+                if(cancelled!=null)cancelled.throwIfCanceled();
+                original.checkLive();
+                if(reusable){
+                    beginStorageTransaction();try{
+                        ContentValues value=new ContentValues();value.put("snapshot",snapshotId);value.put("asset",assetId);value.put("recipe",recipe);
+                        value.put("source_revision",asset.getString("assetRevision"));value.put("observation",result.toString());
+                        db.insertOrThrow("prepared",null,value);checkStorage();db.setTransactionSuccessful();
+                    }finally{db.endTransaction();}
+                }
+                return result;
             }
         }catch(IOException error){throw error;}catch(Exception error){throw storageFailure("E_EVIDENCE: exact native corpus preparation incomplete",error);}
         finally{if(input!=null)try{file.request(new JSONObject().put("method","nativeReleaseInput").put("namespace",input.getString("namespace")).put("revision",input.getString("revision")).toString());}

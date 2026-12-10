@@ -111,4 +111,18 @@ public final class NexusPreparedSelectionTest extends AndroidTestCase {
         assertEquals("registry-all",pin.getJSONArray("sourceGroups").getJSONObject(0).getString("kind"));
     }
 
+    public void testCachedPreparationCannotUseAnotherOriginalOrRetainForeignDependencies()throws Exception{
+        JSONObject original=new JSONObject().put("namespace","original-owner").put("revision","pinned-original").put("object","input");
+        JSONObject permitted=new JSONObject(original.toString()).put("leaseOperation","query");
+        org.json.JSONArray dependencies=new org.json.JSONArray().put(permitted);
+        assertTrue(NexusCorpusStore.reusablePreparationDependencies(dependencies,original));
+        assertTrue(NexusCorpusStore.reusablePreparationDependencies(new org.json.JSONArray(),original));
+        assertFalse(NexusCorpusStore.reusablePreparationDependencies(null,original));
+        assertFalse(NexusCorpusStore.reusablePreparationDependencies(new org.json.JSONArray()
+            .put(new JSONObject(permitted.toString()).put("revision","another-revision")),original));
+        assertFalse(NexusCorpusStore.reusablePreparationDependencies(new org.json.JSONArray()
+            .put(new JSONObject(permitted.toString()).put("leaseOperation","invoke")),original));
+        JSONObject omitted=new JSONObject(permitted.toString());omitted.remove("object");
+        assertFalse(NexusCorpusStore.reusablePreparationDependencies(new org.json.JSONArray().put(omitted),original));
+    }
 }
