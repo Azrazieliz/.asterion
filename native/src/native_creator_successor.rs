@@ -72,28 +72,134 @@ fn authorities<'a>(configuration:&'a Value,requests:&[(String,Value)])->Result<V
 pub(super) fn validate_successor_scope(plan:&Value,configuration:&Value)->Result<()>{
     let requests=frozen_requests(plan)?;authorities(configuration,&requests)?;Ok(())
 }
-/// Validate independence across all frozen source grants before any trial
-/// publishes. A failed later trial must not discover a known leakage only
-/// after an earlier derivative was already published.
-fn preflight_trial_lineage(requests:&[(String,Value)],grants:&[&Value],now:u64,b:&mut Budget<'_>)->Result<()>{
-    let mut roots=BTreeSet::new();let mut groups=BTreeSet::new();
-    for ((_,request),grant) in requests.iter().zip(grants){
-        let mut local_roots=BTreeSet::new();let mut local_groups=BTreeSet::new();
-        for id in request["evidence"].as_array().ok_or("E_EVIDENCE: frozen successor evidence")?{
-            b.branch()?;
-            let source=super::evidence::actual_source(&grant["hostOptions"]["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
-            let root=source["sha256"].as_str().or_else(||source["digest"].as_str()).or_else(||source["root"].as_str()).ok_or("E_EVIDENCE: exact held-out original root")?;
-            Digest::from_str(root)?;local_roots.insert(root.to_owned());
-            for group in source["groups"].as_array().ok_or("E_EVIDENCE: exact successor original group")?{
-                local_groups.insert(group.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact successor group")?.to_owned());
+// Construction rows can describe a prepared sample rather than a raw
+// original. Include its actual retained members and companion observations
+// before deciding whether a successor trial is independent.
+#[derive(Default)]
+struct OriginalLineage{roots:BTreeSet<String>,groups:BTreeSet<String>,retained_bytes:u64}
+impl OriginalLineage{
+    fn admit(&mut self,bytes:u64,b:&Budget<'_>)->Result<()>{
+        self.retained_bytes=self.retained_bytes.checked_add(bytes).filter(|n|*n<=b.limits.memory_bytes/32)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact successor original lineage exceeds its bounded working set")?;
+        Ok(())
+    }
+    fn merge(&mut self,other:&Self,b:&mut Budget<'_>)->Result<()>{
+        for (root,groups) in [(&other.roots,false),(&other.groups,true)]{
+            for value in root{
+                b.charge(u64::try_from(value.len())?.div_ceil(16).saturating_add(1),0)?;
+                if !(if groups{self.groups.contains(value)}else{self.roots.contains(value)}){
+                    self.admit(u64::try_from(value.len())?.checked_add(128).ok_or("E_LIMIT: exact original lineage extent")?,b)?;
+                    if groups{self.groups.insert(value.clone());}else{self.roots.insert(value.clone());}
+                }
             }
         }
-        if local_roots.is_empty()||local_groups.is_empty()||!local_roots.is_disjoint(&roots)||!local_groups.is_disjoint(&groups){
+        Ok(())
+    }
+    fn root(&mut self,root:&Value,b:&mut Budget<'_>)->Result<()>{
+        if root.is_null(){return Ok(());}
+        let value=root.as_str().ok_or("E_EVIDENCE: exact successor original digest")?;
+        let value=Digest::from_str(value)?.to_string();b.charge(4,0)?;
+        if !self.roots.contains(&value){self.admit(192,b)?;self.roots.insert(value);}
+        Ok(())
+    }
+    fn group(&mut self,group:&Value,b:&mut Budget<'_>)->Result<()>{
+        if group.is_null(){return Ok(());}
+        let value=group.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact successor original group")?;
+        b.charge(u64::try_from(value.len())?.div_ceil(16).saturating_add(1),0)?;
+        if !self.groups.contains(value){
+            self.admit(u64::try_from(value.len())?.checked_add(128).ok_or("E_LIMIT: exact original group extent")?,b)?;
+            self.groups.insert(value.to_owned());
+        }
+        Ok(())
+    }
+    fn group_list(&mut self,values:&Value,b:&mut Budget<'_>)->Result<()>{
+        if !values.is_null(){for value in values.as_array().ok_or("E_EVIDENCE: exact original group list")?{self.group(value,b)?;}}
+        Ok(())
+    }
+    fn absorb_source(&mut self,record:&Value,b:&mut Budget<'_>)->Result<()>{
+        b.branch()?;
+        self.group_list(&record["groups"],b)?;
+        self.group_list(&record["sourceGroups"],b)?;
+        self.group_list(&record["provenance"]["groups"],b)?;
+        for provenance in [&record["provenance"],&record["pin"]["provenance"]]{
+            for key in ["source_group","work_group","sourceWork"]{self.group(&provenance[key],b)?;}
+        }
+        let acquired=&record["provenance"]["nativeAcquisition"];
+        self.group_list(&acquired["groups"],b)?;
+        if let Some(roots)=acquired.get("sources"){
+            for root in roots.as_array().ok_or("E_EVIDENCE: exact retained acquired original source roots")?{
+                self.root(root,b)?;
+            }
+        }
+        let companion=&record["native"]["perception"]["companionEvidence"];
+        self.root(&companion["root"],b)?;
+        self.group_list(&companion["groups"],b)?;
+        Ok(())
+    }
+    fn intersects(&self,other:&Self)->bool{
+        !self.roots.is_disjoint(&other.roots)||!self.groups.is_disjoint(&other.groups)
+    }
+}
+fn parent_lineage(state:&Value,b:&mut Budget<'_>)->Result<OriginalLineage>{
+    let mut parent=OriginalLineage::default();
+    for row in state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: parent construction source inventory")?{
+        // Non-original retained rows (e.g. methodology candidate references)
+        // may also be evidence. Include exact digest roots without treating
+        // opaque semantic locators as alleged byte identities.
+        for key in ["root","sha256"]{
+            if row[key].as_str().is_some_and(|root|Digest::from_str(root).is_ok()){parent.root(&row[key],b)?;}
+        }
+        parent.absorb_source(row,b)?;
+    }
+    if let Some(media)=state["mediaAssets"].as_object(){
+        for asset in media.values().filter(|asset|asset["origin"]=="observed-input"){
+            parent.root(&asset["descriptor"]["sha256"],b)?;
+            parent.absorb_source(asset,b)?;
+            parent.absorb_source(&asset["lineage"],b)?;
+        }
+    }
+    Ok(parent)
+}
+fn trial_lineage(request:&Value,grant:&Value,parent:&OriginalLineage,protected:&[Value],now:u64,b:&mut Budget<'_>)->Result<(OriginalLineage,Vec<Value>)>{
+    let mut trial=OriginalLineage::default();let mut sources=Vec::new();
+    let evidence=request["evidence"].as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256)
+        .ok_or("E_EVIDENCE: bounded exact frozen successor evidence")?;
+    for id in evidence{
+        b.branch()?;
+        let source=super::evidence::actual_source(&grant["hostOptions"]["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
+        let root=source["sha256"].as_str().or_else(||source["digest"].as_str()).or_else(||source["root"].as_str())
+            .ok_or("E_EVIDENCE: exact held-out original root")?;
+        let root=Digest::from_str(root)?.to_string();trial.root(&json!(root),b)?;
+        for group in source["groups"].as_array().ok_or("E_EVIDENCE: trial source groups")?{
+            b.charge(u64::try_from(protected.len())?,0)?;
+            if !protected.contains(group){return Err("E_EVALUATION: successor source is not a separately protected held-out original work".into());}
+        }
+        trial.absorb_source(source,b)?;
+        let retained=crate::native_program::value_bytes(&source["resource"],b.limits.memory_bytes,0)?
+            .checked_add(crate::native_program::value_bytes(&source["groups"],b.limits.memory_bytes,0)?)
+            .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: successor source receipt extent")?;
+        trial.admit(retained,b)?;
+        sources.push(json!({"source":source["resource"],"root":root,"groups":source["groups"]}));
+    }
+    if trial.roots.is_empty()||trial.groups.is_empty()||trial.intersects(parent){
+        return Err("E_EVALUATION: successor trial reuses original evidence or work lineage from predecessor construction".into());
+    }
+    Ok((trial,sources))
+}
+/// Before any child publication, exclude *every* trial's actual source
+/// lineage from the predecessor and (when enrolled) from its sibling trials.
+fn preflight_trial_lineage(requests:&[(String,Value)],grants:&[&Value],current:usize,independent:bool,
+    parent:&OriginalLineage,protected:&[Value],now:u64,b:&mut Budget<'_>)->Result<(OriginalLineage,Vec<Value>)>{
+    let mut prior=OriginalLineage::default();let mut retained=None;
+    for (index,((_,request),grant)) in requests.iter().zip(grants).enumerate(){
+        let (actual,sources)=trial_lineage(request,grant,parent,protected,now,b)?;
+        if independent&&actual.intersects(&prior){
             return Err("E_EVIDENCE: independent successor trial grants overlap original work lineage".into());
         }
-        roots.extend(local_roots);groups.extend(local_groups);
+        if independent{prior.merge(&actual,b)?;}
+        if index==current{retained=Some((actual,sources));}
     }
-    Ok(())
+    retained.ok_or_else(||"E_INTEGRITY: successor lineage does not bind an actual trial cursor".into())
 }
 fn candidate_binding(candidate:&Value)->Value{
     json!({"namespace":candidate["namespace"],"revision":candidate["revision"],"manifestChunk":candidate["manifestChunk"],"sha256":candidate["candidateSha256"]})
@@ -109,8 +215,17 @@ fn checked_trial(result:&Value,candidate:&Value,id:&str,request:&Value)->Result<
         review["candidateSha256"]!=produced["sha256"]||
         witnesses.values().any(|w|w["verdict"]!="true")||
         request["obligations"].as_array().is_none_or(|rows|rows.iter().any(|key|key.as_str().is_none_or(|k|!witnesses.contains_key(k))))||
-        result["heldOutOriginalSources"].as_array().is_none_or(Vec::is_empty){
+        result["heldOutOriginalSources"].as_array().is_none_or(Vec::is_empty)||
+        result["heldOutOriginalRootClosure"].as_array().is_none_or(Vec::is_empty){
         return Err("E_INCOMPLETE: actual successor trial does not bind independent publication of the frozen derivative".into());
+    }
+    let closure=result["heldOutOriginalRootClosure"].as_array().unwrap().iter().map(|root|
+        Digest::from_str(root.as_str().ok_or("E_EVIDENCE: exact retained successor original digest")?).map_err(Into::into)
+    ).collect::<Result<BTreeSet<_>>>()?;
+    for original in result["heldOutOriginalSources"].as_array().unwrap(){
+        if !closure.contains(&Digest::from_str(operative::field(original,"root")?)?){
+            return Err("E_INTEGRITY: successor lineage dropped a proved original source root".into());
+        }
     }
     NamespaceId::from_str(operative::field(produced,"namespace")?)?;
     NamespaceId::from_str(operative::field(review,"verifierNamespace")?)?;
@@ -277,10 +392,6 @@ impl NativeSession{
 
     pub(super) fn creator_successor(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let requests=frozen_requests(&state["plan"])?;let grants=authorities(configuration,&requests)?;
-        if state["plan"]["successor"]["independentAcrossTrials"]==true{
-            let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
-            preflight_trial_lineage(&requests,&grants,now,b)?;
-        }
         let candidate=state["candidate"].clone();let binding=candidate_binding(&candidate);
         if state["successorSuite"].is_null(){
             // A prior single-trial continuation cannot silently certify a
@@ -296,18 +407,23 @@ impl NativeSession{
         }
         for (id,request) in &requests[..cursor]{checked_trial(&suite["trials"][id],&candidate,id,request)?;}
         let (id,request)=&requests[cursor];let authority=grants[cursor];
-        self.creator_successor_trial(configuration,state,id,request,authority,b,cancel)?;
+        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
+        let parent=parent_lineage(state,b)?;
+        let protected=configuration["protectedGroups"].as_array().ok_or("E_EVIDENCE: parent protected groups")?;
+        let (trial,sources)=preflight_trial_lineage(&requests,&grants,cursor,state["plan"]["successor"]["independentAcrossTrials"]==true,
+            &parent,protected,now,b)?;
+        self.creator_successor_trial(configuration,state,id,request,authority,&parent,&trial,&sources,b,cancel)?;
         state["successorSummary"]["trialId"]=json!(id);state["successorSummary"]["completedTrials"]=json!(cursor);
         state["successorSummary"]["totalTrials"]=json!(requests.len());
         if state["successor"]["complete"]!=true{return Ok(());}
         let result=state["successor"].clone();checked_trial(&result,&candidate,id,request)?;
         if state["plan"]["successor"]["independentAcrossTrials"]==true{
             let groups: BTreeSet<String>=serde_json::from_value(result["heldOutWorkGroups"].clone())?;
-            let roots=result["heldOutOriginalSources"].as_array().ok_or("E_EVIDENCE: exact successor original roots")?
-                .iter().filter_map(|row|row["root"].as_str()).collect::<BTreeSet<_>>();
+            let roots:BTreeSet<String>=serde_json::from_value(result["heldOutOriginalRootClosure"].clone())?;
             for prior in state["successorSuite"]["trials"].as_object().unwrap().values(){
                 b.branch()?;let old:BTreeSet<String>=serde_json::from_value(prior["heldOutWorkGroups"].clone())?;
-                if !groups.is_disjoint(&old)||prior["heldOutOriginalSources"].as_array().is_some_and(|rows|rows.iter().any(|row|row["root"].as_str().is_some_and(|root|roots.contains(root)))){
+                let old_roots:BTreeSet<String>=serde_json::from_value(prior["heldOutOriginalRootClosure"].clone())?;
+                if !groups.is_disjoint(&old)||!roots.is_disjoint(&old_roots){
                     return Err("E_EVIDENCE: frozen independent successor trials reuse original work lineage".into());
                 }
             }
@@ -325,7 +441,8 @@ impl NativeSession{
         state["phase"]=json!("review");Ok(())
     }
 
-    fn creator_successor_trial(&self,configuration:&Value,state:&mut Value,trial_id:&str,request:&Value,authority:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+    fn creator_successor_trial(&self,configuration:&Value,state:&mut Value,trial_id:&str,request:&Value,authority:&Value,
+        parent:&OriginalLineage,trial:&OriginalLineage,trial_sources:&[Value],b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         if authority["executionAuthorized"]!=true||authority["constructionGrant"]!=true{
             return Err("E_PERMISSION: actual predecessor-free successor trial is not host-authorized".into());
         }
@@ -333,35 +450,6 @@ impl NativeSession{
         if host.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"taskRuntime"|"dependencies")))||host["taskRuntime"]["creator"]["executionAuthorized"]!=true{
             return Err("E_PERMISSION: clean successor receives only its separately granted native sources and Creator runtime".into());
         }
-        // A successor trial may use protected originals, but must never
-        // reproduce the predecessor construction's actual evidence groups.
-        let parent_sources=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: parent construction source inventory")?;
-        let mut parent_groups=BTreeSet::new();let mut parent_roots=BTreeSet::new();
-        for row in parent_sources{
-            b.branch()?;
-            if let Some(root)=row["root"].as_str(){parent_roots.insert(root.to_owned());}
-            for group in row["groups"].as_array().ok_or("E_EVIDENCE: parent original work grouping")?{
-                parent_groups.insert(group.as_str().ok_or("E_EVIDENCE: exact parent group")?.to_owned());
-            }
-        }
-        let protected=configuration["protectedGroups"].as_array().ok_or("E_EVIDENCE: parent protected groups")?;
-        let now=self.now.max(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs());
-        let names=request["evidence"].as_array().ok_or("E_EVIDENCE: frozen successor evidence frontier")?;
-        let mut trial_groups=BTreeSet::new();let mut trial_sources=Vec::new();
-        for id in names{
-            b.branch()?;
-            let source=super::evidence::actual_source(&host["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
-            let root=source["sha256"].as_str().or_else(||source["digest"].as_str()).or_else(||source["root"].as_str()).ok_or("E_EVIDENCE: exact held-out original root")?;
-            Digest::from_str(root)?;
-            if parent_roots.contains(root){return Err("E_EVALUATION: successor trial reuses predecessor construction evidence".into());}
-            for group in source["groups"].as_array().ok_or("E_EVIDENCE: trial source groups")?{
-                let name=group.as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact trial group")?;
-                if parent_groups.contains(name)||!protected.contains(group){return Err("E_EVALUATION: successor source is not a separately protected held-out original work".into());}
-                trial_groups.insert(name.to_owned());
-            }
-            trial_sources.push(json!({"source":source["resource"],"root":root,"groups":source["groups"]}));
-        }
-        if trial_sources.is_empty(){return Err("E_EVIDENCE: held-out reconstruction needs actual separate original evidence".into());}
         let mut options=host.clone();options["edit"]=json!(true);options["signingKeyFile"]=target(configuration,&state["request"])?["signingKeyFile"].clone();
         let(mut child,_memory)=self.creator_child(Path::new(operative::field(&candidate,"candidateFile")?),operative::field(&candidate,"revision")?,configuration,b,Some(&options))?;
         if child.source.namespace()!=candidate["namespace"]||child.source.reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]{
@@ -419,7 +507,8 @@ impl NativeSession{
         state["successor"]=json!({"complete":true,"trialId":trial_id,"requestDigest":operative::digest("native-successor-request",request)?,"creator":candidate_binding(&candidate),
             "produced":{"namespace":child_target["namespace"],"revision":revision,"profile":request["derivative"],"manifestChunk":actual.manifest().chunk_digest()?.to_string(),"sha256":hash,"bytes":size},
             "independentReview":result["verification"],"actualOwnedProviderCatalog":catalog,"actualRegisteredSources":observed_sources,
-            "heldOutOriginalSources":trial_sources,"heldOutWorkGroups":trial_groups,"parentConstructionGroups":parent_groups,
+            "heldOutOriginalSources":trial_sources,"heldOutOriginalRootClosure":trial.roots,
+            "heldOutWorkGroups":trial.groups,"parentConstructionGroups":parent.groups,
             "predecessorAbsent":true,"seedExecutableAbsent":true,"actualNewDerivativeConstruction":true});
         state["successorSummary"]["complete"]=json!(true);state["phase"]=json!("review");Ok(())
     }
@@ -427,6 +516,24 @@ impl NativeSession{
 
 #[cfg(test)]mod future_successor_scope{
     use super::*;
+    #[test]fn parent_lineage_includes_original_bytes_hidden_behind_prepared_rows_and_companions(){
+        use std::sync::atomic::AtomicBool;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits{work:100000,read_bytes:100000,output_bytes:100000,memory_bytes:1<<20,depth:32,branches:100},&cancel);
+        let prepared="1".repeat(64);let source="2".repeat(64);let clock="3".repeat(64);let media="4".repeat(64);
+        let state=json!({"sourceEvidence":[{"root":prepared,"groups":["prepared-group"],
+            "provenance":{"nativeAcquisition":{"sources":[source],"groups":["actual-original-work"]}},
+            "native":{"perception":{"companionEvidence":{"root":clock,"groups":["clock-work"]}}}}],
+            "mediaAssets":{"original":{"origin":"observed-input","descriptor":{"sha256":media},
+                "lineage":{"provenance":{"sourceWork":"media-work"}}}}});
+        let parent=parent_lineage(&state,&mut b).unwrap();
+        assert_eq!(parent.roots.len(),4);
+        for root in ["2".repeat(64),"3".repeat(64),"4".repeat(64)]{
+            let mut other=OriginalLineage::default();other.roots.insert(root);other.groups.insert("renamed-work".into());
+            assert!(parent.intersects(&other));
+        }
+        assert!(parent.groups.contains("actual-original-work")&&parent.groups.contains("clock-work")&&parent.groups.contains("media-work"));
+    }
     #[test]fn successor_trial_cannot_repeat_the_creator_derivative_or_reuse_an_old_acquisition_job(){
         let mut plan=json!({"successor":{"derivative":"E09","request":{"derivative":"E09","operation":"construct/file/E09","evidence":["original"],"obligations":["profile_valid"]}}});
         assert!(frozen_requests(&plan).is_err());
