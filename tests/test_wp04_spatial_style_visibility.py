@@ -45,3 +45,17 @@ def test_recoverable_spatial_style_admits_only_actual_emitted_rational_keys_and_
     observe_frame = functions["spatial.style.observe-frame"]["body"]
     assert any(node.get("name") == "spatial.style.observe" for node in walk(observe_frame))
     assert any(node.get("path") == "/clock" for node in walk(observe_frame))
+
+
+def test_spatial_correction_binding_uses_exact_style_inputs_without_storing_a_lease():
+    rules=style_sampling_functions("actual-e04")
+    stable=list(walk(rules["spatial.style.binding"]["body"]))
+    assert any(node.get("domain")=="E04-spatial-posed-style-request/v1" for node in stable)
+    paths={node.get("path") for node in stable}
+    assert {"/source","/namespace","/revision","/target","/projection","/times","/operation"} <= paths
+    assert paths.isdisjoint({"/lease","/generation","/lease_epoch"})
+    reopen=list(walk(rules["spatial.style.revision"]["body"]))
+    assert any(node.get("path")=="/nativeStyleBinding" for node in reopen)
+    assert any(node.get("path")=="/nativeStyleObservations" for node in reopen)
+    assert any(node.get("code")=="spatial-correction-retains-the-exact-K04-style-source-and-render-clock"
+               for node in reopen)

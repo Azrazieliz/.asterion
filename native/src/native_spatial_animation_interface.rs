@@ -49,6 +49,34 @@ fn same(left:&Value,right:&Value,b:&mut Budget<'_>)->Result<bool>{
         .checked_add(crate::native_program::value_bytes(right,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: retained spatial comparison")?;
     b.charge(work.div_ceil(16)+1,0)?;Ok(left==right)
 }
+fn style_samples(record:&Value)->Result<&[Value]>{
+    match record.get("nativeStyleObservations"){
+        None|Some(Value::Null)=>Ok(&[]),
+        Some(Value::Array(rows)) if rows.len()<=16=>Ok(rows),
+        _=>Err("E_INTEGRITY: bounded retained K04 observation roster".into()),
+    }
+}
+fn verify_style_scope(prior:&Value,current:&Value,b:&mut Budget<'_>)->Result<()>{
+    if prior["nativeStyleBinding"].is_object()&&!same(&prior["nativeStyleBinding"],&current["nativeStyleBinding"],b)?{
+        return Err("E_SCOPE: corrected spatial result changed the pinned K04 projection, target or clock".into());
+    }
+    let old=style_samples(prior)?;
+    let new=style_samples(current)?;
+    if new.len()!=old.len(){return Err("E_SCOPE: corrected spatial result lost an actual K04 style observation".into());}
+    for (before,after) in old.iter().zip(new){
+        b.charge(1,0)?;
+        for field in ["/namespace","/revision","/mechanism","/clock","/result/authoredRule",
+            "/result/sourceComponent","/result/role","/result/triangle","/result/probeParameter"]{
+            let original=before.pointer(field).ok_or("E_INTEGRITY: actual prior K04 observation identity")?;
+            if !same(original,after.pointer(field).ok_or("E_INTEGRITY: actual corrected K04 observation identity")?,b)?{
+                return Err("E_SCOPE: corrected spatial result replaced the actual K04 source, target or sample clock".into());
+            }
+        }
+        // Visibility is independently recomputed on the new posed geometry.
+        // Its measured result may change in a legitimately corrected interval.
+    }
+    Ok(())
+}
 fn correction_witness(prior:&Value,current:&Value,edit:&Value,b:&mut Budget<'_>)->Result<Value>{
     let native=&current["spatialRevision"];let previous=&prior["spatialRevision"];
     let receipt=&native["correction"];let verified=&receipt["verified"];
@@ -72,6 +100,7 @@ fn correction_witness(prior:&Value,current:&Value,edit:&Value,b:&mut Budget<'_>)
         current["motionVerification"]["complete"]!=true||current["motionVerification"]["coherent"]!=true{
         return Err("E_SCOPE: actual corrected spatial result did not preserve playback authority or verify its Motion sources".into());
     }
+    verify_style_scope(prior,current,b)?;
     Ok(receipt.clone())
 }
 impl NativeSession{
@@ -174,6 +203,20 @@ impl NativeSession{
             let namespace=operative::field(source,"namespace")?;let revision=operative::field(source,"revision")?;
             self.source_at(namespace,revision)?;
         }
+        let style=&previous["nativeSpatialStyle"];
+        let observed_style=style_samples(scope.retained)?;
+        if !observed_style.is_empty(){
+            if !scope.durable||style.is_null(){
+                return Ok(json!({"available":false,"reason":"reopen a recoverable original to retain its exact K04 style selection"}));
+            }
+            let source=&style["source"];
+            let namespace=operative::field(source,"namespace")?;
+            let revision=operative::field(source,"revision")?;
+            self.source_at(namespace,revision)?;
+            if observed_style.iter().any(|row|row["namespace"]!=namespace||row["revision"]!=revision){
+                return Err("E_INTEGRITY: reopened K04 selection differs from the original rendered observation".into());
+            }
+        }
         let playback=spatial_playback_request(&previous["playback"],scope.format,scope.durable)
             .ok_or("E_INTEGRITY: original playback request is not admitted for this format")?;
         if previous["outputFormat"]!=scope.format||previous["frameCount"]!=scope.frames as u64||
@@ -195,7 +238,8 @@ impl NativeSession{
                 if operation!=scope.operation||!contract.effects.is_empty()||
                     !required.iter().all(|role|contract.inputs.contains_key(*role))||
                     scope.durable&&!contract.inputs.contains_key("frameCount")||
-                    signed["inputs"].as_object().is_some_and(|fields|required.iter().chain(["frameCount","seed","sourcePose"].iter()).any(|role|fields.contains_key(*role))){continue;}
+                    !style.is_null()&&!contract.inputs.contains_key("nativeSpatialStyle")||
+                    signed["inputs"].as_object().is_some_and(|fields|required.iter().chain(["frameCount","seed","sourcePose","nativeSpatialStyle"].iter()).any(|role|fields.contains_key(*role))){continue;}
                 choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"],"execution":if scope.durable{"task"}else{"single"}}));
             }
         }
@@ -218,6 +262,7 @@ impl NativeSession{
             "nativeSpatialCorrection":edit,"motionSources":previous["motionSources"],"view":null,
             "nativeConstruction":previous["nativeConstruction"],"outputFormat":scope.format,"playback":previous["playback"]});
         if scope.durable{inputs["frameCount"]=json!(scope.frames);inputs["sourcePose"]=previous["sourcePose"].clone();}
+        if !style.is_null(){inputs["nativeSpatialStyle"]=style.clone();}
         let request=json!({"operation":if scope.durable{"start"}else{"invoke"},"namespace":self.source.namespace(),"revision":self.source.revision(),
             "object":choice["object"],"action":choice["action"],"inputs":inputs,
             "selection":{"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,"retainedSpatialCorrection":provenance}});
@@ -294,6 +339,21 @@ mod tests{
         let ambiguous=json!({"mime":"application/zip","exports":[{"resource":"primary","format":"ugoira"},
             {"resource":"primary","format":"ugoira"}]});
         assert!(primary_spatial_format(&ambiguous,"primary",true).is_err());
+        Ok(())
+    }
+    #[test]fn retained_k04_source_and_clock_survive_new_posed_observation()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(Limits::default(),&cancel);
+        let previous=json!({"nativeStyleBinding":{"namespace":"style","revision":"exact","digest":"scope"},
+            "nativeStyleObservations":[{"namespace":"style","revision":"exact","mechanism":"signed",
+                "clock":{"numerator":1,"denominator":2},"result":{"authoredRule":"matte","sourceComponent":"body",
+                    "role":"ink","triangle":3,"probeParameter":0.5,"probeVisibility":"visible"}}]});
+        let mut corrected=previous.clone();
+        corrected["nativeStyleObservations"][0]["result"]["probeVisibility"]=json!("occluded");
+        verify_style_scope(&previous,&corrected,&mut budget)?;
+        corrected["nativeStyleObservations"][0]["revision"]=json!("different-source");
+        assert!(verify_style_scope(&previous,&corrected,&mut budget).is_err());
+        assert!(verify_style_scope(&previous,&json!({}),&mut budget).is_err());
         Ok(())
     }
     #[test]fn interval_selects_actual_mechanical_steps(){

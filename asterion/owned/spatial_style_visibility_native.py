@@ -142,7 +142,36 @@ def style_sampling_functions(producer_namespace):
         ("observed",call("spatial.style.observe",scope,sampled)),
     ],require(compare("eq",get(observed,"/clock"),frame_time),observed,
         "K04-observation-must-be-bound-to-the-emitted-raster-clock")),const(None))
-    return {"spatial.style.admit":function(["style","renderClocks"],admission_matches(compare("in",key,var("renderClocks")))),
+    # Persist an exact semantic binding, not the live scoped lease. The
+    # renderer can use fresh authorized handles to reproduce the same role.
+    stable=var("stable")
+    authority=get(style,"/source")
+    digest_roles=record(operation=get(style,"/operation"),projection=get(style,"/projection"),
+        target=get(style,"/target"),times=map_(requested,"phase",exact(var("phase"))))
+    binding=branch(compare("eq",style,const(None)),const(None),record(
+        namespace=get(authority,"/namespace"),revision=get(authority,"/revision"),
+        digest={"op":"digest","domain":"E04-spatial-posed-style-request/v1","value":digest_roles}))
+    prior=var("prior")
+    saved=get(prior,"/nativeStyleBinding",None)
+    samples=get(prior,"/nativeStyleObservations",[])
+    legacy=branch(compare("eq",length(samples),const(0)),compare("eq",stable,const(None)),
+        branch(compare("eq",stable,const(None)),const(False),
+            bind([("times",map_(requested,"phase",exact(var("phase")))),("target",get(style,"/target"))],
+                and_(compare("eq",length(samples),length(var("times"))),
+                    all_(samples,"sample",and_(
+                        compare("eq",get(var("sample"),"/namespace"),get(stable,"/namespace")),
+                        compare("eq",get(var("sample"),"/revision"),get(stable,"/revision")),
+                        compare("in",get(var("sample"),"/clock"),var("times")),
+                        compare("eq",get(var("sample"),"/result/sourceComponent"),get(var("target"),"/component")),
+                        compare("eq",get(var("sample"),"/result/role"),get(var("target"),"/role")),
+                        compare("eq",get(var("sample"),"/result/triangle"),get(var("target"),"/triangle")),
+                        compare("eq",get(var("sample"),"/result/probeParameter"),get(var("target"),"/parameter"))))))))
+    return {"spatial.style.binding":function(["style"],binding),
+            "spatial.style.revision":function(["style","prior"],bind([("stable",call("spatial.style.binding",style))],
+                require(branch(compare("eq",prior,const(None)),const(True),
+                    branch(compare("eq",saved,const(None)),legacy,compare("eq",saved,stable))),
+                    stable,"spatial-correction-retains-the-exact-K04-style-source-and-render-clock"))),
+            "spatial.style.admit":function(["style","renderClocks"],admission_matches(compare("in",key,var("renderClocks")))),
             "spatial.style.admit-uniform":function(["style","duration","frameCount"],
                 branch(compare("eq",style,const(None)),const(None),bind([("clock",exact_uniform_clock)],
                     admission_matches(uniform_matches)))),

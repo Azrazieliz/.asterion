@@ -393,6 +393,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
     construction=R(scene=G(state,"/animated"),retainedE03Scene=G(state,"/scene/nativeRetainedScene",C(None)),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
         spatialEvents=G(state,"/spatialEvents",C(None)),nativeStyleObservations=V("styleObservations"),
+        nativeStyleBinding=Call("spatial.style.binding",G(V("captured"),"/nativeSpatialStyle",C(None))),
         correctionSearch=G(state,"/correctionSearch",C([])),
         conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),
         alternateExportStatus=R(glb=G(state,"/conventionalScene")),

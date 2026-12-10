@@ -1517,6 +1517,7 @@ def spatial_motion_program(namespace,plan,operations):
     values=[
         ("spatial_edit",get(inputs,"/nativeSpatialCorrection",None)),
         ("prior_spatial",branch(compare("eq",var("spatial_edit"),const(None)),const(None),call("spatial.edit.source",var("spatial_edit")))),
+        ("style_binding",call("spatial.style.revision",get(inputs,"/nativeSpatialStyle",None),var("prior_spatial"))),
         ("requested_events",call("spatial.actions.from-controls",get(inputs,"/nativeSpatialActionPreset",None),
             get(inputs,"/nativeSpatialActionOffsetMillis",0),get(inputs,"/nativeSpatialActionTempoPercent",100),
             get(inputs,"/nativeSpatialEvents",None)) if action_library else get(inputs,"/nativeSpatialEvents",None)),
@@ -1657,7 +1658,7 @@ def spatial_motion_program(namespace,plan,operations):
         sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
         conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),spatialEvents=var("spatial_events"),
-        nativeStyleObservations=var("style_samples"),
+        nativeStyleObservations=var("style_samples"),nativeStyleBinding=var("style_binding"),
         playback=var("loop"),inspectionEndpoint=var("inspection_end"),
         spatialRevision=record(schema=const("asterion.spatial-animation-native-state/1"),producer=const(plan["operation"]),
             restScene=var("scene"),motionPins=map_(var("observations"),"source",get(var("source"),"/pin")),correction=var("verified_edit")),

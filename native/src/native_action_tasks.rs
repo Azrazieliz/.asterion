@@ -397,7 +397,7 @@ impl NativeSession{
         let rows=checkpoint.native_state["objects"].as_array().ok_or("E_INTEGRITY: actual task construction records")?;
         let saved=rows.iter().find(|row|row["id"]==construction&&row["type"]=="owned:E04-construction").ok_or("E_INTEGRITY: actual spatial construction")?;
         let visible=self.generated.get(construction).ok_or("E_UNAVAILABLE: reopen the original spatial result")?;
-        let keys:&[&str]=if planar{&["animationSourceState","originalArtwork","motionConstruction","motionVerification","frameJournal","nativeWindows","playback"]}else{&["spatialRevision","mechanicalPlan","mechanicalResult","view","playback"]};
+        let keys:&[&str]=if planar{&["animationSourceState","originalArtwork","motionConstruction","motionVerification","frameJournal","nativeWindows","playback"]}else{&["spatialRevision","mechanicalPlan","mechanicalResult","view","playback","nativeStyleBinding","nativeStyleObservations"]};
         for &key in keys{
             let original=&saved["payload"][key];let displayed=&visible["payload"][key];
             let work=crate::native_program::value_bytes(original,b.limits.memory_bytes,0)?;
@@ -417,9 +417,13 @@ impl NativeSession{
             let result=planar_replay_request(request)?;
             b.output(&result)?;return Ok(result);
         }
+        let style=&request["nativeSpatialStyle"];
+        let extent=crate::native_program::value_bytes(style,b.limits.memory_bytes,0)?;
+        let _retained=self.reserve_external(extent)?;
+        b.charge(extent.div_ceil(16)+1,0)?;
         let result=json!({"motionSources":request["motionSources"],"nativeConstruction":request["nativeConstruction"],
             "sourcePose":request["sourcePose"],"playback":request["playback"],"outputFormat":request["outputFormat"],
-            "frameCount":request["frameCount"]});
+            "frameCount":request["frameCount"],"nativeSpatialStyle":style});
         b.output(&result)?;Ok(result)
     }
     fn action_task_owner_scope(&self,spec:&TaskSpec)->Result<()>{
