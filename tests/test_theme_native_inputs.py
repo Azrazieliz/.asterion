@@ -159,6 +159,18 @@ class NativeThemeInputTests(unittest.TestCase):
         result = self.invoke(Program(R(result=Call("theme_resolve", C(theme), C("one"))), compiled["functions"]))
         self.assertEqual(result, resolve_theme(theme)["one"])
 
+    def test_resolved_owned_theme_rejects_empty_primary_display_but_permits_no_relations(self):
+        theme = theme_authority()
+        compiled = compile_theme(theme)
+        view = {"content": {"theme.identity": ["identity-one"], "theme.representations": [],
+            "theme.systems": ["system-one"], "theme.relations": [], "theme.versions": ["version-one"]}}
+        invalid = deepcopy(view)
+        view["content"]["theme.representations"] = ["plate-one"]
+        guarded = lambda case: {"op": "attempt", "value": Call("theme.require_complete_view", C(case))}
+        observed = self.invoke(Program(R(result=R(valid=guarded(view), invalid=guarded(invalid))), compiled["functions"]))
+        self.assertTrue(observed["valid"]["accepted"])
+        self.assertFalse(observed["invalid"]["accepted"])
+
     def test_native_2D_window_and_semantic_distinction_are_actual_predicates(self):
         functions = scene_math()
         window = constraint_terms({"kind": "screen-window", "window": [-1.0, 1.0, -2.0, 2.0], "point": {"value": [2.0, 0.0]}}, [])

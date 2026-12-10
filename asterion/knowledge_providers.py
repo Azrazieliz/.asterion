@@ -2678,7 +2678,24 @@ def compile_theme(theme, profile_id=None):
     # pinned graph so native edits cannot leave an old baked version cache.
     resolve_theme(theme)
     source = owned_profile_domain(profile_id, "theme") if profile_id else C(theme)
-    return Program(Call("theme_resolve", source, I("/version")), theme_program_functions())
+    checks = []
+    for role in ("theme.identity", "theme.representations", "theme.systems", "theme.relations", "theme.versions"):
+        selectors = G(V("view"), "/content/" + role)
+        if role != "theme.relations":
+            checks.append(Q("gt", Len(selectors), C(0)))
+        checks.extend((
+            Q("eq", Len(selectors), Len({"op": "unique", "value": selectors})),
+            Q("eq", Len(selectors), Len(Filter(selectors,
+                Q("gt", {"op": "text.byte-length", "value": V("selector")}, C(0)), "selector"))),
+        ))
+    functions = theme_program_functions()
+    functions["theme.require_complete_view"] = {"parameters": ["view"], "body":
+        Require(Both(*checks), V("view"), "selected-Theme-version-needs-actual-content-selectors")}
+    resolved = Call("theme_resolve", source, I("/version"))
+    # Before native packaging, the authoring specification may describe
+    # not-yet-materialized versions. Only the live owned file may present
+    # a resolved version as a complete display.
+    return Program(Call("theme.require_complete_view", resolved) if profile_id else resolved, functions)
 
 
 def compile_artist(artist, profile_id=None, *, search_only=False, task_operation=None, supplied_motif=False):
