@@ -192,7 +192,7 @@ class FullProductValidation:
                 request = task["request"]
                 from .wp04_instrument_enrollment import (TRIAL_ENROLLMENT_KEY, verify_trial_request_enrollment,
                                                          verify_trial_runtime_independence)
-                shared_enrollment = bool(set(frozen.get("fixtures", ())) & {"D20", "D21", "D22", "D28"}
+                shared_enrollment = bool(set(frozen.get("fixtures", ())) & {"D14", "D20", "D21", "D22", "D28"}
                                          or TRIAL_ENROLLMENT_KEY in request)
                 if shared_enrollment:
                     verify_trial_request_enrollment(request,frozen,self.instruments)
@@ -208,6 +208,8 @@ class FullProductValidation:
                 d22_history_geometry=validate_history_geometry(request,frozen,task["truth"])
                 from .d22_crash_trials import OUTPUT as D22_CRASH_OUTPUT,verify_crash_request
                 d22_crash=verify_crash_request(request,frozen)
+                from .d14_identification_trials import verify_d14_request
+                d14_attribution=verify_d14_request(request,frozen,task["truth"],budget)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D01":
                     from .wp04_d01_qualification import SCHEMA as D01_SCHEMA
@@ -618,6 +620,14 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[measured_reuse_output]=witness
+                            if side=="candidate" and d14_attribution is not None:
+                                from .d14_identification_trials import OUTPUT as D14_OUTPUT,observe_d14
+                                if D14_OUTPUT in decoded.records:
+                                    fail("invalid_observation","E08 results cannot impersonate the independently measured D14 attribution")
+                                witness=observe_d14(result.native_state,decoded.records,d14_attribution,budget)
+                                owner=lifetime.enter_context(MemoryOwner(budget))
+                                owner.claim(witness)
+                                decoded.records[D14_OUTPUT]=witness
                             if side == "candidate" and d22_history_geometry is not None:
                                 from .d22_history_geometry import OUTPUT,observe_history_geometry
                                 if OUTPUT in decoded.records:
