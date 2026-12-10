@@ -209,7 +209,8 @@ fn construction_sources(s:&Value,bindings:&Value,b:&mut Budget<'_>)->Result<(ser
 }
 impl NativeSession{
     pub(super) fn research_canonical_preflight(&self,c:&Value,s:&Value,proof:&Value,b:&mut Budget<'_>)->Result<Value>{
-        if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true||
+        if self.embedded_library.is_some()||c["legacyCanonicalInteropGrant"]!=true||
+            c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true||
             s["phase"]!="admitting"{return Err("E_PERMISSION: actual external canonical research host required".into());}
         let pending=&s["admission"]["pending"];
         if pending["externalNamespace"]!=c["taxonomy"]["namespace"]||pending["externalRequest"]["contract"]!="asterion.nexus-corpus/1"||
@@ -228,7 +229,7 @@ impl NativeSession{
         b.output(&result)?;Ok(result)
     }
     pub(super) fn research_canonical_digest(&self,c:&Value,s:&Value,receipt:&Value,b:&mut Budget<'_>)->Result<Value>{
-        if self.embedded_library.is_some()||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
+        if self.embedded_library.is_some()||c["legacyCanonicalInteropGrant"]!=true||c["ownerSubmissionGrant"]!=true||c["canonicalAdmissionGrant"]!=true{
             return Err("E_PERMISSION: authenticated external canonical host and frozen owner submission required".into());
         }
         let body=external_receipt_body(s,receipt)?;
@@ -371,7 +372,16 @@ impl NativeSession{
         let profile=taxonomy.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object;
         let root=taxonomy.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 profile record")?;
         let authority=&root["payload"]["data"]["taxonomy"]["externalAuthority"];
-        if !authority.is_null()&&self.embedded_library.is_some(){return Err("E_AUTHORITY: embedded mode cannot delegate canonical allocations".into());}
+        if !authority.is_null(){
+            if self.embedded_library.is_some()||c["legacyCanonicalInteropGrant"]!=true{
+                return Err("E_PERMISSION: ordinary research allocations require native K07 authority".into());
+            }
+            let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority"))
+                .ok_or("E_PERMISSION: separately scoped legacy research intake")?;
+            crate::native_session::canonical_session::require_legacy_mirror_scope(&root["payload"]["data"]["taxonomy"],host,taxonomy.source.namespace())?;
+        }else{
+            crate::canonical_catalog::require_mutable_native_view(&root["payload"]["data"]["taxonomy"])?;
+        }
         if !s["admission"]["pending"].is_null(){
             let pending=s["admission"]["pending"].clone();
             let action=&pending["action"];
@@ -409,7 +419,10 @@ impl NativeSession{
             }else{
                 if pending["expectedRevision"]!=current{return Err("E_REBASE_REQUIRED: K07 changed before approved allocation; no identity allocated".into());}
                 let previous=b.limits.memory_bytes;
-                let result=taxonomy.maintain_canonical_inner(&current,action,b);b.limits.memory_bytes=previous;
+                let result=if authority.is_null(){
+                    taxonomy.maintain_canonical_inner(&current,action,b)
+                }else{taxonomy.prepare_legacy_external_action(&current,action,b)};
+                b.limits.memory_bytes=previous;
                 let result=result?;
                 if result["published"]!=true{
                     if result["status"]=="external-canonical-required"{

@@ -165,7 +165,7 @@ impl NativeSession{
             "associationOnly":true,"changes":{"character":target,"associationStatus":"associated","maintenance":maintenance},
             "intent":"Associate this independently admitted native Character without changing canonical facts.",
             "contextId":context["requestDigest"],"evidence":spec.request["evidence"],"retention":configuration["associationRetention"]});
-        let effect=taxonomy.maintain_canonical_inner(&expected,&action,b)?;
+        let effect=taxonomy.prepare_legacy_external_action(&expected,&action,b)?;
         if effect["status"]!="external-canonical-required"||effect["published"]!=false||effect["namespace"]!=configuration["taxonomy"]["namespace"]{
             return Err("E_AUTHORITY: association did not resolve to the actual external authority".into());
         }
@@ -175,12 +175,15 @@ impl NativeSession{
             "target":target,"maintenance":maintenance,"sourceFacts":external_facts(&current["payload"])?,
             "sourceRebase":source_rebase,"issuer":issuer,"externalRequest":effect["externalCanonical"]}))
     }
-    fn collection_external_issuer(&self,configuration:&Value)->Result<String>{
+    pub(super) fn collection_external_issuer(&self,configuration:&Value)->Result<String>{
         if self.embedded_library.is_some()||configuration["externalAssociationGrant"]!=true{return Err("E_PERMISSION: separately owner-granted external association required".into());}
         let issuer=operative::field(configuration,"associationHostIssuer")?.to_owned();
         NamespaceId::from_str(&issuer)?;
         let host=self.task_runtime.as_ref().and_then(|r|r.get("canonicalAuthority")).ok_or("E_PERMISSION: actual canonical authority host required")?;
-        if host["writebackGrant"]!=true||host["snapshotGrant"]!=true{return Err("E_PERMISSION: canonical writeback and snapshot reconciliation grants required".into());}
+        if host["purpose"]!="legacy-canonical-interoperability"||host["namespace"]!=configuration["taxonomy"]["namespace"]||
+            host["writebackGrant"]!=true||host["snapshotGrant"]!=true{
+            return Err("E_PERMISSION: separately scoped legacy association and snapshot grants required".into());
+        }
         Ok(issuer)
     }
     // Called only after actual E09 independent review, K01 publication and

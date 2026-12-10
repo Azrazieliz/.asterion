@@ -594,6 +594,9 @@ fn install_taxonomy_projection(taxonomy:&mut Value,catalog:&Catalog,record:&Valu
 /// any K07 semantic record while a cutover or recovery hold is retained.
 pub(crate) fn require_mutable_native_view(taxonomy:&Value)->Result<()>{
     if !taxonomy["externalPending"].is_null(){return Err("E_CONFLICT: canonical cutover is in progress".into());}
+    if !taxonomy["externalAuthority"].is_null(){
+        return Err("E_PERMISSION: signed legacy mirror is read-only; ordinary canonical writes require native K07".into());
+    }
     if !taxonomy["nativeMigration"].is_null()&&taxonomy["nativeMigration"]["mode"]!="local-k07"{
         return Err("E_PERMISSION: native canonical authority is retained read-only".into());
     }
@@ -608,12 +611,7 @@ pub(crate) fn changed_character_reference(old:Option<&Value>,new:&Value)->bool{
 /// Association is a native canonical write. An external replica, an
 /// unfinished migration, or a read-only rollback cannot commit it.
 pub(crate) fn require_local_association_authority(taxonomy:&Value)->Result<()>{
-    if !taxonomy["externalPending"].is_null(){return Err("E_CONFLICT: canonical cutover is in progress".into());}
-    if !taxonomy["externalAuthority"].is_null(){return Err("E_PERMISSION: legacy canonical replica cannot publish a native Character association".into());}
-    if !taxonomy["nativeMigration"].is_null()&&taxonomy["nativeMigration"]["mode"]!="local-k07"{
-        return Err("E_PERMISSION: native canonical authority is not active".into());
-    }
-    Ok(())
+    require_mutable_native_view(taxonomy)
 }
 
 /// Existing taxonomy.update/Creator association patches use the same CH
@@ -624,26 +622,28 @@ pub(crate) fn synchronize_candidate_indexes(store:&mut impl ChunkWrite,baseline:
     if manifest.profile!=Some(Profile::Knowledge(7)){return Ok(());}
     let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: canonical profile export")?.object;
     let mut objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
+    let prior=(MerkleMap{root:baseline.semantic_roots.get("objects").copied()}).get(store,&object.key())?.ok_or("E_INTEGRITY: baseline canonical profile")?;
     let profile_hash=objects.get(store,&object.key())?.ok_or("E_INTEGRITY: canonical profile root")?;
+    // Check the signed prior profile even when an E09 candidate rewrites the
+    // profile and removes evidence of the original authority boundary.
+    if prior!=profile_hash{
+        let previous=store.get(prior)?;
+        let previous=crate::native_session::decode_projection(&previous.bytes,memory/2)?;
+        require_mutable_native_view(&previous["payload"]["data"]["taxonomy"])?;
+    }
     let chunk=store.get(profile_hash)?;let mut profile=crate::native_session::decode_projection(&chunk.bytes,memory/2)?;
-    let taxonomy=&profile["payload"]["data"]["taxonomy"];if taxonomy["canonicalIndex"].is_null(){return Ok(());}
+    let taxonomy=&profile["payload"]["data"]["taxonomy"];
+    require_mutable_native_view(taxonomy)?;
+    if taxonomy["canonicalIndex"].is_null(){return Ok(());}
     let mut catalog=Catalog::load(store,&taxonomy["canonicalIndex"])?;let mut changed=false;let mut replacements=BTreeMap::new();
     for id in writes.iter(){
         let semantic:SemanticId=id.parse()?;let Some(hash)=objects.get(store,&semantic.key())?else{continue;};
         let chunk=store.get(hash)?;let row=crate::native_session::decode_projection(&chunk.bytes,memory/2)?;
         if row["type"]!="taxonomy:candidate"||row["payload"]["canonicalNamespace"]!="CH"{continue;}
-        require_mutable_native_view(taxonomy)?;
         let reference=ref_of(&row)?;let def=&catalog.namespace("CH",true)?.definition;
         validate_record(def,&row,manifest.namespace)?;validate_candidate(taxonomy,&row,&catalog)?;
         let(old_hash,old)=catalog.entry(store,&reference)?.ok_or("E_INTEGRITY: canonical candidate missing from its authoritative index")?;
         if old_hash==hash{continue;}
-        if !taxonomy["externalPending"].is_null(){return Err("E_CONFLICT: canonical candidate cannot change during migration".into());}
-        if row["payload"]["character"]!=old["payload"]["character"]||row["payload"]["associationStatus"]!=old["payload"]["associationStatus"]{
-            require_local_association_authority(taxonomy)?;
-        }
-        if taxonomy["externalAuthority"]["mode"]=="external-authority"&&["attributes","canonicalName","aliases","relationships","lifecycle"].iter().any(|field|row["payload"][*field]!=old["payload"][*field]){
-            return Err("E_PERMISSION: canonical Character facts must be corrected at the single external authority and synchronized from its snapshot".into());
-        }
         preserve_semantic_identity(Some(&old),&row)?;protect_generic_change(Some(&old),&row)?;
         if catalog.put(store,&row,Some(&old))?!=hash{return Err("E_INTEGRITY: canonical candidate index differs from actual native record".into());}
         replacements.insert(old_hash,ChunkRef::from_chunk(&store.get(hash)?));
@@ -653,7 +653,6 @@ pub(crate) fn synchronize_candidate_indexes(store:&mut impl ChunkWrite,baseline:
         profile["payload"]["data"]["taxonomy"]["canonicalIndex"]=catalog.value(store)?;
         let hash=store.put(ChunkKind::OBJECT,&cbor::encode(&native_value(&profile)?,Default::default())?)?;
         objects=objects.insert(store,&object.key(),hash)?;manifest.semantic_roots.insert("objects".into(),objects.root.ok_or("E_INTEGRITY: canonical profile map")?);writes.insert(object.to_string());
-        let prior=(MerkleMap{root:baseline.semantic_roots.get("objects").copied()}).get(store,&object.key())?.ok_or("E_INTEGRITY: baseline canonical profile")?;
         replacements.insert(prior,ChunkRef::from_chunk(&store.get(hash)?));
         refresh_changed_closures(store,manifest,&replacements,prior)?;
     }Ok(())
@@ -680,10 +679,6 @@ pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
         return external::maintain(writer,baseline,root,action,namespace,budget);
     }
     require_mutable_native_view(&root["payload"]["data"]["taxonomy"])?;
-    if root["payload"]["data"]["taxonomy"]["externalAuthority"]["mode"]=="external-authority"&&
-        matches!(action["operation"].as_str(),Some("add"|"update"|"retire"|"restore")){
-        return Err("E_PERMISSION: an external canonical replica cannot allocate or edit its own authoritative records".into());
-    }
     if action["canonicalNamespace"]=="SE"{return canonical_series::maintain(writer,root,&legacy_action(action)?,namespace,budget);}
     let cancel=budget.cancellation();
     let mut store=Store{writer,budget:RefCell::new(budget)};

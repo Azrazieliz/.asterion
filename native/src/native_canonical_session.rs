@@ -5,6 +5,34 @@
 use super::*;
 use std::cell::RefCell;
 
+/// Optional interoperability has its own opening grant for a distinct,
+/// exact, read-only snapshot namespace. A populated native K07 is not a
+/// disposable external mirror, even before a legacy migration marker exists.
+pub(in crate::native_session) fn require_legacy_mirror_scope(taxonomy:&Value,host:&Value,namespace:&str)->Result<()>{
+    if !taxonomy.is_object()||host["purpose"]!="legacy-canonical-interoperability"||host["namespace"]!=namespace||
+        !taxonomy["nativeMigration"].is_null(){
+        return Err("E_PERMISSION: exact dedicated read-only legacy K07 mirror grant required".into());
+    }
+    let external=&taxonomy["externalAuthority"];
+    if external.is_null(){
+        if taxonomy["canonicalIndex"]["namespaces"].as_object().is_some_and(|rows|!rows.is_empty())||
+            taxonomy["seriesIndex"]["count"].as_u64().unwrap_or(0)>0||
+            taxonomy["candidateObjects"]["count"].as_u64().unwrap_or(0)>0{
+            return Err("E_PERMISSION: a populated native canonical authority cannot become a legacy mirror".into());
+        }
+    }else{
+        if external["mode"]!="external-authority"||external["contract"]!="asterion.nexus-corpus/1"||external["completeSnapshot"]!=true{
+            return Err("E_AUTHORITY: signed legacy mirror classification is incompatible".into());
+        }
+        for field in ["canonicalAuthority","authorityEpoch","providerPackage","providerSigner"]{
+            if operative::field(host,field)?.is_empty()||host[field]!=external[field]{
+                return Err("E_AUTHORITY: opening legacy mirror grant differs from its signed source".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl NativeSession{
     pub(super) fn synchronize_external_canonical(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         if self.embedded_library.is_some(){return Err("E_PERMISSION: embedded Nexus is a read-only legacy source, not a canonical writer".into());}
@@ -16,8 +44,13 @@ impl NativeSession{
         }
         let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;
         let root=self.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: K07 profile record")?;
+        let taxonomy=&root["payload"]["data"]["taxonomy"];
+        require_legacy_mirror_scope(taxonomy,host,self.source.namespace())?;
         if q["operation"]=="status"{
-            let taxonomy=&root["payload"]["data"]["taxonomy"];let pending=&taxonomy["externalPending"];
+            let pending=&taxonomy["externalPending"];
+            if !pending.is_null()&&pending["source"]["contract"]!="asterion.nexus-corpus/1"{
+                return Err("E_PERMISSION: legacy migration cannot be inspected as external mirror synchronization".into());
+            }
             let result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"authority":taxonomy["externalAuthority"],
                 "pending":if pending.is_null(){Value::Null}else{json!({"source":pending["source"],"nextOrdinal":pending["nextOrdinal"],"phase":pending["phase"],"verified":pending["verified"]})}});
             b.output(&result)?;return Ok(result);
@@ -29,6 +62,9 @@ impl NativeSession{
         }
         let operation=match operative::field(q,"operation")?{"begin"=>"externalBegin","page"=>"externalPage","verify"=>"externalVerify","abort"=>"externalAbort",
             _=>return Err("E_UNSUPPORTED: canonical snapshot synchronization".into())};
+        if operation=="externalBegin"&&taxonomy["externalAuthority"].is_null()&&host["baseline"]!=self.source.revision(){
+            return Err("E_STALE: initial legacy mirror synchronization requires its exact opening baseline".into());
+        }
         if operation=="externalBegin"&&self.view_state["canonicalExternalHead"].as_str().is_some_and(|head|source["taxonomyRevision"]!=head){
             return Err("E_STALE: requested canonical snapshot predates the observed external publication".into());
         }
@@ -175,9 +211,9 @@ impl NativeSession{
         let object=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=self.source.record("objects",&object.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
         if !crate::canonical_catalog::snapshot_operation(action){
-            if let Some(external)=root["payload"]["data"]["taxonomy"].get("externalAuthority").filter(|value|!value.is_null()){
-                return self.external_canonical_action(external,expected,action,budget);
-            }
+            // Ordinary owner edits never become an external effect or an
+            // executable legacy ticket, irrespective of optional host grants.
+            crate::canonical_catalog::require_mutable_native_view(&root["payload"]["data"]["taxonomy"])?;
         }
         if self.signing.is_none(){return Err("E_AUTHORITY: local canonical authority requires its actual signing capability".into());}
         let root_memory=crate::native_program::value_bytes(&root,budget.limits.memory_bytes,0)?;
@@ -343,13 +379,27 @@ impl NativeSession{
         budget.output(&result)?;Ok(result)
     }
 
-    fn external_canonical_action(&self,external:&Value,expected:&str,action:&Value,b:&mut Budget<'_>)->Result<Value>{
-        if self.embedded_library.is_some(){return Err("E_PERMISSION: embedded Nexus canonical delegation is disabled".into());}
+    /// Separate legacy interoperability only. This is not a native owner
+    /// edit route or a public RPC; explicit research/collection paths already
+    /// validated the exact owner effect and durable host preflight.
+    pub(in crate::native_session) fn prepare_legacy_external_action(&self,expected:&str,action:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if self.embedded_library.is_some()||self.output_only||!self.edit||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7))||self.source.revision()!=expected{
+            return Err("E_PERMISSION: exact non-embedded legacy effect scope".into());
+        }
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;
+        let root=self.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: K07 profile record")?;
+        let taxonomy=&root["payload"]["data"]["taxonomy"];
+        let external=&taxonomy["externalAuthority"];
         if external["contract"]!="asterion.nexus-corpus/1"||external["mode"]!="external-authority"||external["completeSnapshot"]!=true{
             return Err("E_INCOMPLETE: an external canonical mirror requires a complete admitted source snapshot".into());
         }
         let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority"))
             .ok_or("E_PERMISSION: the opening host has not granted canonical authority writeback")?;
+        require_legacy_mirror_scope(taxonomy,host,self.source.namespace())?;
+        if host["snapshotGrant"]!=true||!taxonomy["externalPending"].is_null(){
+            return Err("E_PERMISSION: complete separately authorized legacy reconciliation is required".into());
+        }
         if host["writebackGrant"]!=true||self.view_state["canonicalExternalHead"].as_str().is_some_and(|head|external["revision"]!=head){
             return Err("E_STALE: refresh the authoritative canonical snapshot before another canonical action".into());
         }
@@ -384,12 +434,41 @@ impl NativeSession{
 
     pub(super) fn external_canonical_observed(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority")).ok_or("E_PERMISSION: canonical writeback host")?;
-        if !self.edit||host["writebackGrant"]!=true||q["canonicalAuthority"]!=host["canonicalAuthority"]||q["authorityEpoch"]!=host["authorityEpoch"]{
-            return Err("E_PERMISSION: exact configured canonical authority required".into());
+        if self.embedded_library.is_some()||self.output_only||self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7))||
+            !self.edit||host["writebackGrant"]!=true||q["canonicalAuthority"]!=host["canonicalAuthority"]||q["authorityEpoch"]!=host["authorityEpoch"]{
+            return Err("E_PERMISSION: exact configured legacy mirror observer required".into());
         }
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;
+        let root=self.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: K07 profile record")?;
+        let taxonomy=&root["payload"]["data"]["taxonomy"];
+        require_legacy_mirror_scope(taxonomy,host,self.source.namespace())?;
+        if taxonomy["externalAuthority"].is_null(){return Err("E_PERMISSION: no signed legacy mirror is admitted for this observation".into());}
         let revision=operative::field(q,"revision")?;if revision.is_empty(){return Err("E_TYPE: actual external canonical revision".into());}
         b.charge(1,0)?;self.view_state["canonicalExternalHead"]=json!(revision);self.resolved.clear();self.staged.clear();
         Ok(json!({"canonicalExternalHead":revision,"localCanonicalWrite":false,"snapshotRefreshRequired":true,
             "historicalSnapshotRetained":true,"currentConsistency":"reconciliation-pending"}))
+    }
+}
+
+#[cfg(test)]mod future_legacy_scope{
+    use super::*;
+    #[test]fn ordinary_native_and_legacy_mirror_publication_authorities_never_overlap(){
+        let host=json!({"purpose":"legacy-canonical-interoperability","namespace":"mirror","canonicalAuthority":"legacy-a",
+            "authorityEpoch":"epoch","providerPackage":"partner","providerSigner":"signer"});
+        let empty=json!({"candidateObjects":{"count":0}});
+        assert!(require_legacy_mirror_scope(&empty,&host,"native").is_err());
+        assert!(require_legacy_mirror_scope(&empty,&host,"mirror").is_ok());
+        let populated=json!({"canonicalIndex":{"namespaces":{"CH":{"state":"active"}}},"candidateObjects":{"count":0}});
+        assert!(require_legacy_mirror_scope(&populated,&host,"mirror").is_err());
+        let native=json!({"nativeMigration":{"mode":"local-k07"}});
+        assert!(require_legacy_mirror_scope(&native,&host,"mirror").is_err());
+        assert!(crate::canonical_catalog::require_mutable_native_view(&native).is_ok());
+        let mut mirror=json!({"externalAuthority":{"mode":"external-authority","contract":"asterion.nexus-corpus/1","completeSnapshot":true,
+            "canonicalAuthority":"legacy-a","authorityEpoch":"epoch","providerPackage":"partner","providerSigner":"signer"}});
+        assert!(require_legacy_mirror_scope(&mirror,&host,"mirror").is_ok());
+        assert!(crate::canonical_catalog::require_mutable_native_view(&mirror).is_err());
+        assert!(crate::canonical_catalog::require_local_association_authority(&mirror).is_err());
+        mirror["externalAuthority"]["providerSigner"]=json!("substitution");
+        assert!(require_legacy_mirror_scope(&mirror,&host,"mirror").is_err());
     }
 }

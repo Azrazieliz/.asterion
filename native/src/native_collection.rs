@@ -108,6 +108,19 @@ impl NativeSession{
         let session=opened?;
         if session.source.namespace()!=operative::field(taxonomy,"namespace")?||session.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7))||
             revision.is_some_and(|revision|session.source.revision()!=revision){return Err("E_AUTHORITY: actual canonical collection source is not the exact granted K07 revision".into());}
+        let profile=session.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
+        let root=session.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: actual K07 source scope")?;
+        let owned=&root["payload"]["data"]["taxonomy"];
+        if !owned["externalAuthority"].is_null(){
+            if configuration["externalAssociationGrant"]!=true&&configuration["legacyCanonicalInteropGrant"]!=true{
+                return Err("E_PERMISSION: a standard native K07 workflow cannot target a legacy mirror".into());
+            }
+            let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority"))
+                .ok_or("E_PERMISSION: exact legacy collection scope")?;
+            super::canonical_session::require_legacy_mirror_scope(owned,host,session.source.namespace())?;
+        }else{
+            crate::canonical_catalog::require_local_association_authority(owned)?;
+        }
         Ok((session,_reserved))
     }
     fn collection_profile_operation(session:&NativeSession,profile:&str,name:&str,b:&mut Budget<'_>)->Result<String>{
