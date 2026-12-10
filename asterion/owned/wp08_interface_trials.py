@@ -160,6 +160,7 @@ def freeze_character_theme_trial(*, files, equipment, plates, voice, version_sys
         fail("Choose distinct complete Theme versions and actual system identities")
     steps, checks = [], []
     selected_equipment, selected_plates, selected_versions = [], [], []
+    equipment_plates = set()
     truth = {"plates": [], "voice": deepcopy(voice), "versions": []}
     for i, row in enumerate(equipment):
         if set(row) != {"object", "illustration", "mesh"}:
@@ -168,6 +169,7 @@ def freeze_character_theme_trial(*, files, equipment, plates, voice, version_sys
         if len(set(objects)) != 3:
             fail("An independent equipment asset cannot alias its visual representations")
         selected_equipment.extend(objects)
+        equipment_plates.add(row["illustration"])
         step = f"equipment-{i}"
         steps.append(req(step, "K01", pins, "derivativeSelect", object=row["object"]))
         checks.extend([exact(result(step, "/content/id"), row["object"]),
@@ -189,6 +191,9 @@ def freeze_character_theme_trial(*, files, equipment, plates, voice, version_sys
                        from_truth(result(step, "/content/palette"), f"/plates/{i}/palette")])
     if len(set(selected_plates)) != len(selected_plates):
         fail("Palette verification must address distinct actual plates")
+    missing = equipment_plates - set(selected_plates)
+    if missing:
+        fail("Each selected equipment card needs a palette witness for its actual linked plate", missing=sorted(missing))
     if not isinstance(voice, dict) or set(voice) != {"object", "attributionPath", "attribution", "resourcePointer"}:
         fail("The Character voice needs an actual independently attributed audio sample")
     voice_id = identity(voice["object"], "voice")

@@ -27,6 +27,25 @@ class NativeInterfaceAllocation(unittest.TestCase):
         files=self.files();files["E09"]=files["E08"]
         with self.assertRaises(OwnedFault): self.allocate(files)
 
+    def test_d29_palettes_must_belong_to_both_equipment_cards(self):
+        from asterion.owned.wp08_interface_trials import freeze_character_theme_trial
+        files = self.files()
+        equipment = [{"object": f"equipment-{i}", "illustration": f"equipment-plate-{i}", "mesh": f"mesh-{i}"} for i in range(2)]
+        plates = [{"object": row["illustration"], "nativePath": "/palette", "palette": ["#7f7961"]} for row in equipment]
+        voice = {"object": "voice", "attributionPath": "/content/attribution", "attribution": "owner-attested",
+                 "resourcePointer": "/content/sample"}
+        versions = [{"version": f"version-{i}", "system": f"system-{i}", "nativePath": "/dependency", "value": f"role-{i}"} for i in range(2)]
+        def allocate(plate_rows):
+            return freeze_character_theme_trial(files={p: files[p] for p in ("K01", "K03")}, equipment=equipment,
+                plates=plate_rows, voice=voice, version_systems=versions, export_policy={}, max_input_bytes=1<<20,
+                maximum_elements=1000, maximum_checks=100)
+        wrong = {**plates[1], "object": "unrelated-portrait"}
+        with self.assertRaisesRegex(OwnedFault, "actual linked plate"):
+            allocate([plates[0], wrong])
+        sealed = allocate([wrong, *plates])
+        self.assertEqual({row["object"] for row in sealed["protectedTruth"]["plates"]},
+                         {"unrelated-portrait", "equipment-plate-0", "equipment-plate-1"})
+
     def test_native_review_cannot_be_substituted_by_candidate_claim(self):
         descriptor=native_device_review_instrument(metric="D29/native-review",reviewer_namespace="e5ae8a98-6c8c-498d-ac7b-8cfb09eaf187",
             reviewer_keys=["a"*64],criterion="Actual contextual selection",export_policy={},max_input_bytes=1<<20,maximum_elements=64)
