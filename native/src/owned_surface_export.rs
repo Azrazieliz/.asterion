@@ -441,11 +441,12 @@ fn verify_native_solid_correspondence(mesh:&Mesh,expected:&Value,requirements:&V
     Ok(json!({"state":"exact-native-and-decoded-material-nesting-agree","original":readback,"reopened":decoded_solid}))
 }
 
-/// Evaluate the *real decoded* default corrective geometry in bind space.
+/// Evaluate the *real decoded* default corrective geometry, with the
+/// actual standard skin hierarchy when the active scene owns one.
 /// An admissible byte field is not evidence that the actual active surface is
-/// usable. This is intentionally not an articulation or arbitrary-weight gate.
+/// usable. This is intentionally not a motion or arbitrary-weight gate.
 fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],wanted:&Value,p:&Policy,
-    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    palette:&[SceneMatrix],skin:(&[Vec<usize>],&[Vec<f64>]),b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let targets=array(&part["morphTargets"])?;
         if targets.is_empty(){return Ok(Value::Null);}
@@ -461,6 +462,11 @@ fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],w
             return Ok(json!({"state":"no-active-default-position-correction","completePoseQualification":false}));
         }
         let source=array(&part["vertices"])?;
+        let (joint_indices,skin_weights)=skin;
+        let skinned=!joint_indices.is_empty();
+        if skinned&&(palette.is_empty()||joint_indices.len()!=source.len()||skin_weights.len()!=source.len()){
+            return Err("E_EXPORT: exact decoded default corrective pose and skin incidence".into());
+        }
         if active.iter().any(|(rows,_)|rows.len()!=source.len()){
             return Err("E_EXPORT: actual decoded corrective target position incidence".into());
         }
@@ -468,6 +474,7 @@ fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],w
             .ok_or("E_LIMIT: decoded default corrective surface workspace")?)?;
         let mut corrected=Vec::new();corrected.try_reserve_exact(source.len())?;
         let mut maximum=0f64;
+        let mut minimum=[f64::INFINITY;3];let mut farthest=[f64::NEG_INFINITY;3];
         for (i,p) in source.iter().enumerate(){
             b.charge(32,c)?;
             let rest=vector::<3>(p)?;
@@ -482,22 +489,46 @@ fn observe_default_morph_surface(component:&Value,part:&Value,indices:&[Value],w
             if xyz.iter().any(|v|!v.is_finite()){
                 return Err("E_EXPORT: default decoded corrective positions overflow the actual representation".into());
             }
-            let point=xyz.map(f64::from);
+            let mut point=xyz.map(f64::from);
+            let mut rest=rest;
+            if skinned{
+                let ids=&joint_indices[i];let weights=&skin_weights[i];
+                if ids.len()!=weights.len()||ids.is_empty(){return Err("E_EXPORT: exact actual corrective skin support".into());}
+                let mut transform=[[0.;4];4];let mut sum=0.;
+                for (&joint,&weight) in ids.iter().zip(weights){
+                    b.charge(96,c)?;
+                    let one=palette.get(joint).ok_or("E_EXPORT: actual corrective vertex references an absent joint")?;
+                    if !weight.is_finite()||weight<0.{return Err("E_EXPORT: invalid independently decoded corrective skin weight".into());}
+                    for col in 0..4{for row in 0..4{transform[col][row]+=one[col][row]*weight;}}
+                    sum+=weight;
+                }
+                if !sum.is_finite()||sum<=0.{return Err("E_EXPORT: unusable independently decoded corrective skin weights".into());}
+                for entry in transform.iter_mut().flatten(){*entry/=sum;}
+                point=scene_position(&transform,point)?;
+                rest=scene_position(&transform,rest)?;
+            }
             maximum=maximum.max(length(sub(rest,point)));
+            for k in 0..3{minimum[k]=minimum[k].min(point[k]);farthest[k]=farthest[k].max(point[k]);}
             corrected.push(point);
         }
         let projected=json!({"vertices":corrected,"uv":part["uv"],"material":part["material"]});
         let actual=collapsed(&projected,component,indices,vec![],vec![],b,c)?;
-        let mesh=admit(&actual,wanted,0,p,b,c)
-            .map_err(|why|format!("E_EXPORT: inadmissible actual/default corrective bind surface: {why}"))?;
+        let mesh=admit(&actual,wanted,0,p,b,c).map_err(|why|{
+            let scope=if skinned{"posed"}else{"bind"};
+            format!("E_EXPORT: inadmissible actual/default corrective {scope} surface: {why}")
+        })?;
         let topology=topology(&mesh,p,b,c)?;
         declared_topology(&mesh,&topology)?;
         let overlap=intersections(&mesh,p,b,c)?;
-        if overlap["complete"]!=true{return Err("E_EXPORT: actual default corrective bind surface intersects itself".into());}
-        Ok(json!({"state":"observed-actual-decoded-default-corrective-bind-surface",
-            "decodedActivePositionTargets":active.len(),"maximumDecodedBindDisplacementMetres":maximum,
+        if overlap["complete"]!=true{return Err("E_EXPORT: actual default corrective surface intersects itself".into());}
+        let mut report=json!({"state":if skinned{"observed-actual-decoded-default-skinned-corrective-surface"}
+            else{"observed-actual-decoded-default-corrective-bind-surface"},
+            "decodedActivePositionTargets":active.len(),"actualDecodedSkinPaletteUsed":skinned,
+            "actualDecodedBoundsMetres":[minimum,farthest],
             "actualTopology":topology_value(&topology),"selfIntersection":overlap,
-            "fullPosedOrArbitraryWeightQualification":false}))
+            "fullPosedOrArbitraryWeightQualification":false});
+        report[if skinned{"maximumDecodedWorldCorrectionMetres"}else{"maximumDecodedBindDisplacementMetres"}]=json!(maximum);
+        Ok(report)
     })
 }
 
@@ -561,6 +592,76 @@ fn scene_position(world:&SceneMatrix,point:Point)->Result<Point>{
         return Err("E_EXPORT: active decoded rest geometry exceeds the represented frame".into());
     }
     Ok(result)
+}
+
+fn decoded_default_skin_palette(decoded:&Value,count_:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<SceneMatrix>>{
+    b.with_live_scope(|b|{
+        let nodes=array(&decoded["nodes"])?;let skins=array(&decoded["skins"])?;
+        let skin=skins.first().filter(|_|skins.len()==1).ok_or("E_EXPORT: actual decoded corrective scene skin")?;
+        let ids=array(&skin["joints"])?;let inverse=array(&skin["inverseBindMatrices"])?;
+        if count_==0||ids.len()!=count_||inverse.len()!=count_{
+            return Err("E_EXPORT: actual decoded joint palette and inverse bind incidence".into());
+        }
+        b.reserve(bytes(nodes.len(),160)?.checked_add(bytes(count_,768)?)
+            .ok_or("E_LIMIT: decoded default skin hierarchy and matrix workspace")?)?;
+        let mut index=BTreeMap::new();
+        for (i,node) in ids.iter().enumerate(){
+            b.charge(24,c)?;
+            let id=count(node)?;
+            if id>=nodes.len()||index.insert(id,i).is_some(){
+                return Err("E_EXPORT: exact distinct decoded skin joint node identity".into());
+            }
+        }
+        let doc=&decoded["document"];
+        let scene=array(&doc["scenes"])?.get(count(&doc["scene"])?).ok_or("E_EXPORT: active default skin scene")?;
+        let mut roots=BTreeSet::new();
+        for root in array(&scene["nodes"])?{b.charge(16,c)?;roots.insert(count(root)?);}
+        let mut children=vec![Vec::<usize>::new();count_];let mut parents=vec![None;count_];
+        for (owner,node) in nodes.iter().enumerate(){
+            b.charge(24,c)?;
+            for child in array(&node["children"])?{
+                b.charge(32,c)?;
+                let Some(&j)=index.get(&count(child)?)else{continue;};
+                let parent=*index.get(&owner).ok_or("E_EXPORT: decoded corrective joint belongs to an unattested foreign hierarchy")?;
+                if parents[j].replace(parent).is_some(){
+                    return Err("E_EXPORT: actual decoded corrective joint has multiple parents".into());
+                }
+                children[parent].push(j);
+            }
+        }
+        let mut local=Vec::new();let mut binds=Vec::new();let mut ready=VecDeque::new();
+        local.try_reserve_exact(count_)?;binds.try_reserve_exact(count_)?;
+        for (i,node) in ids.iter().enumerate(){
+            b.charge(192,c)?;
+            let id=count(node)?;
+            if parents[i].is_none(){
+                if !roots.contains(&id){return Err("E_EXPORT: decoded corrective joint subtree is not in the active scene".into());}
+                ready.push_back(i);
+            }else if roots.contains(&id){return Err("E_EXPORT: relisted nonroot decoded corrective joint".into());}
+            let node=&nodes[id];
+            if node["matrixLayout"]!="column-major"{return Err("E_EXPORT: actual decoded corrective joint frame layout".into());}
+            local.push(scene_matrix(&node["matrix"])?);
+            let raw=array(&inverse[i])?;
+            if raw.len()!=16{return Err("E_EXPORT: actual binary inverse binds must have sixteen coefficients".into());}
+            let mut matrix=IDENTITY_SCENE;
+            for k in 0..16{matrix[k/4][k%4]=number(&raw[k])?;}
+            if [matrix[0][3],matrix[1][3],matrix[2][3],matrix[3][3]]!=[0.,0.,0.,1.]{
+                return Err("E_EXPORT: actual corrective skin inverse bind is not affine".into());
+            }
+            binds.push(matrix);
+        }
+        let mut world=vec![IDENTITY_SCENE;count_];let mut palette=vec![IDENTITY_SCENE;count_];
+        let mut visited=0usize;
+        while let Some(i)=ready.pop_front(){
+            b.charge(256,c)?;
+            world[i]=compose_scene_matrix(parents[i].map(|p|world[p]).unwrap_or(IDENTITY_SCENE),local[i])?;
+            palette[i]=compose_scene_matrix(world[i],binds[i])?;
+            visited+=1;
+            ready.extend(children[i].iter().copied());
+        }
+        if visited!=count_{return Err("E_EXPORT: decoded default skin contains an ungrounded or cyclic joint chain".into());}
+        Ok(palette)
+    })
 }
 
 fn qualified_component_frame(expected:&Value,node:&Value,wire:&Value,ordinary:bool,b:&mut Budget,c:&AtomicBool)->Result<SceneMatrix>{
@@ -981,6 +1082,23 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let instance_frames=active_scene_instances(decoded,components,joints.len(),b,c)?;
         let active_instances=instance_frames.worlds.len();
+        let mut needs_corrective_skin=false;
+        for (component,primitive) in components.iter().zip(&per_mesh){
+            b.charge(16,c)?;
+            if !component["joint_indices"].as_array().is_some_and(|v|!v.is_empty()){continue;}
+            if let Some((targets,weights))=primitive.first().and_then(|part|
+                part["morphTargets"].as_array().zip(part["morphWeights"].as_array())){
+                b.charge(bytes(targets.len(),16)?,c)?;
+                if targets.iter().zip(weights).any(|(target,weight)|!target["positions"].is_null()&&weight.as_f64().is_some_and(|v|v!=0.)){
+                    needs_corrective_skin=true;break;
+                }
+            }
+        }
+        let default_skin=if needs_corrective_skin{
+            let palette=decoded_default_skin_palette(decoded,joints.len(),b,c)?;
+            b.reserve(bytes(palette.capacity(),std::mem::size_of::<SceneMatrix>())?)?;
+            palette
+        }else{Vec::new()};
         let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
         b.reserve(bytes(components.len(),128)?)?;let mut scene_domains=Vec::with_capacity(components.len());
         for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
@@ -1051,20 +1169,18 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let actual_interior_track=crate::owned_surface_edit::interior_refinement::verify_active_component_program(expected,decoded,component,index,b,c)?;
             let interior=b.with_live_scope(|b|crate::owned_surface_edit::interior_refinement::observe(component,part,&si,&sw,Some((expected,decoded)),actual_interior_track.as_ref(),b,c))?;
             b.reserve(crate::native_program::value_bytes(&interior,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
-            let mut source=collapsed(part,component,&indices,si,sw,b,c)?;
             let matches=array(&requirements["components"])?.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();
             if matches.len()!=1{return Err("E_SCOPE: actual independent component topology target".into());}
             let mut wanted=(*matches[0]).clone();wanted["protectedVertices"]=json!([]);wanted["featureEdges"]=json!([]);wanted["faceLabels"]=component["faceLabels"].clone();wanted["uvMode"]=json!("preserve");
             let mut check=p.clone();check.vertices=p.output_vertices;check.solve_tolerance=check.solve_tolerance.max(weight_error*p.influences as f64);
+            let default_corrective=if morph_lanes!=0{
+                observe_default_morph_surface(component,part,&indices,&wanted,&check,&default_skin,(&si,&sw),b,c)?
+            }else{Value::Null};
+            b.reserve(crate::native_program::value_bytes(&default_corrective,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+            let mut source=collapsed(part,component,&indices,si,sw,b,c)?;
             let mesh=admit(&source,&wanted,joints.len(),&check,b,c)?;let topology=topology(&mesh,&check,b,c)?;
             let baseline=intersections(&mesh,&check,b,c)?;
             if baseline["complete"]!=true{return Err("E_EXPORT: independently decoded component self-intersects before editing".into());}
-            let default_corrective=if morph_lanes==0{Value::Null}
-            else if !expected_indices.is_empty(){
-                json!({"state":"skinned-default-requires-independent-posed-observation",
-                    "substitutedBindSpaceForPosedObservation":false})
-            }else{observe_default_morph_surface(component,part,&indices,&wanted,&check,b,c)?};
-            b.reserve(crate::native_program::value_bytes(&default_corrective,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let decoded_solid_boundary=solid_nesting::observe(&mesh,&topology,&wanted,check.pairs,b,c)?;
             let decoded_solid_boundary=verify_native_solid_correspondence(&mesh,component,&wanted,decoded_solid_boundary,&check,b,c)?;
             if active_instances>1{

@@ -886,6 +886,45 @@ mod developed_atlas_fixtures{
     }
 
     #[test]
+    fn actual_active_decoded_skin_correctives_measure_joint_hierarchy_and_reject_a_posed_collapse()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"frame":"metered","lengthUnit":"m","matrixConvention":"row-major","materials":[{"id":"surface","base_color":[1.,1.,1.,1.]}],
+            "joints":[{"id":"root","parent":null,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]},
+                      {"id":"hinge","parent":0,"translation":[0.25,0.5,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}],
+            "inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]],
+                                     [[1.,0.,0.,0.125],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]],
+            "components":[{"id":"corrective-skin","material":0,
+                "vertices":[[0.,0.,0.],[2.,0.,0.],[2.,1.,0.],[0.,1.,0.]],"triangles":[[0,1,2],[0,2,3]],
+                "weights":[[1.],[1.],[1.],[1.]],"joint_indices":[[0],[1],[1],[0]],
+                "morphTargets":[{"positions":vec![[0.,0.,0.25];4]}],"morphWeights":[0.375]}]});
+        let requirements=json!({"components":[{
+            "component":"corrective-skin","targetEdgeLength":1.,"connectedComponents":1,"boundaryLoops":1,"genusSum":0,
+            "protectedVertices":[],"featureEdges":[],"faceLabels":["shell","shell"],"uvMode":"recover"}]});
+        let policy=policy();
+        let prepared=super::super::prepare(&source,&requirements,&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let proof=super::super::verify_export(asset,&decoded,&requirements,&policy,&mut b,&cancel)?;
+        let measured=&proof["components"][0]["defaultCorrectiveBindSurface"];
+        assert_eq!(measured["state"],"observed-actual-decoded-default-skinned-corrective-surface");
+        assert_eq!(measured["actualDecodedSkinPaletteUsed"],true);
+        assert_eq!(measured["actualDecodedBoundsMetres"],json!([[0.,0.,0.09375],[2.375,1.5,0.09375]]));
+        assert_eq!(measured["maximumDecodedWorldCorrectionMetres"],json!(0.09375));
+        let mut collapsed=asset.clone();
+        collapsed["joints"][1]["translation"]=json!([-2.125,0.,0.]);
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":collapsed}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        // Both actual corrective coefficients and actual skin data here
+        // exactly match the producer. Only posed geometry exposes the
+        // collapsed cross section, not any malformed source accessor.
+        assert!(super::super::verify_export(&collapsed,&decoded,&requirements,&policy,&mut b,&cancel)
+            .unwrap_err().to_string().contains("inadmissible actual/default corrective posed surface"));
+        Ok(())
+    }
+
+    #[test]
     fn conformal_fallback_solves_actual_curved_faces_with_positive_uv()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<27);let mut policy=Policy::read(&policy())?;
         policy.stretch=1.3;policy.area_ratio=1.3;
