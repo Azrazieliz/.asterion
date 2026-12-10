@@ -5945,7 +5945,44 @@
             "sha256": "2accce26146f3950297724cbcbafdc70c7e043450b026236618903e25726a498",
             "downloadedAndVerified": true
           },
-          "scope": "Native compilation and fixed-grid pass. Original support proposal stereo regression passes; slanted-patch positive assertions succeed, but second independent strict-margin invocation exhausts reused budget. No new failing test name. Complete Python artifact not yet observed."
+          "scope": "Complete authorized regression executed; native compilation and fixed grid pass. Stereo support proposal passes; additional separate slanted-patch strict margin test exhausts reused budget. Native ordinary failure, two other failed Python call stages and empirical evidence absence remain. No closure.",
+          "fullArtifact": {
+            "id": 16418254905,
+            "sha256": "2f736c063997b5852ce7e470d8718305a6147a2b6614fe487845e18134f73f22",
+            "downloadedAndVerified": true
+          },
+          "syntheticKnowledge": {
+            "executed": 24,
+            "passed": 21,
+            "errors": 3,
+            "scope": "All three failed cases enter K04 style reconstruction and reject the missing owned per-system palette laws; not evidence of WP04 reconstruction failure or of K04 closure.",
+            "failedTests": [
+              "test_native_style_does_not_claim_underdetermined_or_confounded_parameters",
+              "test_native_style_recovers_actual_controlled_affine_parameters",
+              "test_work_partition_or_observation_scope_forgery_is_rejected"
+            ]
+          },
+          "nativeBackedPython": {
+            "junitRecords": 522,
+            "passedRecords": 424,
+            "failed": 98,
+            "errors": 0,
+            "skipped": 0,
+            "unacquiredEmpiricalCases": 96,
+            "otherFailedStages": 2,
+            "remainingStages": [
+              {
+                "test": "tests/test_knowledge_portable.py::PortableKnowledgeTests::test_native_bezier_stroke_retains_controls_and_emits_one_unambiguous_width_path",
+                "diagnostic": "E_RESOURCE_EXHAUSTED: symbolic allocation/copy work",
+                "scope": "K04 style stroke operation/shared execution resource accounting; unresolved"
+              },
+              {
+                "test": "tests/test_wp04_vector_motion_correspondence.py::VectorMotionCorrespondence::test_live_required_rotation_uses_real_source_and_receiver_anchors_before_sampling",
+                "diagnostic": "E_COMPONENT: native ABI error details unavailable within the admitted fault scope",
+                "scope": "K06/E04 direct vector Motion retarget; unresolved underlying cause"
+              }
+            ]
+          }
         }
       ],
       "integrationCandidate": {
@@ -5954,7 +5991,7 @@
         "sourceWorkPackage": "WP04",
         "scope": "Source candidate only; not a completed WP09 integration handoff.",
         "latestExecutedNativeHead": "36227f42425a5a33841b18e62712eda0c3b92be0",
-        "latestExecutedCompleteRegressionHead": "08164eba0d3491a3cedd8d0de5636ca565ee1315",
+        "latestExecutedCompleteRegressionHead": "36227f42425a5a33841b18e62712eda0c3b92be0",
         "interoperability": [
           "Do not promote this checkpoint as source-complete, validated WP04 or final WP09 integration. Preserve all legitimate concurrent ancestors. Pin the source commit separately from any later record-only commit.",
           "Preserve signed K01 identity, body/rig/material, independent equipment, observed originals, stable source and held-out evidence/selection IDs; compatible K06 clips supply exact source clocks, local frames and channels directly to E03/E04 with no recipient adaptation or training.",
@@ -6030,11 +6067,11 @@
       "executionScope": "WP04-only regression; no WP09 build, execution, training, acquisition or device activity.",
       "worker": "Control status succeeded; no existing matching checkout in checked C locations and Cargo/rustc unavailable in command environment; no D: access. Repository connector and existing GitHub Actions used.",
       "latestCompleteRegression": {
-        "run": 48574159643,
-        "head": "08164eba0d3491a3cedd8d0de5636ca565ee1315",
+        "run": 48575188564,
+        "head": "36227f42425a5a33841b18e62712eda0c3b92be0",
         "native": {
-          "passed": 1354,
-          "failed": 41,
+          "passed": 1355,
+          "failed": 40,
           "ignored": 0,
           "filtered": 0,
           "measured": 0
@@ -6072,15 +6109,15 @@
           ]
         },
         "artifact": {
-          "id": 16418898460,
-          "sha256": "229fd6fe55ee14653350e977b0a19e3ca0537ee4dcd319ad9e2ddbd2e09ae166",
+          "id": 16418254905,
+          "sha256": "2f736c063997b5852ce7e470d8718305a6147a2b6614fe487845e18134f73f22",
           "downloadedAndVerified": true
         }
       },
       "accumulatedRegression": {
         "run": 48577242398,
         "head": "54c0846d7f66a7e6731298c0bfc8277916f20e2b",
-        "state": "requested/in progress at observation; not a passing receipt",
+        "state": "Native compilation and independent fixed-grid stage passed; native execution in progress at observation. Not a complete regression or closure receipt.",
         "sourceHead": "d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892"
       }
     }
