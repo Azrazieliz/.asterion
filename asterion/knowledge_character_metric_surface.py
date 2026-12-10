@@ -2,7 +2,7 @@
 from copy import deepcopy
 from math import hypot
 
-from .knowledge_providers import (At, Both, C, Call, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R, Range, Require, T, V, Z,
+from .knowledge_providers import (At, Both, C, Call, Concat, Entries, Filter, G, I, L, Len, List, Map, Merge, Obj, Program, Q, R, Range, Require, T, V, Z,
     fail, finite, ordinary_contract)
 from .owned.geometry_poisson_native import poisson_policy
 from .owned.production_native import native_invocation, resource_functions, scoped_request
