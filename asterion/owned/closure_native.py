@@ -144,8 +144,10 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             require(compare("eq",get(var("fit"),"/contract"),get(var("retained"),"/publicContract")),
                 merge(get(var("fit"),"/program"),record(body=retained_body,retainedVocalBinding=get(var("retained"),"/bindingDigest"))),
                 "same-native-performance-meaning-for-retained-vocal-continuation"),get(var("fit"),"/program"))),var("program"))))
-    functions["closure.fit-resource"] = function(["name"],bind([
-        ("sample",get(at(call("closure.fit-resources"),var("name")),"/resource")),("bytes",get(var("sample"),"/bytes")),
+    functions["closure.fit-resource"] = function(["name"],
+        call("closure.actual-local-media",var("name"),get(at(call("closure.fit-resources"),var("name")),"/resource")))
+    functions["closure.actual-local-media"] = function(["name","sample"],bind([
+        ("bytes",get(var("sample"),"/bytes")),
         ("size",{"op":"bytes.length","bytes":var("bytes")}),("sha",{"op":"bytes.sha256","bytes":var("bytes")}),
         ("valid",require(and_(compare("gt",var("size"),const(0)),compare("eq",var("sha"),get(var("sample"),"/sha256"))),const(True),"actual-fitted-native-media-bytes")),
         ("digest",{"op":"chunk.digest","kind":const(6),"bytes":var("bytes")}),
@@ -292,8 +294,8 @@ def full_file_program(namespace, plan, operations):
         from ..knowledge_motion_variation import OPERATION as VARIATION_OPERATION,ROLE as VARIATION_ROLE
         from ..knowledge_motion_variation import contract as variation_contract,program as variation_program
         variation_drivers=get(var("proposal"),"/data/motion/drivers",{})
-        variation_rows=filter_(keys(variation_drivers),"driver_key",
-            kind_is(get(at(variation_drivers,var("driver_key")),"/variationBounds",None),"object"))
+        variation_rows=branch(kind_is(variation_drivers,"object"),filter_(keys(variation_drivers),"driver_key",
+            kind_is(get(at(variation_drivers,var("driver_key")),"/variationBounds",None),"object")),const([]))
         variation_mechanism=record(key=const(VARIATION_ROLE),kernel=const("native.program"),mode=const("deterministic"),
             program=const(variation_program({"nativeRef":"$profile"})),contract=const(variation_contract()))
         variation_conflicts=filter_(get(var("proposal"),"/mechanisms"),"mechanism",
@@ -308,6 +310,44 @@ def full_file_program(namespace, plan, operations):
                 {"op":"not","value":compare("in",const(VARIATION_OPERATION),keys(get(var("proposal"),"/operations")))}),
                 variation_update,"periodic Motion variation cannot replace an existing operation"),var("proposal")))])
 
+    can_generate_studies=derivative=="K06" and "motion_study" in plan["entries"]
+    study_rows=[]
+    if can_generate_studies:
+        from .motion_demonstration_native import functions as motion_study_functions
+        limits=plan["motion_study_limits"]
+        functions.update(motion_study_functions(namespace,operations[plan["entries"]["motion_study"]],limits))
+        requested=get(inputs,"/objective/nativeMotionDemonstrations",[])
+        s=var("study")
+        named=get(s,"/name")
+        own_motion=get(var("data"),"/motion",{})
+        storage_name=concat(const("motion-study/"),named)
+        custody=call("closure.actual-local-media",storage_name,call("closure.generate-motion-study",s,own_motion,var("fit_catalog")))
+        selected=var("generatedMotion")
+        record_ref=get(s,"/asset")
+        existing=get(own_motion,"/loopObjects",{})
+        declarations=object_(var("generatedMotion"),"study",named,record_ref)
+        assets=map_(selected,"study",record_ref)
+        present=compare("gt",length(selected),const(0))
+        motion_object=var("existingMotionObject")
+        linked=map_(filter_(selected,"study",compare("eq",get(s,"/driver"),get(motion_object,"/payload/id",None))),
+            "study",record_ref)
+        study_rows=[
+            ("nativeMotionStudies",require(and_(kind_is(requested,"array"),compare("le",length(requested),const(limits["maximumStudies"])),
+                all_(requested,"study",and_(kind_is(named,"string"),compare("gt",length(named),const(0)),
+                    {"op":"not","value":compare("in",named,keys(existing))})),
+                compare("eq",length({"op":"unique","value":map_(requested,"study",named)}),length(requested))),
+                requested,"exact distinct private authored study identities under the acquired display grant")),
+            ("generatedMotion",map_(var("nativeMotionStudies"),"study",merge(custody,record(
+                name=named,driver=get(s,"/driver"),asset=call("closure.fit-resource-id",storage_name,const("asset")))))),
+            ("content",branch(present,merge(var("content"),record(**{"motion.loops":concat(get(var("content"),"/motion.loops",[]),assets)})),var("content"))),
+            ("data",branch(present,merge(var("data"),record(motion=merge(own_motion,record(loopObjects=merge(existing,declarations))))),var("data"))),
+            ("objects",branch(present,concat(map_(var("objects"),"existingMotionObject",
+                branch(compare("eq",get(motion_object,"/type"),const("motion:periodic-field")),merge(motion_object,
+                    record(payload=merge(get(motion_object,"/payload"),record(demonstrations=concat(
+                        get(motion_object,"/payload/demonstrations",[]),linked))))),motion_object)),
+                flat(map_(selected,"study",get(s,"/records")))),var("objects"))),
+        ]
+    local_studies=var("generatedMotion") if can_generate_studies else const([])
     groups = ("objects", "assertions", "relations", "mechanisms")
     metric_element_key=lambda item, suffix: concat(get(item,"/key"),const(suffix))
     metric_element_ref=lambda item, suffix: record(nativeRef=metric_element_key(item,suffix))
@@ -636,6 +676,7 @@ def full_file_program(namespace, plan, operations):
         ("data", merge(var("data"),record(constructionIdentityMap=var("ids")),
             branch(compare("eq",get(inputs,"/objective/collectionSource",None),const(None)),const({}),
                 record(collectionSource=get(inputs,"/objective/collectionSource"))))),
+        *study_rows,
         ("profile_record", record(id=var("profile_id"), kind=const("Object"), type=const("asterion:profile"), payload=record(content=var("content"), data=var("data"), operations=var("operations")))),
         ("objects", concat(var("objects"), array(var("profile_record")))),
         ("mechanism_rows", map_(var("mechanisms"), "item", get(var("item"), "/mechanism"))),
@@ -705,10 +746,12 @@ def full_file_program(namespace, plan, operations):
     ]
     constructed = record(portableClosure=const(True), namespace=var("target_namespace"), derivative=const(derivative), records=var("records"), content=var("content"), data=var("data"),
         operations=var("operations"), profile_id=var("profile_id"), identities=var("ids"), exports=var("exports"),
-        chunks=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),map_(var("fit_resources"),"item",get(var("item"),"/chunk"))),
+        chunks=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),map_(var("fit_resources"),"item",get(var("item"),"/chunk")),
+            map_(local_studies,"study",get(var("study"),"/chunk"))),
         ownedRoots=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/ownedRoot")),
             flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk")))),
-            map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot")),get(var("retained_voice"),"/closureRoots",[])),
+            map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot")),get(var("retained_voice"),"/closureRoots",[]),
+            map_(local_studies,"study",get(var("study"),"/ownedRoot"))),
         assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
         discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
             retainedVocalKnowledge=var("retained_voice"),

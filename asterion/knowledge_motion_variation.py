@@ -21,6 +21,11 @@ def validate_variation(bounds):
     return bounds
 
 
+def phase_functions():
+    full=motion_program_functions()
+    return {name:full[name] for name in ("motion.gcd","motion.period","motion.field-by-phase","motion.field-rational")}
+
+
 def program(profile):
     d,b,scale=(V(v) for v in ("driver","bounds","scale"))
     harmonic=Q("eq",G(d,"/basis"),C("harmonic"))
@@ -72,4 +77,4 @@ def program(profile):
             R(driver=I("/driver"),scale=scale,period=Call("motion.period",G(d,"/period")),samples=samples,
                 source=R(namespace=G(page,"/namespace"),revision=G(page,"/revision"),object=C(profile)),receiverModified=C(False)),
             "ordered exact source variation clock")),
-        motion_program_functions())
+        phase_functions())

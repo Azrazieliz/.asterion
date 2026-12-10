@@ -33,7 +33,11 @@ fn compressed_rows(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{
 fn png_header(width:usize,height:usize)->Result<Vec<u8>>{if width==0||height==0{return Err("E_TYPE: positive image extent".into());}let mut h=Vec::new();h.extend_from_slice(&u32::try_from(width)?.to_be_bytes());h.extend_from_slice(&u32::try_from(height)?.to_be_bytes());h.extend_from_slice(&[8,6,0,0,0]);Ok(h)}
 pub(crate) fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
 
+#[path="owned_motion_study.rs"]mod motion_study;
 fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<u8>>,usize,usize)>{
+    if program["layout"]=="independently-registered-planar-rotation-study"{
+        return motion_study::raster(program,value,b,c);
+    }
     if program["layout"]=="RGBA8"{
         let(width,height)=(integer(value,"width")?,integer(value,"height")?);
         let frames=value["frames"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: actual RGBA byte frames")?;
@@ -1561,6 +1565,9 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     u32::try_from(plays)?,b,c)?);
             }
             b.release(u64::try_from(byte_extent(&[frames.len(),w,h,4])?)?);
+            if program["layout"]=="independently-registered-planar-rotation-study"{
+                b.release(u64::try_from(frames.len())?.checked_mul(48).ok_or("E_LIMIT: generated study frame owner retirement")?);
+            }
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
         "wav"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{wav(program,input,b,c)?},"audio/wav"),
         "flac"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{flac(program,input,b,c)?},"audio/flac"),

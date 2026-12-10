@@ -2350,6 +2350,16 @@ class ExecutableNativeConstructor:
                         "entries":{"construction":name},"mode":"deterministic",
                         "contract":contract("construct/"+derivative,["evidence","objective","seed"],["nativeCandidate","derivative","evidence","state","sourceRevision","canonicalWrite","acquisitionPerformed"])})
                 from .closure_native import DERIVATIVES, file_candidate_schema
+                motion_study_profile=assets["knowledge_reconstruction"]["K06"]
+                motion_study_limits={
+                    "maximumStudyFrames":motion_study_profile["maximumObservations"],
+                    "maximumStudyPixels":motion_study_profile["maximumPixelsPerObservation"],
+                    "maximumStudyEncodedBytes":motion_study_profile["maximumNativeSourceBytes"],
+                    "maximumStudies":motion_study_profile["maximumSources"],
+                }
+                motion_study=codec(prefix+"owned-original-motion-study","apng",
+                    layout="independently-registered-planar-rotation-study",plays=0,
+                    **{label:bound for label,bound in motion_study_limits.items() if label!="maximumStudies"})
                 for derivative in DERIVATIVES:
                     architecture_name = prefix + derivative + "-architecture-proposal"
                     decoder(architecture_name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
@@ -2363,7 +2373,9 @@ class ExecutableNativeConstructor:
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     operation = "construct/file/" + derivative + "/" + label
                     plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
-                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{}},
+                        "entries":{"construction":name,**({"motion_study":motion_study} if derivative=="K06" else {})},
+                        **({"motion_study_limits":motion_study_limits} if derivative=="K06" else {}),
+                        "mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{}},
                         "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
                         "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"],
                             ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"))})
