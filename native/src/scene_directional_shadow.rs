@@ -76,6 +76,9 @@ impl Policy{
         let dielectric_slabs=v.get("allowDielectricSlabTransmission").map(|v|v.as_bool()
             .ok_or("E_TYPE: explicit native parallel dielectric slab transport")).transpose()?.unwrap_or(false);
         let volume=v.get("volumeAbsorption").map(volume_absorption::Policy::read).transpose()?;
+        if volume.and_then(volume_absorption::Policy::multiple).is_some_and(|p|p.orders as u64>maximum_rays){
+            return Err("E_LIMIT: physical scattering orders must fit the actual signed ray allowance".into());
+        }
         let camera_background_absorption=v.get("attenuateCameraBackground").map(|x|x.as_bool()
             .ok_or("E_TYPE: explicit native camera background absorption grant")).transpose()?.unwrap_or(false);
         if camera_background_absorption&&volume.is_none(){
@@ -121,8 +124,9 @@ impl Policy{
         "spatiallyAffineSecondaryLightAbsorptionAdmitted":self.volume.is_some_and(volume_absorption::Policy::includes_affine),
         "nativePrimaryCameraSurfaceVolumeAbsorption":self.volume.is_some(),
         "nativeSingleScatteringSamplesPerChord":self.volume.map_or(0,volume_absorption::Policy::scatter_samples),
-        "nativeParticipatingScope":self.volume.is_some_and(|p|p.scatter_samples()!=0)
-            .then_some("bounded single scattering with Henyey-Greenstein phase; actual posed media, emitter visibility and camera throughput on surfaces and opaque background; no multiple scattering"),
+        "nativeParticipatingScope":self.volume.filter(|p|p.scatter_samples()!=0).map(|p|if p.multiple().is_some(){
+            "finite higher-order Henyey-Greenstein paths through actual posed media and surfaces; no unrestricted global illumination or infinite tail"
+        }else{"single scattering with Henyey-Greenstein phase, actual posed media, emitter visibility and camera throughput"}),
         "nativeCameraBackgroundVolumeAbsorption":self.camera_background_absorption,
         "unrestrictedGlobalIllumination":false})}
     pub(super) fn has_environment(self)->bool{self.environment.is_some()}
@@ -222,30 +226,63 @@ fn bind_transmission_mates(instance:&super::Instance,asset:&Asset,faces:&mut [Fa
 struct SurfaceBounce{face:u32,point:[f64;3],normal:V3,throughput:V3,mirror:bool}
 #[derive(Clone,Copy)]
 pub(super) struct Observation{triangles:usize,rays:u64,hits:u64,emitters:u64,reflections:u64,background_rays:u64,depth:usize,mirror_depth:usize,slab_crossings:u64,scatter_nodes:u64,
+    higher_scatter_rays:u64,higher_scatter_nodes:u64,max_scatter_order:usize,max_higher_scatter_radiance:f64,
     work:u64,peak_bytes:u64}
 impl Observation{
     pub(super) fn value(self)->Value{json!({"posedTriangles":self.triangles,"tracedRays":self.rays,
         "actualRayTriangleHits":self.hits,"emissiveHitEvents":self.emitters,"reflectedHitEvents":self.reflections,
         "actualCameraBackgroundRays":self.background_rays,"actualParallelDielectricSlabCrossings":self.slab_crossings,
         "evaluatedNativeSingleScatterSites":self.scatter_nodes,
+        "evaluatedNativeInterVolumeRays":self.higher_scatter_rays,"evaluatedNativeHigherScatterSites":self.higher_scatter_nodes,
+        "maximumActualScatteringOrder":self.max_scatter_order,"maximumHigherOrderSceneLinearRadiance":self.max_higher_scatter_radiance,
         "maximumActualDiffuseBounceDepth":self.depth,"maximumActualMirrorBounceDepth":self.mirror_depth,
         "observedRayKernelWork":self.work,"rayKernelPeakBytes":self.peak_bytes,
         "scope":"actual native sampled transport counts, not an artistic or external-viewer verdict"})}
 }
 pub(super) struct Shadow{faces:Vec<Face>,tree:Bvh,meter:Budget,policy:Policy,rays:u64,hits:u64,emitters:u64,reflections:u64,background_rays:u64,
     local_environment:Vec<[f64;3]>,local_reflection:Vec<[f64;3]>,reflection_lamps:Vec<(V3,V3)>,depth:usize,mirror_depth:usize,
-    volumes:Option<volume_absorption::Volumes>,surface_eligible:Option<Vec<bool>>,slabs:Option<Slabs>,slab_crossings:u64,scatter_nodes:u64}
+    volumes:Option<volume_absorption::Volumes>,surface_eligible:Option<Vec<bool>>,slabs:Option<Slabs>,slab_crossings:u64,scatter_nodes:u64,
+    secondary_surface:bool,higher_scatter_rays:u64,higher_scatter_nodes:u64,max_scatter_order:usize,max_higher_scatter_radiance:f64}
+#[derive(Clone,Copy)]
+struct ScatterNode{point:[f64;3],outgoing:[f64;3],anisotropy:f64,weight:[f64;3],order:usize,next:usize}
+enum ScatterFrame{
+    Node(ScatterNode),
+    Leg{ray:Ray,axis:V3,path:volume_absorption::Path,throughput:[f64;3],order:usize,
+        remaining:ScatterMass,chord:usize,sample:usize},
+}
+/// For every chord, event weights cannot exceed actual extinction loss.
+/// This catches unresolved overlapping boundary quadrature rather than
+/// introducing a gain factor or silently rescaling independent scatter.
+struct ScatterMass{loss:[f64;3],used:[f64;3],samples:u64}
+impl ScatterMass{
+    fn new(loss:[f64;3])->Self{Self{loss,used:[0.;3],samples:0}}
+    fn consume(&mut self,weight:[f64;3])->Result<()>{
+        self.samples=self.samples.checked_add(1).ok_or("E_LIMIT: native volume event integration samples")?;
+        for (used,(loss,weight)) in self.used.iter_mut().zip(self.loss.into_iter().zip(weight)){
+            *used+=weight;
+            let rounding=128.*f64::EPSILON*(self.samples as f64+1.);
+            if !used.is_finite()||weight<0.||*used>loss+rounding{
+                return Err("E_UNIDENTIFIED: actual scattering chord quadrature exceeds passive extinction loss; refine the signed integration grant".into());
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Clone,Copy)]
 struct BounceFrame{surface:SurfaceBounce,throughput:[f64;3],next:usize,depth:usize,lit:bool}
 
-fn push_bounce(stack:&mut Vec<BounceFrame>,frame:BounceFrame,limit:usize,meter:&mut Budget)->Result<()>{
+fn push_bounce<T>(stack:&mut Vec<T>,frame:T,limit:usize,meter:&mut Budget)->Result<()>{
     if stack.len()==stack.capacity(){
         let target=stack.capacity().saturating_mul(2).max(1).min(limit);
         let additional=target.checked_sub(stack.len()).filter(|v|*v>0).ok_or("E_LIMIT: actual diffuse path stack depth")?;
-        let unit=u64::try_from(std::mem::size_of::<BounceFrame>())?;
-        meter.reserve(u64::try_from(additional)?.checked_mul(unit).ok_or("E_LIMIT: actual diffuse path stack memory")?)?;
-        stack.try_reserve_exact(additional)?;
-        meter.reserve(u64::try_from(stack.capacity().saturating_sub(target))?.checked_mul(unit).ok_or("E_LIMIT: actual diffuse path extra capacity")?)?;
+        let unit=u64::try_from(std::mem::size_of::<T>())?;
+        meter.reserve(u64::try_from(additional)?.checked_mul(unit).ok_or("E_LIMIT: actual native path stack memory")?)?;
+        let old=u64::try_from(stack.capacity())?.checked_mul(unit).ok_or("E_LIMIT: concurrent native path stack growth")?;
+        meter.reserve(old)?;
+        let grown=stack.try_reserve_exact(additional);
+        meter.release(old);
+        grown?;
+        meter.reserve(u64::try_from(stack.capacity().saturating_sub(target))?.checked_mul(unit).ok_or("E_LIMIT: actual native path extra capacity")?)?;
     }
     stack.push(frame);Ok(())
 }
@@ -421,11 +458,16 @@ impl Shadow{
         })();
         *work=work.checked_add(meter.work).filter(|n|*n<=limit).ok_or("E_LIMIT: consumed directional shadow preparation work")?;
         let(faces,tree,local_environment,local_reflection,reflection_lamps,volumes,surface_eligible,slabs)=prepared?;
-        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,background_rays:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes,surface_eligible,slabs,slab_crossings:0,scatter_nodes:0})
+        let secondary_surface=surface_eligible.as_ref().is_some_and(|v|v.iter().any(|e|*e));
+        Ok(Self{faces,tree,meter,policy,rays:0,hits:0,emitters:0,reflections:0,background_rays:0,local_environment,local_reflection,reflection_lamps,depth:0,mirror_depth:0,volumes,surface_eligible,slabs,slab_crossings:0,scatter_nodes:0,
+            secondary_surface,higher_scatter_rays:0,higher_scatter_nodes:0,max_scatter_order:0,max_higher_scatter_radiance:0.})
     }
     pub(super) fn observation(&self)->Observation{
         Observation{triangles:self.faces.len(),rays:self.rays,hits:self.hits,emitters:self.emitters,reflections:self.reflections,background_rays:self.background_rays,depth:self.depth,mirror_depth:self.mirror_depth,
-            slab_crossings:self.slab_crossings,scatter_nodes:self.scatter_nodes,work:self.meter.work,peak_bytes:self.meter.peak_bytes}
+            slab_crossings:self.slab_crossings,scatter_nodes:self.scatter_nodes,
+            higher_scatter_rays:self.higher_scatter_rays,higher_scatter_nodes:self.higher_scatter_nodes,
+            max_scatter_order:self.max_scatter_order,max_higher_scatter_radiance:self.max_higher_scatter_radiance,
+            work:self.meter.work,peak_bytes:self.meter.peak_bytes}
     }
     pub(super) fn camera_transmission(&mut self,point:V3,direction:[f64;3],parameter:f64,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
@@ -502,12 +544,13 @@ impl Shadow{
             .ok_or("E_RESOURCE_EXHAUSTED: actual native camera scattering work")?;
         result
     }
-    /// Integrate first-order source radiance along the actual forward camera
-    /// path. Surface and light transport use the same signed extinction,
-    /// ray allowance, native poses and closed-shell crossing policy.
+    /// Integrate admitted orders of source radiance along the actual forward
+    /// camera path. Surface and light transport use the same signed
+    /// extinction, ray allowance, native poses and closed-shell crossings.
     pub(super) fn camera_participating(&mut self,asset:&Asset,lighting:&NativeLighting,origin:[f64;3],direction:[f64;3],maximum:f64,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3])>{
         let samples=self.policy.volume.map_or(0,volume_absorption::Policy::scatter_samples);
+        let multiple=self.policy.volume.and_then(volume_absorption::Policy::multiple);
         if samples==0||!self.has_camera_scattering(){
             return Err("E_INVARIANT: actual native participating material camera path".into());
         }
@@ -528,7 +571,12 @@ impl Shadow{
             let direct=self.camera_work(work,limit,|shadow|path.at(Some([maximum;2]),&mut shadow.meter,c))?;
             let slab=self.camera_transmission_world(origin,direction,maximum,false,work,limit,c)?;
             let transmittance=std::array::from_fn(|k|direct[k]*slab[k]);
+            let mut event_mass=if multiple.is_some(){
+                Some(ScatterMass::new(self.camera_work(work,limit,|shadow|
+                    path.event_probability(Some(maximum),&mut shadow.meter,c))?))
+            }else{None};
             let mut result=[0.;3];
+            let mut indirect=[0.;3];
             for chord in 0..path.segment_count(){
                 for index in 0..samples{
                     let Some(site)=self.camera_work(work,limit,|shadow|
@@ -538,14 +586,105 @@ impl Shadow{
                     let slab=if self.slabs.is_some()&&site.parameter>0.{
                         self.camera_transmission_world(origin,direction,site.parameter,false,work,limit,c)?
                     }else{[1.;3]};
+                    let geometric=std::array::from_fn(|k|site.weighted_scattering[k]*site.view_transmission[k]);
+                    if let Some(mass)=&mut event_mass{mass.consume(geometric)?;}
+                    let weight=std::array::from_fn(|k|geometric[k]*f64::from(slab[k]));
+                    if weight==[0.;3]{continue;}
+                    self.max_scatter_order=self.max_scatter_order.max(1);
                     let in_scatter=self.scattering_illumination(asset,lighting,site.point,outgoing,site.anisotropy,work,limit,c)?;
-                    for k in 0..3{
-                        result[k]+=in_scatter[k]*site.weighted_scattering[k]*site.view_transmission[k]*f64::from(slab[k]);
+                    for k in 0..3{result[k]+=in_scatter[k]*weight[k];}
+                    if let Some(policy)=multiple{
+                        let higher=self.scattering_higher_orders(asset,lighting,policy,
+                            ScatterNode{point:site.point,outgoing,anisotropy:site.anisotropy,weight,order:1,next:0},work,limit,c)?;
+                        for k in 0..3{indirect[k]+=higher[k];}
                     }
                 }
             }
+            let higher=indirect.into_iter().fold(0f64,f64::max);
+            for k in 0..3{result[k]+=indirect[k];}
             if result.iter().any(|v|!v.is_finite()||*v<0.){return Err("E_NUMERIC: finite passive native camera in-scatter radiance".into());}
+            self.max_higher_scatter_radiance=self.max_higher_scatter_radiance.max(higher);
             Ok((transmittance,result))
+        })();
+        self.meter.release(self.meter.live_bytes.saturating_sub(baseline));
+        result
+    }
+    /// Trace successive physical scattering interactions in actual metric
+    /// media. Each node elects HG-distributed directions. Each next chord
+    /// owns density, wavelength-wise extinction, surfaces and its own
+    /// independently metered emitter segment. Only the certified finite
+    /// scattering orders are summed, never a repeated screen-space glow.
+    fn scattering_higher_orders(&mut self,asset:&Asset,lighting:&NativeLighting,policy:volume_absorption::MultipleScattering,
+        first:ScatterNode,work:&mut u64,limit:u64,c:&AtomicBool)->Result<[f64;3]>{
+        let cap=policy.orders.checked_mul(2).and_then(|v|v.checked_add(1))
+            .ok_or("E_LIMIT: explicit higher scattering depth-first continuation")?;
+        let baseline=self.meter.live_bytes;
+        let result=(||->Result<_>{
+            let mut stack=Vec::new();
+            push_bounce(&mut stack,ScatterFrame::Node(first),cap,&mut self.meter)?;
+            let mut result=[0.;3];
+            while let Some(next)=stack.last_mut(){
+                self.camera_work(work,limit,|shadow|shadow.meter.charge(96,c))?;
+                match next{
+                    ScatterFrame::Node(node)=>{
+                        if node.next==policy.directions{stack.pop();continue;}
+                        let incoming=*node;
+                        node.next+=1;
+                        let axis=phase_direction(incoming.outgoing.map(|v|-v),incoming.anisotropy,incoming.next,policy.directions);
+                        let ray=Ray{origin:incoming.point,direction:axis.map(f64::from)};
+                        let (path,remaining)=self.camera_work(work,limit,|shadow|{
+                            shadow.meter.charge(384,c)?;
+                            shadow.rays=shadow.rays.checked_add(1).filter(|v|*v<=shadow.policy.maximum_rays)
+                                .ok_or("E_RESOURCE_EXHAUSTED: signed actual inter-volume rays")?;
+                            shadow.higher_scatter_rays=shadow.higher_scatter_rays.checked_add(1)
+                                .ok_or("E_LIMIT: actual retained inter-volume ray receipts")?;
+                            let path=shadow.volumes.as_ref().ok_or("E_INVARIANT: actual native multiple scattering scene volumes")?
+                                .trace(ray,&mut shadow.meter,c)?;
+                            let events=path.event_probability(None,&mut shadow.meter,c)?;
+                            Ok((path,ScatterMass::new(events)))
+                        })?;
+                        let order=incoming.order.checked_add(1).ok_or("E_LIMIT: actual native scattering order")?;
+                        let throughput=incoming.weight.map(|v|v/policy.directions as f64);
+                        push_bounce(&mut stack,ScatterFrame::Leg{ray,axis,path,throughput,order,remaining,chord:0,sample:0},cap,&mut self.meter)?;
+                    },
+                    ScatterFrame::Leg{ray,axis,path,throughput,order,remaining,chord,sample}=>{
+                        if *chord==path.segment_count(){
+                            let bytes=path.retained_bytes()?;
+                            stack.pop();
+                            self.meter.release(bytes);
+                            continue;
+                        }
+                        let i=*sample;
+                        let lane=*chord;
+                        *sample+=1;
+                        if *sample==policy.chord_samples{*sample=0;*chord+=1;}
+                        let Some(site)=self.camera_work(work,limit,|shadow|path.scatter_site(lane,i,policy.chord_samples,f64::INFINITY,&mut shadow.meter,c))?
+                            else{*sample=0;*chord=lane+1;continue;};
+                        let geometric=std::array::from_fn(|k|site.weighted_scattering[k]*site.view_transmission[k]);
+                        remaining.consume(geometric)?;
+                        let filtering=if self.secondary_surface{
+                            self.transport_segment_impl(asset,None,ray.origin,*axis,false,false,false,Some(site.parameter),false,work,limit,c)?.0
+                        }else{[1.;3]};
+                        let weight=std::array::from_fn(|k|throughput[k]*geometric[k]*f64::from(filtering[k]));
+                        if weight==[0.;3]{continue;}
+                        let length=ray.direction[0].hypot(ray.direction[1]).hypot(ray.direction[2]);
+                        if !length.is_finite()||length==0.{return Err("E_NUMERIC: actual finite inter-volume path direction".into());}
+                        let outgoing=ray.direction.map(|v|-v/length);
+                        let order=*order;
+                        self.higher_scatter_nodes=self.higher_scatter_nodes.checked_add(1)
+                            .ok_or("E_LIMIT: retained higher-order scattering interactions")?;
+                        self.max_scatter_order=self.max_scatter_order.max(order);
+                        let source=self.scattering_illumination(asset,lighting,site.point,outgoing,site.anisotropy,work,limit,c)?;
+                        for k in 0..3{result[k]+=source[k]*weight[k];}
+                        if order<policy.orders{
+                            push_bounce(&mut stack,ScatterFrame::Node(ScatterNode{point:site.point,outgoing,
+                                anisotropy:site.anisotropy,weight,order,next:0}),cap,&mut self.meter)?;
+                        }
+                    },
+                }
+            }
+            if result.iter().any(|v|!v.is_finite()||*v<0.){return Err("E_NUMERIC: finite passive summed higher scattering source radiance".into());}
+            Ok(result)
         })();
         self.meter.release(self.meter.live_bytes.saturating_sub(baseline));
         result
@@ -939,6 +1078,11 @@ impl Shadow{
     fn transport_segment(&mut self,asset:&Asset,receiver:Option<usize>,origin:[f64;3],direction:V3,
         emissive:bool,reflection:bool,mirror:bool,distance:Option<f64>,work:&mut u64,limit:u64,c:&AtomicBool)
         ->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
+        self.transport_segment_impl(asset,receiver,origin,direction,emissive,reflection,mirror,distance,true,work,limit,c)
+    }
+    fn transport_segment_impl(&mut self,asset:&Asset,receiver:Option<usize>,origin:[f64;3],direction:V3,
+        emissive:bool,reflection:bool,mirror:bool,distance:Option<f64>,include_volumes:bool,work:&mut u64,limit:u64,c:&AtomicBool)
+        ->Result<(V3,[f64;3],Option<SurfaceBounce>)>{
         let direction=direction.map(f64::from);
         let interval=Interval::open(if receiver.is_some(){self.policy.bias}else{0.},distance.unwrap_or(f64::INFINITY));
         let before=self.meter.work;
@@ -949,7 +1093,7 @@ impl Shadow{
             self.meter.charge(32,c)?;
             self.rays=self.rays.checked_add(1).filter(|n|*n<=self.policy.maximum_rays)
                 .ok_or("E_RESOURCE_EXHAUSTED: actual native directional shadow ray count")?;
-            let path=if let Some(volumes)=&self.volumes{
+            let path=if let Some(volumes)=self.volumes.as_ref().filter(|_|include_volumes){
                 Some(volumes.trace(Ray{origin,direction},&mut self.meter,c)?)
             }else{None};
             let mut excluded=[usize::MAX;65];let mut used=usize::from(receiver.is_some());
@@ -1125,6 +1269,83 @@ mod future_directional_shadow_source{
         view_json["lighting"]["directionalShadow"]["volumeAbsorption"].as_object_mut().unwrap()
             .remove("singleScatteringSamplesPerChord");
         assert!(scene.render(1,1,&NativeView::from_value(&view_json).unwrap(),&budget,&c).is_err());
+    }
+    #[test]
+    fn higher_scattering_observes_distinct_posed_interactions_and_independent_box_integral(){
+        let c=AtomicBool::new(false);
+        let budget=RenderBudget::default();
+        let geometry=json!({"components":[{
+            "id":"optically-thick-test-volume","material":0,
+            "vertices":[[-1.,-1.,1.],[1.,-1.,1.],[1.,1.,1.],[-1.,1.,1.],
+                [-1.,-1.,3.],[1.,-1.,3.],[1.,1.,3.],[-1.,1.,3.]],
+            "triangles":[[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],
+                [2,3,7],[2,7,6],[3,0,4],[3,4,7]]}],
+            "materials":[{"base_color":[1.,1.,1.,0.],"nativeVolumeAbsorption":{
+                "schema":"asterion.native-homogeneous-participating-medium/1","inverseMetresLinearRGB":[0.1,0.2,0.],
+                "scatteringInverseMetresLinearRGB":[0.55,0.,0.],"phaseAnisotropy":0.}}]});
+        let mut setup=json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+            "directional":[{"direction":[1.,0.,0.],"radiance":[1.,1.,1.]}],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":50000,
+                "maximumIntersectionsPerRay":16,"surfaceBiasMetres":0.,"volumeAbsorption":{
+                    "schema":"asterion.native-posed-homogeneous-absorption/1","maximumIndependentShellPairs":256,
+                    "maximumCrossingsPerRay":16,"maximumPathLengthUncertaintyMetres":1e-8,"singleScatteringSamplesPerChord":16}}}});
+        let scene=NativeAsset::from_mesh(&geometry,Value::Null,&budget,&c).unwrap();
+        let camera=|view:&NativeView,shadow:&mut Shadow,work:&mut u64|
+            shadow.camera_participating(&scene.asset,&view.lighting,[0.25,0.125,0.],[0.,0.,1.],4.,work,1<<35,&c);
+        let open=|view:&NativeView,work:&mut u64|
+            Shadow::new(&scene.asset,view,view.directional_shadow.unwrap(),1<<27,work,1<<35,&c).unwrap();
+        let single=NativeView::from_value(&setup).unwrap();
+        let mut work=0;
+        let mut one=open(&single,&mut work);
+        let (first_pass,first)=camera(&single,&mut one,&mut work).unwrap();
+        assert_eq!(one.observation().value()["maximumActualScatteringOrder"],1);
+        setup["lighting"]["directionalShadow"]["volumeAbsorption"]["multipleScattering"]=json!({
+            "schema":"asterion.native-bounded-volume-scattering-orders/1",
+            "maximumScatteringOrders":2,"directionsPerInteraction":8,"samplesPerInterVolumeChord":12});
+        let double=NativeView::from_value(&setup).unwrap();
+        let mut work=0;
+        let mut two=open(&double,&mut work);
+        let (same_pass,both)=camera(&double,&mut two,&mut work).unwrap();
+        assert_eq!(first_pass,same_pass);
+        assert!(both[0]>first[0]&&both[1]==0.&&both[2]==0.);
+        let measured=two.observation().value();
+        assert_eq!(measured["maximumActualScatteringOrder"],2);
+        assert_eq!(measured["evaluatedNativeInterVolumeRays"],128);
+        assert_eq!(measured["evaluatedNativeHigherScatterSites"],1536);
+        let extinction=0.65f64;let scatter=0.55;
+        let direct=libm::exp(-0.75*extinction)/(4.*std::f64::consts::PI);
+        // Independent box slab intersection, analytic integration of the
+        // secondary chord integrand, and a denser quadrature for camera z.
+        // No native BVH, path or source-radiance computation forms this.
+        let mut reference=0.;
+        let partitions=512;
+        for i in 0..partitions{
+            let z=1.+2.*(i as f64+0.5)/partitions as f64;
+            let position=[0.25,0.125,z];
+            let mut angular=0.;
+            for lane in 0..8{
+                let cosine=-1.+(lane as f64+0.5)/4.;
+                let radius=(1.-cosine*cosine).sqrt();
+                let azimuth=lane as f64*2.399_963_229_728_653;
+                let ray=[-radius*azimuth.sin(),radius*azimuth.cos(),cosine];
+                let lo=[-1.,-1.,1.];let hi=[1.,1.,3.];
+                let extent=(0..3).filter(|k|ray[*k]!=0.).map(|k|
+                    ((if ray[k]>0.{hi[k]}else{lo[k]})-position[k])/ray[k]).fold(f64::INFINITY,f64::min);
+                let rate=extinction*(1.-ray[0]);
+                angular+=direct*scatter*-libm::expm1(-rate*extent)/(rate*8.);
+            }
+            reference+=angular*scatter*libm::exp(-extinction*(z-1.))*2./partitions as f64;
+        }
+        let observed=both[0]-first[0];
+        assert!((observed-reference).abs()<2e-4);
+        assert!((measured["maximumHigherOrderSceneLinearRadiance"].as_f64().unwrap()-observed).abs()<1e-12);
+        // A signed ray grant cannot quietly fall back to a lone order.
+        setup["lighting"]["directionalShadow"]["maximumRays"]=json!(64);
+        let insufficient=NativeView::from_value(&setup).unwrap();
+        let mut work=0;
+        let mut limited=open(&insufficient,&mut work);
+        assert!(camera(&insufficient,&mut limited,&mut work).is_err());
+        assert!(work>0);
     }
     #[test]
     fn actual_native_closed_medium_absorbs_by_inside_metric_length_not_surface_count(){

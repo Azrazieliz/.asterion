@@ -154,6 +154,11 @@ def mechanical_schema(limits):
             "samples":{"type":"integer","minimum":4,"maximum":128,"maxDigits":3}})})
     for profile in shadow_schema["properties"]["volumeAbsorption"]["oneOf"]:
         profile["properties"]["singleScatteringSamplesPerChord"]={"type":"integer","minimum":2,"maximum":256}
+        profile["properties"]["multipleScattering"]=object_schema({
+            "schema":{"const":"asterion.native-bounded-volume-scattering-orders/1"},
+            "maximumScatteringOrders":{"type":"integer","minimum":2,"maximum":8000000,"maxDigits":7},
+            "directionsPerInteraction":{"type":"integer","minimum":2,"maximum":256,"maxDigits":3},
+            "samplesPerInterVolumeChord":{"type":"integer","minimum":2,"maximum":256,"maxDigits":3}})
     camera_path_fields={"times":arr(time,4096,2),"positions":arr(vector(3),4096,2),"interpolation":{"enum":["linear","step"]}}
     view["properties"]["cameraDolly"]={"oneOf":[
         object_schema({**camera_path_fields,**path,**optics})

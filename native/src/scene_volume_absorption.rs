@@ -8,13 +8,33 @@ use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
 #[derive(Clone,Copy,Debug)]
-pub(super) struct Policy{pairs:usize,crossings:usize,uncertainty:f64,optical:Option<f64>,scatter_samples:usize}
+pub(super) struct Policy{pairs:usize,crossings:usize,uncertainty:f64,optical:Option<f64>,scatter_samples:usize,
+    multiple:Option<MultipleScattering>}
+#[derive(Clone,Copy,Debug)]
+pub(super) struct MultipleScattering{pub orders:usize,pub directions:usize,pub chord_samples:usize}
+impl MultipleScattering{
+    fn read(value:&Value)->Result<Self>{
+        if value["schema"]!="asterion.native-bounded-volume-scattering-orders/1"||value.as_object().is_none_or(|v|v.len()!=4){
+            return Err("E_TYPE: exact signed multiple-volume-scattering policy".into());
+        }
+        let count=|field:&str,maximum:u64|->Result<usize>{Ok(usize::try_from(value[field].as_u64()
+            .filter(|v|(2..=maximum).contains(v)).ok_or("E_LIMIT: explicit higher scattering order or integration extent")?)?)};
+        Ok(Self{orders:count("maximumScatteringOrders",8_000_000)?,directions:count("directionsPerInteraction",256)?,
+            chord_samples:count("samplesPerInterVolumeChord",256)?})
+    }
+    fn value(self)->Value{json!({"schema":"asterion.native-bounded-volume-scattering-orders/1",
+        "maximumScatteringOrders":self.orders,"directionsPerInteraction":self.directions,"samplesPerInterVolumeChord":self.chord_samples})}
+}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
         let scatter_samples=usize::try_from(v.get("singleScatteringSamplesPerChord").map(|v|v.as_u64()
             .filter(|n|(2..=256).contains(n)).ok_or("E_LIMIT: explicit camera quadrature grant per native scattering chord"))
             .transpose()?.unwrap_or(0))?;
-        let extra=usize::from(scatter_samples!=0);
+        let multiple=v.get("multipleScattering").map(MultipleScattering::read).transpose()?;
+        if multiple.is_some()&&scatter_samples==0{
+            return Err("E_SCOPE: further physical scattering orders need the actual camera quadrature and one-scatter source".into());
+        }
+        let extra=usize::from(scatter_samples!=0)+usize::from(multiple.is_some());
         let optical=match v["schema"].as_str(){
             Some("asterion.native-posed-homogeneous-absorption/1") if v.as_object().is_some_and(|m|m.len()==4+extra)=>None,
             Some("asterion.native-posed-affine-absorption/1") if v.as_object().is_some_and(|m|m.len()==5+extra)=>
@@ -28,16 +48,18 @@ impl Policy{
             .ok_or("E_LIMIT: all actual ordered native volume crossings")?)?;
         let uncertainty=v["maximumPathLengthUncertaintyMetres"].as_f64().filter(|v|v.is_finite()&&*v>0.)
             .ok_or("E_SCOPE: positive independent native volume metric uncertainty bound")?;
-        Ok(Self{pairs,crossings,uncertainty,optical,scatter_samples})
+        Ok(Self{pairs,crossings,uncertainty,optical,scatter_samples,multiple})
     }
     pub(super) fn includes_affine(self)->bool{self.optical.is_some()}
     pub(super) fn scatter_samples(self)->usize{self.scatter_samples}
+    pub(super) fn multiple(self)->Option<MultipleScattering>{self.multiple}
     pub(super) fn value(self)->Value{
         let mut result=json!({"schema":if self.optical.is_some(){"asterion.native-posed-affine-absorption/1"}
                 else{"asterion.native-posed-homogeneous-absorption/1"},
             "maximumIndependentShellPairs":self.pairs,"maximumCrossingsPerRay":self.crossings,"maximumPathLengthUncertaintyMetres":self.uncertainty});
         if let Some(optical)=self.optical{result["maximumOpticalDepthUncertainty"]=json!(optical);}
         if self.scatter_samples!=0{result["singleScatteringSamplesPerChord"]=json!(self.scatter_samples);}
+        if let Some(policy)=self.multiple{result["multipleScattering"]=policy.value();}
         result
     }
 }
@@ -351,8 +373,7 @@ impl Volumes{
             }
             Ok(Path{segments,metric,uncertainty:self.policy.uncertainty,optical:self.policy.optical,ray})
         })?;
-        b.reserve(u64::try_from(path.segments.capacity())?.checked_mul(u64::try_from(std::mem::size_of::<Segment>())?)
-            .ok_or("E_LIMIT: live actual posed volume path intervals")?)?;
+        b.reserve(path.retained_bytes()?)?;
         Ok(path)
     }
 }
@@ -362,6 +383,12 @@ pub(super) struct ScatterSite{
 }
 impl Path{
     pub(super) fn segment_count(&self)->usize{self.segments.len()}
+    pub(super) fn retained_bytes(&self)->Result<u64>{u64::try_from(self.segments.capacity())?
+        .checked_mul(u64::try_from(std::mem::size_of::<Segment>())?)
+        .ok_or_else(||"E_LIMIT: live actual posed volume path intervals".into())}
+    pub(super) fn event_probability(&self,maximum:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<[f64;3]>{
+        Ok(self.depth_at(maximum.map(|d|[d;2]),b,c)?.map(|depth|-libm::expm1(-depth)))
+    }
     /// One midpoint quadrature node on the actual clipped world chord.
     /// Overlapping media contribute separately but every node traverses
     /// the total extinction of all intervening media on its camera path.
