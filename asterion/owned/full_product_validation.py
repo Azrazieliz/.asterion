@@ -206,6 +206,8 @@ class FullProductValidation:
                     verify_wp04_request_enrollment(request,frozen,self.instruments)
                 from .d22_history_geometry import validate_history_geometry
                 d22_history_geometry=validate_history_geometry(request,frozen,task["truth"])
+                from .d22_crash_trials import OUTPUT as D22_CRASH_OUTPUT,verify_crash_request
+                d22_crash=verify_crash_request(request,frozen)
                 wp04_scenario = validate_worked_request(request, frozen, truth=task["truth"])
                 if isinstance(request.get("wp04Scenario"),dict) and request["wp04Scenario"].get("fixture")=="D01":
                     from .wp04_d01_qualification import SCHEMA as D01_SCHEMA
@@ -337,7 +339,8 @@ class FullProductValidation:
                                     submission = recovery_submission(experiment, self.plan.identity, identity, side)
                                 evidence = self.process_host.run(identity, side, experiment, process_trials[side],
                                     store=self.trial_store, budget=budget, grants=frozenset(grants), submission=submission,
-                                    independent_instruments=frozen["instruments"] if shared_enrollment else None)
+                                    independent_instruments=frozen["instruments"] if shared_enrollment else None,
+                                    d22_crash=d22_crash if side=="candidate" else None)
                                 row["executionEvidence"][side] = evidence
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)
@@ -416,6 +419,9 @@ class FullProductValidation:
                                     # the side is admitted into the journal.
                                     save_evaluation_record(self.journal, state, budget)
                                 result = self.trial_store.restore(evidence, experiment, budget, retained)
+                            if side=="candidate" and (
+                                    (d22_crash is None)!=(D22_CRASH_OUTPUT not in result.native_state)):
+                                fail("invalid_observation","D22 crash observation must come only from the actual frozen protected process route")
                             if shared_enrollment:
                                 actual_files=result.native_state.get("files")
                                 if not isinstance(actual_files,dict) or not actual_files:

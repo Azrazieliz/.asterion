@@ -8,7 +8,8 @@ distinct. Optional independently allocated branches verify an actual rejected
 cross-owner reach change and a signed historical pin with missing package bytes.
 A rollback branch additionally verifies a newly signed joint restore without
 repointing the immutable history. Historical replay can independently reconstruct
-the buckle from the actual old and committed triangles. No process crash is claimed.
+the buckle from the actual old and committed triangles. The separate opt-in
+crash allocation observes two actual killed workers and a fresh recovery process.
 """
 from __future__ import annotations
 
@@ -223,7 +224,7 @@ def _joint_steps(proposal,ids,owners,*,prefix=""):
 def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
                             export_policy,max_input_bytes,maximum_elements,
                             conflict_proposal=None,conflict_evaluator=None,
-                            missing_parent_character=False,rollback_proposal=None,history_geometry=None):
+                            missing_parent_character=False,rollback_proposal=None,history_geometry=None,crash_process_policies=None):
     """Freeze real 2PC stages with live authentic result selectors, no supplied votes."""
     if (not isinstance(participants,dict) or set(participants)!=set(ROLES)
             or not isinstance(owner_namespaces,dict) or set(owner_namespaces)!=set(ROLES)):
@@ -300,6 +301,14 @@ def d22_joint_recovery_trial(*,participants,owner_namespaces,signed_proposal,
         truth["historyOwners"]=deepcopy(owners)
         checks.extend(history_checks())
         worked["retained_history"]="interrupted_commit"
+    if crash_process_policies is not None:
+        from .d22_crash_trials import KEY,crash_plan,recovery_checks
+        if any(value is not None for value in (history_geometry,conflict_proposal,rollback_proposal)) or missing_parent_character:
+            fail("D22 crash qualification requires its separate bounded two-participant fixture")
+        plan,aggregate=crash_plan(crash_process_policies)
+        request.update({KEY:plan,"processTrials":{"candidate":aggregate}})
+        checks.extend(recovery_checks())
+        worked["crash_recovery"]="interrupted_commit"
     if conflict_proposal is not None:
         truth["conflictEvaluator"]=conflict_evaluator
         for role in ROLES:

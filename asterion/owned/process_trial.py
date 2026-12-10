@@ -26,6 +26,7 @@ from .native_backend import _native_grant
 from .native_evaluation import observed_fingerprint
 from .native_experiments import CreatedPackageGrant, ExperimentFile, ExperimentGrant, NativeExperimentSession
 from .retained_trial import RetainedTrialStore
+from .ownership import MemoryOwner
 
 
 def fail(code, message, **details):
@@ -248,6 +249,19 @@ def worker_main(directory, maximum, memory):
     policy = process_policy(request["policy"])
     if policy["maximumRecordBytes"] != maximum or policy["maximumAddressSpaceBytes"] != memory:
         fail("invalid_budget", "Worker bootstrap and frozen process allocation differ")
+    crash_boundary=request.get("d22CrashBoundary")
+    protected_parent=request.get("d22ProtectedParent")
+    if protected_parent is not None:
+        # A controller loss cannot leave an effectful trial worker running
+        # unattended. Recheck the parent after setting Linux PDEATHSIG.
+        libc=ctypes.CDLL(None,use_errno=True)
+        if (type(protected_parent) is not int or protected_parent<=1
+                or libc.prctl(1,int(signal.SIGKILL),0,0,0)!=0 or os.getppid()!=protected_parent):
+            fail("unavailable_process_isolation","D22 worker could not bind its protected parent lifetime")
+    if crash_boundary is not None:
+        from .d22_crash_trials import BOUNDARIES
+        if protected_parent is None or crash_boundary not in BOUNDARIES:
+            fail("invalid_experiment","Only a protected D22 native durable checkpoint can stop a worker")
     budget = Budget(memory, policy["maximumWork"], policy["maximumOutputBytes"])
     seconds = (policy["maximumCpuNanoseconds"] + 999999999) // 1000000000
     resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds))
@@ -286,6 +300,15 @@ def worker_main(directory, maximum, memory):
             with session.run(request["experiment"], retained_store=store if request["submission"] else None,
                     submission_binding=request["submission"]) as outcome:
                 evidence = store.capture(outcome, request["experiment"], budget)
+                if crash_boundary is not None:
+                    # Still inside both native session/outcome lifetimes.
+                    # Never reach a normal release or result for this phase.
+                    pin_library(config["library"],config["librarySha256"],budget)
+                    with reserved(budget,maximum*4+65536):
+                        atomic_record(directory/"d22-stopped.json",{"evidence":evidence,"work":budget.work,
+                            "outputBytes":budget.output_bytes,"pid":os.getpid(),"boundary":crash_boundary},maximum)
+                    while True:
+                        time.sleep(.005)
         pin_library(config["library"], config["librarySha256"], budget)
         atomic_record(directory / "result.json", {"evidence": evidence, "work": budget.work,
             "outputBytes": budget.output_bytes}, maximum)
@@ -303,7 +326,7 @@ class ProcessTrialHost:
             fail("invalid_experiment", "Independent process needs its protected scratch directory")
 
     def run(self, identity, side, experiment, policy, *, store, budget, grants, submission=None,
-            independent_instruments=None):
+            independent_instruments=None,d22_crash=None):
         if sys.platform != "linux" or not hasattr(os, "wait4"):
             fail("unavailable_process_isolation", "Actual Linux process observer unavailable")
         if not {"product_execution", "independent_evaluation"} <= set(grants):
@@ -318,13 +341,26 @@ class ProcessTrialHost:
         if independent_instruments is not None:
             from .wp04_instrument_enrollment import verify_trial_runtime_independence
             verify_trial_runtime_independence(independent_instruments,config["files"])
-        maximum, memory = policy["maximumRecordBytes"], policy["maximumAddressSpaceBytes"]
-        if allocation.grant.memory_bytes > memory or allocation.grant.wall_seconds * 1000000000 > policy["maximumWallNanoseconds"]:
-            fail("invalid_budget", "Native session grant exceeds the independent process boundary")
-        request = {"allocation": config, "policy": policy, "experiment": experiment,
-            "journal": str(store.journal.absolute()), "grants": sorted(grants), "submission": submission}
+        if d22_crash is not None:
+            from .d22_crash_trials import crash_plan,run_crash
+            exact,aggregate=crash_plan(d22_crash.get("phases"))
+            if exact!=d22_crash or aggregate!=policy or submission is not None or not independent_instruments:
+                fail("invalid_experiment","Actual crash execution requires the original protected D22 trial and exact independent evaluator")
+            return run_crash(self,identity,side,experiment,exact,store=store,budget=budget,grants=grants,config=config)
+        return self._run_phase(experiment,policy,store=store,budget=budget,grants=grants,config=config,submission=submission)
+
+    def _run_phase(self,experiment,policy,*,store,budget,grants,config,submission=None,
+                   crash_boundary=None,prove_boundary=None,d22_parent=None):
+        maximum,memory=policy["maximumRecordBytes"],policy["maximumAddressSpaceBytes"]
+        if config["grant"]["memory_bytes"]>memory or config["grant"]["wall_seconds"]*1000000000>policy["maximumWallNanoseconds"]:
+            fail("invalid_budget","Native session grant exceeds the independent process boundary")
+        request={"allocation":config,"policy":policy,"experiment":experiment,"journal":str(store.journal.absolute()),
+                 "grants":sorted(grants),"submission":submission}
+        if d22_parent is not None:
+            request.update(d22ProtectedParent=d22_parent,d22CrashBoundary=crash_boundary)
         pin_library(config["library"], config["librarySha256"], budget)
-        with tempfile.TemporaryDirectory(prefix="native-process-", dir=self.scratch_root) as name:
+        with (tempfile.TemporaryDirectory(prefix="native-process-",dir=self.scratch_root) as name,
+              MemoryOwner(budget) as stopped_owner):
             directory = Path(name)
             with reserved(budget, maximum * 4 + 65536):
                 atomic_record(directory / "request.json", request, maximum)
@@ -342,7 +378,8 @@ class ProcessTrialHost:
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         close_fds=True, start_new_session=True, cwd=name,
                         env={"LANG": "C.UTF-8", "TZ": "UTC", "HOME": name, "XDG_CACHE_HOME": name})
-                    isolated, reaped = None, False
+                    isolated,reaped=None,False
+                    stopped=checkpoint=None
                     try:
                         while True:
                             if budget.cancelled():
@@ -366,6 +403,22 @@ class ProcessTrialHost:
                                 isolated["parentObservedStatus"] = status
                                 isolated["parentObservedLimits"] = parent_limits
                                 atomic_record(directory / "admit", {"pid": process.pid}, maximum)
+                            if (crash_boundary is not None and isolated is not None and stopped is None
+                                    and (directory/"d22-stopped.json").exists()):
+                                candidate=read_record(directory/"d22-stopped.json",maximum,budget)
+                                stopped_owner.claim(candidate)
+                                if (candidate.get("pid")!=process.pid or candidate.get("boundary")!=crash_boundary
+                                        or candidate.get("evidence",{}).get("experiment")!=digest(experiment)):
+                                    fail("invalid_observation","D22 crash marker does not bind this actual confined child and phase")
+                                with reserved(budget,maximum*4+65536):
+                                    retained=candidate["evidence"]
+                                    if (observed_fingerprint({key:value for key,value in retained.items()
+                                                               if key!="retainedDigest"},budget)!=retained["retainedDigest"]):
+                                        fail("stale_receipt","D22 retained checkpoint differs from actual child output")
+                                    checkpoint=prove_boundary(retained)
+                                stopped_owner.claim([candidate,checkpoint])
+                                os.kill(process.pid,signal.SIGKILL)
+                                stopped=candidate
                             pid, wait_status, usage = os.wait4(process.pid, os.WNOHANG)
                             if pid:
                                 reaped = True
@@ -381,18 +434,26 @@ class ProcessTrialHost:
                                 pass
                             _, wait_status, _ = os.wait4(process.pid, 0)
                             process.returncode = os.waitstatus_to_exitcode(wait_status)
-                if process.returncode != 0:
-                    if (directory / "error.json").exists():
-                        error = read_record(directory / "error.json", maximum, budget)
-                        fail(error["code"], error["message"])
-                    fail("unavailable_observation", "Actual isolated native process did not complete", exitCode=process.returncode)
+                if crash_boundary is not None:
+                    if (stopped is None or checkpoint is None or not os.WIFSIGNALED(wait_status)
+                            or os.WTERMSIG(wait_status)!=signal.SIGKILL or (directory/"result.json").exists()):
+                        fail("unavailable_observation","D22 has no observed SIGKILL after the exact durable checkpoint")
+                    row=stopped
+                else:
+                    if process.returncode!=0:
+                        if (directory/"error.json").exists():
+                            error=read_record(directory/"error.json",maximum,budget)
+                            fail(error["code"],error["message"])
+                        fail("unavailable_observation","Actual isolated native process did not complete",exitCode=process.returncode)
+                    row=read_record(directory/"result.json",maximum,budget)
                 if isolated is None:
-                    fail("unavailable_process_isolation", "No actual independent kernel confinement boundary")
-                row = read_record(directory / "result.json", maximum, budget)
+                    fail("unavailable_process_isolation","No actual independent kernel confinement boundary")
                 for key, bound in (("work", "work"), ("outputBytes", "output_bytes")):
                     if type(row.get(key)) is not int or not 0 <= row[key] <= limits[bound]:
                         fail("invalid_receipt", "Actual process resource debit exceeds its admitted slice")
-                debit["work"], debit["output"] = row["work"], row["outputBytes"]
+                if crash_boundary is None:
+                    debit["work"],debit["output"]=row["work"],row["outputBytes"]
+                # A killed worker never refunds its fully admitted effectful slice.
             rss = usage.ru_maxrss * 1024  # Linux wait4 reports KiB.
             cpu_ns = round((usage.ru_utime + usage.ru_stime) * 1000000000)
             if rss <= 0 or cpu_ns < 0 or elapsed <= 0:
@@ -411,6 +472,9 @@ class ProcessTrialHost:
                 "dispatch": dispatch, "resourceLimitsSatisfied": rss <= policy["maximumRssBytes"]
                     and cpu_ns <= policy["maximumCpuNanoseconds"] and elapsed <= policy["maximumWallNanoseconds"]}
             evidence["native"]["processObservation"] = observation
+            if crash_boundary is not None:
+                evidence["native"]["d22Stop"]={"boundary":crash_boundary,"signal":os.WTERMSIG(wait_status),
+                    "terminationObserved":True,"proof":checkpoint,"child":process.pid,"checkpoint":str(stopped["evidence"]["retainedDigest"])}
             evidence["retainedDigest"] = observed_fingerprint({key: value for key, value in evidence.items()
                 if key != "retainedDigest"}, budget)
             return evidence

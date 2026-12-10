@@ -285,3 +285,50 @@ def test_d22_buckle_sampling_uses_independent_triangle_arithmetic_instead_of_pos
         reconstruct_buckle(c0,{**locator,"barycentric":[-1,1,1]},budget)
     with pytest.raises(OwnedFault,match="degenerate"):
         reconstruct_buckle({**c0,"vertices":[[.08,0,0],[.28,0,0],[.18,0,0]]},locator,budget)
+
+
+def crash_fixture():
+    p={"maximumAddressSpaceBytes":1<<28,"maximumRssBytes":1<<27,"maximumCpuNanoseconds":10**9,
+       "maximumWallNanoseconds":2*10**9,"maximumRecordBytes":1<<22,"maximumWork":10**9,
+       "maximumOutputBytes":1<<23,"requireCpuDispatch":False}
+    return d22_joint_recovery_trial(participants={"character":"k01","theme":"k03"},
+        owner_namespaces={"character":CHARACTER,"theme":THEME},signed_proposal=proposal(),crash_process_policies=[p,p,p],
+        export_policy={},max_input_bytes=1<<20,maximum_elements=128)
+
+
+def test_d22_process_crash_enrollment_requires_three_bounded_actual_workers_at_exact_native_boundaries():
+    from asterion.owned.d22_crash_trials import KEY, OUTPUT, cut_recipe, verify_crash_request
+
+    built=crash_fixture()
+    frozen={"profile":"K01","fixtures":["D22"],"workedObservations":{"D22":built["workedObservations"]}}
+    plan=verify_crash_request(built["request"],frozen)
+    assert plan["boundaries"]==["prepare-theme","durable-outbox"]
+    assert built["request"]["processTrials"]["candidate"]["maximumWork"]==3*10**9
+    _,_,steps=cut_recipe(built["request"]["experiments"]["candidate"])
+    assert [phase[-1]["id"] for phase in steps]==["prepare-theme","durable-outbox","completion-theme"]
+    assert steps[1][0]["id"]=="pending-character"
+    assert steps[2][0]["id"]=="pending-after-decision"
+    assert any("/native_state/"+OUTPUT+"/" in check["actual"]
+               for check in built["instruments"]["interrupted_commit"]["specification"]["checks"])
+    broken=deepcopy(built)
+    broken["request"].pop(KEY)
+    with pytest.raises(OwnedFault,match="cannot be a session reopen"):
+        verify_crash_request(broken["request"],frozen)
+    broken=deepcopy(built)
+    broken["request"]["processTrials"]["candidate"]["maximumWork"]-=1
+    with pytest.raises(OwnedFault,match="aggregate process grant"):
+        verify_crash_request(broken["request"],frozen)
+    broken=deepcopy(built)
+    requests(broken)[3]["request"]["operation"]="state"
+    with pytest.raises(OwnedFault,match="exact signed native journal protocol"):
+        verify_crash_request(broken["request"],frozen)
+
+
+def test_d22_cross_process_selectors_only_resolve_previous_retained_observations():
+    from asterion.owned.conformance import Budget
+    from asterion.owned.d22_crash_trials import _cross_phase
+
+    native={"durable":{"result":{"proof":"observed"}}}
+    future={"observedStep":"later","pointer":"/body"}
+    request={"earlier":{"observedStep":"durable","pointer":"/proof"},"future":future}
+    assert _cross_phase(request,native,Budget(1<<20,100,100))=={"earlier":"observed","future":future}
