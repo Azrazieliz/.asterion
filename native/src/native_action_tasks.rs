@@ -26,13 +26,13 @@ impl NativeSession{
     pub(super) fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
         let mut descriptors=Vec::new();let mut files=Vec::new();
         for((namespace,revision),reader)in &self.pinned_sources{
-            let Some(path)=self.dependency_paths.get(namespace)else{continue};
+            let Some(path)=reader.restart_path()else{continue};
             if !self.incoming.iter().any(|directory|path.starts_with(directory.path())){continue;}
             let pin=reader.manifest().chunk_digest()?.to_string();let name=format!("original-input/{namespace}/{revision}");
             let authority=self.trust.keys.get(&NamespaceId::from_str(namespace)?).ok_or("E_AUTHORITY: selected original source trust")?;
             let metadata=json!({"name":name,"namespace":namespace,"revision":revision,"manifest":pin,"publicKeys":authority.iter().map(|key|hex(key)).collect::<Vec<_>>()});
             b.charge(1,0)?;let bytes=std::fs::metadata(path)?.len();
-            files.push(SourceFile{name,role:"host-original-input".into(),media_type:"application/x-asterion".into(),path:path.clone(),bytes,
+            files.push(SourceFile{name,role:"host-original-input".into(),media_type:"application/x-asterion".into(),path:path.to_owned(),bytes,
                 receipt:json!({"kind":"actual-host-selected-input","source":metadata,"canonicalFactsEstablished":false})});
             descriptors.push(metadata);
         }
@@ -106,8 +106,18 @@ impl NativeSession{
         let mut host=configured.clone();
         let mut sources=self.pinned_sources.clone();sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
         let mut files=Vec::new();
-        for((namespace,revision),_)in sources{
-            let path=if namespace==self.source.namespace(){&self.path}else{self.dependency_paths.get(&namespace).ok_or("E_UNAVAILABLE: pinned task source path")?};
+        for((namespace,revision),reader)in sources{
+            // Different immutable revisions of one owner can reside in
+            // different physical packages. Namespace-level selection is
+            // not a restart locator for every admitted revision.
+            let Some(path)=reader.restart_path()else{
+                if namespace==self.source.namespace()&&revision==self.source.revision(){
+                    return Err("E_UNAVAILABLE: durable task receiver has no exact physical source".into());
+                }
+                // A private suffix cannot be reopened by a worker. If
+                // the spec actually consumes it, exact admission fails.
+                continue;
+            };
             files.push(json!({"namespace":namespace,"revision":revision,"path":path}));
         }
         host["files"]=json!(files);host["budget"]=serde_json::to_value(remaining(b)?)?;
@@ -363,6 +373,66 @@ impl Restore<'_,'_,'_>{
         }}
         match state{Value::Object(fields)=>for(name,value)in fields{if name!="artifacts"{self.state(value,namespace,revision,mechanism,receipt,depth+1)?;}},
             Value::Array(values)=>for value in values{self.state(value,namespace,revision,mechanism,receipt,depth+1)?;},_=>{}}
+        Ok(())
+    }
+}
+
+
+#[cfg(test)]
+mod exact_restart_source_fixtures{
+    use super::*;
+    use crate::neutral::identity::{Genesis,RevisionManifest};
+
+    #[test]
+    fn spatial_restart_preserves_both_physical_motion_revision_bindings()->Result<()>{
+        let receiver=tempfile::tempdir()?;let fit=tempfile::tempdir()?;let revised=tempfile::tempdir()?;
+        let scene=receiver.path().join("scene.asterion");
+        let fit_path=fit.path().join("motion-original.asterion");
+        let revised_path=revised.path().join("motion-corrected.asterion");
+        let receiver_ns=NamespaceId::mint()?;let motion_ns=NamespaceId::mint()?;
+        let key=ed25519_dalek::SigningKey::from_bytes(&[37;32]);
+        let public=key.verifying_key().to_bytes();
+        let mut trust=TrustedKeys::default();
+        for ns in [receiver_ns,motion_ns]{trust.keys.insert(ns,BTreeSet::from([public]));}
+        let cancelled=AtomicBool::new(false);
+        let write=|path:&Path,ns,profile,name:&str|->Result<String>{
+            let mut writer=Writer::create(path,ReadLimits::default())?;
+            let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(ns,"recovery-fixture",&key)?.bytes()?)?;
+            let mut manifest=RevisionManifest::new(ns,genesis,Some(profile))?;
+            manifest.discovery=cbor::Value::text(name);
+            let revision=manifest.digest()?.to_string();
+            writer.commit(SignedManifest::sign(manifest,AuthorityScope::publication(ns,0),&key)?,
+                |m|trust.authorize(m),&cancelled)?;
+            Ok(revision)
+        };
+        write(&scene,receiver_ns,Profile::Executable(4),"receiver")?;
+        let fit_pin=write(&fit_path,motion_ns,Profile::Knowledge(6),"original")?;
+        let revised_pin=write(&revised_path,motion_ns,Profile::Knowledge(6),"corrected")?;
+        assert_ne!(fit_pin,revised_pin);
+        let trusted=BTreeMap::from([(receiver_ns.to_string(),vec![hex(&public)]),(motion_ns.to_string(),vec![hex(&public)])]);
+        let limits=Limits{work:1_000_000_000,read_bytes:64<<20,memory_bytes:128<<20,..Limits::default()};
+        let mut budget=Budget::new(limits.clone(),&cancelled);
+        let options=json!({"trustedKeys":trusted,"budget":limits,"dependencies":[
+            {"path":fit_path,"revision":fit_pin},{"path":revised_path,"revision":revised_pin}],
+            "taskRuntime":{"journal":receiver.path().join("journal"),"worker":"spatial-restart-fixture",
+                "resources":{"work":1_000_000,"memory_bytes":16<<20,"read_bytes":1<<20,"output_bytes":1<<20,
+                    "wall_nanos":1_000_000_000,"cpu_nanos":1_000_000_000}}});
+        let mut session=NativeSession::open_metered(&scene,&options,&mut budget)?;
+        session.incoming.extend([fit,revised]);
+        let admitted=session.action_task_host(&budget)?;
+        let (descriptors,captures)=session.task_source_inputs(&mut budget)?;
+        let admitted=admitted["files"].as_array().ok_or("actual task source roster")?;
+        let descriptors=descriptors.as_array().ok_or("actual durable capture roster")?;
+        assert_eq!(captures.len(),2);
+        for (revision,path) in [(&fit_pin,&fit_path),(&revised_pin,&revised_path)]{
+            let entry=admitted.iter().find(|row|row["namespace"]==motion_ns.to_string()&&row["revision"].as_str()==Some(revision.as_str()))
+                .ok_or("actual exact motion revision transport")?;
+            assert_eq!(entry["path"],json!(path));
+            let descriptor=descriptors.iter().find(|row|row["revision"].as_str()==Some(revision.as_str())).ok_or("actual pinned capture")?;
+            let source=captures.iter().find(|row|descriptor["name"].as_str()==Some(row.name.as_str())).ok_or("actual captured file")?;
+            assert_eq!(&source.path,path);
+            assert_eq!(source.bytes,std::fs::metadata(path)?.len());
+        }
         Ok(())
     }
 }
