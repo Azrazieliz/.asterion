@@ -26,6 +26,13 @@ continuation. No other branch is merged or changed.
 - The locally syntax-compiled finite generator and the isolated generated-expression harness passed all 14 cases (including the previous 12), adding large-epoch exact finite acquisition and duplicate/reversed source-clock rejection. The harness is not native execution or acceptance. A fifth actual native regression method is authored, not executed.
 - Native build and complete integration verification remain blocked by missing checkout/toolchain. WP04 source closure and independent acceptance remain open. No WP09 or Nexus change.
 
+## Coupled multiview surface inversion (2026-12-10)
+
+- Replaced independent scalar-diagonal vertex steps in the ordinary E03 calibrated surface reconstruction and scoped correction operation with an actual matrix-free robust Gauss-Newton normal solve. Full per-pixel camera Jacobian cross terms, the metric displacement-edge graph and the prior are assembled in the reduced space of free vertices and shared seam displacement groups. Protected groups remain fixed. Internal edges cancel in the reduced operator. The block-Jacobi-preconditioned conjugate-gradient solve is work/memory bounded and checks the actual assembled normal residual. Bounded nonconvergence and any preconditioner/gradient fallback are explicit. Existing nonlinear cost descent, displacement and face orientation checks and independently evaluated untouched heldout views remain mandatory; no new canonical authority or global/visibility/intersection guarantee is claimed.
+- Four native synthetic regression methods cover the coupled equation against a known solution, seam/protected constraint incidence, projected stationarity, failed/cancelled solve publication, and ordinary multiview reconstruction with an adversarial heldout change. They remain unexecuted at this commit.
+- An opt-in WP04-only source regression workflow is added separately from the full-product execution gates. It runs only for an explicitly marked branch push and does not authorize hardware, training, empirical acquisition or acceptance. Runtime execution has not yet been observed.
+- WP04 closure remains open. ASRC-008/012/013 retain their outstanding scopes. WP09 and Nexus branches are unchanged.
+
 ## Current source continuation (2026-12-09)
 
 ### Takeover continuation — independent diagonal observers and exact contact support

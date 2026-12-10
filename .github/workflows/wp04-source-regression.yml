@@ -1,0 +1,25 @@
+name: WP04 source regression
+on:
+  push:
+    branches:
+      - implementation/wp04-geometry-motion
+permissions:
+  contents: read
+jobs:
+  source-regression:
+    if: contains(github.event.head_commit.message, '[wp04-source-verify]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q asterion tests
+      - run: cargo test --locked --manifest-path native/Cargo.toml --lib
+      - run: cargo build --locked --manifest-path native/Cargo.toml --lib
+      - run: python -m pip install -r requirements.txt
+      - name: Native synthetic Knowledge regression
+        run: PYTHONPATH=. ASTERION_NATIVE_LIBRARY="$PWD/native/target/debug/libasterion_store.so" python -m unittest discover -s tests -p test_native_knowledge_reconstruction.py -v
+      - name: Independent fixed-grid geometry regression
+        run: PYTHONPATH=. python -m unittest discover -s tests -p test_wp04_wet_footprint_geometry.py -v
