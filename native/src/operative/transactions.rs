@@ -11,7 +11,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::fs::{File,OpenOptions};
 use std::io::{Read,Write};
 use std::path::{Path,PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex,TryLockError,atomic::AtomicBool};
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
@@ -56,12 +56,6 @@ pub(crate) fn identifier(id:&str)->Result<()> {
     if id.is_empty()||id.len()>160||!id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')) {
         return Err("E_TYPE: journal identifier".into());
     }Ok(())
-}
-fn read_json(path:&Path,cap:u64)->Result<Value> {
-    let f=File::open(path)?;let mut data=Vec::new();f.take(cap+1).read_to_end(&mut data)?;
-    if data.len() as u64>cap {return Err("E_LIMIT: journal size".into());}
-    let v:Value=serde_json::from_slice(&data)?;
-    if canonical(&v)?!=data {return Err("E_INTEGRITY: journal canonical bytes".into());}Ok(v)
 }
 /// A first, nonmaterializing parse measures the owned JSON shape. Serialized
 /// length alone is not a memory bound for arrays of numbers or tiny map fields.
@@ -232,20 +226,50 @@ fn admit_recovery_report(value:Value,durable_completion:bool,b:&mut Budget<'_>)-
         Err(error)=>Err(error),
     }
 }
-pub struct Journal {root:PathBuf,lock:File}
+/// Keep the OS lock on a dedicated lifetime, even if a host boundary catches
+/// an unwind. Never leave a live Journal holding a file lock after such exit.
+struct JournalFileLock<'a>{file:&'a File,held:bool}
+impl JournalFileLock<'_>{
+    fn unlock(mut self)->Result<()>{
+        FileExt::unlock(self.file)?;self.held=false;Ok(())
+    }
+}
+impl Drop for JournalFileLock<'_>{
+    fn drop(&mut self){if self.held{let _=FileExt::unlock(self.file);}}
+}
+fn lock_contended(error:&std::io::Error)->bool{
+    error.kind()==std::io::ErrorKind::WouldBlock||error.raw_os_error()==fs2::lock_contended_error().raw_os_error()
+}
+
+pub struct Journal {root:PathBuf,lock:File,same_handle:Mutex<()>}
 impl Journal {
     pub fn open(root:impl AsRef<Path>)->Result<Self> {
         let root=root.as_ref();std::fs::create_dir_all(root)?;
         let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("LOCK"))?;
-        Ok(Self{root:root.to_path_buf(),lock})
+        Ok(Self{root:root.to_path_buf(),lock,same_handle:Mutex::new(())})
     }
     pub fn open_readonly(root:impl AsRef<Path>)->Result<Self>{
         let root=root.as_ref();let lock=OpenOptions::new().read(true).open(root.join("LOCK"))?;
-        Ok(Self{root:root.to_path_buf(),lock})
+        Ok(Self{root:root.to_path_buf(),lock,same_handle:Mutex::new(())})
     }
-    fn exclusive<T>(&self,f:impl FnOnce()->Result<T>)->Result<T> {
-        FileExt::lock_exclusive(&self.lock)?;
-        let result=f();let unlocked=FileExt::unlock(&self.lock);
+    fn exclusive<T>(&self,b:&mut Budget<'_>,f:impl FnOnce(&mut Budget<'_>)->Result<T>)->Result<T> {
+        b.charge(1,0)?;
+        // An OS lock can be attached to the open file description, not this
+        // method call. Two threads sharing the same Journal must not borrow
+        // one another's acquisition or unlock the other thread's transaction.
+        let _same_handle=match self.same_handle.try_lock(){
+            Ok(lock)=>lock,
+            Err(TryLockError::WouldBlock)=>return Err("E_PENDING: transaction journal already has a live reservation".into()),
+            Err(TryLockError::Poisoned(_))=>return Err("E_INTERNAL: transaction journal lock interrupted; reopen for recovery".into()),
+        };
+        match FileExt::try_lock_exclusive(&self.lock){
+            Ok(())=>{},
+            Err(error)if lock_contended(&error)=>return Err("E_PENDING: transaction journal already has a live reservation".into()),
+            Err(error)=>return Err(error.into()),
+        }
+        let held=JournalFileLock{file:&self.lock,held:true};
+        b.check()?;
+        let result=f(b);let unlocked=held.unlock();
         match result {Ok(v)=>{unlocked?;Ok(v)},Err(e)=>Err(e)}
     }
     fn current_budgeted(&self,b:&mut Budget<'_>)->Result<HeadVector>{
@@ -328,7 +352,7 @@ impl Journal {
     }
     pub fn initialize_bounded(&self,heads:BTreeMap<String,String>,authorize:impl FnOnce(&HeadVector,&mut Budget<'_>)->Result<()>,b:&mut Budget<'_>)->Result<()> {
         let vector=HeadVector{epoch:0,heads,transaction:None};authorize(&vector,b)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             if self.root.join("CURRENT").try_exists()?{
                 if self.current_budgeted(b)?!=vector {return Err("E_CONFLICT: journal already initialized".into());}
                 return Ok(());
@@ -339,7 +363,7 @@ impl Journal {
     pub fn current(&self)->Result<HeadVector> {
         let cancel=AtomicBool::new(false);self.current_bounded(&mut Budget::new(Limits::default(),&cancel))
     }
-    pub fn current_bounded(&self,b:&mut Budget<'_>)->Result<HeadVector>{self.exclusive(||self.current_budgeted(b))}
+    pub fn current_bounded(&self,b:&mut Budget<'_>)->Result<HeadVector>{self.exclusive(b,|b|self.current_budgeted(b))}
     fn reservations(&self,except:&str,b:&mut Budget<'_>)->Result<BTreeSet<String>> {
         let mut reserved=BTreeSet::new();
         for item in std::fs::read_dir(&self.root)? {
@@ -375,7 +399,7 @@ impl Journal {
         let witnesses=a.witness_state(p,b)?;contracts::require_all(&p.obligations,&witnesses,b)?;Ok(())
     }
     pub fn prepare(&self,p:&Proposal,a:&dyn Admission,b:&mut Budget<'_>)->Result<String> {
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let value=serde_json::to_value(p)?;
             identifier(&p.id)?;
             let path=self.root.join(format!("prepare-{}.json",p.id));
@@ -419,7 +443,7 @@ impl Journal {
     }
     pub fn decide_bounded(&self,receipt:&DecisionReceipt,a:&dyn Admission,b:&mut Budget<'_>)->Result<HeadVector>{
         a.verify_decision(receipt,b)?;identifier(&receipt.transaction)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let id=&receipt.transaction;
             let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
             Self::require_decision_matches(&raw,id,receipt)?;
@@ -478,7 +502,7 @@ impl Journal {
         let cancel=AtomicBool::new(false);self.recover_bounded(a,&mut Budget::new(Limits::default(),&cancel))
     }
     pub fn recover_bounded(&self,a:&dyn Admission,b:&mut Budget<'_>)->Result<Vec<Value>>{
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let mut paths=Vec::new();let mut path_bytes=0u64;
             for entry in std::fs::read_dir(&self.root)?{
                 b.charge(1,0)?;let path=entry?.path();
@@ -608,7 +632,7 @@ impl Journal {
     }
     pub(crate) fn retain_attested_prepare_vote(&self,id:&str,participant:&str,vote:&Value,b:&mut Budget<'_>)->Result<()>{
         identifier(id)?;identifier(participant)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
             self.require_retention(&raw,id,b)?;
             let body=&vote["body"];
@@ -633,7 +657,7 @@ impl Journal {
     pub(crate) fn record_coordinator_outbox(&self,id:&str,decision:&Value,receipts:&serde_json::Map<String,Value>,
         b:&mut Budget<'_>)->Result<()>{
         identifier(id)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let common=self.root.join(format!("coordinator-{id}.json"));
             if common.try_exists()?{durable_new(&common,decision,b)?;}
             for(participant,receipt)in receipts{
@@ -646,7 +670,7 @@ impl Journal {
     }
     pub(crate) fn coordinator_delivery_bounded(&self,id:&str,participant:&str,b:&mut Budget<'_>)->Result<Option<(Value,Value)>>{
         let path=self.outbox_path(id,participant)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let common=self.root.join(format!("coordinator-{id}.json"));
             if !common.try_exists()?||!path.try_exists()?{return Ok(None);}
             let common=read_json_bounded(&common,64<<20,b)?;
@@ -660,7 +684,7 @@ impl Journal {
     pub(crate) fn record_coordinator_delivery(&self,id:&str,decision:&Value,receipt:&DecisionReceipt,
         a:&dyn Admission,b:&mut Budget<'_>)->Result<()>{
         identifier(id)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
             Self::require_decision_matches(&raw,id,receipt)?;
             if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
@@ -685,17 +709,26 @@ impl Journal {
     }
     pub fn record_coordinator_bounded(&self,id:&str,decision:&Value,b:&mut Budget<'_>)->Result<()> {
         identifier(id)?;
-        self.exclusive(||durable_new(&self.root.join(format!("coordinator-{id}.json")),decision,b))
+        self.exclusive(b,|b|durable_new(&self.root.join(format!("coordinator-{id}.json")),decision,b))
     }
     pub fn coordinator_decision(&self,id:&str)->Result<Value> {
-        identifier(id)?;
-        self.exclusive(||read_json(&self.root.join(format!("coordinator-{id}.json")),64<<20))
+        let cancel=AtomicBool::new(false);
+        self.coordinator_decision_bounded(id,&mut Budget::new(Limits::default(),&cancel))
     }
     pub fn coordinator_decision_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{
-        identifier(id)?;self.exclusive(||read_json_bounded(&self.root.join(format!("coordinator-{id}.json")),64<<20,b))
+        identifier(id)?;self.exclusive(b,|b|read_json_bounded(&self.root.join(format!("coordinator-{id}.json")),64<<20,b))
+    }
+    /// Observe availability and read the actual immutable record under one
+    /// lock. Contention is pending, never confused with a missing decision.
+    pub(crate) fn coordinator_record_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        identifier(id)?;
+        self.exclusive(b,|b|{
+            let path=self.root.join(format!("coordinator-{id}.json"));
+            if path.try_exists()?{Ok(Some(read_json_bounded(&path,64<<20,b)?))}else{Ok(None)}
+        })
     }
     pub fn prepared_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
-        identifier(id)?;self.exclusive(||{let path=self.root.join(format!("prepare-{id}.json"));
+        identifier(id)?;self.exclusive(b,|b|{let path=self.root.join(format!("prepare-{id}.json"));
             match std::fs::metadata(&path){
                 Ok(_)=>{let raw=read_json_bounded(&path,64<<20,b)?;
                     if raw["id"]!=id{return Err("E_INTEGRITY: retained prepare transaction ID".into());}
@@ -709,7 +742,7 @@ impl Journal {
     /// disjoint local transactions, rather than relying on CURRENT's last ID.
     pub fn finished_bounded(&self,receipt:&DecisionReceipt,b:&mut Budget<'_>)->Result<bool>{
         identifier(&receipt.transaction)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let path=self.root.join(format!("done-{}.json",receipt.transaction));
             match std::fs::metadata(&path){
                 Ok(_)=>{
@@ -726,7 +759,7 @@ impl Journal {
     }
     pub fn completion_vector_bounded(&self,receipt:&DecisionReceipt,a:&dyn Admission,b:&mut Budget<'_>)->Result<Option<HeadVector>>{
         a.verify_decision(receipt,b)?;identifier(&receipt.transaction)?;
-        self.exclusive(||{
+        self.exclusive(b,|b|{
             let id=&receipt.transaction;
             let stored:DecisionReceipt=serde_json::from_value(read_json_bounded(
                 &self.root.join(format!("decision-{id}.json")),64<<20,b)?)?;
@@ -754,7 +787,7 @@ impl Journal {
         })
     }
     pub fn recorded_decision_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<DecisionReceipt>>{
-        identifier(id)?;self.exclusive(||{let path=self.root.join(format!("decision-{id}.json"));
+        identifier(id)?;self.exclusive(b,|b|{let path=self.root.join(format!("decision-{id}.json"));
             match std::fs::metadata(&path){Ok(_)=>Ok(Some(serde_json::from_value(read_json_bounded(&path,64<<20,b)?)?)),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())}
         })
     }
@@ -764,9 +797,8 @@ impl Journal {
     }
     pub fn has_coordinator_decision(&self,id:&str)->Result<bool>{
         identifier(id)?;
-        self.exclusive(||match std::fs::metadata(self.root.join(format!("coordinator-{id}.json"))){
-            Ok(_)=>Ok(true),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(error)=>Err(error.into()),
-        })
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        self.exclusive(&mut b,|_|Ok(self.root.join(format!("coordinator-{id}.json")).try_exists()?))
     }
 }
 
@@ -795,4 +827,55 @@ pub fn coordinate(proposals:&BTreeMap<String,Proposal>,participants:&mut [&mut d
         if let Err(e)=participant.apply_decision(r){failures.push(json!({"participant":participant.identity(),"reason":e.to_string(),"status":"decision_delivery_pending"}));}
     }
     Ok(json!({"decision":decision,"votes":votes,"pending":failures,"complete":failures.is_empty()}))
+}
+
+#[cfg(test)]
+mod lock_fixtures{
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn same_handle_and_separate_handles_cannot_borrow_a_live_journal_reservation()->Result<()>{
+        let root=tempfile::tempdir()?;
+        let journal=Journal::open(root.path())?;
+        let other=Journal::open(root.path())?;
+        let reader=Journal::open_readonly(root.path())?;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let mut contender=Budget::new(Limits::default(),&cancel);
+        let decision=json!({"body":{"transaction":"owned-commit","decision":"commit"}});
+        journal.exclusive(&mut b,|_|{
+            for outcome in [journal.record_coordinator_bounded("owned-commit",&decision,&mut contender),
+                other.record_coordinator_bounded("owned-commit",&decision,&mut contender)]{
+                assert!(outcome.unwrap_err().to_string().starts_with("E_PENDING:"));
+            }
+            assert!(reader.coordinator_record_bounded("owned-commit",&mut contender).unwrap_err()
+                .to_string().starts_with("E_PENDING:"));
+            assert!(!root.path().join("coordinator-owned-commit.json").exists());
+            cancel.store(true,Ordering::Release);
+            assert!(journal.record_coordinator_bounded("owned-commit",&decision,&mut contender).unwrap_err()
+                .to_string().starts_with("E_CANCELLED:"));
+            cancel.store(false,Ordering::Release);
+            Ok(())
+        })?;
+        assert_eq!(reader.coordinator_record_bounded("owned-commit",&mut contender)?,None);
+        other.record_coordinator_bounded("owned-commit",&decision,&mut contender)?;
+        assert_eq!(reader.coordinator_record_bounded("owned-commit",&mut contender)?,Some(decision));
+        Ok(())
+    }
+
+    #[test]
+    fn caught_unwind_releases_the_os_lock_for_a_verified_reopen()->Result<()>{
+        let root=tempfile::tempdir()?;
+        let journal=Journal::open(root.path())?;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(Limits::default(),&cancel);
+        let failed=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+            let _:Result<()>=journal.exclusive(&mut b,|_|panic!("interrupted transaction fixture"));
+        }));
+        assert!(failed.is_err());
+        let reopened=Journal::open(root.path())?;
+        assert_eq!(reopened.coordinator_record_bounded("after-unwind",&mut b)?,None);
+        Ok(())
+    }
 }

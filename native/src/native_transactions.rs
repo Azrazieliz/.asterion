@@ -448,9 +448,9 @@ fn coherent_state(q:&Value,root:&PackageAdmission,historical_pin:Option<&str>,b:
     let historical=historical_pin.is_some();
     if let Some(pin)=historical_pin{Digest::from_str(pin)?;}
     let coordinator_journal=available(Journal::open_readonly(operative::field(q,"coordinatorJournal")?))?;
-    if !coordinator_journal.has_coordinator_decision(transaction)?{return Err("E_PENDING: no durable common decision is available for this current read".into());}
     let available_memory=b.limits.memory_bytes;
-    let common=coordinator_journal.coordinator_decision_bounded(transaction,b)?;
+    let common=coordinator_journal.coordinator_record_bounded(transaction,b)?
+        .ok_or("E_PENDING: no durable common decision is available for this current read")?;
     let raw_common_bytes=crate::native_program::value_bytes(&common,available_memory,0)?;
     let common_free=coherent_free(available_memory,&[raw_common_bytes,raw_common_bytes])?;
     let coordinator=operative::field(&common,"coordinator")?.to_owned();
@@ -643,8 +643,9 @@ fn request_admitted(q:&Value,cancel:&AtomicBool,limits:Limits)->Result<Value>{
         }
         "coordinatorDecision"=>{
             let transaction=operative::field(q,"transaction")?;
-            if !journal.has_coordinator_decision(transaction)?{return Ok(json!({"found":false}));}
-            let record=journal.coordinator_decision_bounded(transaction,&mut budget)?;
+            let Some(record)=journal.coordinator_record_bounded(transaction,&mut budget)? else{
+                return Ok(json!({"found":false}));
+            };
             let coordinator=operative::field(&record,"coordinator")?;
             if !authority.coordinators.contains(coordinator){return Err("E_AUTHORITY: coordinator record authority".into());}
             verify_statement(&authority.trust,coordinator,"coordinator-decision",&record["body"],&record["proof"])?;
