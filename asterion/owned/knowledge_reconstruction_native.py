@@ -86,6 +86,23 @@ def reconstruction_policy(value, derivative):
                     or stereo_orientation["maximumAngularSigmaRad"]>=3.141592653589793
                     or policy["maximumDimensions"]<4):
                 fail("invalid_motion_acquisition","Original articulated stereo needs two rigid local marker bases and a bounded unit quaternion domain")
+        texture=policy.get("originalTextureTracking")
+        if texture is not None:
+            numeric={"patchRadius","maximumStepPixels","maximumSecondDifferencePixels","maximumReappearanceFrames","pixelSubdivisions"}
+            real={"minimumMeanSquaredContrast","maximumMeanSquaredPatchError","minimumDistinctMatchSeparation","minimumAlpha"}
+            calibration_pin=texture.get("independentCalibration") if isinstance(texture,dict) else None
+            if (not isinstance(texture,dict) or set(texture)!=numeric|real|{"independentCalibration"}
+                or any(type(texture[k]) is not int or texture[k]<0 for k in numeric)
+                or min(texture["patchRadius"],texture["maximumStepPixels"],texture["pixelSubdivisions"])<=0
+                or texture["pixelSubdivisions"]&(texture["pixelSubdivisions"]-1)
+                or (texture["patchRadius"]*2+1)**2>policy["maximumPixelsPerObservation"]
+                or any(finite(texture[k])<=0 for k in real-{"minimumAlpha"}) or not 0<=finite(texture["minimumAlpha"])<=1
+                or not isinstance(calibration_pin,dict) or set(calibration_pin)!={"partition","revision","evidenceRoot","mediaSha256"}
+                or calibration_pin["partition"]!="protected-independent" or calibration_pin["revision"]!=calibration["revision"]
+                or calibration_pin["evidenceRoot"] not in calibration["evidence"]
+                or not isinstance(calibration_pin["mediaSha256"],str) or len(calibration_pin["mediaSha256"])!=64
+                or any(symbol not in "0123456789abcdef" for symbol in calibration_pin["mediaSha256"])):
+                fail("invalid_motion_acquisition","Original natural texture tracking needs signed independent appearance and work bounds")
         world_stereo=policy.get("stereoWorldPointSource")
         if world_stereo is not None:
             numeric={"maximumRayGapMetres","maximumReprojectionPixels","minimumTriangulationSine","minimumBaselineMetres",

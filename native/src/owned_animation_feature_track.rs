@@ -172,6 +172,14 @@ fn template(row:&Value,channels:usize,t:&Track<'_>,b:&mut Budget<'_>)->Result<Ve
         if !(-1. ..=1.).contains(&value){return Err("E_EVIDENCE: original feature sample outside its signed raster units".into());}
         anchor.push(value);
     }
+    if !contrasting(&anchor,side,t.contrast)?{
+        return Err("E_UNACCEPTED: calibrated original feature has no independently distinguishing local contrast".into());
+    }
+    Ok(anchor)
+}
+fn contrasting(anchor:&[f64],side:usize,minimum:f64)->Result<bool>{
+    let cells=product(&[side,side])?;
+    let channels=anchor.len()/cells;
     let mut sum=Range::exact(0.);
     for channel in anchor.chunks_exact(cells){
         for i in 0..channel.len(){
@@ -181,10 +189,7 @@ fn template(row:&Value,channels:usize,t:&Track<'_>,b:&mut Budget<'_>)->Result<Ve
         }
     }
     let edges=product(&[channels,side,side-1,2])?;
-    if !sum.defined||sum.div(Range::exact(edges as f64)).low<t.contrast{
-        return Err("E_UNACCEPTED: calibrated original feature has no independently distinguishing local contrast".into());
-    }
-    Ok(anchor)
+    Ok(sum.defined&&sum.div(Range::exact(edges as f64)).low>=minimum)
 }
 
 fn discrepancy(r:&Raster<'_>,frame:usize,pose:Pose,t:&Track<'_>,anchor:&[f64],b:&mut Budget<'_>)->Result<Option<Range>>{
@@ -212,9 +217,22 @@ fn discrepancy(r:&Raster<'_>,frame:usize,pose:Pose,t:&Track<'_>,anchor:&[f64],b:
     Ok(Some(error))
 }
 
+enum MatchOutcome{
+    Measured(Pose,Range,Option<f64>),Invisible,Different,Ambiguous,
+}
 fn select(
     r:&Raster<'_>,frame:usize,t:&Track<'_>,anchor:&[f64],older:Option<Pose>,last:Pose,b:&mut Budget<'_>,
 )->Result<(Pose,Range,Option<f64>)>{
+    match find_match(r,frame,t,anchor,older,last,b)?{
+        MatchOutcome::Measured(p,e,g)=>Ok((p,e,g)),
+        MatchOutcome::Invisible=>Err("E_UNACCEPTED: no visible admissible match for actual native monitored feature".into()),
+        MatchOutcome::Different=>Err("E_UNACCEPTED: actual native feature appearance exceeds signed source tolerance".into()),
+        MatchOutcome::Ambiguous=>Err("E_UNACCEPTED: actual calibrated planar feature is ambiguous across candidate positions or affine poses".into()),
+    }
+}
+fn find_match(
+    r:&Raster<'_>,frame:usize,t:&Track<'_>,anchor:&[f64],older:Option<Pose>,last:Pose,b:&mut Budget<'_>,
+)->Result<MatchOutcome>{
     let floor=last.center.map(|n|n.saturating_sub(t.step).max(t.minimum));
     let ceiling:[usize;2]=std::array::from_fn(|i|last.center[i].saturating_add(t.step).min(t.maximum[i]));
     let mut best:Option<(Pose,Range)>=None;
@@ -238,14 +256,20 @@ fn select(
             }else{other_lower=other_lower.min(error.low);}
         }
     }}
-    let (found,error)=best.ok_or("E_UNACCEPTED: no visible admissible match for actual native monitored feature")?;
-    if error.high>t.limit{return Err("E_UNACCEPTED: actual native feature appearance exceeds signed source tolerance".into());}
+    let Some((found,error))=best else{return Ok(MatchOutcome::Invisible);};
+    if error.high>t.limit{return Ok(MatchOutcome::Different);}
     let gap=if other_lower.is_infinite(){None}else{Some(Range::exact(other_lower).sub(Range::exact(error.high)).low)};
     if gap.is_some_and(|gap|gap<t.margin){
-        return Err("E_UNACCEPTED: actual calibrated planar feature is ambiguous across candidate positions or affine poses".into());
+        return Ok(MatchOutcome::Ambiguous);
     }
-    Ok((found,error,gap))
+    Ok(MatchOutcome::Measured(found,error,gap))
 }
+
+// The original-video Motion acquisition path uses the same bounded directed
+// image matcher as independent animation observation, but obtains its anchor
+// from the actual first decoded raster, never from supplied patch values.
+#[path="owned_motion_texture_track.rs"]mod motion_texture;
+pub(crate) use motion_texture::OriginalMotionTexture;
 
 pub(super) fn workspace(policy:&Value,channels:usize,append:usize,b:&mut Budget<'_>)->Result<u64>{
     let rows=policy.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: signed local feature observation set")?;

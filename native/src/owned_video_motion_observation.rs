@@ -2,13 +2,14 @@
 //! No complete frame tensor enters the interpreted Motion program.
 use super::{amount,held,required,sha256,vector,Time};
 use crate::{owned_inference::Budget,Result};
+use crate::owned_animation_windows::OriginalMotionTexture;
 use image::RgbaImage;
 use serde_json::{json,Value};
 use std::ops::Range;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone,Copy)]
-enum Quantity { Position, Opacity, Color, Marker([u8;3],u32,usize) }
+enum Quantity { Position, Opacity, Color, Marker([u8;3],u32,usize), TrackedPosition }
 
 struct Sample {
     frame: usize,
@@ -21,6 +22,7 @@ struct Region {
     quantity: Quantity,
     minimum_alpha: f64,
     count: usize,
+    texture: Option<OriginalMotionTexture>,
 }
 
 pub(super) struct Observation {
@@ -47,6 +49,7 @@ impl Observation {
         for (row_index,row) in rows.iter().enumerate(){
             let quantity=match row["quantity"].as_str(){
                 Some("position")=>Quantity::Position,Some("opacity")=>Quantity::Opacity,Some("color")=>Quantity::Color,
+                Some("tracked-position")=>Quantity::TrackedPosition,
                 Some("calibrated-marker")=>{
                     let rgb=row["originalMarkerRgb"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual original marker calibration RGB")?;
                     let mut center=[0;3];for (out,in_) in center.iter_mut().zip(rgb){
@@ -63,9 +66,22 @@ impl Observation {
             let minimum_alpha=row["minimumObservedAlphaMass"].as_f64().filter(|n|n.is_finite()&&*n>=0.)
                 .ok_or("E_TYPE: nonnegative observed Motion alpha threshold")?;
             let rows=row["samples"].as_array().ok_or("E_TYPE: actual Motion sample records")?;
+            let texture=if matches!(quantity,Quantity::TrackedPosition){
+                Some(OriginalMotionTexture::admit(&row["textureTracking"],max_pixels,b,c)?)
+            }else{None};
+            let mut last=None::<usize>;
             for (ordinal,sample) in rows.iter().enumerate(){
                 b.charge(1,c)?;
                 let frame=usize::try_from(sample["frame"].as_u64().ok_or("E_TYPE: actual displayed frame ordinal")?)?;
+                if texture.is_some(){
+                    if sample.as_object().is_none_or(|fields|fields.len()!=1)||
+                        last.is_some_and(|p|p.checked_add(1)!=Some(frame)){
+                        return Err("E_EVIDENCE: original texture tracking takes only a contiguous actual frame range, not positions".into());
+                    }
+                    last=Some(frame);
+                    samples.push(Sample{frame,row:row_index,ordinal,pixels:Vec::new(),measured:None});
+                    continue;
+                }
                 let points=sample["pixels"].as_array().filter(|v|!v.is_empty()&&v.len()<=max_pixels)
                     .ok_or("E_LIMIT: actual Motion sample coordinates")?;
                 let mut pixels=vector(points.len(),b)?;
@@ -80,7 +96,7 @@ impl Observation {
                 if pixels.windows(2).any(|p|p[0]==p[1]){return Err("E_TYPE: duplicate Motion sample coordinate".into());}
                 samples.push(Sample{frame,row:row_index,ordinal,pixels,measured:None});
             }
-            regions.push(Region{quantity,minimum_alpha,count:rows.len()});
+            regions.push(Region{quantity,minimum_alpha,count:rows.len(),texture});
         }
         b.charge(u64::try_from(samples.len())?.saturating_mul(64),c)?;
         samples.sort_unstable_by_key(|sample|(sample.frame,sample.row,sample.ordinal));
@@ -104,7 +120,17 @@ impl Observation {
             let extent=canvas.dimensions();
             if self.extent.is_some_and(|prior|prior!=extent){return Err("E_CAPABILITY: changing Motion raster coordinate domain".into());}
             self.extent=Some(extent);
-            let region=&self.rows[sample.row];
+            let region=&mut self.rows[sample.row];
+            if let Some(texture)=region.texture.as_mut(){
+                let found=texture.observe(canvas,b,c)?;
+                let [x,y]=found.unwrap_or([0.;2]);
+                sample.measured=Some(([x,y,0.],2,found.is_some()));
+                if sample.ordinal+1==region.count{
+                    region.texture.take().ok_or("E_INTEGRITY: active original texture tracker")?.release(b);
+                }
+                self.next+=1;
+                continue;
+            }
             let mut weight=0f64;let mut values=[0f64;3];
             if let Quantity::Marker(center,distance,minimum)=region.quantity{
                 // A centroid across multiple same-color objects is not an
@@ -157,7 +183,7 @@ impl Observation {
                 match region.quantity{
                     Quantity::Position=>{values[0]+=alpha*f64::from(x);values[1]+=alpha*f64::from(y);}
                     Quantity::Color=>{for i in 0..3{values[i]+=alpha*f64::from(pixel[i]);}}
-                    Quantity::Opacity=>{},Quantity::Marker(..)=>unreachable!("compact marker handled separately"),
+                    Quantity::Opacity=>{},Quantity::Marker(..)|Quantity::TrackedPosition=>unreachable!("compact feature handled separately"),
                 }
             }
             let visible=weight>region.minimum_alpha*255.;
@@ -165,7 +191,7 @@ impl Observation {
                 Quantity::Position=>{if visible{values[0]/=weight;values[1]/=weight;}else{values=[0.;3];}2}
                 Quantity::Opacity=>{values[0]=weight/(sample.pixels.len()as f64*255.);1}
                 Quantity::Color=>{if visible{for value in &mut values{*value/=weight*255.;}}else{values=[0.;3];}3},
-                Quantity::Marker(..)=>unreachable!("compact marker handled separately"),
+                Quantity::Marker(..)|Quantity::TrackedPosition=>unreachable!("compact feature handled separately"),
             };
             let reservation=held(&sample.pixels)?;
             sample.pixels=Vec::new();b.release(reservation);
@@ -195,8 +221,15 @@ impl Observation {
             b.charge(8,c)?;
             let (values,n,visible)=sample.measured.ok_or("E_INTEGRITY: missing actual region readback")?;
             let time=clocks.get(sample.frame).ok_or("E_CLOCK: selected original frame ordinal")?.0.value()?;
+            let texture=matches!(self.rows[sample.row].quantity,Quantity::TrackedPosition);
             rows[sample.row][sample.ordinal]=json!({"time":time,"value":&values[..n],"visible":vec![visible;n],
-                "sourceFrame":sample.frame,"semanticSelection":"owned-region-membership;actual-original-pixel-measurement"});
+                "sourceFrame":sample.frame,"semanticSelection":if texture{"unique-original-texture-correspondence"}
+                    else{"owned-region-membership;actual-original-pixel-measurement"}});
+            if texture{
+                let row=&mut rows[sample.row][sample.ordinal];
+                row["hiddenTrajectoryObserved"]=json!(false);
+                row["placeholderNotAValueOrObservation"]=json!(!visible);
+            }
         }
         Ok(json!({"rows":rows,"width":width,"height":height,"sourceSha256":sha256(bytes,b,c)?,
             "originalFrameCount":clocks.len(),"completeOriginalClockObserved":true,"originalSourcePreserved":true}))
@@ -226,6 +259,60 @@ mod future_observation_fixtures{
         actual.put_pixel(5,1,image::Rgba([214,30,67,255]));
         mark.visit(1,&actual,&mut b,&c).unwrap();
         assert_eq!(mark.samples[1].measured,Some(([0.,0.,0.],2,false)));
+    }
+
+    #[test]
+    fn actual_unmarked_original_video_tracks_texture_and_leaves_an_explicit_occlusion_gap()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let width=18usize;
+        let height=9usize;
+        let patch=[[[33,183,27],[116,145,194],[73,49,185]],
+            [[81,128,226],[178,198,63],[221,62,147]],
+            [[73,17,115],[240,133,66],[66,194,71]]];
+        let motion=vec![vec![4usize],vec![6],vec![7,10],vec![],vec![11]];
+        let frames=motion.iter().map(|centres|{
+            let mut out=vec![0_u8;width*height*4];
+            for px in out.chunks_exact_mut(4){px.copy_from_slice(&[42,46,39,255]);}
+            for &x in centres{for (dy,row) in patch.iter().enumerate(){for (dx,pixel) in row.iter().enumerate(){
+                let k=((3+dy)*width+x-1+dx)*4;
+                out[k..k+3].copy_from_slice(pixel);
+            }}}
+            out
+        }).collect::<Vec<_>>();
+        let mut writer=Budget::new(1<<24,1<<27);
+        let duration=json!({"numerator":1,"denominator":5});
+        let original=crate::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"mov",
+            "layout":"RGBA8","input":"media","plays":1}),&json!({"media":{"width":width,"height":height,
+            "frames":frames},"durations":vec![duration;5]}),&mut writer,&cancel)?;
+        let bytes=original["bytes"].as_array().unwrap().iter().map(|n|u8::try_from(n.as_u64().unwrap()))
+            .collect::<std::result::Result<Vec<_>,_>>()?;
+        let program=json!({"maximumFrames":5,"maximumPixels":width*height*5,"maximumFramePixels":width*height,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":65536,
+            "motionObservation":{"maximumObservations":5,"maximumPixelsPerObservation":9}});
+        let selection=json!({"regions":[{"quantity":"tracked-position","minimumObservedAlphaMass":0.,
+            "samples":(0..5).map(|i|json!({"frame":i})).collect::<Vec<_>>(),
+            "textureTracking":{"role":"natural-texture","feature":"observed-fabric",
+                "firstFramePixel":[4,4],"patchRadius":1,"maximumStepPixels":4,"maximumSecondDifferencePixels":8,
+                "maximumReappearanceFrames":2,"pixelSubdivisions":1,"minimumMeanSquaredContrast":0.001,
+                "maximumMeanSquaredPatchError":1e-8,"minimumDistinctMatchSeparation":1e-5,"minimumAlpha":1.0,
+                "independentCalibration":{"partition":"protected-independent","revision":"source-tracking-policy",
+                    "mediaSha256":"a".repeat(64),"evidenceRoot":"separate-signed-calibration"}}}]});
+        let observed=decode(&program,&selection,&bytes,&mut Budget::new(1<<24,1<<28),&cancel)?;
+        assert_eq!(observed["sourceSha256"],original["sha256"]);
+        assert_eq!(observed["completeOriginalClockObserved"],true);
+        assert!(observed.get("frames").is_none());
+        let points=&observed["rows"][0];
+        assert_eq!(points[0]["value"],json!([4.5,4.5]));
+        assert_eq!(points[1]["value"],json!([6.5,4.5]));
+        assert_eq!(points[2]["placeholderNotAValueOrObservation"],true);
+        assert_eq!(points[3]["visible"],json!([false,false]));
+        assert_eq!(points[4]["value"],json!([11.5,4.5]));
+        assert_eq!(points[4]["time"],json!({"numerator":4,"denominator":5}));
+        assert_eq!(points[4]["hiddenTrajectoryObserved"],false);
+        let mut supplied=selection;
+        supplied["regions"][0]["samples"][1]["pixels"]=json!([[9,4]]);
+        assert!(decode(&program,&supplied,&bytes,&mut Budget::new(1<<24,1<<28),&cancel).is_err());
+        Ok(())
     }
 
     #[test]

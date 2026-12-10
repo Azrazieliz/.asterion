@@ -345,9 +345,19 @@ def motion_source_functions(namespace,plan,operations):
     # compact observed positions/colors/opacity, never a full raster tensor.
     video_pin=G(V("row"),"/originalMotion")
     define("video-key",["row"],R(root=G(video_pin,"/sourceRoot"),track=G(video_pin,"/track",None)))
-    region=R(quantity=G(video_pin,"/quantity"),minimumObservedAlphaMass=G(V("row"),"/minimumObservedAlphaMass"),
-        samples=G(video_pin,"/samples"))
-    valid_region=Both(Q("in",G(video_pin,"/quantity"),C(["position","opacity","color"])),
+    texture_policy=policy.get("originalTextureTracking")
+    selected_texture=Q("eq",G(video_pin,"/quantity"),C("tracked-position"))
+    natural_policy=texture_policy or {}
+    texture_pin=natural_policy.get("independentCalibration",{})
+    region=Merge(R(quantity=G(video_pin,"/quantity"),minimumObservedAlphaMass=G(V("row"),"/minimumObservedAlphaMass"),
+        samples=G(video_pin,"/samples")),T(selected_texture,R(textureTracking=Merge(C(natural_policy),
+            R(firstFramePixel=G(video_pin,"/firstFramePixel"),role=G(V("row"),"/id"),feature=G(V("row"),"/id")))),C({})))
+    valid_texture=T(selected_texture,
+        Both(C(texture_policy is not None),
+            Q("ge",G(V("row"),"/measurementSigma"),C(.5/max(1,natural_policy.get("pixelSubdivisions",1)))),
+            Q("ne",G(V("source"),"/root"),C(texture_pin.get("evidenceRoot"))),
+            Q("ne",G(V("source"),"/sha256"),C(texture_pin.get("mediaSha256")))),C(True))
+    valid_region=Both(Q("in",G(video_pin,"/quantity"),C(["position","opacity","color","tracked-position"])),valid_texture,
         Q("in",G(V("row"),"/sourceWork"),G(V("source"),"/groups",G(G(V("source"),"/provenance",{}),"/groups",[]))),
         Q("eq",G(video_pin,"/schedule",None),C(None)),
         T(Q("eq",G(V("source"),"/native/clockEvidence",None),C(None)),C(True),
@@ -360,8 +370,10 @@ def motion_source_functions(namespace,plan,operations):
             All(Range(C(0),Len(V("requested"))),Q("eq",G(At(V("samples"),V("item")),"/sourceFrame"),
                 G(At(V("requested"),V("item")),"/frame")))),
             Merge(V("row"),R(samples=Map(V("samples"),Merge(V("item"),R(sigma=G(V("row"),"/measurementSigma")))),
-                representation=T(Q("eq",G(video_pin,"/quantity"),C("position")),C("native-2d"),C("appearance")),
-                extraction=R(kind=C("actual-original-frame-pixels"),sourceRoot=G(video_pin,"/sourceRoot"),
+                representation=T(Q("in",G(video_pin,"/quantity"),C(["position","tracked-position"])),C("native-2d"),C("appearance")),
+                extraction=R(kind=T(selected_texture,C("actual-original-texture-motion-track"),C("actual-original-frame-pixels")),
+                    textureCalibration=T(selected_texture,C(texture_pin),C(None)),hiddenTrajectoryObserved=C(False),
+                    sourceRoot=G(video_pin,"/sourceRoot"),
                     sourceSha256=G(V("observed"),"/sourceSha256"),sourceValuesRecomputed=C(True),completeOriginalClockObserved=C(True)))),
             "compact Motion measurements must correspond to the same actual requested frame ordinals"))
     define("video-batch",["rows"],L([

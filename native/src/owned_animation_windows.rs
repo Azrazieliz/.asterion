@@ -3,6 +3,7 @@ use crate::{operative::{tasks::TaskReadBinding,Budget},Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 #[path="owned_animation_feature_track.rs"]mod feature_track;
+pub(crate) use feature_track::OriginalMotionTexture;
 #[path="owned_animation_temporal_flow.rs"]
 mod temporal_flow;
 #[path="owned_animation_reappearance.rs"]mod reappearance;
