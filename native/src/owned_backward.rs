@@ -11,14 +11,45 @@ fn product(values:&[usize])->Result<u64>{Ok(u64::try_from(extent(values)?)?)}
 /// Upstream and input gradient storage belongs to the caller. `add` accumulates
 /// one real adjoint into an existing input edge, including repeated edges.
 pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool,
-    mut add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()> {
+    add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()> {
+    backward_with_disjoint_bias(op,args,out,g,attrs,false,b,c,add)
+}
+pub(crate) fn backward_with_disjoint_bias(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,
+    disjoint_bias:bool,b:&mut Budget,c:&AtomicBool,mut add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()> {
     if g.len()!=out.values.len()||g.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual finite output adjoint required".into());}
     if crate::owned_inference::primitive_shape(op,args,attrs)?!=out.shape{return Err("E_MODEL: adjoint forward topology mismatch".into());}
-    if let Some(gradients)=crate::native_acceleration::backward(op,args,out,g,attrs,b,c)?{
-        for(argument,values)in gradients.into_iter().enumerate(){for(index,value)in values.into_iter().enumerate(){add(argument,index,value)?;}}return Ok(());
+    if let Some(gradients)=crate::native_acceleration::backward(op,args,out,g,attrs,disjoint_bias,b,c)?{
+        return b.with_live_scope(|b|{
+            let retained=gradients.values.iter().try_fold(0u64,|sum,row|->Result<u64>{
+                sum.checked_add(product(&[row.capacity(),8])?).ok_or_else(||"E_LIMIT: retained accelerator adjoints".into())
+            })?;
+            b.reserve(retained)?;
+            for(argument,values)in gradients.values.into_iter().enumerate(){
+                for(index,value)in values.into_iter().enumerate(){add(argument,index,value)?;}
+            }
+            if gradients.exact_host_linear_bias{
+                let before=b.work;let start=std::time::Instant::now();
+                exact_linear_bias(g,args[2].values.len(),b,c,&mut add)?;
+                b.acceleration.record_reference("linear.bias","backward",start.elapsed().as_nanos().min(u64::MAX as u128)as u64,b.work.saturating_sub(before));
+                b.acceleration.record_acquired_qnn_adjoint();
+            }
+            Ok(())
+        });
     }
     let before=b.work;let start=std::time::Instant::now();let result=backward_reference(op,args,out,g,attrs,b,c,add);
     b.acceleration.record_reference(op,"backward",start.elapsed().as_nanos().min(u64::MAX as u128)as u64,b.work.saturating_sub(before));result
+}
+
+fn exact_linear_bias(g:&[f64],outputs:usize,b:&mut Budget,c:&AtomicBool,
+    add:&mut impl FnMut(usize,usize,f64)->Result<()>)->Result<()>{
+    if outputs==0||g.len()%outputs!=0{return Err("E_MODEL: linear bias reduction extent".into());}
+    // Do not pre-sum or round: add to the existing separate bias edge
+    // in the exact row/column order of the generic f64 adjoint.
+    for row in g.chunks_exact(outputs){
+        b.charge(u64::try_from(outputs)?,c)?;
+        for (column,&value) in row.iter().enumerate(){add(2,column,value)?;}
+    }
+    b.charge(0,c)
 }
 
 pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool,
@@ -271,6 +302,17 @@ mod tests{
         directional("time_embedding",vec![t(&[2],&[0.3,0.7])],json!({"width":4,"scale":1.0}),&[]);
         directional("bilinear",vec![t(&[1,1,2,2],&[0.3,-0.5,0.7,1.2])],json!({"height":3,"width":3}),&[]);
     }
+    #[test]
+    fn exact_hybrid_bias_adds_to_the_existing_edge_in_reference_order()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<20,1<<20);
+        let mut destination=1.0f64;
+        exact_linear_bias(&[1e16,-1e16,0.5],1,&mut budget,&cancel,&mut |arg,index,value|{
+            assert_eq!((arg,index),(2,0));destination+=value;Ok(())
+        })?;
+        assert_eq!(destination,0.5);
+        Ok(())
+    }
+
     #[test]
     fn masked_attention_never_creates_unobserved_gradient(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);

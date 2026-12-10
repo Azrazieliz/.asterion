@@ -614,11 +614,24 @@ fn checked_tile(op:&str,args:&[&Tensor],attrs:&Value,argument:Option<usize>,upst
     })
 }
 
+pub(crate) struct AcceptedAdjoints{
+    pub values:Vec<Vec<f64>>,
+    pub exact_host_linear_bias:bool,
+}
+fn allows_exact_host_bias(op:&str,disjoint_bias:bool,required:bool,accepted:&[Option<Route>])->bool{
+    op=="linear"&&disjoint_bias&&!required&&accepted.len()==3&&
+        accepted[0].is_some()&&accepted[1].is_some()&&accepted[2].is_none()&&
+        accepted[..2].iter().flatten().any(|route|route.backend==2)
+}
+impl State{
+    pub(crate) fn record_acquired_qnn_adjoint(&mut self){self.qnn_adjoint_used=true;}
+}
+
 /// Native matrix adjoints may be independently dispatched on distinct actual
 /// backends. They depend on the same immutable forward tensors and upstream
 /// gradient, never on a parameter update or on each other's result. Only the
 /// complete numerically accepted adjoint set can reach the graph accumulator.
-pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Vec<f64>>>>{
+pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,disjoint_bias:bool,b:&mut Budget,c:&AtomicBool)->Result<Option<AcceptedAdjoints>>{
     if b.acceleration.oracle{return Ok(None);}let Some(rule)=b.acceleration.rules.get(&format!("{op}/backward")).cloned()else{return Ok(None)};
     if code(op).is_none(){return Ok(None);}let baseline=b.live_bytes;
     if g.iter().any(|v|!(*v as f32).is_finite()){if rule.required{return Err("E_NUMERIC: required device adjoints exceed selected finite precision".into());}return Ok(None);}
@@ -658,7 +671,16 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
         cancellation(c)?;
         if accepted.iter().all(Option::is_some){
             if accepted.iter().flatten().any(|r|r.backend==2){b.acceleration.qnn_adjoint_used=true;}
-            return Ok(Some(candidates.into_iter().map(|t|t.values.into_iter().map(f64::from).collect()).collect()));
+            return Ok(Some(AcceptedAdjoints{values:candidates.into_iter().map(|t|t.values.into_iter().map(f64::from).collect()).collect(),
+                exact_host_linear_bias:false}));
+        }
+        // QNN's existing FP16 dX/dW capability deliberately does not own
+        // the affine bias reduction. If both matrix adjoints independently
+        // passed, preserve those results for a disjoint bias without
+        // fabricating successful bias dispatch or weakening a required rule.
+        if allows_exact_host_bias(op,disjoint_bias,rule.required,&accepted){
+            return Ok(Some(AcceptedAdjoints{values:candidates.into_iter().take(2)
+                .map(|t|t.values.into_iter().map(f64::from).collect()).collect(),exact_host_linear_bias:true}));
         }
         if rule.required{return Err("E_NUMERIC: actual accelerated adjoints failed their declared reference fidelity".into());}
         // Fall back to the original direct reference accumulator, including
@@ -836,6 +858,18 @@ mod source_authored_tests {
             "verification":"all-output-elements","required":true,"maximumDispatchNanoseconds":1_000_000}}}});
         assert!(State::default().configure(&json!({"accelerationPolicy":policy})).is_err());
     }
+    #[test]
+    fn hybrid_bias_never_substitutes_for_a_rejected_matrix_or_required_route(){
+        let qnn=Route{backend:2,precision:2,quantization:Value::Null};
+        let vk=Route{backend:1,precision:1,quantization:Value::Null};
+        let admitted=[Some(qnn.clone()),Some(vk.clone()),None];
+        assert!(allows_exact_host_bias("linear",true,false,&admitted));
+        assert!(!allows_exact_host_bias("linear",true,true,&admitted));
+        assert!(!allows_exact_host_bias("linear",false,false,&admitted));
+        assert!(!allows_exact_host_bias("linear",true,false,&[Some(qnn),None,None]));
+        assert!(!allows_exact_host_bias("linear",true,false,&[Some(vk.clone()),Some(vk),None]));
+    }
+
     #[test]
     fn qnn_backward_policy_is_limited_to_explicit_fp16_matrix_adjoints(){
         for(op,precision,allowed)in [("linear","float16",true),("batch_matmul","float16",true),("linear","int8",false),("relu","float16",false)]{

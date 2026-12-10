@@ -262,7 +262,8 @@ fn reverse(program:&Value,tape:&mut Tape,b:&mut Budget,c:&AtomicBool)->Result<()
             tape.gradients.insert((*name).to_owned(),vec![0.0;args[i].values.len()]);
         }}
         let output=tape.values.get(id).ok_or("E_MODEL: retained reverse output")?;
-        crate::owned_backward::backward(operation,&args,output,&gradient,&node["attrs"],b,c,|argument,index,value|{
+        let disjoint_bias=operation=="linear"&&names.len()==3&&names[2]!=names[0]&&names[2]!=names[1];
+        crate::owned_backward::backward_with_disjoint_bias(operation,&args,output,&gradient,&node["attrs"],disjoint_bias,b,c,|argument,index,value|{
             if !value.is_finite(){return Err("E_NUMERIC: nonfinite native derivative".into());}
             if !differentiable(argument){if value!=0.0{return Err("E_INVARIANT: discrete input derivative".into());}return Ok(());}
             let input=tape.gradients.get_mut(names[argument]).ok_or("E_INVARIANT: admitted adjoint storage")?;

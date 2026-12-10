@@ -397,7 +397,8 @@ impl<'a> Parameters<'a>{
                             let v=if let Some(record)=gradients.get(*name){load64(self.store,record,b,c)?}else{b.reserve(bytes(n,8)?.checked_add(256).ok_or("E_LIMIT: streamed adjoint")?)?;vec![0.0;n]};
                             if v.len()!=n{return Err("E_INTEGRITY: accumulated adjoint shape".into());}accum.insert(*name,(i,v));
                         }
-                        crate::owned_backward::backward(op,&refs,&output,&gradient,&node["attrs"],b,c,|argument,index,value|{
+                        let disjoint_bias=op=="linear"&&names.len()==3&&names[2]!=names[0]&&names[2]!=names[1];
+                        crate::owned_backward::backward_with_disjoint_bias(op,&refs,&output,&gradient,&node["attrs"],disjoint_bias,b,c,|argument,index,value|{
                             if !value.is_finite(){return Err("E_NUMERIC: nonfinite derivative".into());}
                             if !differentiable(argument){if value!=0.0{return Err("E_INVARIANT: discrete input derivative".into());}return Ok(());}
                             let target=accum.get_mut(names[argument]).ok_or("E_INVARIANT: admitted adjoint")?.1.get_mut(index).ok_or("E_INVARIANT: derivative index")?;
