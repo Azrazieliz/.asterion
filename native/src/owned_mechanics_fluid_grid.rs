@@ -464,7 +464,9 @@ impl HydraulicLedger{
                         return Err("E_EVIDENCE: actual shared grid face does not conserve liquid and tracer".into());
                     }
                     let mut crown=bed[a].max(bed[z]);
-                    if let Some(wall)=solid{crown=crown.max(wall.top);}
+                    // A measured lateral aperture transmits below the wall top; only
+                    // a full-width crest raises the hydraulic opening datum.
+                    if let Some(wall)=solid.filter(|wall|wall.bypass.is_none()){crown=crown.max(wall.top);}
                     if let Some((wall,shape))=solid.and_then(|wall|wall.bypass.map(|shape|(wall,shape))){
                         self.bypass.observe(water[a],water[z],[bed[a],bed[z]],wall.axis,
                             shape.directed(),shape.face_width,flux[0],gravity,dt,limits,b,c)?;
