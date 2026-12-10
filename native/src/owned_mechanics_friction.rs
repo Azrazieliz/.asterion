@@ -325,10 +325,11 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
     let displacement=law["relativeDisplacement"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual world contact displacement")?;
     let normal=law["normalVector"].as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual world contact normal")?;
     if binding["normal"]==super::edge_impact_binding::MOVING_EDGE_NORMAL{
+        let coefficient=real(&law["coefficient"])?;
         if real(&a.face["thickness"])?!=0.||real(&z.face["thickness"])?!=0.||
-            law["coefficient"].as_f64()!=Some(0.)||uses_incremental_transport(law)||
+            coefficient<0.||uses_incremental_transport(law)||
             law["normalOffset"]["op"]!="constant"||real(&law["normalOffset"]["value"])?!=0.{
-            return Err("E_BINDING: generated moving edge only authorizes the original frictionless zero-offset normal".into());
+            return Err("E_BINDING: generated moving edge only authorizes the original zero-offset transient contact frame".into());
         }
         let weights=[a.weights,z.weights].map(|row|[row[0].as_f64(),row[1].as_f64(),row[2].as_f64()]);
         let [[Some(a0),Some(a1),Some(a2)],[Some(z0),Some(z1),Some(z2)]]=weights else{
@@ -338,8 +339,11 @@ fn verify_bound_geometry(law:&Value,geometry:&Value,b:&mut Budget,c:&AtomicBool)
             let args=operation(&displacement[axis],"sub",2)?;
             anchor_point(&args[0],axis,&a,b,c)?;anchor_point(&args[1],axis,&z,b,c)?;
         }
-        return super::edge_impact_binding::verifies_normal(binding,[a.corners,z.corners],[[a0,a1,a2],[z0,z1,z2]],
-            &law["normalVector"],b,c);
+        let corners=[a.corners,z.corners];
+        if !super::edge_impact_binding::verifies_normal(binding,corners,[[a0,a1,a2],[z0,z1,z2]],&law["normalVector"],b,c)?{
+            return Ok(false);
+        }
+        return if coefficient==0.{Ok(true)}else{super::edge_impact_binding::verifies_tangents(law,corners,binding,b,c)};
     }
     let denominator=&operation(&normal[0],"div",2)?[1];
     let norm_square=operation(denominator,"sqrt",1)?;
@@ -673,13 +677,14 @@ pub(super) fn verify_frame_path(program:&Value,inputs:&Value,geometry:Option<&Va
                     "tangentFrameRequired":false,"scope":"frictionless actual proper rotating finite original area"}));
                 continue;
             }
-            if super::edge_impact_binding::normal_only(normal,program){
+            if super::edge_impact_binding::transient(normal,program){
                 if !independently_admits_boundary(normal,&inputs["collisionGeometry"],b,c)?{
                     return Err("E_BINDING: original moving edge normal is not independently rebound".into());
                 }
                 b.reserve(1024)?;
                 originals.push(json!({"index":index,"id":normal["id"],"independentlyBoundToTriangleGeometry":true,
-                    "tangentFrameRequired":false,"scope":"frictionless computed moving-edge normal"}));
+                    "tangentFrameRequired":false,"scope":if law["coefficient"].as_f64()==Some(0.){"frictionless computed moving-edge normal"}
+                        else{"source-bound edge tangent is used only for the exact impulse, not the incoming or outgoing flight"}}));
                 continue;
             }
             if super::cartesian_face_slide::chart(law)?.is_some_and(|chart|chart.proper_spatial())&&

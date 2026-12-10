@@ -182,7 +182,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
         for(index,constraint)in constraints.iter().enumerate(){
             if !constraint.projection_active{b.charge(1,c)?;continue;}
             let Some(law)=super::optional(constraint.source,"friction")else{continue;};
-            if super::edge_impact_binding::normal_only(constraint.source,program)||terminal_friction::uses(constraint.source)||
+            if super::edge_impact_binding::transient(constraint.source,program)||terminal_friction::uses(constraint.source)||
                 constraint.rotating_bearing{
                 if friction[index]!=[0.;2]{return Err("E_BINDING: position sweeps cannot retain an unowned or terminal-only tangent impulse".into());}
                 continue;
@@ -202,7 +202,7 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             let compliant=value+constraint.alpha*multipliers[index];let residual=if constraint.unilateral&&multipliers[index]==0.{compliant.min(0.).abs()}else{compliant.abs()};let scaled=residual/constraint.scale;
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
             let tangent=super::optional(constraint.source,"friction")
-                .filter(|_|!super::edge_impact_binding::normal_only(constraint.source,program)&&!terminal_friction::uses(constraint.source)).map(|law|->Result<_>{
+                .filter(|_|!super::edge_impact_binding::transient(constraint.source,program)&&!terminal_friction::uses(constraint.source)).map(|law|->Result<_>{
                 if constraint.rotating_bearing{return Ok(None);}
                 let state=expression::State{coordinates:&coordinates,velocity:&velocity,time};
                 let normal=metric::normal_friction_multiplier(constraint.source,multipliers[index],state,dt,program,b,c)?;

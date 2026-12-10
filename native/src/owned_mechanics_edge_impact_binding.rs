@@ -35,9 +35,16 @@ pub(super) fn authorized(program:&Value)->bool{
     program["continuous"]["automaticFiniteFaceFeatures"]["maximumEdgePairs"].as_u64().is_some_and(|v|v>0&&v<=36_864)&&
         program["continuous"]["allowVariableContactNormalization"]==true&&program["warmStart"]!=true
 }
-pub(super) fn normal_only(boundary:&Value,program:&Value)->bool{
-    authorized(program)&&boundary["friction"]["geometryBinding"]["normal"]==MOVING_EDGE_NORMAL&&
-        boundary["friction"]["coefficient"].as_f64()==Some(0.)
+pub(super) const TANGENT_FRAME:&str="asterion.original-moving-edge-impulse-tangent-frame/1";
+pub(super) fn coulomb_authorized(program:&Value)->bool{
+    authorized(program)&&program["continuous"]["automaticFiniteFaceFeatures"]["allowCoulombMovingEdgeImpacts"]==true
+}
+pub(super) fn transient(boundary:&Value,program:&Value)->bool{
+    let law=&boundary["friction"];
+    authorized(program)&&law["geometryBinding"]["normal"]==MOVING_EDGE_NORMAL&&
+        (law["coefficient"].as_f64()==Some(0.)||
+            coulomb_authorized(program)&&law["coefficient"].as_f64().is_some_and(|v|v>0.)
+            &&law["frame"]["schema"]==TANGENT_FRAME)
 }
 
 fn term(op:&str,args:Vec<Value>,b:&mut Budget)->Result<Value>{
@@ -92,6 +99,56 @@ pub(super) fn normalized(corners:Corners<'_>,binding:EdgeBinding,b:&mut Budget,c
     }
     Ok(Value::Array(ratios))
 }
+fn unit_axes(raw:Vec<Value>,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{
+    b.reserve(bytes(raw.len(),1024)?)?;
+    let mut squares=Vec::new();squares.try_reserve_exact(raw.len())?;
+    for component in &raw{
+        let a=copy(component,b,c)?;let z=copy(component,b,c)?;
+        squares.push(term("mul",vec![a,z],b)?);
+    }
+    let sum=term("add",squares,b)?;let norm=term("sqrt",vec![sum],b)?;
+    let mut unit=Vec::new();unit.try_reserve_exact(raw.len())?;
+    for component in raw{
+        let magnitude=copy(&norm,b,c)?;unit.push(term("div",vec![component,magnitude],b)?);
+    }
+    Ok(unit)
+}
+/// Actual oriented crossing tangent frame; pinned by the exact source
+/// edge endpoints. The second tangent follows the rebuilt cross normal,
+/// not whichever face normal nominated a different material feature.
+pub(super) fn tangents(corners:Corners<'_>,binding:EdgeBinding,normal:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.reserve(8192)?;
+    let mut edge=Vec::new();edge.try_reserve_exact(3)?;
+    for axis in 0..3{edge.push(direction(corners[0],binding.starts[0],axis,b,c)?);}
+    let first=unit_axes(edge,b,c)?;
+    let norm=normal.as_array().filter(|v|v.len()==3).ok_or("E_BINDING: actual original moving edge normal axes")?;
+    let mut second=Vec::new();second.try_reserve_exact(3)?;
+    for k in 0..3{
+        let i=(k+1)%3;let j=(k+2)%3;
+        let ni=copy(&norm[i],b,c)?;let tj=copy(&first[j],b,c)?;
+        let nj=copy(&norm[j],b,c)?;let ti=copy(&first[i],b,c)?;
+        let a=term("mul",vec![ni,tj],b)?;let z=term("mul",vec![nj,ti],b)?;
+        second.push(term("sub",vec![a,z],b)?);
+    }
+    Ok(json!([first,second]))
+}
+pub(super) fn verifies_tangents(law:&Value,corners:Corners<'_>,geometry:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let Some(binding)=EdgeBinding::from_source(geometry)?else{return Ok(false);};
+    let frame=&law["frame"];
+    if frame["schema"]!=TANGENT_FRAME||frame.as_object().is_none_or(|v|v.len()!=2)||
+        frame["transport"]!="project-material-slip-only-at-exact-original-crossing"||
+        law["basis"]!="orthonormal-material-displacement"||law["unit"]!="m"||real(&law["compliance"])?!=0.{
+        return Ok(false);
+    }
+    b.with_live_scope(|b|{
+        let expected=tangents(corners,binding,&law["normalVector"],b,c)?;
+        let work=super::held(&expected,b,c)?.checked_add(super::held(&law["basisVectors"],b,c)?)
+            .ok_or("E_LIMIT: exact original edge tangent proof extent")?;
+        b.charge(work,c)?;
+        Ok(expected==law["basisVectors"])
+    })
+}
+
 pub(super) fn verifies_normal(geometry:&Value,corners:Corners<'_>,weights:[[f64;3];2],actual:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let Some(binding)=EdgeBinding::from_source(geometry)?else{return Ok(false);};

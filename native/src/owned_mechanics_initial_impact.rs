@@ -193,8 +193,8 @@ fn bind_contact<'a>(inputs:&'a Value,id:&str,coulomb:bool,original:expression::S
             };
             let exact_surface=exact_triangle_envelopes(first,second,[radius_a,radius_z],None,Some(anchors),b,c)?;
             let oriented=if let Some(edge)=super::edge_impact_binding::EdgeBinding::from_source(binding)?{
-                if coulomb||!super::edge_impact_binding::normal_only(constraint,program)||!exact_clock||radius_a!=0.||radius_z!=0.{
-                    return Err("E_SCOPE: actual transient edge impulse needs its original exact frictionless finite source grant".into());
+                if !super::edge_impact_binding::transient(constraint,program)||!exact_clock||radius_a!=0.||radius_z!=0.{
+                    return Err("E_SCOPE: actual transient edge impulse needs its exact signed original finite source grant".into());
                 }
                 super::edge_impact_binding::exact_witness(first,second,edge.starts,b,c)?
                     .is_some_and(|proved|proved.binding==edge&&proved.weights==anchors)

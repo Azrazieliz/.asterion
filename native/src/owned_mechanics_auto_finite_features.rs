@@ -11,7 +11,11 @@ impl Policy{
         let features=size(&row["maximumPointFeatures"])?;
         let roots=size(&row["maximumPlaneRoots"])?;
         let edges=optional(row,"maximumEdgePairs").map(size).transpose()?.unwrap_or(0);
-        if row.as_object().is_none_or(|v|v.len()!=2+(v.contains_key("maximumEdgePairs") as usize))||
+        let coulomb=optional(row,"allowCoulombMovingEdgeImpacts").map(|v|v.as_bool()
+            .ok_or("E_BINDING: exact signed decision for moving edge impulse material")).transpose()?.unwrap_or(false);
+        if row.as_object().is_none_or(|v|v.keys().any(|k|!matches!(k.as_str(),"maximumPointFeatures"|"maximumPlaneRoots"|
+            "maximumEdgePairs"|"allowCoulombMovingEdgeImpacts")))||
+            coulomb&&(edges==0||program["warmStart"]==true)||
             features==0||features>12_288||roots==0||roots>73_728||
             row.get("maximumEdgePairs").is_some()&&!(1..=36_864).contains(&edges)||
             program["continuous"]["allowVariableContactNormalization"]!=true||
@@ -332,13 +336,17 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
     if authored.len().checked_mul(3).is_none_or(|size|size>policy.maximum_features){
         return Err("E_LIMIT: complete original finite feature roster exceeds its signed work bound".into());
     }
+    let coulomb_edges=super::super::edge_impact_binding::coulomb_authorized(program);
+    let include_edges=|source:&Value|policy.maximum_edges>0&&
+        (source["friction"]["coefficient"].as_f64()==Some(0.)||coulomb_edges&&
+            source["friction"]["coefficient"].as_f64().is_some_and(|mu|mu>0.));
     if policy.maximum_edges>0{
         let mut applicable=0usize;
         for &(request,_) in authored{
             b.charge(16,c)?;
             let id=request["constraint"].as_str().ok_or("E_BINDING: original finite material law id")?;
             let source=*catalog.get(id).ok_or("E_BINDING: original finite material law")?;
-            if source["friction"]["coefficient"].as_f64()==Some(0.){
+            if include_edges(source){
                 applicable=applicable.checked_add(9).ok_or("E_LIMIT: original signed edge-pair roster")?;
             }
         }
@@ -373,7 +381,7 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
         let source=*catalog.get(id).ok_or("E_BINDING: original finite material law")?;
         nearest_feature(request,source,&interval["collisionGeometry"],program,preview,acceleration,jerk,
             [&interval["clock"]["start"],end],limits,plan,&mut remaining,
-            policy.maximum_edges>0&&source["friction"]["coefficient"].as_f64()==Some(0.),b,c)
+            include_edges(source),b,c)
     };
     for &(request,_) in authored{
         b.charge(64,c)?;
@@ -776,15 +784,17 @@ mod future_owned_workflow {
         Ok(())
     }
 
-    fn edge_workflow_fixture()->(Value,Value){
+    fn edge_workflow_fixture()->(Value,Value){edge_workflow_fixture_with_slip(false)}
+    fn edge_workflow_fixture_with_slip(coulomb:bool)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|value:f64|json!({"op":"constant","value":value});
         let q=json!({"op":"coordinate","index":0});
         let time=json!({"op":"time"});
         let ax=e("add",vec![c(1.),e("mul",vec![c(0.25),time.clone()])]);
         let by=e("add",vec![c(1.),e("mul",vec![c(0.125),time])]);
-        let a=[[e("neg",vec![ax.clone()]),c(0.),q.clone()],
-            [ax,c(0.),q.clone()],[c(0.),c(0.),e("add",vec![q,c(1.)])]];
+        let shift=|x:Value|if coulomb{e("add",vec![x,json!({"op":"coordinate","index":1})])}else{x};
+        let a=[[shift(e("neg",vec![ax.clone()])),c(0.),q.clone()],
+            [shift(ax),c(0.),q.clone()],[shift(c(0.)),c(0.),e("add",vec![q,c(1.)])]];
         let z=[[c(0.),e("neg",vec![by.clone()]),c(0.)],[c(0.),by,c(0.)],[c(0.),c(0.),c(-1.)]];
         let (mut program,mut inputs)=source_fixture();
         program["continuous"]["automaticFiniteFaceFeatures"]["maximumEdgePairs"]=json!(9);
@@ -811,9 +821,17 @@ mod future_owned_workflow {
         original["friction"]["basisVectors"]=json!(basis);
         original["friction"]["expressions"]=json!([dot(&basis[0]),dot(&basis[1])]);
         original["friction"]["relativeDisplacement"]=json!(signed);
+        if coulomb{original["friction"]["coefficient"]=json!(0.5);}
         inputs["constraints"]=json!([original]);
         inputs["discoverContactImpact"]=json!({"schema":"asterion.native-initial-frictionless-contact-impact/1","constraint":"signed-0",
             "restitution":1.,"maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8});
+        if coulomb{
+            program["continuous"]["automaticFiniteFaceFeatures"]["allowCoulombMovingEdgeImpacts"]=json!(true);
+            inputs["coordinateUnits"]=json!(["m","m"]);inputs["forceUnits"]=json!(["N","N"]);inputs["forces"]=json!([0.,0.]);
+            inputs["inverseMass"]=json!({"diagonal":[1.,1.]});
+            inputs["state"]=json!({"coordinates":[1.,-0.5],"velocity":[-2.,1.]});
+            inputs["discoverContactImpact"]["schema"]=json!("asterion.native-initial-coulomb-contact-impact/1");
+        }
         (program,inputs)
     }
 
@@ -852,6 +870,37 @@ mod future_owned_workflow {
         Ok(())
     }
 
+    #[test]
+    fn exact_crossing_coulomb_uses_actual_edge_material_frame_without_incoming_or_outgoing_drag()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<33);
+        let (mut program,mut inputs)=edge_workflow_fixture_with_slip(true);
+        let direct=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        let pieces=direct["segmentFrames"].as_array().filter(|v|v.len()==2).ok_or("actual original crossed-edge flight cells")?;
+        assert_eq!(pieces[0]["state"]["velocity"],json!([-2.,1.]));
+        assert_eq!(pieces[1]["state"]["velocity"],json!([2.,0.]));
+        assert!(pieces.iter().all(|p|p["continuousVerification"]["geometry"]["state"]=="proved"&&
+            p["constraintGeneralizedImpulse"]==json!([0.,0.])));
+        let impact=&pieces[1]["integration"]["initialContactImpact"];
+        assert_eq!(impact["impulseNewtonSeconds"],4.);
+        assert_eq!(impact["coulombTangentialImpulse"]["kind"],"sticking");
+        assert_eq!(impact["coulombTangentialImpulse"]["actualTangentImpulseNewtonSeconds"],json!([-1.,0.]));
+        let original=&pieces[0]["integration"]["independentlyReboundFiniteContactFeatures"][0];
+        assert_eq!(original["instantaneousOriginalEdgeCoulombFrame"],true);
+        assert_eq!(original["exactMaterialWeights"],json!([[0.5,0.5,0.],[0.5,0.5,0.]]));
+        let mut denied=program.clone();denied["continuous"]["automaticFiniteFaceFeatures"]["allowCoulombMovingEdgeImpacts"]=json!(false);
+        assert!(super::super::super::execute(&denied,&inputs,&mut b,&cancel).is_err());
+        program["operation"]=json!("constrained-step-stage");
+        let yielded=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        inputs["frontier"]=yielded["frontier"].clone();
+        let mut forged=inputs.clone();
+        forged["frontier"]["frames"][0]["integration"]["independentlyReboundFiniteContactFeatures"][0]
+            ["instantaneousOriginalEdgeCoulombFrame"]=json!(false);
+        assert!(super::super::super::execute(&program,&forged,&mut b,&cancel).is_err());
+        let resumed=super::super::super::execute(&program,&inputs,&mut b,&cancel)?;
+        assert_eq!(resumed["solution"]["segmentFrames"],direct["segmentFrames"]);
+        Ok(())
+    }
+
 }
 
 fn rebound_edge(source:&Value,geometry:&Value,material:Corners<'_>,proved:super::super::edge_impact_binding::Witness,
@@ -864,6 +913,11 @@ fn rebound_edge(source:&Value,geometry:&Value,material:Corners<'_>,proved:super:
     let equation=arithmetic("add",vec![normal_projection,mutable_offset],b)?;
     let mut actual=copy(source,b,c)?;
     let law=&mut actual["friction"];
+    if real(&law["coefficient"])? > 0.{
+        law["basisVectors"]=edge_impact_binding::tangents(material,proved.binding,&normal,b,c)?;
+        law["frame"]=json!({"schema":edge_impact_binding::TANGENT_FRAME,
+            "transport":"project-material-slip-only-at-exact-original-crossing"});
+    }
     let terms=law["basisVectors"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: actual original material tangent contract")?;
     let tangents=[projected(&terms[0],&delta,b,c)?,projected(&terms[1],&delta,b,c)?];
     law["normalVector"]=normal;
@@ -921,11 +975,14 @@ fn nearest_edges<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Co
                     let inward_orientation=if rate==Sign::Minus{1}else{-1};
                     if let Some(proved)=edge_impact_binding::exact_witness_with_orientation(a,z,[i,j],Some(inward_orientation),b,c)?{
                         let constraint=rebound_edge(source,geometry,material,proved,b,c)?;
-                        let witness=json!({"constraint":request["constraint"],"clock":at,
+                        let mut witness=json!({"constraint":request["constraint"],"clock":at,
                             "first":old_binding["first"],"second":old_binding["second"],
                             "originalMovingEdgeStarts":proved.binding.starts,"orientation":proved.binding.sign,
                             "exactMaterialWeights":proved.weights,"strictInteriorBothFiniteEdges":true,
                             "originalOpenTriangleSidesStrictlyOpposed":true,"originalSourceVerticesReopenedExactly":true});
+                        if constraint["friction"]["frame"]["schema"]==edge_impact_binding::TANGENT_FRAME{
+                            witness["instantaneousOriginalEdgeCoulombFrame"]=json!(true);
+                        }
                         return Ok(Some(Feature{clock:at,request,constraint,witness}));
                     }
                     // An unsupported line root cannot authorize an event.

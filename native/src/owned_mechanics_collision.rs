@@ -3339,8 +3339,8 @@ fn admitted_pairs<'a>(program:&Value,policy:&Value,inputs:&'a Value,triangles:&[
         let binding=&constraint["friction"]["geometryBinding"];
         let signed_fixed_cross=super::friction::uses_edge_cross_binding(constraint);
         let original_edge=super::edge_impact_binding::EdgeBinding::from_source(binding)?;
-        if original_edge.is_some()&&(!automatic_boundary||!allow_edge){
-            return Err("E_SCOPE: transient moving edge contact requires the original automatic geometry and exact clock grant".into());
+        if original_edge.is_some()&&(!automatic_boundary||!allow_edge||!super::edge_impact_binding::transient(constraint,program)){
+            return Err("E_SCOPE: transient moving edge contact requires the original automatic geometry, material and exact clock grant".into());
         }
         if binding["first"]["component"]==binding["second"]["component"]{
             if signed_fixed_cross{return Err("E_BINDING: signed crossed-edge load needs separate component surfaces".into());}
