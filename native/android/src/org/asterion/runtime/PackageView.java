@@ -46,6 +46,9 @@ public final class PackageView extends View implements AutoCloseable {
     private final PortraitReferenceWorkspace.Pane portraitReferencePane;
     private Bitmap bitmap;
     private volatile boolean closed;
+    private final ViewReleaseBarrier lifetime=new ViewReleaseBarrier();
+    private final android.os.Handler main=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.Set<AlertDialog> childDialogs=new java.util.HashSet<>();
     private boolean pending;
     private JSONObject accessibilityTree=new JSONObject();
     private int focused=-1,keyboardFocus=-1,hovered=-1;
@@ -58,8 +61,16 @@ public final class PackageView extends View implements AutoCloseable {
     private FrameObserver frameObserver;
     private long frameGeneration,reportedFrame;
     private String frameState="{}",frameTree="{}",frameAudio="{}";
-    public void setInputPicker(InputPicker picker){inputPicker=picker;}
-    public void setOutputPicker(OutputPicker picker){outputPicker=picker;}
+    public void setInputPicker(InputPicker picker){
+        inputPicker=picker==null?null:(types,multiple,selection)->{
+            if(!closed)picker.choose(types,multiple,uris->{if(!closed)selection.selected(uris);});
+        };
+    }
+    public void setOutputPicker(OutputPicker picker){
+        outputPicker=picker==null?null:(mime,name,selection)->{
+            if(!closed)picker.choose(mime,name,uri->{if(!closed)selection.selected(uri);});
+        };
+    }
     public void setFrameObserver(FrameObserver observer){
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())throw new IllegalStateException("Frame observation belongs to the view thread");
         frameObserver=observer;reportedFrame=0;invalidate();
@@ -736,22 +747,55 @@ public final class PackageView extends View implements AutoCloseable {
         }
     }
     private void openCreatedFile(JSONObject target){
-        if(closed||target==null)return;
-        worker.execute(()->{NativePackage created=null;try{
-            JSONObject capability=new JSONObject(file.request(new JSONObject().put("method","nativeConstructedView").put("namespace",target.getString("namespace"))
-                .put("revision",target.getString("revision")).toString()));
-            if("K07".equals(capability.optString("profile"))){post(()->{if(!closed)Toast.makeText(getContext(),"The Identification Taxonomy is available to authorized native queries.",Toast.LENGTH_LONG).show();});return;}
-            created=new NativePackage(new java.io.File(capability.getString("path")),capability.getJSONObject("hostOptions").toString());
-            final NativePackage independent=created;post(()->{
-                if(closed){independent.close();return;}
-                PackageView viewer=new PackageView(getContext(),independent);viewer.setInputPicker(inputPicker);viewer.setFrameObserver(frameObserver);
-                android.widget.FrameLayout layout=new android.widget.FrameLayout(getContext());layout.addView(viewer,new android.widget.FrameLayout.LayoutParams(-1,-1));
-                AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle((capability.optBoolean("privateCandidate")?"Unpublished candidate · ":"Created ")+capability.optString("profile","file")).setView(layout).setNegativeButton("Close",null).create();
-                dialog.setOnDismissListener(d->{viewer.close();independent.close();});dialog.show();
-                if(dialog.getWindow()!=null)dialog.getWindow().setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT);
-                viewer.refresh();
+        if(closed||target==null||!lifetime.retain())return;
+        try{
+            worker.execute(()->{
+                NativePackage created=null;boolean handedOff=false;
+                try{
+                    if(closed)return;
+                    JSONObject capability=new JSONObject(file.request(new JSONObject().put("method","nativeConstructedView").put("namespace",target.getString("namespace"))
+                        .put("revision",target.getString("revision")).toString()));
+                    if("K07".equals(capability.optString("profile"))){
+                        main.post(()->{if(!closed)Toast.makeText(getContext(),"The Identification Taxonomy is available to authorized native queries.",Toast.LENGTH_LONG).show();});return;
+                    }
+                    java.io.File childPath=new java.io.File(capability.getString("path"));
+                    String options=capability.getJSONObject("hostOptions").toString();
+                    // Use the native-authorized options without inheriting any writer or research grant.
+                    created=file.hasEmbeddedLibrary()?NativePackage.openEmbedded(childPath,options,file.nexusLibrary()):
+                        new NativePackage(childPath,options);
+                    final NativePackage independent=created;
+                    handedOff=main.post(()->showCreatedFile(capability,independent));
+                }catch(Exception error){main.post(()->{if(!closed)taskError(error);});}
+                finally{if(!handedOff){try{if(created!=null)created.close();}finally{lifetime.release();}}}
             });
-        }catch(Exception error){if(created!=null)created.close();post(()->taskError(error));}});
+        }catch(java.util.concurrent.RejectedExecutionException error){lifetime.release();if(!closed)taskError(error);}
+    }
+    private void showCreatedFile(JSONObject capability,NativePackage independent){
+        if(closed){try{independent.close();}finally{lifetime.release();}return;}
+        PackageView viewer=null;AlertDialog dialog=null;Runnable dispose=null;
+        try{
+            viewer=new PackageView(getContext(),independent);
+            viewer.setInputPicker(inputPicker);viewer.setOutputPicker(outputPicker);viewer.setFrameObserver(frameObserver);
+            android.widget.FrameLayout layout=new android.widget.FrameLayout(getContext());layout.addView(viewer,new android.widget.FrameLayout.LayoutParams(-1,-1));
+            dialog=new AlertDialog.Builder(getContext()).setTitle((capability.optBoolean("privateCandidate")?"Unpublished candidate · ":"Created ")+capability.optString("profile","file")).setView(layout).setNegativeButton("Close",null).create();
+            final PackageView child=viewer;final AlertDialog childDialog=dialog;
+            java.util.concurrent.atomic.AtomicBoolean disposed=new java.util.concurrent.atomic.AtomicBoolean();
+            dispose=()->{
+                if(!disposed.compareAndSet(false,true))return;
+                childDialogs.remove(childDialog);
+                child.closeWithRelease(()->{try{independent.close();}finally{lifetime.release();}});
+            };
+            final Runnable cleanup=dispose;
+            childDialogs.add(dialog);dialog.setOnDismissListener(d->cleanup.run());dialog.show();
+            if(dialog.getWindow()!=null)dialog.getWindow().setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+            viewer.refresh();
+        }catch(RuntimeException error){
+            if(dialog!=null)dialog.dismiss();
+            if(dispose!=null)dispose.run();
+            else if(viewer!=null)viewer.closeWithRelease(()->{try{independent.close();}finally{lifetime.release();}});
+            else {try{independent.close();}finally{lifetime.release();}}
+            if(!closed)taskError(error);
+        }
     }
     public void showRetainedTasks(){showRetainedTasks(null,null);}
     private void showRetainedTasks(String object,Long after){
@@ -1256,10 +1300,21 @@ public final class PackageView extends View implements AutoCloseable {
     /** A host that owns the file and descriptor scopes releases them only
      * after the view's serialized worker has actually drained. */
     public void closeWithRelease(Runnable release) {
-        if(closed){if(release!=null)throw new IllegalStateException("View already closed");return;}
+        if(!lifetime.beginClose(release))return;
         closed=true;
-        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())bitmap=null;
-        else post(()->bitmap=null);
-        ForeignMemory.collect();frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close(); removeCallbacks(advance); file.cancel(); worker.execute(()->{try{audio.close();}finally{if(release!=null)release.run();}}); worker.shutdown();
+        Runnable closeUi=()->{
+            try{
+                bitmap=null;frameObserver=null;
+                for(AlertDialog child:new java.util.ArrayList<>(childDialogs))child.dismiss();
+                ForeignMemory.collect();if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close();if(portraitReferencePane!=null)portraitReferencePane.close();removeCallbacks(advance);
+            }finally{
+                try{file.cancel();}finally{
+                    worker.execute(()->{try{audio.close();}finally{lifetime.release();}});
+                    worker.shutdown();
+                }
+            }
+        };
+        if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())closeUi.run();
+        else main.post(closeUi);
     }
 }
