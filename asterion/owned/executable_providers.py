@@ -2298,6 +2298,14 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E08":
                 from .perceptual_native import measurement_program
                 recognition_calibration(plan,label)
+                from .identity_band_native import identity_band_program
+                band_json=codec(prefix+"reopen-identity-band-json","json",kernel="media.decode",maximumBytes=maximum_input)
+                band_operation=prefix+"extract-identity-calibration-band"
+                band_contract=contract(band_operation,["constructionSource","subject"],["record","state","canonicalWrite"])
+                band_contract["inputs"]["constructionSource"].update(native_type="asterion:native-object-handle")
+                assembly.program(band_operation,identity_band_program(assembly.namespace,assembly.operation(band_json),maximum_input),
+                                 band_contract,dependencies=[assembly.operation(band_json)])
+                native_entries["extract_joint_identity_band"]=band_operation
                 if assets.get("joint_identity_calibration_pin") is not None:
                     from .recognition_calibration_native import joint_identity_prediction_program
                     joint_operation=prefix+"joint-identity-posterior"

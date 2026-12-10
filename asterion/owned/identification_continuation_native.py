@@ -150,7 +150,8 @@ def identification_task_program(namespace,plan,entries,functions,capture):
     scope={"op":"digest","domain":"owned-E08-authenticated-recognition/2","value":record(request=request,entry=get(context,"/entry"),context=get(context,"/context"),
         pins=get(context,"/pins"),dependencies=get(context,"/dependencyFingerprints"),numericPolicy=get(context,"/numericPolicy"))}
     prior=get(context,"/continuation");first=compare("eq",get(context,"/checkpoint/stage"),const(0));complete=compare("eq",get(var("next"),"/phase"),const("complete"))
-    final_payload=call("identify.task-result",var("next"))
+    final_payload=merge(call("identify.task-result",var("next")),record(
+        identityBandProducer=record(namespace=const(namespace),revision=get(request,"/revision"),mechanism=const(plan["operation"]))))
     partial_payload=record(source=get(var("next"),"/evidence/source"),phase=get(var("next"),"/phase"),interpretationCursor=get(var("next"),"/cursor"),
         progress=map_(get(var("next"),"/interpretations"),"reading",record(partitionComplete=get(reading,"/partition/complete"),partitionVisited=get(reading,"/partition/visited"),
             partitionAlternatives=get(reading,"/partition/count"),subjectCursor=get(reading,"/subjectCursor"),candidateCursor=get(reading,"/candidateState/cursor"),
