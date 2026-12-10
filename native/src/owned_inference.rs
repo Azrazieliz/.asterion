@@ -330,13 +330,28 @@ fn generated(op:&str,attrs:&Value)->Result<Tensor>{
 /// The caller admits output storage before invoking this primitive.
 pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<usize>>{
     for arg in args{if arg.shape.len()>16||arg.shape.contains(&0)||extent(&arg.shape)?!=arg.values.len(){return Err("E_MODEL: admitted tensor shape/extent".into());}}
+    primitive_shape_dimensions(op,args.len(),|i|args[i].shape.as_slice(),attrs)
+}
+
+/// Admission of an owned, not yet materialized architecture uses exactly
+/// the same operator shape algebra, without manufacturing parameter storage.
+/// Runtime invocation still enters primitive_shape and checks every extent.
+pub(crate) fn primitive_shape_descriptors(op:&str,args:&[&[usize]],attrs:&Value)->Result<Vec<usize>>{
+    primitive_shape_dimensions(op,args.len(),|i|args[i],attrs)
+}
+fn primitive_shape_dimensions<'a>(op:&str,arity:usize,shape_at:impl Fn(usize)->&'a [usize],attrs:&Value)->Result<Vec<usize>>{
+    for i in 0..arity{
+        let shape=shape_at(i);
+        if shape.len()>16||shape.contains(&0){return Err("E_MODEL: admitted tensor shape/extent".into());}
+        extent(shape)?;
+    }
     let valid=match op{
-        "constant"|"position_grid"=>args.is_empty(),"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&args.len()),
-        "rms_norm"|"embedding"|"batch_matmul"=>args.len()==2,"group_norm"=>args.len()==3,"attention"=>(3..=4).contains(&args.len()),
-        "concat"=>!args.is_empty(),"add"|"sub"|"mul"|"div"|"not_equal"=>(1..=2).contains(&args.len()),_=>args.len()==1,
+        "constant"|"position_grid"=>arity==0,"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&arity),
+        "rms_norm"|"embedding"|"batch_matmul"=>arity==2,"group_norm"=>arity==3,"attention"=>(3..=4).contains(&arity),
+        "concat"=>arity!=0,"add"|"sub"|"mul"|"div"|"not_equal"=>(1..=2).contains(&arity),_=>arity==1,
     };
     if !valid{return Err("E_MODEL: exact native primitive input arity".into());}
-    let x=args.first().map(|x|x.shape.as_slice()).unwrap_or(&[]);
+    let x=if arity==0{&[][..]}else{shape_at(0)};
     let result=match op{
         "constant"|"position_grid"|"expand"|"slice"|"pad"|"reshape"=>{
             let shape=integers(&attrs["shape"])?;
@@ -352,16 +367,16 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
             }shape
         },
         "linear"=>{
-            let w=&args[1].shape;if x.is_empty()||w.len()!=2||x.last()!=w.get(1){return Err("E_MODEL: linear dimensions".into());}
-            if args.get(2).is_some_and(|bias|bias.shape!=vec![w[0]]){return Err("E_MODEL: linear bias dimensions".into());}
+            let w=shape_at(1);if x.is_empty()||w.len()!=2||x.last()!=w.get(1){return Err("E_MODEL: linear dimensions".into());}
+            if (arity>2&&shape_at(2)!=[w[0]].as_slice()){return Err("E_MODEL: linear bias dimensions".into());}
             let mut shape=x.to_vec();*shape.last_mut().ok_or("E_MODEL: linear rank")?=w[0];shape
         },
         "conv"|"conv_transpose"=>{
             let dimensions=x.len().checked_sub(2).filter(|n|(1..=3).contains(n)).ok_or("E_MODEL: convolution rank")?;
-            let w=&args[1].shape;let stride=integers(&attrs["stride"])?;let padding=integers(&attrs["padding"])?;
+            let w=shape_at(1);let stride=integers(&attrs["stride"])?;let padding=integers(&attrs["padding"])?;
             if w.len()!=x.len()||stride.len()!=dimensions||padding.len()!=dimensions||stride.contains(&0){return Err("E_MODEL: convolution topology".into());}
             let transposed=op=="conv_transpose";let(ic,oc)=if transposed{(w[0],w[1])}else{(w[1],w[0])};
-            if x[1]!=ic||args.get(2).is_some_and(|bias|bias.shape!=vec![oc]){return Err("E_MODEL: convolution channels/bias".into());}
+            if x[1]!=ic||(arity>2&&shape_at(2)!=[oc].as_slice()){return Err("E_MODEL: convolution channels/bias".into());}
             let mut shape=vec![x[0],oc];for axis in 0..dimensions{
                 let pad=padding[axis].checked_mul(2).ok_or("E_LIMIT: convolution padding")?;
                 let size=if transposed{(x[axis+2]-1).checked_mul(stride[axis]).and_then(|n|n.checked_add(w[axis+2])).and_then(|n|n.checked_sub(pad))}
@@ -369,27 +384,28 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
                 shape.push(size.filter(|n|*n>0).ok_or("E_MODEL: convolution extent")?);
             }shape
         },
-        "batch_matmul"=>{let z=&args[1].shape;if x.len()!=3||z.len()!=3||x[0]!=z[0]||x[2]!=z[1]{return Err("E_MODEL: batch matrix extent".into());}vec![x[0],x[1],z[2]]},
+        "batch_matmul"=>{let z=shape_at(1);if x.len()!=3||z.len()!=3||x[0]!=z[0]||x[2]!=z[1]{return Err("E_MODEL: batch matrix extent".into());}vec![x[0],x[1],z[2]]},
         "transpose"=>{let p=integers(&attrs["permutation"])?;let mut ordered=p.clone();ordered.sort();if ordered!=(0..x.len()).collect::<Vec<_>>(){return Err("E_MODEL: permutation".into());}p.iter().map(|i|x[*i]).collect()},
         "concat"=>{let axis=integer(attrs,"axis")?;if axis>=x.len(){return Err("E_MODEL: concatenation axis".into());}let mut shape=x.to_vec();shape[axis]=0;
-            for arg in args{if arg.shape.len()!=shape.len()||arg.shape.iter().enumerate().any(|(i,n)|i!=axis&&*n!=x[i]){return Err("E_MODEL: concatenation shape".into());}
-                shape[axis]=shape[axis].checked_add(arg.shape[axis]).ok_or("E_LIMIT: concatenation extent")?;}shape},
-        "embedding"=>{let w=&args[1].shape;if w.len()!=2{return Err("E_MODEL: embedding table rank".into());}let mut shape=x.to_vec();shape.push(w[1]);shape},
+            for index in 0..arity{let arg=shape_at(index);
+                if arg.len()!=shape.len()||arg.iter().enumerate().any(|(i,n)|i!=axis&&*n!=x[i]){return Err("E_MODEL: concatenation shape".into());}
+                shape[axis]=shape[axis].checked_add(arg[axis]).ok_or("E_LIMIT: concatenation extent")?;}shape},
+        "embedding"=>{let w=shape_at(1);if w.len()!=2{return Err("E_MODEL: embedding table rank".into());}let mut shape=x.to_vec();shape.push(w[1]);shape},
         "adaptive_avg_pool"=>{if x.len()!=3{return Err("E_MODEL: pooling rank".into());}vec![x[0],integer(attrs,"length")?,x[2]]},
         "time_embedding"=>{if x.len()!=1{return Err("E_MODEL: time rank".into());}vec![x[0],integer(attrs,"width")?]},
         "bilinear"=>{if x.len()!=4{return Err("E_MODEL: interpolation rank".into());}vec![x[0],x[1],integer(attrs,"height")?,integer(attrs,"width")?]},
         "threshold_mask"=>{if x.len()!=4{return Err("E_MODEL: mask rank".into());}vec![x[0],1,x[1],extent(&x[2..])?.checked_add(integer(attrs,"prefix")?).ok_or("E_LIMIT: mask extent")?]},
-        "add"|"sub"|"mul"|"div"|"not_equal"=>if let Some(y)=args.get(1){broadcast(x,&y.shape)?}else{x.to_vec()},
+        "add"|"sub"|"mul"|"div"|"not_equal"=>if arity>1{broadcast(x,shape_at(1))?}else{x.to_vec()},
         "rms_norm"=>{let width=*x.last().ok_or("E_MODEL: RMS norm rank")?;
-            if args[1].shape!=vec![width]||number(attrs,"epsilon",1e-6)?<=0.0{return Err("E_MODEL: RMS norm shape/epsilon".into());}x.to_vec()},
+            if shape_at(1)!=[width].as_slice()||number(attrs,"epsilon",1e-6)?<=0.0{return Err("E_MODEL: RMS norm shape/epsilon".into());}x.to_vec()},
         "group_norm"=>{if x.len()<3{return Err("E_MODEL: group norm rank".into());}let groups=integer(attrs,"groups")?;
-            if groups==0||x[1]%groups!=0||args[1].shape!=vec![x[1]]||args[2].shape!=vec![x[1]]||number(attrs,"epsilon",1e-5)?<=0.0{return Err("E_MODEL: group norm shape/epsilon".into());}x.to_vec()},
+            if groups==0||x[1]%groups!=0||shape_at(1)!=[x[1]].as_slice()||shape_at(2)!=[x[1]].as_slice()||number(attrs,"epsilon",1e-5)?<=0.0{return Err("E_MODEL: group norm shape/epsilon".into());}x.to_vec()},
         "softmax"=>{if integer(attrs,"axis")?>=x.len(){return Err("E_MODEL: softmax axis".into());}x.to_vec()},
-        "attention"=>{let k=&args[1].shape;let v=&args[2].shape;
+        "attention"=>{let k=shape_at(1);let v=shape_at(2);
             if x.len()!=3||k.len()!=3||v!=k||x[0]!=k[0]||x[2]!=k[2]{return Err("E_MODEL: attention shapes".into());}let heads=integer(attrs,"heads")?;
             if heads==0||x[2]%heads!=0||attrs.get("causal").is_some_and(|v|!v.is_boolean()){return Err("E_MODEL: attention heads/causality".into());}
-            if args.get(3).is_some_and(|mask|mask.shape.len()>4){return Err("E_MODEL: attention mask rank".into());}
-            if let Some(mask)=args.get(3){let target=vec![x[0],heads,x[1],k[1]];if broadcast(&mask.shape,&target)?!=target{return Err("E_MODEL: attention mask shape".into());}}x.to_vec()},
+            if arity>3&&shape_at(3).len()>4{return Err("E_MODEL: attention mask rank".into());}
+            if arity>3{let target=vec![x[0],heads,x[1],k[1]];if broadcast(shape_at(3),&target)?!=target{return Err("E_MODEL: attention mask shape".into());}}x.to_vec()},
         "unit_norm"=>{if x.is_empty()||number(attrs,"epsilon",1e-12)?<=0.0{return Err("E_MODEL: unit norm rank/epsilon".into());}x.to_vec()},
         "clamp"=>{if number(attrs,"min",f32::MIN as f64)?>number(attrs,"max",f32::MAX as f64)?{return Err("E_MODEL: clamp interval".into());}x.to_vec()},
         "silu"|"sigmoid"|"tanh"|"sin"|"cos"|"exp"|"log"|"sqrt"|"relu"|"softplus"=>x.to_vec(),
