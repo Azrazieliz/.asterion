@@ -437,8 +437,12 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
         let geometry=&interval["collisionGeometry"];
         let start=&interval["clock"]["start"];
         let reciprocal=actual_eligible(source)?;
-        let forward=nearest_feature(request,source,geometry,program,preview,acceleration,jerk,
-            [start,end],limits,plan,&mut remaining,include_edges(source),reciprocal,b,c)?;
+        let (mut forward,deferred_forward)=match nearest_feature(request,source,geometry,program,preview,acceleration,jerk,
+            [start,end],limits,plan,&mut remaining,include_edges(source),reciprocal,b,c){
+            Ok(found)=>(found,None),
+            Err(error) if reciprocal&&is_unrepresentable_contact_clock(error.as_ref())=>(None,Some(error)),
+            Err(error)=>return Err(error),
+        };
         if !reciprocal{return Ok(forward);}
         let prefix=forward.as_ref().map_or(end,|v|&v.clock);
         let reverse=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
@@ -448,7 +452,18 @@ pub(super) fn nominate<'a>(authored:&[(&'a Value,&Value)],catalog:&BTreeMap<&str
             found.witness["reciprocalOriginalVertexFace"]=json!(true);
             Ok(Some(found))
         })?;
-        let Some(reverse)=reverse else{return Ok(forward);};
+        let Some(reverse)=reverse else{
+            if let Some(error)=deferred_forward{return Err(error);}
+            return Ok(forward);
+        };
+        if deferred_forward.is_some(){
+            // The late, unrepresentable possibility in the other original
+            // orientation is not a reason to discard an earlier exact hit.
+            // Reprove the entire prefix, including the exact selected key;
+            // ties or an earlier unresolved physical root still fail.
+            forward=nearest_feature(request,source,geometry,program,preview,acceleration,jerk,
+                [start,&reverse.clock],limits,plan,&mut remaining,include_edges(source),true,b,c)?;
+        }
         if let Some(prior)=&forward{
             match cycle::rational(&reverse.clock)?.compare(&cycle::rational(&prior.clock)?)?{
                 std::cmp::Ordering::Greater=>return Ok(forward),
