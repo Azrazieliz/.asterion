@@ -1,0 +1,38 @@
+name: Nexus exact Android Rust compile verification
+on:
+  push:
+    branches: [verify/nexus-016-android-target-20261210]
+permissions:
+  contents: read
+jobs:
+  android-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-linux-android
+            key: AARCH64_LINUX_ANDROID
+            compiler: aarch64-linux-android26-clang
+          - target: x86_64-linux-android
+            key: X86_64_LINUX_ANDROID
+            compiler: x86_64-linux-android26-clang
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c3805d7ced97bf989ef489fe794417ba131ba647
+      - name: Verify native Android target using pinned source and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "c3805d7ced97bf989ef489fe794417ba131ba647"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+          ndk="$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          rustup target add "${{ matrix.target }}"
+          rustc --version --verbose
+          target_key="${{ matrix.key }}"
+          key="${target_key,,}"
+          compiler="$ndk/${{ matrix.compiler }}"
+          env "CC_$key=$compiler" "CXX_$key=$compiler++" "AR_$key=$ndk/llvm-ar" "CARGO_TARGET_${target_key}_LINKER=$compiler" cargo check --locked --manifest-path native/Cargo.toml --lib --target "${{ matrix.target }}" -j 2
+          echo "Android target check passed. This is source compilation only, not an AAR or device acceptance."
