@@ -1,7 +1,155 @@
 //! Independent clothing/equipment weights in an already registered Character
 //! pose bank. The captured garment is never replaced with the body surface.
 use super::*;
+use std::collections::BTreeMap;
 #[path="owned_character_element_rigid_region.rs"]mod rigid_region;
+
+// A material index is local to the extracted catalogue. Compare the
+// resolved native records and actual attribute coordinates, not only
+// numerical face slots or the original producer's claimed receipt.
+fn retained_surface(source:&Value,actual:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for field in ["vertices","faces","triangles","faceOwnership","faceLabels","colors","normals","uv","uvSets","texcoords",
+        "tangents","morphTargets","morph_targets","morphWeights","morph_weights","topologyVertices","topologyFaces",
+        "sourceFaces","sourceVertexWeights","sourceFaceAuthority","sourceVertexAuthorityDenominator","uvVertices","uvMode"]{
+        b.charge(crate::native_program::value_bytes(&source[field],b.max_bytes,0)?.div_ceil(8)+1,c)?;
+        if actual[field]!=source[field]{return Err("E_EVIDENCE: isolated garment skin changed original geometry, provenance or material coordinates".into());}
+    }
+    fn material<'a>(native:&'a Value,slot:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<&'a Value>>{
+        if slot.is_null(){return Ok(None);}
+        if slot.is_object(){
+            return native.get("material").filter(|v|v.is_object()&&*v==slot).map(Some)
+                .ok_or_else(||"E_EVIDENCE: actual inline element material".into());
+        }
+        let catalog=match native.get("materials"){None=>&[][..],Some(v)=>v.as_array().map(Vec::as_slice)
+            .ok_or("E_EVIDENCE: actual isolated material bank")?};
+        if let Some(name)=slot.as_str(){
+            let mut found=None;
+            for row in catalog{
+                b.charge(4,c)?;
+                if row.get("id").or_else(||row.get("name")).and_then(Value::as_str)==Some(name){
+                    if found.replace(row).is_some(){return Err("E_CONFLICT: repeated isolated material identity".into());}
+                }
+            }
+            return found.map(Some).ok_or_else(||"E_EVIDENCE: unresolved isolated material identity".into());
+        }
+        let i=count(slot)?;
+        if i==catalog.len()&&native["material"].is_object(){return Ok(Some(&native["material"]));}
+        catalog.get(i).map(Some).ok_or_else(||"E_EVIDENCE: actual isolated material slot".into())
+    }
+    fn same(a:Option<&Value>,z:Option<&Value>,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if let Some(a)=a{b.charge(crate::native_program::value_bytes(a,b.max_bytes,0)?.div_ceil(8)+1,c)?;}
+        if a!=z{return Err("E_EVIDENCE: fitted garment skin changed an original effective material payload".into());}
+        Ok(())
+    }
+    same(material(source,&source["material"],b,c)?,material(actual,&actual["material"],b,c)?,b,c)?;
+    match (source.get("faceMaterials"),actual.get("faceMaterials")){
+        (None,None)=>(),
+        (Some(a),Some(z))=>{
+            let a=a.as_array().ok_or("E_EVIDENCE: original face material roster")?;
+            let z=z.as_array().ok_or("E_EVIDENCE: reopened face material roster")?;
+            if a.len()!=z.len()||Some(a.len())!=source["faces"].as_array().map(Vec::len){
+                return Err("E_EVIDENCE: actual isolated face material extent".into());
+            }
+            for (a,z) in a.iter().zip(z){
+                same(material(source,a,b,c)?,material(actual,z,b,c)?,b,c)?;
+            }
+        },
+        _=>return Err("E_EVIDENCE: fitted garment changed its original face material authority".into()),
+    }
+    Ok(())
+}
+
+// Independently reopen the actual pruned joint hierarchy on the original
+// enrolled pose controls. Exact effective matrices and the ordered positive
+// weights preserve both LBS and the deterministic DQ inputs on these poses.
+pub(super) fn reopen_isolated_skin(original:&Value,actual:&Value,poses:&[Value],policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|->Result<Value>{
+        let source=&original["components"][0];
+        let before=original["joints"].as_array().ok_or("E_RIG: original fitted joint bank")?;
+        let after=actual["joints"].as_array().ok_or("E_RIG: actual isolated joint bank")?;
+        let roster=actual["isolation"]["sourceJoints"].as_array().filter(|v|!v.is_empty()&&v.len()==after.len())
+            .ok_or("E_RIG: actual positive joint and ancestor map")?;
+        let mut ids=Vec::new();let mut map=BTreeMap::new();
+        for row in roster{
+            b.charge(24,c)?;b.reserve(128)?;
+            let i=count(row)?;
+            if i>=before.len()||ids.last().is_some_and(|p|*p>=i){return Err("E_RIG: distinct ordered original joint correspondence".into());}
+            map.insert(i,ids.len());ids.push(i);
+        }
+        if actual["matrixConvention"]!=original["matrixConvention"]||source["vertices"]!=actual["vertices"]||source["triangles"]!=actual["faces"]{
+            return Err("E_RIG: reopened isolated skin has different coordinate or oriented face domain".into());
+        }
+        for (i,&j) in ids.iter().enumerate(){
+            let a=&before[j];let z=&after[i];
+            b.charge(crate::native_program::value_bytes(a,b.max_bytes,0)?.div_ceil(8)+32,c)?;
+            if actual["inverse_bind_matrices"].get(i)!=original["inverse_bind_matrices"].get(j){
+                return Err("E_RIG: reopened isolated inverse bind differs from fitted source".into());
+            }
+            let parent=if a["parent"].is_null(){None}else{
+                Some(*map.get(&count(&a["parent"])?).ok_or("E_RIG: actual isolated joint omits an influencing ancestor")?)
+            };
+            if z["parent"]!=json!(parent){return Err("E_RIG: actual isolated joint parent changed".into());}
+            let a=a.as_object().ok_or("E_RIG: original joint object")?;
+            let z=z.as_object().ok_or("E_RIG: reopened joint object")?;
+            if a.iter().any(|(k,v)|k!="parent"&&z.get(k)!=Some(v))||
+                z.keys().any(|k|k!="parent"&&!a.contains_key(k)){
+                return Err("E_RIG: reopened isolated joint record changed".into());
+            }
+        }
+        let original_ids=source["joint_indices"].as_array().ok_or("E_RIG: fitted source weights")?;
+        let original_weights=source["weights"].as_array().ok_or("E_RIG: fitted source weights")?;
+        let actual_ids=actual["joint_indices"].as_array().ok_or("E_RIG: reopened source weights")?;
+        let actual_weights=actual["weights"].as_array().ok_or("E_RIG: reopened source weights")?;
+        let n=source["vertices"].as_array().ok_or("E_RIG: fitted vertex bank")?.len();
+        if [original_ids.len(),original_weights.len(),actual_ids.len(),actual_weights.len()].iter().any(|&v|v!=n){
+            return Err("E_RIG: complete reopened skin vertex incidence".into());
+        }
+        for i in 0..n{
+            let a=original_ids[i].as_array().ok_or("E_RIG: fitted skin indices")?;
+            let w=original_weights[i].as_array().ok_or("E_RIG: fitted skin weights")?;
+            let z=actual_ids[i].as_array().ok_or("E_RIG: reopened skin indices")?;
+            let q=actual_weights[i].as_array().ok_or("E_RIG: reopened skin weights")?;
+            if a.len()!=w.len()||z.len()!=q.len(){return Err("E_RIG: paired actual skin influences".into());}
+            let mut next=0;
+            for (joint,weight) in a.iter().zip(w){
+                b.charge(24,c)?;
+                let weight_value=weight.as_f64().filter(|v|v.is_finite()&&*v>=0.).ok_or("E_RIG: original skin weight")?;
+                if weight_value==0.{continue;}
+                let local=*map.get(&count(joint)?).ok_or("E_RIG: reopened palette dropped an actual positive influence")?;
+                if z.get(next).and_then(Value::as_u64)!=Some(u64::try_from(local)?)||q.get(next)!=Some(weight){
+                    return Err("E_RIG: reopened skin changed actual positive influence or weight".into());
+                }
+                next+=1;
+            }
+            if next!=z.len(){return Err("E_RIG: reopened skin introduced a new influence".into());}
+        }
+        let mut reduced=Vec::new();
+        for pose in poses{
+            let rows=pose["joints"].as_array().filter(|r|r.len()==before.len()).ok_or("E_RIG: complete original enrolled pose")?;
+            let mut local=Vec::new();
+            for &j in &ids{
+                let row=&rows[j];
+                let extent=crate::native_program::value_bytes(row,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.charge(extent.div_ceil(8)+1,c)?;b.reserve(extent.checked_add(128).ok_or("E_LIMIT: reopened pose workspace")?)?;
+                local.push(row.clone());
+            }
+            reduced.push(json!({"joints":local}));
+        }
+        let original_bank=owned_skin::retained_skin_transform_bank(original,poses,policy,b,c)?;
+        let reopened_bank=owned_skin::retained_skin_transform_bank(actual,&reduced,policy,b,c)?;
+        for (a,z) in original_bank.iter().zip(&reopened_bank){
+            for (i,&j) in ids.iter().enumerate(){
+                b.charge(64,c)?;
+                if a.get(j)!=z.get(i){return Err("E_RIG: actual reduced joint pose differs from the original fitted hierarchy".into());}
+            }
+        }
+        Ok(json!({"state":"exact-reopened-isolated-native-pose-bank","originalJointCount":before.len(),
+            "retainedJointCount":ids.len(),"originalPoseCount":poses.len(),"actualPositiveInfluenceVertices":n,
+            "actualEffectiveMatricesExactlyEqual":true,"unobservedPoseExtrapolationQualified":false}))
+    }).and_then(|value|{
+        b.reserve(crate::native_program::value_bytes(&value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;Ok(value)
+    })
+}
 
 pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let output=b.with_live_scope(|b|->Result<Value>{
@@ -177,15 +325,15 @@ pub(super) fn acquire(element:&Value,body:&Value,records:&Value,policy:&Value,b:
         for key in ["joints","inverse_bind_matrices","matrixConvention"]{native[key]=skeletal[key].clone();}
         native["joint_indices"]=json!(skin_indices);native["weights"]=json!(skin_weights);
         let isolated=crate::owned_element::isolate(&native,&json!(owner),b,c)?;
-        for field in ["vertices","faces","faceOwnership","faceMaterials","colors","normals","uv","uvSets","tangents","morphTargets"]{
-            if isolated[field]!=source[field]{return Err("E_EVIDENCE: fitted garment skin changed or relabeled its original isolated rest geometry or material charts".into());}
-        }
+        retained_surface(source,&isolated,b,c)?;
+        let reopened_skin=reopen_isolated_skin(&skeletal,&isolated,&selected,&shape_policy["skinPolicy"],b,c)?;
         let provenance=captures.iter().zip(&selected).map(|(row,pose)|json!({"evidenceRoot":row["evidenceRoot"],"sourceWork":row["sourceWork"],
             "sourceMediaSha256":row["sourceMediaSha256"],"captureLineage":row["captureLineage"],"partition":row["partition"],
             "registeredPoseSha256":row["registeredPoseSha256"],"controlDigest":pose["controlDigest"]})).collect::<Vec<_>>();
         Ok(json!({"state":"independently-observed-portable-element-skin","native":isolated,
             "originalRestElementDigest":rest_digest,"bodyRigCatalogDigest":policy["bodyRigCatalogDigest"],"bodyGeometryDigest":policy["bodyGeometryDigest"],
             "originalElementPoseEvidence":provenance,"ordinaryNativeSkinVerification":witness["witness"],
+            "actualReopenedIsolatedSkinVerification":reopened_skin,
             "receivingRigObservedSurfaceOnly":observed_body,
             "maximumFitPositionResidualWithUncertaintyMetres":weighted.iter().fold(0f64,|m,v|m.max(v.max_fit)),
             "maximumHeldoutPositionResidualWithUncertaintyMetres":weighted.iter().fold(0f64,|m,v|m.max(v.max_check)),
@@ -271,9 +419,8 @@ fn partial_surface(source:&Value,rig:&Value,weights:&[Option<Acquired>],captures
     for key in ["joints","inverse_bind_matrices","matrixConvention"]{native[key]=geometry[key].clone();}
     native["joint_indices"]=json!(joint_indices);native["weights"]=json!(skin_weights);
     let mut actual=crate::owned_element::isolate(&native,owner,b,c)?;
-    for field in ["vertices","faces","faceOwnership","faceMaterials","colors","normals","uv","uvSets","tangents","morphTargets"]{
-        if actual[field]!=isolated[field]{return Err("E_EVIDENCE: observed regional skin changed its own original material or shape".into());}
-    }
+    retained_surface(&isolated,&actual,b,c)?;
+    let reopened_skin=reopen_isolated_skin(&geometry,&actual,selected,skin_policy,b,c)?;
     // A second isolation validates and prunes the skin catalogue but
     // rewrites its own extraction witness into submesh-local ordinals.
     // Independently verify and keep a separate oriented map to the original
@@ -312,6 +459,7 @@ fn partial_surface(source:&Value,rig:&Value,weights:&[Option<Acquired>],captures
     result["state"]=json!("independently-observed-partial-element-skin");
     result["partialNative"]=actual;
     result["ordinaryNativeSkinVerification"]=witness["witness"].clone();
+    result["actualReopenedIsolatedSkinVerification"]=reopened_skin;
     result["observedSurfaceScope"]["originalFaces"]=json!(qualified);
     result["observedSurfaceScope"]["originalVertices"]=json!(selected_vertices);
     result["observedSurfaceScope"]["qualifiedArticulationRegionOnly"]=json!(true);

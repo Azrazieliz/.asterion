@@ -595,6 +595,44 @@ mod future_local_feature_fixtures{
     }
 
     #[test]
+    fn ambiguous_visible_decoys_do_not_erase_hidden_feature_across_committed_windows()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:1<<28,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000},&cancel);
+        let mut p=policy();p[0]["visibilityRecovery"]=json!({"maximumUnobservedFrames":2,"maximumReachableHypotheses":20000});
+        // At frame 2 the real feature is hidden. Two equally good decoys
+        // are at x=3 and x=7. From either, x=5 on the following frame
+        // violates the original second-difference bound; from the hidden
+        // x=5 hypothesis it is allowed. No authored identity is asserted.
+        let initial=generated(&[3,4,3],Some((2,7)));
+        let(frontier,first)=observe(&p,&initial,&Value::Null,[1,3,15,9],[0,0,3],&mut b)?;
+        let feature=&frontier["features"][0];
+        let gap=&feature["visibilityRecovery"];
+        assert_eq!(gap["schema"],"asterion.native-feature-reachability/2");
+        assert!(feature["lastLattice"].is_null());
+        assert_eq!(first["features"][0]["visibilityObservations"][1]["state"],"ambiguous-visible");
+        assert!(gap["histories"].as_array().unwrap().iter().any(|h|h["last"]["center"]==json!([5,4])));
+        let resumed=generated(&[5,6],None);
+        let (end,receipt)=observe(&p,&resumed,&frontier,[1,2,15,9],[3,0,2],&mut b)?;
+        assert_eq!(end["features"][0]["lastLattice"],json!([6,4]));
+        assert_eq!(receipt["features"][0]["observedReacquisitions"][0]["reacquiredLattice"],json!([5,4]));
+        assert_eq!(receipt["canonicalIdentityProved"],false);
+        assert_eq!(receipt["crossOcclusionRecoveryProved"],false);
+        // A legacy unresolved frontier cannot prove it retained the full set.
+        let mut legacy=frontier.clone();
+        legacy["features"][0]["visibilityRecovery"]["schema"]=json!("asterion.native-feature-reachability/1");
+        assert!(observe(&p,&resumed,&legacy,[1,2,15,9],[3,0,2],&mut b).is_err());
+        let mut forged=frontier.clone();
+        forged["features"][0]["visibilityRecovery"]["lastObserved"]["center"]=json!([12,4]);
+        assert!(observe(&p,&resumed,&forged,[1,2,15,9],[3,0,2],&mut b).is_err());
+        // A second ambiguous frame must still not publish a seen location.
+        let tied=generated(&[4],Some((0,8)));
+        let (still,unseen)=observe(&p,&tied,&frontier,[1,1,15,9],[3,0,1],&mut b)?;
+        assert!(still["features"][0]["lastLattice"].is_null());
+        assert!(unseen["features"][0]["observedReacquisitions"].as_array().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn actual_feature_reacquisition_across_an_interrupted_missing_raster_window_retains_hidden_uncertainty()->Result<()>{
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(crate::operative::Limits{work:100_000_000,memory_bytes:1<<28,read_bytes:1<<22,output_bytes:1<<22,depth:64,branches:10_000},&cancel);

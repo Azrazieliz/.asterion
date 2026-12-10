@@ -851,6 +851,90 @@ mod fixtures{
         assert!(segments.iter().all(|v|v["continuousVerification"]["state"]=="proved"));
     }
 
+    // Source-level fixture only: these equations test a genuine coupled
+    // configuration-dependent matrix and two finite contact geometries.
+    // They are not independent acceptance evidence.
+    fn configuration_dependent_coupled_discovery_fixture()->(Value,Value){
+        let (mut input,mut program)=mixed_moving_support_fixture();
+        input.as_object_mut().unwrap().remove("initialContactImpact");
+        input.as_object_mut().unwrap().remove("inverseMass");
+        input["constraints"][0]["friction"]["coefficient"]=json!(0.);
+        input["discoverContactImpact"]=json!({
+            "schema":"asterion.native-initial-frictionless-impact-manifold/1",
+            "contacts":[{"constraint":"mixed:0","restitution":0.5},{"constraint":"mixed:1","restitution":0.5}],
+            "maximumMomentumResidualNewtonSeconds":1e-8,"maximumNormalSpeedResidualMetresPerSecond":1e-8});
+        input["state"]=json!({"coordinates":[2.,0.,0.,2.,0.,0.],
+            "velocity":[-2.,0.,0.,-1.75,0.,0.],"multipliers":[]});
+        input["trajectory"]=json!({"interpolation":"cubic-hermite"});
+        input["dt"]=json!(1.);input["damping"]=json!(0.);
+        input["forces"]=json!(vec![0.;6]);
+        input["stateScale"]=json!(vec![1.;12]);input["forceScale"]=json!(vec![1.;6]);
+        let coupling=json!({"op":"add","args":[2.,{"op":"mul","args":[0.5,
+            {"op":"sub","args":[{"op":"coordinate","index":0},1.]}]}]});
+        let mut mass=vec![vec![json!(0.);6];6];
+        for i in 0..6{mass[i][i]=json!(1.);}
+        mass[0][0]=json!(4.);mass[3][3]=json!(2.);
+        mass[0][3]=coupling.clone();mass[3][0]=coupling;
+        input["massMatrix"]=json!({"entries":mass});
+        let v=json!({"op":"velocity","index":0});
+        let mut force=vec![json!(0.);6];
+        force[3]=json!({"op":"mul","args":[0.5,{"op":"mul","args":[v.clone(),v]}]});
+        input["forceExpressions"]=json!(force);
+        program["forceSolve"]=json!({"maximumIterations":32,"residualTolerance":1e-9,"relaxation":1.});
+        program["continuous"]["allowConfigurationDependentContactDiscovery"]=json!(true);
+        (input,program)
+    }
+
+    #[test]
+    fn configuration_dependent_coupled_discovery_positive(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let (input,program)=configuration_dependent_coupled_discovery_fixture();
+        let result=super::super::execute(&program,&input,&mut b,&c).unwrap();
+        let segments=result["segmentFrames"].as_array().unwrap();
+        assert_eq!(segments.len(),2);
+        let exact=json!({"numerator":1,"denominator":2});
+        assert_eq!(segments[0]["integration"]["sourceClock"]["end"],exact);
+        assert_eq!(segments[1]["integration"]["discoveredImpactClock"],exact);
+        let impact=&segments[1]["integration"]["initialContactImpact"];
+        assert_eq!(impact["actualPostImpactVelocity"],json!([1.,0.,0.,1.25,0.,0.]));
+        let contacts=impact["coupledContacts"].as_array().unwrap();
+        assert_eq!(contacts.len(),2);
+        assert_eq!(contacts[0]["impulseNewtonSeconds"],18.);
+        assert_eq!(contacts[1]["impulseNewtonSeconds"],12.);
+        for frame in segments{
+            assert_eq!(frame["integration"]["configurationDependentFreeFlight"]["state"],"proved");
+            assert_eq!(frame["integration"]["configurationDependentFreeFlight"]["wholeIntervalCovered"],true);
+            assert_eq!(frame["continuousVerification"]["state"],"proved");
+        }
+    }
+
+    #[test]
+    fn configuration_dependent_coupled_discovery_negative(){
+        let c=AtomicBool::new(false);
+        let (input,mut program)=configuration_dependent_coupled_discovery_fixture();
+        program["continuous"]["allowConfigurationDependentContactDiscovery"]=json!(false);
+        assert!(super::super::execute(&program,&input,&mut Budget::new(1<<28,1<<31),&c).is_err());
+        program["continuous"]["allowConfigurationDependentContactDiscovery"]=json!(true);
+        let mut wrong=input.clone();wrong["forceExpressions"][3]=json!(0.);
+        assert!(super::super::execute(&program,&wrong,&mut Budget::new(1<<28,1<<31),&c).is_err());
+
+        // Both actual endpoints meet the force balance, but the additional
+        // force is nonzero inside the first flight. Do not confuse endpoint
+        // convergence with the independent continuous kinetic certificate.
+        let mut interior=input.clone();
+        let q=json!({"op":"coordinate","index":0});
+        interior["forceExpressions"][0]=json!({"op":"mul","args":[
+            {"op":"sub","args":[q.clone(),2.]},{"op":"sub","args":[q,1.]}]});
+        interior["dt"]=json!(0.5);
+        interior["clock"]["end"]=json!({"numerator":1,"denominator":2});
+        let preview=json!({"coordinates":[2.,0.,0.,2.,0.,0.],"velocity":[-2.,0.,0.,-1.75,0.,0.]});
+        let frame=json!({"state":{"coordinates":[1.,0.,0.,1.125,0.,0.],"velocity":preview["velocity"]}});
+        let error=super::super::reactions::manifold::verify_configuration_drift(
+            &program,&interior,&preview,&frame,&mut Budget::new(1<<28,1<<31),&c).unwrap_err();
+        assert_eq!(error.to_string(),"E_EVIDENCE: original configuration kinetic/force law does not prove reaction-free affine drift");
+        assert!(super::super::execute(&program,&interior,&mut Budget::new(1<<28,1<<31),&c).is_err());
+    }
+
     #[test]
     fn nine_disjoint_finite_coulomb_impacts_use_actual_local_normal_and_tangent_blocks()->Result<()>{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);

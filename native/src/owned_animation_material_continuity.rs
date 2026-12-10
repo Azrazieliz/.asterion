@@ -1529,7 +1529,7 @@ fn compare_composite(sample:&Value,generated:&[f64],observed:&[f64],background:&
 pub(super) fn workspace(policy:&Value,input:&Value,prior:&Value,b:&mut Budget<'_>)->Result<u64>{
     let limits=Limits::read(policy)?;
     if input.is_null(){
-        if !prior.is_null(){return Err("E_BINDING: artwork material frontier cannot disappear mid-sequence".into());}
+        if limits.heldout||!prior.is_null(){return Err("E_BINDING: enrolled original material observation cannot omit its committed frame roster".into());}
         return Ok(0);
     }
     let inferred_pin_bytes=if limits.inferred_paint{
@@ -1651,7 +1651,12 @@ pub(super) fn observe_with_original_crops(policy:&Value,input:&Value,prior:&Valu
     shape:[usize;4],clock:[usize;3],crop_spec:Option<&Value>,b:&mut Budget<'_>)->Result<(Value,Value)>{
     let limits=Limits::read(policy)?;
     if input.is_null(){
-        if !prior.is_null(){return Err("E_BINDING: original artwork material frontier missing".into());}
+        // A held-out policy is an obligation even before the first enrolled
+        // ray is due. An empty, clock-bound frame roster is valid; absence
+        // of the packet is not an observation or a permissible initial state.
+        if limits.heldout||crop_spec.is_some()||!prior.is_null(){
+            return Err("E_BINDING: enrolled original material observation cannot omit its committed frame roster".into());
+        }
         return Ok((Value::Null,Value::Null));
     }
     let [channels,frames,width,height]=shape;let [offset,skip,append]=clock;
@@ -2466,6 +2471,13 @@ mod compositor_tests{
             "frames":[{"frame":0,"sampleCount":0,"samples":[],"rayCells":[]}]});
         let (prior,receipt)=observe(&policy,&input,&Value::Null,actual.as_array().unwrap(),&original,[3,1,2,1],[0,0,1],&mut b).unwrap();
         assert_eq!(receipt["heldOutSolvedRayObservation"]["verifiedThroughCommittedFrontier"],0);
+        // Missing observations are distinct from an actual empty roster.
+        // Neither first publication nor resumed publication may bypass an
+        // independently enrolled later ray by dropping the entire packet.
+        assert!(workspace(&policy,&Value::Null,&Value::Null,&mut b).is_err());
+        assert!(observe(&policy,&Value::Null,&Value::Null,actual.as_array().unwrap(),&original,[3,1,2,1],[0,0,1],&mut b).is_err());
+        assert!(observe(&policy,&Value::Null,&Value::Null,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).is_err());
+        assert!(observe(&policy,&Value::Null,&prior,actual.as_array().unwrap(),&original,[3,1,2,1],[1,0,1],&mut b).is_err());
         input["frames"][0]["frame"]=json!(1);
         // Solved triangle translates the source by -1 on x. Independently
         // measured material coordinate at output pixel (0,0) is (1,0).
