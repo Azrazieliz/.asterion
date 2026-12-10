@@ -111,6 +111,7 @@ def vector_task_program(namespace,plan,operations):
     proof_schema=C("asterion.native-vector-continuous-paint/1")
     proof_ok=lambda value,a,z:Both(Q("eq",G(value,"/schema"),proof_schema),
         Q("eq",G(value,"/uniformDisplacementIncluded",C(False)),C(True)),
+        Q("eq",G(value,"/exactAnalyticSampleDerivativeBinding",C(False)),C(True)),
         Q("ne",G(value,"/continuousAppearance",C(None)),C(None)),
         Q("eq",G(value,"/startInterval"),a),Q("eq",G(value,"/endInterval"),z))
     sample=invoke("frame",R(source=G(state,"/source"),actions=G(state,"/actions"),motion=G(state,"/motion"),

@@ -90,6 +90,10 @@ impl<'a, const N: usize> Law<'a, N> {
     }
 
     fn envelope(self, frame: usize, u: Range, b: &mut Budget, c: &AtomicBool) -> Result<[Range; N]> {
+        self.evaluate(frame,u,false,b,c)
+    }
+
+    fn evaluate(self, frame: usize, u: Range, derivative: bool, b: &mut Budget, c: &AtomicBool) -> Result<[Range; N]> {
         let [start,end] = self.interval(frame)?.map(rational_clock_key);
         let phase = mix(start, end, u).div(self.period).add(self.phase);
         if !phase.defined || abs(phase) >= (1_u64 << 49) as f64 {
@@ -97,7 +101,7 @@ impl<'a, const N: usize> Law<'a, N> {
         }
         match self.basis {
             Basis::Harmonic { offset, terms } => {
-                let mut out = offset.map(point);
+                let mut out = if derivative {[ZERO;N]}else{offset.map(point)};
                 let mut local = phase.sub(point(phase.low.floor()));
                 // K06 evaluates each wrapped phase over [0,1), and tau is the
                 // exact same binary64 constant as the canonical sampler. A
@@ -120,7 +124,12 @@ impl<'a, const N: usize> Law<'a, N> {
                     let a: [f64; N] = channels(&term["sin"], self.dimensions)?;
                     let z: [f64; N] = channels(&term["cos"], self.dimensions)?;
                     for axis in 0..N {
-                        out[axis] = out[axis].add(point(a[axis]).mul(sine)).add(point(z[axis]).mul(cosine));
+                        out[axis] = if derivative {
+                            out[axis].add(frequency.div(self.period).mul(
+                                point(a[axis]).mul(cosine).sub(point(z[axis]).mul(sine))))
+                        }else{
+                            out[axis].add(point(a[axis]).mul(sine)).add(point(z[axis]).mul(cosine))
+                        };
                     }
                 }
                 Ok(out)
@@ -162,10 +171,18 @@ impl<'a, const N: usize> Law<'a, N> {
                             let (d, e) = (mix(m, n, t), mix(n, o, t));
                             (mix(d, e, t), e.sub(d))
                         };
-                        let (left, v) = at(point(u.low));
-                        let (right, w) = at(point(u.high));
-                        let width = point(u.high).sub(point(u.low));
-                        hull(hull(left, left.add(v.mul(width))), hull(right, right.sub(w.mul(width))))
+                        if derivative {
+                            // dB/du is three times the difference of the
+                            // degree-two De Casteljau points. The owned
+                            // phase clock advances n/period per second.
+                            let (_,tangent)=at(u);
+                            tangent.mul(point(3.)).mul(point(n as f64).div(self.period))
+                        }else{
+                            let (left, v) = at(point(u.low));
+                            let (right, w) = at(point(u.high));
+                            let width = point(u.high).sub(point(u.low));
+                            hull(hull(left, left.add(v.mul(width))), hull(right, right.sub(w.mul(width))))
+                        }
                     });
                     out = Some(out.map_or(observed, |prior| std::array::from_fn(|k| hull(prior[k], observed[k]))));
                 }
@@ -177,12 +194,14 @@ impl<'a, const N: usize> Law<'a, N> {
     fn bind_samples(self, frame: usize, b: &mut Budget, c: &AtomicBool) -> Result<()> {
         self.interval(frame)?;
         for k in 0..=1 {
-            let observed: [f64; N] = channels(&self.clock[frame+k]["value"], self.dimensions)?;
-            let enclosed = self.envelope(frame, point(k as f64), b, c)?;
-            for (value, range) in observed.into_iter().zip(enclosed) {
-                let eps = 2.0e-11 * abs(range).max(1.);
-                if !range.defined || value < range.low - eps || value > range.high + eps {
-                    return Err("E_INTEGRITY: actual emitted paint samples disagree with the retained continuous law".into());
+            for (key,derivative) in [("value",false),("derivative",true)] {
+                let observed: [f64; N] = channels(&self.clock[frame+k][key], self.dimensions)?;
+                let enclosed = self.evaluate(frame,point(k as f64),derivative,b,c)?;
+                for (value, range) in observed.into_iter().zip(enclosed) {
+                    let eps = 2.0e-11 * abs(range).max(1.);
+                    if !range.defined || value < range.low - eps || value > range.high + eps {
+                        return Err(format!("E_INTEGRITY: actual emitted paint samples disagree with the retained continuous law ({key})").into());
+                    }
                 }
             }
         }
@@ -480,6 +499,30 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
     b.reserve(1024)?;
     b.with_live_scope(|b| {
         let (start, end) = sample.map_or((0, frames), |k| (k.min(frames), (k + 1).min(frames)));
+        // All analytic clips share the original exact emitted clock, even
+        // when they act on disjoint curves or independent source layers.
+        // Confirm zero start and the exact frame-index × delay relation.
+        let mut common:Option<&Value>=None;
+        for (i,motion) in motions.iter().enumerate(){
+            if motion.effect==Effect::ObservedHinge {continue;}
+            let rows=&raw[i]["samples"];
+            let delay=clock(&rows[1]["time"])?;
+            if delay.numerator<=0 {return Err("E_BINDING: positive emitted paint delay".into());}
+            let indices=if sample.is_some(){[0,start,end,frames]}else{[0,0,frames,frames]};
+            let check=|k:usize,b:&mut Budget|->Result<()>{
+                b.charge(16,c)?;
+                let actual=clock(&rows[k]["time"])?;
+                let left=i128::from(actual.numerator)*i128::from(delay.denominator);
+                let right=(i128::from(delay.numerator)*i128::from(actual.denominator))
+                    .checked_mul(i128::try_from(k)?).ok_or("E_LIMIT: exact vector clock incidence")?;
+                if left!=right || common.is_some_and(|other|other[k]["time"]!=rows[k]["time"]){
+                    return Err("E_BINDING: cooperating native fields do not share the exact emitted paint clock".into());
+                }Ok(())
+            };
+            if sample.is_some(){for k in indices {check(k,b)?;}}
+            else{for k in 0..=frames{check(k,b)?;}}
+            common=Some(rows);
+        }
         let mut laws: Vec<Option<Driver<'_>>> = Vec::new();
         b.reserve((motions.len() as u64).checked_mul(256).ok_or("E_LIMIT: continuous vector law residency")?)?;
         laws.try_reserve_exact(motions.len())?;
@@ -579,6 +622,7 @@ pub(super) fn observe(source: &[Value], raw: &Value, actions: &[Action], motions
             "predicate":"injective-original-material-coordinate-map-within-each-bound-painted-scope",
             "continuousComposedDisplacementBound":max_shift,
             "uniformDisplacementIncluded":true,
+            "exactAnalyticSampleDerivativeBinding":true,
             "continuousAppearance":appearance,
             "scope":"analytic-native-law; independent layer occlusion and raster sampling remain separate"}))
     })

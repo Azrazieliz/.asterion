@@ -1231,6 +1231,41 @@ mod future {
     }
 
     #[test]
+    fn actual_vector_analytic_derivatives_and_shared_clock_bind_disjoint_original_layers()->Result<()>{
+        let(mut source,mut program)=vector_fixture();
+        program["continuousPaint"]=json!(true);
+        source["layers"][0]["regions"][0]["feature"]=json!("owned-ink");
+        let times=[(0,1),(1,4),(1,2),(3,4),(1,1)];
+        let rows:Vec<Value>=times.into_iter().zip([0.25,0.5,0.75,0.5,0.25])
+            .zip([0.,1.,0.,-1.,0.]).map(|(((n,d),value),derivative)|json!({
+                "time":{"numerator":n,"denominator":d},"value":[value],"derivative":[derivative]})).collect();
+        let coverage=json!({"layer":"moving-ink","effect":"opacity","composition":"exclusive",
+            "periodChoice":{"valid":true},"samples":rows,
+            "continuousAppearance":{"basis":"periodic-cubic","period":[1,1],"phase":0.,
+                "controls":[[0.25],[0.5],[0.75],[0.5]]}});
+        let stationary=|layer:&str|json!({"layer":layer,"effect":"displacement","composition":"additive",
+            "periodChoice":{"valid":true},"samples":times.into_iter().map(|(n,d)|json!({
+                "time":{"numerator":n,"denominator":d},"value":[0.,0.],"derivative":[0.,0.]})).collect::<Vec<_>>(),
+            "continuousDisplacement":{"basis":"harmonic","period":[1,1],"phase":0.,"offset":[0.,0.],"harmonics":[]}});
+        let c=AtomicBool::new(false);
+        let invoke=|p:&Value,v:&Value|run(p,v,&mut Budget::new(32<<20,32<<20),&c);
+        let mut input=json!({"source":source,"actions":[],"motion":[coverage,stationary("retained-ink")]});
+        let valid=invoke(&program,&input)?;
+        assert_eq!(valid["observation"]["continuousPaint"]["exactAnalyticSampleDerivativeBinding"],true);
+        assert_eq!(valid["observation"]["closed"],true);
+        input["motion"][0]["samples"][0]["derivative"]=json!([0.5]);
+        input["motion"][0]["samples"][4]["derivative"]=json!([0.5]);
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("continuous law (derivative)"));
+        input["motion"][0]["samples"][0]["derivative"]=json!([0.]);
+        input["motion"][0]["samples"][4]["derivative"]=json!([0.]);
+        input["motion"][1]["samples"][2]["time"]=json!({"numerator":3,"denominator":5});
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("exact emitted paint clock"));
+        program["frameSampling"]=json!(true);input["frameCount"]=json!(4);input["frame"]=json!(1);
+        assert!(invoke(&program,&input).unwrap_err().to_string().contains("exact emitted paint clock"));
+        Ok(())
+    }
+
+    #[test]
     fn original_finite_hinge_rotates_curves_around_verified_attachment_without_forcing_a_loop()->Result<()>{
         let (mut source,program)=vector_fixture();
         source["layers"][0]["motionAnchors"]=json!({"attachment":{"command":0,"coordinate":"point"},
