@@ -213,10 +213,52 @@ fn coordinate(v:&Value)->Result<[usize;4]>{
     let row=v.as_array().filter(|r|r.len()==4).ok_or("E_TYPE: video channel/frame/row/column coordinate")?;
     let mut result=[0usize;4];for(i,x)in row.iter().enumerate(){result[i]=usize::try_from(x.as_u64().ok_or("E_TYPE: integer video coordinate")?)?;}Ok(result)
 }
+// Use the original K06 semantic observer, with codec frames passed to
+// exactly the same region/marker/texture visitor as the portable-byte route.
+fn observe_motion_original(q:&Value,source:&mut impl ImageByteSource,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if q["expectedSourceSha256"].as_str()!=Some(sha)||
+        q["expectedSourceBytes"].as_u64()!=Some(u64::try_from(source.len())?){
+        return Err("E_BINDING: exact admitted K06 original digest and byte extent".into());
+    }
+    let mut observer=motion_observation::Observation::admit(&q["motionObservation"],q,b,c)?;
+    let selection=observer.range()?;
+    let frames=observer.selected_frames(b,c)?;
+    let mut visit=|image:RgbaImage,frame:usize,scope:&mut Budget,c:&AtomicBool|->Result<()>{
+        if observer.wants(frame){observer.visit(frame,&image,scope,c)?;}
+        let size=u64::from(image.width()).checked_mul(u64::from(image.height()))
+            .and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: actual K06 raster release")?;
+        drop(image);scope.release(size);Ok(())
+    };
+    let signature=exact::<4>(source,0,b,c)?;
+    let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||signature==[b'P',b'K',3,4];
+    if animation&&q.get("track").is_some_and(|track|!track.is_null()&&track.as_u64()!=Some(0)){
+        return Err("E_NOT_FOUND: original K06 animation has only one actual track".into());
+    }
+    let (clocks,metadata,_,_)=if &signature==b"GIF8"{
+        super::animation_window::gif(source,q,b,c,&mut visit)?
+    }else if signature==[0x89,b'P',b'N',b'G']{
+        super::animation_window::apng(source,q,b,c,&mut visit)?
+    }else if signature==[b'P',b'K',3,4]{
+        super::animation_window::ugoira(source,q,q,b,c,&mut visit)?
+    }else{
+        let (packets,mut metadata)=index(source,q,q,b,c)?;
+        let (clocks,total,extent)=visit_packet_frames(q,source,packets,&mut metadata,Some(&selection),Some(&frames),b,c,&mut visit)?;
+        (clocks,metadata,total,extent)
+    };
+    drop(visit);let spent=held(&frames)?;drop(frames);b.release(spent);
+    let codec=metadata["container"].clone();
+    let mut observed=observer.finish_hash(clocks,metadata,sha,b,c)?;
+    // The common authenticated resource route also checks the actual decoder
+    // container against the original's descriptor MIME before returning.
+    observed["native"]=json!({"source":{"container":codec}});
+    Ok(observed)
+}
+
 /// The generic projection decodes every packet. Phase capture instead
 /// authenticates the complete source and validates its timing/span headers,
 /// decoding only the selected real rasters and necessary codec dependencies.
 pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSource,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if program["mode"]=="motion-regions"{return observe_motion_original(program,source,sha,b,c);}
     let phase=program["mode"]=="phase-window";
     let loop_capture=program["mode"]=="loop-window";
     let size_policy=if loop_capture{&program["loopWitness"]}else{&program["phaseAcquisition"]};
@@ -289,7 +331,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         super::animation_window::ugoira(source,program,program,b,c,&mut observe)?
     }else{
         let(packets,mut metadata)=index(source,program,program,b,c)?;
-        let(clocks,total,dimensions)=visit_packet_frames(program,source,packets,&mut metadata,selection.as_ref(),b,c,&mut observe)?;
+        let(clocks,total,dimensions)=visit_packet_frames(program,source,packets,&mut metadata,selection.as_ref(),None,b,c,&mut observe)?;
         (clocks,metadata,total,dimensions)
     };
     drop(observe);
@@ -338,6 +380,30 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn native_range_motion_observation_preserves_exact_raster_and_clock()->Result<()>{
+        let raw=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x00\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+        let c=AtomicBool::new(false);
+        let sha=format!("{:x}",Sha256::digest(raw));
+        let mut program=json!({"mode":"motion-regions","expectedSourceSha256":sha,"expectedSourceBytes":raw.len(),
+            "maximumFrames":4,"maximumPixels":4,"maximumFramePixels":1,"maximumEncodedFrameBytes":1024,
+            "maximumMetadataBytes":65536,"motionObservation":{"maximumObservations":2,"maximumPixelsPerObservation":1},
+            "regions":[{"quantity":"color","minimumObservedAlphaMass":1.0,"samples":[{"frame":0,"pixels":[[0,0]]}]}]});
+        let mut budget=Budget::new(1<<24,1<<24);
+        let actual=decode_packet_window(&program,&mut SliceSource(raw),&sha,&mut budget,&c)?;
+        let mut budget=Budget::new(1<<24,1<<24);
+        let direct=decode(&program,&program,raw,&mut budget,&c)?;
+        for key in ["rows","sourceSha256","originalFrameCount","completeOriginalClockObserved","originalSourcePreserved"]{
+            assert_eq!(actual[key],direct[key]);
+        }
+        assert_eq!(actual["rows"][0][0]["sourceFrame"],0);
+        assert_eq!(actual["rows"][0][0]["time"],json!({"numerator":0,"denominator":1}));
+        assert_eq!(actual["native"]["source"]["container"],"gif");
+        program["expectedSourceBytes"]=json!(raw.len()+1);
+        assert!(decode_packet_window(&program,&mut SliceSource(raw),&sha,&mut budget,&c).is_err());
+        Ok(())
+    }
+
     struct HeadersOnly{size:usize,headers:Vec<(usize,Vec<u8>)>}
     impl ImageByteSource for HeadersOnly{
         fn len(&self)->usize{self.size}

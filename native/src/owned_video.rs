@@ -1190,7 +1190,7 @@ struct StreamPrefix<'a>{
 /// decides whether the frame survives; no complete timeline is required.
 fn visit_packet_frames(
     program:&Value,source:&mut impl ImageByteSource,packets:Vec<Packet>,metadata:&mut Value,
-    selection:Option<&std::ops::Range<usize>>,b:&mut Budget,c:&AtomicBool,
+    selection:Option<&std::ops::Range<usize>>,wanted:Option<&[usize]>,b:&mut Budget,c:&AtomicBool,
     mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>,
 )->Result<(Vec<(Time,Option<Time>)>,usize,(u32,u32))>{
     let maximum_pixels=required(program,"maximumPixels")?;
@@ -1217,7 +1217,8 @@ fn visit_packet_frames(
     let(mut total,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0u64);
     for (packet_index,packet) in packets.iter().enumerate(){
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
-        let keep=selection.is_none_or(|span|span.contains(&clocks.len()));
+        let keep=selection.is_none_or(|span|span.contains(&clocks.len()))&&
+            wanted.is_none_or(|frames|frames.binary_search(&clocks.len()).is_ok());
         if dependencies.as_ref().is_some_and(|span|!span.contains(&packet_index)){
             b.charge(32,c)?;
             if packet_window::range_vp8_packet_tag(source,packet,(declared_width,declared_height),b,c)?.1{

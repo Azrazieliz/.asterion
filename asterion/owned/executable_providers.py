@@ -2444,15 +2444,17 @@ class ExecutableNativeConstructor:
                         {"image_decode":prefix+"source-image","geometry_decode":geometry_decode} if derivative=="K04" else
                         {"geometry_decode":geometry_decode,"json_decode":codec(prefix+"motion-original-json","json",
                             kernel="media.decode",maximumBytes=reconstruction["maximumNativeSourceBytes"])})
+                    motion_video_limits={}
                     if derivative=="K06":
                         from .animation_loop_observation_native import CODEC_LIMITS as MOTION_VIDEO_CODEC_LIMITS
                         contracted_video=observation_profiles["video"]["decode_limits"]
                         if any(type(contracted_video.get(key)) is not int or contracted_video[key]<=0 for key in MOTION_VIDEO_CODEC_LIMITS):
                             raise OwnedFault("invalid_motion_acquisition","Original Motion region measurements need actual bounded presentation decoding")
+                        motion_video_limits={key:contracted_video[key] for key in MOTION_VIDEO_CODEC_LIMITS}
                         video_regions=prefix+"motion-original-video-regions"
                         codecs.append({"operation":video_regions,"kernel":"media.decode","max_input_bytes":maximum_input,
                             "program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
-                                **{key:contracted_video[key] for key in MOTION_VIDEO_CODEC_LIMITS},
+                                **motion_video_limits,
                                 "motionObservation":{key:reconstruction[key] for key in ("maximumObservations","maximumPixelsPerObservation")}},
                             "contract":contract(video_regions,["bytes","track","schedule","regions"],
                                 ["rows","width","height","sourceSha256","originalFrameCount","completeOriginalClockObserved","originalSourcePreserved"],
@@ -2466,6 +2468,7 @@ class ExecutableNativeConstructor:
                         reconstruction_entries["motion_observe"]=observer_operation
                     plans.append({**plan,"operation":"reconstruct/native/"+derivative+"/"+label,"kind":"native-knowledge-reconstruction",
                         "derivative":derivative,"entries":reconstruction_entries,"reconstruction_policy":reconstruction,
+                        **({"motion_video_limits":motion_video_limits} if derivative=="K06" else {}),
                         "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract(derivative)})
                 for derivative in (f"K{i:02}" for i in range(1,8)):
                     name=prefix+derivative+"-construction"

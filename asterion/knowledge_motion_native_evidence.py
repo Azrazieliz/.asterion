@@ -14,7 +14,8 @@ from .owned.construction_native import kind_is
 from .knowledge_motion_finite_rotation import QUANTITY as JOINT_ORIENTATION,UNITS as QUATERNION,call as quaternion_call
 from .knowledge_motion_component_scale import QUANTITY as COMPONENT_SCALE, UNITS as SCALE_UNITS, CHART_SCHEMA as SCALE_CHART, valid_scale
 from .knowledge_motion import _rational
-from .owned.production_native import resource_functions,native_invocation
+from .owned.production_native import resource_functions,native_invocation,scoped_request
+from .owned.animation_loop_observation_native import CODEC_LIMITS
 
 
 def motion_source_functions(namespace,plan,operations):
@@ -22,6 +23,10 @@ def motion_source_functions(namespace,plan,operations):
     for key in ("maximumNativeSourceBytes","maximumPixelsPerObservation"):
         if type(policy.get(key)) is not int or policy[key]<=0:
             fail("unbounded_motion_source","Native Motion acquisition needs bounded actual original measurements",field=key)
+    video_limits=plan.get("motion_video_limits")
+    if not isinstance(video_limits,dict) or set(video_limits)!=set(CODEC_LIMITS) or any(
+            type(n) is not int or n<=0 for n in video_limits.values()):
+        fail("unbounded_motion_video","Exact original Motion codec admission is required")
     entries={key:operations[value] for key,value in plan["entries"].items()}
     if not {"geometry_decode","video_decode","json_decode","motion_observe"}<=entries.keys():
         fail("unavailable_motion_source_decoder","Native Motion acquisition needs its actual geometry, animation and prepared-measurement decoders")
@@ -67,6 +72,22 @@ def motion_source_functions(namespace,plan,operations):
             Q("eq",G(V("read"),"/resourcePin/sha256"),G(V("source"),"/sha256")),
             Q("eq",{"op":"bytes.sha256","bytes":raw},G(V("source"),"/sha256"))),raw,"unchanged-original-Motion-bytes"))
     define("original-bytes",["source"],original)
+    # Reuse the same signed evidence handle, clock companion and K06
+    # measurement policy without constructing a whole encoded byte array.
+    motion_resource=G(V("source"),"/native/nativeResource/source")
+    motion_descriptor=G(V("source"),"/native/nativeResource/descriptor")
+    define("video-regions",["source","track","schedule","regions"],Require(Both(
+        Q("eq",G(motion_descriptor,"/sha256"),G(V("source"),"/sha256")),
+        Q("eq",G(motion_descriptor,"/size"),G(V("source"),"/bytes")),
+        Q("gt",G(motion_descriptor,"/size"),C(0)),
+        Q("le",G(motion_descriptor,"/size"),C(policy["maximumNativeSourceBytes"]))),
+        {"op":"native.query","request":scoped_request(motion_resource,operation=C("conditionVideo"),
+            id=G(motion_resource,"/object"),mode=C("motion-regions"),maximumSourceBytes=C(policy["maximumNativeSourceBytes"]),
+            expectedSourceSha256=G(V("source"),"/sha256"),expectedSourceBytes=G(V("source"),"/bytes"),
+            **{name:C(extent) for name,extent in video_limits.items()},
+            motionObservation=C({key:policy[key] for key in ("maximumObservations","maximumPixelsPerObservation")}),
+            track=V("track"),schedule=V("schedule"),regions=V("regions"))},
+        "bounded-actual-Motion-source-identity"))
     native=G(G(V("source"),"/native",{}),"/payload",G(V("source"),"/native",{}))
     source_for_row=L([("source",call("root",V("row")))],
         Require(Q("in",G(V("row"),"/sourceWork"),G(V("source"),"/groups",G(G(V("source"),"/provenance",{}),"/groups",[]))),
@@ -162,9 +183,8 @@ def motion_source_functions(namespace,plan,operations):
             valid_roles,T(Q("eq",G(eye,"/native/clockEvidence",None),C(None)),C(True),
                 Q("in",G(eye,"/native/clockEvidence/root"),G(V("row"),"/sourceRoots")))),
             C(True),"actual original video and camera mask-work authority")),
-        ("pixels",call("original-bytes",eye)),
-        ("pixelMeasurements",invoke("video_decode",R(bytes=V("pixels"),track=G(definition,"/track",None),
-            schedule=call("clock",V("row"),eye,definition),regions=Map(roles,
+        ("pixelMeasurements",call("video-regions",eye,G(definition,"/track",None),
+            call("clock",V("row"),eye,definition),Map(roles,
                 T(track_is_texture,
                     Require(Both(Q("eq",G(definition,"/schema"),C("asterion.native-stereo-video-feature-selection/1")),
                         Q("eq",G(track_select,"/seedRegion",None),C(None)),
@@ -176,7 +196,7 @@ def motion_source_functions(namespace,plan,operations):
                             textureTracking=texture_selector(track_select,role)),
                         "independent original camera texture policy, commonly registered material seed and calibrated reprojection precision"),
                     Require(Q("eq",track_quantity,C("calibrated-marker")),
-                        Merge(track_select,R(quantity=C("calibrated-marker"))),"known original camera feature measurement kind")),"markerRole")))),
+                        Merge(track_select,R(quantity=C("calibrated-marker"))),"known original camera feature measurement kind")),"markerRole"))),
         ("complete",Require(Both(Q("eq",G(observation,"/sourceSha256"),G(eye,"/sha256")),
             G(observation,"/completeOriginalClockObserved"),G(observation,"/originalSourcePreserved"),
             Q("eq",Len(measured),Len(roles)),
@@ -454,9 +474,8 @@ def motion_source_functions(namespace,plan,operations):
         ("valid",Require(All(V("rows"),Both(valid_region,Q("eq",G(V("row"),"/sourceWork"),G(V("first"),"/sourceWork"))),"row"),
             C(True),"actual shared attributed work and selectors for each original Motion observation")),
         ("schedule",call("clock",V("first"),V("source"),G(V("first"),"/originalMotion"))),
-        ("bytes",call("original-bytes",V("source"))),
-        ("observed",invoke("video_decode",R(bytes=V("bytes"),track=G(G(V("first"),"/originalMotion"),"/track",None),
-            schedule=V("schedule"),regions=Map(V("rows"),region,"row"))))],
+        ("observed",call("video-regions",V("source"),G(G(V("first"),"/originalMotion"),"/track",None),
+            V("schedule"),Map(V("rows"),region,"row")))],
         Require(Both(Q("eq",G(V("observed"),"/sourceSha256"),G(V("source"),"/sha256")),
             G(V("observed"),"/completeOriginalClockObserved"),G(V("observed"),"/originalSourcePreserved"),
             Q("eq",Len(G(V("observed"),"/rows")),Len(V("rows")))),

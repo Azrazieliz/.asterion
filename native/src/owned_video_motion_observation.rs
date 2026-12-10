@@ -108,6 +108,14 @@ impl Observation {
         let last=self.samples.last().ok_or("E_TYPE: empty Motion raster observation")?;
         Ok(first.frame..last.frame.checked_add(1).ok_or("E_LIMIT: actual requested frame window")?)
     }
+    pub(super) fn selected_frames(&self,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+        let mut frames=vector(self.samples.len(),b)?;
+        for row in &self.samples{
+            b.charge(1,c)?;
+            if frames.last()!=Some(&row.frame){frames.push(row.frame);}
+        }
+        Ok(frames)
+    }
     pub(super) fn wants(&self,frame:usize)->bool{
         self.samples.get(self.next).is_some_and(|sample|sample.frame==frame)
     }
@@ -202,6 +210,11 @@ impl Observation {
 
     pub(super) fn finish(self,clocks:Vec<(Time,Option<Time>)>,metadata:Value,bytes:&[u8],
         b:&mut Budget,c:&AtomicBool)->Result<Value>{
+        self.finish_hash(clocks,metadata,&sha256(bytes,b,c)?,b,c)
+    }
+
+    pub(super) fn finish_hash(self,clocks:Vec<(Time,Option<Time>)>,metadata:Value,source_sha:&str,
+        b:&mut Budget,c:&AtomicBool)->Result<Value>{
         if self.next!=self.samples.len(){return Err("E_CLOCK: incomplete original Motion sample frame coverage".into());}
         let (width,height)=self.extent.ok_or("E_CLOCK: no actual original Motion pixels were selected")?;
         let zero=matches!(metadata["container"].as_str(),Some("apng"|"ugoira"|"gif"));
@@ -231,7 +244,7 @@ impl Observation {
                 row["placeholderNotAValueOrObservation"]=json!(!visible);
             }
         }
-        Ok(json!({"rows":rows,"width":width,"height":height,"sourceSha256":sha256(bytes,b,c)?,
+        Ok(json!({"rows":rows,"width":width,"height":height,"sourceSha256":source_sha,
             "originalFrameCount":clocks.len(),"completeOriginalClockObserved":true,"originalSourcePreserved":true}))
     }
 }
