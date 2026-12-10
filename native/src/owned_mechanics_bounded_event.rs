@@ -1086,11 +1086,58 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
         };
         let root=&event["physicalRoot"];
         let origin=fraction(start);
-        let low=subtract(&read_fraction(&root["lower"])?,&origin);
-        let high=subtract(&read_fraction(&root["upper"])?,&origin);
-        if order(&hit,&low).is_lt()||order(&hit,&high).is_gt(){
-            return Err("E_EVIDENCE: exact closing orbit is not the isolated actual physical event".into());
+        let lower=read_fraction(&root["lower"])?;
+        let upper=read_fraction(&root["upper"])?;
+        let low=subtract(&lower,&origin);
+        let high=subtract(&upper,&origin);
+        // A projected window boundary can differ from its exact clock.
+        // Reconstruct the local finite-wall polynomial, verify its unique
+        // inward root, and bound its distance to the exact global event
+        // under the unchanged signed clock and whole-phase tolerances.
+        b.reserve(65536)?;
+        b.charge(16384,c)?;
+        let event_flight=replay_cells(&history[event_step])?.get(event_cell)
+            .ok_or("E_BINDING: actual bounded event flight")?;
+        let event_path=&event_flight["continuousVerification"]["path"];
+        let local_start=cycle::rational(&root["origin"])?;
+        if event_flight["integration"]["sourceClock"]["start"]!=root["origin"]
+            ||event_path["sourceClock"]["start"]!=root["origin"]
+            ||root["earlierInwardRootsExcluded"]!=true||root["strictlyInward"]!=true
+            ||order(&lower,&upper).is_gt()
+            ||order(&fraction(local_start),&lower).is_ge()
+            ||order(&upper,&fraction(cycle::rational(&definition["clock"]["end"])?)).is_gt(){
+            return Err("E_BINDING: isolated inward root is not bound to the actual local flight clock".into());
         }
+        let mut local_phase=super::super::vector(&event_path["startCoordinates"],n,b)?;
+        local_phase.extend(super::super::vector(&event_path["startVelocity"],n,b)?);
+        let local_lane=ReferenceLane::read(definition,event,&local_phase,b,c)?;
+        if local_lane.anchor!=lane.anchor||local_lane.slope!=lane.slope
+            ||local_lane.acceleration!=lane.acceleration||local_lane.hit_coordinate!=q_hit
+            ||local_lane.gap_slope!=lane.gap_slope{
+            return Err("E_EVIDENCE: local isolated physical event does not use the global reference lane".into());
+        }
+        planar_gap(definition,&local_phase,&local_lane,limits,b,c)?;
+        let local_origin=fraction(local_start);
+        let local_low=subtract(&lower,&local_origin);
+        let local_high=subtract(&upper,&local_origin);
+        let sign=BigInt::from(if lane.gap_slope.0.sign()==Sign::Plus{1i8}else{-1i8});
+        let q=dyadic_scaled(local_phase[lane.anchor])-dyadic_scaled(q_hit);
+        let v=dyadic_scaled(local_phase[n+lane.anchor]);
+        let gap=|t:&Fraction|->BigInt{
+            (&q*BigInt::from(2u8)*&t.1*&t.1
+                +&v*BigInt::from(2u8)*&t.0*&t.1+&aa*&t.0*&t.0)*&sign
+        };
+        let rate=|t:&Fraction|->BigInt{(&v*&t.1+&aa*&t.0)*&sign};
+        if gap(&zero).sign()!=Sign::Plus||gap(&local_low).sign()==Sign::Minus
+            ||gap(&local_high).sign()==Sign::Plus||rate(&local_low).sign()!=Sign::Minus{
+            return Err("E_EVIDENCE: independent local finite wall does not isolate a unique strictly inward event".into());
+        }
+        // Strict concavity, positive local separation and a descending
+        // bracket exclude earlier inward roots. Both endpoints must align.
+        let local_root_alignment=bound(ratio(&subtract(&hit,&low))?,
+            policy.clock,"global-to-local inward event lower clock")?.max(
+            bound(ratio(&subtract(&hit,&high))?,policy.clock,
+                "global-to-local inward event upper clock")?);
         let d2=&hit.1*&hit.1;
         if BigInt::from(2u8)*dyadic_scaled(q0)*&d2+BigInt::from(2u8)*dyadic_scaled(v0)*&hit.0*&hit.1+&aa*&hit.0*&hit.0
             !=BigInt::from(2u8)*dyadic_scaled(q_hit)*&d2{
@@ -1112,7 +1159,7 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
         // position return. Each strictly concave oriented wall gap is >=
         // its chord, so no additional pre- or post-impact crossing exists.
         let clock_error=bound(ratio(&subtract(&hit,&subtract(&fraction(nominal),&origin)))?,
-            policy.clock,"continuous event-aligned replay clock")?;
+            policy.clock,"continuous event-aligned replay clock")?.max(local_root_alignment);
         let source_origin=ratio(&origin)?;
         let endpoint_state=|time:&Fraction,post:bool|->Result<[Range;2]>{
             if order(time,&hit).is_eq(){return Ok([wall_delta,if post{outgoing}else{incoming}]);}
@@ -1176,6 +1223,7 @@ pub(in super::super) fn verify_cycle(program:&Value,definitions:&[Value],initial
             "fullStateErrorNorm":"directed-L1-bound-also-bounds-Euclidean-error",
             "boundedEventWindow":event_step,"boundedEventCell":event_cell,"exactEventTimeAfterOrigin":wire(&hit),
             "maximumEventAlignedClockErrorSeconds":maxima[3],
+            "independentlyReconstructedLocalRootClockErrorUpperSeconds":local_root_alignment,
             "maximumWholeReplayPositionErrorMetres":maxima[0],
             "maximumWholeReplayVelocityErrorMetresPerSecond":maxima[1],
             "maximumWholeReplayAccelerationErrorMetresPerSecondSquared":maxima[2],
@@ -1507,6 +1555,12 @@ mod deferred{
         assert_eq!(proof["verifiedCells"],4);
         assert_eq!(proof["boundedEventWindow"],1);
         assert_eq!(proof["nonAccumulatingPhysicalSeam"],true);
+        assert!(proof["independentlyReconstructedLocalRootClockErrorUpperSeconds"].as_f64().is_some_and(|v|v.is_finite()&&v>=0.));
+        let mut forged_root=frames.clone();
+        let event=&mut forged_root[1]["segmentFrames"][0]["integration"]["boundedInwardEvent"]["physicalRoot"];
+        event["lower"]=event["upper"].clone();
+        event["upper"]=json!({"numerator":"2","denominator":"1"});
+        assert!(verify_cycle(&program,&definitions,&[5.,-3.],&forged_root,&mut b,&c).is_err());
         let mut altered=definitions.clone();
         altered[2]["forces"][0]=json!(-8.);
         assert!(verify_cycle(&program,&altered,&[5.,-3.],&frames,&mut b,&c).is_err());
