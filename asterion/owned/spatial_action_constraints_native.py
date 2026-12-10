@@ -28,9 +28,12 @@ def constraint_functions():
             *[compare("ge",at(weights,const(i)),const(0)) for i in range(3)],
             compare("eq",integer("add",integer("add",at(weights,const(0)),at(weights,const(1))),at(weights,const(2))),var("denominator"))),
             weights,"actual-exact-nonnegative-native-anchor-weights")),
+    # Every admitted integer is bounded by the power-of-two denominator
+    # (at most 2**31), so this division is exact in binary64, including zero
+    # and unit weights. Canonical rational decoding would reject legitimate
+    # shared-denominator weights such as 2/4 or 0/4 as unreduced.
     ],record(component=get(bound,"/component"),triangle=get(bound,"/triangle"),
-        barycentric=map_(var("weights"),"weight",{"op":"rational",
-            "value":record(numerator=var("weight"),denominator=var("denominator")),"float":True}))))
+        barycentric=map_(var("weights"),"weight",arithmetic("div",var("weight"),var("denominator"))))))
     a=var("action")
     limits=get(a,"/solverConstraint")
     event_kind=get(a,"/kind")

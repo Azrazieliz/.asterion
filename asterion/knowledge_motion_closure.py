@@ -83,7 +83,11 @@ def closure_functions(functions):
     call = lambda name, *args: Call("motion.closure." + name, *args)
     kind = lambda value, name: G({"op": "match", "value": value, "pattern": {"$var": "typed", "$type": name}}, "/matched")
     comparable = Both(kind(V("left"), "number"), kind(V("right"), "number"))
-    tolerance = A("add", V("absolute"), A("mul", V("relative"), A("max", A("abs", V("left")), A("abs", V("right")))))
+    # A purely absolute tolerance never needs a lossy magnitude conversion.
+    # Keep arbitrary native integers in the exact sum comparator, including
+    # values outside the exact binary64 integer range.
+    tolerance = T(Q("eq", V("relative"), C(0.0)), V("absolute"),
+        A("add", V("absolute"), A("mul", V("relative"), A("max", A("abs", V("left")), A("abs", V("right"))))))
     # Acceptance uses exact dyadic sums of the actual represented numbers;
     # subtracting a wide integer through binary64 could erase a real seam.
     scalar = L([("tolerance", tolerance)], R(complete=C(True), passed=Both(

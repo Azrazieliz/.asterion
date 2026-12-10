@@ -15,6 +15,15 @@ class SpatialActionConstraintSource(unittest.TestCase):
     invoke = portable_fixtures.PortableKnowledgeTests.invoke
     write_fixture = portable_fixtures.PortableKnowledgeTests.write_fixture
 
+    def test_shared_dyadic_anchor_weights_are_exact(self):
+        program = Program(R(anchor=Call("spatial.action.anchor", I("/anchor"))), constraint_functions())
+        for weights, denominator, expected in (([2,1,1],4,[0.5,0.25,0.25]),
+                ([0,4,0],4,[0.0,1.0,0.0]), ([1, (1<<31)-1,0],1<<31,[2**-31,1-2**-31,0.0])):
+            with self.subTest(weights=weights, denominator=denominator):
+                value = self.invoke(program, {"anchor":{"component":"arm","triangle":0,
+                    "weights":weights,"denominator":denominator}}, ["anchor"])["anchor"]
+                self.assertEqual(value["barycentric"], expected)
+
     def test_exact_owned_window_drives_real_metric_constraint_with_signed_margin(self):
         time = lambda n: {"numerator": n, "denominator": 1}
         geometry = {"triangles": [{"source": {"component": name, "triangle": 0},

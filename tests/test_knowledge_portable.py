@@ -557,6 +557,11 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertFalse(result["comparison"]["passed"])
         self.assertEqual(result["comparison"]["compared"], 1)
         self.assertEqual(result["comparison"]["differences"][0]["left"], (1 << 63) + 1)
+        tolerant = Program(R(comparison=Call("motion.closure.numeric", I("/left"), I("/right"), C(1.0), C(0.0), C([]))), functions)
+        for delta, expected in ((1, True), (2, False)):
+            with self.subTest(delta=delta):
+                observed = self.invoke(tolerant, {"left": [[(1 << 63) + delta]], "right": [[1 << 63]]}, ["comparison"])
+                self.assertEqual(observed["comparison"]["passed"], expected)
 
     def test_motion_seam_inverse_map_transforms_real_values_before_source_comparison(self):
         functions = {}
