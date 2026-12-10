@@ -45,3 +45,7 @@ F. Final G01–G17 / D01–D29 acceptance under controlling spec: G01 portabilit
 
 ## Open items
 Final merged dependency/lock/licenses; actual phone-host product build; SDK licensing/authenticity beyond owner hash; product manifests/packaging/signing; integrated accelerator routes; NPU optimizer/INT8 training and GPU FP16/INT8 compute; rpcmem/zero-copy; multi-hour thermal, realistic model memory and transfer; actual end-to-end corpus throughput/convergence/competence; independent evaluation and owner physical acceptance. No claim these are closed.
+
+## Current integrated source intake (source-only)
+
+The dependency and Nexus inventory above is the historical standalone-probe snapshot, not the current runtime pin. WP04 is integrated at 94957bb53f19b34fa2ac50697e3940c51ebf835c. The integrated lock has 253 package records and all 35 declared direct dependencies represented, statically observed only. Actual Cargo resolver, licensing, linkage, Android ABI and merged APK checks remain required after authorization. See the [dependency reconciliation](../../implementation/checkpoint19_wp09_dependency_reconciliation.json) and [Nexus partner register](../../implementation/checkpoint19_wp09_nexus_partner_dependencies.json) for the exact latest source and still-provisional Nexus pin. No final WP09 source closure or post-source launch is asserted. Keep one shared initial original-media traversal and measure the actual representative phone workload before estimating acquisition time.

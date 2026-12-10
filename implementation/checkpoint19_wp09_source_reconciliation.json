@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "9d948684e02973345b125e294a552d980e0c633e",
+  "sourceAnchor": "439e69aa0a5738785d71b4add1a4cd6e0740cf33",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -407,6 +407,130 @@
     [
       "9d948684e02973345b125e294a552d980e0c633e",
       "Stream protected E04 original temporal-flow through authenticated video ranges [skip ci]"
+    ],
+    [
+      "66e6f75bd52c8fc85d0b3e48ef72d84d6ffefe00",
+      "Reopen retained spatial Ugoira and default MOV for exact corrections [skip ci]"
+    ],
+    [
+      "b3e8b5028f2d0e1a51bd014307a11d0dea9ffe45",
+      "Measure exact E08 PNG regions with one authenticated raster scan [skip ci]"
+    ],
+    [
+      "968982e3ef11c8e2ff4bb4f7d59aa4134c300c33",
+      "Retain E09 specialist media only in the export closures that consume it [skip ci]"
+    ],
+    [
+      "1a9422df980c73680a9a045cf789e1c749fa0a1b",
+      "Recover independently accepted participant decisions after coordinator revocation [skip ci]"
+    ],
+    [
+      "5f4ce7e2c1cfec6c182ba903e6b9df1d81bca3ae",
+      "Measure exact E08 baseline JPEG regions in one bounded raster scan [skip ci]"
+    ],
+    [
+      "f9e77643c5b6e84a0a35b1d12cda5d78be639e2c",
+      "Retain exact K04 style source and sampled clocks through spatial correction [skip ci]"
+    ],
+    [
+      "985fe01e5a680a1cc2cd8eee1053e4e36df3943c",
+      "Expose exact retained E08 partitions, subject identity and mask navigation [skip ci]"
+    ],
+    [
+      "0b00e37e9412be2cfb69b000738e90093743509e",
+      "Bind D14 to native Identification and independent subject and scene attribution [skip ci]"
+    ],
+    [
+      "d434256767061434fc6ac49a193c86a82ea1b43d",
+      "Reauthorize retained evidence before E09 fitting, assembly and candidate handoff [skip ci]"
+    ],
+    [
+      "ef52bc85ec43bfcd8227dc5b7877def7a976d177",
+      "Exercise exact D22 signed acceptance recovery with the coordinator key revoked [skip ci]"
+    ],
+    [
+      "40ddfe7ff4a2eeec76755249b96c97db53e2ff3e",
+      "Bound authenticated MP4 audio packet allocations before demux [skip ci]"
+    ],
+    [
+      "601c01e1fe231c92aeb444397b849dadfadf3606",
+      "Pin web recognition page selections to exact retained evidence and source overlay [skip ci]"
+    ],
+    [
+      "36d7df382323837eb07dc14008737960502676e5",
+      "Verify live joint heads separately from completed transaction delivery [skip ci]"
+    ],
+    [
+      "a83b5e8d674f3794a7d4900a1818360ec1c754df",
+      "Preserve the exact conventional export bundle across protected spatial edits [skip ci]"
+    ],
+    [
+      "d027c12cf0bb9c029fe7974a24f85ca523916683",
+      "Offer authorized completed acquisition in the native File Creator action [skip ci]"
+    ],
+    [
+      "341f10728d03eb3ef2a5e837fa57caf0af7542d5",
+      "Expose exact retained candidate identities and actual Character graph evidence [skip ci]"
+    ],
+    [
+      "92c89be52e7f89215b145abf7eea8bcb900ee18c",
+      "Independently replay D14 canonical order and indexed versus exhaustive candidate sets [skip ci]"
+    ],
+    [
+      "9fbbf16d4fdffbb402423139eab35f6e9e27190d",
+      "Validate MP4 demux table count and resident allocation before parsing [skip ci]"
+    ],
+    [
+      "474341c55cf5ef1e1bd689d6c469aa34097c07d6",
+      "Require exact E08 actions and substantive retained evidence in G17 source [skip ci]"
+    ],
+    [
+      "25c695a1508a50d346894ff45fd0a5669ca4f579",
+      "Connect explicitly authorized durable outbox and exact participant-local recovery [skip ci]"
+    ],
+    [
+      "80e0d3309d8fe34cddb75278eb3e05de7e895ec3",
+      "Bind D05 qualification to actual foreign Character consumption alongside both Motions [skip ci]"
+    ],
+    [
+      "186cb57c1e407eee82b2b8bda19f9852bc2b185e",
+      "Bind D29 equipment selection to its exact independently witnessed plates [skip ci]"
+    ],
+    [
+      "c6ac438fc555b8a360533089c0c29e7f5ce6b4e5",
+      "Include Android bridge and phone qualification entrypoints in accelerator evidence identity [skip ci]"
+    ],
+    [
+      "ba0bf940cd16d578bd51bd6b1629f76d5f8e83a9",
+      "Verify the exact durable commit vector before acknowledging an accepted retry [skip ci]"
+    ],
+    [
+      "8c4e6ae50f84e97672d76c158f0f98efc7729a79",
+      "Keep E08 open-set hypotheses explicit and independently verify calibrated abstention [skip ci]"
+    ],
+    [
+      "3f353b793bb4c272f53852f26e75c4b968cf5c40",
+      "Require an independently frozen change in actual E09 successor provider behavior [skip ci]"
+    ],
+    [
+      "cbf8c2c7e104be8c4d238efff952d725e784595a",
+      "Bind independently signed D23 successor plans and expose exact native evidence [skip ci]"
+    ],
+    [
+      "5d7eed068a866051e2d89ef108ac3503e67cb99b",
+      "Require independently decoded native payload witnesses for D29 Creator output [skip ci]"
+    ],
+    [
+      "9ddff3d64c9bf6973161953b911b9e781e71f6ce",
+      "Preserve exact accepted-transaction response through compact fallback [skip ci]"
+    ],
+    [
+      "25e1d681b3bab4b267dea66622eea3c25ed029e5",
+      "Bind D09 independent GLB edit to the actual reopened hinge and fixed sample [skip ci]"
+    ],
+    [
+      "439e69aa0a5738785d71b4add1a4cd6e0740cf33",
+      "Observe actual paired D14 crop exchange and independently attribute native results [skip ci]"
     ]
   ],
   "sourceAudit": {
@@ -1951,16 +2075,6 @@
     "residualClassification": {
       "source": [
         {
-          "scope": "F13/F14 §8.2",
-          "state": "open",
-          "entrypoints": [
-            "native/src/native_transactions.rs::prepare_attestation",
-            "native/src/native_transactions.rs::verify_decision",
-            "native/src/operative/transactions.rs::recover_one_unlocked"
-          ],
-          "why": "Already-published completion is exact, but a pre-CURRENT old-coordinator-key decision needs independently anchored prior acceptance of the exact common outcome. Prepare votes authorize only preparation; the current stage endpoint has no participant signing grant for decision acceptance. Do not recover new current state from bare retired-key bytes."
-        },
-        {
           "scope": "ASRC-007",
           "state": "open",
           "entrypoints": [
@@ -1970,12 +2084,21 @@
             "asterion/owned/animation_temporal_flow.py",
             "native/src/owned_video_packet_window.rs::visit_range_packet_raster_prefix"
           ],
-          "why": "Original raster, audio, E04 phase/loop/protected temporal-flow and ordinary/calibrated K06 region consumers now use authenticated original ranges. Aggregate decoder allocation and remaining producer-to-consumer paths are not yet exhaustively reconciled against the specification."
+          "why": "Connected fixes cover packet-video, primary image formats, protected temporal-flow, exact PNG and baseline JPEG region scans and bounded MP4 audio packet/table declarations. Remaining audit checks cover original producer/consumer equivalence and audited decoder allocator coverage; measured memory, pixel fidelity and cancellation are deferred."
         },
         {
           "scope": "ASRC-008/012/013",
           "state": "open",
-          "why": "Remaining per-derivative geometry, cooperation and complete D/G producer-to-independent-instrument requirements need exhaustive connected semantic review and correction; do not infer closure from added routes or static checks."
+          "why": "Connected retained motion, portable Creator and Identification, and D14/D22 independent instruments were advanced. Exhaustive semantic requirement reconciliation of actual per-derivative geometry, cooperation and every D/G producer-to-instrument chain is not established."
+        },
+        {
+          "scope": "D14 / E08 / G10",
+          "state": "open",
+          "entrypoints": [
+            "asterion/owned/identification_open_set.py",
+            "asterion/owned/d14_abstention.py"
+          ],
+          "why": "Current independent checks distinguish calibrated pairwise compatibility and perceptual knownness. They do not establish a jointly calibrated competing-identity posterior with explicit unknown and unexamined mass. Never normalize the pairwise scores into one."
         }
       ],
       "external": {
@@ -2005,6 +2128,22 @@
         "productFilesConstructed": false,
         "operationalAuthorizationNotYetGiven": true,
         "preparation": "qualification/sm8850/POST_SOURCE.md"
+      },
+      "recovery": {
+        "state": "integrated-source-separate-from-qualification",
+        "commits": [
+          "1a9422df980c73680a9a045cf789e1c749fa0a1b",
+          "ef52bc85ec43bfcd8227dc5b7877def7a976d177",
+          "36d7df382323837eb07dc14008737960502676e5",
+          "25c695a1508a50d346894ff45fd0a5669ca4f579"
+        ],
+        "entrypoints": [
+          "native/src/operative/transactions.rs::accept_delivery_bounded",
+          "native/src/native_transactions.rs::verify_acceptance",
+          "asterion/native_transactions.py::NativeCoordinator._current_assessment",
+          "asterion/owned/d22_transaction_trials.py"
+        ],
+        "limits": "Coordinator revocation recovery requires exact earlier independent acceptance against a live authority and retained coordinator origin pins. No retroactive acceptance or historical-read downgrade. Decisions not yet admitted under the live grant remain explicitly pending. Delivery acknowledgements alone do not prove current coherent heads."
       }
     },
     "integratedRecentCorrections": {

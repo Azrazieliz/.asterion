@@ -45,12 +45,14 @@
         "asterion/owned/preparation_native.py",
         "asterion/owned/observation_native.py",
         "asterion/owned/animation_temporal_flow.py",
-        "native/src/owned_animation_windows.rs"
+        "native/src/owned_animation_windows.rs",
+        "native/src/owned_image_region_measurements.rs",
+        "native/src/owned_jpeg_conditioning.rs"
       ],
       "state": "open",
       "source_complete": false,
       "runtime_verified": false,
-      "wp09": "Bounded audited paths include original PNG/JPEG/WebP/GIF/BMP/TIFF stills, admitted audio, video, APNG and scheduled archives. E05/E06, ordinary/calibrated K06, and signed E04 phase, loop and sparse temporal-flow callers are connected to bounded range reads. Remaining connected decoder allocation and producer–consumer verification stays source-open; no unrequired formats added and no execution claimed."
+      "wp09": "Bounded audited paths include original PNG/JPEG/WebP/GIF/BMP/TIFF stills, admitted audio, video, APNG and scheduled archives. E05/E06, ordinary/calibrated K06, and signed E04 phase, loop and sparse temporal-flow callers are connected to bounded range reads. Remaining connected decoder allocation and producer–consumer verification stays source-open; no unrequired formats added and no execution claimed. Exact row-major region measurement avoids repeated full PNG and baseline JPEG raster decoding. MP4 audio authenticates size authority before the native dependency can allocate packet buffers."
     },
     {
       "id": "ASRC-008",
@@ -764,7 +766,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "9d948684e02973345b125e294a552d980e0c633e",
+    "reviewedSourceAnchor": "439e69aa0a5738785d71b4add1a4cd6e0740cf33",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -1282,7 +1284,7 @@
       ]
     },
     "integratedCampaign": {
-      "sourceAnchor": "9d948684e02973345b125e294a552d980e0c633e",
+      "sourceAnchor": "439e69aa0a5738785d71b4add1a4cd6e0740cf33",
       "trace": {
         "ASRC-007": [
           [
@@ -1387,7 +1389,40 @@
       },
       "isolatedWp04Active": false,
       "empiricalInputsAreSourceBlockers": false,
-      "integratedExecution": false
+      "integratedExecution": false,
+      "latestSourceCorrectionCommits": [
+        "66e6f75bd52c8fc85d0b3e48ef72d84d6ffefe00",
+        "b3e8b5028f2d0e1a51bd014307a11d0dea9ffe45",
+        "968982e3ef11c8e2ff4bb4f7d59aa4134c300c33",
+        "1a9422df980c73680a9a045cf789e1c749fa0a1b",
+        "5f4ce7e2c1cfec6c182ba903e6b9df1d81bca3ae",
+        "f9e77643c5b6e84a0a35b1d12cda5d78be639e2c",
+        "985fe01e5a680a1cc2cd8eee1053e4e36df3943c",
+        "0b00e37e9412be2cfb69b000738e90093743509e",
+        "d434256767061434fc6ac49a193c86a82ea1b43d",
+        "ef52bc85ec43bfcd8227dc5b7877def7a976d177",
+        "40ddfe7ff4a2eeec76755249b96c97db53e2ff3e",
+        "601c01e1fe231c92aeb444397b849dadfadf3606",
+        "36d7df382323837eb07dc14008737960502676e5",
+        "a83b5e8d674f3794a7d4900a1818360ec1c754df",
+        "d027c12cf0bb9c029fe7974a24f85ca523916683",
+        "341f10728d03eb3ef2a5e837fa57caf0af7542d5",
+        "92c89be52e7f89215b145abf7eea8bcb900ee18c",
+        "9fbbf16d4fdffbb402423139eab35f6e9e27190d",
+        "474341c55cf5ef1e1bd689d6c469aa34097c07d6",
+        "25c695a1508a50d346894ff45fd0a5669ca4f579",
+        "80e0d3309d8fe34cddb75278eb3e05de7e895ec3",
+        "186cb57c1e407eee82b2b8bda19f9852bc2b185e",
+        "c6ac438fc555b8a360533089c0c29e7f5ce6b4e5",
+        "ba0bf940cd16d578bd51bd6b1629f76d5f8e83a9",
+        "8c4e6ae50f84e97672d76c158f0f98efc7729a79",
+        "3f353b793bb4c272f53852f26e75c4b968cf5c40",
+        "cbf8c2c7e104be8c4d238efff952d725e784595a",
+        "5d7eed068a866051e2d89ef108ac3503e67cb99b",
+        "9ddff3d64c9bf6973161953b911b9e781e71f6ce",
+        "25e1d681b3bab4b267dea66622eea3c25ed029e5",
+        "439e69aa0a5738785d71b4add1a4cd6e0740cf33"
+      ]
     },
     "wp04MergeCommit": "94957bb53f19b34fa2ac50697e3940c51ebf835c",
     "historicalPreIntegrationSpecialistReview": {
