@@ -152,7 +152,8 @@ def subject_graph(subject, source, masks, *, assets, families, budget, measureme
 
 
 def compare_collection(context, subject, taxonomy, request, assets):
-    policy = require_calibration(assets.get("identity_calibration"), "identity")
+    from .identification_open_set import identity_decision_policy,open_set_result
+    policy=identity_decision_policy(require_calibration(assets.get("identity_calibration"),"identity"))
     from ..knowledge_projection import projection_policy
     projection = projection_policy(policy.get("projection"))
     minimum = policy.get("minimum_comparable_quantities", 1)
@@ -241,15 +242,16 @@ def compare_collection(context, subject, taxonomy, request, assets):
         if cursor is None:
             complete = True
             break
-        if cursor in seen_cursors:
+        cursor_key=digest(cursor)
+        if cursor_key in seen_cursors:
             raise OwnedFault("invalid_query", "Taxonomy cursor failed to advance")
-        seen_cursors.add(cursor)
+        seen_cursors.add(cursor_key)
     ranked = sorted((c for c in candidates if c["probability"] is not None), key=lambda c: (-c["probability"], c["identity"]))
     unresolved = [c["identity"] for c in candidates if c["probability"] is None]
     decision, status = None, "unresolved"
     if complete and not unresolved and ranked:
         best, runner = ranked[0], ranked[1]["probability"] if len(ranked)>1 else 0.0
-        if subject["knownness"]["permitsIdentity"] and best["probability"] >= policy["minimum_identity_probability"] and best["probability"] - runner >= policy["minimum_margin"]:
+        if subject["knownness"]["permitsIdentity"] and best["probability"] >= policy["minimum_identity_probability"] and best["probability"] > runner and best["probability"] - runner >= policy["minimum_margin"]:
             decision, status = best["identity"], "identified-inferred"
         elif all(c["probability"] <= policy["maximum_unknown_probability"] for c in ranked):
             status = "unknown-under-calibrated-scope"
@@ -259,7 +261,9 @@ def compare_collection(context, subject, taxonomy, request, assets):
         status="unknown-perceptual-domain"
     return {"subject": subject["identity"], "identity": decision, "status": status, "candidates": candidates,"knownness":subject["knownness"],
             "trace": traces, "complete": complete, "continuation": cursor, "taxonomy": asdict(taxonomy),
-            "calibration": policy["revision"], "missing_comparison_knowledge": unresolved, "canonical_write": False}
+            "calibration": policy["revision"],"openSetHypothesis":open_set_result(bool(complete and not unresolved and ranked),
+                subject["knownness"],decision is not None,status=="unknown-under-calibrated-scope",len(unresolved),policy),
+            "missing_comparison_knowledge": unresolved, "canonical_write": False}
 
 
 def _knownness(logit,mask,policy):

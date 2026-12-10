@@ -114,7 +114,7 @@ def _plan(binding):
 
 
 def _truth(annotation,budget=None):
-    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay"}!={"grid","supports","minimumIoU","families","terms"}:
+    if not isinstance(annotation,dict) or set(annotation)-{"candidateReplay","abstention"}!={"grid","supports","minimumIoU","families","terms"}:
         fail("D14 requires frozen independent support and taxonomy evidence, not product screenshots")
     grid=annotation["grid"]
     supports=annotation["supports"]
@@ -177,6 +177,10 @@ def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum
         from .d14_candidate_replay import candidate_instruments
         instruments.update(candidate_instruments(**args,output=OUTPUT))
         worked.update({"canonical_order":"canonical_order","indexed_candidate_sets":"indexed_exhaustive_equivalence"})
+        if "abstention" in annotation:
+            from .d14_abstention import abstention_measure
+            instruments["known_unknowns"]=abstention_measure(**args,output=OUTPUT,truth=annotation["abstention"])
+            worked["calibrated_abstention"]="known_unknowns"
     return {"fixture":"D14","request":request,"truth":{"D14":{"binding":deepcopy(binding),"annotation":deepcopy(annotation)}},
             "instruments":instruments,"workedObservations":worked}
 
@@ -187,6 +191,11 @@ def _candidate_evidence(binding,annotation,budget=None):
     if "candidateReplay" in binding:
         from .d14_candidate_replay import candidate_plan,candidate_truth
         candidate_truth(annotation["candidateReplay"],candidate_plan(binding["candidateReplay"]),budget)
+    if "abstention" in annotation:
+        from .d14_abstention import abstention_truth
+        if "candidateReplay" not in binding:
+            fail("D14 calibrated abstention requires actual retained candidate pages and exact coverage")
+        abstention_truth(annotation["abstention"],annotation["candidateReplay"]["frontiers"])
 
 
 def freeze_d14_subject_task(trial,**allocation):
@@ -222,6 +231,8 @@ def verify_d14_request(request,frozen,truth,budget):
     expected_coverage={"indexed_candidate_sets":"indexed_exhaustive_equivalence","canonical_order":"canonical_order"} if "candidateReplay" in declaration else {}
     if candidate_coverage!=expected_coverage or not set(expected_coverage.values())<=set(frozen["instruments"]):
         fail("D14 candidate frontier and canonical-order gates require the actual paired native routes")
+    if ("abstention" in d14["annotation"])!=(observed.get("calibrated_abstention")=="known_unknowns" and "known_unknowns" in frozen["instruments"]):
+        fail("D14 cannot claim calibrated abstention without the actual independently enrolled candidate scores")
     return d14
 
 

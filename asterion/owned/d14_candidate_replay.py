@@ -133,6 +133,7 @@ def _e08_pages(native,records,binding,output,member,catalog,budget):
         resources[resource]=(record["sha256"],record["decoded"]["value"])
     fallback=[]
     candidates=[]
+    raw_candidates=[]
     observed_priority=False
     pages=decision.get("candidatePages")
     if not isinstance(pages,list) or not pages:
@@ -157,6 +158,7 @@ def _e08_pages(native,records,binding,output,member,catalog,budget):
             fail("D14 native E08 page ordering, source or terminal cursor differed from the retained scan")
         start+=len(actual)
         candidates.extend(actual)
+        raw_candidates.extend(content["candidates"])
         for trace in content.get("trace",()):
             ids=_rows(trace.get("page"))
             budget.charge(work=len(ids)*2+1)
@@ -172,7 +174,7 @@ def _e08_pages(native,records,binding,output,member,catalog,budget):
                 fail("D14 cannot substitute an unrecognized candidate traversal")
     if fallback!=catalog or len(candidates)!=len(set(candidates)) or decision.get("candidateCount")!=len(candidates):
         fail("D14 E08 fallback omitted/reordered canonical rows or compared duplicate candidates")
-    return set(candidates),observed_priority
+    return set(candidates),observed_priority,decision,raw_candidates
 
 
 def observe_candidates(native,records,binding,annotation,output,members,matched,budget):
@@ -230,9 +232,13 @@ def observe_candidates(native,records,binding,annotation,output,members,matched,
             position=next((i for i,row in enumerate(raw) if row==member),None)
             if position is None:
                 fail("D14 native grouped subject address differs from the native candidate replay input")
-            candidates,priority=_e08_pages(native,records,binding,output,member,catalog,budget)
+            candidates,priority,decision,rows=_e08_pages(native,records,binding,output,member,catalog,budget)
             if candidates!=set(eligible[position]):
                 fail("D14 actual E08 priority/fallback survivors differ from the independent exhaustive native projection")
             projected[label]=eligible[position]
             projected["observedE08PriorityPosting"]|=priority
+            if "abstention" in annotation:
+                from .d14_abstention import observe_abstention
+                projected.setdefault("abstention",{})[label]=observe_abstention(
+                    output,member,decision,rows,annotation["abstention"],budget)
         return projected

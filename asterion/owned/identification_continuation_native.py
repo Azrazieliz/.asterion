@@ -145,7 +145,7 @@ def identification_task_program(namespace,plan,entries,functions,capture):
             scene=branch(var("unique"),get(only,"/scene"),const(None)),scene_relations=branch(var("unique"),get(only,"/sceneRelations"),const([])),
             interpretationState=branch(var("unique"),const("grounded-interpretation"),branch(or_(compare("gt",length(var("interpretations")),const(1)),
                 compare("gt",length(filter_(var("interpretations"),"reading",compare("gt",get(reading,"/partitions/alternativeCount"),const(1)))),const(0))),const("ambiguous-interpretation"),const("unresolved-interpretation"))),
-            taxonomy=get(evidence,"/taxonomy_handle"),canonical_write=const(False),calibrations=const({key:plan[key] for key in ("mask_calibration","observation_calibration","identity_calibration","partition_calibration")}),
+            taxonomy=get(evidence,"/taxonomy_handle"),canonical_write=const(False),calibrations=const({key:plan[key] for key in ("mask_calibration","observation_calibration","identity_calibration","knownness_calibration","partition_calibration")}),
             evidenceStorage=const("actual-native-evidence-pages/1"),ownedOperations=const(entries),empiricalAcceptance=const("pending"),traversalComplete=const(True))))
     scope={"op":"digest","domain":"owned-E08-authenticated-recognition/2","value":record(request=request,entry=get(context,"/entry"),context=get(context,"/context"),
         pins=get(context,"/pins"),dependencies=get(context,"/dependencyFingerprints"),numericPolicy=get(context,"/numericPolicy"))}

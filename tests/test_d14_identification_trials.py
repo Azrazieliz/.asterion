@@ -96,3 +96,36 @@ def test_d14_retained_candidate_evidence_and_native_sequential_query_do_not_depe
     wrong["candidateReplay"]["frontiers"]["B"]=roster[1:]  # Unknown is not a seventh canonical CH ID.
     with pytest.raises(OwnedFault,match="three/six"):
         d14_subject_trial(binding=binding,annotation=wrong,export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+
+
+def test_d14_abstention_reuses_held_out_candidate_pages_without_exposing_calibration_truth():
+    binding,annotation=fixture()
+    binding["candidateReplay"]={"pageSize":4,"pageCount":2,"evidencePageCount":5,"maximumEvidencePageBytes":10000}
+    roster=[f"CH{i:06d}" for i in range(1,9)]
+    annotation["candidateReplay"]={"canonicalRoster":roster,"frontiers":{"A":roster[:3],"B":roster[2:]}}
+    annotation["abstention"]={"identityCalibration":"1"*64,"knownnessCalibration":"2"*64,
+        "identityA":roster[0],"scoreWindows":{"A":[[.965,.975],[.015,.025]],"B":[[.455,.465],[.415,.425]]}}
+    trial=d14_subject_trial(binding=binding,annotation=annotation,export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+    assert trial["workedObservations"]["calibrated_abstention"]=="known_unknowns"
+    assert "scoreWindows" not in repr(trial["request"]["experiments"])
+    checks=trial["instruments"]["known_unknowns"]["specification"]["checks"]
+    assert any(row["actual"].endswith("/B/openSetRetained") for row in checks)
+    assert any(row["actual"].endswith("/A/catalogPosteriorAvailable") and row["literal"] is False for row in checks)
+    bad=deepcopy(annotation)
+    bad["abstention"]["knownnessCalibration"]=bad["abstention"]["identityCalibration"]
+    with pytest.raises(OwnedFault,match="separate held-out calibration"):
+        d14_subject_trial(binding=binding,annotation=bad,export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+
+
+def test_open_set_scope_distinguishes_explicit_unknown_from_an_unavailable_catalog_comparison():
+    from asterion.owned.identification_open_set import open_set_result
+
+    knownness={"openSetUnknown":True,"probability":.15,"supported":True,"calibration":"1"*64}
+    incomplete=open_set_result(False,knownness,False,False,1,{"revision":"2"*64})
+    assert incomplete["state"]=="unresolved-candidate-coverage"
+    assert incomplete["perceptualDomainUnknown"] is True
+    assert incomplete["missingCandidateComparisons"]==1
+    assert incomplete["catalogPosteriorAvailable"] is False and incomplete["catalogPosterior"] is None
+    adequate=open_set_result(True,knownness,False,False,0,{"revision":"2"*64})
+    assert adequate["state"]=="supported-outside-perceptual-domain"
+    assert adequate["identity"] is None

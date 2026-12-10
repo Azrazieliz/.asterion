@@ -52,7 +52,8 @@ def page_functions(namespace, plan, entries):
         "op": "fold", "value": range_(length(var("candidates"))), "initial": summary, "itemName": "index",
         "body": call("candidate.reduce-one", var("acc"), at(var("candidates"), var("index")), var("page"), var("index"))})
 
-    policy = plan["identity_calibration"]
+    from .identification_open_set import identity_decision_policy,open_set_term
+    policy=identity_decision_policy(plan["identity_calibration"])
     scan = var("scan")
     summary = get(scan, "/summary")
     best = get(summary, "/best")
@@ -74,7 +75,9 @@ def page_functions(namespace, plan, entries):
             trace=const([]), traceStorage=const("same actual candidate pages"),
             complete=var("complete"), pageScanComplete=get(scan, "/complete"), continuation=get(scan, "/cursor"),
             missing_comparison_knowledge=record(count=get(summary, "/missing"), pages=get(scan, "/pages")),
-            taxonomy=var("taxonomy"), calibration=const(policy["revision"]), knownness=get(var("subject"), "/knownness"), canonical_write=const(False))))
+            taxonomy=var("taxonomy"), calibration=const(policy["revision"]), knownness=get(var("subject"), "/knownness"),
+            openSetHypothesis=open_set_term(var("complete"),get(var("subject"),"/knownness"),var("accepted"),var("unknown"),
+                get(summary,"/missing"),policy),canonical_write=const(False))))
     return functions
 
 

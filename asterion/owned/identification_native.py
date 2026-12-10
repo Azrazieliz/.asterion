@@ -170,7 +170,8 @@ def candidate_priority_functions():
 
 
 def comparison_functions(plan):
-    policy=require_calibration(plan["identity_calibration"],"identity")
+    from .identification_open_set import identity_decision_policy,open_set_term
+    policy=identity_decision_policy(require_calibration(plan["identity_calibration"],"identity"))
     coefficients=policy["logistic_coefficients"]
     if len(coefficients)!=3:
         raise OwnedFault("invalid_calibration","Actual Character graph calibration needs intercept/cost/coverage coefficients")
@@ -280,6 +281,8 @@ def comparison_functions(plan):
             branch(get(var("subject"),"/knownness/openSetUnknown"),const("unknown-perceptual-domain"),branch(var("fully_compared"),const("ambiguous"),const("unresolved"))))),
         candidates=var("candidates"),trace=get(var("state"),"/trace"),complete=var("fully_compared"),pageScanComplete=get(var("state"),"/complete"),
         continuation=get(var("state"),"/cursor"),taxonomy=var("taxonomy"),calibration=const(policy["revision"]),knownness=get(var("subject"),"/knownness"),
+        openSetHypothesis=open_set_term(var("fully_compared"),get(var("subject"),"/knownness"),var("accepted"),var("unknown"),
+            length(filter_(var("candidates"),"missing",compare("eq",get(var("missing"),"/probability"),const(None)))),policy),
         missing_comparison_knowledge=map_(filter_(var("candidates"),"item",compare("eq",probability_,const(None))),"item",get(var("item"),"/identity")),canonical_write=const(False))))
     functions["compare_subject"]=function(["subject","taxonomy","operations","taxonomy_definition","characters","page_limit","maximum_pages","work"],bind([
         ("state",{"op":"fold","value":{"op":"range","start":const(0),"end":integer("add",var("maximum_pages"),branch(compare("ne",call("candidate.priority-term",subject,definition),const(None)),const(1),const(0)))},
@@ -358,7 +361,7 @@ def identification_program(namespace, plan, operations):
         identifications=branch(var("unique"),get(at(get(only,"/partitions/alternatives"),const(0)),"/identifications"),const([])),
         scene=branch(var("unique"),get(only,"/scene"),const(None)),scene_relations=branch(var("unique"),get(only,"/sceneRelations"),const([])),
         interpretationState=branch(var("unique"),const("grounded-interpretation"),branch(compare("gt",length(var("interpretations")),const(1)),const("ambiguous-interpretation"),const("unresolved-interpretation"))),
-        taxonomy=var("taxonomy_handle"),ownedDefault=branch(compare("eq",var("taxonomy_handle"),const(None)),const(default_taxonomy),const(None)),canonical_write=const(False),calibrations=const({k:plan[k] for k in ("mask_calibration","observation_calibration","identity_calibration")}),
+        taxonomy=var("taxonomy_handle"),ownedDefault=branch(compare("eq",var("taxonomy_handle"),const(None)),const(default_taxonomy),const(None)),canonical_write=const(False),calibrations=const({k:plan[k] for k in ("mask_calibration","observation_calibration","identity_calibration","knownness_calibration")}),
         ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     body=bind(values,native_result("E08",namespace,plan,payload=retained,construction=retained))
     from .construction_native import native_functions
