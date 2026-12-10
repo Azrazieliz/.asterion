@@ -218,14 +218,23 @@ fn coordinate(v:&Value)->Result<[usize;4]>{
 /// decoding only the selected real rasters and necessary codec dependencies.
 pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSource,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let phase=program["mode"]=="phase-window";
+    let loop_capture=program["mode"]=="loop-window";
+    let size_policy=if loop_capture{&program["loopWitness"]}else{&program["phaseAcquisition"]};
     let selection=if phase{Some(phase_pixel_window(program,program)?
-        .ok_or("E_TYPE: owned phase acquisition window declaration")?)}else{None};
+        .ok_or("E_TYPE: owned phase acquisition window declaration")?)}else if loop_capture{
+        let first=usize::try_from(size_policy["firstFrame"].as_u64().ok_or("E_CLOCK: signed first loop raster")?)?;
+        let terminal=usize::try_from(size_policy["terminalFrame"].as_u64().ok_or("E_CLOCK: signed terminal loop raster")?)?;
+        if first.checked_add(5).is_none_or(|minimum|minimum>terminal){
+            return Err("E_CLOCK: disjoint loop endpoint stencils".into());
+        }
+        Some(first..terminal.checked_add(1).ok_or("E_LIMIT: exact loop interval")?)
+    }else{None};
     let window=match program["mode"].as_str(){
         Some("describe")=>None,
-        Some("phase-window")=>{
-            let p=&program["phaseAcquisition"];
-            let span=selection.as_ref().ok_or("E_TYPE: phase selection")?;
-            let channels=required(p,"channels")?;let width=required(p,"width")?;let height=required(p,"height")?;
+        Some("phase-window"|"loop-window")=>{
+            let span=selection.as_ref().ok_or("E_TYPE: signed timed capture selection")?;
+            let channels=if loop_capture{4}else{required(size_policy,"channels")?};
+            let width=required(size_policy,"width")?;let height=required(size_policy,"height")?;
             if !matches!(channels,3|4)||span.end>required(program,"maximumFrames")?||
                 amount(width,height)?>required(program,"maximumFramePixels")?||
                 amount(amount(width,height)?,span.len())?>required(program,"maximumPixels")?{
@@ -268,7 +277,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         };
     let signature=exact::<4>(source,0,b,c)?;
     let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||signature==[b'P',b'K',3,4];
-    if phase&&animation{return Err("E_TYPE: phase capture requires actual packet-timed source".into());}
+    if selection.is_some()&&animation{return Err("E_TYPE: signed capture requires actual packet-timed source".into());}
     if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
         return Err("E_NOT_FOUND: original animation has one actual display track".into());
     }
@@ -288,10 +297,13 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     let frame_count=clocks.len();let shape=[4,frame_count,height as usize,width as usize];
     let retained_count=selection.as_ref().map_or(frame_count,|span|span.len());
     if let Some(span)=&selection{
-        if span.end>frame_count||width as u64!=program["phaseAcquisition"]["width"].as_u64().unwrap_or(0)||
-            height as u64!=program["phaseAcquisition"]["height"].as_u64().unwrap_or(0){
+        if span.end>frame_count||width as u64!=size_policy["width"].as_u64().unwrap_or(0)||
+            height as u64!=size_policy["height"].as_u64().unwrap_or(0){
             return Err("E_CLOCK: selected actual phase interval or exact raster canvas differs".into());
         }
+    }
+    if loop_capture&&amount(amount(width as usize,height as usize)?,frame_count)?>required(program,"maximumPixels")?{
+        return Err("E_BUDGET: complete original loop displayed frame extent".into());
     }
     if total!=amount(amount(width as usize,height as usize)?,retained_count)?{return Err("E_INTEGRITY: original displayed video extent".into());}
     b.reserve(u64::try_from(amount(frame_count,8192)?)?.checked_add(32768).ok_or("E_LIMIT: original video clocks")?)?;

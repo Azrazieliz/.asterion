@@ -9,8 +9,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
     b.check()?;let size=positive(info,"size")?;
     if size>positive(q,"maximumSourceBytes")?{return Err("E_RESOURCE_EXHAUSTED: exact original video byte extent".into());}
     let expected=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_INTEGRITY: immutable original video SHA-256 required")?;
-    if q["mode"]=="phase-window"&&q["expectedSourceSha256"].as_str()!=Some(expected){
-        return Err("E_BINDING: signed original phase digest and resource descriptor differ".into());
+    let phase=q["mode"]=="phase-window";let loop_capture=q["mode"]=="loop-window";
+    if (phase||loop_capture)&&q["expectedSourceSha256"].as_str()!=Some(expected){
+        return Err("E_BINDING: signed original capture digest and resource descriptor differ".into());
     }
     let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
     for name in ["maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes"]{positive(q,name)?;}
@@ -42,10 +43,14 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
             _=>false
         };
         if !admitted&&mime!="application/octet-stream"{return Err("E_INTEGRITY: original video MIME/container disagreement".into());}
-        if q["mode"]=="phase-window"{
-            if !matches!((container,mime),("quicktime","video/quicktime"|"video/mp4")|("webm","video/webm")|("ivf","video/x-ivf")){
-                return Err("E_TYPE: authenticated packet-timed video MIME required for phase capture".into());
-            }
+        if (phase||loop_capture)&&!matches!((container,mime),("quicktime","video/quicktime"|"video/mp4")|("webm","video/webm")|("ivf","video/x-ivf")){
+            return Err("E_TYPE: authenticated packet-timed video MIME required for signed capture".into());
+        }
+        if loop_capture{
+            let proof=crate::owned_animation_windows::observe_original_loop(&result,q,&q["loopObservation"],&mut numeric,cancel)?;
+            return Ok(serde_json::json!({"observation":proof}));
+        }
+        if phase{
             if q["alignment"]["mime"]!=mime{
                 return Err("E_BINDING: signed original phase input and authenticated MIME differ".into());
             }
@@ -103,6 +108,52 @@ mod tests{
         assert!(condition(&q,&info,&mut budget(),read).is_err());
         q["alignment"]["terminalTime"]=serde_json::json!({"numerator":3,"denominator":5});
         q["expectedSourceSha256"]=serde_json::json!("0".repeat(64));
+        assert!(condition(&q,&info,&mut budget(),read).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_loop_window_uses_independent_terminal_and_every_actual_interior_raster()->Result<()>{
+        use crate::owned_codec::{movie_clock,movie_header,movie_table,png};
+        let rgba=|value|[value,0u8,0,255];
+        let pictures=[0u8,50,100,150,255,150,100,50,0]
+            .into_iter().map(|value|png(&rgba(value),1,1)).collect::<Result<Vec<_>>>()?;
+        let mut raw=movie_header()?;
+        let payload=pictures.iter().map(Vec::len).sum::<usize>();
+        raw.extend(u32::try_from(payload+8)?.to_be_bytes());raw.extend(b"mdat");
+        let (mut offsets,mut sizes)=(Vec::new(),Vec::new());
+        for pic in pictures{
+            offsets.push(u64::try_from(raw.len())?);sizes.push(u32::try_from(pic.len())?);raw.extend(pic);
+        }
+        let d=serde_json::json!({"numerator":1,"denominator":1});
+        let (scale,ticks,duration)=movie_clock(9,&serde_json::json!(vec![d;9]))?;
+        raw.extend(movie_table(1,1,scale,&ticks,duration,&offsets,&sizes)?);
+        let sha=format!("{:x}",Sha256::digest(&raw));
+        let info=serde_json::json!({"size":raw.len(),"sha256":sha,"mime":"video/quicktime"});
+        let mut q=serde_json::json!({"mode":"loop-window","expectedSourceSha256":sha,
+            "maximumSourceBytes":65536,"maximumFrames":9,"maximumPixels":9,"maximumFramePixels":1,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024,"track":1,
+            "loopWitness":{"schema":"asterion.planar-loop-boundary-observation/1",
+                "terminalRole":"independently-observed-terminal","width":1,"height":1,"firstFrame":1,"terminalFrame":7,
+                "firstTime":{"numerator":1,"denominator":1},"terminalTime":{"numerator":7,"denominator":1}},
+            "loopObservation":{"minimumProbeSeconds":0.5,"maximumProbeSeconds":2.,"maximumStencilCondition":2.}});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let budget=||Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:16<<20,..Default::default()},&c);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,z-a)?;Ok(raw[a as usize..z as usize].to_vec())};
+        let range=condition(&q,&info,&mut budget(),read)?;
+        let mut numeric=owned_inference::Budget::new(16<<20,10_000_000);
+        let complete=crate::owned_video::decode(&q,&q,&raw,&mut numeric,&c)?;
+        let expected=crate::owned_animation_windows::observe_original_loop(&complete,&q,&q["loopObservation"],&mut numeric,&c)?;
+        // Compare numeric metrics/actual timestamps, not changed receipt
+        // wording for the actual source codec/raster representation.
+        for key in ["sourceSha256","clock","positionDifference","velocityDifference","startStencilDifference",
+                    "terminalStencilDifference","startVelocityDigest","terminalVelocityDigest","maximumObservedInteriorSampleChange"]{
+            assert_eq!(range["observation"][key],expected[key]);
+        }
+        assert_eq!(range["observation"]["clock"]["sourceFrameIndices"],serde_json::json!([1,2,3,5,6,7]));
+        assert!(range["observation"]["maximumObservedInteriorSampleChange"].as_f64().unwrap()>1.5);
+        q["loopWitness"]["terminalTime"]=serde_json::json!({"numerator":8,"denominator":1});
         assert!(condition(&q,&info,&mut budget(),read).is_err());
         Ok(())
     }

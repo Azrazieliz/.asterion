@@ -12,7 +12,7 @@ from copy import deepcopy
 
 from ..knowledge_providers import A, At, Both, C, Call, Concat, Filter, Fold, G, I, L, Len, List, Map, Program, Q, R, Require, T, V
 from .contracts import OwnedFault
-from .production_native import native_invocation, resource_functions, scoped_request
+from .production_native import scoped_request
 
 
 CODEC_LIMITS=("maximumFrames","maximumPixels","maximumFramePixels","maximumEncodedFrameBytes","maximumMetadataBytes")
@@ -61,8 +61,7 @@ def observation_policy(raw):
 
 def acquisition_program(namespace,plan,operations):
     policy=observation_policy(plan["loop_observation_policy"])
-    read_operation=operations[plan["entries"]["observe_original_loop"]]
-    functions=resource_functions()
+    functions={}
     define=lambda name,args,body:functions.update({"loop.acquire."+name:{"parameters":args,"body":body}})
     call=lambda name,*args:Call("loop.acquire."+name,*args)
     kind=lambda value,base:G({"op":"match","value":value,"pattern":{"$var":"value","$type":base}},"/matched")
@@ -147,20 +146,14 @@ def acquisition_program(namespace,plan,operations):
             Q("in",G(V("metadata"),"/mime"),C(["video/quicktime","video/mp4","video/webm","video/x-ivf"])),
             Q("gt",G(V("metadata"),"/size"),C(0)),Q("le",G(V("metadata"),"/size"),C(policy["maximumSourceBytes"]))),
             G(V("metadata"),"/size"),"bounded-actual-signed-original-video-source")),
-        # Reuse the canonical resource reader only after admitting the real
-        # exact size/hash, inheriting the invocation's aggregate read limits.
-        ("readScope",R(namespace=G(pin,"/namespace"),revision=G(pin,"/revision"),object=resource,
-            lease=G(pin,"/lease",C(None)),lease_epoch=G(pin,"/lease_epoch",C(None)),
-            generation=G(pin,"/generation",C(None)),selector=G(pin,"/selector",C(None)),binding=G(pin,"/binding",C(None)))),
-        ("resource",Call("read_resource",V("readScope"))),
-        ("bytes",Require(Both(Q("eq",{"op":"bytes.length","bytes":G(V("resource"),"/bytes")},V("size")),
-            Q("eq",{"op":"bytes.sha256","bytes":G(V("resource"),"/bytes")},clip_sha)),
-            G(V("resource"),"/bytes"),"reopened-exact-original-capture-bytes")),
-        ("observation",G(native_invocation(namespace,read_operation,R(bytes=V("bytes"),track=G(descriptor,"/track",C(None)),
-            schedule=C(None),loopWitness=R(schema=C("asterion.planar-loop-boundary-observation/1"),
+        ("observation",G(access("conditionVideo",mode=C("loop-window"),expectedSourceSha256=clip_sha,
+            maximumSourceBytes=C(policy["maximumSourceBytes"]),track=requested_track,
+            **{key:C(value) for key,value in policy["codec"].items()},
+            loopObservation=C({key:policy[key] for key in ("minimumProbeSeconds","maximumProbeSeconds","maximumStencilCondition")}),
+            loopWitness=R(schema=C("asterion.planar-loop-boundary-observation/1"),
                 terminalRole=G(descriptor,"/terminalRole"),height=G(descriptor,"/height"),width=G(descriptor,"/width"),
                 firstFrame=G(descriptor,"/firstFrame"),terminalFrame=G(descriptor,"/terminalFrame"),
-                firstTime=G(descriptor,"/firstTime"),terminalTime=G(descriptor,"/terminalTime")))),"/result/observation")),
+                firstTime=G(descriptor,"/firstTime"),terminalTime=G(descriptor,"/terminalTime"))),"/observation")),
     ],Require(Both(Q("eq",G(V("observation"),"/sourceSha256"),clip_sha),same_container,
         T(Q("eq",requested_track,C(None)),C(True),Q("eq",G(V("observation"),"/decode/track"),requested_track))),
         R(capturePin=G(capture,"/capturePin"),descriptorDigest=G(capture,"/recordDigest"),

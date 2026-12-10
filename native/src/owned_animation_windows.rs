@@ -1138,9 +1138,22 @@ pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
     let plane=product(&[height,width])?;
     let extent=product(&[channels,samples,plane])?;
     let pixels=frames["values"].as_array().filter(|v|v.len()==extent).ok_or("E_TYPE: complete original decoded loop samples")?;
-    let clock=decoded["positions"].as_array().filter(|v|v.len()==samples).ok_or("E_CLOCK: complete actual original loop positions")?;
+    let clock=decoded["positions"].as_array().filter(|v|!v.is_empty()).ok_or("E_CLOCK: complete actual original loop positions")?;
     let initial=count(&probe["firstFrame"])?;let terminal=count(&probe["terminalFrame"])?;
-    if terminal>=samples||initial.checked_add(5).is_none_or(|v|v>terminal){
+    let retained=&decoded["native"]["retainedPixelWindow"];
+    let pixel_first=if retained.is_null(){
+        if clock.len()!=samples{return Err("E_CLOCK: full original loop raster roster".into());}
+        0
+    }else{
+        let start=count(&retained["start"])?;
+        if count(&retained["count"])?!=samples||start!=initial||
+            start.checked_add(samples)!=terminal.checked_add(1)||
+            start.checked_add(samples).is_none_or(|end|end>clock.len()){
+            return Err("E_CLOCK: signed loop interval and actual retained raster roster differ".into());
+        }
+        start
+    };
+    if terminal>=clock.len()||initial.checked_add(5).is_none_or(|v|v>terminal){
         return Err("E_SCOPE: disjoint actual endpoint neighborhoods and separately observed terminal frame required".into());
     }
     if clock[initial]!=probe["firstTime"]||clock[terminal]!=probe["terminalTime"]{
@@ -1175,7 +1188,7 @@ pub(crate) fn observe_original_loop(decoded:&Value,inputs:&Value,policy:&Value,
         fn report(&self,n:usize)->Value{json!({"maximum":self.maximum,"rms":(self.squared/n as f64).sqrt()})}
     }
     let at=|channel:usize,frame:usize,px:usize|->Result<f64>{
-        finite(&pixels[(channel*samples+frame)*plane+px]).and_then(|v|
+        finite(&pixels[(channel*samples+frame-pixel_first)*plane+px]).and_then(|v|
             if (-1.0..=1.0).contains(&v){Ok(v)}else{Err("E_TYPE: actual signed-unit original loop sample range".into())})
     };
     let mut position=Error::default();let mut velocity=Error::default();
