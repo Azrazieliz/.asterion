@@ -206,10 +206,23 @@ fn noisy_signed_camera_landmarks_recover_original_frame_without_reusing_outlier_
 
 #[test]
 fn automatic_metric_depth_features_recover_camera_only_from_real_original_rasters()->Result<()>{
-    let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<32);
+    automatic_metric_depth_fixture(false)
+}
+#[test]
+fn original_character_depth_recovers_a_proper_metric_camera_without_any_enrolled_pose_seed()->Result<()>{
+    automatic_metric_depth_fixture(true)
+}
+fn automatic_metric_depth_fixture(prior_free:bool)->Result<()>{
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<35);
     let mut p=Policy::read(&policy())?;p.explicit_depth_partition=true;p.minimum_fit=1;
     let size=25usize;let extent=size*size;
-    let truth=[0.08,-0.05,0.02];let coarse=[0.084,-0.048,0.019];
+    let truth=if prior_free{[0.29,-0.21,0.12]}else{[0.08,-0.05,0.02]};
+    let coarse=[0.084,-0.048,0.019];
+    let (sn,cs)=if prior_free{(libm::sin(0.62),libm::cos(0.62))}else{(0.,1.)};
+    let world_projection=|shift:Point|->[[f64;4];3]{
+        let sideways=[18.*cs,18.*sn,0.];let up=[-18.*sn,18.*cs,0.];
+        [[sideways[0],sideways[1],0.,-dot(sideways,shift)],[up[0],up[1],0.,-dot(up,shift)],[0.,0.,1.,-shift[2]]]
+    };
     let depth=|x:usize,y:usize|{
         let x=(x as f64-12.)/12.;let y=(y as f64-12.)/12.;
         1.05+0.12*x*x+0.20*y*y+0.025*x*x*y+0.015*x*y*y+0.02*x*y
@@ -222,10 +235,12 @@ fn automatic_metric_depth_features_recover_camera_only_from_real_original_raster
             "resourcePin":{"namespace":"depth","revision":"exact","object":object,"sha256":h},"sha256":h,
             "value":{"schema":"asterion.depth-observations/1","depthConvention":"projective-denominator","imageOrigin":"top-left-pixel-centers",
                 "lengthUnit":"m","characterScope":scope,"width":size,"height":size,"frame":frame,"sourceGroup":root,
-                "measurementState":"source-asserted-measured","projection":[[18.,0.,0.,-18.*shift[0]],
-                    [0.,18.,0.,-18.*shift[1]],[0.,0.,1.,-shift[2]]],
+                "measurementState":"source-asserted-measured","projection":if frame=="world"{world_projection(shift)}
+                    else{[[18.,0.,0.,0.],[0.,18.,0.,0.],[0.,0.,1.,0.]]},
                 "depth":(0..extent).map(|p|depth(p%size,p/size)+wobble*((p%7)as f64-3.)).collect::<Vec<_>>(),
-                "sigma":vec![0.000001;extent],"confidence":vec![1.;extent],"valid":vec![true;extent],"freeDepth":vec![0.5;extent],
+                "sigma":vec![0.000001;extent],"confidence":vec![1.;extent],
+                "valid":(0..extent).map(|p|!prior_free||frame!="world"||if role=="fit"{p%size<22}else{p%size>2}).collect::<Vec<_>>(),
+                "freeDepth":vec![0.5;extent],
                 "calibration":{"originalMeasuredCamera":true},"independentPartition":{"schema":"asterion.depth-independent-partition/1",
                     "role":role,"sourceWork":format!("work-{root}"),"captureLineage":[format!("capture-{root}")]}}})
     };
@@ -253,12 +268,31 @@ fn automatic_metric_depth_features_recover_camera_only_from_real_original_raster
                 "maximumRejectedFitAnchors":2,"minimumConsensusMargin":1,"maximumHypotheses":56,
                 "maximumConsensusResidualMetres":0.001,"maximumEquivalentActionMetres":0.0002}}});
     let domain=Domain{origin:[-1.;3],size:5.};
+    if prior_free{
+        let registration=local["frameRegistration"].as_object_mut().ok_or("actual original registration fixture")?;
+        registration.remove("seedMotion");
+        registration.insert("invariantSearch".into(),json!({"maximumInvariantComparisons":16_777_216,
+            "maximumPoseHypotheses":65_536,"minimumBasisLengthMetres":0.12,"maximumBasisLengthErrorMetres":0.0025,
+            "maximumBasisNormalInvariantError":0.011,"minimumBasisNormalSine":0.5}));
+        registration.get_mut("matchingPolicy").ok_or("native matching grant")?["maximumPairComparisons"]=json!(8_388_608);
+        registration.get_mut("alignmentPolicy").ok_or("native rotation admission")?["maximumRotationRadians"]=json!(1.1);
+        registration.get_mut("alignmentPolicy").ok_or("native translation admission")?["maximumTranslationMetres"]=json!(0.7);
+    }
     let actual=evidence(&json!([0]),&json!([local.clone()]),domain,&p,None,&mut b,&cancel)?;
     assert_eq!(actual.reports.len(),1); // The world checks never become reconstruction evidence.
     let proof=&actual.reports[0]["calibrationRegistration"];
     let derived=vector::<3>(&proof["alignment"]["translationMetres"])?;
     assert!(norm(sub(derived,truth))<0.0005);
     assert!(norm(sub(derived,coarse))>0.001);
+    if prior_free{
+        let verified_rotation=array(&proof["alignment"]["rotation"])?;
+        assert!(norm(sub(vector::<3>(&verified_rotation[0])?,[cs,-sn,0.]))<0.0005);
+        assert!(norm(sub(vector::<3>(&verified_rotation[1])?,[sn,cs,0.]))<0.0005);
+        let search=&proof["automaticMatching"]["invariantSearch"];
+        assert_eq!(search["signedCoarsePoseUsed"],false);
+        assert_eq!(search["worldCheckUsedForSearchScoringOrRefit"],false);
+        assert!(count(&search["winningOriginalFitPairs"])? >=6);
+    }
     assert_eq!(proof["automaticMatching"]["cameraCheckWorldOriginalUsedInFitting"],false);
     assert_eq!(proof["automaticMatching"]["localFeatureStencilExcludedFromGeometryAndFreeSpace"],true);
     for marker in array(&proof["actualCalibrationWorldLandmarks"])?{
@@ -268,9 +302,17 @@ fn automatic_metric_depth_features_recover_camera_only_from_real_original_raster
             assert!(!actual.samples.iter().any(|row|row.pixel==pixel));assert!(!actual.rays.iter().any(|row|row.pixel==pixel));
         }
     }
-    let mut false_check=local;
-    false_check["frameRegistration"]["automaticWorldOriginals"][1]["value"]["projection"][0][3]=json!(-18.*(truth[0]+0.01));
+    let mut false_check=local.clone();
+    let false_world=if prior_free{world_projection(add(truth,[0.012,0.,0.]))}
+        else{[[18.,0.,0.,-18.*(truth[0]+0.01)],[0.,18.,0.,-18.*truth[1]],[0.,0.,1.,-truth[2]]]};
+    false_check["frameRegistration"]["automaticWorldOriginals"][1]["value"]["projection"]=json!(false_world);
     assert!(evidence(&json!([0]),&json!([false_check]),domain,&p,None,&mut b,&cancel).is_err());
+    if prior_free{
+        local["frameRegistration"]["invariantSearch"]["maximumInvariantComparisons"]=json!(6);
+        let err=evidence(&json!([0]),&json!([local]),domain,&p,None,&mut b,&cancel)
+            .err().ok_or("a partial unqualified pose search cannot succeed")?;
+        assert!(err.to_string().contains("excludes possible original bases"));
+    }
     Ok(())
 }
 

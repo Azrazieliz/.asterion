@@ -88,13 +88,14 @@ def validate_feature_frame_registration(registration, digest, target_frame, auth
             return False
     def integer(value,lo,hi):
         return type(value) is int and lo<=value<=hi
-    if (not isinstance(registration,dict) or set(registration)!={"schema","depthOriginalSha256","localFrame","targetFrame",
-            "worldDepthOriginals","seedMotion","matchingPolicy","alignmentPolicy","maximumCalibrationLandmarks",
-            "maximumLandmarkAxialSigmaMetres","maximumHeldoutReprojectionPixels","maximumHeldoutDepthResidualMetres"}
+    common={"schema","depthOriginalSha256","localFrame","targetFrame","worldDepthOriginals","matchingPolicy",
+        "alignmentPolicy","maximumCalibrationLandmarks","maximumLandmarkAxialSigmaMetres",
+        "maximumHeldoutReprojectionPixels","maximumHeldoutDepthResidualMetres"}
+    if (not isinstance(registration,dict) or set(registration) not in (common|{"seedMotion"},common|{"invariantSearch"})
             or registration["schema"]!="asterion.depth-rigid-original-feature-registration/1"
             or registration["depthOriginalSha256"]!=digest or registration["targetFrame"]!=target_frame
             or not label(registration["localFrame"]) or registration["localFrame"]==target_frame):
-        reject("Bind an exact local original and frame before automatic registration")
+        reject("Bind an exact local original and frame and exactly one signed search mode before automatic registration")
     captures=registration["worldDepthOriginals"]
     if not isinstance(captures,dict) or len(captures)!=2:
         reject("Automatic depth registration needs one separate world fit original and one independent world check original")
@@ -114,14 +115,26 @@ def validate_feature_frame_registration(registration, digest, target_frame, auth
         if handle in handles:
             reject("The two world references cannot share an original resource")
         hashes.add(original["sha256"]);handles.add(handle);roles.add(original["role"])
-    rough=registration["seedMotion"]
-    if not isinstance(rough,dict) or set(rough)!={"rotation","translationMetres"}:
-        reject("Automatic matching needs a signed coarse proper local-to-world pose prior")
-    rotation=rough["rotation"]
-    points=[*rotation,rough["translationMetres"]] if isinstance(rotation,list) and len(rotation)==3 else []
-    if not points or any(not isinstance(row,list) or len(row)!=3 or any(type(v) not in (int,float) or
-            not -1e6<=v<=1e6 for v in row) for row in points):
-        reject("A coarse pose prior requires three finite rotation rows and an actual metric translation")
+    if "seedMotion" in registration:
+        rough=registration["seedMotion"]
+        if not isinstance(rough,dict) or set(rough)!={"rotation","translationMetres"}:
+            reject("A seeded fit needs a signed coarse proper local-to-world pose prior")
+        rotation=rough["rotation"]
+        points=[*rotation,rough["translationMetres"]] if isinstance(rotation,list) and len(rotation)==3 else []
+        if not points or any(not isinstance(row,list) or len(row)!=3 or any(type(v) not in (int,float) or
+                not -1e6<=v<=1e6 for v in row) for row in points):
+            reject("A coarse pose prior requires three finite rotation rows and an actual metric translation")
+    else:
+        invariant=registration["invariantSearch"]
+        integer_fields={"maximumInvariantComparisons":(6,33_554_432),"maximumPoseHypotheses":(1,65_536)}
+        scalar_fields={"minimumBasisLengthMetres":2.,"maximumBasisLengthErrorMetres":.2,
+            "maximumBasisNormalInvariantError":.5,"minimumBasisNormalSine":1.}
+        if (not isinstance(invariant,dict) or set(invariant)!=set(integer_fields)|set(scalar_fields)
+                or any(not integer(invariant[k],*limits) for k,limits in integer_fields.items())
+                or any(not positive(invariant[k],limit) for k,limit in scalar_fields.items())
+                or invariant["minimumBasisNormalSine"]>=1.
+                or invariant["maximumBasisLengthErrorMetres"]>=invariant["minimumBasisLengthMetres"]):
+            reject("Prior-free metric registration needs a bounded complete invariant search and a resolvable oriented metric basis")
     policy=registration["matchingPolicy"]
     fields={"maximumDepthPixels","maximumFeaturesPerOriginal","featureTilePixels","maximumPairComparisons",
         "maximumFitMatches","maximumHeldoutMatches","maximumSeedDistanceMetres","maximumSignatureErrorPerMetre",

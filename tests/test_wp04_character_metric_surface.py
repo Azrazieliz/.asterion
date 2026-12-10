@@ -1124,7 +1124,8 @@ def test_noisy_original_frame_enrollment_needs_complete_fit_search_and_disjoint_
     with pytest.raises(OwnedFault,match="complete bounded fit consensus"):
         validate_frame_registration(registration,digest,"world",roots,lambda v:isinstance(v,str) and bool(v))
 
-def test_native_automatic_metric_frame_keeps_calibration_only_originals_out_of_surface_sources():
+@pytest.mark.parametrize("prior_free",[False,True])
+def test_native_automatic_metric_frame_keeps_calibration_only_originals_out_of_surface_sources(prior_free):
     from asterion.knowledge_character_metric_surface import creator_metric_roster,metric_enrollment_occupied,prepare_metric_surface
     from asterion.knowledge_providers import _validate_program
 
@@ -1151,6 +1152,16 @@ def test_native_automatic_metric_frame_keeps_calibration_only_originals_out_of_s
                 "minimumInliers":4,"maximumHypotheses":20,"maximumRejectedFitAnchors":2,"minimumConsensusMargin":1,
                 "maximumConsensusResidualMetres":.002,"maximumEquivalentActionMetres":.001}}}
     roots={"fit-root","check-root","world-fit","world-check"}
+    registration=scope["originals"]["fit-root"]["frameRegistration"]
+    if prior_free:
+        seed=registration.pop("seedMotion")
+        registration["invariantSearch"]={"maximumInvariantComparisons":20_000,"maximumPoseHypotheses":500,
+            "minimumBasisLengthMetres":.08,"maximumBasisLengthErrorMetres":.004,
+            "maximumBasisNormalInvariantError":.1,"minimumBasisNormalSine":.5}
+        registration["seedMotion"]=seed
+        with pytest.raises(OwnedFault,match="exactly one signed search mode"):
+            prepare_metric_surface(source,"CH000123","base",roots)
+        del registration["seedMotion"]
     prepared,_,_=prepare_metric_surface(source,"CH000123","base",roots)
     row=prepared["body"]
     assert row["request"]["components"][0]["depthSources"]==[0,1]

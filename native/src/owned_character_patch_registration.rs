@@ -110,6 +110,23 @@ fn fit(source:&[Point],target:&[Point],anchors:&[usize],maximum:usize,epsilon:f6
     Ok(Some(Transform{rotation,translation,scale,angle,eigen_gap:gap}))
 }
 
+// A fit-only proposal used to find untouched camera-check correspondences.
+// This does not confer registration authority; align() must earn that later.
+pub(crate) fn fit_seed(source:&[Point],target:&[Point],policy:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<([Point;3],Point)>>{
+    if source.len()!=target.len()||!(3..=32).contains(&source.len()){return Ok(None);}
+    b.with_live_scope(|b|{
+        b.reserve(u64::try_from(source.len())?.checked_mul(16).ok_or("E_LIMIT: fit-only native camera proposal")?)?;
+        let ids=(0..source.len()).collect::<Vec<_>>();
+        let output=fit(source,target,&ids,count(policy,"maximumJacobiRotations")?,
+            positive(policy,"normalizedEigenTolerance")?,positive(policy,"minimumNormalizedEigenGap")?,false,b,c)?;
+        let angle=positive(policy,"maximumRotationRadians")?;
+        let translation=positive(policy,"maximumTranslationMetres")?;
+        Ok(output.filter(|model|model.angle<=angle&&norm(model.translation)<=translation)
+            .map(|model|(model.rotation,model.translation)))
+    })
+}
+
 type Interval=crate::owned_mechanics::interval::Range;
 fn directed_position(model:Transform,source:Point,b:&mut Budget,c:&AtomicBool)->Result<[Interval;3]>{
     let r=Interval::exact;

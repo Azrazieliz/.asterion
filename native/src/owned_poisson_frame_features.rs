@@ -1,7 +1,8 @@
 //! Automatic correspondence for original calibrated depth rasters. Compare
 //! local radial curvature measured in metres (not grayscale or texture),
-//! under a deliberately coarse pose prior. No reconstructed geometry or
-//! independent surface-acceptance original supplies features or positions.
+//! under a coarse pose prior or by a bounded original-only invariant search.
+//! No reconstructed geometry or surface-acceptance original supplies features.
+#[path="owned_poisson_frame_invariant.rs"]mod invariant;
 use super::super::*;
 
 struct Plan{
@@ -27,7 +28,7 @@ impl Plan{
     }
 }
 #[derive(Clone,Copy)]
-struct Feature{pixel:usize,point:Point,normal:Point,curvature:[f64;4],salience:f64,axial_sigma:f64}
+struct Feature{pixel:usize,point:Point,normal:Point,curvature:[f64;4],principal:Option<[f64;2]>,salience:f64,axial_sigma:f64}
 struct Bank{features:Vec<Feature>,width:usize}
 fn dims(value:&Value)->Result<[usize;2]>{
     let out=[count(&value["width"])?,count(&value["height"])?];
@@ -35,7 +36,7 @@ fn dims(value:&Value)->Result<[usize;2]>{
     Ok(out)
 }
 
-fn measured_features(value:&Value,limit:&Plan,max_sigma:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Bank>{
+fn measured_features(value:&Value,limit:&Plan,invariant:bool,max_sigma:f64,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Bank>{
     let out=b.with_live_scope(|b|{
         let [width,height]=dims(value)?;
         let extent=width.checked_mul(height).filter(|n|*n<=limit.pixel_limit).ok_or("E_LIMIT: original feature raster area")?;
@@ -100,10 +101,16 @@ fn measured_features(value:&Value,limit:&Plan,max_sigma:f64,p:&Policy,b:&mut Bud
             }
             if !valid||!enough_signal||signature.iter().any(|v|!v.is_finite()){continue;}
             signature.sort_by(f64::total_cmp);
-            let salience=signature.iter().map(|x|x.abs()).fold(0.,f64::max);
+            let principal=if invariant{
+                let Some(curvatures)=invariant::principal(point,normal,sub(z.0,a.0),
+                    [a.0,z.0,u.0,v.0,aa.0,zz.0,uu.0,vv.0],p,b,c)?else{continue;};
+                Some(curvatures)
+            }else{None};
+            let salience=principal.as_ref().map_or_else(
+                ||signature.iter().map(|x|x.abs()).fold(0.,f64::max),|values|values[0].abs().max(values[1].abs()));
             if salience<limit.curvature{continue;}
             let key=(x/limit.tile,y/limit.tile);
-            let feature=Feature{pixel:i,point,normal,curvature:signature,salience,axial_sigma};
+            let feature=Feature{pixel:i,point,normal,curvature:signature,principal,salience,axial_sigma};
             if let Some(old)=tiles.get_mut(&key){
                 if feature.salience>old.salience{*old=feature;}
             }else{
@@ -123,6 +130,7 @@ fn measured_features(value:&Value,limit:&Plan,max_sigma:f64,p:&Policy,b:&mut Bud
     Ok(out)
 }
 
+#[derive(Clone,Copy)]
 struct Seed{rotation:[Point;3],translation:Point}
 impl Seed{
     fn read(value:&Value)->Result<Self>{
@@ -154,6 +162,14 @@ impl Best{
     fn unique(self,ratio:f64)->bool{self.candidate!=usize::MAX&&(self.next.is_infinite()||self.score<ratio*ratio*self.next)}
 }
 
+fn descriptor(first:&Feature,second:&Feature)->f64{
+    match (first.principal,second.principal){
+        (Some(a),Some(z))=>a.into_iter().zip(z).map(|(a,z)|(a-z).abs()).fold(0.,f64::max),
+        (None,None)=>first.curvature.iter().zip(second.curvature).map(|(&a,z)|(a-z).abs()).fold(0.,f64::max),
+        _=>f64::INFINITY,
+    }
+}
+
 fn matches(local:&Bank,world:&Bank,seed:&Seed,plan:&Plan,excluded:&[usize],remaining:&mut usize,b:&mut Budget,c:&AtomicBool)
     ->Result<(Vec<(usize,usize,f64)>,usize)>{
     let pairs=local.features.len().checked_mul(world.features.len()).ok_or("E_LIMIT: actual complete original matching comparisons")?;
@@ -178,7 +194,7 @@ fn matches(local:&Bank,world:&Bank,seed:&Seed,plan:&Plan,excluded:&[usize],remai
                 b.charge(128,c)?;checked+=1;
                 let distance=norm(sub(point,z.point));
                 if distance>plan.seed_distance||dot(normal,z.normal)<plan.cosine{continue;}
-                let descriptor=a.curvature.iter().zip(z.curvature).map(|(&l,r)|(l-r).abs()).fold(0.,f64::max);
+                let descriptor=descriptor(a,z);
                 if descriptor>plan.signature_error{continue;}
                 let score=(distance/plan.seed_distance).powi(2)+(descriptor/plan.signature_error).powi(2);
                 if !score.is_finite(){continue;}
@@ -236,20 +252,36 @@ pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c
     }
     if extent>plan.pixel_limit{return Err("E_LIMIT: combined actual automatic calibration source pixels".into());}
     let [Some(fit),Some(check)]=ranked else{return Err("E_EVIDENCE: actual world fit and camera-check originals".into());};
-    let seed=Seed::read(&registration["seedMotion"])?;
+    let invariant=match (registration.get("seedMotion"),registration.get("invariantSearch")){
+        (Some(_),None)=>None,
+        (None,Some(spec))=>Some(invariant::Search::read(spec)?),
+        _=>return Err("E_SCOPE: signed depth correspondence must select exactly one initialization mechanism".into()),
+    };
+    let mut seed=if invariant.is_none(){Some(Seed::read(&registration["seedMotion"])?)}else{None};
+    let mut invariant_receipt=Value::Null;
     let sigma=positive(&registration["maximumLandmarkAxialSigmaMetres"])?;
     if count(&registration["maximumCalibrationLandmarks"])?<plan.fit_matches+plan.check_matches||
         registration["alignmentPolicy"]["robustOriginalConsensus"]["schema"]!="asterion.measured-proper-rigid-registration-consensus/1"{
         return Err("E_SCOPE: bounded real fit/check correspondence channels require robust proper-rigid enrollment".into());
     }
-    let original=measured_features(input,&plan,sigma,p,b,c)?;
+    let original=measured_features(input,&plan,invariant.is_some(),sigma,p,b,c)?;
     let mut remaining=plan.pairs;let mut checked_pairs=0usize;let mut prepared=Vec::new();let mut fit_pixels=Vec::new();
     let mut used=[0usize;2];
     let mut features=[original.features.len(),0,0];
     for (role,world) in [fit,check].into_iter().enumerate(){
-        let records=measured_features(&world["value"],&plan,sigma,p,b,c)?;
+        let records=measured_features(&world["value"],&plan,invariant.is_some(),sigma,p,b,c)?;
         features[role+1]=records.features.len();
-        let (pairs,checked)=matches(&original,&records,&seed,&plan,&fit_pixels,&mut remaining,b,c)?;
+        let (pairs,checked)=if role==0&&invariant.is_some(){
+            let (proposal,proof,pairs,checked)=invariant::fit(&original,&records,&plan,
+                invariant.as_ref().ok_or("E_INVARIANT: actual invariant pose enrollment")?,&registration["alignmentPolicy"],
+                &mut remaining,b,c)?;
+            seed=Some(proposal);
+            invariant_receipt=proof;
+            (pairs,checked)
+        }else{
+            matches(&original,&records,seed.as_ref().ok_or("E_INVARIANT: no fit-only motion for camera-check matching")?,
+                &plan,&fit_pixels,&mut remaining,b,c)?
+        };
         checked_pairs=checked_pairs.checked_add(checked).ok_or("E_LIMIT: actual original matching comparisons")?;
         let temporary=u64::try_from(records.features.capacity())?.checked_mul(144)
             .and_then(|n|n.checked_add(u64::try_from(pairs.capacity()).ok()?.checked_mul(48)?))
@@ -285,6 +317,8 @@ pub(super) fn derive(source:&Value,registration:&Value,p:&Policy,b:&mut Budget,c
             "sourceAndWorldFeatureCounts":features,"fitAndCameraCheckMatchCounts":used,"actualPairComparisons":checked_pairs,
             "admittedPairComparisons":plan.pairs-remaining,
             "seedOnlyForCorrespondenceSearch":true,"cameraCheckWorldOriginalUsedInFitting":false,
+            "initialization":if invariant.is_some(){"original-depth-invariant-fit-only"}else{"enrolled-coarse-pose"},
+            "invariantSearch":invariant_receipt,
             "allNeighborsOfFittingPixelsExcludedFromCameraCheckMatching":true,"unsupportedOrAmbiguousMatchesAreNotGuessed":true}});
     Ok(out)
 }
