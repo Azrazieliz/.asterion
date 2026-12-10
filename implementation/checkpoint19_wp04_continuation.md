@@ -4,6 +4,14 @@ Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
 Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
 continuation. No other branch is merged or changed.
 
+## Consolidated independent wet-grid verification correction (2026-12-10)
+
+- G06's existing independently observed fixed, reflecting, whole-cell liquid scope now reconstructs original three-axis metric ownership, exact shared grid lines, four-corner cell incidence, oriented two-triangle covers, and independent material/source-face correspondence, rather than accepting approximate neighbouring seams or producer receipt assertions.
+- At every exact source key the observer compares all horizontal coordinates (including dry cells), actual solved height targets, finite admissible conservative state, oriented wet boundary and non-manifold branch graph, per-cell reconstructed volume discrepancy, and independently bounded water/dye drift. It continues through the existing actual decoded frame probe observer; no continuous-front or general moving-solid claim is added.
+- The verifier uses a separate exact-arithmetic Python implementation, not a call back into the native producer. The new isolated regression file executed 12 cases successfully against the exact helper source, including positive wet transitions and a diagonal branch, and adversarial source, geometry, target, boundary, coverage and conservation changes. These synthetic tests do not establish native integration, G06 acceptance, or full-product qualification. The replacement trajectory function was syntax-parsed; its native end-to-end execution remains unverified.
+- Complete repository checkout was unavailable (github.com DNS resolution failure); the execution environment lacked Cargo. Existing qualification workflows require explicit complete-product execution authorization and were not altered or triggered. No native build, device run, or independently enrolled acceptance cohort was executed.
+- ASRC-008, the WP04 portion of ASRC-012, and the WP04 portion of ASRC-013 remain open; the source-closure status is not changed. The other work packages and integration branch were not modified.
+
 ## Current source continuation (2026-12-09)
 
 ### Takeover continuation — independent diagonal observers and exact contact support
