@@ -70,3 +70,23 @@ fn shared_change_marks_actual_affected_resolved_versions_without_publication(){
     assert_eq!(result["coherentHeadRetained"],true);
     assert_eq!(source["theme"]["shared"]["rules"]["interaction"]["parameters"]["maximum"],3.0);
 }
+
+
+#[test]
+fn empty_or_malformed_version_slots_are_not_complete_theme_views(){
+    let mut source=snapshot();
+    let version=&mut source["theme"]["versions"]["one"];
+    version["content"]["theme.representations"]=json!([]);
+    version["content"]["theme.systems"]=json!(["shared-system","shared-system"]);
+    version["content"]["theme.identity"]=json!({"placeholder":"identity-one"});
+    let resolved=theme_resolve(&source,&json!({"version":"one"})).unwrap();
+    assert_eq!(resolved["state"],"conflict");
+    for role in ["theme.identity","theme.representations","theme.systems"]{
+        assert!(resolved["conflicts"].as_array().unwrap().iter().any(|issue|
+            issue["role"]==role&&issue["code"]=="E_INCOMPLETE_RESOLVED_VERSION"));
+    }
+    let mut materialized=snapshot();
+    materialized["theme"]["versions"]["one"]["content"]["theme.relations"]=json!([]);
+    materialized["theme"]["relations"]=json!({});
+    assert_eq!(theme_resolve(&materialized,&json!({"version":"one"})).unwrap()["state"],"resolved");
+}

@@ -605,9 +605,16 @@ pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
     let systems=theme_components(&theme["systems"],&version["systems"],"systems",&mut conflicts)?;
     let relations=theme_components(&theme["relations"],&version["relations"],"relations",&mut conflicts)?;
     for role in ["theme.identity","theme.representations","theme.systems","theme.relations","theme.versions"]{
-        if content.get(role).is_none(){
-            // The profile's default-version layout is not evidence that the
-            // selected version owns a complete equivalent representation.
+        // A selected version cannot inherit the default version's apparent
+        // completeness from an empty or malformed presentation slot. A
+        // Theme without applicable relationships may explicitly have none.
+        let complete=content.get(role).and_then(Value::as_array).is_some_and(|ids|{
+            let mut used=BTreeSet::new();
+            (role=="theme.relations"||!ids.is_empty())&&ids.iter().all(|id|{
+                id.as_str().is_some_and(|text|!text.is_empty()&&used.insert(text))
+            })
+        });
+        if !complete{
             conflicts.push(json!({"role":role,"code":"E_INCOMPLETE_RESOLVED_VERSION"}));
         }
     }
