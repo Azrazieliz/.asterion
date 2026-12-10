@@ -75,6 +75,53 @@ pub(in super::super::super) fn rigid_wet_column(triangles:&[Triangle],column:Col
         observed_spatial_moments(shell,pose.centre.map(|q|Some((0.,q))),b,c)
     })
 }
+/// Prepare the original exact horizontal column intersection once for a
+/// bounded head search. Intersecting the same closed convex polytope with
+/// half spaces commutes; each trial still has its own exact vertical cut.
+/// The prepared shell is borrowed, never altered by a previous head.
+pub(in super::super::super) fn with_prepared_rigid_wet_column<T>(
+    triangles:&[Triangle],column:Column,pose:RigidPose,vertical:usize,
+    b:&mut Budget,c:&AtomicBool,
+    observe:impl FnOnce(&mut dyn FnMut(f64,bool,&mut Budget)->Result<[Range;4]>,&mut Budget)->Result<T>
+)->Result<T>{
+    with_rigid_column(triangles,column,pose,vertical,None,b,c,|shell,b|{
+        let mut sample=|head:f64,moments:bool,b:&mut Budget|->Result<[Range;4]>{
+            if !head.is_finite(){return Err("E_TYPE: finite trial free-surface head".into());}
+            b.with_live_scope(|b|{
+                let datum=if moments{pose.centre.map(|q|Some((0.,q)))}else{[None;3]};
+                if shell.is_empty(){return Ok([Range::exact(0.);4]);}
+                let plane=RationalPlane::axis_pullback(vertical,head,pose.shift[vertical],b,c)?;
+                b.reserve(plane.resident_bytes()?)?;
+                let(mut inside,mut outside)=(false,false);
+                for face in shell{
+                    for vertex in face{
+                        let side=plane.side(vertex,b,c)?;
+                        inside|=side==Ordering::Less;outside|=side==Ordering::Greater;
+                    }
+                    if inside&&outside{break;}
+                }
+                if !inside{return Ok([Range::exact(0.);4]);}
+                if !outside{return observed_spatial_moments(shell,datum,b,c);}
+                // Clone only after the actual plane requires a new
+                // polytope. Admit and charge every retained exact vertex.
+                b.reserve(bytes(shell.len(),96)?)?;
+                let mut trial=Vec::new();trial.try_reserve_exact(shell.len())?;
+                for face in shell{
+                    let mut row=Vec::new();row.try_reserve_exact(face.len())?;
+                    for vertex in face{
+                        b.charge(vertex.resident_bytes()?.checked_add(32).ok_or("E_LIMIT: prepared wet trial clone work")?,c)?;
+                        append(&mut row,vertex,b,c)?;
+                    }
+                    trial.push(row);
+                }
+                let wet=clip(trial,vertical,head,pose.shift[vertical],Ordering::Less,b,c)?;
+                observed_spatial_moments(&wet,datum,b,c)
+            })
+        };
+        observe(&mut sample,b)
+    })
+}
+
 /// Material-volume moments about the moving mass centre, preserving
 /// quadratic drag integration in a closed exact wetted clipped shell.
 #[derive(Clone,Copy)]
@@ -892,7 +939,7 @@ pub(in super::super::super) fn exchange(before:&[Range],after:&[Range],columns:&
 #[cfg(test)]
 mod fixtures{
     use super::*;
-    fn body()->[Triangle;4]{
+    pub(super) fn body()->[Triangle;4]{
         let a=[0.,0.,0.];let b=[1.,0.,0.];let c=[0.,0.,1.];let d=[0.,1.,0.];
         [[a,b,c],[a,d,b],[a,c,d],[b,d,c]]
     }
@@ -1010,6 +1057,31 @@ mod planar_strip_fixtures{
 #[cfg(test)]
 mod free_surface_moment_fixtures{
     use super::*;
+    #[test]
+    fn prepared_wet_column_reopens_each_exact_trial_and_matches_independent_cut_order(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<31);
+        let source=super::fixtures::body();
+        let column=Column{axes:[0,2],extents:[[-0.125,0.5],[-0.25,0.625]]};
+        let pose=RigidPose{centre:[0.125,0.125,0.125],chart:[0.03125,-0.0625,0.125],
+            shift:[0.03125,-0.015625,0.0625]};
+        let heads=[-1.,0.125,0.375,2.,0.125];
+        let reference=heads.map(|head|rigid_wet_column(&source,column,pose,1,head,&mut b,&c).unwrap());
+        with_prepared_rigid_wet_column(&source,column,pose,1,&mut b,&c,|sample,b|{
+            let mut first=None;
+            for (head,expected) in heads.into_iter().zip(reference){
+                let found=sample(head,true,b)?;
+                assert!(found.into_iter().zip(expected).all(|(a,z)|a.defined&&z.defined&&a.low<=z.high&&z.low<=a.high));
+                let volume=sample(head,false,b)?[0];
+                assert_eq!([volume.low,volume.high],[found[0].low,found[0].high]);
+                if head==0.125{
+                    if let Some(old)=first{assert_eq!(old,found.map(|v|[v.low,v.high]));}
+                    else{first=Some(found.map(|v|[v.low,v.high]));}
+                }
+            }
+            Ok(())
+        }).unwrap();
+    }
+
     #[test]
     fn exact_general_rotation_keeps_closed_original_volume_and_rotated_first_moment(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);

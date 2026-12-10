@@ -56,16 +56,18 @@ pub(super) fn sample(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,cell:usize
     let slope=capacity_slope(h,radius)?;
     let [mut lo,mut hi]=[bare.low.max(base),bare.add(whole.div(area)).high];
     if !lo.is_finite()||!hi.is_finite()||hi<lo{return Err("E_NUMERIC: finite original rigid free-surface head bracket".into());}
-    let clip=|height,b:&mut Budget|{
-        if height<=sphere[h.vertical].low{Ok([e(0.);4])}
-        else{occupancy::rigid_wet_column(source,column,pose,h.vertical,height,b,c)}
-    };
+    // The original hull and horizontal column are fixed during this
+    // implicit head solve. Reuse their exact intersection, and construct
+    // a new independent vertical section at every trial head.
+    occupancy::with_prepared_rigid_wet_column(source,column,pose,h.vertical,b,c,|clip,b|{
     let residual=|head:Range,occluded:Range|area.mul(head.sub(floor)).sub(occluded).sub(area.mul(q));
     for _ in 0..p.iterations{
         b.charge(126,c)?;
+        let width=e(hi).sub(e(lo));
+        if width.defined&&width.high<=p.error*0.25{break;}
         let centre=lo+0.5*(hi-lo);
         if !(lo<centre&&centre<hi){break;}
-        let lost=clip(centre,b)?[0];
+        let lost=clip(centre,false,b)?[0];
         let r=residual(e(centre),lost);
         let bracket=e(centre).sub(r.div(slope));
         if !bracket.defined{return Err("E_NUMERIC: independently bounded water capacity derivative and residual".into());}
@@ -78,9 +80,9 @@ pub(super) fn sample(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,cell:usize
     if !head.defined||!width.defined||width.high>p.error{
         return Err("E_EVIDENCE: actual rigid free-surface head did not converge within signed budget".into());
     }
-    let low=clip(lo,b)?;let high=if lo==hi{low}else{clip(hi,b)?};
+    let low=clip(lo,true,b)?;let high=if lo==hi{low}else{clip(hi,true,b)?};
     let middle=mid(head);
-    let measured=if middle==lo{low}else if middle==hi{high}else{clip(middle,b)?};
+    let measured=if middle==lo{low}else if middle==hi{high}else{clip(middle,true,b)?};
     let volume=Range::interval(low[0].low,high[0].high);
     if !volume.defined||volume.low<0.{return Err("E_EVIDENCE: valid monotone clipped rigid wet volume".into());}
     // Signed first moments need not be monotone. All omitted/added wet
@@ -99,6 +101,7 @@ pub(super) fn sample(h:&Hull<'_>,pose:occupancy::RigidPose,radius:f64,cell:usize
     let potential=water_potential(head,floor_moment);
     if !potential.defined{return Err("E_NUMERIC: physical rigid wet gravity potential".into());}
     Ok(Wet{head,volume,arm,floor_moment,potential,residual:r})
+    })
 }
 /// Fully open unit pressure derivative on a section is bounded by the
 /// original diameter squared; lever magnitude is bounded by the rigid
