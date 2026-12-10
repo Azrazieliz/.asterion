@@ -43,7 +43,7 @@ final class NativeResultPane {
     private final java.util.function.Consumer<JSONObject> openAudioForm,openPromotion;
     private JSONObject currentOutput;
     private JSONObject exactResult(JSONObject handle){
-        try{return retainedResults.getOrDefault(key(handle,"object"),currentOutput);}catch(Exception e){return currentOutput;}
+        try{return retainedResults.get(key(handle,"object"));}catch(Exception e){return null;}
     }
     private JSONObject exactCheckpoint(JSONObject handle)throws Exception{
         return retainedTasks.get(key(handle,"object"));
@@ -73,12 +73,16 @@ final class NativeResultPane {
             if(row.has("production"))collect(row.getJSONObject("production"));
             else if(row.has("object")){
                 String id=key(row,"object");if(objectKeys.add(id))objects.add(row);
-                JSONObject checkpoint=output.optJSONObject("taskCheckpoint");if(checkpoint!=null){retainedTasks.put(id,checkpoint);retainedResults.put(id,output);}
+                retainedResults.putIfAbsent(id,output);
+                JSONObject checkpoint=output.optJSONObject("taskCheckpoint");if(checkpoint!=null)retainedTasks.putIfAbsent(id,checkpoint);
             }
         }
         JSONArray extra=output.optJSONArray("objects");
         if(extra!=null)for(int i=0;i<extra.length();i++){
-            JSONObject row=extra.getJSONObject(i);if(row.has("object")&&objectKeys.add(key(row,"object")))objects.add(row);
+            JSONObject row=extra.getJSONObject(i);if(row.has("object")){
+                String id=key(row,"object");if(objectKeys.add(id))objects.add(row);
+                retainedResults.putIfAbsent(id,output);
+            }
         }
         JSONArray exports=output.optJSONArray("artifacts");
         if(exports!=null)for(int i=0;i<exports.length();i++){
@@ -100,6 +104,40 @@ final class NativeResultPane {
             }
         }
     }
+    /** The restored spatial/planar result carries the exact producer-bound
+     * media source. Its synchronized comparison may never pick list ordinals. */
+    static int[] animationCorrectionPair(JSONObject previous,JSONObject current,List<JSONObject> selectable)throws Exception{
+        if(previous==null||current==null)return null;
+        JSONObject correction=current.optJSONObject("correction");
+        if(correction==null||correction.optBoolean("canonicalPublication",true))return null;
+        String schema=correction.optString("schema");
+        boolean retained="asterion.retained-spatial-animation-correction/1".equals(schema)||"asterion.retained-planar-animation-correction/1".equals(schema);
+        boolean immediate=schema.isEmpty()&&"owned-exact-native-input-samples-outside-frame-window-and-region".equals(correction.optString("preservation"));
+        if(!retained&&!immediate)return null;
+        JSONObject edit=retained?correction.optJSONObject("edit"):current.optJSONObject("animationCorrectionEvidence");
+        JSONObject source=edit==null?null:edit.optJSONObject("source");
+        if(source==null||source.optString("namespace").isEmpty()||source.optString("revision").isEmpty()||correction.optString("source").isEmpty())return null;
+        final String expected=source.getString("namespace")+":"+source.getString("revision")+":"+correction.getString("source");
+        JSONArray originals=previous.optJSONArray("outputs"),outputs=current.optJSONArray("outputs");
+        if(originals==null||outputs==null||outputs.length()!=1)return null;
+        int originalCount=0;
+        for(int i=0;i<originals.length();i++){
+            JSONObject row=originals.optJSONObject(i);
+            if(row!=null&&row.has("object")&&expected.equals(key(row,"object")))originalCount++;
+        }
+        JSONObject corrected=outputs.optJSONObject(0);
+        if(originalCount!=1||corrected==null||!corrected.has("object")||!source.getString("namespace").equals(corrected.optString("namespace"))||
+           !source.getString("revision").equals(corrected.optString("revision")))return null;
+        final String candidate=key(corrected,"object");
+        if(expected.equals(candidate))return null;
+        int a=-1,b=-1;
+        for(int i=0;i<selectable.size();i++){
+            String actual=key(selectable.get(i),"object");
+            if(expected.equals(actual)){if(a>=0)return null;a=i;}
+            if(candidate.equals(actual)){if(b>=0)return null;b=i;}
+        }
+        return a>=0&&b>=0?new int[]{a,b}:null;
+    }
     void open(JSONObject output)throws Exception{open(output,null);}
     void open(JSONObject output,java.util.function.Consumer<JSONObject> openSceneSave)throws Exception{
         JSONObject previous=output.optJSONObject("previousResult"),latest=output.optJSONObject("currentResult");
@@ -112,15 +150,22 @@ final class NativeResultPane {
         LinearLayout form=new LinearLayout(context);form.setOrientation(1);
         ScrollView scroll=new ScrollView(context);scroll.addView(form);
         for(JSONObject request:sceneSaves.values())form.addView(action("Save editable scene",()->openSceneSave.accept(request)));
+        final int[] correctedPair=animationCorrectionPair(previous,current,objects);
         if(!objects.isEmpty()){
-            Slot first=new Slot("Result A",0);slots.add(first);form.addView(first.root);
+            Slot first=new Slot(correctedPair==null?"Result A":"Original animation",correctedPair==null?0:correctedPair[0]);
+            if(correctedPair!=null)first.selection.setEnabled(false);
+            slots.add(first);form.addView(first.root);
             if(objects.size()>1){
                 LinearLayout secondary=new LinearLayout(context);secondary.setOrientation(1);
-                CheckBox compare=new CheckBox(context);compare.setText("Compare another retained result");form.addView(compare);
+                CheckBox compare=new CheckBox(context);compare.setText(correctedPair==null?"Compare another retained result":"Compare exact corrected animation");form.addView(compare);
                 linked=new CheckBox(context);linked.setText("Link elapsed time · listen to one result at a time");linked.setVisibility(View.GONE);form.addView(linked);form.addView(secondary);
                 compare.setOnCheckedChangeListener((b,checked)->{
                     compareVisible=checked;
-                    if(checked){if(secondary.getChildCount()==0){Slot second=new Slot("Result B",1);slots.add(second);secondary.addView(second.root);}secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);}
+                    if(checked){if(secondary.getChildCount()==0){
+                        Slot second=new Slot(correctedPair==null?"Result B":"Corrected animation",correctedPair==null?1:correctedPair[1]);
+                        if(correctedPair!=null)second.selection.setEnabled(false);
+                        slots.add(second);secondary.addView(second.root);}
+                        secondary.setVisibility(View.VISIBLE);linked.setVisibility(View.VISIBLE);if(correctedPair!=null)linked.setChecked(true);}
                     else{if(slots.size()>1)slots.get(1).pause();secondary.setVisibility(View.GONE);linked.setVisibility(View.GONE);linked.setChecked(false);}
                 });
                 linked.setOnCheckedChangeListener((b,checked)->{if(checked&&slots.size()>1)syncPeer(playing==null?first:playing,()->{});});
@@ -781,6 +826,7 @@ final class NativeResultPane {
         void correctSurface(){
             if(!open||surfaceCorrection==null||!surfaceCorrection.optBoolean("available")||currentHandle==null)return;
             pause();final JSONObject offer=surfaceCorrection,handle=currentHandle,original=exactResult(handle);
+            if(original==null){failure.report(new IOException("The exact producing result is unavailable."));return;}
             final JSONArray regions=offer.optJSONArray("regions"),choices=offer.optJSONArray("choices");
             if(regions==null||regions.length()==0||choices==null||choices.length()==0)return;
             LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
@@ -1021,6 +1067,7 @@ final class NativeResultPane {
         void correctSpatialAnimation(){
             if(!open||spatialCorrection==null||!spatialCorrection.optBoolean("available")||currentHandle==null)return;
             pause();final JSONObject offer=spatialCorrection,handle=currentHandle,original=exactResult(handle);
+            if(original==null){failure.report(new IOException("The exact producing result is unavailable."));return;}
             final int count=offer.optInt("intervalCount");final JSONArray choices=offer.optJSONArray("choices");
             if(count<=0||choices==null||choices.length()==0)return;
             LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
@@ -1081,6 +1128,7 @@ final class NativeResultPane {
         void correctAnimation(){
             if(!open||animationCorrection==null||!animationCorrection.optBoolean("available")||currentHandle==null)return;
             pause();final JSONObject offer=animationCorrection,handle=currentHandle,original=exactResult(handle);
+            if(original==null){failure.report(new IOException("The exact producing result is unavailable."));return;}
             final int width=offer.optInt("width"),height=offer.optInt("height"),frames=offer.optInt("frameCount");
             JSONArray choices=offer.optJSONArray("choices");if(width<=0||height<=0||frames<=0||choices==null||choices.length()==0)return;
             LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
@@ -1212,6 +1260,7 @@ final class NativeResultPane {
         void correctStructure(){
             if(!open||structural==null||!structural.optBoolean("available")||currentHandle==null)return;
             pause();final JSONObject offer=structural,handle=currentHandle,original=exactResult(handle);
+            if(original==null){failure.report(new IOException("The exact producing result is unavailable."));return;}
             final JSONArray features=offer.optJSONArray("features"),actions=offer.optJSONArray("actions");
             if(features==null||features.length()==0||actions==null||actions.length()==0)return;
             LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
