@@ -1224,11 +1224,13 @@ mod tests{
         pair_with_partial_body(view,mixed,bare_displacement,None)
     }
     fn pair_with_partial_body(view:usize,mixed:bool,bare_displacement:f64,partial:Option<(f64,bool)>)->Value{
+        pair_with_camera_axial_offset(view,mixed,bare_displacement,partial,view as f64)
+    }
+    fn pair_with_camera_axial_offset(view:usize,mixed:bool,bare_displacement:f64,partial:Option<(f64,bool)>,axial_offset:f64)->Value{
         let root=format!("paired-study-{view}");let session=format!("paired-study-session-{view}");
         let partition=if view==0{"fit"}else{"heldout"};
         let extent=[96u32,40u32];let [w,h]=extent;
         let origin=(4+2*view) as f64;
-        let axial_offset=view as f64;
         let range=1.+axial_offset;
         let focal=24.*range;
         let camera=[[focal,0.,origin,origin*axial_offset],[0.,focal,origin,origin*axial_offset],[0.,0.,1.,axial_offset]];
@@ -1396,7 +1398,13 @@ mod tests{
     #[test]
     fn measured_bare_body_can_be_reconstructed_behind_a_qualified_partial_element_without_claiming_the_parent(){
         for displaced in [false,true]{
-            let captures=[pair(0,true,0.),pair(1,true,if displaced{0.08}else{0.})];
+            // The bare plane is 0.5 m behind the narrow equipment wedge.
+            // A 0.1 m independent axial camera offset gives interior heldout
+            // rays that still pass through the same qualified equipment cells.
+            // The 0.08 m adverse bare displacement still exceeds the unchanged
+            // 0.004 m independent depth-agreement bound.
+            let captures=[pair(0,true,0.),pair_with_camera_axial_offset(1,true,
+                if displaced{0.08}else{0.},None,0.1)];
             let (mut request,mut policy,shell)=operation_with_captures(captures);
             policy["coverageSubdivisions"]=json!(4);policy["maximumMixedFacetSubcells"]=json!(16);
             enable_bare_counterpart(&mut request,&mut policy);
@@ -1422,6 +1430,8 @@ mod tests{
                     assert!(source["nativeIndependentSurface"]["sourceSubcells"].as_array().unwrap().contains(&ray["equippedSourceSubcell"]));
                 }
                 assert_eq!(patch["inventedBoundaryCaps"],false);
+                assert!(patch["actualFaceEvidence"].as_array().unwrap().iter().all(|face|
+                    face["independentHeldoutPairs"]==1&&face["completeFitFootprintRayComparisons"].as_u64().unwrap()>0));
             }
         }
     }
