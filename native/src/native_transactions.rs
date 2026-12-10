@@ -341,39 +341,77 @@ impl Admission for PackageAdmission{
     fn verify_common_delivery(&self,common:&Value,receipt:&DecisionReceipt,b:&mut Budget<'_>)->Result<()>{
         b.charge(1,0)?;
         self.verify_decision(receipt,b)?;
-        let coordinator=operative::field(common,"coordinator")?;
-        let body=&common["body"];
-        if coordinator!=receipt.coordinator||body["transaction"]!=receipt.transaction||
-            body["decision"]!=serde_json::to_value(&receipt.decision)?{
-            return Err("E_INTEGRITY: retained delivery differs from exact common decision".into());
-        }
-        let proposed:BTreeMap<String,String>=serde_json::from_value(body["proposals"].clone())?;
-        let votes:BTreeMap<String,String>=serde_json::from_value(body["votes"].clone())?;
-        if proposed.is_empty()||votes!=receipt.participants||
-            votes.iter().any(|(id,vote)|proposed.get(id)!=Some(vote))||
-            (receipt.decision==operative::transactions::Decision::Commit&&proposed!=votes){
-            return Err("E_INTEGRITY: retained delivery lacks its exact common prepare vote set".into());
-        }
-        verify_statement(&self.trust,coordinator,"coordinator-decision",body,&common["proof"])?;
-        if body.get("participantVoteAuthorities").is_some(){
+        require_common_receipt(common,receipt,b)?;
+        verify_statement(&self.trust,&receipt.coordinator,"coordinator-decision",&common["body"],&common["proof"])?;
+        if common["body"].get("participantVoteAuthorities").is_some(){
             verify_prepare_attestations(common,self,None,b)?;
         }
         Ok(())
     }
+    fn verify_acceptance(&self,p:&Proposal,common:&Value,r:&DecisionReceipt,scope:&str,acceptance:&Value,b:&mut Budget<'_>)->Result<()>{
+        if acceptance.as_object().is_none_or(|fields|fields.len()!=2){
+            return Err("E_INTEGRITY: exact decision acceptance envelope".into());
+        }
+        let issuer=operative::field(&acceptance["body"],"issuer")?;
+        let epoch=acceptance["body"]["authorityEpoch"].as_u64().ok_or("E_AUTHORITY: participant acceptance epoch")?;
+        let coordinator_epoch=acceptance["body"]["coordinatorAuthorityEpoch"].as_u64().ok_or("E_AUTHORITY: observed coordinator epoch")?;
+        let exact=decision_acceptance_body(self,p,common,r,scope,issuer,epoch,coordinator_epoch,&acceptance["proof"],b)?;
+        if acceptance["body"]!=exact{return Err("E_INTEGRITY: decision acceptance does not bind the exact retained outcome".into());}
+        verify_delivery_signature(self,issuer,"participant-decision-acceptance/v1",&exact,&acceptance["proof"],b)?;
+        // The acceptance vouches for earlier live admission, not for origin.
+        // Independently verify the exact two retained coordinator signatures
+        // using only keys still pinned to that namespace as historical roots.
+        let coordinator=NamespaceId::from_str(&r.coordinator)?;
+        let common_key=crate::native_session::decode_hex::<32>(operative::field(&common["proof"],"publicKey")?)?;
+        let receipt_key=crate::native_session::decode_hex::<32>(operative::field(&r.signature,"publicKey")?)?;
+        let known=self.trust.keys.get(&coordinator).ok_or("E_AUTHORITY: no retained coordinator origin keys")?;
+        if !known.contains(&common_key)||!known.contains(&receipt_key){
+            return Err("E_AUTHORITY: accepted decision origin keys are not retained under the coordinator namespace".into());
+        }
+        let historical=TrustedKeys{keys:BTreeMap::from([(coordinator,BTreeSet::from([common_key,receipt_key]))]),
+            ..TrustedKeys::default()};
+        verify_budgeted_statement(&historical,&r.coordinator,"coordinator-decision",&common["body"],&common["proof"],b)?;
+        let mut receipt=serde_json::to_value(r)?;
+        receipt.as_object_mut().ok_or("E_TYPE: accepted receipt")?.remove("signature");
+        verify_budgeted_statement(&historical,&r.coordinator,"transaction-decision",&receipt,&r.signature,b)?;
+        Ok(())
+    }
 
+}
+fn require_common_receipt(common:&Value,receipt:&DecisionReceipt,b:&mut Budget<'_>)->Result<()>{
+    let coordinator=operative::field(common,"coordinator")?;
+    let body=&common["body"];
+    if coordinator!=receipt.coordinator||body["transaction"]!=receipt.transaction||
+        body["decision"]!=serde_json::to_value(&receipt.decision)?{
+        return Err("E_INTEGRITY: retained delivery differs from exact common decision".into());
+    }
+    let proposed=body["proposals"].as_object().ok_or("E_TYPE: common proposed votes")?;
+    let votes=body["votes"].as_object().ok_or("E_TYPE: exact common votes")?;
+    let rows=proposed.len().checked_add(votes.len()).ok_or("E_LIMIT: common receipt participant roster")?;
+    b.charge(u64::try_from(rows)?.saturating_add(1),0)?;
+    if proposed.is_empty()||proposed.values().any(|vote|!vote.is_string())||votes.len()!=receipt.participants.len()||
+        votes.iter().any(|(id,vote)|proposed.get(id)!=Some(vote)||
+            vote.as_str().is_none_or(|digest|receipt.participants.get(id).is_none_or(|pin|pin.as_str()!=digest)))||
+        (receipt.decision==Decision::Commit&&proposed!=votes){
+        return Err("E_INTEGRITY: retained delivery lacks its exact common prepare vote set".into());
+    }
+    Ok(())
 }
 const DECISION_DELIVERY_SCHEMA:&str="asterion.transaction-decision-delivery/v1";
 struct AuthenticatedCommon<'a>{
     transaction:&'a str,coordinator:&'a str,decision:Decision,votes:&'a serde_json::Map<String,Value>,
 }
 fn verify_delivery_signature(authority:&PackageAdmission,issuer:&str,domain:&str,body:&Value,proof:&Value,b:&mut Budget<'_>)->Result<()>{
+    verify_budgeted_statement(&authority.trust,issuer,domain,body,proof,b)
+}
+fn verify_budgeted_statement(trust:&TrustedKeys,issuer:&str,domain:&str,body:&Value,proof:&Value,b:&mut Budget<'_>)->Result<()>{
     let (native,encoded)=crate::native_program::canonical_extent(body,b.limits.memory_bytes,0)?;
     let proof_extent=crate::native_program::value_bytes(proof,b.limits.memory_bytes,0)?;
     if native.checked_mul(2).and_then(|n|n.checked_add(8192)).and_then(|n|n.checked_add(proof_extent))
         .is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: signed delivery projection".into());}
     b.charge(encoded.checked_mul(2).and_then(|n|n.checked_add(proof_extent)).and_then(|n|n.checked_add(6_400_000))
         .ok_or("E_LIMIT: delivery verification work")?,0)?;
-    verify_statement(&authority.trust,issuer,domain,body,proof)?;
+    verify_statement(trust,issuer,domain,body,proof)?;
     Ok(())
 }
 fn authenticated_common<'a>(common:&'a Value,authority:&PackageAdmission,b:&mut Budget<'_>)->Result<AuthenticatedCommon<'a>>{
@@ -419,6 +457,83 @@ fn authenticated_delivery(participant:&str,raw:&Value,common:&AuthenticatedCommo
     })
 }
 const PREPARE_VOTE_SCHEMA:&str="asterion.transaction-prepare-vote/v1";
+const DECISION_ACCEPTANCE_SCHEMA:&str="asterion.participant-decision-acceptance/v1";
+
+fn decision_acceptance_body(authority:&PackageAdmission,p:&Proposal,common:&Value,r:&DecisionReceipt,scope:&str,
+    issuer:&str,epoch:u64,coordinator_epoch:u64,proof:&Value,b:&mut Budget<'_>)->Result<Value>{
+    b.check()?;
+    let owner=NamespaceId::from_str(issuer)?;
+    if epoch!=authority.trust.minimum_epoch.get(&owner).copied().unwrap_or(0)||
+        issuer==r.coordinator||!p.heads.contains_key(issuer)||p.coordinator.as_deref()!=Some(r.coordinator.as_str())||
+        !authority.coordinators.contains(&r.coordinator)||
+        common["body"]["participantVoteAuthorities"][&authority.participant]!=issuer{
+        return Err("E_AUTHORITY: decision acceptance needs the currently trusted independent participant vote owner".into());
+    }
+    require_common_receipt(common,r,b)?;
+    let vote=&common["prepareVotes"][&authority.participant];
+    if vote["body"]["schema"]!=PREPARE_VOTE_SCHEMA||vote["body"]["issuer"]!=issuer||
+        vote["body"]["participant"]!=authority.participant||vote["body"]["transaction"]!=r.transaction||
+        vote["body"]["coordinator"]!=r.coordinator||vote["body"]["proposalDigest"]!=r.proposal_digest{
+        return Err("E_INTEGRITY: acceptance does not name this participant's exact signed prepare vote".into());
+    }
+    let raw_key=operative::field(proof,"publicKey")?;
+    let key=crate::native_session::decode_hex::<32>(raw_key)?;
+    if key==crate::native_session::decode_hex::<32>(operative::field(&common["proof"],"publicKey")?)?||
+        key==crate::native_session::decode_hex::<32>(operative::field(&r.signature,"publicKey")?)?||
+        key!=crate::native_session::decode_hex::<32>(operative::field(&vote["proof"],"publicKey")?)?{
+        return Err("E_AUTHORITY: decision acceptance signer is not the independent prepare-vote key".into());
+    }
+    if r.participants.get(&authority.participant)!=Some(&r.proposal_digest)||
+        common["body"]["transaction"]!=r.transaction||common["coordinator"]!=r.coordinator{
+        return Err("E_INTEGRITY: accepted common decision is outside this exact prepared participant".into());
+    }
+    verify_delivery_signature(authority,issuer,"transaction-prepare-vote",&vote["body"],&vote["proof"],b)?;
+    let common_digest=coherent_value_digest("accepted-common-decision/v1",common,b)?;
+    let receipt_value=serde_json::to_value(r)?;
+    let receipt_digest=coherent_value_digest("accepted-participant-receipt/v1",&receipt_value,b)?;
+    Ok(json!({"schema":DECISION_ACCEPTANCE_SCHEMA,"transaction":r.transaction,
+        "participant":authority.participant,"issuer":issuer,"authorityEpoch":epoch,"journalScope":scope,
+        "coordinator":r.coordinator,"coordinatorAuthorityEpoch":coordinator_epoch,"decision":r.decision,
+        "proposalDigest":r.proposal_digest,"commonDigest":common_digest,"receiptDigest":receipt_digest}))
+}
+
+fn attest_decision_acceptance(q:&Value,journal:&Journal,authority:&PackageAdmission,b:&mut Budget<'_>)->Result<Value>{
+    use ed25519_dalek::Signer;
+    use std::io::Read;
+    let transaction=operative::field(q,"transaction")?;
+    let issuer=operative::field(q,"namespace")?;
+    let owner=NamespaceId::from_str(issuer)?;
+    let key_path=operative::field(q,"signingKeyFile")?;
+    // This is a separate host signing operation, not an implicit consequence
+    // of receiving a delivery. The key stays local and is opened only after
+    // exact admission has succeeded under the participant journal lock.
+    journal.accept_delivery_bounded(transaction,authority,b,|p,common,r,scope,b|{
+        if common["body"]["participantVoteAuthorities"][&authority.participant]!=issuer{
+            return Err("E_AUTHORITY: requested signer is not the participant's prepared vote owner".into());
+        }
+        let mut file=std::fs::File::open(key_path)?;
+        let metadata=file.metadata()?;
+        if !metadata.is_file()||metadata.len()!=32{return Err("E_AUTHORITY: participant acceptance signing key extent".into());}
+        b.charge(1,32)?;
+        let mut secret=[0u8;32];
+        let read=file.read_exact(&mut secret);
+        if let Err(error)=read{secret.fill(0);return Err(error.into());}
+        let signer=ed25519_dalek::SigningKey::from_bytes(&secret);secret.fill(0);
+        let public=signer.verifying_key().to_bytes();
+        if authority.trust.revoked.contains(&public)||!authority.trust.keys.get(&owner).is_some_and(|keys|keys.contains(&public)){
+            return Err("E_AUTHORITY: participant acceptance signer is not currently trusted".into());
+        }
+        let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        let mut proof=json!({"publicKey":hex(&public)});
+        let epoch=authority.trust.minimum_epoch.get(&owner).copied().unwrap_or(0);
+        let coordinator_epoch=authority.trust.minimum_epoch.get(&NamespaceId::from_str(&r.coordinator)?).copied().unwrap_or(0);
+        let body=decision_acceptance_body(authority,p,common,r,scope,issuer,epoch,coordinator_epoch,&proof,b)?;
+        let fingerprint=coherent_value_digest("participant-decision-acceptance/v1",&body,b)?;
+        b.charge(6_400_000,0)?;
+        proof["signature"]=json!(hex(&signer.sign(fingerprint.as_bytes()).to_bytes()));
+        Ok(json!({"body":body,"proof":proof}))
+    })
+}
 
 /// Outbox ingress requires the host's granted participant-authority bindings.
 /// Replay verifies the same set from the exact signed common body retained
@@ -793,6 +908,7 @@ fn request_admitted(q:&Value,cancel:&AtomicBool,limits:Limits)->Result<Value>{
             budget.output(&result)?;Ok(result)
         }
         "attestPrepareVote"=>prepare_attestation(q,&journal,&authority,&mut budget),
+        "attestDecisionAcceptance"=>attest_decision_acceptance(q,&journal,&authority,&mut budget),
         "stageDecisionDelivery"=>{
             let delivery=&q["delivery"];
             if delivery["schema"]!=DECISION_DELIVERY_SCHEMA||delivery["participant"]!=authority.participant{

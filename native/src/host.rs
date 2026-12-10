@@ -995,14 +995,15 @@ const COMPLETION_MEMORY:u64=16<<10;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum WireEffect{
     Construct,StageCandidate,PublishCandidate,JournalInit,JournalCoordinator,JournalPrepare,JournalDecide,
-    JournalRecover,TaskSubmit,TaskResume,TaskPause,TaskCancel,TaskInvalidate,TaskSourceWithdrawal,TaskRecover,
+    JournalAcceptDecision,JournalRecover,TaskSubmit,TaskResume,TaskPause,TaskCancel,TaskInvalidate,TaskSourceWithdrawal,TaskRecover,
     EvolutionAllocate,EvolutionEvaluate,
 }
 impl WireEffect{
     pub(crate) fn journal(q:&Value)->Option<Self>{
         match q["operation"].as_str()?{
             "initialize"=>Some(Self::JournalInit),"recordCoordinator"=>Some(Self::JournalCoordinator),
-            "prepare"=>Some(Self::JournalPrepare),"decide"=>Some(Self::JournalDecide),"recover"=>Some(Self::JournalRecover),_=>None,
+            "prepare"=>Some(Self::JournalPrepare),"decide"=>Some(Self::JournalDecide),
+            "attestDecisionAcceptance"=>Some(Self::JournalAcceptDecision),"recover"=>Some(Self::JournalRecover),_=>None,
         }
     }
     pub(crate) fn task(q:&Value)->Option<Self>{
@@ -1018,7 +1019,7 @@ impl WireEffect{
     fn name(self)->&'static str{
         match self{Self::Construct=>"construct",Self::StageCandidate=>"stageCandidate",Self::PublishCandidate=>"publishCandidate",
             Self::JournalInit=>"initialize",Self::JournalCoordinator=>"recordCoordinator",Self::JournalPrepare=>"prepare",
-            Self::JournalDecide=>"decide",Self::JournalRecover=>"recoverTransaction",
+            Self::JournalDecide=>"decide",Self::JournalAcceptDecision=>"attestDecisionAcceptance",Self::JournalRecover=>"recoverTransaction",
             Self::TaskSubmit=>"submit",Self::TaskResume=>"resume",Self::TaskPause=>"pause",Self::TaskCancel=>"cancel",
             Self::TaskInvalidate=>"invalidate",Self::TaskSourceWithdrawal=>"invalidateSource",Self::TaskRecover=>"recoverTask",
             Self::EvolutionAllocate=>"allocate",Self::EvolutionEvaluate=>"evaluate"}
@@ -1056,6 +1057,8 @@ fn compact_completed(effect:WireEffect,q:&Value,result:&Value)->Option<Value>{
         JournalDecide if result["status"]=="decided"&&result["vector"]["epoch"].as_u64().is_some()=>
             json!({"durable":"participant-decision","transaction":token(&q["receipt"]["transaction"])?,
                 "proposalDigest":token(&q["receipt"]["proposal_digest"])?,"decision":decision(&q["receipt"]["decision"])?}),
+        JournalAcceptDecision if result["status"]=="participant_decision_accepted"&&result["published"]==false=>
+            json!({"durable":"participant-decision-acceptance","transaction":token(&result["transaction"])?,"published":false}),
         JournalRecover if result["recovery"].as_array().is_some()=>
             json!({"durable":"recovery-report","recoveryEntries":result["recovery"].as_array()?.len(),"claimsAllParticipantsComplete":false}),
         TaskSubmit|TaskResume=>

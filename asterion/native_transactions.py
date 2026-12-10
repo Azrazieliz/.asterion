@@ -42,6 +42,11 @@ class NativeParticipant:
     def prepare(self, proposal):
         return self.request("prepare", proposal=proposal)["proposalDigest"]
 
+    def attest_staged_decision(self, transaction, *, owner, signing_key_file):
+        """Seal exact staged acceptance using a separately granted participant key."""
+        return self.request("attestDecisionAcceptance", transaction=transaction,
+                            namespace=owner, signingKeyFile=str(signing_key_file))
+
     def apply_decision(self, receipt):
         prepared = self.request("prepared", transaction=receipt["transaction"])
         if not prepared["prepared"]:

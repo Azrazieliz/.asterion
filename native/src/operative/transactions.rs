@@ -50,6 +50,12 @@ pub trait Admission {
     fn verify_common_delivery(&self,_common:&Value,_receipt:&DecisionReceipt,_budget:&mut Budget<'_>)->Result<()>{
         Err("E_PERMISSION: no authenticated common-decision recovery capability".into())
     }
+    /// A separately trusted participant attested the exact admitted outcome.
+    /// This does not make former coordinator keys valid for any other use.
+    fn verify_acceptance(&self,_proposal:&Proposal,_common:&Value,_receipt:&DecisionReceipt,_journal_scope:&str,
+        _acceptance:&Value,_budget:&mut Budget<'_>)->Result<()>{
+        Err("E_PERMISSION: no independent decision-acceptance recovery capability".into())
+    }
 
 }
 pub(crate) fn identifier(id:&str)->Result<()> {
@@ -199,10 +205,11 @@ fn durable_new(path:&Path,value:&Value,b:&mut Budget<'_>)->Result<()> {
 }
 enum RecoveryStep { Report(Value), ReportDeferred{durable_completion:bool} }
 
-fn recovery_free(b:&Budget<'_>,retained:u64)->Result<u64>{
-    b.limits.memory_bytes.checked_sub(retained).filter(|n|*n>=8192)
+fn coherent_retained_free(memory:u64,retained:u64)->Result<u64>{
+    memory.checked_sub(retained).filter(|n|*n>=8192)
         .ok_or_else(||"E_RESOURCE_EXHAUSTED: simultaneous journal recovery state".into())
 }
+fn recovery_free(b:&Budget<'_>,retained:u64)->Result<u64>{coherent_retained_free(b.limits.memory_bytes,retained)}
 fn recovery_value_bytes(value:&Value,b:&Budget<'_>)->Result<u64>{
     crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?
         .checked_add(512).ok_or_else(||"E_LIMIT: recovery representation extent".into())
@@ -450,6 +457,9 @@ impl Journal {
             if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
             let p:Proposal=serde_json::from_value(raw)?;
             let decision=self.root.join(format!("decision-{id}.json"));
+            if self.acceptance_path(id).try_exists()?{
+                self.verify_accepted_unlocked(&p,receipt,a,b)?;
+            }
             if !decision.try_exists()?{
                 let common=self.root.join(format!("coordinator-{id}.json"));
                 if common.try_exists()?{a.verify_common_delivery(&read_json_bounded(&common,64<<20,b)?,receipt,b)?;}
@@ -570,7 +580,9 @@ impl Journal {
         let retained_delivery=self.root.join(format!("delivery-{id}.json"));
         let common=self.root.join(format!("coordinator-{id}.json"));
         let pending_delivery=!decision.try_exists()?;
+        let anchored=self.acceptance_path(id).try_exists()?;
         let source=if !pending_delivery{&decision}else if common.try_exists()?&&retained_delivery.try_exists()?{&retained_delivery}else{
+            if anchored{return Err("E_INTEGRITY: accepted participant decision has no exact retained delivery".into());}
             let free=recovery_free(b,raw_bytes)?;
             let retained=self.root.join(format!("retain-{id}.json")).try_exists()?;
             if retained{b.with_memory_cap(free,|b|self.require_retention(&raw,id,b))?;}
@@ -597,7 +609,7 @@ impl Journal {
         b.with_memory_cap(phase,|b|{
             Self::require_decision_matches(&raw,id,&receipt)?;
             if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
-            if pending_delivery{
+            if pending_delivery&&!anchored{
                 let recorded=read_json_bounded(&common,64<<20,b)?;
                 let free=recovery_free(b,recovery_value_bytes(&recorded,b)?)?;
                 b.with_memory_cap(free,|b|a.verify_common_delivery(&recorded,&receipt,b))?;
@@ -611,14 +623,17 @@ impl Journal {
         let phase=recovery_free(b,proposal_bytes.checked_add(receipt_bytes).ok_or("E_LIMIT: recovery commit representations")?)?;
         let vector=b.with_memory_cap(phase,|b|{
             if pending_delivery{
-                if receipt.decision==Decision::Commit{Self::admit_first_commit(&proposal,a,b)?;}
+                if anchored{self.verify_accepted_unlocked(&proposal,&receipt,a,b)?;}
+                else if receipt.decision==Decision::Commit{Self::admit_first_commit(&proposal,a,b)?;}
                 // Regenerate the already verified typed receipt under the
                 // scoped writer budget; no cloned raw envelope is retained.
                 b.check()?;
                 durable_new(&decision,&serde_json::to_value(&receipt)?,b)?;
             }
             self.finish_unlocked(&proposal,&receipt,|b|{
-                if pending_delivery{Ok(())}else{a.verify_decision(&receipt,b)}
+                if pending_delivery{Ok(())}
+                else if anchored{self.verify_accepted_unlocked(&proposal,&receipt,a,b)}
+                else{a.verify_decision(&receipt,b)}
             },b)
         })?;
         drop(proposal);
@@ -635,6 +650,74 @@ impl Journal {
         // cannot fit never retries, rolls back, or mislabels that outcome.
         b.with_memory_cap(free,|b|admit_recovery_report(
             json!({"transaction":id,"decision":decision,"vector":vector}),true,b))
+    }
+    fn acceptance_path(&self,id:&str)->PathBuf{self.root.join(format!("accepted-{id}.json"))}
+    fn acceptance_scope(&self,b:&mut Budget<'_>)->Result<String>{
+        use sha2::{Digest as _,Sha256};
+        let root=self.root.canonicalize()?;
+        let path=root.as_os_str().as_encoded_bytes();
+        b.charge((path.len() as u64).div_ceil(32)+1,0)?;
+        let mut h=Sha256::new();
+        h.update(b"asterion.transaction-journal-acceptance/1\0");
+        h.update(path);
+        Ok(format!("{:x}",h.finalize()))
+    }
+    fn verify_accepted_unlocked(&self,p:&Proposal,r:&DecisionReceipt,a:&dyn Admission,b:&mut Budget<'_>)->Result<()>{
+        let accepted=read_json_bounded(&self.acceptance_path(&p.id),8192,b)?;
+        let free=recovery_free(b,recovery_value_bytes(&accepted,b)?)?;
+        let common=b.with_memory_cap(free,|b|read_json_bounded(&self.root.join(format!("coordinator-{}.json",p.id)),64<<20,b))?;
+        let free=coherent_retained_free(free,recovery_value_bytes(&common,b)?)?;
+        let scope=self.acceptance_scope(b)?;
+        b.with_memory_cap(free,|b|a.verify_acceptance(p,&common,r,&scope,&accepted,b))
+    }
+    /// The caller imports a separately granted participant signer. Only an
+    /// exact LIVE-authorized delivery can be sealed, under the same journal
+    /// lock as all durable decision transitions, before any head is advanced.
+    pub(crate) fn accept_delivery_bounded(&self,id:&str,a:&dyn Admission,b:&mut Budget<'_>,
+        sign:impl FnOnce(&Proposal,&Value,&DecisionReceipt,&str,&mut Budget<'_>)->Result<Value>)->Result<Value>{
+        identifier(id)?;
+        self.exclusive(b,|b|{
+            if self.root.join(format!("decision-{id}.json")).try_exists()?{
+                return Err("E_CONFLICT: participant decision is already recorded; no post-hoc acceptance".into());
+            }
+            let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
+            let raw_bytes=recovery_value_bytes(&raw,b)?;
+            let free=recovery_free(b,raw_bytes)?;
+            let (r,r_bytes)=b.with_memory_cap(free,|b|->Result<(DecisionReceipt,u64)>{
+                let receipt=read_json_bounded(&self.root.join(format!("delivery-{id}.json")),64<<20,b)?;
+                let extent=recovery_value_bytes(&receipt,b)?;
+                let typed=extent.checked_mul(2).ok_or("E_LIMIT: retained acceptance receipt")?;
+                recovery_free(b,typed.checked_add(extent).ok_or("E_LIMIT: acceptance receipt parse")?)?;
+                Ok((serde_json::from_value(receipt)?,typed))
+            })?;
+            let free=coherent_retained_free(free,r_bytes)?;
+            b.with_memory_cap(free,|b|{
+                Self::require_decision_matches(&raw,id,&r)?;
+                if r.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
+                Ok(())
+            })?;
+            let typed=raw_bytes.checked_mul(2).ok_or("E_LIMIT: retained acceptance proposal")?;
+            coherent_retained_free(free,typed)?;
+            let p:Proposal=serde_json::from_value(raw)?;
+            let resident=typed.checked_add(r_bytes).ok_or("E_LIMIT: retained acceptance tuple")?;
+            let free=recovery_free(b,resident)?;
+            let common=b.with_memory_cap(free,|b|read_json_bounded(&self.root.join(format!("coordinator-{id}.json")),64<<20,b))?;
+            let free=coherent_retained_free(free,recovery_value_bytes(&common,b)?)?;
+            let scope=self.acceptance_scope(b)?;
+            let accepted=b.with_memory_cap(free,|b|{
+                a.verify_common_delivery(&common,&r,b)?;
+                if r.decision==Decision::Commit{Self::admit_first_commit(&p,a,b)?;}
+                let accepted=sign(&p,&common,&r,&scope,b)?;
+                a.verify_acceptance(&p,&common,&r,&scope,&accepted,b)?;
+                Ok(accepted)
+            })?;
+            drop((p,r,common));
+            let out=json!({"transaction":id,"status":"participant_decision_accepted","published":false});
+            b.output(&out)?;
+            b.check()?;
+            durable_new(&self.acceptance_path(id),&accepted,b)?;
+            Ok(out)
+        })
     }
     pub(crate) fn retain_attested_prepare_vote(&self,id:&str,participant:&str,vote:&Value,b:&mut Budget<'_>)->Result<()>{
         identifier(id)?;identifier(participant)?;
