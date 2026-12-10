@@ -292,6 +292,52 @@ mod authored_fixture {
         assert!(construct(&scene,&limits,&mut b,&c).unwrap_err().to_string().contains("attachment graph contains a cycle"));
     }
     #[test]
+    fn original_tensor_controls_are_checked_against_the_actual_conventional_patch()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let limits=json!({"maximumFaces":1024,"maximumVertices":3072,"maximumComponents":4,
+            "maximumMaterials":4,"maximumRingSegments":32});
+        let recipe=json!({"schema":"asterion.native-axis-assembly/1","frame":"bench-metric","axisDirection":[0,0,1],
+            "radialReference":[1,0,0],"axisOriginMetres":[0.,0.,0.],
+            "materials":[{"id":"shell","base_color":[0.25,0.5,0.75,1.]}],
+            "components":[{"id":"panel","shape":"rational-patch","material":0,"attachedToHinge":false,
+                "maximumRefinementDepth":5,"maximumChordDeviationMetres":0.04,
+                "controlNetMetres":[[[0.,0.,0.,1.],[1.,0.,0.,1.]],[[0.,1.,0.,1.],[1.,1.,0.2,1.]]]}],
+            "radialInterfaces":[]});
+        let policy=json!({"maximumVertices":3072,"maximumFaces":1024,"maximumComponents":4,"maximumOperations":16,
+            "maximumSweeps":8,"maximumCharts":128,"maximumChartFaces":1024,"maximumPairChecks":500000,
+            "maximumConstraintEdges":32,"maximumVertexSources":4,"maximumFaceSources":4,"maximumSkinInfluences":4,
+            "maximumSolverIterations":20,"maximumOutputVertices":3072,"maximumLabelBytes":64,"minimumDoubleArea":1.0e-12,
+            "splitRatio":1.5,"collapseRatio":0.4,"maximumSurfaceDeviation":0.01,"minimumFaceNormalCosine":0.5,
+            "creaseCosine":0.5,"maximumSkinWeightChange":0.2,"minimumFlipImprovement":0.0,"uvTolerance":1.0e-10,
+            "uvSolverTolerance":1.0e-9,"maximumConformalStretch":10.0,"maximumAreaRatio":10.0,
+            "maximumSeamLength":100.0,"maximumSeamEdges":4096,"atlasPadding":0.04,"requireTargetBand":false,
+            "requireUniqueUV":true,"requirePositiveUV":true,"maximumExportCoordinateError":1.0e-6,
+            "maximumExportNormalError":1.0e-6,"maximumExportUVError":1.0e-6,"maximumExportWeightError":1.0e-6});
+        let designed=construct(&recipe,&limits,&mut b,&cancel)?;
+        let prepared=crate::owned_surface::prepare_retained(&designed["asset"],&policy,&mut b,&cancel)?;
+        let asset=&prepared["asset"];
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let written=crate::owned_codec::encode(&codec,&json!({"actual":asset}),&mut b,&cancel)?;
+        let decoded=crate::owned_codec::decode(&codec,&json!({"bytes":written["bytes"]}),&mut b,&cancel)?;
+        let mut req=prepared["requirements"].clone();req["verifyAuthoredRationalAssembly"]=recipe.clone();
+        let proof=crate::owned_surface::verify_export(asset,&decoded,&req,&policy,&mut b,&cancel)?;
+        let result=&proof["components"][0]["authoredRationalSurfaceReplay"];
+        assert_eq!(result["state"],"independently-reopened-rational-control-surface");
+        assert!(result["actualGridTriangles"].as_u64().unwrap()>2);
+        // Change only the purported retained continuous source. The encoded
+        // accessors stay untouched. Check that rewriting conventional extras
+        // to the same claim cannot defeat the independent mathematical check.
+        let mut impostor=asset.clone();
+        let mut false_decode=decoded.clone();
+        req["verifyAuthoredRationalAssembly"]["components"][0]["controlNetMetres"][1][1][2]=json!(0.7);
+        let false_recipe=req["verifyAuthoredRationalAssembly"].clone();
+        impostor["extras"]["asterionAxisAssembly"]["nativeInputs"]=false_recipe.clone();
+        false_decode["document"]["extras"]["asterionAxisAssembly"]["nativeInputs"]=false_recipe;
+        let failure=crate::owned_surface::verify_export(&impostor,&false_decode,&req,&policy,&mut b,&cancel).unwrap_err();
+        assert!(failure.to_string().contains("independent rational basis evaluation"));
+        Ok(())
+    }
+    #[test]
     fn actual_bearing_triangles_establish_clearance_and_preserve_distinct_editable_parts() {
         let c=AtomicBool::new(false);
         let mut b=Budget::new(1<<28,1<<29);
