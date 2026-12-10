@@ -129,6 +129,10 @@ class VectorMotionCorrespondence(unittest.TestCase):
         assert coverage["targetRole"]=="untouched-mark" and coverage["correspondenceDigest"] is None
         assert abs(coverage["samples"][1]["value"][0]-0.9)<1e-12
         assert [row["time"] for row in coverage["samples"]]==clock
+        assert coverage["continuousAppearance"]["basis"]=="harmonic"
+        assert coverage["continuousAppearance"]["period"]==[2,1]
+        assert coverage["continuousAppearance"]["offset"]==[0.7]
+        assert coverage["continuousAppearance"]["harmonics"]==[{"order":1,"sin":[0.2],"cos":[0.]}]
 
         # Exact semantic membership is not ambiguous: the same K06 source
         # can act on complementary authored layers. Distinct signed charts
