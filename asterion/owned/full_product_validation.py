@@ -192,7 +192,7 @@ class FullProductValidation:
                 request = task["request"]
                 from .wp04_instrument_enrollment import (TRIAL_ENROLLMENT_KEY, verify_trial_request_enrollment,
                                                          verify_trial_runtime_independence)
-                shared_enrollment = bool(set(frozen.get("fixtures", ())) & {"D20", "D21", "D28"}
+                shared_enrollment = bool(set(frozen.get("fixtures", ())) & {"D20", "D21", "D22", "D28"}
                                          or TRIAL_ENROLLMENT_KEY in request)
                 if shared_enrollment:
                     verify_trial_request_enrollment(request,frozen,self.instruments)
