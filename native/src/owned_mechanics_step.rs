@@ -371,11 +371,13 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let damping_factor=libm::exp(-damping*dt);let start_time=inputs.get("time").map(real).transpose()?;let time=start_time.map(|t|t+dt);if time.is_some_and(|t|!t.is_finite()){return Err("E_CLOCK: mechanical end time overflow".into());}
     let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual coupled constraints")?;b.reserve(bytes(source.len(),std::mem::size_of::<Constraint<'_>>()+128)?)?;
     let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut identities=BTreeSet::new();
+    let mut signed_impact_template=false;
     for constraint in source{b.charge(1,c)?;let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual constraint identity")?;if !identities.insert(id){return Err("E_TYPE: duplicate actual constraint identity".into());}
         let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: actual constraint relation".into())};
         let declared=real(&constraint["compliance"])?;
         let finite=timed.as_ref().and_then(|windows|windows.get(id)).copied();
         let impact_template=super::cartesian_face_slide::impact_chart(&constraint["friction"])?;
+        signed_impact_template|=impact_template.is_some();
         if impact_template.is_some()&&finite.is_some(){
             return Err("E_SCOPE: a signed rotating impact template cannot enroll as a sustained force clock".into());
         }
@@ -456,7 +458,27 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let detached_flight=constraints.iter().any(|row|matches!(row.finite_transition,Some(Transition::Approach|Transition::Release)));
     let exact_detached_drift=detached_flight&&!dependent&&damping==0.&&
         constraints.iter().all(|row|row.finite_window&&!row.projection_active);
-    let ballistic=caller_ballistic||exact_detached_drift;
+    // An ordinary window inside a signed physical replay, or a separately
+    // reopened rotating impact departure, must preserve the same analytic
+    // constant-force phase as an automatic-impact child. Keep projection
+    // and continuous collision/constraint verification on the real rows.
+    let original_constant_force_window=verify_continuous&&timed.is_none()&&!dependent&&damping==0.&&
+        program["warmStart"]!=true&&program["continuous"]["allowConstantForceBallisticDiscovery"]==true&&
+        inputs["trajectory"]["interpolation"]=="cubic-hermite"&&inputs["clock"]["units"]=="s"&&
+        super::optional(inputs,"initialContactImpact").is_none()&&
+        [("coordinateUnits","m"),("forceUnits","N")].into_iter().all(|(key,unit)|
+            inputs[key].as_array().is_some_and(|rows|rows.len()==n&&rows.iter().all(|row|row==unit)));
+    let rotating_departure=signed_impact_template&&constraints.iter().all(|row|!row.projection_active)&&
+        program["continuous"]["automaticFiniteFaceFeatures"].is_object();
+    let bounded_replay_window=program["shooting"]["allowBoundedInwardEventCycle"]==true&&
+        program["continuous"]["boundedInwardEventExecution"].is_object()&&!constraints.is_empty()&&
+        super::optional(inputs,"massMatrix").is_none()&&inputs["inverseMass"]["diagonal"].is_array()&&
+        !inputs["controlReceipts"].as_array().is_some_and(|rows|!rows.is_empty())&&
+        constraints.iter().all(|row|row.unilateral&&row.alpha==0.&&
+            row.source["friction"]["coefficient"].as_f64()==Some(0.)&&
+            row.source["friction"]["geometryBinding"].is_object());
+    let ballistic=caller_ballistic||exact_detached_drift||
+        original_constant_force_window&&(rotating_departure||bounded_replay_window);
     if let Some(q)=event_terminal{
         let independently_admitted_affine=affine_time.is_some()&&timed.is_none()&&
             super::optional(inputs,"inverseMass").is_some()&&

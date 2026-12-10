@@ -1010,6 +1010,14 @@ mod future_sustained_friction{
     fn spatially_tumbling_proper_material_support_replays_the_same_real_load()->Result<()>{
         let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<30,1<<36);
         let (mut program,inputs)=scene_with_carrier_clock(false,false,true,false,false,CarrierClock::Spatial);
+        // Expanding both non-collinear proper rotations in all three
+        // normal components gives more than the axial fixture's 8192
+        // authored expression nodes. Verify that the smaller signed
+        // grant still fails closed, then admit the complete spatial law.
+        let rejected=super::super::execute(&program,&inputs,&mut budget,&cancel);
+        assert!(matches!(rejected,Err(error) if error.to_string()=="E_BUDGET: admitted compliant source expression"));
+        const SPATIAL_NODES:usize=32768;
+        program["maximumExpressionNodes"]=json!(SPATIAL_NODES);
         let direct=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
         assert_eq!(direct["converged"],true);
         assert_eq!(direct["state"]["coordinates"],json!([0.5625,0.,4.71875,0.]));
@@ -1042,7 +1050,8 @@ mod future_sustained_friction{
         let stage=super::super::execute(&program,&inputs,&mut budget,&cancel)?;
         assert_eq!(stage["state"],"completed");
         assert_eq!(stage["solution"]["continuousVerification"],*witness);
-        let (program,reflected)=scene_with_carrier_clock(false,false,true,false,false,CarrierClock::ReflectedSpatial);
+        let (mut program,reflected)=scene_with_carrier_clock(false,false,true,false,false,CarrierClock::ReflectedSpatial);
+        program["maximumExpressionNodes"]=json!(SPATIAL_NODES);
         assert!(!matches!(super::super::execute(&program,&reflected,&mut budget,&cancel),Ok(v) if v["converged"]==true));
         Ok(())
     }

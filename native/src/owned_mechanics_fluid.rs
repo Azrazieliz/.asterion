@@ -934,11 +934,28 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
                     footprints,[component,hull.name],floating_interface.as_deref().ok_or("E_BINDING: actual original floating interface raster hull faces")?,b,c)
             }else{match footprints{
                 Some(record)=>super::continuous::verify_fluid_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,record,b,c),
-                None=>super::continuous::verify_basis(program,&settings,&previous,&previous_velocity,&end,&velocity,b,c),
+                None=>{
+                    let ordinary=b.with_live_scope(|b|super::continuous::verify_basis(
+                        program,&settings,&previous,&previous_velocity,&end,&velocity,b,c))?;
+                    // Keep the ordinary acceptance and definite rejection
+                    // paths exact. Only refine an unresolved world shell.
+                    if ordinary["state"]=="unresolved"&&ordinary["geometry"]["state"]=="unresolved"{
+                        if let Some(hull)=tracer.as_ref().filter(|plan|plan.cross.is_some()){
+                            let retained=super::held(&ordinary,b,c)?;
+                            b.reserve(retained)?;
+                            if let Some(proof)=b.with_live_scope(|b|cross_column_chord(
+                                program,&settings,bindings,hull,&previous,&previous_velocity,&end,&velocity,b,c))?{
+                                return Ok(proof);
+                            }
+                        }
+                    }
+                    Ok(ordinary)
+                },
             }})?;
             let retained=super::held(&continuous,b,c)?;b.reserve(retained)?;
             if continuous["state"]!="proved"||continuous["geometry"]["coverageComplete"]!=true{
-                return Err("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate".into());
+                return Err(format!("E_UNIDENTIFIED: actual liquid height movement failed the independent native swept-shell gate{}",
+                    super::continuous::failure_location(&continuous)).into());
             }
             b.reserve(bytes(dimension,128)?.checked_add(3072).ok_or("E_LIMIT: actual native liquid motion frame")?)?;
             let mut row=json!({"state":{"coordinates":end,"velocity":velocity},"converged":true,
@@ -1045,6 +1062,137 @@ fn animate_window_with_trial(program:&Value,input:&Value,reference:Option<&Value
         }
     }
     Ok(json!({"state":motion_state,"initial":resolved_initial,"frames":frames,"converged":true,"conservation":water}))
+}
+
+// Lower the translated hull's world-coordinate chord into an exactly
+// equivalent basis for collision evaluation. Independent coordinate
+// intervals otherwise charge a shared large translation against every
+// tiny local edge. Keep any nonzero binary64 key-rounding deformation;
+// equality of the two linear endpoint expressions is checked exactly,
+// not assumed from the hydraulic rigid-body model.
+fn cross_column_chord(
+    program:&Value, settings:&Value, bindings:&[Value], hull:&particle::Plan<'_>,
+    previous:&[f64], previous_velocity:&[f64], end:&[f64], velocity:&[f64],
+    b:&mut Budget, c:&AtomicBool,
+)->Result<Option<Value>>{
+    use crate::native_geometry::exact_affine_enclosure;
+    let original=&settings["collisionGeometry"];
+    let vertices=array(&original["vertices"])?;
+    if settings["trajectory"]["interpolation"]!="linear"||hull.cross.is_none()||
+        size(&program["maximumExpressionNodes"])?<3||
+        size(&program["maximumExpressionDepth"])?<1{return Ok(None);}
+    let mut anchor=None;
+    let mut rows=Vec::new();
+    b.reserve(bytes(vertices.len(),128)?)?;
+    rows.try_reserve_exact(vertices.len())?;
+    for (ordinal,vertex) in vertices.iter().enumerate(){
+        b.charge(96,c)?;
+        let source=&vertex["source"];
+        if source["component"]!=hull.name{continue;}
+        let Some(terms)=vertex["position"].as_array().filter(|v|v.len()==3)else{return Ok(None);};
+        let mut indices=[0;3];
+        for (axis,term) in terms.iter().enumerate(){
+            if term["op"]!="coordinate"{return Ok(None);}
+            let index=size(&term["index"])?;
+            let Some(binding)=bindings.get(index)else{return Ok(None);};
+            if binding["id"]!=hull.name||binding["vertex"]!=source["vertex"]||size(&binding["axis"])?!=axis||
+                (axis!=hull.world_axis&&previous[index]!=end[index]){
+                return Ok(None);
+            }
+            indices[axis]=index;
+        }
+        anchor.get_or_insert(indices[hull.world_axis]);
+        rows.push((ordinal,indices));
+    }
+    let Some(anchor)=anchor else{return Ok(None);};
+    let mut span=[0f64;2];
+    let mut offsets=Vec::new();
+    b.reserve(bytes(rows.len(),32)?)?;
+    offsets.try_reserve_exact(rows.len())?;
+    for (_,indices) in &rows{
+        let at=indices[hull.world_axis];
+        let [a,z]=[
+            exact_affine_enclosure(&[1.,-1.],&[previous[at],previous[anchor]],0.,b,c)?,
+            exact_affine_enclosure(&[1.,-1.],&[end[at],end[anchor]],0.,b,c)?];
+        if a[0]!=a[1]||z[0]!=z[1]||!a[0].is_finite()||!z[0].is_finite(){return Ok(None);}
+        if a[0].abs()>span[0].abs(){span=[a[0],z[0]];}
+        offsets.push([a[0],z[0]]);
+    }
+    let stretched=offsets.iter().any(|[a,z]|a!=z);
+    // Rounding may give different local endpoint widths. For a common
+    // axial scale, independently bind an exact affine map of BOTH actual
+    // keys; this retains the rounding change without claiming isometry.
+    if stretched&&(span[0]==0.||span[1]==0.||span[0].is_sign_positive()!=span[1].is_sign_positive()||
+        size(&program["maximumExpressionNodes"])?<11||size(&program["maximumExpressionDepth"])?<2){
+        return Ok(None);
+    }
+    let mut local_settings=super::copy(settings,b,c)?;
+    b.reserve(bytes(previous.len().checked_add(1).ok_or("E_LIMIT: exact translated hull chord extent")?,64)?)?;
+    let (mut begin,mut finish)=(previous.to_vec(),end.to_vec());
+    let (mut start_rate,mut finish_rate)=(previous_velocity.to_vec(),velocity.to_vec());
+    let width=begin.len();
+    if stretched{
+        let rate=(span[1]-span[0])/real(&settings["dt"])?;
+        if !rate.is_finite(){return Ok(None);}
+        begin.push(span[0]);finish.push(span[1]);start_rate.push(rate);finish_rate.push(rate);
+        b.reserve(32)?;
+        local_settings["coordinateUnits"].as_array_mut()
+            .ok_or("E_INVARIANT: actual chord coordinate units")?.push(json!("m"));
+    }
+    for ((ordinal,indices),[a,z]) in rows.into_iter().zip(offsets){
+        b.charge(96,c)?;
+        let mut local=indices.map(|i|previous[i]);
+        local[hull.world_axis]=if stretched{
+            let u=a/span[0];
+            if !u.is_finite()||
+                exact_affine_enclosure(&[u,-1.],&[span[0],a],0.,b,c)?!=[0.;2]||
+                exact_affine_enclosure(&[u,-1.],&[span[1],z],0.,b,c)?!=[0.;2]{
+                return Ok(None);
+            }
+            u
+        }else{a};
+        for axis in 0..3{
+            let expr=if stretched{
+                b.reserve(2048)?;
+                let terms:[Value;3]=std::array::from_fn(|k|{
+                    let scale=if axis!=k{json!(0.)}
+                        else if axis==hull.world_axis{json!({"op":"coordinate","index":width})}
+                        else{json!(1.)};
+                    json!({"op":"mul","args":[scale,local[k]]})
+                });
+                let offset=if axis==hull.world_axis{json!({"op":"coordinate","index":anchor})}else{json!(0.)};
+                json!({"op":"add","args":[terms[0],terms[1],terms[2],offset]})
+            }else if axis==hull.world_axis{
+                b.reserve(512)?;
+                json!({"op":"add","args":[local[axis],{"op":"coordinate","index":anchor}]})
+            }else{json!(local[axis])};
+            local_settings["collisionGeometry"]["vertices"][ordinal]["position"][axis]=expr;
+        }
+    }
+    let mut proof=super::continuous::verify_basis(program,&local_settings,
+        &begin,&start_rate,&finish,&finish_rate,b,c)?;
+    if !matches!(proof["state"].as_str(),Some("proved"|"violating")){return Ok(None);}
+    let basis=proof["geometry"]["geometry"].take();
+    let basis_path=proof["path"].take();
+    proof["geometry"]["geometry"]=super::copy(original,b,c)?;
+    b.reserve(bytes(previous.len(),96)?.checked_add(4096).ok_or("E_LIMIT: exact translated hull chord receipt")?)?;
+    let mut world_path=json!({});
+    for (field,v) in basis_path.as_object().ok_or("E_INVARIANT: actual chord certificate path")?{
+        if !matches!(field.as_str(),"startCoordinates"|"endCoordinates"|"startVelocity"|"endVelocity"|"coordinateUnits"){
+            world_path[field]=super::copy(v,b,c)?;
+        }
+    }
+    world_path["startCoordinates"]=json!(previous);world_path["endCoordinates"]=json!(end);
+    world_path["startVelocity"]=json!(previous_velocity);world_path["endVelocity"]=json!(velocity);
+    world_path["coordinateUnits"]=super::copy(&settings["coordinateUnits"],b,c)?;
+    proof["path"]=world_path;
+    let mut receipt=json!({"schema":"asterion.native-exact-cross-column-chord-basis/1",
+        "scope":"original source identities and every primitive pair; exact algebraic change of coordinate basis",
+        "component":hull.name,"worldAxis":hull.world_axis,"anchorCoordinate":anchor,
+        "observedWidthCoordinate":stretched.then_some(width)});
+    receipt["geometry"]=basis;receipt["path"]=basis_path;
+    proof["geometry"]["exactCrossColumnChordBasis"]=receipt;
+    Ok(Some(proof))
 }
 
 #[path="owned_mechanics_fluid_stage.rs"]
@@ -1351,6 +1499,21 @@ mod future_liquid_source_fixtures{
         grant["maximumCrossColumnCumulativeActuatorWorkJoules"]=json!(1e-6);
         grant["maximumCrossColumnCells"]=json!(4);
         let sliding_result=animate(&solid_program,&sliding,&mut budget(),&c).unwrap();
+        let mut used_exact_basis=false;
+        for frame in array(&sliding_result["frames"]).unwrap(){
+            let proof=&frame["continuousVerification"];
+            let shell=&proof["geometry"];
+            assert_eq!(shell["geometry"],sliding["collisionGeometry"]);
+            assert_eq!(proof["path"]["endCoordinates"],frame["state"]["coordinates"]);
+            assert_eq!(shell["excludedPairs"],json!([]));
+            assert_eq!(shell["totalUnorderedPrimitivePairs"],28);
+            let basis=&shell["exactCrossColumnChordBasis"];
+            if !basis.is_null(){
+                assert_eq!(basis["component"],"tracer");
+                used_exact_basis=true;
+            }
+        }
+        assert!(used_exact_basis);
         let water=&sliding_result["conservation"];
         let transfer=&water["immersedParticleExchange"]["prescribedCrossColumnExchange"];
         assert!(real(&water["initialActualBedLevelsMetres"][0]).unwrap()>0.);

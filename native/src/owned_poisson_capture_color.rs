@@ -1112,7 +1112,10 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
         assert!(diffuse[..3].iter().zip(albedo).all(|(a,z)|(a-z).abs()<0.007));
         assert_eq!(asset["materials"][1]["extensions"]["KHR_materials_specular"]["specularFactor"],0);
         let evidence=&asset["extras"]["asterionCapturedAppearance"][0]["environmentViews"];
-        let native_budget=RenderBudget::default();
+        // This fixture still exercises every 32x32 camera sample and all
+        // 16 cosine directions with the calibrated 100,000-ray ceiling.
+        // Grant the exact predicate work separately from the ray count.
+        let native_budget=RenderBudget::from_value(Some(&json!({"fragmentWork":1_000_000_000})))?;
         let photograph=NativeAsset::from_mesh(asset,json!({}),&native_budget,&c)?;
         let view=|which:usize|NativeView::from_value(&json!({"lighting":evidence[which]["environment"]["renderLighting"],
             "camera":{"projection":"orthographic","position":[1.,1.,0.],"target":[1.,1.,1.],"up":[0.,1.,0.],"height":1.0,"near":0.01,"far":8.},
