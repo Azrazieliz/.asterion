@@ -133,6 +133,25 @@ impl InferenceScratch{
 }
 
 struct Grants{reads:Arc<operative::ReadMeter>,output:u64}
+/// Admit live or cumulative bytes before touching the filesystem. On error
+/// unspent capacity is returned, while actual accepted writes remain charged.
+struct SpanReservation<'a>{counter:&'a AtomicU64,bytes:u64}
+impl<'a> SpanReservation<'a>{
+    fn take(counter:&'a AtomicU64,bytes:u64,limit:u64,error:&'static str)->Result<Self>{
+        counter.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(bytes).filter(|sum|*sum<=limit))
+            .map_err(|_|error)?;
+        Ok(Self{counter,bytes})
+    }
+    fn keep(mut self,bytes:u64){
+        // Callers supply either actual bytes bounded by the reservation, or
+        // the full conservative grant if cleanup cannot confirm retirement.
+        self.counter.fetch_sub(self.bytes-bytes,Ordering::AcqRel);
+        self.bytes=0;
+    }
+}
+impl Drop for SpanReservation<'_>{
+    fn drop(&mut self){self.counter.fetch_sub(self.bytes,Ordering::AcqRel);}
+}
 pub(crate) struct Storage{
     root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
     metadata:AtomicU64,metadata_limit:AtomicU64,
@@ -198,11 +217,14 @@ impl Storage{
             return Err("E_PERMISSION: native acquisition span is outside this exact checkpoint capability".into());
         }Ok(())
     }
-    fn read_span(&self,reference:&Value,b:&mut NumericBudget,c:&AtomicBool,mut consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
+    fn read_span(&self,reference:&Value,b:&mut NumericBudget,c:&AtomicBool,consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
         self.authorize(reference)?;let canonical=span_path(&self.root,reference)?;
         let path=if self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.contains(operative::field(reference,"sha256")?){scratch_path(&self.root,reference)?}else{canonical};
+        self.read_span_at(reference,&path,b,c,consume)
+    }
+    fn read_span_at(&self,reference:&Value,path:&Path,b:&mut NumericBudget,c:&AtomicBool,mut consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
         let expected=size(reference)?;
-        let metadata=std::fs::symlink_metadata(&path)?;
+        let metadata=std::fs::symlink_metadata(path)?;
         if !metadata.file_type().is_file()||metadata.len()!=expected{return Err("E_INTEGRITY: immutable acquisition span type/extent changed".into());}
         let mut file=File::open(path)?;let mut raw=Sha256::new();let mut native=chunk_hash(expected);let mut remaining=expected;let mut buffer=[0u8;65536];
         b.reserve(buffer.len()as u64)?;
@@ -221,34 +243,65 @@ impl Storage{
         b.charge((raw.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: actual acquisition output work")?,c)?;
         let sha=format!("{:x}",Sha256::digest(raw));let native=Digest::chunk(ChunkKind::NATIVE,raw).to_string();
         let reference=json!({"sha256":sha,"nativeDigest":native,"bytes":raw.len()});let path=span_path(&self.root,&reference)?;
-        {
-            let mut allowed=self.references.lock().map_err(|_|"E_INTERNAL: actual produced acquisition span")?;
-            if allowed.get(&sha).is_some_and(|previous|previous!=&reference){return Err("E_INTEGRITY: native acquisition span hash collision".into());}
-            if !allowed.contains_key(&sha){
-                let extra=crate::native_program::value_bytes(&reference,b.max_bytes,0)?.checked_add(sha.len()as u64+768).ok_or("E_LIMIT: actual native span index growth")?;
-                self.metadata.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(extra).filter(|n|*n<=self.metadata_limit.load(Ordering::Acquire)))
-                    .map_err(|_|"E_RESOURCE_EXHAUSTED: retained acquisition span metadata")?;
-            }
-            allowed.insert(sha.clone(),reference.clone());
-        }
+        // Reclamation takes these in the same order. No caller receives a
+        // readable span capability until an exact existing file was checked
+        // or the complete new scratch record was durably installed.
+        let mut allowed=self.references.lock().map_err(|_|"E_INTERNAL: actual produced acquisition span")?;
+        let mut created=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?;
+        if allowed.get(&sha).is_some_and(|previous|previous!=&reference){return Err("E_INTEGRITY: native acquisition span hash collision".into());}
+        let extra=if allowed.contains_key(&sha){0}else{
+            crate::native_program::value_bytes(&reference,b.max_bytes,0)?.checked_add(sha.len()as u64+768)
+                .ok_or("E_LIMIT: actual native span index growth")?
+        };
+        let index=SpanReservation::take(&self.metadata,extra,self.metadata_limit.load(Ordering::Acquire),
+            "E_RESOURCE_EXHAUSTED: retained acquisition span metadata")?;
         let scratch=scratch_path(&self.root,&reference)?;
-        if path.exists()||scratch.exists(){self.read_span(&reference,b,c,|_|Ok(()))?;return Ok(reference);}
-        let bytes=raw.len()as u64;
-        let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: retained output capability")?.as_ref().ok_or("E_PERMISSION: retained acquisition output capability")?.output;
-        self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=maximum)).map_err(|_|"E_RESOURCE_EXHAUSTED: actual retained acquisition output grant")?;
-        self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|n.checked_add(bytes).is_some_and(|peak|peak<=self.maximum)))
-            .map_err(|_|"E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
-        // A recognizable private staging name is recoverable after process
-        // death; the final scratch name is visible only after a complete write.
-        let staging=self.root.join(format!("acquisition-stage-{sha}"));
-        let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
-        let result=(||->Result<()>{
-            for block in raw.chunks(64<<10){b.charge(1,c)?;output.write_all(block)?;}
-            output.sync_all()?;drop(output);
-            operative::durable::replace(&staging,&scratch)
-        })();
-        if let Err(e)=result{let _=std::fs::remove_file(&staging);return Err(e);}
-        self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.insert(sha);Ok(reference)
+        if path.exists()||scratch.exists(){
+            self.read_span_at(&reference,if created.contains(&sha){&scratch}else{&path},b,c,|_|Ok(()))?;
+        }else{
+            let bytes=raw.len()as u64;
+            let peak=bytes.checked_mul(2).ok_or("E_LIMIT: immutable acquisition span and staging extent")?;
+            let space=SpanReservation::take(&self.used,peak,self.maximum,
+                "E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
+            let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: retained output capability")?.as_ref()
+                .ok_or("E_PERMISSION: retained acquisition output capability")?.output;
+            let writes=SpanReservation::take(&self.written,bytes,maximum,
+                "E_RESOURCE_EXHAUSTED: actual retained acquisition output grant")?;
+            let staging=self.root.join(format!("acquisition-stage-{sha}"));
+            // If create_new fails, do not delete the conflicting object.
+            let mut output=std::fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
+            let mut written=0usize;
+            let result=(||->Result<()>{
+                while written<raw.len(){
+                    b.charge(1,c)?;
+                    let end=written.saturating_add(64<<10).min(raw.len());
+                    match output.write(&raw[written..end]){
+                        Ok(0)=>return Err(std::io::Error::from(std::io::ErrorKind::WriteZero).into()),
+                        Ok(n)=>written+=n,
+                        Err(err) if err.kind()==std::io::ErrorKind::Interrupted=>continue,
+                        Err(err)=>return Err(err.into()),
+                    }
+                }
+                output.sync_all()?;drop(output);
+                b.charge(1,c)?;
+                operative::durable::replace(&staging,&scratch)
+            })();
+            writes.keep(written as u64);
+            if let Err(error)=result{
+                // replace() can report a directory sync failure after its
+                // rename. Both names are private; no record escaped. Return
+                // live capacity only once their absence is established.
+                let retired=|path:&Path|match std::fs::remove_file(path){
+                    Ok(())=>true,Err(e)=>e.kind()==std::io::ErrorKind::NotFound,
+                };
+                let stage_retired=retired(&staging);
+                let scratch_retired=retired(&scratch);
+                if !stage_retired||!scratch_retired{space.keep(peak);}
+                return Err(error);
+            }
+            space.keep(bytes);created.insert(sha.clone());
+        }
+        allowed.insert(sha,reference.clone());index.keep(extra);Ok(reference)
     }
     // Read only overlapping immutable spans. Each overlapping span is
     // authenticated in full; the enclosing record is verified before a paged
@@ -657,8 +710,13 @@ impl CheckpointStorage for Storage{
             }
             let mut refs=self.references.lock().map_err(|_|"E_INTERNAL: private scratch references")?;
             let mut created=self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?;
-            let dead=refs.keys().filter(|key|!self.pinned.contains(*key)&&!keep.contains(*key)).cloned().collect::<Vec<_>>();
-            b.reserve((dead.len()as u64).checked_mul(128).ok_or("E_LIMIT: scratch reclamation index")?)?;
+            let mut dead=Vec::new();
+            for key in refs.keys(){
+                b.charge(1,c)?;
+                if !self.pinned.contains(key)&&!keep.contains(key){
+                    b.reserve(128)?;dead.try_reserve(1)?;dead.push(key.clone());
+                }
+            }
             for key in dead{
                 b.charge(1,c)?;let reference=refs.get(&key).ok_or("E_INVARIANT: scratch span")?;
                 if created.contains(&key){
@@ -770,6 +828,59 @@ mod tests{
         assert!(recovered.update_adamw(&checkpoint["parameters"]["owned"],&gradient,controls,&mut numeric,&cancelled).is_err());
         cancelled.store(false,Ordering::Release);
         for key in ["tensor","first","second"]{recovered.validate_record(&checkpoint["parameters"]["owned"][key],key=="second",&mut numeric,&cancelled).unwrap();}
+    }
+    #[test]
+    fn scratch_span_denial_and_interrupted_writes_preserve_distinct_grants(){
+        let root=tempfile::tempdir().unwrap();
+        let c=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&c);
+        let chunk=64usize<<10;let raw=vec![7u8;chunk+16];let n=raw.len()as u64;
+        let storage=Storage::open(root.path(),2*n,None,&mut host).unwrap();
+        storage.admit_metadata(1<<20).unwrap();
+        storage.grant(Arc::new(operative::ReadMeter::new(1<<20)),n+chunk as u64).unwrap();
+        let initial_index=storage.metadata.load(Ordering::Acquire);
+        let mut b=NumericBudget::new(1<<20,1<<25);
+        let assert_empty=|writes|{
+            assert_eq!(storage.used.load(Ordering::Acquire),0);
+            assert_eq!(storage.written(),writes);
+            assert_eq!(storage.metadata.load(Ordering::Acquire),initial_index);
+            assert!(storage.references.lock().unwrap().is_empty());
+            assert!(storage.created.lock().unwrap().is_empty());
+        };
+
+        // Refusing a staging peak must not charge any output or expose an
+        // otherwise readable content hash.
+        assert!(storage.save_span(&vec![7u8;raw.len()+1],&mut b,&c).is_err());
+        assert_empty(0);
+
+        let sha=format!("{:x}",Sha256::digest(&raw));
+        let staging=root.path().join(format!("acquisition-stage-{sha}"));
+        let scratch=root.path().join(format!("acquisition-scratch-{sha}"));
+        std::fs::create_dir(&staging).unwrap();
+        assert!(storage.save_span(&raw,&mut b,&c).is_err());
+        assert!(staging.is_dir());assert_empty(0);
+        std::fs::remove_dir(&staging).unwrap();
+
+        // Admit hashing and exactly one 64 KiB write; the second write is
+        // refused deterministically. The first is charged even though no
+        // live bytes or source permission escape from the failed call.
+        let mut cut=NumericBudget::new(1<<20,n*4+2);
+        assert!(storage.save_span(&raw,&mut cut,&c).unwrap_err().to_string().contains("owned inference work"));
+        assert!(!staging.exists()&&!scratch.exists());assert_empty(chunk as u64);
+
+        let reference=storage.save_span(&raw,&mut b,&c).unwrap();
+        assert_eq!(storage.used.load(Ordering::Acquire),n);
+        assert_eq!(storage.written(),n+chunk as u64);
+        assert_eq!(std::fs::read(&scratch).unwrap(),raw);
+        assert_eq!(storage.save_span(&raw,&mut b,&c).unwrap(),reference);
+        let record=json!({"nativeSpans":[reference]});
+        storage.retain_live(&[&record],&mut b,&c).unwrap();
+        assert_eq!(storage.used.load(Ordering::Acquire),n);
+        storage.retain_live(&[],&mut b,&c).unwrap();
+        assert!(!scratch.exists());assert_empty(n+chunk as u64);
+
+        // A retired scratch releases live capacity, not its write tariff.
+        assert!(storage.save_span(&raw,&mut b,&c).unwrap_err().to_string().contains("acquisition output grant"));
+        assert_empty(n+chunk as u64);
     }
     #[test]
     fn stale_scratch_is_reclaimed_without_touching_canonical_history(){
