@@ -18,6 +18,7 @@ from asterion.knowledge_providers import Assembly, Program, ordinary_contract
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.creator import WorkItem
+from asterion.owned.identification_native import candidate_priority_functions
 from asterion.owned.identification_pages_native import page_functions, empty_scan
 from asterion.owned.resolver_native import call, const, record
 import test_owned_document_continuation_native as _document_fixture
@@ -33,6 +34,7 @@ class NativeRecognitionReductionTests(unittest.TestCase):
         policy = {"minimum_identity_probability": 0.9, "minimum_margin": 0.1, "maximum_unknown_probability": 0.2, "revision": "numeric-policy-only"}
         functions = page_functions(self.namespace, {"identity_calibration": policy}, {"recognition_page_encode": "unused-by-the-pure-ranking-case"})
         functions.pop("evidence.page")
+        functions.update(extra_functions or {})
         assembly.program("numeric-ranking", Program(record(value=expression), functions), ordinary_contract("numeric-ranking", "scalar-policy", [], ["value"]))
         native = assembly.finish()
         path = self.root / (str(uuid.uuid4()) + ".asterion")
@@ -57,6 +59,33 @@ class NativeRecognitionReductionTests(unittest.TestCase):
             self.assertNotIn("graph", actual["best"])
             for key, index in zip(("best", "runner"), order):
                 self.assertEqual(actual[key]["evidence"], {"resource": f"actual-page-{index // width * width}", "row": index % width, "field": "candidates"})
+
+    def test_only_supported_subject_terms_prioritize_and_exact_fallback_keeps_unknowns(self):
+        def observation(family, term, subject="observed-person", visibility="visible"):
+            return {"family": family, "subject": subject, "status": "accepted", "visibility": visibility,
+                    "applicability": "applicable", "calibration": "fixture-only", "values": [term]}
+        taxonomy = {"canonicalIndex": {"namespaces": {"CH": {"state": "active"}}},
+                    "subjectOrder": ["EX", "ET", "HC", "HL"],
+                    "families": {"EX": {"scope": "image"}, "ET": {"scope": "subject"},
+                                 "HC": {"scope": "subject"}, "HL": {"scope": "subject"}},
+                    "terms": {"EX001": {"family": "EX"}, "ET001": {"family": "ET"}, "HC001": {"family": "HC"},
+                              "HL001": {"family": "HL"}, "HL002": {"family": "HL", "lifecycle": "retired"}}}
+        person = {"identity": "observed-person", "observations": {
+            "EX": observation("EX", "EX001"), "ET": observation("ET", "ET001", "other-person"),
+            "HC": observation("HC", "HC001", visibility="occluded"), "HL": observation("HL", "HL001")}}
+        image_only = {**person, "observations": {"EX": person["observations"]["EX"]}}
+        retired_only = {**person, "observations": {"HL": observation("HL", "HL002")}}
+        first = {"identity": "CH000017", "character": {"revision": "independent-pin"}}
+        legacy_unknown = {"identity": "CH000042", "character": None}
+        unavailable = {"identity": "CH000021", "character": {"revision": "not-currently-admitted"}}
+        expressions = record(
+            term=call("candidate.priority-term", const(person), const(taxonomy)),
+            imageOnly=call("candidate.priority-term", const(image_only), const(taxonomy)),
+            retiredOnly=call("candidate.priority-term", const(retired_only), const(taxonomy)),
+            fallback=call("candidate.unvisited", const([first, legacy_unknown, unavailable]), const(["CH000017"])))
+        actual = self.invoke(expressions, extra_functions=candidate_priority_functions())
+        self.assertEqual(actual, {"term": "HL001", "imageOnly": None, "retiredOnly": None,
+                                  "fallback": [legacy_unknown, unavailable]})
 
     def test_missing_comparison_prevents_an_identity_even_with_a_high_leading_score(self):
         scan = empty_scan()

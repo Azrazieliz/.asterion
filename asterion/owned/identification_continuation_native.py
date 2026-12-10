@@ -92,7 +92,7 @@ def identification_task_program(namespace,plan,entries,functions,capture):
             ("subject",at(var("subjects"),get(current,"/subjectCursor"))),
             ("scan",branch(compare("eq",tax,const(None)),merge(empty,record(complete=const(True),loaded=const(True))),
                 branch(get(current,"/candidateState/loaded"),call("candidate.resume-slice",get(current,"/candidateState"),var("subject"),get(var("request"),"/characters",[])),
-                    merge(get(current,"/candidateState"),merge(call("candidate_page",get(current,"/candidateState"),tax,operations,var("subject"),
+                    merge(get(current,"/candidateState"),merge(call("candidate_page",get(current,"/candidateState"),tax,operations,var("subject"),get(evidence,"/taxonomy_profile/data/taxonomy"),
                         get(var("request"),"/characters",[]),const(plan["candidate_page_size"]),const(plan["graph_work_per_candidate"])),record(loaded=const(True))))))),
             ("comparisonFinished",and_(get(var("scan"),"/complete"),page_ready)),("closed",close_page),
             ("updated",branch(var("comparisonFinished"),bind([

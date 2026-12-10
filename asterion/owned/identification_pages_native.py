@@ -60,6 +60,7 @@ def page_functions(namespace, plan, entries):
     complete = and_(get(scan, "/complete"), compare("eq", get(summary, "/missing"), const(0)), compare("gt", get(summary, "/scored"), const(0)))
     accepted = branch(complete, and_(get(var("subject"), "/knownness/permitsIdentity"),
         compare("ge", get(best, "/probability"), const(policy["minimum_identity_probability"])),
+        compare("gt", get(best, "/probability"), runner),
         compare("ge", arithmetic("sub", get(best, "/probability"), runner), const(policy["minimum_margin"]))), const(False))
     unknown = branch(complete, compare("le", get(best, "/probability"), const(policy["maximum_unknown_probability"])), const(False))
     functions["identity.paged-decision"] = function(["scan", "subject", "taxonomy"], bind([
