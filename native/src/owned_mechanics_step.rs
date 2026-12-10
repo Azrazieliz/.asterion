@@ -456,7 +456,28 @@ fn integrate_owned_rows(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool
     let detached_flight=constraints.iter().any(|row|matches!(row.finite_transition,Some(Transition::Approach|Transition::Release)));
     let exact_detached_drift=detached_flight&&!dependent&&damping==0.&&
         constraints.iter().all(|row|row.finite_window&&!row.projection_active);
-    let ballistic=caller_ballistic||exact_detached_drift;
+    // The signed constant-force authority applies to ordinary adjacent
+    // flight windows as well as automatically isolated event children.
+    // Otherwise an authored prefix/suffix silently changes the trajectory
+    // to semi-implicit Euler, moving the independently isolated impact.
+    // Only the original finite-boundary profile is admitted; projection,
+    // discrete momentum balance and continuous swept geometry still run.
+    let mut signed_ordinary_flight=verify_continuous&&timed.is_none()&&!dependent&&damping==0.&&
+        event_terminal.is_none()&&program["warmStart"]!=true&&
+        program["continuous"]["allowConstantForceBallisticDiscovery"]==true&&
+        inputs["trajectory"]["interpolation"]=="cubic-hermite"&&inputs.get("clock").is_some()&&
+        units.iter().all(|u|u=="m")&&inputs["forceUnits"].as_array().is_some_and(|v|
+            v.len()==n&&v.iter().all(|u|u=="N"))&&
+        inputs["collisionGeometry"].is_object()&&!source.is_empty();
+    if signed_ordinary_flight{
+        for row in &constraints{
+            if !row.unilateral||real(&row.source["compliance"])?!=0.||
+                !super::friction::independently_admits_boundary(row.source,&inputs["collisionGeometry"],b,c)?{
+                signed_ordinary_flight=false;break;
+            }
+        }
+    }
+    let ballistic=caller_ballistic||exact_detached_drift||signed_ordinary_flight;
     if let Some(q)=event_terminal{
         let independently_admitted_affine=affine_time.is_some()&&timed.is_none()&&
             super::optional(inputs,"inverseMass").is_some()&&
