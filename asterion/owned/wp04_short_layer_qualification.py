@@ -9,6 +9,7 @@ from .conformance import NativeIndependentInstrument, rational, reserved
 from .contracts import OwnedFault
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
+from .wp04_instrument_enrollment import _binding_evaluator
 
 SCHEMA="asterion.wp04.g05-short-learned-rest-material/1"
 BIND="wp04ShortRestMaterial"
@@ -16,7 +17,8 @@ ADMISSION="wp04ShortRestAdmission"
 OUTPUT="wp04-g05-short-rest-material"
 LIVE="short-native-apng"
 PLATE="ordinary-source-png"
-ROLES={"animation","motion","plate","heldout"}
+ROLES={"animation","motion","plate","heldout","conformance"}
+MOTION_OPERATIONS=("motion.sample-fields","motion.verify-cycle")
 PINS=("namespace","revision","signedManifestChunk","closureDigest")
 OBSERVABLES=("native_2d","independent_decode")
 
@@ -41,7 +43,8 @@ def recipe(b):
     sources=b["sources"]
     if (not isinstance(sources,dict) or set(sources)!=ROLES or any(not isinstance(p,dict) or set(p)!=set(PINS)
             or not _token(p["namespace"]) or not all(_sha(p[k]) for k in PINS[1:]) for p in sources.values())
-            or len({p["namespace"] for p in sources.values()})!=len(ROLES)):
+            or len({p["namespace"] for p in sources.values()})!=len(ROLES)
+            or len({p["revision"] for p in sources.values()})!=len(ROLES)):
         fail("each output mechanism, clipped Motion, input plate and evaluation archive needs distinct signed authority")
     producer=sources["animation"]
     operation=b["operation"]
@@ -72,8 +75,11 @@ def recipe(b):
         stage="attach-"+role
         steps.append({"id":stage,"file":"animation","request":deepcopy(attachment)})
         handles[role]={key:_ref(stage,key) for key in ("namespace","revision","lease","lease_epoch","generation")}
-    motion={**handles["motion"],"object":b["motionObject"],"operation":"motion.sample-fields",
-            "verification":{**handles["motion"],"operation":"motion.verify-cycle"}}
+    if any(not _binding_evaluator(b["motionClip"],op,sources["conformance"]) for op in MOTION_OPERATIONS):
+        fail("Motion sampling and phase verification must pin the separately signed conformance file")
+    sample,verify=MOTION_OPERATIONS
+    motion={**handles["motion"],"object":b["motionObject"],"operation":sample,
+            "verification":{**handles["motion"],"operation":verify}}
     args={**inputs,"revision":producer["revision"],"motionSources":[motion],
           "nativeInputs":{"source":[{**handles["plate"],"object":b["plateObject"]}]},"playback":"once","outputFormat":"apng"}
     steps.append({"id":"produce","file":"animation","request":{"method":"nativeInvoke","namespace":producer["namespace"],
@@ -152,11 +158,11 @@ def validate_host(session,b):
                 or (role!="animation" and (file.allowed_effects or options.get("edit") or options.get("dependencies")))):
             fail("only exact immutable input and original evidence packages may be mounted")
     deps=session.options["animation"].get("dependencies")
-    if (session.files["animation"].allowed_effects!=frozenset({"clipAttach"}) or not isinstance(deps,list) or len(deps)!=2
+    if (session.files["animation"].allowed_effects!=frozenset({"clipAttach"}) or not isinstance(deps,list) or len(deps)!=3
             or any(not isinstance(dep,dict) or not _token(dep.get("path")) for dep in deps)
             or {(Path(dep["path"]).resolve(strict=True),dep.get("revision")) for dep in deps}
-            !={(paths[role],session.files[role].revision) for role in ("plate","motion")}):
-        fail("the renderer cannot mount the separate held-out original image archive")
+            !={(paths[role],session.files[role].revision) for role in ("plate","motion","conformance")}):
+        fail("the renderer may only mount the original plate, K06 and exact conformance, not the held-out archive")
 
 
 def frame_projection(b,budget):

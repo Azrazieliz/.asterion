@@ -43,7 +43,7 @@ def test_future_actual_short_signed_layer_reveals_from_untouched_originals_and_p
         shutil.copyfile(producer["path"],target)
         files={role:ExperimentFile(Path(f["path"]),f["namespace"],f["revision"],f["profile"],f["opening"])
                for role,f in frozen.items() if role!="animation"}
-        dependencies=[{"path":frozen[k]["path"],"revision":frozen[k]["revision"]} for k in ("plate","motion")]
+        dependencies=[{"path":frozen[k]["path"],"revision":frozen[k]["revision"]} for k in ("plate","motion","conformance")]
         files["animation"]=ExperimentFile(target,producer["namespace"],producer["revision"],"E04",
             {**producer["opening"],"dependencies":dependencies},writable_root=scratch,allowed_effects=frozenset({"clipAttach"}))
         backend=SessionBackend(independent,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])

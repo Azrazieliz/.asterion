@@ -11,6 +11,8 @@ from asterion.owned.conformance import decode_images, rational, reserved
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.conventional_observation import observe_outputs
 from asterion.owned.native_experiments import ExperimentFile, ExperimentGrant, NativeExperimentSession
+from asterion.owned.wp04_instrument_enrollment import _binding_evaluator
+from asterion.owned.wp04_short_layer_qualification import MOTION_OPERATIONS
 
 
 def test_short_e04_owned_rest_material_appears_only_at_real_reveals_and_reopens_as_apng():
@@ -28,7 +30,7 @@ def test_short_e04_owned_rest_material_appears_only_at_real_reveals_and_reopens_
     operation=case["operation"]
     assert operation.startswith("produce/") and not operation.startswith(("produce/planar-animation-task/","produce/vector-"))
     originals=case["sourceFiles"]
-    assert {"plate","motion"}<=originals.keys()
+    assert set(originals)=={"plate","motion","conformance"}
     assert len({row["namespace"] for row in originals.values()})==len(originals)
     assert receiver["namespace"] not in {row["namespace"] for row in originals.values()}
     def open_raster(label):
@@ -51,16 +53,20 @@ def test_short_e04_owned_rest_material_appears_only_at_real_reveals_and_reopens_
         steps=[]
         handles={}
         for name,row in originals.items():
-            assert not any(row["opening"].get(key) for key in ("signingKeyFile","edit","construct","publication"))
+            assert not any(row["opening"].get(key) for key in ("signingKeyFile","edit","construct","publication","dependencies"))
             files[name]=ExperimentFile(Path(row["path"]),row["namespace"],row["revision"],row["profile"],row["opening"])
+            if name=="conformance":
+                continue
             attach=row["attachment"]
             assert attach["method"]=="clipAttach" and (attach["namespace"],attach["revision"])==(row["namespace"],row["revision"])
             step="attach-"+name
             steps.append({"id":step,"file":"animation","request":attach})
             handles[name]={key:{"observedStep":step,"pointer":"/"+key}
                 for key in ("namespace","revision","lease","lease_epoch","generation")}
-        motion={**handles["motion"],"object":originals["motion"]["object"],"operation":"motion.sample-fields"}
-        motion["verification"]={**handles["motion"],"operation":"motion.verify-cycle"}
+        assert all(_binding_evaluator(originals["motion"]["attachment"],op,originals["conformance"]) for op in MOTION_OPERATIONS)
+        sample,verify=MOTION_OPERATIONS
+        motion={**handles["motion"],"object":originals["motion"]["object"],"operation":sample}
+        motion["verification"]={**handles["motion"],"operation":verify}
         references=[{**handles["plate"],"object":originals["plate"]["object"]}]
         inputs={**case["ordinaryInputs"],"revision":receiver["revision"],"motionSources":[motion],
             "nativeInputs":{"source":references},"playback":"once","outputFormat":"apng"}
