@@ -118,9 +118,10 @@ pub(super) fn run(jobs:&[ReverseJob<'_>],b:&mut Budget,c:&AtomicBool)->Result<Op
                 Outcome::Cpu(observed,work_used,peak,timing)=>{
                     b.settle_admitted_work(cpu_work,work_used)?;
                     if peak>cpu_memory{fatal=Some("E_INTEGRITY: reverse-wave CPU working set".into());}
+                    let elapsed=timing.last_completion_ns.saturating_sub(timing.first_submit_ns);
                     match observed{Ok(v)=>{result=Some(v);clocks.push(timing);b.acceleration.reverse_waves.cpu=b.acceleration.reverse_waves.cpu.saturating_add(1);},
                         Err(e)=>if c.load(Ordering::Acquire){fatal=Some(e);}}
-                    b.acceleration.record_reference(job.op,"backward",timing.last_completion_ns.saturating_sub(timing.first_submit_ns),work_used);
+                    b.acceleration.record_reference(job.op,"backward",elapsed,work_used);
                     b.acceleration.reverse_waves.joined=b.acceleration.reverse_waves.joined.saturating_add(1);
                 },
                 Outcome::Device(observed)=>{
