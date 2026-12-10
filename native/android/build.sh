@@ -51,6 +51,24 @@ else
  qnn_sdk=${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}
  case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows_ndk=1 ;; esac
 fi
+# The phone-qualified cooperative extension postdates some NDK headers.
+# Use an explicitly installed official Vulkan-Headers include root if required;
+# do not silently compile the cooperative path out of the driver.
+vulkan_include=()
+if [[ -n "${ASTERION_VULKAN_HEADERS:-}" ]]; then
+ vulkan_headers="$ASTERION_VULKAN_HEADERS"
+ vulkan_include=(-I"$vulkan_headers")
+elif [[ "$profile" == phone ]]; then
+ vulkan_headers="$PREFIX/include"
+else
+ vulkan_headers="$(dirname "$tool_bin")/sysroot/usr/include"
+fi
+test -f "$vulkan_headers/vulkan/vulkan_core.h"
+if [[ "${ASTERION_COOPERATIVE_SHADERS:-1}" == 1 ]]; then
+ grep -Eq '^#define VK_KHR_cooperative_matrix 1' "$vulkan_headers/vulkan/vulkan_core.h" || {
+  echo "Use current official Vulkan-Headers via ASTERION_VULKAN_HEADERS; cooperative functionality must not be silently removed" >&2; exit 2; }
+fi
+export ASTERION_VULKAN_HEADER_DIGEST=$("$python_bin" -c 'import hashlib,pathlib,sys; root=pathlib.Path(sys.argv[1]); h=hashlib.sha256(); files=sorted(p for name in ("vulkan","vk_video") for p in (root/name).rglob("*.h") if p.is_file()); assert files; [(h.update(p.relative_to(root).as_posix().encode("utf-8")+b"\x00"),h.update(len(p.read_bytes()).to_bytes(8,"little")),h.update(p.read_bytes())) for p in files]; print(h.hexdigest())' "$vulkan_headers")
 # The final WP09 integrated dependency closure must already be resolved and
 # available locally. Never edit Cargo.lock or install dependencies here.
 cargo_flags=(--locked)
@@ -110,7 +128,7 @@ for abi in "${abis[@]}"; do
  [[ -d "$rust_libdir" ]] || { echo "Rust target libraries must already be locally installed: $triple" >&2; exit 2; }
  mkdir -p "$stage/jni/$abi"
  "$cxx" -std=c++17 -O3 -fPIC -shared -static-libstdc++ "${fixture_defines[@]}" -Wl,-soname,libasterion_accel.so -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
-   -I"$qnn_sdk/include/QNN" -I"$stage" -I"$here/../acceleration" \
+   "${vulkan_include[@]}" -I"$qnn_sdk/include/QNN" -I"$stage" -I"$here/../acceleration" \
    "$here/../acceleration/driver.cpp" "$here/../acceleration/qnn.cpp" \
    -lvulkan -ldl -llog -o "$stage/jni/$abi/libasterion_accel.so"
  if [[ "$abi" == arm64-v8a ]]; then

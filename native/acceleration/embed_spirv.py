@@ -43,6 +43,11 @@ fixture_mode = os.environ.get("ASTERION_PHONE_QUALIFICATION_FIXTURES", "0")
 if fixture_mode not in ("0", "1"):
     raise SystemExit("Invalid fixture build mode")
 digest.update(b"ASTERION\0native-fixture-build\0" + fixture_mode.encode("ascii"))
+header_identity = os.environ.get("ASTERION_VULKAN_HEADER_DIGEST")
+if header_identity is not None:
+    if len(header_identity) != 64 or any(c not in "0123456789abcdef" for c in header_identity):
+        raise SystemExit("Invalid Vulkan header identity")
+    digest.update(b"ASTERION\0vulkan-headers\0" + bytes.fromhex(header_identity))
 for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "android/package_qairt.py", "android/src/org/asterion/runtime/NativeAcceleration.java", "android/AndroidManifest.xml", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
                  "acceleration/shaders/tensor.comp", "acceleration/shaders/cooperative.comp", "acceleration/embed_spirv.py", "src/native_acceleration.rs", "src/native_acceleration_wave.rs", "src/native_acceleration_reverse_wave.rs", "src/native_acceleration_qualification.rs",
                  "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs", "src/owned_training_streamed.rs", "src/owned_training_paged.rs", "src/owned_training_operator_tiles.rs", "src/owned_training_split_tiles.rs", "src/owned_inference_paged.rs", "src/owned_training_paged_objective.rs", "src/native_acquisition_storage.rs", "src/native_kernels.rs", "src/native_session.rs", "src/native_memory.rs", "src/neutral/container.rs"):
