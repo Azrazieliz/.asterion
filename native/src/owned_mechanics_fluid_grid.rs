@@ -79,8 +79,8 @@ fn totals(water:&[Cell],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval:
 #[derive(Clone, Copy,Debug)]
 pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64, pub allows_overflow:bool,
     pub bypass:Option<Lateral> }
-#[derive(Clone,Copy,Debug,PartialEq)]
-pub(super) struct Lateral{pub blocked:[f64;2],pub face_width:f64,pub exact_plane:Option<f64>}
+#[derive(Clone,Copy,Debug)]
+pub(super) struct Lateral{pub blocked:[f64;2],pub face_width:f64}
 impl Lateral{
     fn open(self)->f64{1.-(self.blocked[1]-self.blocked[0])/self.face_width}
     pub(super) fn directed(self)->interval::Range{
@@ -88,37 +88,6 @@ impl Lateral{
         e(1.).sub(e(self.blocked[1]).sub(e(self.blocked[0])).div(e(self.face_width)))
     }
 }
-/// A rigid fragment is coupled to a stationary strip only after the
-/// original rigid cross-section proves it shares no wet area with that
-/// exact strip. Pressure remains on the two original mechanical owners.
-#[derive(Clone,Copy)]
-pub(super) struct HullOpening{hull:interval::Range,lateral:Option<Lateral>}
-impl HullOpening{
-    pub(super) fn verified(hull:interval::Range,lateral:Option<(Lateral,interval::Range)>)->Result<Self>{
-        let lateral=match lateral{
-            Some((shape,common)) if shape.exact_plane.is_some()&&common.defined&&common.high==0.&&common.low==0.=>Some(shape),
-            Some(_)=>return Err("E_EVIDENCE: original moving shell wets the stationary baffle strip or separation is unproved".into()),
-            None=>None,
-        };
-        Ok(Self{hull,lateral})
-    }
-    fn applied(self,wall:Option<Barrier>)->Result<interval::Range>{
-        use interval::Range;
-        if wall.is_some_and(|row|row.allows_overflow||row.bypass.is_none())||
-            wall.and_then(|row|row.bypass)!=self.lateral||
-            !self.hull.defined||self.hull.low<0.||self.hull.high>1.{
-            return Err("E_EVIDENCE: original moving shell and stationary strip have no matched disjoint wet-face certificate".into());
-        }
-        let Some(strip)=self.lateral else{return Ok(self.hull);};
-        let blocked=Range::exact(1.).sub(strip.directed());
-        let joint=self.hull.sub(blocked);
-        if !blocked.defined||!joint.defined||joint.high<0.{
-            return Err("E_EVIDENCE: independently disjoint blockers exceed actual wet-face area".into());
-        }
-        Ok(Range::interval(joint.low.max(0.),joint.high.min(1.)))
-    }
-}
-pub(super) type HullOpenings=std::collections::BTreeMap<(usize,usize),HullOpening>;
 pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
 const BYPASS:&str="asterion.native-original-lateral-baffle-bypass/1";
 const HULL_APERTURE:&str="asterion.native-posed-rigid-wet-aperture-transport/1";
@@ -138,7 +107,7 @@ fn head_above(bed:f64,depth:f64,top:f64)->Result<bool>{
 }
 
 fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,floor:f64,
-    joint:Option<HullOpening>,reaction:&mut interval::Range,crest_reaction:&mut interval::Range,transport:&mut [interval::Range;2])->Result<[Cell;2]>{
+    reaction:&mut interval::Range,crest_reaction:&mut interval::Range,transport:&mut [interval::Range;2])->Result<[Cell;2]>{
     let mut strictly_below=true;
     for (q,bed) in [a,z].into_iter().zip(beds){
         let overtops=head_above(bed,q[0],solid.top)?;
@@ -149,31 +118,13 @@ fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,
     }
     let normal=if solid.axis==0{1}else{3};
     let solid_flux=||->Result<_>{Ok([wall(a,beds[0],solid.axis,true,g,floor)?[0],wall(z,beds[1],solid.axis,false,g,floor)?[1]])};
-    let joint=joint.map(|plan|plan.applied(Some(solid))).transpose()?;
     let mut blocked_flux=None;
     let flux=if let Some(bypass)=solid.bypass{
         let opening=bypass.open();
         let moving=face(a,z,beds,solid.axis,g,floor)?;
         let fixed=solid_flux()?;
         blocked_flux=Some(fixed);
-        if let Some(joint)=joint{
-            // The common numerical face runs once on the real open union.
-            // Over the hull alone keep only the hydrostatic transport
-            // pressure: the original hull shell already contributes its
-            // own wetted force, and must not also act as a reflecting wall.
-            let shared=joint.low;
-            if shared>opening{return Err("E_INVARIANT: combined wet opening exceeds original baffle bypass".into());}
-            let crown=beds[0].max(beds[1]);
-            let h=[reconstructed_depth(a[0],beds[0],crown)?,reconstructed_depth(z[0],beds[1],crown)?];
-            let common=0.25*g*(h[0]*h[0]+h[1]*h[1]);
-            let pressure=[common+0.5*g*(a[0]*a[0]-h[0]*h[0]),common+0.5*g*(z[0]*z[0]-h[1]*h[1])];
-            std::array::from_fn(|side|std::array::from_fn(|k|{
-                shared*moving[side][k]+(1.-opening)*fixed[side][k]+
-                    if k==normal{(opening-shared)*pressure[side]}else{0.}
-            }))
-        }else{
-            std::array::from_fn(|side|std::array::from_fn(|k|opening*moving[side][k]+(1.-opening)*fixed[side][k]))
-        }
+        std::array::from_fn(|side|std::array::from_fn(|k|opening*moving[side][k]+(1.-opening)*fixed[side][k]))
     }else if solid.allows_overflow&&!strictly_below{
         // The real original crest elevates the common hydrostatic face
         // datum but does not alter cell bathymetry or fabricate water.
@@ -183,7 +134,6 @@ fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,
         solid_flux()?
     };
     let [l,r]=flux;
-    if flux.iter().flatten().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual mixed hydraulic face flux".into());}
     if l[0]!=r[0]||l[2]!=r[2]{return Err("E_INVARIANT: liquid crest must have one shared water and tracer flux".into());}
     let integrate=|value:interval::Range|value.mul(interval::Range::exact(dt)).mul(interval::Range::exact(width));
     let signed=integrate(interval::Range::exact(l[normal]).sub(interval::Range::exact(r[normal])));
@@ -363,9 +313,7 @@ pub(super) fn bind_barriers(program:&Value,config:&Value,geometry:&Value,world_a
             }
             let width=spacing[1-axis];let start=origin[1-axis]+(location[1-axis]-0.5)*width;
             let end=origin[1-axis]+(location[1-axis]+0.5)*width;
-            let exact=points.iter().zip(&point_bounds).all(|(p,r)|p.iter().zip(r).all(|(p,r)|
-                [k,t,vertical].into_iter().all(|i|r[i].defined&&r[i].low==p[i]&&r[i].high==p[i])));
-            let shape=Lateral{blocked:across,face_width:width,exact_plane:exact.then_some(plane[0])};let bound=shape.directed();
+            let shape=Lateral{blocked:across,face_width:width};let bound=shape.directed();
             if !bound.defined||bound.low<=0.||bound.high>=1.||across[0]<start||across[1]>end||
                 point_bounds.iter().flatten().any(|p|!p[t].defined||p[t].low<start||p[t].high>end){
                 return Err("E_BINDING: actual partial original baffle must leave positive water width inside the one original face".into());
@@ -435,7 +383,6 @@ struct HydraulicLedger{
     hull_apertures:BypassLedger,
     maximum_hull_opening_enclosure:f64,
     minimum_hull_opening:f64,
-    composed_hull_baffle:usize,
 }
 struct BypassLedger{count:usize,absolute:[interval::Range;2],error:[f64;2]}
 impl Default for BypassLedger{
@@ -499,7 +446,7 @@ fn root(parent:&mut [usize],mut i:usize,b:&mut Budget,c:&AtomicBool)->Result<usi
 impl HydraulicLedger{
     fn observe(&mut self,water:&[Cell],updated:&[Cell],bed:&[f64],barriers:&BarrierMap,
         xflux:&[[Cell;2]],zflux:&[[Cell;2]],rows:usize,columns:usize,wrapped:bool,
-        dt:f64,spacing:[f64;2],area:f64,gravity:f64,limits:[f64;2],openings:&HullOpenings,
+        dt:f64,spacing:[f64;2],area:f64,gravity:f64,limits:[f64;2],openings:&std::collections::BTreeMap<(usize,usize),interval::Range>,
         b:&mut Budget,c:&AtomicBool)->Result<()>{
         use interval::Range;
         let n=rows.checked_mul(columns).ok_or("E_LIMIT: hydraulic cell incidence")?;
@@ -521,23 +468,20 @@ impl HydraulicLedger{
                     // A measured lateral aperture transmits below the wall top; only
                     // a full-width crest raises the hydraulic opening datum.
                     if let Some(wall)=solid.filter(|wall|wall.bypass.is_none()){crown=crown.max(wall.top);}
-                    let joint=openings.get(&(axis,a)).copied().map(|plan|plan.applied(solid.copied())).transpose()?;
                     if let Some((wall,shape))=solid.and_then(|wall|wall.bypass.map(|shape|(wall,shape))){
                         self.bypass.observe(water[a],water[z],[bed[a],bed[z]],wall.axis,
-                            joint.map_or_else(||shape.directed(),|open|Range::exact(open.low)),
-                            shape.face_width,flux[0],gravity,dt,limits,b,c)?;
+                            shape.directed(),shape.face_width,flux[0],gravity,dt,limits,b,c)?;
                     }
-                    if let Some(open)=joint{
-                        if solid.is_some(){
-                            self.composed_hull_baffle=self.composed_hull_baffle.checked_add(1)
-                                .ok_or("E_LIMIT: actual combined hull and baffle face-substep extent")?;
+                    if let Some(&open)=openings.get(&(axis,a)){
+                        if solid.is_some()||!open.defined||open.low<0.||open.high>1.{
+                            return Err("E_INVARIANT: actual moving shell aperture is not independent of other hydraulic face authorities".into());
                         }
                         self.minimum_hull_opening=self.minimum_hull_opening.min(open.low);
                         self.maximum_hull_opening_enclosure=self.maximum_hull_opening_enclosure.max(open.high-open.low);
                         self.hull_apertures.observe(water[a],water[z],[bed[a],bed[z]],axis,Range::exact(open.low),
                             spacing[1-axis],flux[0],gravity,dt,limits,b,c)?;
                     }
-                    let blocked=joint.is_some_and(|open|open.low==0.)||
+                    let blocked=openings.get(&(axis,a)).is_some_and(|open|open.low==0.)||
                         solid.is_some_and(|wall|!wall.allows_overflow&&wall.bypass.is_none())||
                         !head_above(bed[a],water[a][0],crown)?&&!head_above(bed[z],water[z][0],crown)?;
                     if blocked{
@@ -632,7 +576,6 @@ impl HydraulicLedger{
     fn receipt(self,barriers:&BarrierMap,hull_apertures_enabled:bool)->Value{
         let aperture=if hull_apertures_enabled{Some(json!({"schema":HULL_APERTURE,"observedSubsteps":self.steps,
             "clippedFaceSubsteps":self.hull_apertures.count,"minimumAppliedOpenFraction":self.minimum_hull_opening,
-            "disjointStationaryBaffleFaceSubsteps":self.composed_hull_baffle,
             "maximumOpeningFractionEnclosureWidth":self.maximum_hull_opening_enclosure,
             "absoluteWaterAndTracerTransferCubicMetres":self.hull_apertures.absolute.map(|r|[r.low,r.high]),
             "maximumWaterAndTracerResidualCubicMetres":self.hull_apertures.error,
@@ -698,11 +641,6 @@ pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
             let sum=size(&old[k])?.checked_add(size(&next[k])?).ok_or("E_LIMIT: resumed moving hull aperture counts")?;
             old[k]=json!(sum);
         }
-        let combined="disjointStationaryBaffleFaceSubsteps";
-        let count=old.get(combined).map(size).transpose()?.unwrap_or(0).checked_add(
-            next.get(combined).map(size).transpose()?.unwrap_or(0)).ok_or("E_LIMIT: resumed combined hull/baffle substeps")?;
-        if count>size(&old["clippedFaceSubsteps"])?{return Err("E_BINDING: resumed combined hydraulic faces exceed actual rigid clips".into());}
-        old[combined]=json!(count);
         let key="maximumOpeningFractionEnclosureWidth";
         old[key]=json!(real(&old[key])?.max(real(&next[key])?));
         let key="minimumAppliedOpenFraction";
@@ -751,24 +689,6 @@ pub(super) fn bind_hull_apertures(config:&Value,receipt:&Value,steps:usize,b:&mu
     }).and_then(|shared|shared.checked_mul(steps))
         .ok_or("E_LIMIT: actual retained moving hull face-substep population")?;
     let actual=size(&a["clippedFaceSubsteps"])?;
-    let combined=a.get("disjointStationaryBaffleFaceSubsteps").map(size).transpose()?.unwrap_or(0);
-    if combined!=0{
-        let mut viable=0usize;
-        if let Some(faces)=config["grid"]["stationaryBaffles"].as_array(){
-            for row in faces{
-                b.charge(32,c)?;
-                if row["allowLateralBypass"]!=true{continue;}
-                let axis=size(&row["axis"])?;let cell=size(&row["lowerCell"])?;
-                let [x,z]=[cell%columns,cell/columns];
-                if x0<=x&&x<=x1&&z0<=z&&z<=z1&&(axis==0&&x<x1||axis==1&&z<z1){
-                    viable=viable.checked_add(1).ok_or("E_LIMIT: original baffles shared with the actual hull rectangle")?;
-                }
-            }
-        }
-        if combined>actual||!viable.checked_mul(steps).is_some_and(|bound|combined<=bound){
-            return Err("E_BINDING: recovered combined aperture count exceeds original shared hull and baffle face support".into());
-        }
-    }
     let open=real(&a["minimumAppliedOpenFraction"])?;
     let uncertainty=real(&a["maximumOpeningFractionEnclosureWidth"])?;
     if a["schema"]!=HULL_APERTURE||a["scope"]!=HULL_APERTURE_SCOPE||size(&a["observedSubsteps"])?!=steps||actual>limit||
@@ -813,7 +733,7 @@ pub(super) fn bind_lateral_hydraulic(config:&Value,receipt:&Value,steps:usize,b:
             return Err("E_BINDING: recovered lateral face is not in the signed source".into());
         }
         let blocked=[real(&v["originalBlockedLateralMetres"][0])?,real(&v["originalBlockedLateralMetres"][1])?];
-        let shape=Lateral{blocked,face_width:real(&v["fullFaceWidthMetres"])?,exact_plane:None};
+        let shape=Lateral{blocked,face_width:real(&v["fullFaceWidthMetres"])?};
         if shape.face_width<=0.||blocked[0]>=blocked[1]||real(&v["measuredOpenFraction"])?!=shape.open()||
             !(0.<shape.open()&&shape.open()<1.){
             return Err("E_BINDING: recovered lateral aperture geometry and measured opening disagree".into());
@@ -1054,7 +974,7 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                     let bed=middle.as_ref().map(|(_,_,heights)|heights.as_slice()).or(fleet_middle.as_deref()).or(planar_middle.as_deref())
                         .or(actual_beds.as_deref()).unwrap_or(original_bed);
                     let apertures=if let (Some(hull),Some(phase))=(planar,planar_phase){
-                        b.with_live_scope(|b|hull.transport_face_openings(phase,&water,original_bed,baffles,b,c))?
+                        b.with_live_scope(|b|hull.transport_face_openings(phase,&water,original_bed,b,c))?
                     }else{Default::default()};
                     let aperture_memory=bytes(apertures.len(),160)?;
                     b.reserve(aperture_memory)?;
@@ -1073,10 +993,9 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             let a=begin+i-1;let z=a+1;
                             xflux[out+i]=if let Some(&wall)=active_baffles.get(&(0,a)){
                                 b.charge(224,c)?;
-                                barrier_flux(water[a],water[z],[bed[a],bed[z]],wall,dt,dz,gravity,floor,apertures.get(&(0,a)).copied(),
-                                    &mut reaction[0],&mut crest_reaction[0],&mut crest_transport[0])?
-                            }else{through_hull_aperture(water[a],water[z],[bed[a],bed[z]],0,gravity,floor,
-                                apertures.get(&(0,a)).copied().map(|plan|plan.applied(None)).transpose()?)?};
+                                barrier_flux(water[a],water[z],[bed[a],bed[z]],wall,dt,dz,gravity,floor,&mut reaction[0],
+                                    &mut crest_reaction[0],&mut crest_transport[0])?
+                            }else{through_hull_aperture(water[a],water[z],[bed[a],bed[z]],0,gravity,floor,apertures.get(&(0,a)).copied())?};
                         }
                         xflux[out+columns]=if wrapped{xflux[out]}else{wall(water[right],bed[right],0,true,gravity,floor)?};
                     }
@@ -1090,10 +1009,9 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
                             let a=at-columns;
                             zflux[at]=if let Some(&wall)=active_baffles.get(&(1,a)){
                                 b.charge(224,c)?;
-                                barrier_flux(water[a],water[at],[bed[a],bed[at]],wall,dt,dx,gravity,floor,apertures.get(&(1,a)).copied(),
-                                    &mut reaction[1],&mut crest_reaction[1],&mut crest_transport[1])?
-                            }else{through_hull_aperture(water[a],water[at],[bed[a],bed[at]],1,gravity,floor,
-                                apertures.get(&(1,a)).copied().map(|plan|plan.applied(None)).transpose()?)?};
+                                barrier_flux(water[a],water[at],[bed[a],bed[at]],wall,dt,dx,gravity,floor,&mut reaction[1],
+                                    &mut crest_reaction[1],&mut crest_transport[1])?
+                            }else{through_hull_aperture(water[a],water[at],[bed[a],bed[at]],1,gravity,floor,apertures.get(&(1,a)).copied())?};
                         }
                         zflux[rows*columns+col]=if wrapped{zflux[col]}else{wall(water[last],bed[last],1,true,gravity,floor)?};
                     }
@@ -1450,48 +1368,6 @@ mod future_grid_channel_fixtures{
         assert!(bind_hull_apertures(&source,&proof,2,&mut b,&c).is_err());
     }
     #[test]
-    fn disjoint_source_baffle_and_hull_share_transport_but_never_reflected_pressure()->Result<()>{
-        use interval::Range;
-        let e=Range::exact;
-        let strip=Lateral{blocked:[0.,0.25],face_width:1.,exact_plane:Some(0.5)};
-        let wall_shape=Barrier{axis:0,lower:0,bottom:0.,top:2.,allows_overflow:false,bypass:Some(strip)};
-        // A hull blocks one quarter of the shared wet face away from the
-        // stationary quarter-width strip. The actual open fraction is 1/2,
-        // not 9/16 (multiplication of two marginal aperture fractions).
-        let plan=HullOpening::verified(e(0.75),Some((strip,e(0.))))?;
-        assert_eq!(plan.applied(Some(wall_shape))?.low,0.5);
-        assert!(plan.applied(None).is_err());
-        assert!(HullOpening::verified(e(0.75),Some((strip,e(0.03125)))).is_err());
-        assert!(HullOpening::verified(e(0.75),Some((strip,Range::interval(0.,0.03125)))).is_err());
-        let left=[1.,0.25,0.25,0.125];let right=[0.5,-0.125,0.0625,-0.0625];
-        let dt=0.0625;
-        let (mut combined_impulse,mut wall_only_impulse)=(e(0.),e(0.));
-        let (mut crest,mut overflow)=(e(0.),[e(0.);2]);
-        let flow=barrier_flux(left,right,[0.;2],wall_shape,dt,1.,8.,0.,Some(plan),
-            &mut combined_impulse,&mut crest,&mut overflow)?;
-        let wall_only=barrier_flux(left,right,[0.;2],wall_shape,dt,1.,8.,0.,None,
-            &mut wall_only_impulse,&mut crest,&mut overflow)?;
-        let unblocked=face(left,right,[0.;2],0,8.,0.)?;
-        for k in [0,2,3]{
-            assert_eq!(flow[0][k],0.5*unblocked[0][k]);
-            assert_eq!(flow[1][k],flow[0][k]);
-            assert_ne!(wall_only[0][k],flow[0][k]);
-        }
-        // Independently computed equal-side hydrostatic transport
-        // pressure leaves the existing wall load exactly unchanged.
-        let common_pressure=0.25*8.*(1.+0.25);
-        let reflected=[wall(left,0.,0,true,8.,0.)?[0][1],wall(right,0.,0,false,8.,0.)?[1][1]];
-        for side in 0..2{
-            assert_eq!(flow[side][1],0.5*unblocked[side][1]+0.25*reflected[side]+0.25*common_pressure);
-        }
-        assert_eq!([combined_impulse.low,combined_impulse.high],[wall_only_impulse.low,wall_only_impulse.high]);
-        let cancel=AtomicBool::new(false);
-        BypassLedger::default().observe(left,right,[0.;2],0,e(0.5),1.,flow[0],8.,dt,[1e-10;2],
-            &mut Budget::new(1<<24,1<<28),&cancel)?;
-        Ok(())
-    }
-
-    #[test]
     fn original_hull_aperture_limits_one_shared_water_dye_and_tangential_flux_without_second_bed_pressure(){
         let e=interval::Range::exact;
         let a=[1.,0.4,0.3,0.2];let z=[0.8,-0.1,0.2,-0.15];let beds=[0.,0.1];
@@ -1650,7 +1526,7 @@ mod future_grid_channel_fixtures{
         let left=[0.25,0.125,0.125,0.];let right=[0.125,-0.0625,0.,0.];
         let zero=interval::Range::exact(0.);
         let mut sealed=zero;let mut led=zero;let mut cross=[zero;2];
-        let actual=barrier_flux(left,right,[0.;2],crest,0.01,1.,8.,0.,None,&mut sealed,&mut led,&mut cross).unwrap();
+        let actual=barrier_flux(left,right,[0.;2],crest,0.01,1.,8.,0.,&mut sealed,&mut led,&mut cross).unwrap();
         assert_eq!(actual,[wall(left,0.,0,true,8.,0.).unwrap()[0],wall(right,0.,0,false,8.,0.).unwrap()[1]]);
         assert!(cross.iter().all(|v|v.low==0.&&v.high==0.));
     }

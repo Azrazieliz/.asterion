@@ -1964,68 +1964,6 @@ mod future_liquid_source_fixtures{
         wrong_moment["conservation"]["frames"][0]["floatingHullWetState"]["actualOriginalColumns"][0]
             ["signedWetFirstMomentsAboutMovingMassCentre"][1]=json!([1.,1.]);
         assert!(stage(&float6,&json!({"source":geometric_float,"frontier":wrong_moment}),&mut budget(),&c).is_err());
-        // Enroll a second original surface owner on the actual x-face
-        // cut by the free hull. The baffle is on the far (-Z) portion of
-        // the same finite face; the moving tetra enters water near +Z.
-        // Reuse the full original solid, camera-free mechanics and
-        // recovery fixture, not a precomputed aperture or flux.
-        let install_baffle=|source:&mut Value,strip:[f64;2]|{
-            let geometry=&mut source["collisionGeometry"];
-            let first=geometry["vertices"].as_array().unwrap().len();
-            for (vertex,(height,z)) in [(0.,strip[0]),(0.,strip[1]),(0.75,strip[0]),(0.75,strip[1])].into_iter().enumerate(){
-                geometry["vertices"].as_array_mut().unwrap().push(json!({
-                    "id":{"component":"wall","vertex":vertex},"source":{"component":"wall","vertex":vertex},
-                    "position":[0.5,height,z]}));
-            }
-            for (id,face) in [[0,1,2],[2,1,3]].into_iter().enumerate(){
-                geometry["triangles"].as_array_mut().unwrap().push(json!({
-                    "id":{"component":"wall","triangle":id},"source":{"component":"wall","triangle":id},
-                    "vertices":face.map(|vertex|first+vertex),"thickness":0.}));
-            }
-            geometry["surfacePhysics"]["wall"]=json!({"domain":"surface"});
-            source["channel"]["grid"]["stationaryBaffles"]=json!([{
-                "axis":0,"lowerCell":0,"component":"wall","triangles":[0,1],"allowLateralBypass":true
-            }]);
-        };
-        let mut combined=geometric_float.clone();
-        install_baffle(&mut combined,[-0.375,-0.125]);
-        combined["channel"]["initialState"][0][2]=json!(0.125);
-        let mut combined_program=float6.clone();
-        combined_program["fluid"]["allowOriginalStationaryLateralBypass"]=json!(true);
-        let mut unsigned=combined_program.clone();
-        unsigned["fluid"]["allowOriginalStationaryLateralBypass"]=json!(false);
-        assert!(animate(&unsigned,&combined,&mut budget(),&c).unwrap_err().to_string()
-            .contains("signed six-axis free-surface hull authority"));
-        let mut impermeable=combined.clone();
-        impermeable["channel"]["grid"]["stationaryBaffles"][0].as_object_mut().unwrap().remove("allowLateralBypass");
-        assert!(animate(&combined_program,&impermeable,&mut budget(),&c).unwrap_err().to_string()
-            .contains("only original stationary non-overtopping lateral baffles"));
-        let both=animate(&combined_program,&combined,&mut budget(),&c).unwrap();
-        let con=&both["conservation"];
-        let topology=&con["hydraulicTopology"];
-        let aperture=&topology["movingHullTransportApertures"];
-        let composed=size(&aperture["disjointStationaryBaffleFaceSubsteps"]).unwrap();
-        assert!(composed>0&&composed<=size(&aperture["clippedFaceSubsteps"]).unwrap());
-        assert_eq!(topology["stationaryLateralBypass"]["verifiedFaceSubsteps"],con["verifiedSubsteps"]);
-        assert!(real(&topology["stationaryLateralBypass"]["absoluteSharedTransferCubicMetres"][1][0]).unwrap()>0.);
-        assert_eq!(con["independentMomentum"]["observedSubsteps"],con["verifiedSubsteps"]);
-        assert_eq!(con["immersedPlanarSolidExchange"]["spatialRigidResponse"]["freeSurface"]["schema"],
-            "asterion.native-spatial-rigid-free-surface/1");
-        let first=stage(&combined_program,&json!({"source":combined,"frontier":null}),&mut budget(),&c).unwrap();
-        let last=stage(&combined_program,&json!({"source":combined,"frontier":first["frontier"]}),&mut budget(),&c).unwrap();
-        assert_eq!(last["frame"],both["frames"][1]);
-        assert_eq!(last["conservation"]["frames"],con["frames"]);
-        assert_eq!(last["conservation"]["hydraulicTopology"]["movingHullTransportApertures"]["disjointStationaryBaffleFaceSubsteps"],
-            aperture["disjointStationaryBaffleFaceSubsteps"]);
-        let mut false_combined=first["frontier"].clone();
-        let retained=&mut false_combined["conservation"]["hydraulicTopology"]["movingHullTransportApertures"];
-        retained["disjointStationaryBaffleFaceSubsteps"]=json!(size(&retained["clippedFaceSubsteps"]).unwrap()+1);
-        assert!(stage(&combined_program,&json!({"source":combined,"frontier":false_combined}),&mut budget(),&c).is_err());
-        let mut intersecting=geometric_float.clone();
-        install_baffle(&mut intersecting,[0.4375,0.5]);
-        let error=animate(&combined_program,&intersecting,&mut budget(),&c).unwrap_err();
-        assert!(error.to_string().contains("stationary baffle strip or separation is unproved"),"{error}");
-
         // Independent finite water-cell motion plus rotating rigid
         // support exchanges actual horizontal discharges and torque.
         // No external momentum surrogate or per-cell guessed lever.
