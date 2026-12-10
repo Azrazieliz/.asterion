@@ -523,9 +523,15 @@ fn component_materials(result:&mut Value,catalog:&[Value],b:&mut Budget,c:&Atomi
             if names.insert(name,index).is_some(){return Err("E_CONFLICT: repeated shared native material identity".into());}
         }
     }
+    // A flat native element may have a separate inline material in addition
+    // to its indexed catalogue. The ordinary Character scene consumer
+    // appends that exact inline record at catalogue.len(), so the
+    // extraction must preserve this slot convention as well.
+    let inline=result["material"].is_object();
+    let inline_slot=catalog.len();
     let resolve=|v:&Value|->Result<usize>{if let Some(name)=v.as_str(){
         names.get(name).copied().ok_or_else(||"E_SCOPE: actual retained material identity".into())
-    }else{index(v,catalog.len())}};
+    }else{index(v,catalog.len().checked_add(usize::from(inline)).ok_or("E_LIMIT: exact local material slots")?)}};
     let validate=|row:&Value|->Result<()>{
         for pointer in ["/gltf","/gltf/pbrMetallicRoughness","/source"]{
             if row.pointer(pointer).is_some_and(|v|!v.is_object()){return Err("E_TYPE: actual independent source material record".into());}
@@ -544,10 +550,17 @@ fn component_materials(result:&mut Value,catalog:&[Value],b:&mut Budget,c:&Atomi
     if let Some(assignments)=result.get("faceMaterials"){
         for assignment in rows(assignments)?{b.charge(4,c)?;faces.push(resolve(assignment)?);}
     }
-    let sources=faces.iter().copied().chain(default).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+    let sources=faces.iter().copied().chain(default).filter(|i|*i<catalog.len()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     let map=sources.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
-    if result.get("faceMaterials").is_some(){result["faceMaterials"]=json!(faces.iter().map(|i|map[i]).collect::<Vec<_>>());}
-    if let Some(id)=default{result["material"]=json!(map[&id]);}
+    let remap=|id:usize|->Result<usize>{
+        if inline&&id==inline_slot{Ok(sources.len())}
+        else{map.get(&id).copied().ok_or_else(||"E_INVARIANT: actual selected material slot".into())}
+    };
+    if result.get("faceMaterials").is_some(){result["faceMaterials"]=json!(faces.iter().map(|&i|remap(i)).collect::<Result<Vec<_>>>()?);}
+    if let Some(id)=default{result["material"]=json!(remap(id)?);}
+    // The full original catalogue must not escape through a flat native
+    // mesh. Keep only actual default/selected-face material references.
+    result.as_object_mut().ok_or("E_INVARIANT: isolated native material object")?.remove("materials");
     if !sources.is_empty(){
         let mut selected=Vec::new();for &i in &sources{
             let row=&catalog[i];b.charge(crate::native_program::value_bytes(row,b.max_bytes,0)?,c)?;
@@ -638,10 +651,23 @@ pub(crate) fn isolate(native:&Value,owner:&Value,b:&mut Budget,c:&AtomicBool)->R
     let baseline=b.live_bytes;let size=crate::native_program::value_bytes(native,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(size.checked_mul(8).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: actual independent extraction workspace")?)?;
     let result=(||->Result<Value>{let(mut result,mut witness)=if native.get("components").is_some(){selected_component(native,owner,b,c)?}
-        else if native.get("vertices").is_some(){mesh(native,owner,b,c)?}else if native.get("paths").is_some()||native.get("layers").is_some(){drawing(native,owner,b,c)?}
+        else if native.get("vertices").is_some(){
+            let(mut output,mut proof)=mesh(native,owner,b,c)?;
+            if let Some(catalog)=native.get("materials"){
+                proof["sourceMaterials"]=json!(component_materials(&mut output,rows(catalog)?,b,c)?);
+            }
+            (output,proof)
+        }else if native.get("paths").is_some()||native.get("layers").is_some(){drawing(native,owner,b,c)?}
         else if native.get("pixels").is_some(){raster(native,owner,b,c)?}else{return Err("E_UNIDENTIFIED: actual decoded independent native primitives are absent".into());};
         let retained=&native["isolation"];
         if retained["schema"]=="asterion.element-isolation/1"&&retained["owner"]==owner{
+            if let Some(prior)=retained.get("upstreamMaterialSource").filter(|v|v.is_object()){
+                witness["upstreamMaterialSource"]=prior.clone();
+            }else if retained.get("sourceMaterials").is_some()&&retained.get("sourceComponent").is_none(){
+                // Prior ordinals are history, not new observation. The
+                // current extraction still recomputes its own local map.
+                witness["upstreamMaterialSource"]=attributes(retained,&["sourceMaterials","sourceFaces","sourceVertices"]);
+            }
             if let Some(prior)=retained.get("upstreamComponentSource").filter(|v|v.is_object()){
                 witness["upstreamComponentSource"]=prior.clone();
             }else if retained.get("sourceComponent").is_some(){
@@ -705,6 +731,43 @@ mod independent_skin_extraction_tests{
         }
         asset["inverse_bind_matrices"][2].as_array_mut().unwrap().pop();
         assert!(isolate(&asset,&json!("garment"),&mut b,&cancel).is_err());
+    }
+
+    #[test]
+    fn flat_independent_equipment_rebinds_only_owned_material_slots_and_inline_fallback(){
+        let c=AtomicBool::new(false);
+        let budget=||Budget::new(1<<24,1<<22);
+        let original=json!({"vertices":[[0,0,0],[1,0,0],[0,1,0],[3,0,0],[4,0,0],[3,1,0],[4,1,0]],
+            "triangles":[[0,1,2],[3,4,5],[4,6,5]],"faceOwnership":[["body"],["coat"],["coat"]],
+            "uv":[[0,0],[1,0],[0,1],[0,0],[1,0],[0,1],[1,1]],
+            "materials":[{"id":"private-body","gltf":{"normalTexture":{"index":2}}},
+                {"id":"outer","base_color":[0,1,0,1]},{"id":"unreferenced"}],
+            "material":{"id":"inline-trim","base_color":[0,0,1,1]},
+            "faceMaterials":[0,1,3]});
+        let answer=isolate(&original,&json!("coat"),&mut budget(),&c).unwrap();
+        assert_eq!(answer["isolation"]["sourceMaterials"],json!([1]));
+        assert_eq!(answer["isolation"]["sourceFaces"],json!([1,2]));
+        assert_eq!(answer["materials"],json!([&original["materials"][1]]));
+        assert_eq!(answer["material"],original["material"]);
+        assert_eq!(answer["faceMaterials"],json!([0,1]));
+        assert_eq!(answer["uv"],json!([[0,0],[1,0],[0,1],[1,1]]));
+        let reopened=isolate(&answer,&json!("coat"),&mut budget(),&c).unwrap();
+        for field in ["material","materials","faceMaterials","vertices","triangles","uv","faceOwnership"]{
+            assert_eq!(reopened[field],answer[field],"{field}");
+        }
+        assert_eq!(reopened["isolation"]["upstreamMaterialSource"]["sourceMaterials"],json!([1]));
+        let mut bad=original.clone();
+        bad["faceMaterials"][1]=json!(4);
+        assert!(isolate(&bad,&json!("coat"),&mut budget(),&c).is_err());
+        bad=original.clone();bad["faceMaterials"][1]=json!(0);
+        // A selected original map with an unresolved scene texture is
+        // rejected; the same unrelated body record never enters the coat.
+        assert!(isolate(&bad,&json!("coat"),&mut budget(),&c).is_err());
+        let mut named=original.clone();named["material"]=json!("outer");named["faceMaterials"][2]=json!(1);
+        let named=isolate(&named,&json!("coat"),&mut budget(),&c).unwrap();
+        assert_eq!(named["material"],0);
+        assert_eq!(named["faceMaterials"],json!([0,0]));
+        assert_eq!(named["materials"],answer["materials"]);
     }
 
     #[test]
