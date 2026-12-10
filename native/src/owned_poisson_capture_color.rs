@@ -619,6 +619,13 @@ pub(crate) fn verify_reopened(asset:&Value,decoded:&Value,b:&mut Budget,c:&Atomi
             {"pixel":5,"localCalibrationStencilPixels":stencil}]});
         let mut policy=crate::owned_poisson::tests::policy();
         policy["maximumClosedHeldoutFirstHitSigma"]=json!(2.);
+        // Optical first-hit admission requires an explicit original partition
+        // and a nonzero held-out sample obligation. This focused stencil test
+        // uses the fit capture only; it is not a complete reconstruction.
+        assert!(Policy::read(&policy).is_err());
+        policy["requireExplicitDepthPartition"]=json!(true);
+        assert!(Policy::read(&policy).is_err());
+        policy["minimumHeldoutSamples"]=json!(1);
         let p=Policy::read(&policy)?;
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
         let faces=[SceneFace{owner:0,local:[0,1,2],points:[[-1.,-1.,1.],[-1.,9.,1.],[9.,-1.,1.]],normals:None}];

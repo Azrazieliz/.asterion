@@ -14,7 +14,8 @@ def _inside(value,limits):
 
 def observe_wet_trajectory(construction,policy,budget):
     """Recompute every fixed wet footprint and boundary on the actual source clock."""
-    from .wp04_wet_footprint_geometry import reconstruct, observe_phase
+    from .wp04_wet_footprint_geometry import (reconstruct, observe_phase, bind_open_liquid_source,
+                                               verify_fixed_liquid_bed)
     required={"maximumCells","maximumFaces","maximumKeys","maximumVolumeDriftCubicMetres","maximumDyeDriftCubicMetres",
               "maximumCoordinateErrorMetres"}
     if (not isinstance(policy,dict) or set(policy)!=required or any(type(policy[k]) is not int or not 0<policy[k]<=2**31
@@ -75,6 +76,7 @@ def observe_wet_trajectory(construction,policy,budget):
     with reserved(budget,cells*32768+len(geometry["vertices"])*4096+len(bindings)*128+(len(keys)+1)*4096):
         layout=reconstruct(config,geometry,bindings,plan["initialCoordinates"],topology,rows,columns,
                            min(extent,registration),dx,native_dz,budget,_number,fail)
+        fixed_bed=bind_open_liquid_source(config,fluid,topology["sourceCellBedLevelsMetres"],budget,_number,fail)
         observed=[]
         base=None
         worst=[Fraction(0),Fraction(0)]
@@ -84,6 +86,7 @@ def observe_wet_trajectory(construction,policy,budget):
             values=fluid["initialState"] if row is None else row["state"]
             beds=fluid.get("initialActualBedLevelsMetres",fluid["actualCellBedLevelsMetres"]) if row is None else row.get(
                 "actualBedLevelsMetres",fluid["actualCellBedLevelsMetres"])
+            verify_fixed_liquid_bed(fixed_bed,beds,budget,_number,fail)
             targets=fluid["initialTargets"] if row is None else row["targets"]
             world=pose["coordinates"]
             if (len(world)!=len(bindings) or rational(key["time"])!=when or row is not None and rational(row["time"])!=when
