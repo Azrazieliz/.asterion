@@ -658,7 +658,7 @@ impl NativeView{
     }
     pub fn value(&self)->Value{json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,
         "mode":match self.mode{NativeMode::Surface=>"surface",NativeMode::Topology=>"topology",NativeMode::Uv=>"uv",NativeMode::CrossSection=>"cross-section"},
-        "uvSet":self.uv_set,"sectionAxis":["x","y","z"][self.section_axis],"sectionPosition":self.section_position,
+        "uvSet":self.uv_set,"sectionAxis":(["x","y","z"][self.section_axis]),"sectionPosition":self.section_position,
         "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
         "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation,
         "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":self.lighting.value(),"background":self.background})}

@@ -252,7 +252,7 @@ mod future_native_skin_regressions{
         let m=mesh(&json!({"vertices":[[-1.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"triangles":[[0,1,2]]}),&p,&mut b,&c)?;
         let request=json!({"support":[[0],[1],[0,1]],"seeds":[{"vertex":0,"joints":[0],"weights":[1.]},{"vertex":1,"joints":[1],"weights":[1.]}]});
         let(actual,witness)=weights(&m,&request,2,&p,&mut b,&c)?;
-        assert_eq!(actual[0],vec![1.,0.]);assert_eq!(actual[1],vec![0.,1.]);assert!((actual[2][0]-.5).abs()<1e-12);assert!((actual[2][1]-.5).abs()<1e-12);
+        assert_eq!(actual[0],vec![1.,0.]);assert_eq!(actual[1],vec![0.,1.]);assert!((actual[2][0]-0.5).abs()<1e-12);assert!((actual[2][1]-0.5).abs()<1e-12);
         assert!(witness["projectedKktResidual"].as_f64().unwrap()<=p.solver_tolerance);assert_eq!(witness["heldoutPosesUsedForFitting"],false);Ok(())
     }
     #[test]

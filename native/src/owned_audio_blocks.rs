@@ -201,7 +201,7 @@ fn flac(program:&Value,source:&Blocks,gain:f64,depth:usize,b:&mut Budget,c:&Atom
     }
     #[test]fn complete_wave_export_contains_every_actual_block_sample()->Result<()>{
         let signal=json!({"schema":"asterion.audio-blocks/1","sampleRate":48000,"channels":1,"samples":4,"gain":0.5,
-            "blocks":[block(&[.25,-.5],0)?,block(&[1.,-.75],2)?]});
+            "blocks":[block(&[0.25,-0.5],0)?,block(&[1.,-0.75],2)?]});
         let bytes=encode(&json!({"format":"wav","sampleRate":48000,"bitDepth":24,"maximumBlocks":8,"maximumSamples":32}),&signal,&mut budget(),&AtomicBool::new(false))?;
         let mut reader=hound::WavReader::new(Cursor::new(bytes))?;assert_eq!(reader.duration(),4);
         let values=reader.samples::<i32>().collect::<std::result::Result<Vec<_>,_>>()?;
