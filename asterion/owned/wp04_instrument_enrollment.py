@@ -222,3 +222,13 @@ def verify_wp04_request_enrollment(request,frozen,instruments):
                 or proof.binding()!=expected or proof.metric!=metric or
                 live.owner!=proof.namespace or live.revision!=proof.revision or live.offer.mechanism!=proof.mechanism):
             _fail("live instrument differs from the operative definition independently verified at enrollment")
+
+
+def verify_wp04_runtime_independence(frozen, files):
+    """Recheck the actual opened files; the enrollment pin list is not authority."""
+    for role, file in files.items():
+        for binding in frozen["instruments"].values():
+            if file.namespace==binding["owner"] or file.revision==binding["revision"]:
+                raise OwnedFault("circular_evaluation",
+                    "Actual WP04 trial file overlaps the independently signed evaluator authority",
+                    role=role,instrument=binding["identity"])

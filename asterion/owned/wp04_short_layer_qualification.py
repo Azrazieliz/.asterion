@@ -192,7 +192,12 @@ def observe(native,records,b,budget):
             or before[role]["materialized"] is not True or any(before[role][k]!=pin[k] for k in PINS) for role,pin in sources.items())):
         fail("the actual native owner, original plate, Motion and held-out authority must stay unchanged")
     steps=native["steps"];invoke=steps["produce"];envelope=invoke["result"];actual=envelope["result"]
-    if not invoke["observation"].get("actualNativeDispatch") or any(envelope.get(k)!=sources["animation"][k] for k in ("namespace","revision")):
+    dispatch=invoke["observation"];producer=sources["animation"]
+    if (dispatch.get("actualNativeDispatch") is not True or dispatch.get("expectedFailureObserved") is True
+            or dispatch.get("nativeRequestMethod")!="nativeInvoke" or dispatch.get("operation")!="nativeInvoke"
+            or dispatch.get("nativeOperation")!=b["operation"]
+            or (dispatch.get("sourceNamespace"),dispatch.get("sourceRevision"))!=(producer["namespace"],producer["revision"])
+            or any(envelope.get(k)!=producer[k] for k in ("namespace","revision"))):
         fail("independent scene must come from the actual ordinary native E04 dispatch")
     if not any(row.get("operation")=="motion.sample-fields" and row.get("namespace")==sources["motion"]["namespace"]
             and row.get("revision")==sources["motion"]["revision"] for row in envelope.get("dependencies",())):

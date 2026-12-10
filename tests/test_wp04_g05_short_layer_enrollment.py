@@ -69,6 +69,11 @@ def test_future_actual_short_signed_layer_reveals_from_untouched_originals_and_p
                     result=instruments[assignment["identity"]].measure(scoped,None,observed,budget)
                     assert result["verdict"]=="true" and result["receipt"]
 
+                forged=deepcopy(executed.native_state)
+                forged["steps"]["produce"]["observation"]["nativeOperation"]="produce/not-the-selected-operation"
+                with pytest.raises(OwnedFault,match="actual ordinary native E04 dispatch"):
+                    observe(forged,decoded.records,binding,budget)
+
                 forged=deepcopy(decoded.records[LIVE])
                 forged["decoded"]["frames"][0]["shortLayerObservation"]["protected"]="0"*64
                 with pytest.raises(OwnedFault,match="altered protected original paint"):

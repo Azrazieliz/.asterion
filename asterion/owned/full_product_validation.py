@@ -221,6 +221,9 @@ class FullProductValidation:
                                     session.close()
                                 fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
                             lifetime.enter_context(session)
+                            if request.get("wp04Qualification") is not None:
+                                from .wp04_instrument_enrollment import verify_wp04_runtime_independence
+                                verify_wp04_runtime_independence(frozen,session.files)
                             if side=="candidate" and wp04_occluded_character is not None:
                                 from .wp04_g06_occluded_character_qualification import validate_host as validate_occluded_host
                                 validate_occluded_host(session,wp04_occluded_character)

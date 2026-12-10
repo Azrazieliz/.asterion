@@ -437,6 +437,13 @@ class NativeExperimentSession:
                 "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
                 "workAccounting": accounting, "outputAccounting": output_accounting,
                 "replyBytes": reply_bytes, "chargedOutputBytes": output}
+            if method == "nativeInvoke":
+                # Positive proof belongs to the actual host dispatch, not to
+                # the producer result. Expected-error evidence is recorded by
+                # the separate exception path and cannot impersonate success.
+                observation.update(actualNativeDispatch=True, nativeRequestMethod=method,
+                    nativeOperation=request.get("operation"), sourceNamespace=self.files[role].namespace,
+                    sourceRevision=self.revisions[role])
             if binding is not None:
                 observation["hostBinding"] = binding
                 observation["nativeOperation"] = request.get("operation")

@@ -6,6 +6,7 @@ import pytest
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.wp04_instrument_enrollment import (
     VerifiedDefinition, add_wp04_evaluators, seal_verified_wp04_request, verify_wp04_request_enrollment,
+    verify_wp04_runtime_independence,
 )
 
 
@@ -48,6 +49,16 @@ def test_nominal_name_and_signer_do_not_stand_in_for_reopened_owned_operating_de
     with pytest.raises(OwnedFault,match="live instrument differs"):
         verify_wp04_request_enrollment({"wp04VerifiedInstrumentBindings":{name:fake.wp04_verified_definition.binding()}},
                                        {"instruments":{name:{"identity":name}}},{name:fake})
+
+
+def test_actual_session_owner_or_revision_cannot_reuse_the_enrolled_evaluator():
+    frozen={"instruments":{"playback":{"identity":"G06/E04/playback","owner":"independent","revision":"a"*64}}}
+    legitimate=SimpleNamespace(namespace="candidate",revision="b"*64)
+    verify_wp04_runtime_independence(frozen,{"animation":legitimate})
+    for source in (SimpleNamespace(namespace="candidate",revision="a"*64),
+                   SimpleNamespace(namespace="independent",revision="c"*64)):
+        with pytest.raises(OwnedFault,match="overlaps the independently signed evaluator"):
+            verify_wp04_runtime_independence(frozen,{"animation":legitimate,"supplied-original":source})
 
 
 def test_actual_signed_same_metric_decoy_cannot_replace_the_authored_native_predicate():
