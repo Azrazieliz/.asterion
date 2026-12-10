@@ -89,7 +89,7 @@ def _runs(rows,pixels,budget=None):
 
 
 def _plan(binding):
-    if not isinstance(binding,dict) or set(binding)-{"candidateReplay"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
+    if not isinstance(binding,dict) or set(binding)-{"candidateReplay","swappedCrops"}!={"actionObject","producer","taxonomy","characters","source","seed","limits"}:
         fail("D14 needs the exact ordinary production action, pinned K07/K01 clips and independently frozen original")
     prod=binding["producer"]
     if (not isinstance(prod,dict) or set(prod)!={"namespace","revision"} or not _owner(prod["namespace"])
@@ -133,7 +133,7 @@ def _truth(annotation,budget=None):
     return n
 
 
-def _structure(binding):
+def _single_structure(binding):
     producer,source,taxonomy,characters=_plan(binding)
     original=step(ORIGINAL,"identification","nativeImport",hostBinding="original",mime="image/png",
         filename=source["filename"],expectedBytes=source["size"],maximumBytes=source["maximumBytes"],
@@ -153,12 +153,28 @@ def _structure(binding):
     return {"experiments":{"candidate":experiment},"outputObservations":{"candidate":readers}}
 
 
+def _structure(binding):
+    request=_single_structure(binding)
+    if "swappedCrops" not in binding:
+        return request
+    from .d14_swapped_crops import swap_binding
+
+    if "candidateReplay" in binding:
+        fail("D14 swapped-crop attribution has a separate paired evidence allocation")
+    variant=_single_structure(swap_binding(binding))
+    return {key:{"baseline":request[key]["candidate"],"candidate":variant[key]["candidate"]} for key in request}
+
+
 def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum_elements):
     request=_structure(binding)
     _truth(annotation)
     request[KEY]=deepcopy(binding)
     root="/conventional/"+OUTPUT
     args={"export_policy":export_policy,"max_input_bytes":max_input_bytes,"maximum_elements":maximum_elements}
+    swap_checks_list=[]
+    if "swappedCrops" in binding:
+        from .d14_swapped_crops import swap_checks
+        swap_checks_list=swap_checks()
     instruments={
         "subject_masks":exact_measure("D14/actual_subject_masks","",[
             eq(root+"/subjectCount",2),eq(root+"/masksAreDistinct",True),
@@ -166,12 +182,14 @@ def d14_subject_trial(*,binding,annotation,export_policy,max_input_bytes,maximum
             {"actual":root+"/B/IoU","truth":"/D14/annotation/minimumIoU","relation":"greater-or-equal"}],**args),
         "false_attribution":exact_measure("D14/scene_only_prop","",[
             eq(root+"/scenePropSupport",True),eq(root+"/A/propPixels",0),eq(root+"/B/propPixels",0),
-            eq(root+"/A/subjectHornAccepted",False),eq(root+"/B/subjectHornAccepted",False)],**args),
+            eq(root+"/A/subjectHornAccepted",False),eq(root+"/B/subjectHornAccepted",False),*swap_checks_list],**args),
         "occlusion":exact_measure("D14/visibility_knownness","",[
             eq(root+"/A/hairAccepted",True),eq(root+"/A/eyeAccepted",True),
             eq(root+"/A/heightUnsupported",True),eq(root+"/B/eyeOccludedUnaccepted",True)],**args),
     }
     worked={"actual_subject_masks":"subject_masks"}
+    if swap_checks_list:
+        worked["swapped_crop_attribution"]="false_attribution"
     _candidate_evidence(binding,annotation)
     if "candidateReplay" in binding:
         from .d14_candidate_replay import candidate_instruments
@@ -204,8 +222,8 @@ def freeze_d14_subject_task(trial,**allocation):
     return freeze_shared_task(trial,profile="E08",gate="G10",**allocation)
 
 
-def d14_capabilities(trial,plan,task,*,original_path):
-    return task_capabilities(trial["request"]["experiments"]["candidate"],plan,task,"candidate",original_path=original_path)
+def d14_capabilities(trial,plan,task,*,original_path,side="candidate"):
+    return task_capabilities(trial["request"]["experiments"][side],plan,task,side,original_path=original_path)
 
 
 def verify_d14_request(request,frozen,truth,budget):
@@ -226,6 +244,11 @@ def verify_d14_request(request,frozen,truth,budget):
     if any(request.get(key)!=value for key,value in expected.items()):
         fail("D14 retained-source, native production or independent reader path differs from the frozen recipe")
     _truth(d14["annotation"],budget)
+    if ("swappedCrops" in declaration)!=(observed.get("swapped_crop_attribution")=="false_attribution"):
+        fail("D14 crop-swap verdict cannot substitute a single source or reordering of native output")
+    if "swappedCrops" in declaration:
+        from .d14_swapped_crops import reassign_annotation
+        reassign_annotation(declaration,d14["annotation"],budget)
     _candidate_evidence(declaration,d14["annotation"],budget)
     candidate_coverage={key:observed[key] for key in ("indexed_candidate_sets","canonical_order") if key in observed}
     expected_coverage={"indexed_candidate_sets":"indexed_exhaustive_equivalence","canonical_order":"canonical_order"} if "candidateReplay" in declaration else {}
@@ -287,8 +310,15 @@ def _term(row,term):
     return row.get("status")=="accepted" and term in row.get("values",())
 
 
-def observe_d14(native,records,enrollment,budget):
+def observe_d14(native,records,enrollment,budget,*,side="candidate"):
     binding,annotation=enrollment["binding"],enrollment["annotation"]
+    paired="swappedCrops" in binding
+    if paired and side=="candidate":
+        from .d14_swapped_crops import reassign_annotation,swap_binding
+        annotation=reassign_annotation(binding,annotation,budget)
+        binding=swap_binding(binding)
+    elif side!="candidate" and not (paired and side=="baseline"):
+        fail("D14 could not observe an unallocated second source")
     producer,source,taxonomy,_=_plan(binding)
     n=_truth(annotation,budget)
     original=records.get(ORIGINAL,{})
@@ -362,6 +392,10 @@ def observe_d14(native,records,enrollment,budget):
             "heightUnsupported":height.get("applicability")=="applicable" and height.get("status")=="deferred-review",
             "eyeOccludedUnaccepted":eye.get("visibility") in {"occluded","not-visible"}
                 and eye.get("status")!="accepted"}
+    if paired:
+        from .d14_swapped_crops import trace_scope,scene_scope
+        result["swapTrace"]={"original":source["sha256"],"scene":scene_scope(output,budget),
+            **{label:trace_scope(output,members[index],label,native,budget) for label,(index,_) in matched.items()}}
     if "candidateReplay" in binding:
         from .d14_candidate_replay import observe_candidates
         result["candidateReplay"]=observe_candidates(native,records,binding,annotation,output,members,matched,budget)

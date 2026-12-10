@@ -129,3 +129,32 @@ def test_open_set_scope_distinguishes_explicit_unknown_from_an_unavailable_catal
     adequate=open_set_result(True,knownness,False,False,0,{"revision":"2"*64})
     assert adequate["state"]=="supported-outside-perceptual-domain"
     assert adequate["identity"] is None
+
+
+def test_d14_crop_swap_uses_two_real_native_imports_and_a_separate_exact_pixel_permutation():
+    from asterion.owned.d14_swapped_crops import SWAP, prove_pixels, reassign_annotation
+
+    binding,annotation=fixture()
+    binding[SWAP]={"afterSource":{**binding["source"],"filename":"unexecuted-swapped.png","sha256":"9"*64},
+                   "rectangles":[[0,0,2,1],[2,0,2,1]]}
+    annotation["supports"]={"A":[[0,2]],"B":[[2,2]],"scene":[[6,1]]}
+    trial=d14_subject_trial(binding=binding,annotation=annotation,export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+    requests=trial["request"]["experiments"]
+    assert set(requests)=={"candidate","baseline"}
+    assert requests["baseline"]["steps"][0]["request"]["expectedSha256"]==binding["source"]["sha256"]
+    assert requests["candidate"]["steps"][0]["request"]["expectedSha256"]==binding[SWAP]["afterSource"]["sha256"]
+    assert requests["baseline"]["steps"][1:]==requests["candidate"]["steps"][1:]
+    assert trial["workedObservations"]["swapped_crop_attribution"]=="false_attribution"
+    budget=Budget(1<<20,10000,1<<20)
+    expected=reassign_annotation(binding,annotation,budget)
+    assert expected["supports"]=={"A":[[2,2]],"B":[[0,2]],"scene":[[6,1]]}
+    before=b"".join(bytes((sample,0,0,255)) for sample in range(8))
+    after=before[8:16]+before[:8]+before[16:]
+    assert prove_pixels(before,after,4,2,binding[SWAP]["rectangles"],budget)=={
+        "movedPixels":4,"unchangedPixels":4,"exactExchange":True}
+    with pytest.raises(OwnedFault,match="outside"):
+        prove_pixels(before,after[:-1]+bytes([0]),4,2,binding[SWAP]["rectangles"],budget)
+    bad=deepcopy(annotation)
+    bad["supports"]["scene"]=[[0,1]]
+    with pytest.raises(OwnedFault,match="outside both"):
+        reassign_annotation(binding,bad,budget)

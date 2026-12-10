@@ -620,11 +620,11 @@ class FullProductValidation:
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[measured_reuse_output]=witness
-                            if side=="candidate" and d14_attribution is not None:
+                            if d14_attribution is not None and (side=="candidate" or "swappedCrops" in d14_attribution["binding"]):
                                 from .d14_identification_trials import OUTPUT as D14_OUTPUT,observe_d14
                                 if D14_OUTPUT in decoded.records:
                                     fail("invalid_observation","E08 results cannot impersonate the independently measured D14 attribution")
-                                witness=observe_d14(result.native_state,decoded.records,d14_attribution,budget)
+                                witness=observe_d14(result.native_state,decoded.records,d14_attribution,budget,side=side)
                                 owner=lifetime.enter_context(MemoryOwner(budget))
                                 owner.claim(witness)
                                 decoded.records[D14_OUTPUT]=witness
@@ -668,6 +668,16 @@ class FullProductValidation:
                                 retained.claim(state)
                                 save_evaluation_record(self.journal, state, budget)
                         measurement_task,measured_product=task,outputs["candidate"]
+                        if d14_attribution is not None and "swappedCrops" in d14_attribution["binding"]:
+                            from .d14_swapped_crops import OUTPUT as D14_SWAP_OUTPUT,observe_swap
+                            if D14_SWAP_OUTPUT in measured_product.conventional or "baseline" not in outputs:
+                                fail("invalid_observation","D14 swap must compare two actual independent native executions")
+                            witness=observe_swap(outputs["baseline"],measured_product,d14_attribution,budget)
+                            owner=lifetime.enter_context(MemoryOwner(budget))
+                            observed={**measured_product.conventional,D14_SWAP_OUTPUT:witness}
+                            owner.claim(observed)
+                            measured_product=ObservedProduct(measured_product.profile,measured_product.native_state,measured_product.outputs,
+                                measured_product.receipts,observed,measured_product.independentVisual)
                         if request.get("wp04Qualification") is not None:
                             from .wp04_g02_geometry_qualification import SCHEMA as G02_BODY,g02_geometry_measurement_input
                             from .wp04_g06_occluded_character_qualification import SCHEMA as G06_OCCLUSION,measurement_input as occlusion_measurement_input
