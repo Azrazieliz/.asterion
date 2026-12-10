@@ -250,15 +250,17 @@ def artwork_functions(namespace, plan, entries):
         ],R(source=R(pixels=G(V("source"),"/pixels"),
             locality=R(editable=G(V("source"),"/locality/editable")),sourceSha256=G(V("source"),"/sourceSha256"),
             originalLayerAuthority=G(V("artwork"),"/sourceLayerObservation/mediaSha256",C(None)),
+            preferLocalChartMaterial=G(V("source"),"/preferLocalChartMaterial",C(False)),
             reappearanceProbes=G(V("source"),"/reappearanceProbes",C([]))),
             completion=V("completion"),originalCells=V("originCells"),frames=V("posedCells"),origin=V("origin"),emitMedia=V("emitMedia"))))
         define("raster-native-call",raster_params,G(native_invocation(namespace,entries["artwork_raster"],
             call("raster-input",*(V(name) for name in raster_params))),"/result"))
         if "artwork_material_demand" in entries and plan.get("short_planar_layer_completion") is not None:
             define("material-reveal-demand",["artwork","sampled","solved","source"],
-                G(native_invocation(namespace,entries["artwork_material_demand"],call("raster-input",
+                Merge(G(native_invocation(namespace,entries["artwork_material_demand"],call("raster-input",
                     V("artwork"),V("sampled"),V("solved"),V("source"),C(None),C(0),
-                    Z("add",G(V("sampled"),"/frameCount"),C(1)),C(False))),"/result"))
+                    Z("add",G(V("sampled"),"/frameCount"),C(1)),C(False))),"/result"),
+                    R(preferLocalChartMaterial=G(V("source"),"/preferLocalChartMaterial",C(False)))))
         if plan.get("windowed_rest_material_demand") and "artwork_material_demand_window" in entries:
             define("material-reveal-window",["artwork","sampled","solved","source","origin","count"],
                 G(native_invocation(namespace,entries["artwork_material_demand_window"],call("raster-input",

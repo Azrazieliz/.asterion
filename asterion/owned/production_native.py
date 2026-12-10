@@ -505,6 +505,10 @@ def visual_program(profile, namespace, plan, operations):
             compare("ne",var("original_recomposition"),const(None)) if profile=="E04" else const(False)),
             var("media"),call("visual.preserve",var("media"),presentation_source))),
         *([("short_prior_material",get(var("prior_animation"),"/learnedLayerCompletionSource",None)),
+           ("artwork_source",branch(compare("eq",var("artwork_motion"),const(None)),var("artwork_source"),
+                merge(var("artwork_source"),record(preferLocalChartMaterial=branch(
+                    compare("eq",var("time_edit"),const(None)),const(True),
+                    get(var("short_prior_material"),"/demandObservation/preferLocalChartMaterial",False)))))),
            ("short_material",branch(and_(compare("ne",var("artwork_motion"),const(None)),
                 compare("eq",var("original_recomposition"),const(None)),
                 or_(compare("eq",var("time_edit"),const(None)),compare("ne",var("short_prior_material"),const(None)))),

@@ -374,11 +374,12 @@ struct Completion<'a>{
     rest_anchor:bool,
     temporal_material:bool,
     sparse_layer_demand:bool,
+    prefer_local_chart:bool,
     demand:Option<LayerDemand>,
 }
 impl<'a> Completion<'a>{
     fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,complete_original:bool,rest_anchor:bool,temporal_material:bool,
-        b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        prefer_local_chart:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let scene=if value["authority"]=="complete-original-material-no-completion"{
             if !complete_original||value["shape"]!=json!(shape)||!value["values"].is_null()||!value["layerBank"].is_null(){
                 return Err("E_BINDING: absent generated completion needs exact independently observed source-layer coverage".into());
@@ -420,7 +421,7 @@ impl<'a> Completion<'a>{
             return Err("E_BINDING: sparse source-ray demand requires its admitted stable rest material model".into());
         }
         let rest_anchor=rest_anchor&&!layers.is_empty();
-        Ok(Self{scene,layers,rest_anchor,temporal_material,sparse_layer_demand,demand:None})
+        Ok(Self{scene,layers,rest_anchor,temporal_material,sparse_layer_demand,prefer_local_chart,demand:None})
     }
     fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{
         if let Some(demand)=&self.demand{demand.canvas.set(true);return Ok([-1.;4]);}
@@ -1005,8 +1006,9 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
 fn unresolved_material(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,cell:&Cell<'_>,
     p:Point,frame:usize,xy:[usize;2],model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)
     ->Result<(Pixel,bool,u8)>{
-    // Do not replace an explicitly enrolled independent learned bank.
-    if completion.layers.is_empty()&&!completion.sparse_layer_demand{
+    // New sparse tasks authorize a bounded original-chart hypothesis before
+    // requesting a learned material. Old tasks retain their original ordering.
+    if completion.prefer_local_chart||completion.layers.is_empty()&&!completion.sparse_layer_demand{
         if let Some(model)=model{
             if let Some((candidate,method))=local_material_source(original,source,Some(cell),p,model,b,c)?{
                 return Ok((candidate,false,method));
@@ -1018,7 +1020,7 @@ fn unresolved_material(source:&Media<'_>,completion:&Completion<'_>,original:&Fi
 
 fn unresolved_canvas(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,
     frame:usize,xy:[usize;2],model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<(Pixel,u8)>{
-    if completion.layers.is_empty()&&!completion.sparse_layer_demand{
+    if completion.prefer_local_chart||completion.layers.is_empty()&&!completion.sparse_layer_demand{
         if let Some(model)=model{
             if let Some((candidate,method))=local_material_source(original,source,None,xy.map(|v|v as f64),model,b,c)?{
                 return Ok((candidate,method));
@@ -1243,7 +1245,7 @@ pub(crate) fn prepare_chart_candidates(program:&Value,input:&Value,b:&mut Budget
 }
 
 fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value],cap:usize,minimum:f64,
-    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    local_material:Option<LocalMaterial>,prefer_local_chart:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let maximum=qty(&program["maximumLearnedMaterialRegions"])?;
     let actual_window=qty(&program["maximumFrames"])?.checked_add(1).ok_or("E_LIMIT: reveal demand terminal sample")?;
     let origin=qty(&input["origin"])?;
@@ -1259,7 +1261,7 @@ fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value]
     // This demand roster survives per-frame scratch release.
     reserve(b,maximum,1024)?;
     let probe=Completion{scene:None,layers:BTreeMap::new(),rest_anchor:false,temporal_material:false,
-        sparse_layer_demand:true,demand:Some(LayerDemand{regions:RefCell::new(BTreeMap::new()),canvas:ValueCell::new(false),maximum_regions:maximum})};
+        sparse_layer_demand:true,prefer_local_chart,demand:Some(LayerDemand{regions:RefCell::new(BTreeMap::new()),canvas:ValueCell::new(false),maximum_regions:maximum})};
     for frame in frames{
         b.with_live_scope(|b|->Result<()>{
             let posing=Field::read(frame,width,height,cap,minimum,b,c)?;
@@ -1268,9 +1270,9 @@ fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value]
             for y in 0..height{for x in 0..width{
                 // Same actual original/posed ray traversal, source taps,
                 // known opacity and exact no-change rules as production.
-                // No local fill, learned sample or predictive RGB authorizes
-                // skipping the potentially visible lower original layer.
-                composite(source,&probe,&original,&posing,&planes,complete,0,x,y,None,b,c)?;
+                // Only an authorized source-chart continuation can establish
+                // alpha here. Learned paint stays unknown until real render.
+                composite(source,&probe,&original,&posing,&planes,complete,0,x,y,local_material,b,c)?;
             }}
             Ok(())
         })?;
@@ -1312,7 +1314,8 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
         }
     };
     let source=Media::read(&input["source"]["pixels"],[1,channels,1,height,width],true)?;
-    if demand{return material_demand(program,input,&source,frames,cap,minimum,b,c);}
+    let prefer_local_chart=input["source"]["preferLocalChartMaterial"]==true;
+    if demand{return material_demand(program,input,&source,frames,cap,minimum,local_material,prefer_local_chart,b,c);}
     let mut requested=BTreeMap::<usize,std::collections::BTreeSet<usize>>::new();
     if !input["source"]["reappearanceProbes"].is_null(){
         let probes=array(&input["source"]["reappearanceProbes"])?;
@@ -1352,7 +1355,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let temporal_material=program["learnedLayerTemporalMaterial"]==true;
     if temporal_material&&!rest_anchor{return Err("E_BINDING: temporal learned material requires its original rest chart".into());}
     let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,
-        original_coverage&&only_observed,rest_anchor,temporal_material,b,c)?;
+        original_coverage&&only_observed,rest_anchor,temporal_material,prefer_local_chart,b,c)?;
     let mut records=Vec::new();
     let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
@@ -1788,6 +1791,32 @@ mod future_indexed_artwork_raster_fixtures{
         assert_eq!(receipt["sourceChartNoncollinearHypothesisPixels"],1);
         assert_eq!(receipt["firstRevealedMaterial"]["sourceChartNoncollinearHypothesis"],true);
         assert_eq!(receipt["completionIsCanonicalObservation"],false);
+
+        // A new sparse completion with the same-chart priority must not
+        // allocate a learned region for paint its real renderer can recover.
+        let mut sparse=program.clone();
+        sparse["maximumLearnedMaterialRegions"]=json!(1);
+        sparse["learnedLayerCoordinateDomain"]=json!("original-rest-canvas");
+        let mut demand=sparse.clone();
+        demand["measureLayerDemand"]=json!(true);
+        let mut query=input.clone();
+        query["completion"]=Value::Null;query["emitMedia"]=json!(false);
+        query["frames"]=json!([input["frames"][0],input["frames"][0]]);
+        let mut check=Budget::new(1<<28,1<<28);
+        let legacy=render(&demand,&query,&mut check,&c).unwrap();
+        assert_eq!(legacy["layers"],json!([{"region":"native silk","layer":1}]));
+        query["source"]["preferLocalChartMaterial"]=json!(true);
+        let ordinary=render(&demand,&query,&mut check,&c).unwrap();
+        assert_eq!(ordinary["layers"],json!([]));
+        assert_eq!(ordinary["constructedMedia"],false);
+        let mut new_window=input.clone();
+        new_window["source"]["preferLocalChartMaterial"]=json!(true);
+        new_window["completion"]["ownedLayerDemand"]=json!(true);
+        let rendered=render(&sparse,&new_window,&mut check,&c).unwrap();
+        assert_eq!(rendered["media"],out["media"]);
+        assert_eq!(rendered["inspection"]["separatelyConditionedLayerCandidates"],0);
+        new_window["source"]["preferLocalChartMaterial"]=json!(false);
+        assert!(render(&sparse,&new_window,&mut check,&c).is_err());
         // A contradictory observed anchor cannot be ignored to find a
         // superficially coherent pair. The existing scene candidate remains
         // strictly inferred and never enters the material anchor fit.

@@ -129,7 +129,8 @@ def short_layer_functions(namespace, plan, entries):
                 Q("eq",Len(Filter(previous,Q("in",region,V("regionDigests")))),Len(previous)))),
             R(contract=V("contract"), layerSource=layer, bankDigest=V("digest"), canonicalObservation=C(False),
                 regionDigests=V("regionDigests"),requiredNativeLayers=V("observedDemand"),
-                demandObservation=R(checkedFrames=G(demand,"/checkedFrames"),unknownCanvas=G(demand,"/unknownCanvas"))),
+                demandObservation=R(checkedFrames=G(demand,"/checkedFrames"),unknownCanvas=G(demand,"/unknownCanvas"),
+                    preferLocalChartMaterial=G(demand,"/preferLocalChartMaterial",C(False)))),
             "short-correction-must-reproduce-actual-owned-rest-material-appearance")),
     ], R(bank=V("bank"), source=saved))}
     return functions
