@@ -209,7 +209,7 @@ def native_element_selectable(native, detached=False):
     return Both(world,no_unproved_skin,use_material)
 
 
-def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register,depth_policy,existing):
+def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register,depth_policy,existing,*,retain_candidate=False):
     """Compile acquisition from separately held equipped and controlled originals.
 
     Return each element's signed reusable native result, without requiring the
@@ -263,9 +263,21 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
         for original in equipped["originals"]:
             enroll(original,original["sha256"],original["evidenceRoot"],sha=original["sha256"])
         equipped_roster,_=creator_metric_roster(equipped)
+        original_handles={tuple(row[k] for k in ("namespace","revision","object")) for row in equipped["originals"]}
         for pin in equipped_roster:
-            if pin["sha256"] is None:
-                enroll(pin["handle"])
+            if tuple(pin["handle"][k] for k in ("namespace","revision","object")) in original_handles:
+                continue
+            roots=tuple(pin[k] for k in ("evidenceRoot","sha256") if pin.get(k) is not None)
+            enroll(pin["handle"],*roots,sha=pin.get("sha256"))
+        used_world=set()
+        for original in equipped["originals"]:
+            for root,anchor in original.get("frameRegistration",{}).get("worldCaptures",{}).items():
+                exact=(root,anchor["sourceMediaSha256"],*(anchor[k] for k in ("namespace","revision","object")))
+                if exact in used_world:
+                    continue
+                if root in occupied or anchor["sourceMediaSha256"] in occupied:
+                    fail("unscoped_creator_elements","Equipped calibration originals cannot be reused in another acquisition lane")
+                occupied.update((root,anchor["sourceMediaSha256"]));used_world.add(exact)
         for pair in pairs:
             enroll(pair["witness"],pair["evidenceRoot"])
             for key in ("bare","equipped"):
@@ -295,13 +307,17 @@ def acquire_measured_elements(raw,prepared,bare_key,authorized,occupied,register
         native=G(fitted,"/native")
         request=Merge(req,R(composeIndependentEquipment=C(True),membershipPairs=Call(names["hull.membership.all"],req),
             reuseDetachedEquipment=C(detached is not None),detachedEquipmentOriginal=Call(names["hull.membership.detached"],req) if detached else C(None)))
-        grants.append(L([("equippedCandidate",equipped_program["body"]),
-            ("measuredElement",{"op":"geometry.extract-character-metric-equipment","bare":V("metric"),
-                "equipped":V("equippedCandidate"),"request":request,"policy":C(p)})],
-            R(element=C(owner),role=C(row["role"]),native=native,source=C(fit_pair["witness"]),evidenceRoot=C(fit_pair["evidenceRoot"]),
+        if retain_candidate:
+            output=R(candidate=fitted,candidateDigest={"op":"digest","domain":"K01-retained-independent-element/v1","value":fitted},
+                empiricalAcceptance=C("pending"),canonicalMutation=C(False))
+        else:
+            output=R(element=C(owner),role=C(row["role"]),native=native,source=C(fit_pair["witness"]),evidenceRoot=C(fit_pair["evidenceRoot"]),
               sourceDigest={"op":"digest","domain":"K01-creator-controlled-element/v1","value":fitted},
               acquisition=Merge(fitted,R(native=C(None))),canonicalMutation=C(False),independent2DAcquired=C(False),
-              illustration=C(None),appliedToCharacterBody=C(False),e04Selectable=native_element_selectable(native,C(bool(detached))))))
+              illustration=C(None),appliedToCharacterBody=C(False),e04Selectable=native_element_selectable(native,C(bool(detached))))
+        grants.append(L([("equippedCandidate",equipped_program["body"]),
+            ("measuredElement",{"op":"geometry.extract-character-metric-equipment","bare":V("metric"),
+                "equipped":V("equippedCandidate"),"request":request,"policy":C(p)})],output))
     return grants,functions
 
 
@@ -432,16 +448,20 @@ def element_acquisition_function():
     owner=G(grant,"/owner")
     record=V("observed")
     native=V("native")
-    pick=G(record,"/nativeEquipment")
+    controlled=Q("eq",G(record,"/schema"),C("asterion.character-controlled-metric-element-acquisition/1"))
+    pick=T(controlled,G(record,"/native"),G(record,"/nativeEquipment"))
     geometry={"op":"geometry.isolate-element","native":pick,"owner":owner}
     detached=Q("eq",G(record,"/schema"),C("asterion.character-detached-element-reuse/1"))
-    admitted=T(detached,
-        Both(Q("eq",G(record,"/state"),C("independent-original-with-registered-worn-correspondence")),
+    admitted=T(controlled,Both(Q("eq",G(record,"/state"),C("independently-measured-character-element")),
+        Q("eq",G(record,"/elementIdentity"),owner),Q("eq",G(record,"/elementRole"),G(grant,"/role")),
+        Q("eq",G(record,"/exactNativeElementIsolationReopened"),C(True)),
+        Q("eq",G(record,"/wholeElementCoverageCertified"),C(False)),Q("eq",G(record,"/unobservedCapsAdded"),C(False))),
+        T(detached,Both(Q("eq",G(record,"/state"),C("independent-original-with-registered-worn-correspondence")),
             Q("eq",G(record,"/elementIdentity"),owner),Q("eq",G(record,"/originalNativeAttributesRetained"),C(True))),
         Both(Q("eq",G(record,"/schema"),C("asterion.character-independent-equipment-representation/1")),
             Q("eq",G(record,"/state"),C("independently-verified-observed-element-geometry")),
             Q("eq",G(record,"/existingEquipmentIdentity"),owner),Q("eq",G(record,"/exactNativeElementIsolationReopened"),C(True)),
-            Q("eq",G(record,"/unobservedCapsAdded"),C(False))))
+            Q("eq",G(record,"/unobservedCapsAdded"),C(False)))))
     return {"parameters":["grant","scope"],"body":L([
         ("page",_query_pinned_element(grant)),
         ("observed",_single_element_record(V("page"),"one-actual-independently-retained-element-extraction")),

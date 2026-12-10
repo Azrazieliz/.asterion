@@ -676,8 +676,8 @@ def prepare_metric_surface(source, identity, form, authorized):
                     or not isinstance(patch["fittingOriginalRoot"],str)
                     or ("boundaryLoops" in patch and (type(patch["boundaryLoops"]) is not int
                         or not 0<patch["boundaryLoops"]<=p["maximumFaces"]))
-                    or any(spec.get(field) is not None for field in ("hiddenCompletions","measuredIndependentElements"))):
-                fail(fault,"An observed patch needs signed reconstruction bounds and cannot assert hidden anatomy or closed-solid equipment extraction")
+                    or spec.get("hiddenCompletions") is not None):
+                fail(fault,"An observed patch needs signed reconstruction bounds and cannot assert hidden anatomy")
             primary=[i for i,row in enumerate(entries) if row["evidenceRoot"]==patch["fittingOriginalRoot"] and row["role"]=="fit"]
             max_edge=finite(patch["maximumPatchEdgeMetres"]); max_error=finite(patch["maximumHeldoutRayErrorSigma"])
             if len(primary)!=1 or max_edge<=0 or max_error<=0:
@@ -868,6 +868,95 @@ def compile_metric_surface(namespace, decode_operation, prepared, p, *, allow_fi
     return Program(body,functions)
 
 
+def install_metric_element_reader(assembly,scopes,prepared,authorized):
+    """Reuse exact sealed controlled 3D geometry and separately authored 2D assets."""
+    from .owned.creator_character_elements import OPERATION,element_acquisition_function,element_contract,prepare_elements
+    if hasattr(assembly,"has_operation") and assembly.has_operation(OPERATION):
+        return
+    enrolled=[]
+    for key,scope in scopes.items():
+        if scope.get("independentElements") is None:
+            continue
+        actual=prepared[key]
+        grants=prepare_elements(scope["independentElements"],actual["scope"],authorized,
+            metric_enrollment_occupied(actual),lambda *args,**kwargs:None,scope.get("maximumIndependentPlateBitmapBytes",0))
+        enrolled.extend({"owner":row["owner"],"grant":row,"scope":actual["scope"]} for row in grants)
+    if not enrolled:
+        return
+    if len({row["owner"] for row in enrolled})!=len(enrolled):
+        fail("unscoped_creator_elements","The ordinary signed element selector must name one exact enrolled source per identity")
+    functions=resource_functions()
+    functions["metric.element.read-independent"]=element_acquisition_function()
+    planar=Q("eq",I("/dimension"),C("2d"))
+    actual=V("element")
+    rows=Filter(C(enrolled),Q("eq",G(V("item"),"/owner"),I("/element")))
+    result=L([
+        ("selected",At(Require(Both(Q("in",I("/dimension"),C(["2d","3d"])),Q("eq",Len(rows),C(1))),
+            rows,"one-exact-read-only-independent-character-element"),C(0))),
+        ("element",Call("metric.element.read-independent",G(V("selected"),"/grant"),G(V("selected"),"/scope"))),
+    ],R(native=T(planar,Require(Q("eq",G(actual,"/independent2DAcquired"),C(True)),
+            G(actual,"/illustration/native"),"actual-independent-element-plate-not-projected-from-mesh"),
+            G(actual,"/native")),
+        source=T(planar,G(actual,"/illustration/source"),G(actual,"/source")),bodyRequired=C(False),
+        receiverTrainingRequired=C(False),canonicalMutation=C(False),
+        spatiallySelectable=T(planar,C(False),G(actual,"/e04Selectable")),rigAcquisition=C(None)))
+    assembly.program(OPERATION,Program(result,functions),element_contract())
+
+
+def install_metric_element_capture(assembly,character,prepared,decode,policy,authorized):
+    """Ordinary independently enrolled equipment acquisition, not an E09 prerequisite."""
+    from .owned.creator_character_elements import ROLES,acquire_measured_elements
+    profiles=character["nativeMetricSurface"]["scopes"]
+    functions=resource_functions();entries=[];dependencies=[{"table":"mechanisms","id":decode}]
+    for index,(key,value) in enumerate(profiles.items()):
+        selected=value.get("measuredIndependentElements")
+        if selected is None:
+            continue
+        if not isinstance(selected,dict) or not selected:
+            fail("unscoped_creator_elements","Ordinary K01 requires a named previously admitted element")
+        for owner,row in selected.items():
+            role=row.get("role") if isinstance(row,dict) else None
+            known=character.get(role,{}) if role in ROLES else {}
+            if (not isinstance(known,dict) or sum(isinstance(entry,dict) and entry.get("elementIdentity")==owner
+                    for entry in known.values())!=1):
+                fail("unscoped_creator_elements","Actual K01 acquisition cannot allocate or relabel equipment identity")
+        occupied=metric_enrollment_occupied(prepared[key])
+        grants,readers=acquire_measured_elements(selected,prepared,key,authorized,occupied,lambda *args,**kwargs:None,
+            (decode,assembly.namespace,policy),[],retain_candidate=True)
+        aliases={name:f"metric.elements.{index}.{name}" for name in readers}
+        functions.update({aliases[name]:metric_pins_rebound(fn,aliases) for name,fn in readers.items()})
+        open_patch=prepared[key]["request"]["components"][0].get("mode")=="open-depth-patch"
+        infer=assembly.operation("character.surface.infer-metric-observed-surface" if open_patch
+            else "character.surface.infer-metric-solid")
+        dep={"table":"mechanisms","id":infer}
+        if dep not in dependencies:
+            dependencies.append(dep)
+        for owner,operation in zip(selected,grants):
+            entries.append((key,owner,infer,metric_pins_rebound(operation,aliases)))
+    if not entries:
+        return
+    from .owned.geometry_depth_frame_native import metric_frame_functions
+    functions.update(metric_frame_functions())
+    # The inline worn geometry reuses the same exact original resource and
+    # camera readers as ordinary K01, not a second geometry construction.
+    wired=compile_metric_surface(assembly.namespace,decode,prepared,policy,allow_fit_face_study=False)
+    functions.update(wired["functions"])
+    result=C(None)
+    choices=[]
+    for key,owner,infer,operation in entries:
+        selected=Both(Q("eq",I("/request/scope"),C(key)),Q("eq",I("/request/element"),C(owner)))
+        choices.append(R(scope=C(key),element=C(owner)))
+        result=T(selected,L([
+            ("metric",G(native_invocation(assembly.namespace,infer,R(request=R(scope=C(key)))),"/result")),
+        ],Require(metric_candidate_available(V("metric")),operation,
+            "actual-same-pose-bare-capture-before-separate-worn-element-production")),result)
+    body=Require(Q("in",R(scope=I("/request/scope"),element=I("/request/element")),List(*choices)),
+        result,"one-authorized-ordinary-independent-character-element")
+    assembly.program("character.element.acquire-controlled-metric",Program(body,functions),
+        ordinary_contract("character","element-acquire-controlled-metric",["request"],
+            ["candidate","candidateDigest","empiricalAcceptance","canonicalMutation"]),dependencies=dependencies)
+
+
 def install_metric_surface(assembly, character, authorized):
     source=character.get("nativeMetricSurface")
     if source is None:
@@ -891,6 +980,8 @@ def install_metric_surface(assembly, character, authorized):
     install_retained_metric_surfaces(assembly,retained,prepared,authorized)
     install_metric_rig(assembly,scopes,prepared,retained,authorized)
     install_metric_appearance(assembly,scopes,prepared,retained,authorized,p)
+    install_metric_element_capture(assembly,character,prepared,assembly.operation(decode),p,authorized)
+    install_metric_element_reader(assembly,scopes,prepared,authorized)
     install_matched_metric_body(assembly,source,prepared,authorized)
 
 

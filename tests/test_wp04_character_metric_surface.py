@@ -661,11 +661,8 @@ def test_k01_channel_proposals_bind_the_real_baseline_and_independent_originals(
             prepare_metric_hidden_completions({**enrolled,**invalid},originals,[0.,0.,0.],1.,128)
 
 
-def test_creator_measured_equipment_reuses_original_pair_operator_and_emits_one_ordinary_body_path():
+def controlled_metric_clothing_profile():
     from copy import deepcopy
-    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
-    from asterion.knowledge_providers import _validate_program
-    from asterion.owned.creator_character_elements import portable_element_program
 
     profile, bare = setup_profile()
     entry = profile["nativeMetricSurface"]
@@ -702,6 +699,16 @@ def test_creator_measured_equipment_reuses_original_pair_operator_and_emits_one_
                                "maximumCrossIntersectionPairs","maximumConflictPairs")}}}
     bare["measuredIndependentElements"]={"cloak":{"role":"clothing","equippedMetricScope":"worn-cloak",
         "minimumDepth":.001,"controlledMembership":controlled}}
+    return profile,bare,equipped,roots,pairs
+
+
+def test_creator_measured_equipment_reuses_original_pair_operator_and_emits_one_ordinary_body_path():
+    from asterion.knowledge_character_metric_surface import install_creator_metric_surface
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.creator_character_elements import portable_element_program
+
+    profile,_,_,roots,pairs=controlled_metric_clothing_profile()
+    entry=profile["nativeMetricSurface"]
     signer=Enrollment()
     catalog=install_creator_metric_surface(signer,"creator/",{"CH000123":entry},roots)
     assert list(catalog["CH000123"]) == ["body"]
@@ -716,6 +723,44 @@ def test_creator_measured_equipment_reuses_original_pair_operator_and_emits_one_
     pairs[1]["equipped"]["handle"]=pairs[0]["bare"]["handle"]
     with pytest.raises(OwnedFault):
         install_creator_metric_surface(Enrollment(),"creator/",{"CH000123":entry},roots)
+
+
+def test_ordinary_k01_reconstructs_a_named_element_from_independent_open_bare_and_worn_originals():
+    from asterion.knowledge_providers import _validate_program
+    from asterion.owned.creator_character_elements import element_acquisition_function
+
+    profile,bare,worn,roots,_=controlled_metric_clothing_profile()
+    profile["clothing"]={"owner-display-name":{"elementIdentity":"cloak"}}
+    for scope,fit in ((bare,"fit-root"),(worn,"equipped-fit-root")):
+        scope["observedPatch"]={"schema":"asterion.character-observed-original-metric-patch/1",
+            "fittingOriginalRoot":fit,"maximumPatchEdgeMetres":.1,"maximumHeldoutRayErrorSigma":3.}
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,roots)
+    compiled=assembly.programs["character.element.acquire-controlled-metric"]
+    _validate_program(compiled,set())
+    values=list(walk(compiled))
+    assert "character.surface.infer-metric-observed-surface" in values
+    assert "geometry.extract-character-metric-equipment" in values
+    assert "/request/element" in values and "cloak" in values
+    assert "K01-retained-independent-element/v1" in values
+    readback=list(walk(element_acquisition_function()))
+    assert "/wholeElementCoverageCertified" in readback
+    assert "asterion.character-controlled-metric-element-acquisition/1" in readback
+    bare["independentElements"]={"cloak":{"role":"clothing","evidenceRoot":"signed-retained-cloak",
+        "candidateDigest":"9"*64,"source":{"namespace":"signed","revision":"exact","object":"signed:cloak"},
+        "pointer":"/payload"}}
+    roots.add("signed-retained-cloak")
+    assembly=Enrollment()
+    install_metric_surface(assembly,profile,roots)
+    retained=assembly.programs["character.element.measured"]
+    _validate_program(retained,set())
+    retained_terms=list(walk(retained))
+    assert "geometry.isolate-element" in retained_terms
+    assert "actual-independent-element-plate-not-projected-from-mesh" in retained_terms
+    assert "geometry.reconstruct-solid" not in retained_terms
+    profile["clothing"]={}
+    with pytest.raises(OwnedFault,match="cannot allocate or relabel equipment identity"):
+        install_metric_surface(Enrollment(),profile,roots)
 
 
 def test_reconstructed_character_semantics_consumes_real_editable_geometry_and_original_views():

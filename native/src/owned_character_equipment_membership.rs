@@ -217,6 +217,19 @@ fn source_pins<'a>(row:&'a Value,pins:&mut BTreeSet<&'a str>,b:&mut Budget,c:&At
     if !row["sourceWork"].is_null(){add(pins,key(&row["sourceWork"])?,b)?;}
     if !row["sourceGroup"].is_null(){add(pins,key(&row["sourceGroup"])?,b)?;}
     if !row["sourceMediaSha256"].is_null(){add(pins,digest_pin(&row["sourceMediaSha256"])?,b)?;}
+    if let Some(calibration)=row.get("cameraCalibrationSources"){
+        for original in array(calibration)?{
+            b.charge(64,c)?;
+            add(pins,key(&original["evidenceRoot"])?,b)?;
+            add(pins,digest_pin(&original["worldOriginalSha256"])?,b)?;
+            if let Some(work)=original.get("worldSourceWork").filter(|row|!row.is_null()){
+                add(pins,key(work)?,b)?;
+            }
+            if let Some(lines)=original.get("worldCaptureLineage"){
+                for id in array(lines)?{b.charge(32,c)?;add(pins,key(id)?,b)?;}
+            }
+        }
+    }
     for member in ["nativeMask","nativeDepth"]{
         if !row[member].is_null(){
             add(pins,key(&row[member]["sourceRoot"])?,b)?;add(pins,digest_pin(&row[member]["sha256"])?,b)?;
@@ -753,7 +766,74 @@ fn extract_regions(labels:&[Option<usize>],vertices:&[Point],triangles:&[[usize;
     Ok(Value::Array(regions))
 }
 
-/// E09 acquires a named element from a separately reconstructed equipped
+/// The body or equipped state can be a scoped measured patch rather than
+/// a guessed solid. In that case independently trace its separate measured
+/// depth/free-space against the actual native vertices, before any pairing.
+fn metric_element_surface(candidate:&Value,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let scope=&candidate["scope"];let mesh=&candidate["representation"];
+    if mesh["frame"]!=scope["frame"]||mesh["units"]!="m"{
+        return Err("E_SCOPE: metric element capture requires actual registered world geometry".into());
+    }
+    let topology=&mesh["topology"];
+    let proof=&candidate["diagnostics"]["surface"];
+    if candidate["state"]=="supported-inferred-metric-surface"{
+        if topology["boundaryLoops"]!=0||proof["closedVertexLinkTopology"]!=true||
+            proof["independentOriginalFirstHitDepth"]["verifiedHits"].as_u64().unwrap_or(0)==0{
+            return Err("E_EVIDENCE: exact independently observed metric solid reference".into());
+        }
+        return Ok(false);
+    }
+    let witness=&candidate["diagnostics"]["openDepthEvidence"];
+    if candidate["state"]!="independently-observed-open-metric-surface"||topology["closedVertexLinkTopology"]!=false||
+        proof["eachTriangleIndependentlyObserved"]!=true||candidate["diagnostics"]["wholeCharacterCoverageCertified"]!=false||
+        candidate["diagnostics"]["unobservedGeometryState"]!="not-constructed"||
+        mesh["reconstructionEvidence"]["schema"]!="asterion.open-depth-sheet-kept-observations/1"||
+        witness["schema"]!="asterion.open-depth-export-evidence/1"||array(&witness["components"])?.len()!=1||
+        witness["components"][0]["component"]!=scope["component"]{
+        return Err("E_EVIDENCE: measured partial element input must be actual qualified open geometry and not claim unknown anatomy".into());
+    }
+    b.with_live_scope(|b|{
+        let capture=&witness["components"][0];
+        let mut original=BTreeSet::new();
+        for row in array(&candidate["diagnostics"]["sources"])?{
+            b.charge(32,c)?;b.reserve(128)?;
+            if row["state"]!="source-asserted-measured"||!original.insert((key(&row["partition"])?,digest_pin(&row["sha256"])?)){
+                return Err("E_EVIDENCE: exact non-reused measured open element-scope capture".into());
+            }
+        }
+        for row in array(&capture["pinnedCaptures"])?{
+            b.charge(32,c)?;
+            if !original.remove(&(key(&row["partition"])?,digest_pin(&row["resourcePin"]["sha256"])?)){
+                return Err("E_EVIDENCE: open element surface replay does not belong to its own independently registered capture set".into());
+            }
+        }
+        if !original.is_empty(){return Err("E_EVIDENCE: open element surface replay omitted an enrolled capture".into());}
+        let vertices=array(&mesh["vertices"])?;let source=array(&mesh["triangles"])?;
+        b.reserve(u64::try_from(vertices.len())?.checked_add(u64::try_from(source.len())?)
+            .and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: actual open input proof geometry")?)?;
+        let points=vertices.iter().map(|row|{
+            b.charge(32,c)?;tuple::<3>(row)
+        }).collect::<Result<Vec<_>>>()?;
+        let faces=source.iter().map(|row|{
+            b.charge(24,c)?;
+            let side=values(row,3)?;
+            let f=[count(&side[0])?,count(&side[1])?,count(&side[2])?];
+            if f.iter().any(|&v|v>=points.len()){return Err("E_BINDING: exact measured native face incidence".into());}
+            Ok(f)
+        }).collect::<Result<Vec<_>>>()?;
+        let actual=crate::owned_surface::inspect_measured_open_topology(&points,&faces,b,c)?;
+        if ["connectedComponents","boundaryLoops","genusSum"].iter().zip(actual).any(|(k,n)|topology[*k]!=json!(n)){
+            return Err("E_EVIDENCE: open element surface topology changed on independent reopening".into());
+        }
+        let receipt=crate::owned_poisson::observe_reopened_open_depth(capture,&points,&faces,b,c)?;
+        if receipt["state"]!="verified-reopened-open-depth-surface"{
+            return Err("E_EVIDENCE: actual independently certified open element source is unavailable".into());
+        }
+        Ok(true)
+    })
+}
+
+/// K01 or E09 acquires a named element from a separately reconstructed equipped
 /// surface and independently measured controlled pairs. The bare model is
 /// used for identity/frame/ancestry binding only, never as equipment geometry.
 pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Value,policy:&Value,
@@ -761,20 +841,18 @@ pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Val
     let bare_scope=&bare["scope"];let worn_scope=&equipped["scope"];
     let surface=&equipped["representation"];
     if bare["schema"]!="asterion.character-measured-metric-surface/1"||equipped["schema"]!=bare["schema"]
-        ||bare["state"]!="supported-inferred-metric-surface"||equipped["state"]!=bare["state"]
         ||bare["canonicalMutation"]!=false||equipped["canonicalMutation"]!=false
         ||bare_scope["canonicalIdentity"]!=worn_scope["canonicalIdentity"]||bare_scope["canonicalForm"]!=policy["characterForm"]
         ||worn_scope["canonicalForm"]!=bare_scope["canonicalForm"]||worn_scope["registeredPose"]!=bare_scope["registeredPose"]
         ||worn_scope["registeredPose"]!=policy["registeredPoseSha256"]||bare_scope["registeredConfigurationSha256"]!=policy["bareConfigurationSha256"]
         ||worn_scope["registeredConfigurationSha256"]!=policy["equippedConfigurationSha256"]||bare_scope["frame"]!=worn_scope["frame"]
         ||actual_metric_scope_incompatible(bare_scope,worn_scope,request,policy)
-        ||surface["units"]!="m"||surface["frame"]!=worn_scope["frame"]||surface["topology"]["boundaryLoops"]!=0
-        ||equipped["diagnostics"]["surface"]["closedVertexLinkTopology"]!=true
-        ||equipped["diagnostics"]["surface"]["independentOriginalFirstHitDepth"]["verifiedHits"].as_u64().unwrap_or(0)==0
         ||request["composeIndependentEquipment"]!=true||policy["independentEquipment"].is_null(){
         return Err("E_SCOPE: same registered Character, native bare/equipped metric geometry and independent element composition required".into());
     }
     let output=b.with_live_scope(|b|->Result<Value>{
+        let bare_patch=metric_element_surface(bare,b,c)?;
+        let worn_patch=metric_element_surface(equipped,b,c)?;
         let bare_pin=digest_pin(&bare["candidateDigest"])?;let worn_pin=digest_pin(&equipped["candidateDigest"])?;
         let verts=surface["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual equipped native metric vertices")?;
         let fs=surface["triangles"].as_array().filter(|v|!v.is_empty()).ok_or("E_SCOPE: actual equipped native metric faces")?;
@@ -804,8 +882,17 @@ pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Val
                 if !included.insert((sha,report_configuration.as_str())){continue;}
                 if !seen.insert(sha){return Err("E_EVIDENCE: body and equipped reconstruction cannot reuse one calibrated original".into());}
                 roles[role]+=1;
+                let calibrations=row["calibrationRegistration"]["actualCalibrationWorldLandmarks"].as_array();
+                if let Some(calibrations)=calibrations{
+                    b.reserve(u64::try_from(calibrations.len())?.checked_mul(1024)
+                        .ok_or("E_LIMIT: retained measured element source calibration authority")?)?;
+                }
+                let camera_calibration=calibrations.into_iter().flatten().map(|anchor|json!({
+                    "evidenceRoot":anchor["evidenceRoot"],"worldOriginalSha256":anchor["worldOriginalSha256"],
+                    "worldSourceWork":anchor["worldSourceWork"],
+                    "worldCaptureLineage":anchor.get("worldCaptureLineage").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])})).collect::<Vec<_>>();
                 let projected=json!({"evidenceRoot":root,"sourceMediaSha256":sha,"sourceWork":capture["sourceWork"],
-                    "captureLineage":capture["captureLineage"],"sourceGroup":row["sourceGroup"],
+                    "captureLineage":capture["captureLineage"],"sourceGroup":row["sourceGroup"],"cameraCalibrationSources":camera_calibration,
                     "partition":row["partition"],"characterForm":policy["characterForm"],"registeredPoseSha256":policy["registeredPoseSha256"],
                     "configurationSha256":report_configuration});
                 b.reserve(crate::native_program::value_bytes(&projected,b.max_bytes.saturating_sub(b.live_bytes),0)?+512)?;
@@ -825,7 +912,13 @@ pub(super) fn extract_creator_equipment(bare:&Value,equipped:&Value,request:&Val
         if native["state"]!="independently-verified-observed-element-geometry"||chosen["nativeEquipment"].is_null(){
             return Err("E_EVIDENCE: no independently supported contiguous native equipment was extracted".into());
         }
-        Ok(json!({"state":"independently-measured-character-element","canonicalMutation":false,
+        Ok(json!({"schema":"asterion.character-controlled-metric-element-acquisition/1",
+            "state":"independently-measured-character-element","canonicalMutation":false,
+            "elementIdentity":policy["existingEquipment"]["elementIdentity"],"elementRole":policy["existingEquipment"]["kind"],
+            "bareSurfaceScope":if bare_patch{"independently-observed-open-patch"}else{"bounded-original-verified-metric-solid"},
+            "equippedSurfaceScope":if worn_patch{"independently-observed-open-patch"}else{"bounded-original-verified-metric-solid"},
+            "wholeBodyCoverageCertified":false,"wholeElementCoverageCertified":false,"unobservedCapsAdded":false,
+            "exactNativeElementIsolationReopened":native["exactNativeElementIsolationReopened"],
             "native":chosen["nativeEquipment"],"characterForm":policy["characterForm"],"registeredPoseSha256":policy["registeredPoseSha256"],
             "bareCandidateDigest":bare_pin,"equippedCandidateDigest":worn_pin,
             "bareGeometryOriginals":bare_originals,"equippedGeometryOriginals":worn_originals,
@@ -1028,6 +1121,35 @@ mod tests{
     use super::*;
     use image::ImageEncoder;
     use sha2::{Digest,Sha256};
+
+    #[test]
+    fn metric_element_can_use_real_observed_open_geometry_without_a_hidden_body()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let mut asset=json!({"schema":"asterion.character-measured-metric-surface/1",
+            "state":"independently-observed-open-metric-surface","scope":{"frame":"world","component":"worn-body"},
+            "representation":{"frame":"world","units":"m","vertices":[[0.,0.,0.5],[1.,0.,0.5],[0.,1.,0.5]],
+                "triangles":[[0,2,1]],"topology":{"connectedComponents":1,"boundaryLoops":1,"genusSum":0,"closedVertexLinkTopology":false},
+                "reconstructionEvidence":{"schema":"asterion.open-depth-sheet-kept-observations/1"}},
+            "diagnostics":{"wholeCharacterCoverageCertified":false,"unobservedGeometryState":"not-constructed",
+                "surface":{"eachTriangleIndependentlyObserved":true},
+                "sources":[{"state":"source-asserted-measured","partition":"fit","sha256":"a".repeat(64)},
+                           {"state":"source-asserted-measured","partition":"heldout","sha256":"b".repeat(64)}],
+                "openDepthEvidence":{"schema":"asterion.open-depth-export-evidence/1","components":[{
+                    "component":"worn-body","maximumHeldoutRayErrorSigma":2.,"minimumFacingCosine":0.8,
+                    "free":[],"heldout":[{"origin":[0.,0.,0.],"direction":[0.19,0.27,0.5],"sigmaParameter":0.001,
+                        "normal":[0.,0.,-1.],"originalPixel":7,"originalSource":1}],
+                    "pinnedCaptures":[{"source":0,"partition":"fit","measurementState":"source-asserted-measured",
+                        "resourcePin":{"namespace":"depth","revision":"exact","object":"depth:fit","sha256":"a".repeat(64)}},
+                        {"source":1,"partition":"heldout","measurementState":"source-asserted-measured",
+                        "resourcePin":{"namespace":"depth","revision":"exact","object":"depth:heldout","sha256":"b".repeat(64)}}]}]}}});
+        assert!(metric_element_surface(&asset,&mut b,&cancel)?);
+        asset["representation"]["vertices"][0][2]=json!(0.7);
+        assert!(metric_element_surface(&asset,&mut b,&cancel).is_err());
+        asset["representation"]["vertices"][0][2]=json!(0.5);
+        asset["diagnostics"]["wholeCharacterCoverageCertified"]=json!(true);
+        assert!(metric_element_surface(&asset,&mut b,&cancel).is_err());
+        Ok(())
+    }
 
     #[test]
     fn partial_independent_pairs_can_cover_each_subcell_but_missing_and_mixed_support_still_fail(){
