@@ -50,3 +50,17 @@ def test_measured_geometry_without_a_rig_uses_exact_owned_reader_and_diagnostic_
     assert any(n.get("value")==[METRIC_FROZEN_SCHEMA,METRIC_FROZEN_DIFFUSE_SCHEMA] for n in nodes)
     assert "METRIC_FROZEN_OPERATION" in inspect.getsource(full_file_program)
     assert METRIC_FROZEN_OPERATION!=METRIC_OPERATION
+
+
+def test_ordinary_spatial_character_composition_uses_exact_gear_roster_and_actual_K01_body_paths():
+    from asterion.owned.motion_native import spatial_character_composition_function
+
+    assembly = spatial_character_composition_function()
+    assert assembly["parameters"] == ["rigged", "frozen", "elements", "legacySupplement"]
+    terms = list(walk(assembly["body"]))
+    calls = [term.get("name") for term in terms if term.get("op") == "call"]
+    assert "motion.read-native-character-scene" in calls
+    assert "motion.read-editable-character-scene" in calls
+    assert calls.count("motion.compose-character-element-set") == 2
+    assert any(term.get("value") == ["asterion.e04-k01-native-element-selection/1",
+                                    "asterion.e04-k01-native-element-selection-set/1"] for term in terms)

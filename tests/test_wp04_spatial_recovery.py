@@ -130,6 +130,37 @@ def test_reopen_authored_nonperiodic_mechanics_before_rendering_the_same_path():
             reopened = library.task({**host, "operation": "checkpoint", "task": task, "stage": number})
             assert reopened["checkpoint"] == old
         construction = next(row["payload"] for row in state["objects"] if row["id"] == state["construction"])
+        gear_choice = request.get("nativeCharacterElements")
+        if gear_choice:
+            witness = case["independentEquipmentWitness"]
+            assert request.get("nativeScene") is None, "exercise the explicit input, not a legacy supplement"
+            rest_scene = construction["spatialRevision"]["restScene"]
+            animated = construction["scene"]
+            assert rest_scene["nativeCharacterSource"]["bindingGeometryDigest"] == witness["bodyBindingGeometryDigest"]
+            assert animated["nativeCharacterSource"] == rest_scene["nativeCharacterSource"]
+            def elements_in(scene):
+                return [row for row in scene["nativeCharacterSupplements"]
+                        if isinstance(row.get("originalIsolation"), dict)
+                        and row["originalIsolation"].get("schema") == "asterion.element-isolation/1"]
+            carried = elements_in(animated)
+            assert carried == elements_in(rest_scene)
+            if request.get("retainedSceneSource"):
+                assert animated["nativeRetainedScene"] == rest_scene["nativeRetainedScene"]
+                assert all(animated["nativeRetainedScene"][key] == request["retainedSceneSource"][key]
+                           for key in ("namespace", "revision"))
+            keyed = {row["independentCharacterElementSource"]["object"]: row for row in carried}
+            assert len(keyed) == len(carried) == len(witness["elements"])
+            assert set(keyed) == {element["object"] for element in witness["elements"]}
+            scene_components = {part["id"] for part in animated["components"]}
+            for element in witness["elements"]:
+                row = keyed[element["object"]]
+                pin = row["independentCharacterElementSource"]
+                assert all(pin[key] == element[key] for key in ("namespace", "revision"))
+                assert row["nativeCharacterGeometryUnchanged"] is True
+                assert row["nativeCharacterRigUnchanged"] is True
+                assert row["canonicalMutation"] is False
+                assert set(row["independentAdditionalComponentIds"]) == set(element["componentIds"])
+                assert set(element["componentIds"]) <= scene_components
         observations = construction["nativeStyleObservations"]
         assert {clock(row["clock"]) for row in observations} == style_times
         assert len(observations) == len(style_times)

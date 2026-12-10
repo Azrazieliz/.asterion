@@ -1335,6 +1335,24 @@ def character_element_selection_set_function(maximum):
             "bounded-exact-owner-picks-for-a-native-Character-outfit"),
         call("motion.resolve-character-supplement",base,selection)))
 
+def spatial_character_composition_function():
+    """Bind the same isolated K01 asset roster used by editable E03 and finite E04."""
+    rigged,frozen,elements,legacy=map(var,("rigged","frozen","elements","legacySupplement"))
+    owned_schemas=const(["asterion.e04-k01-native-element-selection/1",
+        "asterion.e04-k01-native-element-selection-set/1"])
+    return function(["rigged","frozen","elements","legacySupplement"],bind([
+        ("source",require(compare("ne",compare("eq",rigged,const(None)),compare("eq",frozen,const(None))),
+            branch(compare("ne",frozen,const(None)),call("motion.read-editable-character-scene",frozen),
+                call("motion.read-native-character-scene",rigged)),
+            "choose-one-actual-K01-body-before-selecting-independent-elements")),
+        ("body",branch(compare("eq",elements,const(None)),var("source"),
+            call("motion.compose-character-element-set",var("source"),require(
+                compare("in",get(elements,"/schema",None),owned_schemas),elements,
+                "ordinary-spatial-animation-consumes-only-scoped-owned-Character-element-selections")))),
+    ],branch(compare("eq",legacy,const(None)),var("body"),
+        call("motion.compose-character-element-set",var("body"),legacy))))
+
+
 def spatial_motion_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .mechanical_surface import surface_functions
@@ -1391,6 +1409,7 @@ def spatial_motion_program(namespace,plan,operations):
     functions["motion.compose-character-supplement"]=character_scene_supplement_function(profile["surface_limits"])
     functions.update(retained_character_element_functions())
     functions["motion.compose-character-element-set"]=character_element_selection_set_function(profile["surface_limits"]["components"])
+    functions["motion.compose-selected-spatial-character"]=spatial_character_composition_function()
     from .spatial_action_constraints_native import constraint_functions as action_constraint_functions
     functions.update(action_constraint_functions())
     authored_materials=branch(compare("eq",var("prior"),const(None)),get(var("scene"),"/timeline/materialChannels",None),
@@ -1493,6 +1512,8 @@ def spatial_motion_program(namespace,plan,operations):
         compare("ne",get(inputs,"/nativeSpatialCorrection",None),const(None)),
         compare("gt",length(get(inputs,"/nativeInputs/geometry",[])),const(0)))
     authored_native=and_(has_source,compare("ne",get(inputs,"/nativeDynamics",None),const(None)))
+    selected_character=call("motion.compose-selected-spatial-character",
+        var("characterSceneSelection"),var("editableCharacterSelection"),var("characterEquipmentSelection"),get(inputs,"/nativeScene",None))
     values=[
         ("spatial_edit",get(inputs,"/nativeSpatialCorrection",None)),
         ("prior_spatial",branch(compare("eq",var("spatial_edit"),const(None)),const(None),call("spatial.edit.source",var("spatial_edit")))),
@@ -1510,10 +1531,14 @@ def spatial_motion_program(namespace,plan,operations):
                 "temporal-correction-cannot-import-replacement-geometry"))),
         ("characterSceneSelection",get(inputs,"/nativeCharacterScene",None)),
         ("editableCharacterSelection",get(inputs,"/nativeEditableCharacterScene",None)),
+        ("characterEquipmentSelection",get(inputs,"/nativeCharacterElements",None)),
         ("editableCharacterRole",require(or_(compare("eq",var("characterSceneSelection"),const(None)),
             compare("eq",var("editableCharacterSelection"),const(None))),const(True),"choose-the-actual-Character-geometry-authority-once")),
         ("character_selected",or_(compare("ne",var("characterSceneSelection"),const(None)),
             compare("ne",var("editableCharacterSelection"),const(None)))),
+        ("characterEquipmentScope",require(branch(compare("eq",var("characterEquipmentSelection"),const(None)),const(True),
+            and_(var("character_selected"),compare("eq",var("prior_spatial"),const(None)))),const(True),
+            "independent-Character-equipment-needs-a-selected-K01-body-and-cannot-replace-a-pinned-correction-scene")),
         ("retained_scene",branch(retains_scene,require(and_(compare("eq",var("prior_spatial"),const(None)),
             compare("eq",var("imported_geometry"),const(None)),
             or_(var("character_selected"),compare("eq",get(inputs,"/nativeScene",None),const(None))),
@@ -1521,19 +1546,14 @@ def spatial_motion_program(namespace,plan,operations):
             get(call("retained-scene.read",retained_handle,get(inputs,"/retainedSceneObject",None)),"/scene"),
             "one pinned external E03 native scene, not conflicting replacement geometry"),const(None))),
         ("scene",branch(retains_scene,branch(var("character_selected"),
-            call("retained-scene.environment",
-                call("motion.compose-character-element-set",branch(compare("ne",var("editableCharacterSelection"),const(None)),
-                    call("motion.read-editable-character-scene",var("editableCharacterSelection")),
-                    call("motion.read-native-character-scene",var("characterSceneSelection"))),get(inputs,"/nativeScene",None)),
-                var("retained_scene")),var("retained_scene")),branch(compare("ne",var("prior_spatial"),const(None)),
+            call("retained-scene.environment",selected_character,var("retained_scene")),
+                var("retained_scene")),branch(compare("ne",var("prior_spatial"),const(None)),
             require(and_(compare("eq",get(inputs,"/nativeScene",None),const(None)),compare("eq",var("characterSceneSelection"),const(None)),
                 compare("eq",var("editableCharacterSelection"),const(None))),
                 get(var("prior_spatial"),"/spatialRevision/restScene"),"spatial-correction-consumes-its-actual-pinned-rest-scene"),
             branch(or_(compare("ne",var("characterSceneSelection"),const(None)),compare("ne",var("editableCharacterSelection"),const(None))),
                 require(compare("eq",var("imported_geometry"),const(None)),
-                    call("motion.compose-character-element-set",branch(compare("ne",var("editableCharacterSelection"),const(None)),
-                        call("motion.read-editable-character-scene",var("editableCharacterSelection")),
-                        call("motion.read-native-character-scene",var("characterSceneSelection"))),get(inputs,"/nativeScene",None)),
+                    selected_character,
                     "one-authoritative-native-Character-source-plus-explicit-native-environment"),
                 branch(compare("eq",var("imported_geometry"),const(None)),
                     branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),

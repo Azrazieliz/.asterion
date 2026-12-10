@@ -1194,7 +1194,7 @@ class ExecutableNativeConstructor:
                             spatial={**spatial,"action_presets":action_presets}
                         spatial_defaults={**defaults,**action_defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
                             "view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native",
-                            "nativeSpatialStyle":None}
+                            "nativeSpatialStyle":None,"nativeCharacterElements":None}
                         from .spatial_retained_scene_native import INPUT as RETAINED_3D,OBJECT as RETAINED_OBJECT,slot as retained_3d_slot
                         spatial_defaults.update({RETAINED_3D:None,RETAINED_OBJECT:""})
                         from ..knowledge_motion import mechanical_fields_contract
