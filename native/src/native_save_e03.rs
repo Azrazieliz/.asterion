@@ -161,6 +161,9 @@ impl NativeSession{
             proof["heldoutUsedForFitting"]!=false||proof["exactGeometryPathUsedByRenderer"]!=true||
             proof["fitOriginals"].as_array().is_none_or(|v|v.len()<2)||
             proof["heldoutOriginals"].as_array().is_none_or(Vec::is_empty)||
+            proof["retainedOriginals"].as_array().is_none_or(|v|v.len()<3)||
+            proof["actualWorldBoundarySha256"].as_str().is_none_or(|v|v.len()!=64)||
+            proof["acquisitionPolicy"].is_null()||proof["policyFromOriginals"].as_bool().is_none()||
             result["nativeOpticalInspection"]["lighting"]!=proof["renderLighting"]||
             result["nativeOpticalInspection"]["measuredShell"]!=proof["component"]{
             return Err("E_EVIDENCE: exact independently observed native E03 absorption construction is required".into());
@@ -524,9 +527,11 @@ impl NativeSession{
                     if native.describe().get("measuredNativeVolumePreview").is_none(){
                         return Err("E_EVIDENCE: cannot reopen measured native material in the saved editable representation".into());
                     }
-                    (json!({"schema":"asterion.e03-native-saved-optical-closure/1",
-                        "state":"reopened-native-structure","mechanism":"isolated-resource-free-native-mesh-readback"}),
-                        "native-inspectable-metric-scene")
+                    let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));
+                    numerical.reserve(resident)?;
+                    let replay=crate::scene_asset::volume_acquisition::verify_saved(asset,&native,&mut numerical,&cancel);
+                    b.record_observed(numerical.work,0,true)?;
+                    (replay?,"native-inspectable-metric-scene")
                 }
                 MeasuredOptic::AffineAbsorption=>{
                     let mut numerical=crate::owned_inference::Budget::new(room,b.limits.work.saturating_sub(b.work));

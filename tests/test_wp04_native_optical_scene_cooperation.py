@@ -30,6 +30,25 @@ def test_native_optical_receiver_keeps_legacy_route_and_rechecks_actual_observed
     assert any(n.get("path")=="/nativeMeasuredOpticalScope" for n in _walk(environment_function()["body"]))
 
 
+
+def test_homogeneous_receiver_requires_replayed_originals_and_calibrated_boundary():
+    from asterion.owned.spatial_retained_scene_native import source_functions
+
+    offered=source_functions(allow_native_optical=True)
+    for name in ("retained-scene.read","retained-scene.renew"):
+        nodes=list(_walk(offered[name]["body"]))
+        for literal in ("asterion.e03-native-saved-optical-closure/1",
+                        "isolated-reopened-native-homogeneous-original-radiometry",
+                        "reopened-native-structure-and-original-radiance"):
+            assert any(n.get("value")==literal for n in nodes)
+        for path in ("/fitOriginalsReopened","/heldoutOriginalsReopened",
+                     "/originalRendererPathsReopened","/actualWorldBoundarySha256",
+                     "/retainedOriginals","/fitOriginals","/heldoutOriginals"):
+            assert any(n.get("path")==path for n in nodes)
+        # A legacy structure-only Save cannot satisfy the new optical offer.
+        assert not any(n.get("value")=="isolated-resource-free-native-mesh-readback" for n in nodes)
+
+
 def test_only_opted_in_retained_scene_catalogue_discovers_native_measured_choices():
     from asterion.owned.spatial_retained_scene_native import source_functions
 

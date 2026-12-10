@@ -115,6 +115,10 @@ fn prepare(component:&Value,coefficient:Point,policy:&Policy,b:&mut Budget,c:&At
     prepare_material(component,material(coefficient),policy.volume,b,c)
 }
 fn prepare_material(component:&Value,law:Value,policy:volume_absorption::Policy,b:&mut Budget,c:&AtomicBool)->Result<volume_absorption::Volumes>{
+    prepare_material_bound(component,law,policy,false,b,c).map(|(volumes,_)|volumes)
+}
+fn prepare_material_bound(component:&Value,law:Value,policy:volume_absorption::Policy,bind_boundary:bool,b:&mut Budget,c:&AtomicBool)
+    ->Result<(volume_absorption::Volumes,Option<String>)>{
     let bytes=crate::native_program::value_bytes(component,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes.checked_mul(2).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: retained editable calibration shell")?)?;
     b.charge(bytes.div_ceil(8)+1,c)?;
@@ -128,8 +132,17 @@ fn prepare_material(component:&Value,law:Value,policy:volume_absorption::Policy,
     b.charge(performed.get(),c)?;
     let loaded=loaded?;
     b.reserve(loaded.resident_bytes()?)?;
+    let boundary=if bind_boundary{
+        let shell=loaded.asset.instances.first().filter(|_|loaded.asset.instances.len()==1)
+            .ok_or("E_BINDING: exact isolated measured volume instance")?;
+        b.charge(u64::try_from(shell.geometry.positions.len())?.checked_add(u64::try_from(shell.geometry.triangles.len())?)
+            .and_then(|n|n.checked_mul(64)).ok_or("E_LIMIT: actual calibrated volume boundary observation")?,c)?;
+        Some(volume_absorption::posed_boundary_digest(shell,c)?)
+    }else{None};
     let view=NativeView::default();
-    volume_absorption::Volumes::prepare(&loaded.asset,&view,Some(policy),b,c)?.ok_or_else(||"E_BINDING: actual absorbing closed volume was not constructed".into())
+    let volumes=volume_absorption::Volumes::prepare(&loaded.asset,&view,Some(policy),b,c)?
+        .ok_or("E_BINDING: actual absorbing closed volume was not constructed")?;
+    Ok((volumes,boundary))
 }
 fn extent(measured:Measurement,scene:&volume_absorption::Volumes,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     b.with_live_scope(|b|{
@@ -152,11 +165,13 @@ pub(crate) fn acquire(asset:&Value,component:&Value,sources:&Value,policy:&Value
         let first=&decoded.first().ok_or("E_EVIDENCE: actual pinned absorption originals")?.0;
         let target=if component.is_null(){label(&first["component"])?}else{label(component)?};
         let from_original=policy.is_null();
-        let p=Policy::read(if from_original{&first["acquisitionPolicy"]}else{policy})?;
+        let acquisition_policy=if from_original{&first["acquisitionPolicy"]}else{policy};
+        let p=Policy::read(acquisition_policy)?;
         let components=rows(&asset["components"])?;
         let mut matching=components.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(target));
         let (slot,original)=matching.next().ok_or("E_BINDING: actual calibrated transparent component")?;
-        if matching.next().is_some()||!asset["timeline"].is_null()||!original["parentComponent"].is_null()||
+        if matching.next().is_some()||!asset["timeline"].is_null()||!asset["parts"].is_null()||
+            asset.pointer("/extras/asterionMeasuredAbsorption").is_some()||!original["parentComponent"].is_null()||
             original["faceMaterials"].as_array().is_some_and(|v|!v.is_empty())||!original["colors"].is_null()||
             original["joint_indices"].as_array().is_some_and(|v|!v.is_empty()){
             return Err("E_SCOPE: actual measured opaque diagnostic shell in one defined static native pose".into());
@@ -220,8 +235,9 @@ pub(crate) fn acquire(asset:&Value,component:&Value,sources:&Value,policy:&Value
             return Err("E_UNIDENTIFIED: calibrated optical exposures do not resolve the three coefficients at independent physical path lengths".into());
         }
         let coefficient:Point=enclosure.map(|v|f64::from((v.low+(v.high-v.low)*0.5)as f32));
-        let accepted=b.with_live_scope(|b|{
-            let actual=prepare(original,coefficient,&p,b,c)?;let mut output=Vec::new();
+        let (accepted,boundary)=b.with_live_scope(|b|{
+            let (actual,boundary)=prepare_material_bound(original,material(coefficient),p.volume,true,b,c)?;
+            let mut output=Vec::new();
             for camera in &captures{
                 let mut novel=false;let mut residual=0f64;
                 for ray in camera.rays{
@@ -256,9 +272,15 @@ pub(crate) fn acquire(asset:&Value,component:&Value,sources:&Value,policy:&Value
                         "independentLengthObservable":true}));
                 }
             }
-            Ok(output)
+            Ok((output,boundary.ok_or("E_BINDING: actual calibrated world boundary")?))
         })?;
         b.reserve(crate::native_program::value_bytes(&json!(accepted),b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+        // Retain original byte envelopes, not merely their reported residuals.
+        let original_extent=crate::native_program::value_bytes(sources,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let policy_extent=crate::native_program::value_bytes(acquisition_policy,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let retained=original_extent.checked_add(policy_extent).and_then(|n|n.checked_mul(3))
+            .ok_or("E_LIMIT: retained original homogeneous absorption evidence")?;
+        b.reserve(retained)?;b.charge(retained.div_ceil(8)+1,c)?;
         let asset_bytes=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(asset_bytes.checked_add(16384).ok_or("E_LIMIT: actual retained calibrated native transparent surface")?)?;
         b.charge(asset_bytes.div_ceil(8)+1,c)?;
@@ -267,6 +289,8 @@ pub(crate) fn acquire(asset:&Value,component:&Value,sources:&Value,policy:&Value
         let new=catalog.len();catalog.push(material(coefficient));
         result["components"][slot]["material"]=json!(new);
         let proof=json!({"schema":"asterion.observed-native-homogeneous-absorption/1","component":target,
+            "frame":frame,"actualWorldBoundarySha256":boundary,"retainedOriginals":sources,
+            "acquisitionPolicy":acquisition_policy,"policyFromOriginals":from_original,
             "inverseMetresLinearRGB":coefficient,"coefficientEnclosures":enclosure.map(|v|[v.low,v.high]),
             "fitOriginals":fit_views,"heldoutOriginals":accepted,"heldoutUsedForFitting":false,
             "exactGeometryPathUsedByRenderer":true,"nativeVolumePolicy":p.renderer,
@@ -280,6 +304,106 @@ pub(crate) fn acquire(asset:&Value,component:&Value,sources:&Value,policy:&Value
     })?;
     let bytes=crate::native_program::value_bytes(&answer,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(bytes)?;b.charge(bytes.div_ceil(16)+1,c)?;Ok(answer)
+}
+
+
+/// Repeat the original fit and independently observe the complete saved
+/// native shell against both immutable original partitions.
+pub(crate) fn verify_saved(asset:&Value,loaded:&NativeAsset,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let proof=&asset["extras"]["asterionMeasuredAbsorption"];
+        let name=label(&proof["component"])?;
+        let frame=label(&asset["frame"])?;
+        let sources=rows(&proof["retainedOriginals"])?;
+        let from_original=proof["policyFromOriginals"].as_bool().ok_or("E_EVIDENCE: original optical acquisition policy authority")?;
+        let p=Policy::read(&proof["acquisitionPolicy"])?;
+        let boundary=digest(&proof["actualWorldBoundarySha256"])?;
+        if proof["schema"]!="asterion.observed-native-homogeneous-absorption/1"||proof["frame"]!=frame||
+            proof["heldoutUsedForFitting"]!=false||proof["exactGeometryPathUsedByRenderer"]!=true||
+            proof["nativeVolumePolicy"]!=p.renderer||sources.len()<3||!asset["parts"].is_null()||!asset["timeline"].is_null(){
+            return Err("E_EVIDENCE: exact saved homogeneous acquisition closure and pinned originals".into());
+        }
+        let components=rows(&asset["components"])?;
+        let mut matching=components.iter().enumerate().filter(|(_,part)|part["id"]==name);
+        let (index,component)=matching.next().ok_or("E_BINDING: exact retained homogeneous shell")?;
+        if matching.next().is_some()||loaded.asset.instances.len()!=components.len(){
+            return Err("E_BINDING: unambiguous actual reopened homogeneous shell incidence".into());
+        }
+        let slot=usize::try_from(component["material"].as_u64().ok_or("E_BINDING: retained homogeneous material slot")?)?;
+        let coefficient=point(&proof["inverseMetresLinearRGB"])?;
+        if rows(&asset["materials"])?.get(slot)!=Some(&material(coefficient)){
+            return Err("E_BINDING: exact acquired homogeneous material must retain its actual passive law".into());
+        }
+        let shell=&loaded.asset.instances[index];
+        b.charge(u64::try_from(shell.geometry.positions.len())?.checked_add(u64::try_from(shell.geometry.triangles.len())?)
+            .and_then(|n|n.checked_mul(64)).ok_or("E_LIMIT: reopened calibrated world boundary observation")?,c)?;
+        if volume_absorption::posed_boundary_digest(shell,c)?!=boundary{
+            return Err("E_BINDING: actual reopened homogeneous shell differs from the original calibrated boundary".into());
+        }
+        for (i,instance) in loaded.asset.instances.iter().enumerate(){
+            for face in 0..instance.geometry.triangles.len(){
+                b.charge(32,c)?;
+                let law=&loaded.asset.materials[instance.face_material(face)];
+                if i==index{
+                    if law.volume_absorption!=Some(volume_absorption::Law::Homogeneous(coefficient.map(|v|v as f32)))||law.volume_density!=1.{
+                        return Err("E_BINDING: actual calibrated shell face changed its homogeneous material or density".into());
+                    }
+                }else if law.volume_absorption.is_some(){
+                    return Err("E_SCOPE: isolated original homogeneous calibration cannot certify a second absorbing shell".into());
+                }
+            }
+        }
+        // Recreate only the diagnostic material assignment, with geometry
+        // and transforms supplied by the actual saved editable component.
+        b.with_live_scope(|b|{
+            let extent=crate::native_program::value_bytes(component,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent.checked_mul(2).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: replayed actual diagnostic shell")?)?;
+            b.charge(extent.div_ceil(8)+1,c)?;
+            let mut diagnostic=component.clone();
+            diagnostic["material"]=json!(0);
+            let basis=json!({"frame":frame,"joints":[],"materials":[{"id":"unmeasured-diagnostic-surface"}],"components":[diagnostic]});
+            let policy=if from_original{&Value::Null}else{&proof["acquisitionPolicy"]};
+            let refitted=acquire(&basis,&proof["component"],&proof["retainedOriginals"],policy,b,c)?;
+            if refitted["independentObservation"]!=*proof{
+                return Err("E_EVIDENCE: original fit and independent homogeneous radiometry do not reproduce the saved acquisition proof".into());
+            }
+            Ok(())
+        })?;
+        let actual=volume_absorption::Volumes::prepare(&loaded.asset,&NativeView::default(),Some(p.volume),b,c)?
+            .ok_or("E_BINDING: actual reopened homogeneous optical transport")?;
+        let mut fit=0usize;let mut heldout=0usize;let mut paths=0usize;
+        for raw in sources{
+            b.with_live_scope(|b|{
+                let (original,observed)=parse_original(raw,b,c)?;
+                b.reserve(crate::native_program::value_bytes(&original,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
+                if raw["sha256"]!=observed.as_str(){return Err("E_EVIDENCE: actual retained original absorption bytes changed".into());}
+                match original["partition"].as_str(){
+                    Some("fit")=>fit+=1,Some("heldout")=>heldout+=1,
+                    _=>return Err("E_EVIDENCE: immutable original optical partition".into())
+                }
+                for ray in rows(&original["rays"])?{
+                    b.charge(384,c)?;
+                    let measured=Measurement::read(ray,p.residual)?;
+                    b.with_live_scope(|b|{
+                        let path=actual.trace(measured.ray,b,c)?;
+                        path.measured_extent(measured.detector,b,c)?;
+                        let transmitted=path.at(Some([measured.detector;2]),b,c)?;
+                        if transmitted.iter().zip(measured.accepted).any(|(v,r)|f64::from(*v)<r.low||f64::from(*v)>r.high){
+                            return Err("E_UNACCEPTED: actual saved homogeneous material fails original calibrated optical replay".into());
+                        }
+                        Ok(())
+                    })?;
+                    paths=paths.checked_add(1).filter(|n|*n<=p.samples).ok_or("E_LIMIT: reopened original homogeneous ray inventory")?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(json!({"schema":"asterion.e03-native-saved-optical-closure/1",
+            "state":"reopened-native-structure-and-original-radiance",
+            "mechanism":"isolated-reopened-native-homogeneous-original-radiometry",
+            "actualWorldBoundarySha256":boundary,"fitOriginalsReopened":fit,"heldoutOriginalsReopened":heldout,
+            "originalRendererPathsReopened":paths,"heldoutUsedForFitting":false,"conventionalExportAvailable":false}))
+    })
 }
 
 #[cfg(test)]
@@ -326,6 +450,23 @@ mod fixtures{
         assert!(point(&proof["inverseMetresLinearRGB"])?.into_iter().zip(coefficient).all(|(a,z)|(a-z).abs()<1e-4));
         let palette=RenderBudget::default();
         let native=NativeAsset::from_mesh(&result["asset"],json!({}),&palette,&c)?;
+        let reopened=verify_saved(&result["asset"],&native,&mut b,&c)?;
+        assert_eq!(reopened["fitOriginalsReopened"],2);
+        assert_eq!(reopened["heldoutOriginalsReopened"],1);
+        assert_eq!(reopened["originalRendererPathsReopened"],3);
+        assert_eq!(reopened["heldoutUsedForFitting"],false);
+        // Keep the material and successful summary untouched while changing
+        // one independently acquired original.
+        let mut damaged=result["asset"].clone();
+        damaged["extras"]["asterionMeasuredAbsorption"]["retainedOriginals"][2]["bytes"]["nativeBytes"][0]=json!(0);
+        assert!(verify_saved(&damaged,&native,&mut b,&c).is_err());
+        let mut changed_summary=result["asset"].clone();
+        changed_summary["extras"]["asterionMeasuredAbsorption"]["heldoutOriginals"][0]["observedRendererPaths"]=json!(2);
+        assert!(verify_saved(&changed_summary,&native,&mut b,&c).is_err());
+        let mut moved=result["asset"].clone();
+        moved["components"][0]["vertices"][0][0]=json!(-0.125);
+        let moved_native=NativeAsset::from_mesh(&moved,json!({}),&palette,&c)?;
+        assert!(verify_saved(&moved,&moved_native,&mut b,&c).is_err());
         let viewport=json!({"background":[255,255,255,255],
             "camera":{"position":[0.5,0.5,-2],"target":[0.5,0.5,0],"up":[0,1,0],"projection":"orthographic","height":0.75,"near":0.01,"far":10}});
         let camera=NativeView::from_value(&viewport)?;
