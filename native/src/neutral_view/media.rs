@@ -727,8 +727,40 @@ fn movie_in(grant:&Grant<'_>,resource:&str,track:&Value,at:Option<u64>,c:&Atomic
     grant.charge(numeric.work)?;
     observed
 }
-fn is_ugoira(value:&Value)->bool{value["format"]=="ugoira"||value["mime"]=="application/ugoira"||
-    value["frames"].as_array().is_some_and(|a|a.first().is_some_and(|f|f["file"].is_string()))}
+fn is_ugoira(value:&Value)->bool{
+    if value["format"]=="ugoira"||matches!(value["mime"].as_str(),Some("application/ugoira"|"application/x-ugoira"))||
+        value["frames"].as_array().is_some_and(|a|a.first().is_some_and(|f|f["file"].is_string())){
+        return true;
+    }
+    // Ordinary E04 native_result records the primary media as a ZIP and
+    // stores its format in the signed export row. An unrelated alternate
+    // Ugoira export must not reinterpret a different primary resource.
+    value["mime"]=="application/zip"&&resource_id(value).is_ok_and(|primary|
+        value["exports"].as_array().is_some_and(|rows|rows.iter().any(|row|
+            row["format"]=="ugoira"&&row["resource"].as_str()==Some(primary))))
+}
+fn ugoira_delay(frame:&Value)->Result<u64>{
+    frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0)
+        .ok_or_else(||"E_TYPE: Ugoira frame delay".into())
+}
+fn ugoira_duration(frames:&[Value])->Result<u64>{
+    frames.iter().try_fold(0u64,|sum,frame|->Result<u64>{
+        sum.checked_add(ugoira_delay(frame)?).ok_or_else(||"E_LIMIT: Ugoira duration".into())
+    })
+}
+fn ugoira_frame_at<'a>(frames:&'a [Value],time_ms:u64,loop_playback:bool)->Result<&'a Value>{
+    let total=ugoira_duration(frames)?;
+    if total==0{return Err("E_TYPE: Ugoira has no playback duration".into());}
+    // Ugoira has no embedded loop setting. Preview follows the signed
+    // presentation, with the established repeat default for imported ZIPs.
+    let mut time=if loop_playback{time_ms%total}else{time_ms.min(total-1)};
+    for frame in frames{
+        let duration=ugoira_delay(frame)?;
+        if time<duration{return Ok(frame);}
+        time-=duration;
+    }
+    Err("E_INTEGRITY: Ugoira timing".into())
+}
 struct Archive<'a>{inner:zip::ZipArchive<BufReader<Resource<'a>>>,_held:MemoryScope<'a>}
 fn archive<'a>(s:&'a NativeSession,id:&str,c:&'a AtomicBool)->Result<Archive<'a>>{
     archive_in(&Grant::new(s,s.available_memory()?,s.host_limits.work,c)?,id)
@@ -781,28 +813,23 @@ fn ugoira(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image
     let id=resource_id(value)?;let mut archive=archive_in(grant,id)?;let manifest=archive_timing(&mut archive.inner,value,c,grant)?;
     let _manifest=grant.hold(crate::native_program::value_bytes(&manifest,grant.memory(),0)?)?;
     let frames=manifest["frames"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_TYPE: Ugoira frames")?;
-    grant.charge(frames.len()as u64*2)?;let mut total=0u64;for frame in frames{total=total.checked_add(frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0).ok_or("E_TYPE: Ugoira frame delay")?).ok_or("E_LIMIT: Ugoira duration")?;}
-    let mut time=time_ms%total;
-    for frame in frames{
-        let duration=frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).ok_or("E_TYPE: Ugoira duration")?;
-        if time>=duration{time-=duration;continue;}
-        let name=frame["file"].as_str().ok_or("E_TYPE: Ugoira frame member")?;
-        if name.starts_with('/')||name.split('/').any(|p|p=="..")||name.contains('\\'){return Err("E_SCOPE: Ugoira member name".into());}
-        let mut entry=archive.inner.by_name(name)?;if entry.is_dir()||entry.size()==0||entry.size()>64<<20{return Err("E_LIMIT: Ugoira image extent".into());}
-        let length=usize::try_from(entry.size())?;let _raw=grant.hold(length as u64+65536)?;
-        let mut bytes=Vec::with_capacity(length);let mut buffer=[0;65_536];
-        while bytes.len()<length{
-            check(c)?;let requested=buffer.len().min(length-bytes.len());
-            grant.charge((requested as u64).checked_mul(16).ok_or("E_LIMIT: Ugoira submitted decode work")?)?;
-            let count=entry.read(&mut buffer[..requested])?;
-            if count==0{return Err("E_INTEGRITY: Ugoira expanded frame extent".into());}
-            bytes.extend_from_slice(&buffer[..count]);
-        }
-        check(c)?;grant.charge(16)?;
-        if entry.read(&mut buffer[..1])?!=0{return Err("E_INTEGRITY: Ugoira expanded frame trailing bytes".into());}
-        return decode_still_granted(grant,&bytes,c);
-
-    }Err("E_INTEGRITY: Ugoira timing".into())
+    grant.charge(frames.len()as u64*2)?;
+    let frame=ugoira_frame_at(frames,time_ms,value["loop"]!=false)?;
+    let name=frame["file"].as_str().ok_or("E_TYPE: Ugoira frame member")?;
+    if name.starts_with('/')||name.split('/').any(|p|p=="..")||name.contains('\\'){return Err("E_SCOPE: Ugoira member name".into());}
+    let mut entry=archive.inner.by_name(name)?;if entry.is_dir()||entry.size()==0||entry.size()>64<<20{return Err("E_LIMIT: Ugoira image extent".into());}
+    let length=usize::try_from(entry.size())?;let _raw=grant.hold(length as u64+65536)?;
+    let mut bytes=Vec::with_capacity(length);let mut buffer=[0;65_536];
+    while bytes.len()<length{
+        check(c)?;let requested=buffer.len().min(length-bytes.len());
+        grant.charge((requested as u64).checked_mul(16).ok_or("E_LIMIT: Ugoira submitted decode work")?)?;
+        let count=entry.read(&mut buffer[..requested])?;
+        if count==0{return Err("E_INTEGRITY: Ugoira expanded frame extent".into());}
+        bytes.extend_from_slice(&buffer[..count]);
+    }
+    check(c)?;grant.charge(16)?;
+    if entry.read(&mut buffer[..1])?!=0{return Err("E_INTEGRITY: Ugoira expanded frame trailing bytes".into());}
+    decode_still_granted(grant,&bytes,c)
 }
 fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
     let packets=value["packets"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_LIMIT: native video index")?;
@@ -994,7 +1021,8 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
         let resource=resource_id(value)?;let mut archive=archive_in(&grant,resource)?;
         let manifest=archive_timing(&mut archive.inner,value,c,&grant)?;
         let frames=manifest["frames"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_TYPE: Ugoira timeline")?;
-        let duration=frames.iter().try_fold(0u64,|sum,frame|->Result<u64>{Ok(sum.checked_add(frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0).ok_or("E_TYPE: Ugoira duration")?).ok_or("E_LIMIT: Ugoira duration")?)})?;
+        grant.charge(frames.len() as u64)?;
+        let duration=ugoira_duration(frames)?;
         out["playable"]=json!(true);out["durationMs"]=json!(duration);out["frames"]=json!(frames.len());out["medium"]=json!("animation");
     }else if let Some(frames)=value["frames"].as_array(){
         let mut duration=0u64;
@@ -1130,6 +1158,28 @@ mod deferred_media_contracts{
         assert!(registered_bitmap(&source(still.clone()),1<<20,&mut work,1_000_000,&cancel).is_ok());
         still.push(1);
         assert!(registered_bitmap(&source(still),1<<20,&mut work,1_000_000,&cancel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn saved_primary_ugoira_reopens_by_exact_export_and_respects_signed_play_once()->Result<()>{
+        let mut saved=json!({"mime":"application/zip","resource":"primary", "loop":false,
+            "exports":[{"format":"ugoira","resource":"primary","filename":"Asterion-output.ugoira"}]});
+        assert!(is_ugoira(&saved));
+        let frames=[json!({"file":"first.png","delay":17}),json!({"file":"last.png","delay":33})];
+        assert_eq!(ugoira_duration(&frames)?,50);
+        assert_eq!(ugoira_frame_at(&frames,16,saved["loop"]!=false)?["file"],"first.png");
+        assert_eq!(ugoira_frame_at(&frames,17,saved["loop"]!=false)?["file"],"last.png");
+        assert_eq!(ugoira_frame_at(&frames,50,saved["loop"]!=false)?["file"],"last.png");
+        saved["loop"]=json!(true);
+        assert_eq!(ugoira_frame_at(&frames,50,saved["loop"]!=false)?["file"],"first.png");
+        saved["resource"]=json!("unrelated-zip");
+        assert!(!is_ugoira(&saved));
+        saved["exports"]=json!([]);
+        assert!(!is_ugoira(&saved));
+        assert!(is_ugoira(&json!({"mime":"application/x-ugoira","resource":"imported-archive"})));
+        let broken=[json!({"file":"first.png","delay":17}),json!({"file":"last.png","delay":0})];
+        assert!(ugoira_frame_at(&broken,0,false).is_err());
         Ok(())
     }
 
