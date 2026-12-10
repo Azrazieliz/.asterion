@@ -27,6 +27,45 @@ from asterion.owned.wp04_spatial_qualification import (
 from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 
 
+def _generated_study_recipe(complete, fit_system):
+    """Author a study camera, not any of the independent original evidence.
+
+    The signed E09/K06 must derive the angles and validate the physical arm
+    dimensions from the enrolled raw captures before producing either loop.
+    """
+    count=20
+    origin=[20.5,35.5]
+    root=[0,214,78,255]
+    hinge=[0,63,231,255]
+    tip=[234,19,62,255]
+    def link(gain, marker):
+        return {"lengthMetres":.30,"restDirectionRadians":0.0,"driverGain":gain,"radiusPixels":1.,
+                "rgba":[30,40,52,255],"markerRadiusPixels":2.35,"markerRgba":marker}
+    view={"width":164,"height":72,"originPixels":origin,"pixelsPerMetre":200.,
+        "backgroundRgba":[249,250,251,255],"rootMarkerRadiusPixels":2.35,"rootMarkerRgba":root,
+        "links":[link(0.,hinge),link(1.,tip)]}
+    def marker(color, rectangle):
+        return {"rgba":color,"rectangle":rectangle,"minimumPixels":8,"maximumPixels":26}
+    independently_expected={
+        "pixelsToMetres":[[.005,0.],[0.,-.005]],"pixelOrigin":origin,
+        "markers":{"root":marker(root,[15,30,26,41]),"hinge":marker(hinge,[75,30,86,41]),
+                   "tip":marker(tip,[132,23,148,49])},
+        "maximumLengthMetres":.009,"maximumAngleRadians":.013,
+    }
+    if "calibration" in complete and complete["calibration"]!=independently_expected:
+        raise OwnedFault("incompatible_validation","D15 study's independent authored viewport calibration changed.")
+    if complete.get("studyFrameCount",count)!=count:
+        raise OwnedFault("incompatible_validation","D15 study's independent authored frame clock changed.")
+    complete.update(calibration=independently_expected,studyFrameCount=count)
+    if complete["reader"]["maximumPixels"]<view["width"]*view["height"] or complete["reader"]["maximumFrames"]<count:
+        raise OwnedFault("resource_exhausted","D15 independent displayed APNG reader needs the enrolled physical viewport and frame count.")
+    second=deepcopy(view)
+    second.update(pixelsPerMetre=160.,backgroundRgba=[245,247,233,255])
+    return [{"schema":"asterion.native-motion-planar-study-request/1","name":name,
+             "fitSystem":fit_system,"driver":complete["driver"],"frameCount":count,"view":camera}
+            for name,camera in ((complete["loop"],view),(complete["loop"]+"-alternate",second))]
+
+
 def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_motion():
     config=os.environ.get("ASTERION_WP04_D15_PORTABLE_CANDIDATE_CASE")
     if not config:
@@ -39,6 +78,15 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
     creator=case["creator"]
+    trial=deepcopy(case["trial"])
+    if not isinstance(trial.get("d15_complete"),dict):
+        raise OwnedFault("unacquired_acceptance_case","D15 complete K06 needs independently frozen signed amplitude and hinge probes.")
+    requested_studies=_generated_study_recipe(trial["d15_complete"],case["system"])
+    work=deepcopy(case["workItem"])
+    objective=work["objective"]["portable_objective"]
+    if "nativeMotionDemonstrations" in objective and objective["nativeMotionDemonstrations"]!=requested_studies:
+        raise OwnedFault("incompatible_validation","D15 generated study objective cannot replace the authored measured panel study.")
+    objective["nativeMotionDemonstrations"]=requested_studies
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-d15-") as directory:
         scratch=Path(directory)
         replay=case["replayFiles"]
@@ -57,10 +105,10 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
         with library.open(creator_copy,**opening) as session:
             backend=SessionBackend(session,expected_namespace=creator["namespace"],expected_revision=creator["revision"])
             context=NativeContext(backend,{creator["namespace"]:creator["revision"]},(),(),grants,budget)
-            original_witness=case["trial"]["truth"]["wp04MotionAcquisition"]
+            original_witness=trial["truth"]["wp04MotionAcquisition"]
             fitted_sources=bind_d15_stereo_originals(backend,case["fitSourceRecords"],original_witness,
                     case["stereoChart"],case["system"],attachment,budget)
-            item=WorkItem(**case["workItem"])
+            item=WorkItem(**work)
             provider=NativeConstructionProvider("K06",creator["fileOperation"],None,scratch/"copied",
                 maximum_chunk_bytes=case["maximumChunkBytes"],authority=case["creatorAuthority"],
                 acquired_assets=case.get("acquiredAssets"),acquired_graphs=case.get("acquiredGraphs"),
@@ -72,9 +120,6 @@ def test_actual_d15_creator_fit_materializes_and_enrolls_exact_signed_private_mo
                 fit_roots=case["fitCaptureDigests"],selection_roots=case["selectionCaptureDigests"],heldout_roots=case["heldoutCaptureDigests"],
                 motion_options=case["readOnlyMotionOptions"],maximum_signed_bytes=case["maximumSignedBytes"],
                 budget=budget,phase_grants=grants)
-        trial=deepcopy(case["trial"])
-        if not isinstance(trial.get("d15_complete"),dict):
-            raise OwnedFault("unacquired_acceptance_case","D15 complete K06 needs its actual generated signed loop and independently frozen amplitude/hinge probes.")
         native_truth=trial["truth"]["wp04MotionAcquisition"]
         original_reads={row["sha256"]:row["step"] for row in native_truth["fitViews"]+native_truth["selectionViews"]}
         trial["stages"]["reconstruct-motion"]=[{"request":{

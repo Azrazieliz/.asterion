@@ -33,11 +33,13 @@ def _positive_number(value):
 
 def validate_configuration(value):
     if (not isinstance(value, dict) or set(value) != {"driver", "loop", "variationBounds", "acceptedScale",
-            "rejectedScale", "hingeRejectedScale", "calibration", "reader"} or not all(_token(value[k]) for k in ("driver", "loop"))):
+            "rejectedScale", "hingeRejectedScale", "calibration", "reader", "studyFrameCount"}
+            or not all(_token(value[k]) for k in ("driver", "loop"))):
         fail("exact selected K06 driver/loop, amplitude graduation and independent actual decoder scope required")
     reader = value["reader"]
     if (not isinstance(reader, dict) or set(reader) != {"maximumBytes", "maximumPixels", "maximumFrames"}
-            or any(type(n) is not int or not 1 <= n <= 2**31 for n in reader.values()) or reader["maximumFrames"] < 16):
+            or any(type(n) is not int or not 1 <= n <= 2**31 for n in reader.values())
+            or type(value["studyFrameCount"]) is not int or not 16 <= value["studyFrameCount"] <= reader["maximumFrames"]):
         fail("bounded complete independent generated APNG read is required")
     bounds = value["variationBounds"]
     if (not isinstance(bounds, dict) or set(bounds) != set(_BOUNDS) or not all(map(_positive_number, bounds.values()))
@@ -153,8 +155,14 @@ def observe(native, records, configuration, pin, budget):
             or provenance.get("driver") != b["driver"] or sorted(provenance.get("sourceRoots", ())) != acquired
             or provenance.get("claimsCanonicalTruth") is not False
             or (provenance.get("measuredArticulation") or {}).get("armLengthsMetres") != [.30,.30]
-            or (provenance.get("measuredArticulation") or {}).get("registeredTwoArmGeometry") is not True):
+            or (provenance.get("measuredArticulation") or {}).get("registeredTwoArmGeometry") is not True
+            or provenance.get("sourceFittedProgramUnchanged") is not True
+            or provenance.get("frames") != b["studyFrameCount"] or provenance.get("plays") != 0
+            or rational(provenance.get("period")) != 2 or rational(provenance.get("exactFrameDelay")) != Fraction(2,b["studyFrameCount"])):
         fail("a copied original or unrelated native resource cannot stand in for the actual generated signed Motion demonstration")
+    decoded=media.get("decoded",{}).get("frames",())
+    if len(decoded)!=b["studyFrameCount"] or any(rational(frame["duration"])!=Fraction(2,b["studyFrameCount"]) for frame in decoded):
+        fail("actual APNG stream does not preserve the independently frozen fitted study frame count and period")
     nominal = _spectrum(motion_driver, budget)
     loop_observation = _loop_measure(media, b["calibration"], budget, require_repeat=True,
         reopened_law=lambda seconds: _value(nominal, seconds / 2, budget)[0])
