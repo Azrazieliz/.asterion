@@ -166,6 +166,8 @@ pub(super) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let schedule_cap=frames.len().checked_mul(128).and_then(|v|v.checked_add(256)).ok_or("E_LIMIT: Ugoira timing archive maximum")?;
     let per_frame=if frames.iter().any(|row|!row["journal"].is_null()){4864}else{4096};
     let live=u64::try_from(frames.len().checked_mul(per_frame).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: retained Ugoira writer, reader and journal index metadata")?)?;
+    let live=live.checked_add(PlaybackPaint::workspace(&media["temporalPaintComparison"])?)
+        .ok_or("E_LIMIT: Ugoira and independent paint cohort workspace")?;
     let memory=b.limits.memory_bytes;
     b.limits.memory_bytes=memory.checked_sub(live).filter(|n|*n>=16<<20)
         .ok_or("E_RESOURCE_EXHAUSTED: actual Ugoira archive and observation workspace")?;

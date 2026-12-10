@@ -1,6 +1,7 @@
-//! Observable conventional playback evidence for two calibrated phases of
-//! an original artwork texel. Inputs contain raw held-out measurements and
-//! the accepted native output, never pixels used to condition the renderer.
+//! Observable conventional playback evidence for one or more independently
+//! calibrated original artwork texels, each with two distinguishable phases.
+//! Inputs contain raw held-out measurements and accepted native output,
+//! never pixels used to condition the renderer.
 use super::{count,Budget,Result,Value};
 use serde_json::json;
 
@@ -8,7 +9,7 @@ struct Probe<'a>{
     id:&'a str, frame:usize, pixel:usize, original:[u8;4], native:[u8;4], limit:u8,
     readback:Option<[u8;4]>,
 }
-pub(super) struct PlaybackPaint<'a>{
+struct PaintPair<'a>{
     source:&'a str, witness:&'a str, region:&'a str, rest:[usize;2],
     canvas:(u32,u32), probes:[Probe<'a>;2], difference:u8,
 }
@@ -26,9 +27,8 @@ fn delta(a:[u8;4],b:[u8;4])->u8{
     a.into_iter().zip(b).map(|(a,b)|a.abs_diff(b)).max().unwrap_or(0)
 }
 
-impl<'a> PlaybackPaint<'a>{
-    pub(super) fn read(value:&'a Value,canvas:(u32,u32),frames:usize,b:&mut Budget<'_>)->Result<Option<Self>>{
-        if value.is_null(){return Ok(None);}
+impl<'a> PaintPair<'a>{
+    fn read(value:&'a Value,canvas:(u32,u32),frames:usize,b:&mut Budget<'_>)->Result<Self>{
         b.charge(512,0)?;
         if value["schema"]!="asterion.native-playback-temporal-paint/1"{
             return Err("E_BINDING: explicit native-to-conventional paint observation".into());
@@ -65,7 +65,7 @@ impl<'a> PlaybackPaint<'a>{
             ||u16::from(minimum)<=u16::from(probes[0].limit)+u16::from(probes[1].limit){
             return Err("E_EVIDENCE: conventional playback needs two distinct visible phases with independently distinguishable paint".into());
         }
-        Ok(Some(Self{source,witness,region,rest,canvas,probes,difference}))
+        Ok(Self{source,witness,region,rest,canvas,probes,difference})
     }
 
     pub(super) fn wants(&self,index:usize)->bool{self.probes.iter().any(|p|p.frame==index)}
@@ -100,10 +100,93 @@ impl<'a> PlaybackPaint<'a>{
     }
 }
 
+// Preserve the single-pair wire receipt for existing signed constructions.
+// The cohort form is a conjunctive roster, not a choice among witnesses.
+pub(super) struct PlaybackPaint<'a>{pairs:Vec<PaintPair<'a>>,cohort:bool}
+impl<'a> PlaybackPaint<'a>{
+    pub(super) fn workspace(value:&Value)->Result<u64>{
+        if value.is_null(){return Ok(0);}
+        let count=if value["schema"]=="asterion.native-playback-temporal-paint-cohort/1"{
+            value["witnesses"].as_array().filter(|v|!v.is_empty()&&v.len()<=64)
+                .ok_or("E_LIMIT: bounded independent playback paint cohort")?.len()
+        }else{1};
+        (count as u64).checked_mul(8192).and_then(|v|v.checked_add(4096))
+            .ok_or_else(||"E_LIMIT: playback paint cohort workspace".into())
+    }
+    pub(super) fn read(value:&'a Value,canvas:(u32,u32),frames:usize,b:&mut Budget<'_>)->Result<Option<Self>>{
+        if value.is_null(){return Ok(None);}
+        Self::workspace(value)?;
+        let cohort=value["schema"]=="asterion.native-playback-temporal-paint-cohort/1";
+        let rows=if cohort{value["witnesses"].as_array().ok_or("E_TYPE: actual paint cohort")?.as_slice()}
+            else{std::slice::from_ref(value)};
+        let mut pairs=Vec::new();pairs.try_reserve_exact(rows.len())?;
+        let mut ids=std::collections::BTreeSet::new();
+        let mut identities=std::collections::BTreeSet::new();
+        for row in rows{
+            b.charge(2048,0)?;
+            let pair=PaintPair::read(row,canvas,frames,b)?;
+            let identity=(pair.source,pair.region,pair.rest,pair.probes[0].frame,pair.probes[0].pixel,
+                pair.probes[1].frame,pair.probes[1].pixel);
+            if !ids.insert(pair.witness)||!identities.insert(identity){
+                return Err("E_EVIDENCE: duplicate or renamed original playback paint calibration".into());
+            }
+            pairs.push(pair);
+        }
+        Ok(Some(Self{pairs,cohort}))
+    }
+    pub(super) fn wants(&self,index:usize)->bool{self.pairs.iter().any(|pair|pair.wants(index))}
+    pub(super) fn visit(&mut self,index:usize,raster:&image::RgbaImage,b:&mut Budget<'_>)->Result<()>{
+        b.charge(self.pairs.len()as u64+1,0)?;
+        for pair in &mut self.pairs{pair.visit(index,raster,b)?;}
+        Ok(())
+    }
+    pub(super) fn finish(&self,proof:&str,b:&mut Budget<'_>)->Result<Value>{
+        if !self.cohort{return self.pairs[0].finish(proof,b);}
+        let mut witnesses=Vec::new();witnesses.try_reserve_exact(self.pairs.len())?;
+        for pair in &self.pairs{witnesses.push(pair.finish(proof,b)?);}
+        Ok(json!({"schema":"asterion.native-conventional-playback-paint-cohort-observation/1",
+            "witnesses":witnesses,"proof":proof,"unseenMaterialRecovered":false,"canonicalAuthorityCreated":false}))
+    }
+}
+
 #[cfg(test)]
 mod future_playback_paint{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn every_independently_calibrated_paint_pair_must_reopen_in_the_same_playback()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<20,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:16<<20,depth:32,branches:512},&cancel);
+        let row=|id:&str,region:&str,frame:usize,pixel:usize,color:[u8;4]|json!({
+            "id":id,"frame":frame,"pixelIndex":pixel,"independentVisibleRgba":color,"actualRgba":color,
+            "temporalRestMaterial":true,"maximumAllowedRgbaError":0,"region":region,"actualRestPixel":[pixel,0]});
+        let pair=|id:&str,region:&str,pixel:usize,a:[u8;4],z:[u8;4]|json!({
+            "schema":"asterion.native-playback-temporal-paint/1","witnessId":id,"materialRegion":region,
+            "restPixel":[pixel,0],"minimumOriginalColorChange":64,"independentSourceSha256":"a".repeat(64),
+            "earlier":row("early",region,0,pixel,a),"later":row("late",region,1,pixel,z)});
+        let red=[255,0,0,255];let green=[0,255,0,255];let blue=[0,0,255,255];let white=[255,255,255,255];
+        let first=pair("first","ink-a",0,red,green);let second=pair("second","ink-b",1,blue,white);
+        let mut manifest=json!({"schema":"asterion.native-playback-temporal-paint-cohort/1","witnesses":[first,second]});
+        let mut paint=PlaybackPaint::read(&manifest,(2,1),2,&mut b)?.unwrap();
+        let mut early=image::RgbaImage::from_pixel(2,1,image::Rgba(red));early.put_pixel(1,0,image::Rgba(blue));
+        let mut late=image::RgbaImage::from_pixel(2,1,image::Rgba(green));late.put_pixel(1,0,image::Rgba(white));
+        paint.visit(0,&early,&mut b)?;
+        assert!(paint.finish("actual cohort",&mut b).is_err());
+        paint.visit(1,&late,&mut b)?;
+        let receipt=paint.finish("actual cohort",&mut b)?;
+        assert_eq!(receipt["witnesses"][0]["actualPaintProbes"][1]["reopenedRgba"],json!(green));
+        assert_eq!(receipt["witnesses"][1]["actualPaintProbes"][1]["reopenedRgba"],json!(white));
+        let mut corrupt=PlaybackPaint::read(&manifest,(2,1),2,&mut b)?.unwrap();
+        corrupt.visit(0,&early,&mut b)?;
+        late.put_pixel(1,0,image::Rgba(blue));
+        assert!(corrupt.visit(1,&late,&mut b).is_err());
+        manifest["witnesses"][1]=manifest["witnesses"][0].clone();
+        manifest["witnesses"][1]["witnessId"]=json!("renamed");
+        assert!(PlaybackPaint::read(&manifest,(2,1),2,&mut b).is_err());
+        Ok(())
+    }
 
     #[test]
     fn observed_playback_requires_actual_changing_pixels_from_both_bound_rasters()->Result<()>{

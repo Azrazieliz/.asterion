@@ -180,16 +180,9 @@ def vector_task_program(namespace,plan,operations):
             T(format_ugoira,invoke("ugoira",V("manifest")),invoke("mov",V("manifest"))))),
         ("paintRelease",T(Q("eq",V("paintComparison"),C(None)),C(None),L([
             ("receipt",G(encoded,"/metadata/byteObservation/temporalPaint")),
-        ],Require(Both(
-            Q("eq",G(V("receipt"),"/schema"),C("asterion.native-conventional-playback-paint-observation/1")),
-            Q("eq",G(V("receipt"),"/witnessId"),G(V("paintComparison"),"/witnessId")),
-            Q("eq",G(V("receipt"),"/independentSourceSha256"),G(V("paintComparison"),"/independentSourceSha256")),
-            Q("eq",G(V("receipt"),"/materialRegion"),G(V("paintComparison"),"/materialRegion")),
-            Q("eq",G(V("receipt"),"/restPixel"),G(V("paintComparison"),"/restPixel")),
-            Q("eq",Len(G(V("receipt"),"/actualPaintProbes")),C(2)),
-            Q("gt",G(V("receipt"),"/reopenedColorChange"),C(0))),
+        ],Require(paint.reopened(V("receipt"),V("paintComparison")),
             R(observed=V("paintComparison"),conventional=V("receipt")),
-            "reopened-conventional-vector-paint-retains-both-originally-observed-phases")))),
+            "reopened-conventional-vector-paint-retains-every-originally-observed-phase")))),
         ("final",_request(final,captured)),
     ],Merge(V("final"),R(artifacts=Concat(G(V("final"),"/artifacts"),prior_artifacts)))))
 
