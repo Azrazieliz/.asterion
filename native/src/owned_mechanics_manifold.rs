@@ -382,7 +382,52 @@ fn oriented_dot(coefficients:&[f64],values:&[Range],b:&mut Budget,c:&AtomicBool)
     }
     Ok(result)
 }
-fn gram(laws:&[ForceLaw<'_>],active:&[Axis],b:&mut Budget,c:&AtomicBool)->Result<Option<Factor>>{
+/// A virtual-work covector is not dimensionally an all-Newton vector when
+/// some coordinates are angles. Work-normalize every candidate column and
+/// external demand in the same signed basis without rescaling real geometry,
+/// source inertia, slip rates, or independently solved contact loads.
+struct WorkBasis{rotation_levers:Vec<Option<f64>>,torque_tolerance:f64}
+impl WorkBasis{
+    fn read(policy:&Value,coordinates:&[Value],forces:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let any_rotation=coordinates.iter().any(|v|v=="rad");
+        let Some(row)=optional(policy,"generalizedWorkNormalization")else{return Ok(None);};
+        if !any_rotation||row["schema"]!="asterion.native-generalized-manifold-work-basis/1"||
+            row.as_object().is_none_or(|v|v.len()!=3)||forces.len()!=coordinates.len(){
+            return Err("E_BINDING: signed virtual-work normalization must bind actual matching rotational and translational coordinates".into());
+        }
+        let lengths=row["metresPerCoordinateUnit"].as_array().filter(|v|v.len()==coordinates.len())
+            .ok_or("E_BINDING: one exact work scale per actual retained generalized coordinate")?;
+        let torque_tolerance=real(&row["absoluteToleranceNewtonMetres"])?;
+        if torque_tolerance<0.{return Err("E_BINDING: independently signed nonnegative generalized torque tolerance".into());}
+        b.reserve(bytes(lengths.len(),std::mem::size_of::<Option<f64>>())?)?;
+        let mut rotation_levers=Vec::new();rotation_levers.try_reserve_exact(lengths.len())?;
+        for ((q,f),length) in coordinates.iter().zip(forces).zip(lengths){
+            b.charge(32,c)?;
+            let length=real(length)?;
+            rotation_levers.push(match (q.as_str(),f.as_str()){
+                (Some("m"),Some("N")) if length==1.=>None,
+                (Some("rad"),Some("N*m")) if length>0.=>Some(length),
+                _=>return Err("E_BINDING: native virtual work must pair metre/Newton or radian/Newton-metre with correctly signed scale".into()),
+            });
+        }
+        Ok(Some(Self{rotation_levers,torque_tolerance}))
+    }
+    fn normalize(&self,i:usize,original:Range)->Range{
+        self.rotation_levers[i].map_or(original,|lever|original.div(exact(lever)))
+    }
+    fn restore(&self,i:usize,normalized:Range)->Range{
+        self.rotation_levers[i].map_or(normalized,|lever|normalized.mul(exact(lever)))
+    }
+    fn residual(&self,i:usize,normalized:Range,force_tolerance:f64)->Status{
+        let proof=residual(normalized,force_tolerance);
+        if self.rotation_levers[i].is_none(){proof}
+        else{proof.merge(residual(self.restore(i,normalized),self.torque_tolerance))}
+    }
+}
+fn work_column(basis:Option<&WorkBasis>,index:usize,value:Range)->Range{
+    basis.map_or(value,|scale|scale.normalize(index,value))
+}
+fn gram(laws:&[ForceLaw<'_>],active:&[Axis],basis:Option<&WorkBasis>,b:&mut Budget,c:&AtomicBool)->Result<Option<Factor>>{
     let n=active.len();let extent=n.checked_mul(n).ok_or("E_LIMIT: actual contact Gram extent")?;
     b.reserve(bytes(extent,std::mem::size_of::<Range>())?)?;
     let mut matrix=vec![exact(0.);extent];
@@ -390,7 +435,10 @@ fn gram(laws:&[ForceLaw<'_>],active:&[Axis],b:&mut Budget,c:&AtomicBool)->Result
         for (j,&last) in active[..=i].iter().enumerate(){
             let mut value=exact(0.);
             let a=axis_coefficients(laws,first)?;let z=axis_coefficients(laws,last)?;
-            for (&a,&z) in a.iter().zip(z){b.charge(4,c)?;if a!=0.&&z!=0.{value=value.add(exact(a).mul(exact(z)));}}
+            for (k,(&a,&z)) in a.iter().zip(z).enumerate(){
+                b.charge(8,c)?;
+                if a!=0.&&z!=0.{value=value.add(work_column(basis,k,exact(a)).mul(work_column(basis,k,exact(z))));}
+            }
             matrix[i*n+j]=value;matrix[j*n+i]=value;
         }
     }
@@ -406,7 +454,7 @@ impl Local{
 struct Problem<'a,'p>{
     path:&'a Path<'p>,time:f64,metric:Kinetic<'a>,laws:Vec<ForceLaw<'a>>,active:Vec<usize>,directions:Vec<Axis>,dual:Option<Factor>,
     damping:f64,external:Option<&'a[Value]>,laws_external:Option<&'a[Value]>,potential:Option<PositionLaw<'a>>,tolerance:f64,
-    original_clock:Option<[Range;2]>,finite:Option<finite_load::Support<'a>>,
+    original_clock:Option<[Range;2]>,finite:Option<finite_load::Support<'a>>,work_basis:Option<WorkBasis>,
 }
 /// On a signed one-dimensional slip direction, a zero endpoint need
 /// not force division by speed. A kinetic cone-boundary reaction is also
@@ -608,6 +656,12 @@ fn stick_cone(coefficient:f64,load:Range,reaction:[Range;2])->Status{
     if capacity.defined&&used.defined&&used.high<=capacity.low{Status::Bound}else{Status::Unknown}
 }
 impl Problem<'_,'_>{
+    fn work_residual(&self,index:usize,normalized:Range)->Status{
+        self.work_basis.as_ref().map_or_else(||residual(normalized,self.tolerance),|basis|basis.residual(index,normalized,self.tolerance))
+    }
+    fn work_column(&self,index:usize,original:Range)->Range{
+        work_column(self.work_basis.as_ref(),index,original)
+    }
     fn combine_normal_columns(&self,u:Range,gaps:&[Range],b:&mut Budget,c:&AtomicBool)
         ->Result<(Vec<CombinedNormal>,Vec<bool>)>{
         let Some(support)=&self.finite else{return Ok((Vec::new(),Vec::new()));};
@@ -848,7 +902,12 @@ impl Problem<'_,'_>{
             }
         }
         if coupled_material_lanes.values().any(|entry|entry.2!=entry.3){return Ok(Local::early(Status::Unknown,gaps));}
-        if combined.is_empty()&&remaining.iter().all(|&v|residual(v,self.tolerance)==Status::Bound){
+        // Compliant forces and known slip contributions above are raw
+        // physical covectors. Transform once, at the joint dual boundary.
+        if self.work_basis.is_some(){
+            for (i,value) in remaining.iter_mut().enumerate(){b.charge(12,c)?;*value=self.work_column(i,*value);}
+        }
+        if combined.is_empty()&&remaining.iter().enumerate().all(|(i,&v)|self.work_residual(i,v)==Status::Bound){
             let mut admissible=true;
             for (i,law) in self.laws.iter().enumerate(){
                 if let Some(model)=&law.tangent{
@@ -905,7 +964,11 @@ impl Problem<'_,'_>{
                 let mut matrix=vec![exact(0.);count];
                 for (i,(_,x)) in active.iter().enumerate(){for (j,(_,z)) in active[..=i].iter().enumerate(){
                     let mut sum=exact(0.);
-                    for k in 0..n{b.charge(8,c)?;sum=sum.add(if i==j{x.at(k).square()}else{x.at(k).mul(z.at(k))});}
+                    for k in 0..n{
+                        b.charge(12,c)?;
+                        let a=self.work_column(k,x.at(k));
+                        sum=sum.add(if i==j{a.square()}else{a.mul(self.work_column(k,z.at(k)))});
+                    }
                     matrix[i*active.len()+j]=sum;matrix[j*active.len()+i]=sum;
                 }}
                 let factor=Factor::read(&matrix,active.len(),b,c)?;
@@ -916,9 +979,9 @@ impl Problem<'_,'_>{
             let Some(dual)=rebuilt.as_ref().or(self.dual.as_ref()) else{return Ok(Local::early(Status::Unknown,gaps));};
             let mut rhs=Vec::new();rhs.try_reserve_exact(active.len())?;
             for (_,column) in &active{
-                let value=if let Column::Fixed(g)=column{oriented_dot(g,&remaining,b,c)?}else{
+                let value=if let (None,Column::Fixed(g))=(&self.work_basis,column){oriented_dot(g,&remaining,b,c)?}else{
                     let mut sum=exact(0.);
-                    for (k,&r) in remaining.iter().enumerate(){b.charge(8,c)?;sum=sum.add(column.at(k).mul(r));}
+                    for (k,&r) in remaining.iter().enumerate(){b.charge(12,c)?;sum=sum.add(self.work_column(k,column.at(k)).mul(r));}
                     sum
                 };
                 rhs.push(value);
@@ -942,16 +1005,16 @@ impl Problem<'_,'_>{
                 let mut reaction=exact(0.);
                 for ((_,column),&coefficient) in active.iter().zip(&coefficients){
                     b.charge(4,c)?;
-                    reaction=reaction.add(column.at(row).mul(coefficient));
+                    reaction=reaction.add(self.work_column(row,column.at(row)).mul(coefficient));
                 }
                 *r=r.sub(reaction);
             }
             let mut balance=Status::Bound;
-            for &r in &remaining{
+            for (i,&r) in remaining.iter().enumerate(){
                 // Least-squares projection minimizes L2, not componentwise
                 // max residual. Do not diagnose impossible contact on a
                 // single failed component of a nonunique tolerance region.
-                if residual(r,self.tolerance)!=Status::Bound{balance=Status::Unknown;}
+                if self.work_residual(i,r)!=Status::Bound{balance=Status::Unknown;}
             }
             let mut friction=Status::Bound;
             for (i,law) in self.laws.iter().enumerate(){
@@ -970,7 +1033,7 @@ impl Problem<'_,'_>{
             return Ok(Local{state:balance.merge(nonnegative).merge(friction),gaps,loads:Some(loads),tangent:Some(tangent),combined,
                 friction_state:Some(friction_state),friction_rates:Some(friction_rates),residuals:Some(remaining),dashpot_power,actuator_power});
         }
-        let balance=remaining.iter().fold(Status::Bound,|old,&r|old.merge(residual(r,self.tolerance)));
+        let balance=remaining.iter().enumerate().fold(Status::Bound,|old,(i,&r)|old.merge(self.work_residual(i,r)));
         let mut friction=Status::Bound;
         for (i,law) in self.laws.iter().enumerate(){
             if let Some(model)=&law.tangent{
@@ -1000,10 +1063,15 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
     if n==0||n>maximum_coordinates||constraints.len()>maximum_contacts{
         return unresolved("actual-manifold-exceeds-its-signed-coordinate-or-constraint-grant",b);
     }
-    for (field,unit) in [("coordinateUnits","m"),("forceUnits","N")]{
-        if inputs[field].as_array().is_none_or(|v|v.len()!=n||v.iter().any(|x|x!=unit)){
-            return unresolved("metric-Cartesian-coordinate-and-force-units-required",b);
-        }
+    let Some(coordinate_units)=inputs["coordinateUnits"].as_array().filter(|v|v.len()==n)else{
+        return unresolved("complete-native-coordinate-units-required",b);
+    };
+    let Some(force_units)=inputs["forceUnits"].as_array().filter(|v|v.len()==n)else{
+        return unresolved("complete-native-force-and-torque-units-required",b);
+    };
+    let all_cartesian=coordinate_units.iter().zip(force_units).all(|(q,f)|q=="m"&&f=="N");
+    if !all_cartesian&&optional(policy,"generalizedWorkNormalization").is_none(){
+        return unresolved("mixed-linear-angular-force-balance-needs-signed-virtual-work-basis",b);
     }
     let damping=real(&inputs["damping"])?;
     if damping<0.{return Err("E_TYPE: nonnegative actual mechanical damping rate".into());}
@@ -1016,6 +1084,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
     if external.is_none()&&laws_external.is_none()&&declared_potential.is_none(){return unresolved("missing-actual-force-authority",b);}
     let baseline=b.live_bytes;
     let result=(||->Result<Option<Value>>{
+        let work_basis=WorkBasis::read(policy,coordinate_units,force_units,b,c)?;
         let finite=if policy["requireFiniteLoadSupportWindows"]==true{
             let Some(geometry)=geometry else{return unresolved("missing-actual-finite-support-collision-proof",b);};
             let Some(support)=finite_load::read(program,inputs,geometry,maximum,b,c)?else{
@@ -1126,13 +1195,13 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
         if finite.as_ref().is_some_and(|support|support.names().any(|id|!ids.contains(id))){
             return unresolved("finite-support-policy-names-no-actual-normal-row",b);
         }
-        let dual=if directions.is_empty(){None}else{gram(&laws,&directions,b,c)?};
+        let dual=if directions.is_empty(){None}else{gram(&laws,&directions,work_basis.as_ref(),b,c)?};
         let original_clock=if inputs["clock"].is_null(){None}else{
             let values=["start","end"].map(|edge|super::super::cycle::rational(&inputs["clock"][edge])
                 .map(super::super::interval::rational_clock_key));
             let [start,end]=values;Some([start?,end?])
         };
-        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance,original_clock,finite};
+        let problem=Problem{path,time,metric,laws,active,directions,dual,damping,external,laws_external,potential,tolerance,original_clock,finite,work_basis};
         let mut queue=Vec::new();
         if let Some(support)=&problem.finite{
             let extent=support.cuts.len().checked_add(depth+2).ok_or("E_LIMIT: exact finite-load clock partition")?;
@@ -1299,7 +1368,7 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                     }
                 }
             }
-            let row=json!({"parameter":[left,right],"state":evidence.state.text(),"gapMetres":evidence.gaps.iter().copied().map(bounds).collect::<Vec<_>>(),
+            let mut row=json!({"parameter":[left,right],"state":evidence.state.text(),"gapMetres":evidence.gaps.iter().copied().map(bounds).collect::<Vec<_>>(),
                 "dualCoefficientsNewtons":if evidence.state==Status::Bound{evidence.loads.as_ref().map(|r|r.iter().copied().enumerate()
                     .map(|(i,value)|if membership[i].is_none(){bounds(value)}else{None}).collect::<Vec<_>>())}else{None},
                 "combinedFiniteNormalReaction":combined_receipts,
@@ -1311,12 +1380,19 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
                 "relativeDashpotPowerWatts":if evidence.state==Status::Bound{evidence.dashpot_power.as_ref()
                     .map(|rows|rows.iter().map(|v|(*v).and_then(bounds)).collect::<Vec<_>>())}else{None},
                 "forceResidualNewtons":evidence.residuals.as_ref().map(|r|r.iter().copied().map(bounds).collect::<Vec<_>>())});
+            if let Some(basis)=problem.work_basis.as_ref(){
+                row.as_object_mut().ok_or("E_INVARIANT: actual generalized manifold evidence cell")?.remove("forceResidualNewtons");
+                row["normalizedVirtualForceResidualNewtons"]=json!(evidence.residuals.as_ref().map(|r|r.iter().copied().map(bounds).collect::<Vec<_>>()));
+                row["actualGeneralizedResidualByCoordinate"]=json!(evidence.residuals.as_ref().map(|r|r.iter().copied()
+                    .enumerate().map(|(i,value)|json!({"unit":force_units[i],"enclosure":bounds(basis.restore(i,value))}))
+                    .collect::<Vec<_>>()));
+            }
             drop(evidence);b.live_bytes=live;
             let amount=super::super::held(&row,b,c)?;b.reserve(amount.checked_add(128).ok_or("E_LIMIT: retained manifold cells")?)?;
             rows.push(row);
         }
         if edge!=1.{return Err("E_INVARIANT: actual full manifold clock partition".into());}
-        Ok(Some(json!({"state":overall.text(),"coverageComplete":true,"constraintIds":identifiers,"certifiedExactActiveRows":problem.active,
+        let mut receipt=json!({"state":overall.text(),"coverageComplete":true,"constraintIds":identifiers,"certifiedExactActiveRows":problem.active,
               "intervals":rows,"prescribedTranslatingPlaneRows":translating_planes,"independentNonlinearRigidSources":nonlinear_rigid_laws,
             "method":"directed Euler-Lagrange demand with independently recovered rigid duals and gap-derived compliant loads",
             "coordinateTimeKineticMetricIndependentlyBound":overall==Status::Bound&&matches!(&problem.metric,Kinetic::Configuration(_)),
@@ -1338,7 +1414,13 @@ pub(super) fn observe_on_geometry(program:&Value,inputs:&Value,path:&Path<'_>,ti
             "relativeTangentialFrictionWorkJoules":if overall==Status::Bound&&friction_work_complete{bounds(friction_work)}else{None},
             "tangentialFrictionWorkScope":"signed traction dot actual material slip; distinct from work delivered by prescribed support motion",
             "stiffnessActuatorWorkJoules":if overall==Status::Bound&&actuator_coverage{bounds(stiffness_actuator_work)}else{None},
-            "stiffnessActuatorWorkScope":"partial time derivative of stored elastic energy at the actual gap, distinct from body work"})))
+            "stiffnessActuatorWorkScope":"partial time derivative of stored elastic energy at the actual gap, distinct from body work"});
+        if problem.work_basis.is_some(){
+            receipt["generalizedWorkNormalization"]=super::super::copy(&policy["generalizedWorkNormalization"],b,c)?;
+            receipt["actualGeneralizedForceUnits"]=json!(force_units);
+            receipt["wholeBalanceChecksOriginalTorqueResidual"]=json!(overall==Status::Bound);
+        }
+        Ok(Some(receipt))
     })();
     b.live_bytes=baseline;
     if let Ok(Some(value))=&result{let amount=super::super::held(value,b,c)?;b.reserve(amount)?;}
@@ -2384,6 +2466,45 @@ pub(in crate::owned_mechanics) mod tests{
             assert!(lo<=wanted&&hi>=wanted&&hi-lo<1e-8);
         }
     }
+    #[test]
+    fn retained_articulated_contact_reopens_force_and_torque_without_mixing_units()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let (mut program,mut input)=data();
+        let q=|i|json!({"op":"coordinate","index":i});
+        // A rack whose independently supplied pitch is 0.5 m/rad remains
+        // seated while linear and angular channels both move. A positive
+        // normal contact reaction supplies both generalized demands.
+        input["constraints"]=json!([{"id":"seated-rack","kind":"nonnegative","unit":"m","compliance":0.,
+            "residualScale":1.,"expression":{"op":"add","args":[q(0),{"op":"mul","args":[0.5,q(1)]}]}}]);
+        input["coordinateUnits"]=json!(["m","rad","m"]);
+        input["forceUnits"]=json!(["N","N*m","N"]);
+        input["forces"]=json!([-4.,-2.,0.]);
+        input["inverseMass"]=json!({"matrix":[[1.,0.125,0.],[0.125,2.,0.],[0.,0.,1.]]});
+        program["continuous"]["forceBalance"]["absoluteToleranceNewtons"]=json!(0.25);
+        program["continuous"]["forceBalance"]["generalizedWorkNormalization"]=json!({
+            "schema":"asterion.native-generalized-manifold-work-basis/1","metresPerCoordinateUnit":[1.,8.,1.],
+            "absoluteToleranceNewtonMetres":1e-8});
+        let run=|p:&Value,v:&Value,b:&mut Budget|super::super::super::continuous::verify(p,v,
+            &[0.,0.,0.],&[-0.0625,0.125,0.5],&[-0.0625,0.125,0.5],&[-0.0625,0.125,0.5],b,&cancel);
+        let certified=run(&program,&input,&mut b)?;
+        let proof=&certified["continuousManifoldForceBalance"];
+        assert_eq!(certified["state"],"proved");
+        assert_eq!(proof["wholeBalanceChecksOriginalTorqueResidual"],true);
+        let interval=&proof["intervals"][0];
+        let load=&interval["dualCoefficientsNewtons"][0];
+        assert!(real(&load[0])?<=4.&&real(&load[1])?>=4.);
+        assert_eq!(interval["actualGeneralizedResidualByCoordinate"][1]["unit"],"N*m");
+        assert!(interval["forceResidualNewtons"].is_null());
+        let mut wrong=input.clone();wrong["forces"][1]=json!(-2.125);
+        assert_ne!(run(&program,&wrong,&mut b)?["state"],"proved");
+        wrong["forceUnits"][1]=json!("N");
+        assert!(run(&program,&wrong,&mut b).is_err());
+        let mut no_grant=program;
+        no_grant["continuous"]["forceBalance"].as_object_mut().unwrap().remove("generalizedWorkNormalization");
+        assert_ne!(run(&no_grant,&input,&mut b)?["state"],"proved");
+        Ok(())
+    }
+
     #[test]
     fn continuous_native_reactions_rederive_configuration_inertia_and_potential_gradient(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let (program,mut inputs)=data();
