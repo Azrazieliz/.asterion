@@ -50,6 +50,7 @@ if header_identity is not None:
     digest.update(b"ASTERION\0vulkan-headers\0" + bytes.fromhex(header_identity))
 for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "android/package_qairt.py", "android/src/org/asterion/runtime/NativeAcceleration.java", "android/AndroidManifest.xml", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
                  "acceleration/shaders/tensor.comp", "acceleration/shaders/cooperative.comp", "acceleration/embed_spirv.py", "src/native_acceleration.rs", "src/native_acceleration_wave.rs", "src/native_acceleration_reverse_wave.rs", "src/native_acceleration_qualification.rs",
+                 "src/android.rs", "src/native_acceleration_android.rs", "src/native_acceleration_phone_fixtures.rs",
                  "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs", "src/owned_training_streamed.rs", "src/owned_training_paged.rs", "src/owned_training_operator_tiles.rs", "src/owned_training_split_tiles.rs", "src/owned_inference_paged.rs", "src/owned_training_paged_objective.rs", "src/native_acquisition_storage.rs", "src/native_kernels.rs", "src/native_session.rs", "src/native_memory.rs", "src/neutral/container.rs"):
     data = (root / relative).read_bytes()
     digest.update(relative.encode("utf8") + b"\0" + len(data).to_bytes(8,"little") + data)
