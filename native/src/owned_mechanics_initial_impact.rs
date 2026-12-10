@@ -328,10 +328,34 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             return Err("E_SCOPE: impact needs the actual signed solver boundary clock and actual native contact authority".into());
         }
         let length=position.len();
-        if length==0||length!=velocity.len()||["coordinateUnits","forceUnits"].iter().zip(["m","N"]).any(|(key,unit)|
-            inputs[*key].as_array().is_none_or(|rows|rows.len()!=length||rows.iter().any(|v|v!=unit))){
-            return Err("E_SCOPE: independently admitted Cartesian momentum impact".into());
+        if length==0||length!=velocity.len(){return Err("E_BINDING: exact original generalized momentum state".into());}
+        let coordinate_units=inputs["coordinateUnits"].as_array().filter(|v|v.len()==length)
+            .ok_or("E_BINDING: complete original impact coordinate units")?;
+        let force_units=inputs["forceUnits"].as_array().filter(|v|v.len()==length)
+            .ok_or("E_BINDING: complete original impact force and torque units")?;
+        let angular_policy=optional(&program["continuous"],"generalizedImpactMomentum");
+        let mut angular=false;
+        for (q,f) in coordinate_units.iter().zip(force_units){
+            b.charge(16,c)?;
+            match (q.as_str(),f.as_str()){
+                (Some("m"),Some("N"))=>{},
+                (Some("rad"),Some("N*m"))=>angular=true,
+                _=>return Err("E_BINDING: actual impact momentum units must be translational or rotational work-conjugate pairs".into()),
+            }
         }
+        let angular_tolerance=if angular{
+            let grant=angular_policy.filter(|row|row["schema"]=="asterion.native-generalized-impact-momentum-policy/1"&&
+                row.as_object().is_some_and(|v|v.len()==2))
+                .ok_or("E_SCOPE: independently admitted articulated impact requires a signed angular momentum tolerance")?;
+            let tolerance=real(&grant["absoluteToleranceNewtonMetreSeconds"])?;
+            if tolerance<=0.||!exact_clock{
+                return Err("E_SCOPE: articulated impulse needs a positive angular tolerance and the exact physical impact phase".into());
+            }
+            Some(tolerance)
+        }else{
+            if angular_policy.is_some(){return Err("E_BINDING: signed angular impulse policy without rotational axes".into());}
+            None
+        };
         let requests=if single{std::slice::from_ref(law)}else{
             law["contacts"].as_array().filter(|v|v.len()>=2).map(Vec::as_slice)
                 .ok_or("E_LIMIT: actual bounded simultaneous impact contact set")?
@@ -496,12 +520,24 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         if !closing_proved||!work_slack.is_finite()||!dissipated.defined||dissipated.high>work_slack{
             return Err("E_EVIDENCE: material-relative impact work or approaching material motion was not independently admissible".into());
         }
-        let before_momentum=metric.momentum(velocity,b,c)?;
-        let after_momentum=metric.momentum(&after,b,c)?;
+        let independent_jump=if angular{
+            Some(work_metric::momentum_jump(inputs,&before_phase,velocity,&after,program,b,c)?)
+        }else{None};
+        let nominal_momentum=if angular{None}else{Some((metric.momentum(velocity,b,c)?,metric.momentum(&after,b,c)?))};
         let mut maximum=0f64;
+        let mut maximum_angular=0f64;
+        let mut generalized_rows=Vec::new();
+        if angular{
+            b.reserve(bytes(length,1024)?)?;
+            generalized_rows.try_reserve_exact(length)?;
+        }
+        let momentum_unit=|i:usize|if coordinate_units[i]=="rad"{"N*m*s"}else{"N*s"};
         for i in 0..length{
             b.charge(48,c)?;
-            if metric.fixed(i){continue;}
+            if metric.fixed(i){
+                if angular{generalized_rows.push(json!({"coordinate":i,"unit":momentum_unit(i),"pinned":true,"identifiedMomentum":null}));}
+                continue;
+            }
             let mut expected=exact(0.);
             for (row,&lambda) in verified.iter().zip(&impulses){
                 if lambda==0.{continue;}
@@ -512,11 +548,25 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
                 let (_,partial)=interval::evaluate_with_coordinate_partial(tangent.equations[axis],&before_phase,i,program,b,c)?;
                 expected=expected.add(exact(tangent.impulse[axis]).mul(partial));
             }}
-            let residual=exact(after_momentum[i]).sub(exact(before_momentum[i])).sub(expected);
-            if !residual.defined||residual.low< -momentum_tolerance||residual.high>momentum_tolerance{
-                return Err("E_EVIDENCE: actual momentum jump does not match all independently signed normal wrenches".into());
+            let observed=if let Some(jumps)=&independent_jump{
+                jumps[i].ok_or("E_EVIDENCE: freely mobile original impulse coordinate lacks independent momentum")?
+            }else{
+                let (before,after)=nominal_momentum.as_ref().ok_or("E_INVARIANT: original momentum observer")?;
+                exact(after[i]).sub(exact(before[i]))
+            };
+            let angular_row=coordinate_units[i]=="rad";
+            let tolerance=if angular_row{angular_tolerance.ok_or("E_INVARIANT: actual angular momentum tolerance")?}else{momentum_tolerance};
+            let residual=observed.sub(expected);
+            if !residual.defined||residual.low< -tolerance||residual.high>tolerance{
+                return Err("E_EVIDENCE: actual momentum jump does not match all independently signed normal and tangent wrenches".into());
             }
-            maximum=maximum.max(residual.high.abs().max(residual.low.abs()));
+            if angular{
+                generalized_rows.push(json!({"coordinate":i,"unit":momentum_unit(i),"pinned":false,
+                    "actualMomentumChange":[observed.low,observed.high],"signedMaterialWrench":[expected.low,expected.high],
+                    "residual":[residual.low,residual.high]}));
+            }
+            let upper=residual.high.abs().max(residual.low.abs());
+            if angular_row{maximum_angular=maximum_angular.max(upper);}else{maximum=maximum.max(upper);}
         }
         let mut receipt=if single{observations[0].clone()}else{json!({"coupledContacts":observations})};
         let output=receipt.as_object_mut().ok_or("E_INVARIANT: actual initial momentum observation")?;
@@ -528,6 +578,12 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             ("coulombTangentialImpulse",tangent_receipt),("independentCoulombSupportBlocks",impact_groups),
             ("largeCoupledImpulseContractionUpperBounds",impact_contractions),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
             output.insert(key.into(),value);
+        }
+        if let Some(tolerance)=angular_tolerance{
+            output.insert("maximumAngularMomentumResidualNewtonMetreSeconds".into(),json!(maximum_angular));
+            output.insert("angularMomentumToleranceNewtonMetreSeconds".into(),json!(tolerance));
+            output.insert("independentGeneralizedMomentumPerCoordinate".into(),Value::Array(generalized_rows));
+            output.insert("originalGeneralizedMomentumObservedWithDirectedInertia".into(),json!(true));
         }
         Ok((after,receipt))
     })?;
@@ -619,6 +675,35 @@ mod fixtures{
         }
         (inputs,program)
     }
+    #[test]
+    fn exact_original_articulated_impact_transfers_and_reopens_separate_angular_momentum()->Result<()>{
+        // A 0.5 m/rad screw support moves under the real contact load. Its
+        // lever is in the actual retained triangle expressions, not a
+        // second caller-provided wrenched direction.
+        let screw=json!({"op":"mul","args":[0.5,{"op":"coordinate","index":1}]});
+        let (mut input,mut program)=restitution_fixture_with_barrier(false,screw);
+        input["coordinateUnits"]=json!(["m","rad"]);
+        input["forceUnits"]=json!(["N","N*m"]);
+        input["inverseMass"]=json!({"matrix":[[0.5,0.125],[0.125,0.5]]});
+        program["continuous"]["generalizedImpactMomentum"]=json!({
+            "schema":"asterion.native-generalized-impact-momentum-policy/1","absoluteToleranceNewtonMetreSeconds":1e-8});
+        program["continuous"]["maximumImpactWorkResidualJoules"]=json!(1e-8);
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let (after,receipt)=apply(&input,&program,&[1.,0.],&[-2.,0.],&mut b,&c)?
+            .ok_or("actual applied articulated finite impulse")?;
+        assert_eq!(after,[0.625,-0.75]);
+        assert_eq!(receipt["impulseNewtonSeconds"],6.);
+        assert_eq!(receipt["independentGeneralizedMomentumPerCoordinate"][1]["unit"],"N*m*s");
+        let angular=&receipt["independentGeneralizedMomentumPerCoordinate"][1]["actualMomentumChange"];
+        assert!(real(&angular[0])?<= -3.&&real(&angular[1])?>= -3.);
+        assert_eq!(receipt["workBalance"]["state"],"proved-to-signed-joule-tolerance");
+        let mut wrong=input.clone();wrong["forceUnits"][1]=json!("N");
+        assert!(apply(&wrong,&program,&[1.,0.],&[-2.,0.],&mut b,&c).is_err());
+        program["continuous"].as_object_mut().unwrap().remove("generalizedImpactMomentum");
+        assert!(apply(&input,&program,&[1.,0.],&[-2.,0.],&mut b,&c).is_err());
+        Ok(())
+    }
+
     fn rebind_fixture_graph(value:&mut Value,block:usize){
         match value{
             Value::Array(rows)=>{for row in rows{rebind_fixture_graph(row,block);}},
