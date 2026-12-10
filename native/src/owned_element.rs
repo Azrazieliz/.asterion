@@ -391,7 +391,7 @@ fn isolate_skin(native:&Value,out:&mut Value,used:&[usize],vertices:usize,b:&mut
 // These native K01 lanes are one source map, not independent annotations.
 // Legacy element payloads without the explicit denominator keep their
 // existing contract. A new measured map must be complete before projection.
-fn measured_element_source_authority(native:&Value,vertices:usize,faces:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+fn measured_element_source_authority(native:&Value,vertices:usize,faces:&[Value],b:&mut Budget,c:&AtomicBool)->Result<bool>{
     let denominator=native.get("sourceVertexAuthorityDenominator");
     let authority=native.get("sourceFaceAuthority");
     if denominator.is_none()&&authority.is_none(){return Ok(false);}
@@ -400,13 +400,9 @@ fn measured_element_source_authority(native:&Value,vertices:usize,faces:usize,b:
     let weights=rows(&native["sourceVertexWeights"])?;
     let source_faces=rows(&native["sourceFaces"])?;
     let authority=rows(authority.ok_or("E_BINDING: complete measured element face authority")?)?;
-    if weights.len()!=vertices||source_faces.len()!=faces||authority.len()!=faces{
+    if weights.len()!=vertices||source_faces.len()!=faces.len()||authority.len()!=faces.len(){
         return Err("E_BINDING: complete measured element source incidence".into());
     }
-    let partition=|items:&[Value]|->Result<u64>{
-        items.iter().try_fold(0u64,|sum,value|sum.checked_add(value.as_u64().filter(|v|*v<=n)
-            .ok_or("E_BINDING: exact measured source numerator")?).ok_or_else(||"E_LIMIT: exact measured element numerator sum".into()))
-    };
     for weight in weights{
         b.charge(32,c)?;
         let entries=rows(weight)?;
@@ -423,7 +419,7 @@ fn measured_element_source_authority(native:&Value,vertices:usize,faces:usize,b:
         }
         if sum!=n{return Err("E_BINDING: measured source vertex coefficients do not match their retained denominator".into());}
     }
-    for (row,face) in authority.iter().zip(source_faces){
+    for ((row,face),triangle) in authority.iter().zip(source_faces).zip(faces){
         b.charge(64,c)?;
         if face.as_u64().is_none()||row["face"]!=*face{
             return Err("E_BINDING: measured element face authority differs from its original face index".into());
@@ -433,21 +429,55 @@ fn measured_element_source_authority(native:&Value,vertices:usize,faces:usize,b:
             Some("whole-face")=>fields==3&&row["region"].as_u64().is_some(),
             Some("measured-child")=>fields==4&&row["subcell"].as_u64().is_some()&&row["mixedRegionIndex"].as_u64().is_some(),
             Some("exact-whole-face-refinement")=>{
-                let corners=rows(&row["sourceBarycentricNumerators"])?;
-                let mut valid=fields==5&&row["region"].as_u64().is_some()&&
-                    row["sourceBarycentricDenominator"].as_u64()==Some(n)&&corners.len()==3;
-                for weights in corners{
-                    b.charge(16,c)?;
-                    let weights=rows(weights)?;
-                    valid&=weights.len()==3&&partition(weights)?==n;
-                }
-                valid
+                fields==5&&row["region"].as_u64().is_some()&&
+                    row["sourceBarycentricDenominator"].as_u64()==Some(n)&&
+                    measured_refinement_matches(row,triangle,weights,n,b,c)?
             }
             _=>false,
         };
         if !valid{return Err("E_BINDING: exact measured whole, refined or child face source authority".into());}
     }
     Ok(true)
+}
+
+// The detached element can recover the parent basis from actual transported
+// stencils, but has no external source-face winding table. Require one common
+// ordered basis reproducing every corner and positive area in that basis.
+fn measured_refinement_matches(row:&Value,triangle:&Value,weights:&[Value],n:u64,
+    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let corners=rows(&row["sourceBarycentricNumerators"])?;
+    if corners.len()!=3{return Ok(false);}
+    let mut declared=[[0u64;3];3];
+    for (out,corner) in declared.iter_mut().zip(corners){
+        b.charge(16,c)?;
+        let corner=rows(corner)?;
+        if corner.len()!=3{return Ok(false);}
+        for (out,value) in out.iter_mut().zip(corner){
+            *out=value.as_u64().filter(|v|*v<=n).ok_or("E_BINDING: exact measured source numerator")?;
+        }
+        if out.iter().sum::<u64>()!=n{return Ok(false);}
+    }
+    let [[ax,ay],[bx,by],[cx,cy]]=declared.map(|v|[i128::from(v[1]),i128::from(v[2])]);
+    if (bx-ax)*(cy-ay)-(by-ay)*(cx-ax)<=0{return Ok(false);}
+    let mut support=[None;3];
+    let mut actual=[[0u64;3];3];
+    for (out,vertex) in actual.iter_mut().zip(rows(triangle)?){
+        for entry in rows(&weights[index(vertex,weights.len())?])?{
+            b.charge(16,c)?;
+            let tuple=rows(entry)?;
+            let id=Some(tuple[0].as_u64().ok_or("E_BINDING: actual measured source vertex identity")?);
+            let slot=if let Some(slot)=support.iter().position(|v|*v==id){slot}
+                else if let Some(slot)=support.iter().position(Option::is_none){support[slot]=id;slot}
+                else{return Ok(false);};
+            out[slot]=tuple[1].as_u64().ok_or("E_BINDING: actual measured source numerator")?;
+        }
+    }
+    if support.contains(&None){return Ok(false);}
+    for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]{
+        b.charge(12,c)?;
+        if actual.map(|stencil|order.map(|i|stencil[i]))==declared{return Ok(true);}
+    }
+    Ok(false)
 }
 
 fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{let vertices=rows(&native["vertices"])?;let faces=rows(native.get("faces").or_else(||native.get("triangles")).ok_or("E_TYPE: actual independent faces")?)?;
@@ -461,7 +491,7 @@ fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Val
     let selected=annotations(&native["faceOwnership"],faces.len(),owner,b,c)?;if selected.is_empty(){return Err("E_EMPTY: no actually owned element surface".into());}
     let mut active=BTreeSet::new();for &face in &selected{for i in rows(&faces[face])?{active.insert(index(i,vertices.len())?);}}
     let source=active.into_iter().collect::<Vec<_>>();let mapping=source.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
-    let measured=measured_element_source_authority(native,vertices.len(),faces.len(),b,c)?;
+    let measured=measured_element_source_authority(native,vertices.len(),faces,b,c)?;
     let mut result=attributes(native,&["frame","units","material","materials","morphWeights","morph_weights","name","skin","skinConvention","matrixConvention","transform","space","deformation","uvMode","surfaceFeatureIndexSpace"]);
     if measured{
         result["sourceVertexAuthorityDenominator"]=native["sourceVertexAuthorityDenominator"].clone();

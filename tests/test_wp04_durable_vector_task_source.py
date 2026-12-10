@@ -154,7 +154,7 @@ def test_native_vector_paint_cohort_preserves_independent_witnesses_and_readback
     for i,region in enumerate(("ink-a","ink-b")):
         root=f"root-{i}"
         probes=[{"id":f"{region}-{phase}","frame":phase+1,"pixelIndex":phase*4+i,
-            "region":region,"maximumVisibleRgbaError":1} for phase in range(2)]
+            "originalPixel":[i,phase],"region":region,"maximumVisibleRgbaError":1} for phase in range(2)]
         row={"id":root,"original":{"namespace":"independent-art","revision":"source-revision",
             "evidenceRoot":root,"mediaSha256":str(i+1)*64,"resource":"original-resource"},
             "frameCount":4,"frameDelay":{"numerator":1,"denominator":4},"reappearingPaint":probes}
@@ -170,7 +170,20 @@ def test_native_vector_paint_cohort_preserves_independent_witnesses_and_readback
     import pytest
     with pytest.raises(Exception,match="Renaming"):
         paint.enroll_vector_paint(rows+[duplicate],actual,(4,4,4))
+    alias=deepcopy(rows[0]);alias["id"]="alias";alias["original"]["evidenceRoot"]="alias"
+    claim=deepcopy(actual["root-0"]["native"]["directVectorPaintCalibration"])
+    claim.update(materialRegion="alternate",restPixel=[3,3])
+    for probe in alias["reappearingPaint"]:
+        probe.update(region="alternate",pixelIndex=probe["pixelIndex"]+1)
+    actual["alias"]={"native":{"directVectorPaintCalibration":claim}}
+    with pytest.raises(Exception,match="Renaming"):
+        paint.enroll_vector_paint(rows+[alias],actual,(4,4,4))
+    # A separate physically decoded stream is not the same source observation.
+    alias["original"]["track"]=2
+    assert len(paint.enroll_vector_paint(rows+[alias],actual,(4,4,4)))==3
     checks=list(_walk(paint.reopened(V("receipt"),V("comparison"))))
+    assert any(r.get("path")=="/actualOriginalPixel" for r in checks)
+    assert any(r.get("path")=="/decodedOriginalTrack" for r in checks)
     assert any(r.get("value")=="asterion.native-conventional-playback-paint-cohort-observation/1" for r in checks)
     assert any(r.get("path")=="/reopenedRgba" for r in checks)
     assert any(r.get("path")=="/actualRgba" for r in checks)

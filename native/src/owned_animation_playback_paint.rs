@@ -7,11 +7,11 @@ use serde_json::json;
 
 struct Probe<'a>{
     id:&'a str, frame:usize, pixel:usize, original:[u8;4], native:[u8;4], limit:u8,
-    readback:Option<[u8;4]>,
+    original_pixel:Option<[usize;2]>, readback:Option<[u8;4]>,
 }
 struct PaintPair<'a>{
     source:&'a str, witness:&'a str, region:&'a str, rest:[usize;2],
-    canvas:(u32,u32), probes:[Probe<'a>;2], difference:u8,
+    original_track:Option<u64>, canvas:(u32,u32), probes:[Probe<'a>;2], difference:u8,
 }
 
 fn label(value:&Value)->Result<&str>{
@@ -37,6 +37,10 @@ impl<'a> PaintPair<'a>{
         if source.len()!=64||!source.bytes().all(|v|v.is_ascii_digit()||matches!(v,b'a'..=b'f')){
             return Err("E_BINDING: exact held-out original paint source".into());
         }
+        let original_track=match &value["decodedOriginalTrack"]{
+            Value::Null=>None,
+            track=>Some(track.as_u64().ok_or("E_BINDING: exact decoded original paint track")?),
+        };
         let region=label(&value["materialRegion"])?;
         let witness=label(&value["witnessId"])?;
         let xy=value["restPixel"].as_array().filter(|v|v.len()==2).ok_or("E_EVIDENCE: exact material point")?;
@@ -56,7 +60,18 @@ impl<'a> PaintPair<'a>{
                 ||original[3]!=255||native[3]!=255||delta(original,native)>limit{
                 return Err("E_EVIDENCE: actual independently observed opaque material must match the accepted native appearance".into());
             }
-            Ok(Probe{id:label(&row["id"])?,frame,pixel,original,native,limit,readback:None})
+            let original_pixel=match &row["actualOriginalPixel"]{
+                Value::Null=>None,
+                coordinate=>{
+                    let xy=coordinate.as_array().filter(|v|v.len()==2).ok_or("E_EVIDENCE: exact decoded original paint coordinate")?;
+                    let p=[count(&xy[0])?,count(&xy[1])?];
+                    if p[0]>=canvas.0 as usize||p[1]>=canvas.1 as usize{
+                        return Err("E_BINDING: decoded original paint coordinate outside admitted extent".into());
+                    }
+                    Some(p)
+                }
+            };
+            Ok(Probe{id:label(&row["id"])?,frame,pixel,original,native,limit,original_pixel,readback:None})
         };
         let probes=[probe(&value["earlier"])?,probe(&value["later"])?];
         let difference=delta(probes[0].original,probes[1].original);
@@ -65,7 +80,7 @@ impl<'a> PaintPair<'a>{
             ||u16::from(minimum)<=u16::from(probes[0].limit)+u16::from(probes[1].limit){
             return Err("E_EVIDENCE: conventional playback needs two distinct visible phases with independently distinguishable paint".into());
         }
-        Ok(Self{source,witness,region,rest,canvas,probes,difference})
+        Ok(Self{source,witness,region,rest,original_track,canvas,probes,difference})
     }
 
     pub(super) fn wants(&self,index:usize)->bool{self.probes.iter().any(|p|p.frame==index)}
@@ -92,9 +107,10 @@ impl<'a> PaintPair<'a>{
         let measured=delta(first,last);
         if measured==0{return Err("E_UNACCEPTED: the two separately observed phases collapse into one playback pigment".into());}
         let rows=self.probes.iter().map(|p|json!({"id":p.id,"frame":p.frame,"pixelIndex":p.pixel,
-            "reopenedRgba":p.readback,"maximumRgbaErrorObserved":p.readback.map(|v|delta(v,p.original))})).collect::<Vec<_>>();
+            "actualOriginalPixel":p.original_pixel,"reopenedRgba":p.readback,"maximumRgbaErrorObserved":p.readback.map(|v|delta(v,p.original))})).collect::<Vec<_>>();
         Ok(json!({"schema":"asterion.native-conventional-playback-paint-observation/1","witnessId":self.witness,
-            "independentSourceSha256":self.source,"materialRegion":self.region,"restPixel":self.rest,
+            "independentSourceSha256":self.source,"decodedOriginalTrack":self.original_track,
+            "materialRegion":self.region,"restPixel":self.rest,
             "originalColorChange":self.difference,"reopenedColorChange":measured,"actualPaintProbes":rows,
             "proof":proof,"unseenMaterialRecovered":false,"canonicalAuthorityCreated":false}))
     }
@@ -125,10 +141,23 @@ impl<'a> PlaybackPaint<'a>{
         for row in rows{
             b.charge(2048,0)?;
             let pair=PaintPair::read(row,canvas,frames,b)?;
-            let identity=(pair.source,pair.region,pair.rest,pair.probes[0].frame,pair.probes[0].pixel,
-                pair.probes[1].frame,pair.probes[1].pixel);
-            if !ids.insert(pair.witness)||!identities.insert(identity){
-                return Err("E_EVIDENCE: duplicate or renamed original playback paint calibration".into());
+            if !ids.insert(pair.witness){
+                return Err("E_EVIDENCE: duplicate original playback paint witness ID".into());
+            }
+            if cohort{
+                // Track selection is taken from the actual original decoder, not
+                // the optional enrollment hint. Thus automatic and explicit
+                // selection of the same stream give the same physical address.
+                if row.get("decodedOriginalTrack").is_none(){
+                    return Err("E_BINDING: cohort requires the resolved original paint track".into());
+                }
+                let [early,late]=&pair.probes;
+                let identity=(pair.source,pair.original_track,
+                    (early.frame,early.original_pixel.ok_or("E_EVIDENCE: cohort requires the earlier physical original pixel")?),
+                    (late.frame,late.original_pixel.ok_or("E_EVIDENCE: cohort requires the later physical original pixel")?));
+                if !identities.insert(identity){
+                    return Err("E_EVIDENCE: duplicate or renamed physical original playback paint calibration".into());
+                }
             }
             pairs.push(pair);
         }
@@ -160,11 +189,13 @@ mod future_playback_paint{
         let mut b=Budget::new(crate::operative::Limits{work:1<<20,read_bytes:1<<20,output_bytes:1<<20,
             memory_bytes:16<<20,depth:32,branches:512},&cancel);
         let row=|id:&str,region:&str,frame:usize,pixel:usize,color:[u8;4]|json!({
-            "id":id,"frame":frame,"pixelIndex":pixel,"independentVisibleRgba":color,"actualRgba":color,
+            "id":id,"frame":frame,"pixelIndex":pixel,"actualOriginalPixel":[pixel,0],
+            "independentVisibleRgba":color,"actualRgba":color,
             "temporalRestMaterial":true,"maximumAllowedRgbaError":0,"region":region,"actualRestPixel":[pixel,0]});
         let pair=|id:&str,region:&str,pixel:usize,a:[u8;4],z:[u8;4]|json!({
             "schema":"asterion.native-playback-temporal-paint/1","witnessId":id,"materialRegion":region,
             "restPixel":[pixel,0],"minimumOriginalColorChange":64,"independentSourceSha256":"a".repeat(64),
+            "decodedOriginalTrack":1,
             "earlier":row("early",region,0,pixel,a),"later":row("late",region,1,pixel,z)});
         let red=[255,0,0,255];let green=[0,255,0,255];let blue=[0,0,255,255];let white=[255,255,255,255];
         let first=pair("first","ink-a",0,red,green);let second=pair("second","ink-b",1,blue,white);
@@ -183,7 +214,19 @@ mod future_playback_paint{
         late.put_pixel(1,0,image::Rgba(blue));
         assert!(corrupt.visit(1,&late,&mut b).is_err());
         manifest["witnesses"][1]=manifest["witnesses"][0].clone();
-        manifest["witnesses"][1]["witnessId"]=json!("renamed");
+        let alias=&mut manifest["witnesses"][1];
+        alias["witnessId"]=json!("renamed");
+        alias["materialRegion"]=json!("ink-b");
+        alias["restPixel"]=json!([1,0]);
+        for phase in ["earlier","later"]{
+            alias[phase]["region"]=json!("ink-b");
+            alias[phase]["actualRestPixel"]=json!([1,0]);
+            alias[phase]["pixelIndex"]=json!(1);
+        }
+        assert!(PlaybackPaint::read(&manifest,(2,1),2,&mut b).is_err());
+        manifest["witnesses"][1]["decodedOriginalTrack"]=json!(2);
+        assert!(PlaybackPaint::read(&manifest,(2,1),2,&mut b).is_ok());
+        manifest["witnesses"][1]["later"].as_object_mut().unwrap().remove("actualOriginalPixel");
         assert!(PlaybackPaint::read(&manifest,(2,1),2,&mut b).is_err());
         Ok(())
     }

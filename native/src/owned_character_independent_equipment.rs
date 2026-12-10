@@ -38,15 +38,19 @@ fn point(k:&Key,n:usize,source:&[Point],b:&mut Budget,c:&AtomicBool)->Result<Poi
     }
     Ok(p)
 }
-fn chart_area(keys:[&Key;3],source:[usize;3])->Result<i128>{
-    let mut xy=[[0i128;2];3];
+fn chart_coordinates(keys:[&Key;3],source:[usize;3])->Result<[[usize;3];3]>{
+    let mut barycentric=[[0;3];3];
     for (k,key) in keys.into_iter().enumerate(){
         for &(id,w) in key{
             let i=source.iter().position(|&v|v==id).ok_or("E_BINDING: actual element vertex ancestry leaves original oriented face")?;
-            if i>0{xy[k][i-1]=i128::try_from(w)?;}
+            barycentric[k][i]=w;
         }
     }
-    let [[ax,ay],[bx,by],[cx,cy]]=xy;
+    Ok(barycentric)
+}
+fn chart_area(barycentric:[[usize;3];3])->Result<i128>{
+    // `Mesh::append` obtains the numerators from its bounded exact keys.
+    let [[ax,ay],[bx,by],[cx,cy]]=barycentric.map(|v|[v[1] as i128,v[2] as i128]);
     let area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
     if area<=0{return Err("E_EVIDENCE: source element face orientation or degeneracy changed".into());}
     Ok(area)
@@ -88,7 +92,11 @@ impl Mesh{
             if class!=&json!([owner]){return Err("E_SCOPE: no body or other element may enter independent equipment".into());}
             let f=face(tri,remap.len())?.map(|v|remap[v]);let original=count(&receipt["face"])?;
             let original_triangle=*source_faces.get(original).ok_or("E_BINDING: actual original equipped-shell face")?;
-            let k=f.map(|v|&self.keys[v]);let area=chart_area(k,original_triangle)?;
+            let k=f.map(|v|&self.keys[v]);let chart=chart_coordinates(k,original_triangle)?;let area=chart_area(chart)?;
+            if receipt["kind"]=="exact-whole-face-refinement"&&
+                (receipt["sourceBarycentricDenominator"]!=json!(n)||receipt["sourceBarycentricNumerators"]!=json!(chart)){
+                return Err("E_EVIDENCE: refined equipment facet does not match the actual oriented original chart".into());
+            }
             match receipt["kind"].as_str(){
                 Some("measured-child")=>{
                     let id=(original,count(&receipt["subcell"])?);let mut actual=k.map(|v|(*v).clone());actual.sort();
@@ -276,6 +284,14 @@ mod fixtures{
         assert!(crate::owned_element::isolate(&wrong_denominator,&owner,&mut b,&c).is_err());
         let mut wrong_face=element.clone();wrong_face["sourceFaceAuthority"][0]["face"]=json!(0);
         assert!(crate::owned_element::isolate(&wrong_face,&owner,&mut b,&c).is_err());
+        let refined=element["sourceFaceAuthority"].as_array().unwrap().iter()
+            .position(|row|row["kind"]=="exact-whole-face-refinement").unwrap();
+        let mut wrong_chart=element.clone();
+        wrong_chart["sourceFaceAuthority"][refined]["sourceBarycentricNumerators"]=json!([[2,0,0],[2,0,0],[2,0,0]]);
+        assert!(crate::owned_element::isolate(&wrong_chart,&owner,&mut b,&c).is_err());
+        let mut wrong_chart=element.clone();
+        wrong_chart["sourceFaceAuthority"][refined]["sourceBarycentricNumerators"]=json!([[2,0,0],[0,2,0],[0,0,2]]);
+        assert!(crate::owned_element::isolate(&wrong_chart,&owner,&mut b,&c).is_err());
         let mut missing=element.clone();missing.as_object_mut().unwrap().remove("sourceFaceAuthority");
         assert!(crate::owned_element::isolate(&missing,&owner,&mut b,&c).is_err());
         assert_eq!(out["glbVerification"]["state"],"geometry-only-equipment-glb-independently-reopened");

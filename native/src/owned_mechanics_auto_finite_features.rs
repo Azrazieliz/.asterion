@@ -215,6 +215,69 @@ fn source_triangle(source:[&[Value];3],state:super::super::expression::State<'_>
 
 pub(super) struct Feature<'a>{pub clock:Value,pub request:&'a Value,pub constraint:Value,pub witness:Value}
 
+#[derive(Clone,Copy)]
+enum FiniteCursor{Vertex(usize),Edge(usize,usize)}
+
+/// A feature may have a later nonrepresentable plane root. It must not
+/// mask another feature's earlier exact finite event, but every deferred
+/// source has to prove absence of an earlier or tied unresolved root on
+/// the complete (closed at the end) chosen prefix.
+fn resolve_features<'a>(cursors:impl Iterator<Item=FiniteCursor>,mut scan:impl FnMut(FiniteCursor,Option<&Value>,&mut Budget)->Result<Option<Feature<'a>>>,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
+    b.reserve(8192)?;
+    let mut selected:Option<Feature<'a>>=None;
+    let mut selected_held=0;
+    let mut deferred=Vec::new();
+    let mut failure=None;
+    let mut retain=|candidate:Feature<'a>,selected:&mut Option<Feature<'a>>,b:&mut Budget|->Result<bool>{
+        if let Some(current)=selected.as_ref(){
+            match cycle::rational(&candidate.clock)?.compare(&cycle::rational(&current.clock)?)?{
+                std::cmp::Ordering::Equal=>return Err("E_UNIDENTIFIED: same signed pair has simultaneous distinct finite impact features".into()),
+                std::cmp::Ordering::Greater=>return Ok(false),
+                std::cmp::Ordering::Less=>{},
+            }
+        }
+        let held=super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
+            .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original finite feature witness")?;
+        b.reserve(held)?;
+        *selected=Some(candidate);
+        b.release(selected_held);
+        selected_held=held;
+        Ok(true)
+    };
+    for cursor in cursors{
+        b.charge(32,c)?;
+        match scan(cursor,selected.as_ref().map(|one|&one.clock),b){
+            Ok(Some(candidate))=>{retain(candidate,&mut selected,b)?;},
+            Ok(None)=>{},
+            Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
+                deferred.push(cursor);failure=Some(error);
+            }
+            Err(error)=>return Err(error),
+        }
+    }
+    while !deferred.is_empty(){
+        if selected.is_none(){return Err(failure.ok_or("E_INVARIANT: unresolved original finite candidate without diagnostic")?);}
+        let mut next=Vec::new();
+        let mut advanced=false;
+        for cursor in deferred{
+            b.charge(32,c)?;
+            match scan(cursor,selected.as_ref().map(|one|&one.clock),b){
+                Ok(Some(candidate))=>{advanced|=retain(candidate,&mut selected,b)?;},
+                Ok(None)=>{},
+                Err(error) if is_unrepresentable_contact_clock(error.as_ref())=>{
+                    next.push(cursor);failure=Some(error);
+                }
+                Err(error)=>return Err(error),
+            }
+        }
+        if !next.is_empty()&&!advanced{return Err(failure.ok_or("E_INVARIANT: unresolved exact contact prefix without diagnostic")?);}
+        deferred=next;
+    }
+    b.release(8192);
+    Ok(selected)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&Value,preview:&Value,
     acceleration:&[f64],jerk:&[f64],clock:[&Value;2],limits:[usize;2],plan:(usize,usize,usize),
@@ -232,14 +295,21 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
         Some(super::super::collision::admit_native_impact_carrier(original_world,chart,program,b,c)?)
     }else{None};
 
-    let mut selected:Option<Feature<'a>>=None;
-    for corner in 0..3{
-        if rotating.and_then(|chart|chart.impact_pivot_corner).is_some_and(|pivot|pivot!=corner){continue;}
-        let prefix=selected.as_ref().map_or(clock[1],|one|&one.clock);
+    let vertices=(0..3).filter(|&corner| !rotating.and_then(|chart|chart.impact_pivot_corner).is_some_and(|pivot|pivot!=corner))
+        .map(FiniteCursor::Vertex);
+    let edge_count=if also_edges{9}else{0};
+    let edges=(0..edge_count).map(|i|FiniteCursor::Edge(i/3,i%3));
+    resolve_features(vertices.chain(edges),|cursor,selected_clock,b|{
+        let prefix=selected_clock.unwrap_or(clock[1]);
+        let corner=match cursor{
+            FiniteCursor::Vertex(corner)=>corner,
+            FiniteCursor::Edge(i,j)=>return edge_feature(request,source,geometry,material,program,preview,acceleration,jerk,
+                [clock[0],prefix],limits,plan,roots,[i,j],b,c),
+        };
         // The orientation equation does not depend on the choice of point
         // ON the second plane. Use a provably affine one-hot point while
         // searching, then rebind exact finite barycentrics only after hit.
-        let candidate=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
+        b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
             b.reserve(98304)?;
             let origin=cycle::rational(clock[0])?;
             let original=if let (Some(chart),Some(carrier))=(rotating,proper){
@@ -341,7 +411,7 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                     // entire finite sheets permit discarding this pass.
                     let envelope=crate::native_geometry::exact_triangle_envelopes(a,z,[0.;2],None,None,b,c)?;
                     if !also_edges&&!reciprocal_competition&&envelope.thickness!=std::cmp::Ordering::Greater&&
-                        selected.as_ref().is_none_or(|proved|proved.clock!=at){
+                        selected_clock.is_none_or(|proved|proved!=&at){
                         return Err("E_UNIDENTIFIED: actual sheets meet at an unsupported or ambiguous feature of the nominated plane pass".into());
                     }
                 }
@@ -350,28 +420,8 @@ fn nearest_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,program:&
                     .ok_or("E_INVARIANT: independently certified automatic plane root does not reconstruct its exact factor")?;
             }
             Ok(None)
-        })?;
-        if let Some(candidate)=candidate{
-            let keep=if let Some(current)=&selected{
-                match cycle::rational(&candidate.clock)?.compare(&cycle::rational(&current.clock)?)?{
-                    std::cmp::Ordering::Less=>true,
-                    std::cmp::Ordering::Equal=>return Err("E_UNIDENTIFIED: one signed face pair has simultaneous distinct vertex contacts without a unique finite impulse allocation".into()),
-                    std::cmp::Ordering::Greater=>false,
-                }
-            }else{true};
-            if keep{
-                let retained=super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
-                    .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: original selected finite witness retention")?;
-                b.reserve(retained)?;
-                selected=Some(candidate);
-            }
-        }
-    }
-    if also_edges{
-        selected=nearest_edges(request,source,geometry,material,program,preview,acceleration,jerk,clock,
-            limits,plan,roots,selected,b,c)?;
-    }
-    Ok(selected)
+        })
+    },b,c)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -572,7 +622,7 @@ mod future_owned_workflow {
                 [c(x+0.25),c(0.5),e("add",vec![q.clone(),c(0.25)])],
                 [c(x),c(0.75),e("add",vec![q,c(0.25)])]].map(|local|world(local,&body_r,&body_shift,false))
         };
-        let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(0.125),time.clone()])]),c(0.),c(0.)],
+        let z=[[c(0.),c(0.),c(0.)],[e("add",vec![c(2.),e("mul",vec![c(rate),time.clone()])]),c(0.),c(0.)],
             [c(0.),c(2.),c(0.)]].map(|local|world(local,&r,&support_shift,mismatched));
         let source=[json!({"component":"rigid-carried-body","triangle":0}),json!({"component":"deforming-carried-support","triangle":0})];
         let positions=a.iter().chain(&z).enumerate().map(|(i,p)|json!({"id":i,"position":p,
@@ -775,6 +825,10 @@ mod future_owned_workflow {
     }
 
     fn source_fixture()->(Value,Value){
+        source_fixture_with_support_span_rate(0.125)
+    }
+
+    fn source_fixture_with_support_span_rate(rate:f64)->(Value,Value){
         let e=|op:&str,args:Vec<Value>|json!({"op":op,"args":args});
         let c=|value:f64|json!({"op":"constant","value":value});
         let q=json!({"op":"coordinate","index":0});
@@ -848,6 +902,46 @@ mod future_owned_workflow {
                 "vertices":vertices,"surfacePhysics":physics,"triangles":triangles},
             "constraints":constraints});
         (program,inputs)
+    }
+
+
+    #[test]
+    fn later_irrational_root_on_first_original_corner_cannot_mask_earlier_exact_second_corner()->Result<()>{
+        let (program,input)=source_fixture_with_support_span_rate(0.);
+        let start=&input["clock"]["start"];let end=&input["clock"]["end"];
+        let hit=json!({"numerator":1,"denominator":2});
+        let source=&input["constraints"][0];let request=&input["discoverContactImpact"]["contacts"][0];
+        let mut geometry=input["collisionGeometry"].clone();
+        let e=|value:f64|json!({"op":"constant","value":value});
+        let tx=json!({"op":"time"});
+        let q=json!({"op":"coordinate","index":0});
+        // All three original corners start above the support. Corner 0
+        // crosses at sqrt(1/2), corner 1 at 1/2, and corner 2 at the end.
+        geometry["vertices"][0]["position"][0]=e(0.25);
+        geometry["vertices"][0]["position"][2]=json!({"op":"sub","args":[e(0.5),{"op":"mul","args":[tx,tx]}]});
+        geometry["vertices"][1]["position"][0]=e(0.5);
+        geometry["vertices"][1]["position"][2]=q.clone();
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<28,1<<34);
+        let mut discover=|geometry:&Value|{
+            let mut roots=32;
+            nearest_feature(request,source,geometry,&program,&input["state"],
+                &[0.],&[],[start,end],[32,4096],(512,40,6),&mut roots,false,false,&mut b,&cancel)
+        };
+        let event=discover(&geometry)?.ok_or("earlier exact original finite vertex contact")?;
+        assert_eq!(event.clock,hit);
+        assert_eq!(event.witness["actualFirstVertexCorner"],1);
+        assert_eq!(event.witness["actualSecondFaceWeights"],json!([0.5,0.25,0.25]));
+
+        geometry["vertices"][0]["position"][2]["args"][0]=e(0.125);
+        let error=discover(&geometry).err().ok_or("earlier unresolved original root was silently skipped")?;
+        assert!(is_unrepresentable_contact_clock(error.as_ref()));
+
+        geometry["vertices"][0]["position"][0]=e(0.25);
+        geometry["vertices"][0]["position"][2]=q;
+        let error=discover(&geometry).err().ok_or("tied original finite contacts were silently allocated")?;
+        assert!(error.to_string().contains("simultaneous distinct finite impact features"));
+        Ok(())
     }
 
     #[test]
@@ -1133,82 +1227,67 @@ fn rebound_edge(source:&Value,geometry:&Value,material:Corners<'_>,proved:super:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn nearest_edges<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Corners<'_>,program:&Value,preview:&Value,
+fn edge_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Corners<'_>,program:&Value,preview:&Value,
     acceleration:&[f64],jerk:&[f64],clock:[&Value;2],limits:[usize;2],plan:(usize,usize,usize),
-    roots:&mut usize,mut selected:Option<Feature<'a>>,b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
+    roots:&mut usize,starts:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<Option<Feature<'a>>>{
     use super::super::edge_impact_binding;
     let old_binding=&source["friction"]["geometryBinding"];
-    for i in 0..3{for j in 0..3{
-        let prefix=selected.as_ref().map_or(clock[1],|one|&one.clock);
-        let candidate=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
-            b.reserve(98304)?;
-            let equation=edge_impact_binding::crossing_polynomial_source(material,[i,j],b,c)?;
-            let origin=cycle::rational(clock[0])?;
-            let mut visited=0usize;
-            // Do not divide by the moving cross product during isolation.
-            // Nonparallel finite support and its proper signed orientation
-            // are established later over the actual physical edge pair.
-            let original=match along_jets(&equation,preview,acceleration,jerk,[2,6],Some(origin),limits,plan.2,0,&mut visited,b,c){
-                Ok(poly)=>poly,
-                Err(error) if variable_divisor(error.as_ref())=>rational_flight::Flight{
-                    preview,acceleration,jerk,clock:[clock[0],prefix],origin,limits,partition:plan}.numerator(&equation,b,c)?,
-                Err(error)=>return Err(error),
-            };
-            let mut remaining=original.clone();
-            let start_order=remaining.iter().position(|v|v.sign()!=Sign::NoSign);
-            let Some(start_order)=start_order else{return Ok(None);};
-            remaining.rotate_left(start_order);
-            while degree(&remaining)>0{
-                b.charge(512,c)?;
-                if remaining[0].sign()==Sign::Minus{for coefficient in &mut remaining{*coefficient=-std::mem::take(coefficient);}}
-                let Some(at)=b.with_live_scope(|b|polynomial_clock(clock[0],prefix,remaining.clone(),plan.0,plan.1,b,c))?
-                    else{return Ok(None);};
-                *roots=roots.checked_sub(1).ok_or("E_LIMIT: signed original moving edge pole-root grant exhausted")?;
-                let (t,d)=time_offset(clock[0],&at)?;
-                let rate=derivative_sign(&original,&t,&d,b,c)?;
-                if rate!=Sign::NoSign{
-                    let (q,time)=native_exact_pose(preview,acceleration,jerk,clock[0],&at,b,c)?;
-                    b.reserve(bytes(q.len(),8)?)?;
-                    let zeros=vec![0.;q.len()];
-                    let state=super::super::expression::State{coordinates:&q,velocity:&zeros,time:Some(time)};
-                    let a=source_triangle(material[0],state,program,b,c)?;
-                    let z=source_triangle(material[1],state,program,b,c)?;
-                    let inward_orientation=if rate==Sign::Minus{1}else{-1};
-                    if let Some(proved)=edge_impact_binding::exact_witness_with_orientation(a,z,[i,j],Some(inward_orientation),b,c)?{
-                        let constraint=rebound_edge(source,geometry,material,proved,b,c)?;
-                        let mut witness=json!({"constraint":request["constraint"],"clock":at,
-                            "first":old_binding["first"],"second":old_binding["second"],
-                            "originalMovingEdgeStarts":proved.binding.starts,"orientation":proved.binding.sign,
-                            "exactMaterialWeights":proved.weights,"strictInteriorBothFiniteEdges":true,
-                            "originalOpenTriangleSidesStrictlyOpposed":true,"originalSourceVerticesReopenedExactly":true});
-                        if constraint["friction"]["frame"]["schema"]==edge_impact_binding::TANGENT_FRAME{
-                            witness["instantaneousOriginalEdgeCoulombFrame"]=json!(true);
-                        }
-                        return Ok(Some(Feature{clock:at,request,constraint,witness}));
+    let [i,j]=starts;
+    let prefix=clock[1];
+    let candidate=b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
+        b.reserve(98304)?;
+        let equation=edge_impact_binding::crossing_polynomial_source(material,[i,j],b,c)?;
+        let origin=cycle::rational(clock[0])?;
+        let mut visited=0usize;
+        // Do not divide by the moving cross product during isolation.
+        // Nonparallel finite support and its proper signed orientation
+        // are established later over the actual physical edge pair.
+        let original=match along_jets(&equation,preview,acceleration,jerk,[2,6],Some(origin),limits,plan.2,0,&mut visited,b,c){
+            Ok(poly)=>poly,
+            Err(error) if variable_divisor(error.as_ref())=>rational_flight::Flight{
+                preview,acceleration,jerk,clock:[clock[0],prefix],origin,limits,partition:plan}.numerator(&equation,b,c)?,
+            Err(error)=>return Err(error),
+        };
+        let mut remaining=original.clone();
+        let start_order=remaining.iter().position(|v|v.sign()!=Sign::NoSign);
+        let Some(start_order)=start_order else{return Ok(None);};
+        remaining.rotate_left(start_order);
+        while degree(&remaining)>0{
+            b.charge(512,c)?;
+            if remaining[0].sign()==Sign::Minus{for coefficient in &mut remaining{*coefficient=-std::mem::take(coefficient);}}
+            let Some(at)=b.with_live_scope(|b|polynomial_clock(clock[0],prefix,remaining.clone(),plan.0,plan.1,b,c))?
+                else{return Ok(None);};
+            *roots=roots.checked_sub(1).ok_or("E_LIMIT: signed original moving edge pole-root grant exhausted")?;
+            let (t,d)=time_offset(clock[0],&at)?;
+            let rate=derivative_sign(&original,&t,&d,b,c)?;
+            if rate!=Sign::NoSign{
+                let (q,time)=native_exact_pose(preview,acceleration,jerk,clock[0],&at,b,c)?;
+                b.reserve(bytes(q.len(),8)?)?;
+                let zeros=vec![0.;q.len()];
+                let state=super::super::expression::State{coordinates:&q,velocity:&zeros,time:Some(time)};
+                let a=source_triangle(material[0],state,program,b,c)?;
+                let z=source_triangle(material[1],state,program,b,c)?;
+                let inward_orientation=if rate==Sign::Minus{1}else{-1};
+                if let Some(proved)=edge_impact_binding::exact_witness_with_orientation(a,z,[i,j],Some(inward_orientation),b,c)?{
+                    let constraint=rebound_edge(source,geometry,material,proved,b,c)?;
+                    let mut witness=json!({"constraint":request["constraint"],"clock":at,
+                        "first":old_binding["first"],"second":old_binding["second"],
+                        "originalMovingEdgeStarts":proved.binding.starts,"orientation":proved.binding.sign,
+                        "exactMaterialWeights":proved.weights,"strictInteriorBothFiniteEdges":true,
+                        "originalOpenTriangleSidesStrictlyOpposed":true,"originalSourceVerticesReopenedExactly":true});
+                    if constraint["friction"]["frame"]["schema"]==edge_impact_binding::TANGENT_FRAME{
+                        witness["instantaneousOriginalEdgeCoulombFrame"]=json!(true);
                     }
-                    // An unsupported line root cannot authorize an event.
-                    // Independent whole-scene flight coverage still runs
-                    // before any later event or event-free result publishes.
+                    return Ok(Some(Feature{clock:at,request,constraint,witness}));
                 }
-                let factor=RationalGap::sparse([(0,-t),(1,d)],BigInt::from(1u8)).numerators;
-                remaining=positive_divisor_quotient(&remaining,&factor,b,c)?
-                    .ok_or("E_INVARIANT: actual moving edge plane root failed exact positive deflation")?;
+                // An unsupported line root cannot authorize an event.
+                // Independent whole-scene flight coverage still runs
+                // before any later event or event-free result publishes.
             }
-            Ok(None)
-        })?;
-        if let Some(candidate)=candidate{
-            if let Some(current)=&selected{
-                match cycle::rational(&candidate.clock)?.compare(&cycle::rational(&current.clock)?)?{
-                    std::cmp::Ordering::Equal=>return Err("E_UNIDENTIFIED: same signed pair has simultaneous distinct finite impact features".into()),
-                    std::cmp::Ordering::Greater=>continue,
-                    std::cmp::Ordering::Less=>{},
-                }
-            }
-            let retained=super::super::held(&candidate.constraint,b,c)?.checked_add(super::super::held(&candidate.witness,b,c)?)
-                .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained original moving edge witness")?;
-            b.reserve(retained)?;
-            selected=Some(candidate);
+            let factor=RationalGap::sparse([(0,-t),(1,d)],BigInt::from(1u8)).numerators;
+            remaining=positive_divisor_quotient(&remaining,&factor,b,c)?
+                .ok_or("E_INVARIANT: actual moving edge plane root failed exact positive deflation")?;
         }
-    }}
-    Ok(selected)
+        Ok(None)
+    })
 }

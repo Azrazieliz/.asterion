@@ -53,8 +53,11 @@ def enroll_vector_paint(flow, actual, extent):
     for v in result:
         claim=v["claim"]
         key=(claim["drawingDigest"],canonical(claim["pigmentDrivers"]),v["frameCount"],canonical(v["frameDelay"]))
-        identity=(key,v["original"]["mediaSha256"],claim["materialRegion"],tuple(claim["restPixel"]),
-            tuple((p["frame"],p["pixelIndex"]) for p in v["probes"]))
+        # A renamed material point or generated pixel cannot make a second
+        # independent measurement from the same two original observations.
+        # The decoder resolves the actual track again at the playback boundary.
+        identity=(key,v["original"]["mediaSha256"],v["original"].get("track"),
+            tuple((p["frame"],tuple(p["originalPixel"])) for p in v["probes"]))
         if identity in seen:
             raise OwnedFault("ambiguous_vector_paint_witness","Renaming a calibrated original texel does not create independent evidence")
         seen.add(identity)
@@ -78,7 +81,8 @@ def functions(namespace,entries,plan):
     read_one=L([
         ("read",observation_expression(namespace,entries["vector_paint_original"],plan["max_input_bytes"],
             record,access,G(original,"/track",C(None)))),
-    ],R(calibration=record,raw=G(V("read"),"/observation/reappearingPaint"),source=G(V("read"),"/sourcePin")))
+    ],R(calibration=record,raw=G(V("read"),"/observation/reappearingPaint"),source=G(V("read"),"/sourcePin"),
+        decodedOriginalTrack=G(V("read"),"/observation/track")))
     read=L([("matches",matches)],
         T(Q("eq",Len(V("matches")),C(0)),C(None),L([
             ("cohort",Map(Require(Q("le",Len(V("matches")),C(64)),V("matches"),
@@ -87,7 +91,8 @@ def functions(namespace,entries,plan):
     witness=V("witness"); calibration=G(witness,"/calibration")
     probe=V("probe"); native=V("native")
     raw=Filter(G(witness,"/raw"),Both(Q("eq",G(V("item"),"/id"),G(probe,"/id")),
-        Q("eq",G(V("item"),"/frame"),G(probe,"/frame"))))
+        Q("eq",G(V("item"),"/frame"),G(probe,"/frame")),
+        Q("eq",G(V("item"),"/originalPixel"),G(probe,"/originalPixel"))))
     actual=At(Require(Q("eq",Len(raw),C(1)),raw,"independently-streamed-actual-original-visible-vector-pixel"),C(0))
     native_match=Filter(V("samples"),Both(Q("eq",G(V("item"),"/frame"),G(probe,"/frame")),
         Q("eq",G(V("item"),"/pixelIndex"),G(probe,"/pixelIndex"))))
@@ -98,6 +103,7 @@ def functions(namespace,entries,plan):
         Require(Both(Q("eq",At(V("originalRgba"),C(3)),C(255)),Q("eq",At(V("nativeRgba"),C(3)),C(255)),
             Q("le",max_delta(V("originalRgba"),V("nativeRgba")),G(probe,"/maximumVisibleRgbaError"))),
             R(id=G(probe,"/id"),frame=G(probe,"/frame"),pixelIndex=G(probe,"/pixelIndex"),
+                actualOriginalPixel=G(actual,"/originalPixel"),
                 actualRgba=V("nativeRgba"),independentVisibleRgba=V("originalRgba"),
                 maximumAllowedRgbaError=G(probe,"/maximumVisibleRgbaError"),
                 region=G(calibration,"/claim/materialRegion"),actualRestPixel=G(calibration,"/claim/restPixel"),
@@ -113,6 +119,7 @@ def functions(namespace,entries,plan):
                 materialRegion=G(calibration,"/claim/materialRegion"),restPixel=G(calibration,"/claim/restPixel"),
                 minimumOriginalColorChange=G(calibration,"/claim/minimumColorChange"),
                 independentSourceSha256=G(calibration,"/original/mediaSha256"),
+                decodedOriginalTrack=G(witness,"/decodedOriginalTrack"),
                 earlier=At(V("phases"),C(0)),later=At(V("phases"),C(1))),
             "actual-independent-original-vector-paint-phases-must-be-distinguishable"))
     live=L([("original",G(calibration,"/original")),
@@ -152,9 +159,11 @@ def reopened(receipt,comparison):
         probes=G(r,"/actualPaintProbes")
         return Both(Q("eq",G(r,"/schema"),C("asterion.native-conventional-playback-paint-observation/1")),
             *(Q("eq",G(r,"/"+key),G(p,"/"+key)) for key in ("witnessId","independentSourceSha256","materialRegion","restPixel")),
+            Q("eq",G(r,"/decodedOriginalTrack",C(None)),G(p,"/decodedOriginalTrack",C(None))),
             Q("eq",Len(probes),C(2)),Q("gt",G(r,"/reopenedColorChange"),C(0)),
             *[Both(*(Q("eq",G(At(probes,C(i)),"/"+key),G(G(p,"/"+phase),"/"+key))
                 for key in ("id","frame","pixelIndex")),
+                Q("eq",G(At(probes,C(i)),"/actualOriginalPixel",C(None)),G(G(p,"/"+phase),"/actualOriginalPixel",C(None))),
                 Q("eq",G(At(probes,C(i)),"/reopenedRgba"),G(G(p,"/"+phase),"/actualRgba")),
                 Q("le",G(At(probes,C(i)),"/maximumRgbaErrorObserved"),G(G(p,"/"+phase),"/maximumAllowedRgbaError")))
                 for i,phase in enumerate(("earlier","later"))])
