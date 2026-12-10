@@ -1490,6 +1490,36 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
         }
         let result=b.with_live_scope(|b|->Result<Value>{
+            if finite_glb{
+                // An ordinary glTF key is binary32. Check the original
+                // rational source BEFORE producing a candidate, not by
+                // forgiving a changed decoded clock in the observer.
+                // Exact native motion remains available when this optional
+                // alternate cannot honestly represent its timing.
+                for channel in timeline["channels"].as_array().ok_or("E_TYPE: finite channels")?{
+                    let own=channel.get("times");
+                    if own.is_some()&&(channel["clock"]["timeUnit"]!="s"||channel["clock"]["encoding"]!="rational"){
+                        return Err("E_CLOCK: finite source clock override needs rational seconds".into());
+                    }
+                    let source=own.unwrap_or(&timeline["times"]);
+                    let keys=source.as_array().filter(|rows|!rows.is_empty()).ok_or("E_CLOCK: actual finite source keys")?;
+                    let exact=b.with_live_scope(|b|->Result<bool>{
+                        b.reserve(u64::try_from(byte_extent(&[keys.len(),4])?)?)?;
+                        let times=match glb_times(source){
+                            Ok(times)=>times,
+                            Err(error) if error.to_string().contains("native clock loses ordering in the conventional GLB float clock")=>return Ok(false),
+                            Err(error)=>return Err(error),
+                        };
+                        for (key,time) in keys.iter().zip(times){
+                            if !mechanical_glb::exact_clock_key(key,time,b,c)?{return Ok(false);}
+                        }
+                        Ok(true)
+                    })?;
+                    if !exact{
+                        return Ok(json!({"state":"unavailable","status":{"reason":"finite observed source clock is not exactly representable in ordinary binary32 GLB keys","nativeRationalSourceRetained":true},"artifact":null}));
+                    }
+                }
+            }
             // Independently verifying a staged alternate must not charge
             // discarded GLB buffers as live after a failed observation or
             // cancellation. Re-admit the actual survivors of production.
@@ -2121,7 +2151,9 @@ mod wp04_glb_source_tests {
         let reopened=crate::scene_asset::NativeAsset::load(&bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
         let frame=|time|json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
             "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
-                "near":0.01,"far":10.,"verticalFovDegrees":55.}});
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}]}});
         let observe=|time| {
             let frame=frame(time);
             let native=crate::scene_asset::rasterize_native_scene(&source,&frame,64,64,&render_budget,
@@ -2190,7 +2222,9 @@ mod wp04_glb_source_tests {
             match kind{
                 "material"=>{
                     assert!(reopened_for_edit["animations"][0]["channels"].as_array().unwrap().is_empty());
-                    assert_eq!(reopened_for_edit["animations"][0]["materialTracks"][0]["samples"][1],json!([0.75,0.25,0.5]));
+                    // The standard baseColorFactor accessor includes the actual
+                    // unchanged alpha; do not compare only three of its lanes.
+                    assert_eq!(reopened_for_edit["animations"][0]["materialTracks"][0]["samples"][1],json!([0.75,0.25,0.5,1.0]));
                 },
                 "light"=>assert_eq!(reopened_for_edit["appearanceAnimation"]["directionalLighting"]["portableTimedRadiance"][0]["radiances"][1],
                     json!([0.25,0.25,0.25])),
@@ -2313,7 +2347,7 @@ mod wp04_glb_source_tests {
         let r=|n,d|json!({"numerator":n,"denominator":d});
         let unit=json!([[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]);
         let rotation=|radians:f64|json!([0.,0.,(radians*0.5).sin(),(radians*0.5).cos()]);
-        let original=json!({"lengthUnit":"m","matrixConvention":"column-major",
+        let mut original=json!({"lengthUnit":"m","matrixConvention":"column-major",
             "joints":[{"id":"forearm","parent":"root","translation":[1.,0.,0.],"axis":[0.,0.,1.],"angle":0.2,"limits":[-1.,1.]},
                 {"id":"root"}],"inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[-1.,0.,0.,1.]],unit],
             "components":[{"id":"skin","vertices":[[1.,0.,0.],[2.,0.,0.],[1.,1.,0.]],"triangles":[[0,1,2]],
@@ -2324,6 +2358,11 @@ mod wp04_glb_source_tests {
                     "clock":{"timeUnit":"s","encoding":"rational"},"times":[r(0,1),r(1,3),r(1,1)],
                     "samples":[rotation(0.2),rotation(0.4),rotation(0.6)]}]}});
         let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media","optionalObservedFiniteExport":true});
+        let rejected=encode(&program,&json!({"media":original.clone()}),&mut budget,&cancel).unwrap();
+        assert_eq!(rejected["state"],"unavailable");
+        assert!(rejected["artifact"].is_null());
+        assert_eq!(original["timeline"]["channels"][0]["times"][1],r(1,3));
+        original["timeline"]["channels"][0]["times"][1]=r(1,4);
         let result=encode(&program,&json!({"media":original}),&mut budget,&cancel).unwrap();
         assert_eq!(result["state"],"available");
         let bytes=result["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter()
@@ -2337,7 +2376,7 @@ mod wp04_glb_source_tests {
         assert_eq!(binding.joints().next().unwrap().index(),1);
         assert_eq!(binding.reader(|_|opened.blob.as_deref()).read_inverse_bind_matrices().unwrap().next().unwrap()[3],[-1.,0.,0.,1.]);
         let curve=opened.document.animations().next().unwrap().channels().next().unwrap();
-        assert_eq!(curve.reader(|_|opened.blob.as_deref()).read_inputs().unwrap().collect::<Vec<_>>(),[0.,1./3.,1.]);
+        assert_eq!(curve.reader(|_|opened.blob.as_deref()).read_inputs().unwrap().collect::<Vec<_>>(),[0.,0.25,1.]);
     }
 
     #[test]
