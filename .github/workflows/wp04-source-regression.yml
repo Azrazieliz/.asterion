@@ -23,3 +23,21 @@ jobs:
         run: PYTHONPATH=. ASTERION_NATIVE_LIBRARY="$PWD/native/target/debug/libasterion_store.so" python -m unittest discover -s tests -p test_native_knowledge_reconstruction.py -v
       - name: Independent fixed-grid geometry regression
         run: PYTHONPATH=. python -m unittest discover -s tests -p test_wp04_wet_footprint_geometry.py -v
+  dependency-lock:
+    if: contains(github.event.head_commit.message, '[wp04-lock-reconcile]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reconcile the existing source dependency lock
+        run: |
+          cargo update --workspace --manifest-path native/Cargo.toml
+          printf '\nWP04-CARGO-LOCK-BEGIN\n'
+          cat native/Cargo.lock
+          printf '\nWP04-CARGO-LOCK-END\n'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wp04-reconciled-native-lock
+          path: native/Cargo.lock
