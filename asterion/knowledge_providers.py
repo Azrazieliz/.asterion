@@ -607,11 +607,15 @@ class Assembly:
             elif payload.get("pixels"):
                 codec = {"schema": "asterion.codec/1", "format": "png", "input": "media", "layout": "NCHW", "sampleDomain": "signed-unit"}
                 media = G(V("sourceNative"), "/pixels")
-            elif payload.get("vertices") and payload.get("faces"):
+            elif payload.get("vertices") and (payload.get("faces") or payload.get("triangles")):
                 codec = {"schema": "asterion.codec/1", "format": "glb", "input": "media"}
-                media = R(parts=List(Obj(Filter(Entries(V("sourceNative")),
-                    Q("in", At(V("item"), C(0)), C(["vertices", "faces", "normals", "uv", "uvSets", "material", "joints", "weights"]))))),
-                    skeleton=G(V("sourceNative"), "/skeleton", C({})), materials=G(V("sourceNative"), "/materials", C([])))
+                # Give the codec the signed flat native authority, not a legacy
+                # part projection that silently changes modern skin and morphs.
+                media = Obj(Filter(Entries(V("sourceNative")),
+                    Q("in", At(V("item"), C(0)), C(["id", "name", "vertices", "faces", "triangles", "normals", "tangents",
+                        "uv", "uvSets", "texcoords", "colors", "material", "materials", "faceMaterials", "joints", "joint_indices",
+                        "weights", "skeleton", "inverse_bind_matrices", "matrixConvention", "morphTargets", "morph_targets",
+                        "morphWeights", "morph_weights", "transform", "space", "deformation"]))))
             elif payload.get("samples") and payload.get("sampleRate"):
                 codec = {"schema": "asterion.codec/1", "format": "wav", "input": "media", "layout": "TC",
                          "sampleRate": payload["sampleRate"], "bitDepth": payload.get("bitDepth", 24), "sampleDomain": "signed-unit"}
@@ -734,10 +738,15 @@ def T(condition, yes, no): return {"op": "if", "condition": condition, "then": y
 def At(value, key): return {"op": "at", "value": value, "key": key}
 def List(*items): return {"op": "array", "items": list(items)}
 def Call(name, *args): return {"op": "call", "name": name, "args": list(args)}
-def Map(value, body, name="item"): return {"op": "map", "value": value, "body": body, "itemName": name}
-def Filter(value, body, name="item"): return {"op": "filter", "value": value, "body": body, "itemName": name}
+# The runtime preserves historical signed explicit aliases. Newly compiled
+# source that calls its iteration VALUE "index" must not shadow it with
+# the default enumeration ordinal (in particular Range(1,n) is not Range(0,n)).
+def _collection_item(name):
+    return {"itemName": name, **({"indexName": "$asterion-ordinal"} if name == "index" else {})}
+def Map(value, body, name="item"): return {"op": "map", "value": value, "body": body, **_collection_item(name)}
+def Filter(value, body, name="item"): return {"op": "filter", "value": value, "body": body, **_collection_item(name)}
 def Fold(value, initial, body, name="item", accumulator="acc"):
-    return {"op": "fold", "value": value, "initial": initial, "body": body, "itemName": name, "accumulatorName": accumulator}
+    return {"op": "fold", "value": value, "initial": initial, "body": body, **_collection_item(name), "accumulatorName": accumulator}
 def Len(value): return {"op": "length", "value": value}
 def Merge(*args): return {"op": "merge", "args": list(args), "replace": True}
 def Concat(*args): return {"op": "concat", "args": list(args)}
@@ -1017,12 +1026,28 @@ def compile_character_voice(identity_operation):
             "actual-owned-vocal-realization-clock-and-controls")))
 
 
-def compile_correspondence(character, profile_id=None):
+def compile_correspondence(character, profile_id=None, *, retained_study_reader=None):
     own = V("character") if profile_id is not None else C(character)
     records = G(own, "/correspondences")
+    selection=G(I(), "/representation", C(None))
     matches = Filter(records, Both(Q("eq", G(V("edge"), "/feature"), I("/feature")),
-        Either(Q("eq", G(I(), "/representation", C(None)), C(None)),
-               Q("eq", G(V("edge"), "/representation"), G(I(), "/representation", C(None))))), "edge")
+        Either(Q("eq", selection, C(None)),Q("eq", G(V("edge"), "/representation"), selection))), "edge")
+    if retained_study_reader is not None:
+        from .owned.production_native import native_invocation
+        namespace,reader,target_roles=retained_study_reader
+        observed=G(native_invocation(namespace,reader,R(request=R(mode=C("study-view"),
+            studySource=R(namespace=C(namespace),revision=C("self"),object=selection)))),"/result")
+        pair=V("observedStudyPair")
+        register=V("registeredStudyViews")
+        active=Filter(G(register,"/matches"),Q("eq",G(V("item"),"/feature"),I("/feature")))
+        selected=T(Q("eq",G(pair,"/studies/fit/studySource/object"),selection),
+            G(pair,"/studies/fit"),G(pair,"/studies/heldout"))
+        verified=Map(active,L([("activeStudy",selected)],R(feature=I("/feature"),representation=selection,
+            locator=R(kind=C("observed-editable-study-landmark"),path=G(V("activeStudy"),"/studyPath"),
+                nativeBodyLocator=G(pair,"/nativeBodyLocator"),nativeBarycentricEnclosure=G(pair,"/nativeBarycentricEnclosure")),
+            scope=C("same-confirmed-original-landmark-in-independent-editable-study-views"),
+            state=G(pair,"/state"),crossViewEvidence=pair,frozenNativeBody=G(register,"/source"),canonicalFact=C(False))),"observedStudyPair")
+        matches=Concat(matches,T(Q("in",selection,C(target_roles)),L([("registeredStudyViews",observed)],verified),C([])))
     result = R(feature=At(G(own, "/features"), I("/feature")), correspondences=matches,
                receiverModified=C(False), authority=G(own, "/authority"))
     return Program(L([("character", owned_profile_domain(profile_id, "character"))], result) if profile_id is not None else result)
@@ -1108,30 +1133,49 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
     children = Map(V("choices"), R(position=Z("add", G(V("current"), "/position"), C(1)),
         chosen=Map(Range(C(0), Len(V("observations"))), T(Q("eq", V("row"), G(V("current"), "/position")), G(V("choice"), "/column"), At(G(V("current"), "/chosen"), V("row"))), "row"),
         unaryFactors=Concat(G(V("current"), "/unaryFactors"), List(G(V("choice"), "/cost")))), "choice")
+    # Equal-cost alternatives are material for intrinsic Character
+    # correspondence. Never treat stable solver tie order as evidence of a
+    # unique anatomical correspondence. Do not retain duplicate dummy
+    # columns or enumerate every equivalent mapping just to prove ambiguity.
+    empty_alternatives = Map(V("observations"), C(None))
+    alternative_rows = G(V("search"), "/alternate")
+    settled_difference = Q("ne", At(G(V("current"), "/chosen"), V("row")), At(G(V("search"), "/best"), V("row")))
+    can_differ = Q("gt", Len(Filter(Range(C(0), Len(V("observations"))), Both(
+        Q("eq", At(alternative_rows, V("row")), C(None)),
+        T(Q("lt", V("row"), G(V("current"), "/position")), settled_difference,
+            Either(Q("ne", At(G(V("search"), "/best"), V("row")), C(None)),
+                   Q("gt", Len(Filter(available(V("row")), Q("ne", V("column"),
+                       At(G(V("search"), "/best"), V("row"))), "column")), C(0))))), "row")), C(0))
+    collect_alternatives = Map(Range(C(0), Len(V("observations"))), T(
+        Both(Q("eq", At(alternative_rows, V("row")), C(None)), settled_difference),
+        R(column=At(G(V("current"), "/chosen"), V("row"))), At(alternative_rows, V("row"))), "row")
     step = L([("frontier", G(V("search"), "/frontier")),
         ("current", At(V("frontier"), Z("sub", Len(V("frontier")), C(1)))),
         ("rest", Map(Range(C(0), Z("sub", Len(V("frontier")), C(1))), At(V("frontier"), V("item")))),
         ("used", used), ("relations", relations_for(G(V("current"), "/chosen"), G(V("current"), "/position"))),
         ("factors", Concat(G(V("current"), "/unaryFactors"), Map(G(V("relations"), "/details"), G(V("item"), "/cost")))),
         ("bound", Concat(V("factors"), remaining_bound)),
+        ("rank", exact_compare(V("bound"), G(V("search"), "/bestFactors"))),
         ("next", Merge(V("search"), R(frontier=V("rest"), work=Z("add", G(V("search"), "/work"), C(1)))))],
-        T(Q("ge", exact_compare(V("bound"), G(V("search"), "/bestFactors")), C(0)), V("next"),
+        T(Either(Q("gt", V("rank"), C(0)), Both(Q("eq", V("rank"), C(0)), {"op":"not","value":can_differ})), V("next"),
             T(Q("eq", G(V("current"), "/position"), Len(V("observations"))),
-                Merge(V("next"), R(best=G(V("current"), "/chosen"), bestFactors=V("factors"))),
+                T(Q("lt", V("rank"), C(0)),
+                    Merge(V("next"), R(best=G(V("current"), "/chosen"), bestFactors=V("factors"), alternate=empty_alternatives)),
+                    Merge(V("next"), R(alternate=collect_alternatives))),
                 L([("choices", choices)], T(Q("le", Z("add", Len(V("rest")), Len(V("choices"))), I("/maximumFrontierStates")),
                     Merge(V("next"), R(frontier=Concat(V("rest"), children))),
                     Merge(V("search"), R(resourceBound=C(True), work=Z("add", G(V("search"), "/work"), C(1)))))))))
-    context_digest = {"op": "digest", "domain": "owned-character-graph-context/v2", "value": R(graph=V("graph"), observed=I("/observed"),
+    context_digest = {"op": "digest", "domain": "owned-character-graph-context/v3", "value": R(graph=V("graph"), observed=I("/observed"),
         source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision")),
         unmatched=I("/unmatchedCost"), relationMismatch=I("/relationMismatchCost"), unmatchedRelation=I("/unmatchedRelationCost"))}
-    initial_search = R(best=V("initial"), bestFactors=V("initialFactors"), work=C(0), resourceBound=C(False),
-        frontier=T(Q("eq", exact_compare(V("initialFactors"), V("initialUnary")), C(0)), C([]),
+    initial_search = R(best=V("initial"), bestFactors=V("initialFactors"), alternate=empty_alternatives, work=C(0), resourceBound=C(False),
+        frontier=T(Q("eq", Len(V("observations")), C(0)), C([]),
             List(R(position=C(0), chosen=Map(V("observations"), C(None)), unaryFactors=C([])))))
     if task_operation is not None:
         initial_search = T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), initial_search,
             L([("retained", G(V("taskContext"), "/continuation"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
                 R(best=G(V("retained"), "/best"), bestFactors=G(V("retained"), "/bestFactors"), frontier=G(V("retained"), "/frontier"),
-                  work=C(0), resourceBound=C(False)), "authenticated-graph-frontier-context")))
+                  alternate=G(V("retained"), "/alternate"), work=C(0), resourceBound=C(False)), "authenticated-graph-frontier-context")))
     else:
         # A Character called inside another file's task receives only a narrow
         # host continuation capability. Its parent cannot supply this state or
@@ -1141,19 +1185,36 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
             Q("ne", G(V("mechanismWork"), "/state"), C(None))),
             L([("retained", G(V("mechanismWork"), "/state"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
                 R(best=G(V("retained"), "/best"), bestFactors=G(V("retained"), "/bestFactors"), frontier=G(V("retained"), "/frontier"),
-                    work=C(0), resourceBound=C(False)), "host-retained-owned-graph-frontier-context")), initial_search)
+                    alternate=G(V("retained"), "/alternate"), work=C(0), resourceBound=C(False)), "host-retained-owned-graph-frontier-context")), initial_search)
     search = Fold(Range(C(0), I("/maximumSearchWork")), initial_search,
         T(Both(Q("gt", Len(G(V("search"), "/frontier")), C(0)), {"op": "not", "value": G(V("search"), "/resourceBound")}), step, V("search")), "iteration", "search")
     costs = Map(V("observations"), Concat(Map(V("candidates"), Call("graph.role-cost", At(V("observed"), C(1)), At(V("canonical"), C(1))), "canonical"),
         Map(V("observations"), I("/unmatchedCost"))), "observed")
-    assignment_rows = Map(Range(C(0), Len(V("observations"))), L([("column", At(G(V("search"), "/best"), V("row")))],
-        R(observed=At(At(V("observations"), V("row")), C(0)), canonical=T(Q("eq", V("column"), C(None)), C(None), At(At(V("candidates"), V("column")), C(0))),
-          cost=T(Q("eq", V("column"), C(None)), I("/unmatchedCost"), At(At(V("costs"), V("row")), V("column"))),
-          state=T(Q("eq", V("column"), C(None)), C("unmatched-observation"), C("assigned")),
-          quantitySupport=Call("graph.quantity-support", At(At(V("observations"), V("row")), C(1)),
-              T(Q("eq", V("column"), C(None)), C({}), At(At(V("candidates"), V("column")), C(1)))))), "row")
     complete = Q("eq", Len(G(V("search"), "/frontier")), C(0))
-    result = R(assignments=assignment_rows, relations=G(relations_for(G(V("search"), "/best"), Len(V("observations"))), "/details"),
+    canonical_for = lambda column: T(Q("eq", column, C(None)), C(None), At(At(V("candidates"), column), C(0)))
+    assignment_rows = Map(Range(C(0), Len(V("observations"))), L([
+        ("column", At(G(V("search"), "/best"), V("row"))),
+        ("alternative", At(alternative_rows, V("row"))),
+        ("uncertain", Both(complete, Q("ne", V("alternative"), C(None))))],
+        R(observed=At(At(V("observations"), V("row")), C(0)),
+          canonical=T(V("uncertain"), C(None), canonical_for(V("column"))),
+          cost=T(Q("eq", V("column"), C(None)), I("/unmatchedCost"), At(At(V("costs"), V("row")), V("column"))),
+          state=T(V("uncertain"), C("ambiguous-minimum-correspondence"),
+            T(Q("eq", V("column"), C(None)), C("unmatched-observation"), C("assigned"))),
+          alternatives=T(V("uncertain"), List(canonical_for(V("column")), canonical_for(G(V("alternative"), "/column"))), C([])),
+          quantitySupport=Call("graph.quantity-support", At(At(V("observations"), V("row")), C(1)),
+              T(Either(V("uncertain"), Q("eq", V("column"), C(None))), C({}), At(At(V("candidates"), V("column")), C(1)))))), "row")
+    ambiguous_rows=Map(Filter(Range(C(0), Len(V("observations"))),
+        Q("ne", At(alternative_rows, V("row")), C(None)), "row"), At(At(V("observations"), V("row")), C(0)), "row")
+    ambiguous=Q("gt", Len(ambiguous_rows), C(0))
+    relation_rows=Map(G(relations_for(G(V("search"), "/best"), Len(V("observations"))), "/details"), L([
+        ("targets", Entries(G(At(V("observedRelations"), G(V("report"), "/observed")), "/ports"))),
+        ("ambiguous", Both(complete, Q("gt", Len(Filter(V("targets"), Q("in", At(V("item"), C(1)), ambiguous_rows))), C(0))))],
+        T(V("ambiguous"), Merge(V("report"), R(canonical=C(None), state=C("ambiguous-minimum-correspondence"),
+            quantitySupport=R(compared=C(0), unresolved=Z("add", G(V("report"), "/quantitySupport/unresolved", C(0)),
+                G(V("report"), "/quantitySupport/compared", C(0))), state=C("unresolved-correspondence")))),
+            V("report"))), "report")
+    result = R(assignments=assignment_rows, relations=relation_rows,
         unaryLowerBound=G(V("assignment"), "/lowerBound"), bestCost=G(V("bestSum"), "/value"), costBounds=R(lower=G(V("bestSum"), "/lowerBound"), upper=G(V("bestSum"), "/upperBound")),
         exactCost=G(V("bestSum"), "/exactCost"), searchWork=G(V("search"), "/work"),
         unexpandedStates=Len(G(V("search"), "/frontier")), state=T(complete, C("minimum-cost-native-graph-correspondence"), C("bounded-partial-correspondence")),
@@ -1162,10 +1223,13 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
         resourceLimit=T(complete, C(None), T(G(V("search"), "/resourceBound"), C("frontier-capacity"), C("search-work-slice"))),
         continuation=T(complete, C(None), R(context=context_digest,
             best=G(V("search"), "/best"), bestFactors=G(V("search"), "/bestFactors"), frontier=G(V("search"), "/frontier"),
+            alternate=alternative_rows,
             coverage=C("authenticated-durable-task-state") if task_operation is not None else
                 T(G(V("mechanismWork"), "/authenticated"), C("authenticated-durable-owner-mechanism-state"), C("requires-authorized-pinned-task-state")))),
         source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision"),
-            projection=G(V("projected"), "/projection"), quantityPolicy=C("common-frame-evidence/v2")), receiverModified=C(False))
+            projection=G(V("projected"), "/projection"), quantityPolicy=C("common-frame-evidence/v2"),
+            nodeMinimumUniqueness=T(complete,T(ambiguous,C("exact-equivalent-node-mappings-found"),C("unique-under-signed-cost")),
+                C("not-yet-proved"))), receiverModified=C(False))
     graph_valid = Both(Q("ge", I("/unmatchedCost"), C(0.0)), Q("ge", I("/relationMismatchCost"), C(0.0)), Q("ge", I("/unmatchedRelationCost"), C(0.0)),
         Q("gt", I("/maximumSearchWork"), C(0)), Q("gt", I("/maximumFrontierStates"), C(0)),
         Q("eq", Len(Filter(Entries(V("observedRelations")), Q("eq", Len(Filter(Entries(G(At(V("edge"), C(1)), "/ports")),
@@ -1212,7 +1276,7 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
     return program
 
 
-def compile_character_fit():
+def compile_character_fit(completion=None):
     """File-owned calibrated triangulation and robust multiview refinement.
 
     This constructs measured landmark candidates only. Independent illustration,
@@ -1281,9 +1345,17 @@ def compile_character_fit():
                   information=G(V("final"), "/matrix"), residuals=G(V("final"), "/observations"), iterations=G(V("fit"), "/iterations"),
                   state=T(G(V("fit"), "/converged"), C("fitted"), C("iteration-bound")), observations=V("allViews"))),
                 "calibrated-native-camera-frame-and-evidence"))), "feature")
+    constructed = R(features=fit, scope=C("candidate-native-correspondence"), canonicalMutation=C(False), hiddenFeaturesInferred=C(False))
+    if completion:
+        from .knowledge_character_occlusion import completion_functions
+        complete = completion_functions(functions, completion)
+        constructed = L([("measured", fit), ("completed", complete(V("measured")))],
+            R(features=V("completed"), scope=C("candidate-native-correspondence-with-optional-occlusion-completion"),
+              canonicalMutation=C(False),
+              hiddenFeaturesInferred=Q("gt", Len(Filter(V("completed"),
+                  Q("in", G(V("item"), "/state"), C(["inferred-occluded","occluded-alternatives"])))), C(0))))
     return Program(Require(Both(Q("ge", I("/iterations"), C(0)), Q("gt", I("/tolerance"), C(0.0)), Q("gt", I("/robustThreshold"), C(0.0))),
-        R(features=fit, scope=C("candidate-native-correspondence"), canonicalMutation=C(False), hiddenFeaturesInferred=C(False)),
-        "native-landmark-fit-policy"), functions)
+        constructed, "native-landmark-fit-policy"), functions)
 
 
 def compile_character_deform(profile_id, articulation):
@@ -2095,14 +2167,25 @@ def motion_program_functions():
         Require(Both(Q("gt", V("dimensions"), C(0)), Q("eq", Len(Filter(V("controls"), Q("eq", Len(V("item")), V("dimensions")))), Len(V("controls")))),
             R(value=Map(Range(C(0), V("dimensions")), cubic_value, "dimension"),
               derivative=Map(Range(C(0), V("dimensions")), cubic_velocity, "dimension")), "native-periodic-control-shape")), "native-periodic-control-count"))
+    functions["motion.field-by-phase"] = {"parameters":["driver","duration","phase"],
+        "body":T(Q("eq", G(V("driver"), "/basis"), C("harmonic")), harmonic,
+              T(Q("eq", G(V("driver"), "/basis"), C("periodic-cubic")), cubic,
+                Require(C(False), C(None), "unsupported-owned-motion-basis")))}
     functions["motion.field"] = {"parameters": ["driver", "time"], "body": L([
         ("period", Call("motion.period", G(V("driver"), "/period"))),
         ("duration", A("div", At(V("period"), C(0)), At(V("period"), C(1)))),
         ("cycle", A("add", A("div", V("time"), V("duration")), G(V("driver"), "/phase", C(0.0)))),
         ("phase", A("sub", V("cycle"), A("floor", V("cycle"))))],
-        T(Q("eq", G(V("driver"), "/basis"), C("harmonic")), harmonic,
-          T(Q("eq", G(V("driver"), "/basis"), C("periodic-cubic")), cubic,
-            Require(C(False), C(None), "unsupported-owned-motion-basis"))))}
+        Call("motion.field-by-phase",V("driver"),V("duration"),V("phase")))}
+    phase_period=R(numerator=At(V("period"),C(0)),denominator=At(V("period"),C(1)))
+    functions["motion.field-rational"] = {"parameters":["driver","time"],"body":L([
+        ("period", Call("motion.period", G(V("driver"), "/period"))),
+        ("duration", {"op":"rational","value":phase_period,"float":True}),
+        ("durationPhase", {"op":"rational","value":V("time"),"phasePeriod":phase_period,"float":True}),
+        ("phaseOffset", G(V("driver"),"/phase",C(0.0))),
+        ("cycle",A("add",V("durationPhase"),A("sub",V("phaseOffset"),A("floor",V("phaseOffset"))))),
+        ("phase",A("sub",V("cycle"),A("floor",V("cycle"))))],
+        Call("motion.field-by-phase",V("driver"),V("duration"),V("phase")))}
     functions["motion.channel"] = {"parameters": ["driver", "channel"], "body": Fold(
         Range(C(0), Len(G(V("driver"), "/channels"))), C(-1), T(Q("eq", At(G(V("driver"), "/channels"), V("item")), V("channel")), V("item"), V("acc")))}
     functions["motion.dft"] = {"parameters": ["values", "frequency"], "body": R(
@@ -2208,6 +2291,8 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
     """Bind actual clipped Motion revisions and solve overlapping response fields."""
     from .knowledge_motion import period_functions, nonlinear_functions
     functions = motion_program_functions()
+    from .knowledge_motion_harmonic_response import harmonic_response_functions
+    functions.update(harmonic_response_functions())
     period_functions(functions)
     if mechanical_operation is not None:
         nonlinear_functions(functions, mechanical_operation)
@@ -2222,8 +2307,11 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
         Merge(At(V("entry"), C(1)), R(id=At(V("entry"), C(0)), source=G(V("owned"), "/source"))), "entry")), "owned")
     physical = Filter(V("drivers"), Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory", "hard-contact"])))
     targets = {"op": "unique", "value": Map(V("physical"), G(V("item"), "/target"))}
-    response = T(Q("eq", G(At(I("/systems"), V("target")), "/nativeDynamics", C(None)), C(None)),
-        Call("motion.periodic-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("duration")),
+    offered=At(I("/systems"),V("target"))
+    response = T(Q("eq", G(offered, "/nativeDynamics", C(None)), C(None)),
+        T(Q("eq",G(offered,"/periodicBasis",C(None)),C("exact-native-harmonic")),
+            Call("harmonic.response",offered,V("members"),V("frames"),V("period")),
+            Call("motion.periodic-response",offered,V("members"),V("frames"),V("duration"))),
         Call("motion.nonlinear-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("period"))
         if mechanical_operation is not None else Require(C(False), C(None), "nonlinear-response-needs-the-file-owned-mechanical-policy-and-closure"))
     coupled = Map(V("targets"), L([("members", Filter(V("physical"), Q("eq", G(V("item"), "/target"), V("target"))))],
@@ -2264,13 +2352,25 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
 
 
 def compile_motion_trace(profile_id):
+    from .knowledge_motion import _rational
+    # Inspect the exact same native phase law as a clipped receiver. Float
+    # display timestamps are only a projection and may coincide at very
+    # large offsets; the original observation clock remains selectable.
     points = Map(Range(C(0), I("/samples")), L([
-        ("time", A("add", I("/start"), A("mul", A("sub", I("/end"), I("/start")), A("div", V("sample"), Z("sub", I("/samples"), C(1))))))],
-        Merge(R(time=V("time")), Call("motion.field", V("driver"), V("time")))), "sample")
-    return Program(Require(Both(Q("ge", I("/samples"), C(2)), Q("gt", I("/end"), I("/start"))), L([
-        ("motion", owned_profile_domain(profile_id, "motion")), ("driver", At(G(V("motion"), "/drivers"), I("/driver")))],
-        R(driver=I("/driver"), period=G(V("driver"), "/period"), points=points, frame=G(V("driver"), "/frame"), units=G(V("driver"), "/units"),
-          scope=C("native-field-inspection"), includesInspectionEndpoint=C(True))), "native-temporal-inspection-range"), motion_program_functions())
+        ("sourceTime", _rational(V("interval"),
+            scale=R(numerator=V("sample"),denominator=Z("sub",I("/samples"),C(1))),offset=V("start"))),
+        ("time", _rational(V("sourceTime"),floating=True))],
+        Merge(R(time=V("time"),sourceTime=V("sourceTime")),
+              Call("motion.field-rational",V("driver"),V("sourceTime")))), "sample")
+    return Program(L([("start",_rational(I("/start"))),("end",_rational(I("/end"))),
+        ("interval",_rational(V("end"),offset=_rational(V("start"),scale=C(-1))))],
+        Require(Both(Q("ge",I("/samples"),C(2)),Q("gt",V("end"),V("start"))),L([
+            ("motion",owned_profile_domain(profile_id,"motion")),
+            ("driver",At(G(V("motion"),"/drivers"),I("/driver")))],
+            R(driver=I("/driver"),period=G(V("driver"),"/period"),points=points,
+              frame=G(V("driver"),"/frame"),units=G(V("driver"),"/units"),
+              scope=C("native-field-inspection"),includesInspectionEndpoint=C(True))),
+        "native-temporal-inspection-range")), motion_program_functions())
 
 
 def compile_style(style, profile_id=None, operation_bindings=None):
@@ -3040,7 +3140,9 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "signal.fit-acoustics", "signal.fit-room-decay", "signal.gesture-trajectory", "signal.fit-gesture-targets", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.fit-skin", "geometry.verify-skin", "geometry.isolate-element", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "signal.fit-acoustics", "signal.fit-room-decay", "signal.gesture-trajectory", "signal.fit-gesture-targets", "geometry.ray-query", "geometry.same-planar-material", "geometry.planar-ray-weights", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.verify-radial-interfaces", "geometry.bind-radial-hinges", "geometry.fit-skin", "geometry.verify-skin", "geometry.isolate-element", "media.verify-independent-element-plate", "geometry.observe-independent-element-links", "media.splice-animation", "media.observe-plate-contours", "media.verify-plate-coverage", "geometry.verify-spatial-edit", "geometry.complete-character-surface", "geometry.infer-character-hull", "geometry.measure-character-metric-appearance", "geometry.extract-character-metric-equipment", "geometry.bind-character-element-rig",
+                   "geometry.bind-character-metric-rig", "geometry.combine-character-metric-body", "geometry.verify-character-metric-preview",
+                   "geometry.evaluate-character-reflectance", "geometry.compare-character-hulls", "geometry.triangulate-character-landmarks", "geometry.observe-stereo-motion-hinge", "geometry.scope-surface-edit", "geometry.bind-render-trajectory", "geometry.prepare-retained-surface", "geometry.construct-axis-assembly", "geometry.edit-original-glb", "geometry.prepare-style-cage", "geometry.apply-style-cage", "geometry.assemble-attached-material", "geometry.reconstruct-solid", "geometry.assemble-depth-task", "geometry.plan-depth-surface", "geometry.observe-reopened-depth-color", "geometry.recover-depth-bearing", "geometry.recover-depth-color", "geometry.acquire-volume-absorption", "geometry.acquire-volume-affine", "geometry.acquire-thin-sheet", "geometry.acquire-uv-conductor", "geometry.acquire-ideal-mirror", "geometry.acquire-dielectric-slab", "geometry.acquire-participating-medium", "geometry.prepare-metered-clip-lighting", "geometry.depth-features", "group", "iterate", "attempt",
                    "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice", "text.byte-length", "text.realize-grammar", "text.acquire-grammar", "text.acquire-morphology", "text.apply-morphology"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
@@ -3058,7 +3160,8 @@ def _validate_program(program, allowed_references):
                 elif isinstance(child, list):
                     stack.extend(item for item in child if isinstance(item, dict))
     elif program.get("schema") == "asterion.mechanics/1":
-        if program.get("numericPolicy") != "strict-reference-v1" or program.get("operation") not in ("constrained-step", "periodic-cycle", "expression-gradient", "observe-path"):
+        if program.get("numericPolicy") != "strict-reference-v1" or program.get("operation") not in ("constrained-step", "periodic-cycle", "expression-gradient", "observe-path",
+                "observe-original-algebraic-coulomb-branches"):
             fail("invalid_owned_program", "Native mechanics has no supported actual numerical operation")
         for field in ("maximumExpressionNodes", "maximumExpressionDepth"):
             if type(program.get(field)) is not int or program[field] <= 0:
@@ -3841,13 +3944,41 @@ class KnowledgeProvider:
             if rule_name in specification["rules"] and specification["rules"][rule_name] != rule:
                 fail("native_reconciliation_collision", "The acquired reconciliation graph already assigns a different native shape rule")
             specification["rules"][rule_name] = rule
+        from .knowledge_character_marking import install_attachment_charts
+        install_attachment_charts(assembly, character, representations, feature_ids, vocal_evidence)
         from .knowledge_character_studies import install_studies
         install_studies(assembly, character, representations, feature_ids, vocal_evidence)
+        from .knowledge_character_plate_fit import install_plate_fit
+        install_plate_fit(assembly, character, vocal_evidence, representations, feature_ids)
+        from .knowledge_character_surface_completion import install_surface_completion
+        install_surface_completion(assembly, character, vocal_evidence)
+        from .knowledge_character_metric_surface import install_metric_surface
+        install_metric_surface(assembly, character, vocal_evidence)
+        from .knowledge_character_hull import install_silhouette_hull
+        install_silhouette_hull(assembly, character, vocal_evidence)
+        from .knowledge_character_triangulation import install_metric_triangulation
+        install_metric_triangulation(assembly, character, vocal_evidence)
         profile_id = assembly.identity("asterion.profile")
-        assembly.program("character.correspondence", compile_correspondence(character, profile_id),
+        semantic_observation=(character.get("nativeSilhouetteHull") or {}).get("editableSemanticSurface") or {}
+        registered_study_reader=None
+        required_correspondence_sources=[profile_id,*representations.values()]
+        if semantic_observation.get("independentStudyViews") is not None:
+            from .knowledge_character_semantic_publication import READ
+            target_roles=sorted({pair[side]["studySource"]["object"] for pair in
+                semantic_observation["independentStudyViews"]["pairs"].values() for side in ("fit","heldout")})
+            registered_study_reader=(assembly.namespace,assembly.operation(READ),target_roles)
+            required_correspondence_sources.append({"table":"mechanisms","id":registered_study_reader[1]})
+        assembly.program("character.correspondence",
+                         compile_correspondence(character,profile_id,retained_study_reader=registered_study_reader),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],
-                             ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]), dependencies=[profile_id, *representations.values()])
-        assembly.program("character.fit", compile_character_fit(), ordinary_contract("character", "fit",
+                             ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]),
+                         dependencies=required_correspondence_sources)
+        completion = None
+        if character.get("occlusionCompletion") is not None:
+            from .knowledge_character_occlusion import prepare_completion
+            completion = prepare_completion(character["occlusionCompletion"], character["features"],
+                feature_ids, vocal_evidence, budget)
+        assembly.program("character.fit", compile_character_fit(completion), ordinary_contract("character", "fit",
             ["observations", "iterations", "tolerance", "robustThreshold"], ["features", "scope", "canonicalMutation", "hiddenFeaturesInferred"]))
         assembly.program("character.deform", compile_character_deform(profile_id, articulation), ordinary_contract("character", "deform",
             ["mesh", "transforms", "frame"], ["mesh", "native", "anchors", "scope", "receiverModified"]), dependencies=[profile_id, *representations.values()])
@@ -3860,6 +3991,8 @@ class KnowledgeProvider:
         assembly.program("character.pose-glb", compile_character_pose(profile_id, assembly.operation("character.geometry"), articulation),
             ordinary_contract("character", "pose-glb", ["mesh", "pose"], ["mesh", "valid", "native", "anchors", "verification", "source", "scope", "canonicalMutation"]),
             dependencies=[profile_id, assembly.operation("character.geometry")])
+        from .knowledge_character_attachment import install_rigid_attachment
+        install_rigid_attachment(assembly, character, representations, vocal_evidence)
 
         from .knowledge_projection import compile_character_project_graph
         assembly.program("character.project-graph",
@@ -4327,6 +4460,15 @@ class KnowledgeProvider:
                 operation = assembly.operation(rule["mechanism"])
                 bindings[rule["mechanism"]] = {"operation": operation, "inputs": list(contract["inputs"]), "outputs": list(contract["outputs"])}
                 dependencies.append(operation)
+        from .owned.spatial_style_visibility_native import style_highlight_program
+        for name,rule in rules.items():
+            if rule["kind"]=="contour-extraction":
+                operation="style.highlight-visibility/"+name
+                assembly.program(operation,style_highlight_program(rule,name,profile_id),
+                    ordinary_contract("style","highlight-visibility/"+name,["native","target"],
+                        ["sourceClock","sourceComponent","role","authoredRule","triangle","nativeRenderedFace","posedAnchors",
+                         "actualProbePositionMetres","projectedProbe","probeParameter","visibleIntervals","occludedIntervals",
+                         "probeVisibility","receiverModified"]),dependencies=[profile_id])
         assembly.program("style.apply", compile_style(style, profile_id, bindings), ordinary_contract("style", "apply", ["native", "protectedFeatures", "seed"],
             ["native", "protectedFeatures", "receiverModified"], nullable=["seed"]), dependencies=dependencies)
         from .knowledge_style import compile_style_program
@@ -4528,6 +4670,8 @@ class KnowledgeProvider:
             dependencies=[profile_id, assembly.operation("artist.develop"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
 
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):
+        from .knowledge_motion_force_envelope import (PORT as FORCE_ENVELOPE, SOFT_PORT as SOFT_ENVELOPE,
+            owned_force_envelope, owned_soft_target_envelope)
         drivers = keyed(motion["drivers"])
         if not drivers:
             fail("unacquired_motion", "Motion has no actual native time field")
@@ -4549,14 +4693,20 @@ class KnowledgeProvider:
                 fit["fit"]["untouchedTestWorks"] = untouched
                 driver.update(fit)
             if driver.get("physicalAcquisition") is not None:
-                from .knowledge_motion_acquisition import grounded_motion_evidence, fit_motion_physical_parameters
+                from .knowledge_motion_acquisition import grounded_motion_evidence, fit_motion_physical_parameters, observe_heldout_motion_physics
                 source = driver["physicalAcquisition"]
                 grounded, untouched = grounded_motion_evidence(source["observations"], evidence,
                     schema="asterion.motion-physical-measurement/1", context=context, budget=budget)
-                fitted = fit_motion_physical_parameters([row for row in grounded if row["partition"] == "fit"], source["model"], source["policy"], budget=budget)
+                fitting = [row for row in grounded if row["partition"] == "fit"]
+                selection = [row for row in grounded if row["partition"] == "selection"]
+                fitted = fit_motion_physical_parameters(fitting, source["model"], source["policy"], budget=budget)
                 fitted["untouchedTestWorks"] = untouched
                 if fitted["state"] != "native-physical-parameters-fitted":
                     fail("unresolved_motion_physics", "Actual force and response evidence does not identify a unique native physical interpretation", driver=identity, acquisition=fitted)
+                heldout = observe_heldout_motion_physics(fitted, fitting, selection, source["policy"], budget=budget)
+                fitted["independentObservations"] = heldout
+                if heldout["state"] != "verified-heldout-force-equations":
+                    fail("unverified_motion_physics", "Actual disjoint observed force equations must support physical parameter binding", driver=identity, acquisition=fitted)
                 bindings = source["bindings"]
                 if set(bindings) != set(fitted["parameters"]):
                     fail("incomplete_motion_physical_binding", "Every acquired physical parameter needs its actual native operative destination", driver=identity)
@@ -4594,8 +4744,23 @@ class KnowledgeProvider:
                         driver.get("stateLaw") is not None or any(type(value) not in (int, float) for value in interval) or
                         not 0 <= finite(interval[0]) <= 1 <= finite(interval[1])):
                     fail("invalid_motion_intensity", "A task amplitude interval must be authored for an actual admissible harmonic field", driver=identity)
+            if driver.get(FORCE_ENVELOPE) is not None:
+                driver[FORCE_ENVELOPE] = owned_force_envelope(driver, evidence)
+            if driver.get(SOFT_ENVELOPE) is not None:
+                driver[SOFT_ENVELOPE] = owned_soft_target_envelope(driver, evidence)
+            actions={"Evaluate field":"motion.evaluate","Inspect trajectory":"motion.trace"}
+            variation={}
+            if "variationBounds" in driver:
+                from .knowledge_motion_variation import OPERATION,validate_variation
+                bounds=validate_variation(driver["variationBounds"])
+                if driver.get("units") not in ("rad",["rad"]):
+                    fail("invalid_motion_variation","Signed angle variation belongs to one native radian field",driver=identity)
+                actions["Inspect permitted amplitude variation"]=OPERATION
+                variation={"amplitudeControl":{"operation":OPERATION,"driver":identity,"minimum":bounds["minimumAmplitudeScale"],
+                    "maximum":bounds["maximumAmplitudeScale"],"default":1.0,"requiresExactObservationClock":True}}
             assembly.object("motion/dynamics/" + identity, "motion:periodic-field", {**driver, "id": identity,
-                "actions": {"Evaluate field": "motion.evaluate", "Inspect trajectory": "motion.trace"}}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity), preserve=["id", "actions", "demonstrations"])
+                "actions":actions,**variation}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity),
+                preserve=["id","actions","demonstrations","amplitudeControl"])
         motion["drivers"] = drivers
         retargeting = motion["retargeting"]
         prototypes = keyed(retargeting["prototypes"])
@@ -4649,6 +4814,9 @@ class KnowledgeProvider:
             dependencies=[profile_id, *([mechanical_operation] if mechanical_operation is not None else [])])
         assembly.program("motion.trace", compile_motion_trace(profile_id), ordinary_contract("motion", "trace", ["driver", "samples", "start", "end"],
             ["driver", "period", "points", "frame", "units", "scope", "includesInspectionEndpoint"]), dependencies=[profile_id])
+        if any("variationBounds" in driver for driver in drivers.values()):
+            from .knowledge_motion_variation import OPERATION,contract as variation_contract,program as variation_program
+            assembly.program(OPERATION,variation_program(profile_id),variation_contract(),dependencies=[profile_id])
         from .knowledge_motion_retarget import compile_motion_retarget
         assembly.program("motion.retarget", compile_motion_retarget(motion, profile_id), ordinary_contract("motion", "retarget",
             ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"], ["state", "mapped", "missing", "missingDependencies", "source", "receiver", "correspondence",

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .contracts import OwnedFault
 from .construction import KINDS
-from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
+from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, filter_, concat, merge, require, function
 from .production_native import length, arithmetic, integer, native_invocation
 
 
@@ -29,6 +29,10 @@ def and_(*items):
 
 def or_(*items):
     return {"op": "or", "items": list(items)}
+
+
+def all_(value, name, predicate):
+    return compare("eq", length(filter_(value, name, {"op":"not","value":predicate})), const(0))
 
 
 def native_functions(namespace, plan, entries):

@@ -4,13 +4,15 @@
 //! interpreter cannot open a path, acquire data, publish, or fit a receiver.
 use crate::{operative::{self,Budget,contracts::{self,Truth}},Result};
 use serde_json::{json,Value};
-use std::collections::{BTreeMap,BTreeSet};
+use std::{borrow::Cow,collections::{BTreeMap,BTreeSet}};
 use unicode_normalization::UnicodeNormalization;
 use sha2::{Digest,Sha256};
 #[path="native_assignment.rs"]pub(crate) mod assignment;
 #[path="native_affine.rs"]mod affine;
 #[path="native_surface_fit.rs"]mod surface_fit;
-#[path="native_camera_fit.rs"]mod camera_fit;
+#[path="owned_axis_assembly.rs"]mod axis_assembly;
+#[path="native_camera_fit.rs"]pub(crate) mod camera_fit;
+#[path="owned_style_mesh_cage.rs"]mod style_mesh_cage;
 #[path="native_grammar.rs"]mod grammar;
 #[path="native_acoustic_fit.rs"]mod acoustic_fit;
 #[path="native_room_decay_fit.rs"]mod room_decay_fit;
@@ -27,7 +29,26 @@ use sha2::{Digest,Sha256};
 #[path="native_research_reasoning.rs"]mod research_reasoning;
 #[path="native_intervention_discovery.rs"]mod intervention_discovery;
 #[path="native_intervention_learning.rs"]mod intervention_learning;
-type Scope=BTreeMap<String,Value>;
+type Bindings=BTreeMap<String,Value>;
+/// A child scope owns only the bindings it introduces. Its immutable lexical
+/// parent and borrowed values remain charged in their original live roots.
+struct Scope<'a>{
+    parent:Option<&'a Scope<'a>>,
+    values:BTreeMap<String,Cow<'a,Value>>,
+}
+impl<'a> Scope<'a>{
+    fn new(parent:Option<&'a Scope<'a>>)->Self{Self{parent,values:BTreeMap::new()}}
+    fn insert(&mut self,key:String,value:Value){self.values.insert(key,Cow::Owned(value));}
+    fn insert_borrowed(&mut self,key:String,value:&'a Value){self.values.insert(key,Cow::Borrowed(value));}
+    fn get(&self,key:&str,budget:&mut Budget<'_>)->Result<&Value>{
+        let mut frame=self;
+        loop{
+            if let Some(value)=frame.values.get(key){return Ok(value.as_ref());}
+            frame=frame.parent.ok_or("E_TYPE: unbound native variable")?;
+            budget.charge(1,0)?;
+        }
+    }
+}
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
 /// resource exhaustion or malformed program is never a search counterexample.
@@ -63,10 +84,13 @@ pub(crate) fn value_bytes(value:&Value,limit:u64,depth:u32)->Result<u64>{
     if bytes>limit{return Err("E_RESOURCE_EXHAUSTED: symbolic value memory".into());}Ok(bytes)
 }
 struct Memory{live:u64,peak:u64,limit:u64,work:u64,reported:u64,work_limit:u64}
-fn scope_bytes(scope:&Scope,limit:u64)->Result<u64>{
-    let mut bytes=(scope.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
-    for(key,value)in scope{bytes=bytes.checked_add(key.capacity()as u64).and_then(|n|n.checked_add(value_bytes(value,limit,0).ok()?))
-        .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: scope memory")?;}Ok(bytes)
+fn scope_bytes(scope:&Scope<'_>,limit:u64)->Result<u64>{
+    let mut bytes=(scope.values.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
+    for(key,value)in &scope.values{
+        let owned=match value{Cow::Owned(value)=>value_bytes(value,limit,0)?,Cow::Borrowed(_)=>0};
+        bytes=bytes.checked_add(key.capacity()as u64).and_then(|n|n.checked_add(owned))
+            .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: scope memory")?;
+    }Ok(bytes)
 }
 impl Memory{
     fn reserve(&mut self,bytes:u64)->Result<()>{
@@ -77,10 +101,8 @@ impl Memory{
     }
     fn retain(&mut self,bytes:u64)->Result<()>{self.live=self.live.checked_add(bytes).filter(|n|*n<=self.limit).ok_or("E_RESOURCE_EXHAUSTED: aggregate symbolic live memory")?;self.peak=self.peak.max(self.live);Ok(())}
     fn copy(&mut self,value:&Value)->Result<Value>{self.reserve(value_bytes(value,self.limit,0)?)?;Ok(value.clone())}
-    fn scope(&mut self,scope:&Scope)->Result<Scope>{
-        let mut bytes=(scope.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
-        for(key,value)in scope{bytes=bytes.checked_add(key.len()as u64).and_then(|n|n.checked_add(value_bytes(value,self.limit,0).ok()?)).ok_or("E_RESOURCE_EXHAUSTED: scope copy memory")?;}
-        self.reserve(bytes)?;Ok(scope.clone())
+    fn scope<'a>(&mut self,parent:Option<&'a Scope<'a>>)->Result<Scope<'a>>{
+        self.reserve(MAP_BASE)?;Ok(Scope::new(parent))
     }
     fn slot(&mut self,name:&str)->Result<()>{self.reserve(MAP_ENTRY.checked_add(name.len()as u64).ok_or("E_LIMIT: scope binding")?)}
 }
@@ -110,6 +132,18 @@ fn rational(value:&Value,memory:&mut Memory)->Result<contracts::Rational>{
     else{denominator=10u128.checked_pow(power.unsigned_abs()).ok_or("E_NUMERIC: rational denominator")?;}
     reduce_rational(numerator,denominator)
 }
+// The owned temporal law only needs the fractional exact ratio; reducing
+// a centuries-long clock to binary64 first can erase an entire local phase.
+fn rational_fractional_ratio(time:contracts::Rational,period:contracts::Rational)->Result<f64>{
+    if period.numerator<=0{return Err("E_TYPE: rational phase period is not positive".into());}
+    let numerator=i128::from(time.numerator)*i128::from(period.denominator);
+    let denominator=i128::from(time.denominator)*i128::from(period.numerator);
+    let remainder=numerator.rem_euclid(denominator);
+    let phase=remainder as f64/denominator as f64;
+    // Rounding near one must not cross into a different cycle segment.
+    Ok(if phase>=1.{f64::from_bits(1f64.to_bits()-1)}else{phase})
+}
+
 fn reduce_rational(numerator:i128,denominator:u128)->Result<contracts::Rational>{
     if denominator==0{return Err("E_NUMERIC: zero rational denominator".into());}
     if numerator==0{return contracts::Rational::new(0,1);}
@@ -134,7 +168,7 @@ fn check_type(value:&Value,kind:&str)->bool{match kind{
 }}
 enum SortKey{Canonical(Vec<u8>),Numeric(Value)}
 impl SortKey{
-    fn heap_bytes(&self)->u64{match self{Self::Canonical(bytes)=>bytes.capacity()as u64,Self::Numeric(_)=>0}}
+    fn heap_bytes(&self,limit:u64)->Result<u64>{match self{Self::Canonical(bytes)=>Ok(bytes.capacity()as u64),Self::Numeric(value)=>Ok(value_bytes(value,limit,0)?.saturating_sub(VALUE_BYTES))}}
     fn compare(&self,other:&Self,budget:&mut Budget<'_>)->Result<std::cmp::Ordering>{
         match(self,other){
             (Self::Canonical(left),Self::Canonical(right))=>{budget.charge(left.len().min(right.len())as u64+1,0)?;Ok(left.cmp(right))},
@@ -160,7 +194,7 @@ fn sort_values(rows:&mut[(SortKey,usize,Value)],budget:&mut Budget<'_>)->Result<
     let length=rows.len();for root in(0..length/2).rev(){sift(rows,root,length,budget)?;}
     for tail in(1..length).rev(){rows.swap(0,tail);sift(rows,0,tail,budget)?;}Ok(())
 }
-fn pattern(pattern:&Value,value:&Value,bindings:&mut Scope,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{
+fn pattern(pattern:&Value,value:&Value,bindings:&mut Bindings,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{
     b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: pattern depth".into());}
     if let Some(variable)=pattern["$var"].as_str(){
         if variable.is_empty(){return Err("E_TYPE: empty pattern variable".into());}
@@ -183,7 +217,7 @@ fn pattern(pattern:&Value,value:&Value,bindings:&mut Scope,b:&mut Budget<'_>,mem
         _=>Ok(pattern==value),
     }
 }
-fn pattern_match(p:&Value,v:&Value,s:&mut Scope,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{pattern(p,v,s,b,memory,depth)}
+fn pattern_match(p:&Value,v:&Value,s:&mut Bindings,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{pattern(p,v,s,b,memory,depth)}
 fn replace_pointer(target:&mut Value,pointer:&str,replacement:Value)->Result<()> {
     if pointer.is_empty(){*target=replacement;return Ok(());}
     let at=target.pointer_mut(pointer).ok_or("E_PATH: program patch target absent")?;*at=replacement;Ok(())
@@ -206,9 +240,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
-                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|
-                    
-                    "linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|"image.tileSlice"|"image.latentTile"|"image.pairedStatistics"|"image.compositionSignature"|"linear.assign"|"mechanism.induce"|"intervention.discover"|"intervention.learn"|"intervention.eligible"|"intervention.focused"|"intervention.mutate-aligned"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.fit-room-decay"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|"geometry.same-planar-material"|"geometry.planar-ray-weights"|"geometry.assemble-attached-material"|"geometry.prepare-retained-surface"|"geometry.prepare-style-cage"|"geometry.apply-style-cage"|"geometry.construct-axis-assembly"|"geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"|"geometry.verify-radial-interfaces"|"geometry.bind-radial-hinges"|"geometry.bind-character-element-rig"|"geometry.edit-original-glb"|"media.verify-independent-element-plate"|"geometry.observe-independent-element-links"|"geometry.assemble-depth-task"|"geometry.plan-depth-surface"|"geometry.observe-reopened-depth-color"|"geometry.recover-depth-bearing"|"geometry.recover-depth-color"|"geometry.acquire-volume-absorption"|"geometry.acquire-volume-affine"|"geometry.acquire-thin-sheet"|"geometry.acquire-uv-conductor"|"geometry.acquire-ideal-mirror"|"geometry.acquire-dielectric-slab"|"geometry.acquire-participating-medium"|"geometry.prepare-metered-clip-lighting"|"geometry.infer-character-hull"|"geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"|"geometry.combine-character-metric-body"|"geometry.extract-character-metric-equipment"|"geometry.verify-character-metric-preview"|"geometry.evaluate-character-reflectance"|"geometry.compare-character-hulls"|"geometry.triangulate-character-landmarks"|"geometry.observe-stereo-motion-hinge"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"|"text.resolve-pronunciation"|"text.acquire-pronunciation"|"text.align-singing"|"text.scan-artist-lyrics"|"signal.align-vocal-phones"|"signal.observe-vocal-phones"|"signal.fit-nasal-branch"|"signal.observe-vocal-envelope"|"signal.compare-vocal-evidence"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -245,7 +277,7 @@ pub(crate) fn canonical_extent(value:&Value,limit:u64,depth:u32)->Result<(u64,u6
         Value::Null=>(VALUE_BYTES,4),Value::Bool(true)=>(VALUE_BYTES,4),Value::Bool(false)=>(VALUE_BYTES,5),Value::Number(n)=>(VALUE_BYTES,if n.is_f64()&&n.as_f64()==Some(0.0){3}else{n.to_string().len()as u64}),
     })
 }
-impl Machine<'_,'_,'_>{
+impl<'a,'b,'c> Machine<'a,'b,'c>{
     fn settle_memory_work(&mut self)->Result<()>{
         let observed=self.memory.work.checked_sub(self.memory.reported).ok_or("E_INVARIANT: symbolic allocation work receipt")?;
         let admissible=observed.min(self.budget.limits.work.saturating_sub(self.budget.work));
@@ -282,7 +314,7 @@ impl Machine<'_,'_,'_>{
         let before=self.memory.live;let bytes=self.canonical(value)?;let mut hash=Sha256::new();hash.update(b"ASTERION/request/v1\0");hash.update((domain.len()as u64).to_le_bytes());hash.update(domain.as_bytes());
         hash.update((bytes.len()as u64).to_le_bytes());hash.update(bytes);self.memory.live=before;self.memory.reserve(64+VALUE_BYTES)?;Ok(format!("{:x}",hash.finalize()))
     }
-    fn arguments(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Vec<Value>>{
+    fn arguments(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Vec<Value>>{
         let items=list(&e["args"])?;self.memory.reserve((items.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: argument slots")?)?;
         items.iter().map(|x|self.eval(x,scope,depth+1)).collect()
     }
@@ -347,22 +379,43 @@ impl Machine<'_,'_,'_>{
         if vector{Ok(Value::Array(x.into_iter().map(finite).collect::<Result<_>>()?))}
         else{let mut result=Vec::new();result.try_reserve_exact(n)?;for values in x.chunks_exact(m){result.push(Value::Array(values.iter().map(|v|finite(*v)).collect::<Result<_>>()?));}Ok(Value::Array(result))}
     }
-    fn eval(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Value>{
+    // Immutable input, constants and live lexical bindings are already
+    // admitted in the retained workspace. Read-only selection does not
+    // allocate another copy of their complete trees.
+    fn read_operand<'v>(&mut self,e:&'v Value,scope:&'v Scope<'_>,depth:u32)->Result<Cow<'v,Value>> where 'a:'v{
+        let op=name(e,"op")?;
+        if !matches!(op,"input"|"const"|"var"){return Ok(Cow::Owned(self.eval(e,scope,depth)?));}
+        self.account_memory_work()?;self.budget.charge(1,0)?;
+        if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: native program depth".into());}
+        let borrowed=match op{
+            "input"=>{
+                let path=e["path"].as_str().unwrap_or("");
+                self.budget.charge(u64::try_from(path.len())?,0)?;
+                self.memory.reserve(u64::try_from(path.len())?.checked_add(64).ok_or("E_LIMIT: input pointer scratch")?)?;
+                self.input.pointer(path).ok_or("E_PATH: native input selection")?
+            },
+            "const"=>e.get("value").ok_or("E_TYPE: constant body")?,
+            "var"=>scope.get(name(e,"name")?,self.budget)?,
+            _=>unreachable!(),
+        };
+        Ok(Cow::Borrowed(borrowed))
+    }
+    fn eval(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
         self.account_memory_work()?;
         let before=self.memory.live;let trace_before=self.trace_bytes;let result=self.eval_inner(e,scope,depth);
         self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: symbolic retained trace")?;
         let value=match result{Ok(value)=>value,Err(error)=>{self.settle_memory_work()?;return Err(error);}};
         self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok(value)
     }
-    fn eval_inner(&mut self,e:&Value,scope:&Scope,depth:u32)->Result<Value>{
+    fn eval_inner(&mut self,e:&Value,scope:&Scope<'_>,depth:u32)->Result<Value>{
         self.budget.charge(1,0)?;
         if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: native program depth".into());}
         let value=match name(e,"op")?{
             "input"=>self.memory.copy(self.input.pointer(e["path"].as_str().unwrap_or("")).ok_or("E_PATH: native input selection")?)?,
             "const"=>self.memory.copy(e.get("value").ok_or("E_TYPE: constant body")?)?,
-            "var"=>self.memory.copy(scope.get(name(e,"name")?).ok_or("E_TYPE: unbound native variable")?)?,
+            "var"=>self.memory.copy(scope.get(name(e,"name")?,self.budget)?)?,
             "let"=>{
-                let mut local=self.memory.scope(scope)?;for binding in list(&e["bindings"])?{
+                let mut local=self.memory.scope(Some(scope))?;for binding in list(&e["bindings"])?{
                     let value=self.eval(&binding["value"],&local,depth+1)?;
                     let name=name(binding,"name")?;self.memory.slot(name)?;local.insert(name.into(),value);
                 }self.eval(&e["body"],&local,depth+1)?
@@ -391,7 +444,7 @@ impl Machine<'_,'_,'_>{
                 }Value::Object(result)
             }
             "get"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;
+                let value=self.read_operand(&e["value"],scope,depth+1)?;
                 let evaluated_path;
                 let path=if let Some(path)=e["path"].as_str(){path}else{evaluated_path=self.eval(&e["path"],scope,depth+1)?;evaluated_path.as_str().ok_or("E_TYPE: computed JSON pointer")?};
                 if !path.is_empty()&&!path.starts_with('/'){return Err("E_PATH: JSON pointer must be empty or begin with slash".into());}
@@ -400,18 +453,18 @@ impl Machine<'_,'_,'_>{
                 }}
             }
             "at"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;let key=self.eval(&e["key"],scope,depth+1)?;
-                let result=match (&value,&key){
+                let value=self.read_operand(&e["value"],scope,depth+1)?;let key=self.eval(&e["key"],scope,depth+1)?;
+                let result=match (&*value,&key){
                     (Value::Object(o),Value::String(k))=>o.get(k),
                     (Value::Array(a),Value::Number(n))=>n.as_u64().and_then(|n|usize::try_from(n).ok()).and_then(|n|a.get(n)),_=>None,
                 }.ok_or("E_PATH: program index")?;self.memory.copy(result)?
             }
             "length"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;
-                json!(match value{Value::Array(a)=>a.len(),Value::Object(o)=>o.len(),Value::String(s)=>s.chars().count(),_=>return Err("E_TYPE: length operand".into())})
+                let value=self.read_operand(&e["value"],scope,depth+1)?;
+                json!(match &*value{Value::Array(a)=>a.len(),Value::Object(o)=>o.len(),Value::String(s)=>{self.budget.charge(u64::try_from(s.len())?,0)?;s.chars().count()},_=>return Err("E_TYPE: length operand".into())})
             }
             "keys"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;
+                let value=self.read_operand(&e["value"],scope,depth+1)?;
                 Value::Array(value.as_object().ok_or("E_TYPE: keys operand")?.keys().map(|k|{self.memory.slot(k)?;Ok(json!(k))}).collect::<Result<_>>()?)
             }
             "normalize"=>{
@@ -507,6 +560,13 @@ impl Machine<'_,'_,'_>{
             }
             "rational"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;let value=rational(&value,&mut self.memory)?;
+                if let Some(period)=e.get("phasePeriod"){
+                    if e.get("scale").is_some()||e.get("offset").is_some()||e["float"]!=true{
+                        return Err("E_TYPE: exact wrapped rational phase has one typed conversion and no affine pretransform".into());
+                    }
+                    let actual=self.eval(period,scope,depth+1)?;
+                    return finite(rational_fractional_ratio(value,rational(&actual,&mut self.memory)?)?);
+                }
                 let scale=if let Some(scale)=e.get("scale"){let scale=self.eval(scale,scope,depth+1)?;rational(&scale,&mut self.memory)?}else{contracts::Rational::new(1,1)?};
                 let offset=if let Some(offset)=e.get("offset"){let offset=self.eval(offset,scope,depth+1)?;rational(&offset,&mut self.memory)?}else{contracts::Rational::new(0,1)?};
                 let product=reduce_rational(i128::from(value.numerator)*i128::from(scale.numerator),u128::from(value.denominator)*u128::from(scale.denominator))?;
@@ -528,7 +588,7 @@ impl Machine<'_,'_,'_>{
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;
                 let state=self.eval(&e["initial"],scope,depth+1)?;
                 let maximum=self.eval(&e["maximum"],scope,depth+1)?.as_u64().ok_or("E_TYPE: iterate maximum must be a nonnegative exact integer")?;
-                let mut local=self.memory.scope(scope)?;
+                let mut local=self.memory.scope(Some(scope))?;
                 self.memory.slot(state_name)?;self.memory.slot(index_name)?;
                 local.insert(state_name.into(),state);local.insert(index_name.into(),json!(0u64));
                 let mut iterations=0u64;
@@ -547,7 +607,7 @@ impl Machine<'_,'_,'_>{
                     iterations=iterations.checked_add(1).ok_or("E_LIMIT: exact iterate counter")?;
                     local.insert(index_name.into(),json!(iterations));
                 };
-                let state=local.remove(state_name).ok_or("E_INVARIANT: retained iterate state")?;drop(local);
+                let state=match local.values.remove(state_name){Some(Cow::Owned(state))=>state,_=>return Err("E_INVARIANT: retained iterate state".into())};drop(local);
                 self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: iterate result trace")?;
                 self.memory.retain(value_bytes(&state,self.memory.limit,0)?)?;
                 self.memory.reserve(MAP_BASE+3*MAP_ENTRY+3*VALUE_BYTES+64)?;
@@ -578,20 +638,28 @@ impl Machine<'_,'_,'_>{
                 }Value::Object(result)
             }
             "map"|"filter"|"fold"=>{
-                let items=self.eval(&e["value"],scope,depth+1)?;let mut output=Vec::new();let mut output_heap=0u64;
+                let items=self.read_operand(&e["value"],scope,depth+1)?;let mut output=Vec::new();let mut output_heap=0u64;
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;
-                let mut accumulator=if e["op"]=="fold"{self.eval(&e["initial"],scope,depth+1)?}else{Value::Null};
+                let folding=e["op"]=="fold";
+                let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");let accumulator_name=e["accumulatorName"].as_str().unwrap_or("acc");
+                // Retain the established binding precedence of existing signed
+                // programs, including callers naming the iteration item "index".
+                // The correction here is solely that non-fold operations do not
+                // introduce a nonexistent accumulator.
+                let mut accumulator=if folding{self.eval(&e["initial"],scope,depth+1)?}else{Value::Null};
                 for(i,item)in list(&items)?.iter().enumerate(){
-                    self.budget.charge(1,0)?;let mut local=self.memory.scope(scope)?;
-                    let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");let accumulator_name=e["accumulatorName"].as_str().unwrap_or("acc");
-                    for name in [item_name,index_name,accumulator_name]{self.memory.slot(name)?;}
-                    local.insert(item_name.into(),self.memory.copy(item)?);
+                    self.budget.charge(1,0)?;let mut local=self.memory.scope(Some(scope))?;
+                    for name in [item_name,index_name]{self.memory.slot(name)?;}
+                    local.insert_borrowed(item_name.into(),item);
                     local.insert(index_name.into(),json!(i));
-                    local.insert(accumulator_name.into(),self.memory.copy(&accumulator)?);
+                    // A map/filter declares only an item and an index. Do not
+                    // overwrite an enclosing fold's live accumulator with null.
+                    if folding{self.memory.slot(accumulator_name)?;
+                        local.insert_borrowed(accumulator_name.into(),&accumulator);}
                     let result=self.eval(&e["body"],&local,depth+1)?;
+                    drop(local);
                     if e["op"]=="fold"{accumulator=result;}else if e["op"]=="filter"{if boolean(&result)?{output_heap=output_heap.checked_add(value_bytes(item,self.memory.limit,0)?.saturating_sub(VALUE_BYTES)).ok_or("E_LIMIT: filter retained memory")?;self.memory.reserve(VALUE_BYTES)?;output.try_reserve_exact(1)?;output.push(self.memory.copy(item)?);}}
                     else{output_heap=output_heap.checked_add(value_bytes(&result,self.memory.limit,0)?.saturating_sub(VALUE_BYTES)).ok_or("E_LIMIT: map retained memory")?;self.memory.reserve(VALUE_BYTES)?;output.try_reserve_exact(1)?;output.push(result);}
-                    drop(local);
                     self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: iteration memory")?;
                     self.memory.reserve(value_bytes(&accumulator,self.memory.limit,0)?)?;
                     self.memory.retain((output.capacity()as u64).checked_mul(VALUE_BYTES).and_then(|n|n.checked_add(output_heap)).ok_or("E_LIMIT: iteration result extent")?)?;
@@ -601,14 +669,14 @@ impl Machine<'_,'_,'_>{
             "group"=>{
                 // Generic keyed collection processing. Canonical keys order
                 // the groups; source iteration orders each group's actual rows.
-                let items=self.eval(&e["value"],scope,depth+1)?;let items=list(&items)?;
+                let items=self.read_operand(&e["value"],scope,depth+1)?;let items=list(&items)?;
                 let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");
                 if item_name==index_name{return Err("E_TYPE: group item/index bindings must differ".into());}
                 let mut groups:BTreeMap<Vec<u8>,(Value,Vec<Value>)>=BTreeMap::new();
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=MAP_BASE;self.memory.reserve(MAP_BASE)?;
                 for(index,item)in items.iter().enumerate(){
-                    self.budget.charge(1,0)?;let mut local=self.memory.scope(scope)?;
-                    self.memory.slot(item_name)?;self.memory.slot(index_name)?;local.insert(item_name.into(),self.memory.copy(item)?);local.insert(index_name.into(),json!(index));
+                    self.budget.charge(1,0)?;let mut local=self.memory.scope(Some(scope))?;
+                    self.memory.slot(item_name)?;self.memory.slot(index_name)?;local.insert_borrowed(item_name.into(),item);local.insert(index_name.into(),json!(index));
                     let key=self.eval(&e["key"],&local,depth+1)?;let encoded=self.canonical(&key)?;
                     let comparisons=u64::from(usize::BITS-groups.len().max(1).leading_zeros());
                     self.budget.charge((encoded.len()as u64).checked_add(1).and_then(|n|n.checked_mul(comparisons)).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: canonical group ordering work")?,0)?;
@@ -659,14 +727,20 @@ impl Machine<'_,'_,'_>{
             }
             "sort"|"unique"=>{
                 let numeric_order=match e["order"].as_str(){None if e["order"].is_null()=>false,Some("canonical")=>false,Some("numeric")=>true,_=>return Err("E_TYPE: native sort order must be canonical or numeric".into())};
-                let value=self.eval(&e["value"],scope,depth+1)?;let mut indexed=Vec::new();let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=0u64;
+                let value=self.read_operand(&e["value"],scope,depth+1)?;let mut indexed=Vec::new();let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=0u64;
                 for(i,value)in list(&value)?.iter().enumerate(){
                     let key=if let Some(key)=e.get("key"){
-                        let mut local=self.memory.scope(scope)?;self.memory.slot("item")?;local.insert("item".into(),self.memory.copy(value)?);self.eval(key,&local,depth+1)?
+                        let mut local=self.memory.scope(Some(scope))?;self.memory.slot("item")?;local.insert_borrowed("item".into(),value);self.eval(key,&local,depth+1)?
                     }else{self.memory.copy(value)?};
-                    let ordered=if numeric_order{if !key.is_number()||key.as_f64().is_none_or(|value|!value.is_finite()){return Err("E_TYPE: finite actual numeric sort key".into());}SortKey::Numeric(self.memory.copy(&key)?)}else{SortKey::Canonical(self.canonical(&key)?)};
+                    let ordered=if numeric_order{
+                        // Validate even a singleton sort key. Exact native rational clocks,
+                        // wide integers and binary64 share the same represented-real order.
+                        self.budget.charge(256,0)?;
+                        if contracts::exact_real_compare(&key,&key)?.is_none(){return Err("E_TYPE: finite actual numeric sort key".into());}
+                        SortKey::Numeric(self.memory.copy(&key)?)
+                    }else{SortKey::Canonical(self.canonical(&key)?)};
                     let copy=self.memory.copy(value)?;
-                    retained=retained.checked_add(ordered.heap_bytes()).and_then(|n|n.checked_add(value_bytes(&copy,self.memory.limit,0).ok()?.saturating_sub(VALUE_BYTES))).ok_or("E_LIMIT: sorting retained values")?;
+                    retained=retained.checked_add(ordered.heap_bytes(self.memory.limit)?).and_then(|n|n.checked_add(value_bytes(&copy,self.memory.limit,0).ok()?.saturating_sub(VALUE_BYTES))).ok_or("E_LIMIT: sorting retained values")?;
                     if indexed.len()==indexed.capacity(){let next=indexed.capacity().max(4).checked_mul(2).ok_or("E_LIMIT: sort index capacity")?;
                         self.memory.reserve((next as u64).checked_mul(std::mem::size_of::<(SortKey,usize,Value)>()as u64).ok_or("E_LIMIT: sort replacement allocation")?)?;
                         self.budget.charge(indexed.len()as u64,0)?;indexed.try_reserve_exact(next-indexed.len())?;
@@ -888,6 +962,40 @@ impl Machine<'_,'_,'_>{
                 json!({"columns":assignment.columns,"cost":assignment.cost,"lowerBound":assignment.lower,"upperBound":assignment.upper,
                     "exactCost":{"mantissaHex":assignment.mantissa,"binaryExponent":assignment.exponent},"tieOrder":"ascending columns with stable augmenting predecessors"})
             }
+            "geometry.same-planar-material"|"geometry.planar-ray-weights"=>{
+                let point=self.eval(&e["point"],scope,depth+1)?;
+                fn coord(value:&Value)->Result<[f64;2]>{
+                    let row=list(value)?;
+                    if row.len()!=2{return Err("E_TYPE: actual planar material coordinate".into());}
+                    Ok([numeric(&row[0])?,numeric(&row[1])?])
+                }
+                fn chart(row:&Value)->Result<[[f64;2];3]>{
+                    let tri=list(row)?;
+                    if tri.len()!=3{return Err("E_TYPE: actual planar affine material chart".into());}
+                    Ok([coord(&tri[0])?,coord(&tri[1])?,coord(&tri[2])?])
+                }
+                let point=coord(&point)?;
+                if e["op"]=="geometry.planar-ray-weights"{
+                    let points=self.eval(&e["points"],scope,depth+1)?;
+                    let points=chart(&points)?;
+                    self.account_memory_work()?;
+                    let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact planar material chart scratch")?;
+                    let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                    let weights=crate::native_geometry::planar_material_weights(point,points,&mut numerical,self.budget.cancellation());
+                    json!(self.finish_numerical(&numerical,weights)?)
+                }else{
+                    let first=self.eval(&e["first"],scope,depth+1)?;
+                    let second=self.eval(&e["second"],scope,depth+1)?;
+                    let placed=[chart(&first["points"])?,chart(&second["points"])?];
+                    let original=[chart(&first["original"])?,chart(&second["original"])?];
+                    let flow=[coord(&first["flow"])?,coord(&second["flow"])?];
+                    self.account_memory_work()?;
+                    let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact planar material chart scratch")?;
+                    let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                    let agreement=crate::native_geometry::planar_inverse_maps_agree(point,placed,original,flow,&mut numerical,self.budget.cancellation());
+                    json!(self.finish_numerical(&numerical,agreement)?)
+                }
+            }
             "geometry.fit-affine"=>{
                 let fit=self.eval(&e["fit"],scope,depth+1)?;
                 let heldout=self.eval(&e["heldout"],scope,depth+1)?;
@@ -945,6 +1053,279 @@ impl Machine<'_,'_,'_>{
                 let result=crate::owned_poisson::reconstruct(&asset,&request,&sources,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            "geometry.assemble-attached-material"=>{
+                let scene=self.eval(&e["scene"],scope,depth+1)?;
+                let geometry=self.eval(&e["geometry"],scope,depth+1)?;
+                let rest=self.eval(&e["unboundRestGeometry"],scope,depth+1)?;
+                let profiles=self.eval(&e["profiles"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual attached material source memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_mechanics::deformable_surface::assemble(&scene,&geometry,&rest,&profiles,&policy,
+                    &mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.bind-render-trajectory"=>{
+                let timeline=self.eval(&e["timeline"],scope,depth+1)?;
+                let verified=self.eval(&e["verified"],scope,depth+1)?;
+                let geometry=self.eval(&e["geometry"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact renderer trajectory binding live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_mechanics::pose_binding::verify_continuous_binding(&timeline,&verified,&geometry,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.scope-surface-edit"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: scoped surface edit live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_surface_edit::apply(&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.complete-character-surface"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: Character patch completion live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_completion::complete(&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.assemble-depth-task"=>{
+                let plan=self.eval(&e["plan"],scope,depth+1)?;
+                let parts=self.eval(&e["pieces"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: recoverable measured scene closure")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_poisson::task::assemble(&plan,&parts,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.plan-depth-surface"=>{
+                let sources=self.eval(&e["sources"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated scene planning")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_poisson::direct_plan::plan(&sources,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.observe-reopened-depth-color"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;let decoded=self.eval(&e["decoded"],scope,depth+1)?;
+                let witness=self.eval(&e["witness"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: scoped decoded optical replay")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_poisson::capture_color::verify_reopened_component(&asset,&decoded,&witness,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.recover-depth-color"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;let report=self.eval(&e["reconstruction"],scope,depth+1)?;
+                let sources=self.eval(&e["sources"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated depth and color recovery")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_poisson::capture_color::apply(&asset,&report,&sources,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.prepare-metered-clip-lighting"=>{
+                let view=self.eval(&e["view"],scope,depth+1)?;
+                let frame=self.eval(&e["frame"],scope,depth+1)?;
+                let duration=self.eval(&e["duration"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: metered clip lighting workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::light_calibration::prepare(&view,&frame,&duration,&originals,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.acquire-dielectric-slab"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated slab acquisition workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::dielectric_acquisition::acquire(&asset,&originals,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.acquire-participating-medium"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated participating medium acquisition workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::scattering_acquisition::acquire(&asset,&originals,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.acquire-ideal-mirror"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: measured native ideal mirror workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::measured_mirror::acquire(&asset,&originals,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.acquire-uv-conductor"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: UV conductor acquisition workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::anisotropic_acquisition::acquire(&asset,&originals,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.acquire-thin-sheet"=>{
+                let native=self.eval(&e["asset"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: original sheet acquisition memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::thin_optical_acquisition::acquire(&native,&originals,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.acquire-volume-affine"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated spatial absorption workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::volume_acquisition::acquire_affine(&asset,&originals,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.acquire-volume-absorption"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;let component=self.eval(&e["component"],scope,depth+1)?;
+                let originals=self.eval(&e["sources"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: original absorbing shell acquisition memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::scene_asset::volume_acquisition::acquire(&asset,&component,&originals,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.infer-character-hull"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated character hull live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::carve(&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.measure-character-metric-appearance"|"geometry.bind-character-metric-rig"=>{
+                let bind_rig=e["op"]=="geometry.bind-character-metric-rig";
+                let candidate=self.eval(&e["candidate"],scope,depth+1)?;let request=self.eval(&e["request"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: retained metric Character appearance workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=if bind_rig{crate::owned_character_hull::bind_metric_rig(&candidate,&request,&policy,&mut numerical,self.budget.cancellation())}
+                    else{crate::owned_character_hull::observe_metric_appearance(&candidate,&request,&policy,&mut numerical,self.budget.cancellation())};
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.bind-character-element-rig"=>{
+                let element=self.eval(&e["element"],scope,depth+1)?;let body=self.eval(&e["body"],scope,depth+1)?;
+                let records=self.eval(&e["records"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact measured Character clothing skin workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::acquire_element_skin(&element,&body,&records,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.extract-character-metric-equipment"=>{
+                let bare=self.eval(&e["bare"],scope,depth+1)?;let equipped=self.eval(&e["equipped"],scope,depth+1)?;
+                let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact measured Character equipment workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::extract_creator_equipment(&bare,&equipped,&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.combine-character-metric-body"=>{
+                let rig=self.eval(&e["rig"],scope,depth+1)?;let field=self.eval(&e["appearance"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: matched metric Character scene workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::combine_metric_body(&rig,&field,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.verify-character-metric-preview"=>{
+                let preview=self.eval(&e["preview"],scope,depth+1)?;let decoded=self.eval(&e["decoded"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: reopened metric preview workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::verify_metric_preview(&preview,&decoded,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.evaluate-character-reflectance"=>{
+                let candidate=self.eval(&e["candidate"],scope,depth+1)?;let request=self.eval(&e["request"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated Character material view live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::evaluate_retained_reflectance(&candidate,&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.compare-character-hulls"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated character component hull live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::compare_components(&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.triangulate-character-landmarks"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated character landmark live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_character_hull::triangulate(&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.observe-stereo-motion-hinge"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: calibrated stereo Motion live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_codec::observe_stereo_hinge(&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.verify-spatial-edit"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact spatial edit observation live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_spatial_edit::verify(&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "media.verify-plate-coverage"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: registered plate pigment coverage live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_plate_observation::verify_coverage(&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "media.observe-plate-contours"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: registered plate observation live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_plate_observation::acquire(&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "media.splice-animation"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: animation correction live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_codec::splice_animation(&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.observe-independent-element-links"=>{
+                let mesh=self.eval(&e["mesh"],scope,depth+1)?;let plate=self.eval(&e["plate"],scope,depth+1)?;
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact element links live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_element::observe_plate_links(&mesh,&plate,&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "media.verify-independent-element-plate"=>{
+                let native=self.eval(&e["native"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: independent element illustration live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_element::verify_plate(&native,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
             "geometry.isolate-element"=>{
                 let native=self.eval(&e["native"],scope,depth+1)?;let owner=self.eval(&e["owner"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual independent element live memory")?;
@@ -960,15 +1341,118 @@ impl Machine<'_,'_,'_>{
                 let result=crate::owned_skin::execute(&asset,&requirements,&policy,e["op"]=="geometry.fit-skin",&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
-            "geometry.prepare-surface"|"geometry.verify-export"=>{
+            "geometry.prepare-acquisition-patch"|"geometry.prepare-acquisition-motion"=>{
+                let decoded=self.eval(&e["decoded"],scope,depth+1)?;
+                let selection=self.eval(&e["selection"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let memory=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual original spatial patch workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(memory,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=if e["op"]=="geometry.prepare-acquisition-motion"{
+                    crate::owned_spatial_corpus_patch::original_animation(&decoded,&selection,&policy,&mut numerical,self.budget.cancellation())
+                }else{crate::owned_spatial_corpus_patch::extract(&decoded,&selection,&policy,&mut numerical,self.budget.cancellation())};
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.recover-depth-bearing"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["surfaceRequirements"],scope,depth+1)?;
+                let rest=self.eval(&e["rest"],scope,depth+1)?;let moved=self.eval(&e["moved"],scope,depth+1)?;
+                let request=self.eval(&e["request"],scope,depth+1)?;let depth_policy=self.eval(&e["depthPolicy"],scope,depth+1)?;
+                let surface_policy=self.eval(&e["surfacePolicy"],scope,depth+1)?;let rig_policy=self.eval(&e["rigPolicy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual original depth bearing workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_poisson::bearing::recover(&asset,&requirements,&rest,&moved,&request,&depth_policy,
+                    &surface_policy,&rig_policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.bind-radial-hinges"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let rig=self.eval(&e["rigRequirements"],scope,depth+1)?;
+                let surface=self.eval(&e["surfaceRequirements"],scope,depth+1)?;
+                let surface_policy=self.eval(&e["surfacePolicy"],scope,depth+1)?;
+                let rig_policy=self.eval(&e["rigPolicy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: measured hinge live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_skin::bind_radial_hinges(&asset,&rig,&surface,&surface_policy,&rig_policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.construct-axis-assembly"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact editable assembly memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=axis_assembly::construct(&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.edit-original-glb"=>{
+                let raw=self.eval(&e["bytes"],scope,depth+1)?;let digest=self.eval(&e["sourceSha256"],scope,depth+1)?;
+                let request=self.eval(&e["request"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact original GLB editable graph")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let revised=crate::owned_codec::edit_original_glb(&raw,&digest,&request,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,revised)?
+            }
+            "geometry.prepare-retained-surface"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact retained editable surface memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_surface::prepare_retained(&asset,&policy,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.prepare-style-cage"|"geometry.apply-style-cage"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let native=self.eval(&e["native"],scope,depth+1)?;
+                let argument=self.eval(&e["argument"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: native style mesh workspace")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let cancel=self.budget.cancellation();
+                let result=if e["op"]=="geometry.prepare-style-cage"{style_mesh_cage::prepare(&asset,&native,&argument,&mut numerical,cancel)}
+                    else{style_mesh_cage::apply(&asset,&native,&argument,&mut numerical,cancel)};
+                self.finish_numerical(&numerical,result)?
+            }
+            "geometry.prepare-surface"|"geometry.verify-export"|"geometry.verify-radial-interfaces"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
                 let policy=self.eval(&e["policy"],scope,depth+1)?;
                 let decoded=if e["op"]=="geometry.verify-export"{self.eval(&e["decoded"],scope,depth+1)?}else{Value::Null};
+                let open_depth=if let Some(witness)=e.get("openDepthEvidence"){self.eval(witness,scope,depth+1)?}else{Value::Null};
+                let closed_depth=if let Some(witness)=e.get("closedDepthEvidence"){self.eval(witness,scope,depth+1)?}else{Value::Null};
+                let trim=if let Some(cut)=e.get("trimPlane"){self.eval(cut,scope,depth+1)?}else{Value::Null};
+                let decoded_cap=if let Some(scope_value)=e.get("decodedCapPoseScope"){self.eval(scope_value,scope,depth+1)?}else{Value::Null};
+                let rendered=if e["op"]=="geometry.verify-export"{
+                    if let Some(request)=e.get("renderedRefinement"){self.eval(request,scope,depth+1)?}else{Value::Null}
+                }else{Value::Null};
+                let directional_appearance=if e["op"]=="geometry.verify-export"{
+                    if let Some(request)=e.get("directionalAppearanceWitness"){self.eval(request,scope,depth+1)?}else{Value::Null}
+                }else{Value::Null};
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: editable surface live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
                 let result=if e["op"]=="geometry.prepare-surface"{crate::owned_surface::prepare(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
-                    else{crate::owned_surface::verify_export(&asset,&decoded,&requirements,&policy,&mut numerical,self.budget.cancellation())};
+                    else if e["op"]=="geometry.verify-radial-interfaces"{crate::owned_surface::verify_radial_interfaces(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
+                    else{
+                        let cancel=self.budget.cancellation();
+                        crate::owned_surface::verify_export_with_evidence(&asset,&decoded,&requirements,&policy,&open_depth,&closed_depth,&trim,&decoded_cap,&mut numerical,cancel)
+                            .and_then(|mut evidence|{
+                                if let Some(appearance)=crate::owned_poisson::capture_color::verify_reopened(&asset,&decoded,&mut numerical,cancel)?{
+                                    evidence["sampledCapturedAppearance"]=appearance;
+                                }
+                                if let Some(appearance)=crate::owned_poisson::capture_color::verify_reopened_directional(&asset,&decoded,
+                                    &directional_appearance,&mut numerical,cancel)?{
+                                    evidence["sampledReopenedDirectionalAppearance"]=appearance;
+                                }
+                                if !rendered.is_null(){
+                                    let observation=crate::owned_codec::observe_protected_surface_raster(
+                                        &rendered["original"],&asset,&decoded,&evidence,&rendered["request"],&rendered["archive"],
+                                        &mut numerical,cancel)?;
+                                    evidence["sampledProtectedLitRaster"]=observation;
+                                }
+                                Ok(evidence)
+                            })
+                    };
                 self.finish_numerical(&numerical,result)?
             }
             "geometry.ray-query"=>{
@@ -1199,7 +1683,12 @@ impl Machine<'_,'_,'_>{
                 }
             }
             "bytes.concat"=>{
-                let arguments=self.arguments(e,scope,depth)?;
+                let arguments=if let Some(parts)=e.get("parts"){
+                    if e.get("args").is_some(){return Err("E_TYPE: choose fixed native byte arguments or one ordered page collection".into());}
+                    match self.eval(parts,scope,depth+1)?{
+                        Value::Array(values)=>values,_=>return Err("E_TYPE: native byte page collection".into()),
+                    }
+                }else{self.arguments(e,scope,depth)?};
                 let mut length=0usize;
                 for argument in &arguments{
                     let values=if argument.as_object().is_some_and(|object|object.len()==1&&object.contains_key("nativeBytes")){
@@ -1211,10 +1700,19 @@ impl Machine<'_,'_,'_>{
                     .ok_or("E_RESOURCE_EXHAUSTED: native byte concatenation memory")?)?;
                 self.account_memory_work()?;self.budget.charge(length as u64,0)?;
                 let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;
-                for argument in &arguments{
-                    let values=if argument.is_object(){list(&argument["nativeBytes"])?}else{list(argument)?};
-                    for chunk in values.chunks(65536){self.budget.check()?;
-                        for value in chunk{bytes.push(json!(u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?));}
+                for argument in arguments{
+                    let values=match argument{
+                        Value::Array(values)=>values,
+                        Value::Object(mut wrapper)=>match wrapper.remove("nativeBytes"){
+                            Some(Value::Array(values)) if wrapper.is_empty()=>values,
+                            _=>return Err("E_TYPE: exact native byte page wrapper".into()),
+                        },
+                        _=>return Err("E_TYPE: native byte page".into()),
+                    };
+                    for (index,value) in values.into_iter().enumerate(){
+                        if index%65536==0{self.budget.check()?;}
+                        u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?;
+                        bytes.push(value);
                     }
                 }
                 let mut wrapper=serde_json::Map::new();wrapper.insert("nativeBytes".into(),Value::Array(bytes));Value::Object(wrapper)
@@ -1291,14 +1789,20 @@ impl Machine<'_,'_,'_>{
                 self.eval(&e["value"],scope,depth+1)?
             }
             "call"=>{
-                let function=self.memory.copy(self.program["functions"].get(name(e,"name")?).ok_or("E_TYPE: owned function unavailable")?)?;
-                let parameters=list(&function["parameters"])?;let args=self.arguments(e,scope,depth)?;
+                let program=self.program;
+                let function=program["functions"].get(name(e,"name")?).ok_or("E_TYPE: owned function unavailable")?;
+                let parameters=list(&function["parameters"])?;let arguments=list(&e["args"])?;
+                let mut local=self.memory.scope(None)?;
+                // Preserve caller argument evaluation and its errors before
+                // reporting arity/name errors, with no inherited caller scope.
+                self.memory.reserve((arguments.len()as u64).checked_mul(std::mem::size_of::<Cow<'_,Value>>()as u64).ok_or("E_LIMIT: argument slots")?)?;
+                let args=arguments.iter().map(|arg|self.read_operand(arg,scope,depth+1)).collect::<Result<Vec<_>>>()?;
                 if parameters.len()!=args.len(){return Err("E_TYPE: owned function arity".into());}
-                self.memory.reserve(MAP_BASE)?;let mut local=Scope::new();for(parameter,value)in parameters.iter().zip(args){let parameter=parameter.as_str().ok_or("E_TYPE: parameter name")?;self.memory.slot(parameter)?;local.insert(parameter.into(),value);}
+                for(parameter,value)in parameters.iter().zip(args){let parameter=parameter.as_str().ok_or("E_TYPE: parameter name")?;self.memory.slot(parameter)?;local.values.insert(parameter.into(),value);}
                 self.eval(&function["body"],&local,depth+1)?
             }
             "match"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;self.memory.reserve(2*MAP_BASE+2*MAP_ENTRY)?;let mut bindings=Scope::new();
+                let value=self.eval(&e["value"],scope,depth+1)?;self.memory.reserve(2*MAP_BASE+2*MAP_ENTRY)?;let mut bindings=Bindings::new();
                 let matched=pattern(&e["pattern"],&value,&mut bindings,self.budget,&mut self.memory,depth+1)?;
                 let mut out=serde_json::Map::new();out.insert("matched".into(),json!(matched));
                 self.memory.reserve(MAP_BASE+(bindings.len()as u64)*MAP_ENTRY)?;
@@ -1355,13 +1859,13 @@ impl Machine<'_,'_,'_>{
             _=>return Err("E_UNSUPPORTED: file-owned native program instruction".into()),
         };self.result(value)
     }
-    fn rewrite_node(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope,depth:u32)->Result<(Value,bool)>{
+    fn rewrite_node(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope<'_>,depth:u32)->Result<(Value,bool)>{
         self.account_memory_work()?;let before=self.memory.live;let trace_before=self.trace_bytes;
         let result=self.rewrite_inner(value,rules,scope,depth);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite retained memory")?;
         let(value,changed)=match result{Ok(value)=>value,Err(error)=>{self.settle_memory_work()?;return Err(error);}};
         self.memory.reserve(value_bytes(&value,self.memory.limit,0)?)?;self.account_memory_work()?;Ok((value,changed))
     }
-    fn rewrite_inner(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope,depth:u32)->Result<(Value,bool)>{
+    fn rewrite_inner(&mut self,value:&Value,rules:&Vec<Value>,scope:&Scope<'_>,depth:u32)->Result<(Value,bool)>{
         if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: rewrite tree depth".into());}
         self.budget.branch()?;let mut changed=false;
         let mut candidate=match value{
@@ -1371,9 +1875,9 @@ impl Machine<'_,'_,'_>{
         };
         for rule in rules{
             let before=self.memory.live;let trace_before=self.trace_bytes;
-            self.budget.branch()?;self.memory.reserve(MAP_BASE)?;let mut bindings=Scope::new();
+            self.budget.branch()?;self.memory.reserve(MAP_BASE)?;let mut bindings=Bindings::new();
             if !pattern(&rule["pattern"],&candidate,&mut bindings,self.budget,&mut self.memory,depth+1)?{drop(bindings);self.memory.live=before;continue;}
-            let mut local=self.memory.scope(scope)?;self.memory.reserve((bindings.len()as u64)*MAP_ENTRY)?;local.extend(bindings);self.memory.slot("matched")?;local.insert("matched".into(),self.memory.copy(&candidate)?);
+            let mut local=self.memory.scope(Some(scope))?;self.memory.reserve((bindings.len()as u64)*MAP_ENTRY)?;local.values.extend(bindings.into_iter().map(|(key,value)|(key,Cow::Owned(value))));self.memory.slot("matched")?;local.insert_borrowed("matched".into(),&candidate);
             if let Some(guard)=rule.get("guard"){
                 if !boolean(&self.eval(guard,&local,depth+1)?)?{drop(local);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite guard trace")?;continue;}
             }
@@ -1384,7 +1888,7 @@ impl Machine<'_,'_,'_>{
                 let trace=json!({"rule":name(rule,"id")?,"before":before,"after":after});
                 let bytes=value_bytes(&trace,self.memory.limit,0)?;self.memory.reserve(bytes)?;self.trace.try_reserve_exact(1)?;
                 self.trace_bytes=self.trace_bytes.checked_add(bytes).ok_or("E_LIMIT: retained rewrite trace")?;self.trace.push(trace);
-                candidate=result;changed=true;break;
+                drop(local);candidate=result;changed=true;break;
             }
             drop(result);drop(local);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite rule trace")?;
         }Ok((candidate,changed))
@@ -1396,7 +1900,7 @@ pub fn execute<'a>(program:&'a Value,input:&'a Value,budget:&mut Budget<'_>,nati
     let work_limit=budget.limits.work.saturating_sub(budget.work);
     let mut machine=Machine{program,input,budget,native,trace:Vec::new(),trace_bytes:0,memory:Memory{live,peak:live,limit,work:0,reported:0,work_limit},pure_depth:0};
     let outcome=(||->Result<Value>{
-        let result=machine.eval(&program["body"],&Scope::new(),0)?;
+        let result=machine.eval(&program["body"],&Scope::new(None),0)?;
         // Trace is returned only when requested by the owning program contract;
         // deterministic nested operation receipts remain in the Wasm host receipt.
         let result=if program["returnTrace"]==true{
@@ -1438,6 +1942,18 @@ mod tests{
         execute(source,input,&mut budget,&mut native)
     }
     fn limits()->operative::Limits{operative::Limits{work:50_000_000,memory_bytes:8<<20,..Default::default()}}
+    #[test]
+    fn native_pages_join_once_in_actual_order_without_bypassing_octet_admission()->Result<()>{
+        let stop=AtomicBool::new(false);
+        let join=program(json!({"op":"bytes.concat","parts":{"op":"input"}}));
+        assert_eq!(run(&join,&json!([{"nativeBytes":[0,17]},[],[255,10]]),limits(),&stop)?,
+            json!({"nativeBytes":[0,17,255,10]}));
+        assert!(run(&join,&json!([{"nativeBytes":[1],"other":0}]),limits(),&stop).is_err());
+        assert!(run(&join,&json!([[1],[256]]),limits(),&stop).is_err());
+        let bad=program(json!({"op":"bytes.concat","parts":{"op":"input"},"args":[]}));
+        assert!(run(&bad,&json!([[0]]),limits(),&stop).is_err());
+        Ok(())
+    }
     #[test]
     fn interrupted_native_subcall_charges_its_observed_work_not_its_ceiling(){
         let source=program(json!({"op":"native.query","request":{"op":"const","value":{}}}));
@@ -1568,6 +2084,25 @@ mod tests{
         assert_eq!(run(&literal,&Value::Null,limits(),&AtomicBool::new(false))?["value"]["op"],"native.invoke");Ok(())
     }
     #[test]
+    fn lexical_iterations_borrow_retained_enclosing_values_without_copying_their_trees()->Result<()>{
+        // A modest Boolean-only step must not deep-copy the large, still-live
+        // earlier binding on every nested let inside a fold.
+        let source=program(json!({"op":"let","bindings":[
+            {"name":"retained","value":{"op":"input","path":"/retained"}},
+            {"name":"count","value":{"op":"fold","value":{"op":"range",
+                "start":{"op":"const","value":0},"end":{"op":"const","value":200}},
+                "body":{"op":"let","bindings":[{"name":"element","value":{"op":"var","name":"item"}}],
+                    "body":{"op":"integer","operator":"add",
+                        "args":[{"op":"var","name":"acc"},{"op":"const","value":1}]}},
+                "initial":{"op":"const","value":0}}}],
+            "body":{"op":"record","fields":{"count":{"op":"var","name":"count"},
+                "last":{"op":"at","value":{"op":"var","name":"retained"},"key":{"op":"const","value":2047}}}}}));
+        let input=json!({"retained":vec![true;2048]});
+        let mut bounded=limits();bounded.work=131_072;
+        assert_eq!(run(&source,&input,bounded,&AtomicBool::new(false))?,json!({"count":200,"last":true}));
+        Ok(())
+    }
+    #[test]
     fn bounded_iteration_distinguishes_completion_from_exhaustion_without_allocating_a_range()->Result<()>{
         let body=json!({"op":"iterate","stateName":"sum","indexName":"step","initial":{"op":"const","value":0},
             "maximum":{"op":"input","path":"/maximum"},"condition":{"op":"compare","operator":"lt",
@@ -1619,6 +2154,36 @@ mod tests{
         let mut bounded=limits();bounded.memory_bytes=1<<20;assert!(run(&source,&input,bounded,&AtomicBool::new(false)).is_err());Ok(())
     }
     #[test]
+    fn exact_planar_material_instruction_proves_shared_edge_without_rounding_disagreement()->Result<()>{
+        let source=program(json!({"op":"geometry.same-planar-material",
+            "point":{"op":"input","path":"/point"},"first":{"op":"input","path":"/first"},
+            "second":{"op":"input","path":"/second"}}));
+        let c=AtomicBool::new(false);
+        let mut input=json!({"point":[1,2],"first":{"points":[[0,0],[3,0],[0,3]],
+            "original":[[1,0],[4,0],[1,3]],"flow":[0,0]},
+            "second":{"points":[[3,0],[3,3],[0,3]],"original":[[4,0],[4,3],[1,3]],"flow":[0,0]}});
+        assert_eq!(run(&source,&input,limits(),&c)?,true);
+        input["second"]["flow"]=json!([f64::from_bits(1),0]);
+        assert_eq!(run(&source,&input,limits(),&c)?,false);
+        Ok(())
+    }
+    #[test]
+    fn exact_planar_material_incidence_retains_rounded_out_shared_edge_and_rejects_outside_ray()->Result<()>{
+        let source=program(json!({"op":"geometry.planar-ray-weights",
+            "point":{"op":"input","path":"/point"},"points":{"op":"input","path":"/points"}}));
+        let c=AtomicBool::new(false);
+        let mut input=json!({"point":[9,1],"points":[[0,0],[10,0],[0,10]]});
+        let weights=run(&source,&input,limits(),&c)?;
+        assert_eq!(weights[0],0.0);
+        assert!(weights[1].as_f64().unwrap()>0.89);
+        input["point"]=json!([9,1.0000000000000002]);
+        assert!(run(&source,&input,limits(),&c)?.is_null());
+        input["points"]=json!([[9,1],[9,1],[9,1]]);
+        input["point"]=json!([9,1]);
+        assert!(run(&source,&input,limits(),&c)?.is_null());
+        Ok(())
+    }
+    #[test]
     fn canonical_grouping_preserves_row_order_and_wide_typed_keys()->Result<()>{
         let source=program(json!({"op":"group","value":{"op":"input"},"key":{"op":"get","value":{"op":"var","name":"item"},"path":"/edge"}}));
         let input=json!([{"edge":[2,9],"face":8},{"edge":[1,4],"face":3},{"edge":[2,9],"face":2},{"edge":[1,4],"face":7}]);
@@ -1647,6 +2212,24 @@ mod tests{
         assert!(run(&source,&json!([{"value":"1"}]),limits(),&AtomicBool::new(false)).is_err());
         let canonical=program(json!({"op":"sort","value":{"op":"input"}}));assert_eq!(run(&canonical,&json!([2,10,1]),limits(),&AtomicBool::new(false))?,json!([1,10,2]));
         assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());Ok(())
+    }
+    #[test]
+    fn numeric_sort_and_unique_keep_original_rational_clocks_exact()->Result<()>{
+        let body=json!({"op":"sort","order":"numeric","value":{"op":"input"}});
+        let source=program(body.clone());
+        let a=json!({"numerator":9007199254740993i64,"denominator":1});
+        let b=json!({"numerator":18014398509481985i64,"denominator":2});
+        let c=json!({"numerator":9007199254740992i64,"denominator":1});
+        let negative=json!({"numerator":-1,"denominator":3});
+        let half=json!({"numerator":1,"denominator":2});
+        let input=json!([a,b,negative,0.5,c,half,0]);
+        assert_eq!(run(&source,&input,limits(),&AtomicBool::new(false))?,json!([negative,0,0.5,half,c,b,a]));
+        let mut unique=body;unique["op"]=json!("unique");
+        assert_eq!(run(&program(unique),&input,limits(),&AtomicBool::new(false))?,json!([negative,0,0.5,c,b,a]));
+        for invalid in [json!({"numerator":2,"denominator":4}),json!({"numerator":1,"denominator":0}),json!({"numerator":1,"denominator":2,"extra":false}),json!({"numerator":[],"denominator":2})]{
+            assert!(run(&source,&json!([invalid]),limits(),&AtomicBool::new(false)).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn exact_numeric_sums_preserve_integer_units_cancellation_and_directed_bounds()->Result<()>{
@@ -1702,6 +2285,19 @@ mod tests{
         assert_eq!(run(&permissive,&json!({"a":[[1.0,0.0],[0.0,1e-14]],"b":[1.0,1e-14]}),limits(),&AtomicBool::new(false))?,json!([1.0,1.0]));Ok(())
     }
     #[test]
+    fn repeated_indexing_borrows_the_admitted_source_without_copying_the_array()->Result<()>{
+        let input=json!({"owned":(0..30000).collect::<Vec<_>>()});
+        let source=program(json!({"op":"map","value":{"op":"range","start":{"op":"const","value":0},"end":{"op":"const","value":512}},
+            "body":{"op":"at","value":{"op":"input","path":"/owned"},"key":{"op":"var","name":"item"}}}));
+        let mut bounded=limits();bounded.work=200_000;
+        assert_eq!(run(&source,&input,bounded.clone(),&AtomicBool::new(false))?,json!((0..512).collect::<Vec<_>>()));
+        let mut invalid=source.clone();invalid["body"]["body"]["key"]=json!({"op":"const","value":30000});
+        assert!(run(&invalid,&input,bounded.clone(),&AtomicBool::new(false)).is_err());
+        let mut insufficient=bounded.clone();insufficient.memory_bytes=64<<10;
+        assert!(run(&source,&input,insufficient,&AtomicBool::new(false)).is_err());
+        assert!(run(&source,&input,bounded,&AtomicBool::new(true)).is_err());Ok(())
+    }
+    #[test]
     fn computed_pointer_is_scoped_to_the_evaluated_owned_value()->Result<()>{
         let source=program(json!({"op":"get","value":{"op":"input","path":"/owned"},"path":{"op":"input","path":"/pointer"}}));
         let input=json!({"owned":{"a/b":{"~key":27}},"pointer":"/a~1b/~0key","unrelated":"secret"});
@@ -1717,6 +2313,28 @@ mod tests{
             {"name":"c","value":{"op":"var","name":"a"}},{"name":"d","value":{"op":"var","name":"a"}},{"name":"e","value":{"op":"var","name":"a"}}],
             "body":{"op":"const","value":true}}));
         assert!(run(&source,&Value::Null,bounded,&AtomicBool::new(false)).unwrap_err().to_string().contains("memory"));Ok(())
+    }
+    #[test]
+    fn nested_map_and_filter_preserve_enclosing_fold_accumulator()->Result<()>{
+        let body=json!({"op":"fold","value":{"op":"input","path":"/rows"},
+            "itemName":"row","initial":{"op":"const","value":[0,0]},
+            "body":{"op":"map","value":{"op":"const","value":[0,1]},"itemName":"axis",
+                "body":{"op":"integer","operator":"add","args":[
+                    {"op":"at","value":{"op":"var","name":"acc"},"key":{"op":"var","name":"axis"}},
+                    {"op":"at","value":{"op":"var","name":"row"},"key":{"op":"var","name":"axis"}}]}}});
+        assert_eq!(run(&program(body),&json!({"rows":[[1,2],[4,8],[16,32]]}),limits(),&AtomicBool::new(false))?,json!([21,42]));
+        let body=json!({"op":"fold","value":{"op":"input","path":"/thresholds"},
+            "itemName":"threshold","initial":{"op":"const","value":[1,2,3,4]},
+            "body":{"op":"filter","value":{"op":"var","name":"acc"},
+                "body":{"op":"and","items":[
+                    {"op":"compare","operator":"gt","numeric":"exact-real","args":[{"op":"var","name":"item"},{"op":"var","name":"threshold"}]},
+                    {"op":"compare","operator":"gt","numeric":"exact-real","args":[{"op":"length","value":{"op":"var","name":"acc"}},{"op":"const","value":0}]}]}}});
+        assert_eq!(run(&program(body),&json!({"thresholds":[1,2]}),limits(),&AtomicBool::new(false))?,json!([3,4]));
+        let existing=program(json!({"op":"fold","value":{"op":"range","start":{"op":"const","value":0},"end":{"op":"const","value":5}},
+            "itemName":"index","initial":{"op":"const","value":0},"body":{"op":"integer","operator":"add",
+                "args":[{"op":"var","name":"acc"},{"op":"var","name":"index"}]}}));
+        assert_eq!(run(&existing,&Value::Null,limits(),&AtomicBool::new(false))?,10);
+        Ok(())
     }
     #[test]
     fn fold_releases_each_iteration_and_nested_call_receives_only_remaining_memory()->Result<()>{
@@ -1739,5 +2357,32 @@ mod tests{
         let source=program(json!({"op":"digest","domain":"owned-test","value":{"op":"input"}}));
         assert_eq!(run(&source,&value,limits(),&AtomicBool::new(false))?,operative::digest("owned-test",&value)?);
         assert_eq!(reduce_rational(0,u128::MAX)?.denominator,1);assert_eq!(reduce_rational(0,u128::MAX)?.numerator,0);Ok(())
+    }
+
+    #[test]fn exact_retained_motion_phase_survives_large_and_negative_clocks()->Result<()>{
+        use contracts::Rational;
+        let period=Rational::new(1,1)?;
+        let large=Rational::new(9_007_199_254_740_993,4)?;
+        assert_eq!(rational_fractional_ratio(large,period)?,0.25);
+        assert_eq!(rational_fractional_ratio(Rational::new(-1,4)?,period)?,0.75);
+        assert_eq!(rational_fractional_ratio(Rational::new(i64::MAX,1)?,period)?,0.0);
+        let extreme=Rational::new(-1,u64::MAX)?;
+        assert!(rational_fractional_ratio(extreme,period)?<1.);
+        assert!(rational_fractional_ratio(large,Rational::new(-1,1)?).is_err());
+        Ok(())
+    }
+    #[test]
+    fn exact_phase_is_callable_through_the_real_portable_expression_machine()->Result<()>{
+        use contracts::Rational;
+        let cancel=AtomicBool::new(false);
+        let mut source=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+            "functions":{},"body":{"op":"rational","value":{"op":"input","path":"/clock"},
+                "phasePeriod":{"op":"input","path":"/period"},"float":true}});
+        let limits=||operative::Limits{work:10_000,read_bytes:0,output_bytes:4096,memory_bytes:1<<20,branches:100,depth:32};
+        let inputs=json!({"clock":Rational::new(9_007_199_254_740_993,4)?,"period":Rational::new(1,1)?});
+        assert_eq!(run(&source,&inputs,limits(),&cancel)?,json!(0.25));
+        source["body"]["scale"]=json!({"op":"const","value":2});
+        assert!(run(&source,&inputs,limits(),&cancel).is_err());
+        Ok(())
     }
 }

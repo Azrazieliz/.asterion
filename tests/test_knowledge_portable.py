@@ -15,7 +15,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from asterion.native_host import NativeLibrary
-from asterion.owned.contracts import Budget
+from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.creator import WorkItem
 from asterion.knowledge_providers import (
     Assembly, Program, C, V, I, G, R, Q, A, At, List, Require, Call, L, Map,
@@ -81,6 +81,17 @@ def authored_musical_factors():
         "originality": {"kind": "transposition-tempo-relative", "calibration": "authored-mathematical-policy"}}
 
 
+def native_fixture_budget():
+    """Explicit host grant for the existing bounded authored regression assembly.
+
+    Production defaults and explicit smaller negative-test budgets are not
+    modified. Construction and subsequent native reads are separately metered.
+    """
+    return {"work": 1_000_000_000, "read_bytes": 512 << 20,
+            "output_bytes": 512 << 20, "memory_bytes": 512 << 20,
+            "depth": 128, "branches": 1_000_000}
+
+
 class PortableKnowledgeTests(unittest.TestCase):
     # Published Ed25519 test-vector material, exclusively for local test files.
     # It is never a user credential or a production authority.
@@ -103,7 +114,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
         self.profile_id = self.assembly.identity("asterion.profile")
 
-    def invoke(self, program, inputs, outputs, *, data=None, setup=None):
+    def invoke(self, program, inputs, outputs, *, data=None, setup=None, nullable=()):
         # Each independent future call starts from the actual authored source
         # fixture, not a mutable previously published package with a reused
         # "regression" operation. Stable IDs are retained where tests pin them.
@@ -115,25 +126,62 @@ class PortableKnowledgeTests(unittest.TestCase):
             setup(assembly)
         dependencies = [{"table": kind, "id": identity} for kind, records in assembly.records.items() for identity in records]
         dependencies.append({"table": "objects", "id": self.profile_id})
-        assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs), dependencies=dependencies)
+        assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs, nullable=nullable), dependencies=dependencies)
         path, trust = self.write_fixture(data, assembly=assembly)
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs})["result"]
 
-    def write_fixture(self, data=None, *, assembly=None):
+    def write_fixture(self, data=None, *, assembly=None, construction_budget=None, use_default_budget=False,
+                      export_contract=None):
         assembly = assembly or self.assembly
-        assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": data or {}, "operations": assembly.operations})
+        # An empty synthetic machine-facing carrier, not acquired competence.
+        fixture_data = {"taxonomy": {"families": {}, "terms": {}, "candidates": {}}, **(data or {})}
+        assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": fixture_data, "operations": assembly.operations})
         native = assembly.finish()
         exports = {**native["exports"], "asterion.profile": {"object": self.profile_id,
             "contract": ordinary_contract("regression", "profile", [], ["native"]), "policy": {},
             "closureRoots": [{"table": "objects", "id": self.profile_id}]}}
+        if export_contract is not None:
+            exports["regression"] = {**exports["regression"], "contract": deepcopy(export_contract)}
         path = self.root / ("mathematical-regression-" + str(uuid.uuid4()) + ".asterion")
         trust = {self.namespace: [self._public]}
-        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
+        request = {"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
             "profile": "K07", "signingKeyFile": str(self.key), "trustedKeys": trust,
             "records": native["records"], "chunks": native["chunks"], "exports": exports,
-            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
+            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []}
+        if not use_default_budget:
+            request["budget"] = construction_budget if construction_budget is not None else native_fixture_budget()
+        self.library.construct(request)
         return path, trust
+
+    def test_signed_construction_explicit_small_grant(self):
+        before = set(self.root.glob("*.asterion"))
+        budget = native_fixture_budget()
+        budget["work"] = 1_000_000
+        with self.assertRaisesRegex(Exception, "E_RESOURCE_EXHAUSTED"):
+            self.write_fixture(construction_budget=budget)
+        self.assertEqual(set(self.root.glob("*.asterion")), before)
+
+    def test_signed_construction_default_grant(self):
+        path, trust = self.write_fixture(use_default_budget=True)
+        self.assertTrue(path.is_file())
+        with self.library.open(path, trustedKeys=trust, budget=native_fixture_budget()) as session:
+            self.assertTrue(session.request({"method": "capabilities"})["revision"])
+
+    def test_signed_constructor_preserves_exact_owned_contract_and_rejects_divergence(self):
+        contract = ordinary_contract("regression", "identity", ["value"], ["value"])
+        self.assembly.program("regression", Program(R(value=I("/value"))), contract)
+        path, trust = self.write_fixture()
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
+            result = session.request({"method": "nativeInvoke", "operation": "regression",
+                                      "inputs": {"value": 7}})["result"]
+            self.assertEqual(result, {"value": 7})
+        before = set(self.root.glob("*.asterion"))
+        forged = deepcopy(contract)
+        forged["inputs"]["value"]["statuses"] = ["known"]
+        with self.assertRaisesRegex(Exception, "E_INTEGRITY: export contract differs"):
+            self.write_fixture(export_contract=forged)
+        self.assertEqual(set(self.root.glob("*.asterion")), before)
 
     def test_exact_container_is_read_by_three_independent_implementations(self):
         from asterion.owned.package_observation import ReaderGrant, observe_three_readers
@@ -191,6 +239,70 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertEqual(result["features"][0]["state"], "underdetermined")
         self.assertNotIn("position", result["features"][0])
 
+    def test_occluded_landmark_stays_inferred_and_requires_heldout_geometry(self):
+        hypotheses = [{"id":"licensed","feature":"hidden","anchors":["a","b","c"],"heldoutFeature":"check",
+            "frame":"world","units":"m","evidence":["prior-pin"],"targetLocal":[.25,.25,.5],"heldoutLocal":[1.,1.,0.],
+            "minAnchorExtentMetres":.5,"maxAnchorExtentMetres":2.,"minimumRelativeArea":.1,
+            "maximumAnchorResidualSigma":2.,"maximumHeldoutErrorMetres":.01,"priorUncertaintyMetres":.05}]
+        cameras = [[[1,0,0,0],[0,1,0,0],[0,0,1,0]],[[1,0,0,-1],[0,1,0,0],[0,0,1,0]]]
+        def observe(check):
+            points = {"a":(0,0,4),"b":(1,0,4),"c":(0,1,4),"check":check}
+            return [{"feature":name,"visibility":"visible","frame":"world","worldUnits":"m",
+                "sigmaPixels":.01,"depthSign":1,"projection":camera,"evidence":{"revision":f"view-{k}"},
+                "pixel":[(x-k)/z,y/z]} for name,(x,y,z) in points.items() for k,camera in enumerate(cameras)]+[
+                {"feature":"hidden","visibility":"occluded","evidence":{"revision":"occlusion-pin"}}]
+        def fit(check):
+            result=self.invoke(compile_character_fit(hypotheses),{"observations":observe(check),"iterations":8,
+                "tolerance":1e-10,"robustThreshold":2.5},["features","scope","canonicalMutation","hiddenFeaturesInferred"])
+            self.assertFalse(result["canonicalMutation"])
+            return next(row for row in result["features"] if row["feature"]=="hidden")
+        inferred=fit((1,1,4))
+        self.assertEqual(inferred["state"],"inferred-occluded")
+        self.assertNotIn("position",inferred)
+        result=inferred["completionCandidates"][0]
+        self.assertEqual(result["epistemic"],"inferred-not-observed")
+        for actual,desired in zip(result["position"],(.25,.25,4.5)):
+            self.assertAlmostEqual(actual,desired,places=7)
+        self.assertEqual(fit((1.2,1,4))["state"],"underdetermined")
+
+    def test_independent_character_plate_recovers_editable_cubic_and_rejects_bad_holdout(self):
+        from asterion.knowledge_character_plate_fit import compile_plate_fit
+        policy={"evidence":["fit","check"],"maximumRegions":2,"maximumSegments":4,"maximumSamples":8,
+            "minimumNormalDeterminant":1e-10,"maximumHoldoutError":1e-8}
+        def sample(t,partition):
+            return {"parameter":t,"point":[3*t,3*t*(1-t)],"sigma":.1,"visibility":"visible",
+                "partition":partition,"evidence":partition,"frame":"study"}
+        segment={"start":[0.,0.],"end":[3.,0.],"startEvidence":"fit","endEvidence":"fit",
+            "samples":[sample(.25,"fit"),sample(.75,"fit"),sample(.5,"check")]}
+        request={"width":4,"height":3,"frame":"study","units":"px","palette":["black"],"legend":["profile"],
+            "regions":[{"id":"outline","role":"profile","fill":None,"closed":False,"segments":[segment]}]}
+        def invoke():
+            return self.invoke(compile_plate_fit(policy),{"request":request},["representation","diagnostics","canonicalMutation"])
+        result=invoke()
+        self.assertFalse(result["canonicalMutation"])
+        curve=result["representation"]["paths"][0]["commands"][1]
+        for field,needed in [("control1",[1.,1.]),("control2",[2.,1.])]:
+            for actual,desired in zip(curve[field],needed):
+                self.assertAlmostEqual(actual,desired,places=7)
+        from asterion.knowledge_character_plate_fit import plate_assembly_functions
+        draft=[{"id":"plate-1","payload":{}},{"id":"unrelated","payload":{"kept":True}}]
+        build={"objects":draft,"content":{"character.details":["plate-1"]},"roots":["fit","check"],
+               "data":{"character":{"nativePlateRequests":[{"object":"plate-1","request":request}],
+                                    "nativePlateAcquisition":policy}}}
+        work=Program(R(objects=Call("plate.materialize",I("/objects"),I("/content"),I("/data"),I("/roots"))),
+                     plate_assembly_functions())
+        fitted=self.invoke(work,build,["objects"])["objects"]
+        self.assertEqual(fitted[0]["id"],"plate-1")
+        self.assertEqual(fitted[0]["payload"]["paths"],result["representation"]["paths"])
+        self.assertEqual(fitted[1],draft[1])
+        draft[0]["payload"]["resource"]="existing-plate"
+        with self.assertRaisesRegex(Exception,"initial-plate-fit-cannot-overwrite-independent-content"):
+            self.invoke(work,build,["objects"])
+        segment["samples"][-1]["point"][1]+=.2
+        bad=invoke()
+        self.assertIsNone(bad["representation"])
+        self.assertEqual(bad["diagnostics"][0]["checks"][0]["state"],"heldout-disagreement")
+
     def test_owned_skinning_preserves_bind_geometry_and_updates_surface_and_anchor(self):
         mesh_id = self.assembly.identity("body")
         bind = {"vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2]],
@@ -242,7 +354,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         old_knowledge = {"shapeControl": 0.0, "nativeShape": shape, "articulation": articulation, "correspondences": []}
         changed_knowledge = {**old_knowledge, "shapeControl": 0.5}
         path, trust = self.write_fixture({"character": old_knowledge})
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             proposal = session.request({"method": "nativeInvoke", "operation": "shape-rebuild", "inputs": {
                 "before": old_knowledge, "candidate": changed_knowledge, "records": list(before_records.values()),
                 "affected": ["/shapeControl"], "allocated": {}, "seed": 7}})["result"]
@@ -297,6 +409,126 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertGreater(result["unexpandedStates"], 0)
         self.assertEqual(result["continuation"]["coverage"], "requires-authorized-pinned-task-state")
 
+    def test_owned_graph_reports_exact_symmetric_alternatives_without_forcing_anatomical_identity(self):
+        node={"role":"unresolved-paired-feature","quantities":{}}
+        candidates={"nodes":{"x":node,"y":node},"relations":{},"closedRelationTypes":[]}
+        inputs={"observed":{"nodes":{"a":node,"b":node},"relations":{}},
+            "unmatchedCost":2.0,"relationMismatchCost":10.0,"unmatchedRelationCost":0.0,
+            "maximumSearchWork":200,"maximumFrontierStates":32}
+        fields=["assignments","relations","unaryLowerBound","bestCost","costBounds","exactCost","searchWork","unexpandedStates","state",
+            "identityEstablished","equivalentMappingsEnumerated","globalOptimumWithinTolerance","numericTolerance","completeness",
+            "resourceLimit","continuation","source","receiverModified"]
+        def compute(graph):
+            return self.invoke(compile_character_graph_match(self.profile_id), inputs, fields,
+                data={"character":{"graph":graph}})
+        actual=compute(candidates)
+        self.assertTrue(actual["globalOptimumWithinTolerance"])
+        self.assertEqual(actual["bestCost"],0.0)
+        self.assertEqual(actual["source"]["nodeMinimumUniqueness"],"exact-equivalent-node-mappings-found")
+        for row in actual["assignments"]:
+            self.assertIsNone(row["canonical"])
+            self.assertEqual(set(row["alternatives"]),{"x","y"})
+            self.assertEqual(row["state"],"ambiguous-minimum-correspondence")
+        # Dummy column permutations do not constitute evidence of an
+        # alternate observed role or canonical identity.
+        absent=compute({"nodes":{"z":{"role":"incompatible","quantities":{}}},"relations":{},"closedRelationTypes":[]})
+        self.assertEqual(absent["source"]["nodeMinimumUniqueness"],"unique-under-signed-cost")
+        self.assertTrue(all(row["state"]=="unmatched-observation" and not row["alternatives"] for row in absent["assignments"]))
+
+    def test_canonical_occluded_mark_retests_actual_opaque_clothing_without_editing_art(self):
+        from asterion.knowledge_character_studies import compile_study_reconstruction,prepare_occluded_model
+
+        def feature(u,side="left"):
+            return {"extent":u,"sigma":0.03,"side":side,"orientation":"outward","frame":"signed-shoulder","units":"unit"}
+        def shape(name,a,z,fill):
+            return {"id":name,"points":[a,[z[0],a[1]],z,[a[0],z[1]]],"closed":True,"fill":fill}
+        canvas={"width":160,"height":60,"frame":"measured-plate","units":"px","paths":[
+            shape("torso",[90,7],[147,52],"#8899aaff"),shape("cloth",[105,10],[130,44],"#304050ff")]}
+        model={"kind":"occluded-native-illustration","representation":"cloth-study","feature":"mark","scope":"heldout-clothed-view",
+            "frame":"measured-plate","units":"px","evidence":["signed-garment-occlusion"],"minimumPixelMargin":1.,
+            "foreground":{"index":1,"id":"cloth"},"underlying":{"index":0,"id":"torso"},
+            "projection":{"kind":"scoped-affine-scalar","sourcePath":"/features/mark/extent",
+                "uncertaintyPath":"/features/mark/sigma","sidePath":"/features/mark/side","orientationPath":"/features/mark/orientation",
+                "sourceFramePath":"/features/mark/frame","sourceUnitsPath":"/features/mark/units","side":"left","orientation":"outward",
+                "sourceFrame":"signed-shoulder","sourceUnits":"unit","scale":[60.,0.],"offset":[100.,22.]}}
+        old={"features":{"mark":feature(0.20)}}
+        class Admission:
+            def charge(self,**amount):
+                pass
+        prepared=prepare_occluded_model(model,canvas,old,{},{"signed-garment-occlusion"},Admission())
+        specification={"models":{"clothed":prepared},"profileObject":"existing-character-profile"}
+        old["nativeStudies"]=specification
+        current={"features":{"mark":feature(0.32)},"nativeStudies":specification}
+        record={"id":"cloth-study","authority":self.namespace,"kind":"object","type":"character:study","payload":canvas}
+        def edit(candidate,record):
+            return self.invoke(compile_study_reconstruction(self.namespace,specification),
+                {"before":old,"candidate":candidate,"records":[record],"affected":["/features/mark/extent"],"allocated":[],"seed":5},
+                ["knowledge","records","chunks","witnesses","uncertainty"])["records"]["objects"]["cloth-study"]["payload"]
+        output=edit(current,record)
+        proof=output["studyOcclusion"]["proof"]
+        self.assertAlmostEqual(proof["projectedNativePoint"][0],119.2)
+        self.assertEqual(proof["state"],"occluded-under-actual-opaque-study-paint")
+        self.assertEqual({key:value for key,value in output.items() if key!="studyOcclusion"},canvas)
+        with self.assertRaisesRegex(Exception,"(?i)mirror|side"):
+            edit({**current,"features":{"mark":feature(0.32,"right")}},record)
+        with self.assertRaisesRegex(Exception,"(?i)behind-independent-garment"):
+            edit({**current,"features":{"mark":feature(0.50)}},record)
+        translucent=deepcopy(record)
+        translucent["payload"]["paths"][1]["fill"]="#3040507f"
+        with self.assertRaisesRegex(Exception,"(?i)behind-independent-garment"):
+            edit(current,translucent)
+
+    def test_d08_native_marking_chart_keeps_mesh_and_stable_relation_while_moving_real_anchor(self):
+        from asterion.knowledge_character_marking import (
+            compile_attachment_reconstruction,compile_attachment_verification,prepare_attachment,
+        )
+
+        def feature(u,side="left"):
+            return {"extent":u,"sigma":0.03,"side":side,"orientation":"outward","frame":"shoulder-chart","units":"unit"}
+        mesh={"frame":"world","units":"m","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],"faces":[[0,1,2]]}
+        edge={"feature":"mark","scope":"observed-original-shoulder","representation":"native-body","frame":"world",
+            "evidence":["signed-measured-shoulder"],"locator":{"kind":"triangle-barycentric","triangle":0,"barycentric":[0.75,0.25,0.]}}
+        old={"features":{"mark":feature(0.20)},"correspondences":[edge]}
+        model={"feature":"mark","scope":edge["scope"],"representation":"native-body","frame":"world","evidence":edge["evidence"],
+            "triangle":0,"orderedEdgeCorners":[0,1],"endpointChartCoordinates":[.1,.5],"positiveSideNormal":[0,0,1],
+            "minimumOrientedArea":0.5,"maximumChartResidual":1e-10,
+            "source":{"coordinatePath":"/features/mark/extent","uncertaintyPath":"/features/mark/sigma",
+                "sidePath":"/features/mark/side","orientationPath":"/features/mark/orientation","framePath":"/features/mark/frame",
+                "unitsPath":"/features/mark/units","side":"left","orientation":"outward","frame":"shoulder-chart","units":"unit"}}
+        prepared=prepare_attachment(model,mesh,old,{},set(edge["evidence"]))
+        prepared["relation"]="real-stable-mark"
+        specification={"schema":"asterion.character-native-marking-charts/1","models":{"mark-chart":prepared}}
+        old["nativeAttachmentCharts"]=specification
+        current={**old,"features":{"mark":feature(0.32)}}
+        source={"id":"native-body","kind":"Object","type":"character:native-mesh","authority":self.namespace,"payload":mesh}
+        relation={"id":"real-stable-mark","kind":"Relation","type":"character:semantic-correspondence","authority":self.namespace,
+            "payload":{"locator":edge["locator"],"ports":{"feature":"mark","representation":"native-body"}}}
+        def edit(candidate):
+            return self.invoke(compile_attachment_reconstruction(self.namespace,specification),
+                {"before":old,"candidate":candidate,"records":[source,relation],"affected":["/features/mark/extent"],"allocated":[],"seed":5},
+                ["knowledge","records","chunks","witnesses","uncertainty"])
+        edited=edit(current)
+        new_relation=edited["records"]["relations"]["real-stable-mark"]
+        self.assertEqual(edited["records"]["objects"],{})
+        self.assertEqual(new_relation["id"],relation["id"])
+        self.assertAlmostEqual(new_relation["payload"]["locator"]["barycentric"][1],0.55)
+        self.assertAlmostEqual(edited["witnesses"][0]["location"][0],0.55)
+        self.assertEqual(edited["knowledge"]["correspondences"][0]["locator"],new_relation["payload"]["locator"])
+        before={"objects":[source],"relations":[relation]}
+        def verify(new_source,new_relation,knowledge):
+            return self.invoke(compile_attachment_verification(self.namespace,specification),
+                {"before":before,"candidate":{"objects":[new_source],"relations":[new_relation]},"knowledge":knowledge,
+                    "affected":["/features/mark/extent"],"witnesses":edited["witnesses"]},
+                ["complete","valid","checks","scope","empiricalIdentityAccepted"])
+        self.assertTrue(verify(source,new_relation,edited["knowledge"])["valid"])
+        substituted=deepcopy(edited["knowledge"])
+        substituted["correspondences"][0]["locator"]["barycentric"]=[0.6,0.4,0.]
+        rerouted=deepcopy(new_relation)
+        rerouted["payload"]["locator"]=substituted["correspondences"][0]["locator"]
+        self.assertFalse(verify(source,rerouted,substituted)["valid"])
+        with self.assertRaisesRegex(Exception,"marking-side"):
+            edit({**current,"features":{"mark":feature(0.32,"right")}})
+
     def test_graph_task_rejects_caller_asserted_checkpoint_authority(self):
         graph, request = self._graph_inputs(1)
         mechanism = self.assembly.identity("mechanism/regression")
@@ -325,6 +557,11 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertFalse(result["comparison"]["passed"])
         self.assertEqual(result["comparison"]["compared"], 1)
         self.assertEqual(result["comparison"]["differences"][0]["left"], (1 << 63) + 1)
+        tolerant = Program(R(comparison=Call("motion.closure.numeric", I("/left"), I("/right"), C(1.0), C(0.0), C([]))), functions)
+        for delta, expected in ((1, True), (2, False)):
+            with self.subTest(delta=delta):
+                observed = self.invoke(tolerant, {"left": [[(1 << 63) + delta]], "right": [[1 << 63]]}, ["comparison"])
+                self.assertEqual(observed["comparison"]["passed"], expected)
 
     def test_motion_seam_inverse_map_transforms_real_values_before_source_comparison(self):
         functions = {}
@@ -660,6 +897,176 @@ class PortableKnowledgeTests(unittest.TestCase):
         for index, sample in enumerate(result["trajectory"]):
             self.assertAlmostEqual(sample["value"][0], 0.1 * math.sin(math.tau * index / 15), places=8)
         self.assertGreater(max(abs(row["contactReaction"][0]) for row in result["trajectory"]), 0.01)
+
+    def test_spatial_character_body_keeps_its_rig_and_material_authority_when_cloth_is_added(self):
+        from asterion.owned.motion_native import character_scene_supplement_function
+
+        body={"frame":"world","units":"m","space":"rig-bind-world","nativeCharacterSource":{
+            "bindingGeometryDigest":"measured-body","rigCatalogDigest":"measured-rig"},"joints":[{"id":"torso"}],
+            "materials":[{"id":"original-skin"}],
+            "components":[{"id":"body","material":0,"vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]]}]}
+        cloth={"schema":"asterion.e04-native-character-scene-supplement/1","bindingGeometryDigest":"measured-body",
+            "frame":"world","units":"m","space":"rig-bind-world","materials":[{"id":"woven"},{"id":"edge"}],
+            "components":[{"id":"cloth","material":0,"faceMaterials":[1],"vertices":[[0,0,1],[1,0,1],[0,1,1]],
+                "triangles":[[0,1,2]]}]}
+        program=Program(R(composed=Call("combine",I("/body"),I("/cloth"))),
+            {"combine":character_scene_supplement_function({"components":3,"materials":4,"vertices":10,"faces":6})})
+        result=self.invoke(program,{"body":body,"cloth":cloth},["composed"])["composed"]
+        self.assertEqual(result["joints"],body["joints"])
+        self.assertEqual(result["components"][0],body["components"][0])
+        self.assertEqual(result["materials"][0],body["materials"][0])
+        self.assertEqual(result["components"][1]["material"],1)
+        self.assertEqual(result["components"][1]["faceMaterials"],[2])
+        self.assertEqual(result["nativeCharacterSupplement"]["independentAdditionalComponentIds"],["cloth"])
+        self.assertFalse(result["nativeCharacterSupplement"]["canonicalMutation"])
+        self.assertEqual(self.invoke(program,{"body":body,"cloth":None},["composed"],nullable=("cloth",))["composed"],body)
+        accessory=deepcopy(cloth)
+        accessory["components"][0]["id"]="equipment"
+        accessory["materials"][0]["id"]="equipment-shell"
+        accessory["materials"][1]["id"]="equipment-edge"
+        bigger=Program(R(composed=Call("combine",Call("combine",I("/body"),I("/cloth")),I("/equipment"))),
+            {"combine":character_scene_supplement_function({"components":3,"materials":5,"vertices":10,"faces":6})})
+        assembled=self.invoke(bigger,{"body":body,"cloth":cloth,"equipment":accessory},["composed"])["composed"]
+        self.assertEqual([x["independentAdditionalComponentIds"] for x in assembled["nativeCharacterSupplements"]],
+            [["cloth"],["equipment"]])
+        self.assertEqual([x["material"] for x in assembled["components"]],[0,1,3])
+        self.assertEqual(assembled["components"][2]["faceMaterials"],[4])
+        self.assertEqual(assembled["joints"],body["joints"])
+        for key,value in (("bindingGeometryDigest","unrelated-body"),("joints",[{"id":"false-root"}])):
+            substituted=deepcopy(cloth)
+            substituted[key]=value
+            with self.assertRaisesRegex(Exception,"native-character-supplement"):
+                self.invoke(program,{"body":body,"cloth":substituted},["composed"])
+        duplicate=deepcopy(cloth)
+        duplicate["components"][0]["id"]="body"
+        with self.assertRaisesRegex(Exception,"unique-native-character-supplement"):
+            self.invoke(program,{"body":body,"cloth":duplicate},["composed"])
+
+    def test_independent_element_bind_palette_remaps_by_measured_joint_and_preserves_weights(self):
+        from asterion.owned.motion_native import retained_character_element_functions
+
+        joints=[{"id":"torso","parent":None},{"id":"wrist","parent":0},{"id":"chest","parent":0}]
+        identity=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]
+        body={"joints":joints,"inverse_bind_matrices":[identity]*3,"matrixConvention":"row-major"}
+        item={"joints":[joints[0],joints[2]],"inverse_bind_matrices":[identity]*2,"matrixConvention":"row-major",
+            "space":"rig-bind-world","vertices":[[0,0,0],[1,0,0],[0,1,0]],"joint_indices":[[0,1],[1],[1]],
+            "weights":[[0.2,0.8],[1.0],[1.0]]}
+        functions=retained_character_element_functions()
+        program=Program(R(skin=Call("motion.rebind-retained-element-skin",I("/body"),I("/element"))),
+            {"motion.rebind-retained-element-skin":functions["motion.rebind-retained-element-skin"]})
+        result=self.invoke(program,{"body":body,"element":item},["skin"])["skin"]
+        self.assertEqual(result["joint_indices"],[[0,2],[2],[2]])
+        self.assertEqual(result["weights"],item["weights"])
+        altered=deepcopy(item)
+        altered["inverse_bind_matrices"][1][0][3]=.1
+        with self.assertRaisesRegex(Exception,"exact-shared-original-joint"):
+            self.invoke(program,{"body":body,"element":altered},["skin"])
+
+    def test_d05_reduced_motion_response_keeps_the_root_and_advances_the_relative_fabric_field(self):
+        functions=motion_program_functions()
+        period_functions(functions)
+        program=Program(R(
+            schedule=Call("motion.schedule",I("/drivers"),C([4,1]),C(6),C(None)),
+            response=Call("motion.periodic-response",I("/system"),I("/drivers"),C(24),C(6.))),functions)
+        def proven_field(key,channel,period,amplitude,role,unit):
+            return {"id":key,"source":{"namespace":key,"revision":"owner-immutable-test-source"},"target":"torso-and-cloth",
+                "channels":[channel],"effect":role,"units":unit,"frame":"registered-world","period":[period,1],"basis":"harmonic",
+                "offset":[0.],"harmonics":[{"order":1,"sin":[amplitude],"cos":[0.]}]}
+        breathing=proven_field("breathing",0,2,.008,"hard-contact","m")
+        wind=proven_field("wind",1,3,.24,"force","N")
+        # The inventoried D05 reduced model deliberately has zero
+        # inertia on the relative mode: 2*x' + 4*x = .24*sin(w*t).
+        system={"rest":[0.,0.],"mass":[[0.,0.],[0.,0.]],"damping":[[0.,0.],[0.,2.]],
+            "stiffness":[[0.,0.],[0.,4.]],"stateUnits":"m","forceUnits":"N",
+            "frame":"registered-world","authority":self.namespace,"residualTolerance":1e-8}
+        request={"drivers":[breathing,wind],"system":system}
+        result=self.invoke(program,request,["schedule","response"])
+        schedule=result["schedule"]
+        self.assertEqual(schedule["period"],[6,1])
+        self.assertEqual([row["periodSelection"]["cycles"] for row in schedule["drivers"]],[3,2])
+        self.assertEqual(result["response"]["state"],"periodic-boundary-solved")
+        trajectory=result["response"]["trajectory"]
+        self.assertEqual(len(trajectory),24)
+        omega=math.tau/3
+        gain=.12/(4+omega**2)
+        for index,row in enumerate(trajectory):
+            time=index/4
+            expected_root=.008*math.sin(math.pi*time)
+            expected_extension=gain*(2*math.sin(omega*time)-omega*math.cos(omega*time))
+            expected_derivative=gain*omega*(2*math.cos(omega*time)+omega*math.sin(omega*time))
+            a,z=row["value"]
+            self.assertAlmostEqual(a,expected_root,places=8)
+            self.assertAlmostEqual(z,expected_extension,places=8)
+            self.assertAlmostEqual(a+z,expected_root+expected_extension,places=8)
+            self.assertAlmostEqual(row["derivative"][1],expected_derivative,places=8)
+        conflicting=proven_field("third-file",0,2,.031,"hard-contact","m")
+        request["drivers"].append(conflicting)
+        with self.assertRaisesRegex(Exception,"contradictory-periodic-native-contact"):
+            self.invoke(program,request,["schedule","response"])
+
+    def test_spatial_event_alternate_face_arrays_are_evaluated_not_emitted_as_syntax(self):
+        from asterion.owned.construction_native import all_
+        from asterion.owned.resolver_native import const, get, get_or, var
+
+        parts=get_or(I(""),"/components",get(I(""),"/parts",[]))
+        faces=Map(parts,get_or(var("item"),"/triangles",get(var("item"),"/faces",[])))
+        positive=all_(I("/eventVerifications"),"observed",Q("eq",var("observed"),const(True)))
+        program=Program(R(faces=faces,allEventsVerified=positive))
+        result=self.invoke(program,{"parts":[{"faces":[[0,1,2]]}],"eventVerifications":[True,False]},
+            ["faces","allEventsVerified"])
+        self.assertEqual(result,{"faces":[[[0,1,2]]],"allEventsVerified":False})
+        result=self.invoke(program,{"components":[{"triangles":[[0,2,1]]}],"parts":[{"faces":[[0,1,2]]}],
+            "eventVerifications":[True]},["faces","allEventsVerified"])
+        self.assertEqual(result,{"faces":[[[0,2,1]]],"allEventsVerified":True})
+
+    def test_metric_character_rig_binding_digest_tracks_geometry_not_unrelated_appearance(self):
+        from asterion.knowledge_character_metric_surface import metric_rig_geometry_digest
+
+        program=Program(R(rig=metric_rig_geometry_digest(I("/scope"),I("/surface"))),{})
+        scope={"frame":"registered-metric-frame","component":"character-body"}
+        surface={"units":"m","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],
+            "triangles":[[0,1,2]],"appearance":None,"rig":None}
+        def current(candidate):
+            return self.invoke(program,{"scope":scope,"surface":candidate},["rig"])["rig"]
+        original=current(surface)
+        assert len(original)==64
+        self.assertEqual(current({**surface,"appearance":{"color":[1.,0.5,0.]}}),original)
+        self.assertNotEqual(current({**surface,"vertices":[[0.,0.,0.],[1.1,0.,0.],[0.,1.,0.]]}),original)
+
+    def test_exact_native_harmonic_response_does_not_alias_high_order_load_to_frame_clock(self):
+        from asterion.knowledge_motion_harmonic_response import harmonic_response_functions
+
+        functions=motion_program_functions()
+        functions.update(harmonic_response_functions())
+        program=Program(R(response=Call("harmonic.response",I("/system"),I("/drivers"),I("/frames"),I("/period"))),functions)
+        system={"rest":[0.],"mass":[[1.]],"damping":[[.4]],"stiffness":[[20.]],
+            "frame":"registered-world","forceUnits":"N","stateUnits":"m","residualTolerance":1e-8}
+        source={"id":"measured-actuator","source":{"revision":"test-pinned-original"},
+            "frame":"registered-world","effect":"force","units":"N","period":[2,1],"channels":[0],
+            "basis":"harmonic","offset":[0.],"harmonics":[{"order":9,"cos":[1.],"sin":[0.]}]}
+        request={"system":system,"drivers":[source],"frames":5,"period":[2,1]}
+        response=self.invoke(program,request,["response"])["response"]
+        self.assertEqual(response["exactModeOrders"],[0,9])
+        self.assertEqual(response["state"],"periodic-boundary-solved")
+        self.assertLess(response["dynamicResidual"],1e-8)
+        self.assertEqual(response["continuousAppearanceVerification"],"required")
+        omega=9*math.pi
+        stiffness=20-omega**2
+        denominator=stiffness**2+(.4*omega)**2
+        a=stiffness/denominator
+        b=.4*omega/denominator
+        for i,row in enumerate(response["trajectory"]):
+            phase=omega*(2*i/5)
+            expected=a*math.cos(phase)+b*math.sin(phase)
+            derivative=omega*(-a*math.sin(phase)+b*math.cos(phase))
+            self.assertAlmostEqual(row["value"][0],expected,places=10)
+            self.assertAlmostEqual(row["derivative"][0],derivative,places=10)
+            self.assertAlmostEqual(row["acceleration"][0],-omega**2*expected,places=9)
+            self.assertEqual(row["contactReaction"],[0.])
+        hard={**source,"id":"hard-a","effect":"hard-contact","units":"m"}
+        conflict={**hard,"id":"hard-b","harmonics":[{"order":9,"cos":[-1.],"sin":[0.]}]}
+        with self.assertRaisesRegex(Exception,"contradictory-exact-native-harmonic-contact-coefficients"):
+            self.invoke(program,{**request,"drivers":[source,hard,conflict]},["response"])
 
     def test_motion_period_intervals_choose_an_exact_compatible_cycle_without_changing_canon(self):
         functions = motion_program_functions(); period_functions(functions)
@@ -1307,7 +1714,7 @@ class PortableKnowledgeTests(unittest.TestCase):
                 "candidates": {"authored-entry": {"canonical": {"authored-kind": "authored-term"}, "authority": self.namespace}}}}
         path, trust = self.write_fixture(data)
         program_id = self.assembly.identity("program/coherence")
-        with self.library.open(path, trustedKeys=trust, compute=True, edit=True, signingKeyFile=str(self.key)) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget(), edit=True, signingKeyFile=str(self.key)) as session:
             original_revision = session.request({"method": "capabilities"})["revision"]
             old_result = session.request({"method": "nativeInvoke", "operation": "coherence", "inputs": {"before": {}, "candidate": {}, "affected": []}})["result"]
             self.assertTrue(old_result["valid"])
@@ -1337,7 +1744,7 @@ class PortableKnowledgeTests(unittest.TestCase):
             "filename": "authored-retention-regression.txt", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             "construction": {"scope": "future-mathematical-regression"}}
         path, trust = self.write_fixture()
-        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             revision = session.request({"method": "capabilities"})["revision"]
 
             def observed(identity):
@@ -1397,7 +1804,7 @@ class PortableKnowledgeTests(unittest.TestCase):
                 "pointBindings": [[{"control": identity, "weight": 1.0}] for identity in ("a", "b", "c")]}]}
         original = deepcopy(native)
         result = self.invoke(compile_style({"rules": {"authored-cage": rule}}),
-            {"native": native, "protectedFeatures": ["anchor"], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+            {"native": native, "protectedFeatures": ["anchor"], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
         self.assertEqual(native, original)
         self.assertEqual(result["native"]["controlPoints"][0], native["controlPoints"][0])
         self.assertEqual(result["native"]["semanticAnchors"], native["semanticAnchors"])
@@ -1442,7 +1849,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         native = {"width": 4, "height": 4, "paths": [{"id": "actual-cubic", "commands": controls,
             "role": "outline", "protectedEndpoints": [0, 1]}]}
         result = self.invoke(compile_style({"rules": {"curve-width": rule}}),
-            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
         paths = result["native"]["paths"]
         self.assertEqual(len(paths), 1)
         path = paths[0]
@@ -1463,7 +1870,7 @@ class PortableKnowledgeTests(unittest.TestCase):
         native = {"width": 16, "height": 8, "paths": [{"id": "curve", "commands": commands}],
             "regions": [{"id": "region", "commands": commands, "fill": "#224466"}]}
         result = self.invoke(compile_style({"rules": {"authored-affine": rule}}),
-            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
         expected = [{"op": "move", "point": [3, -1]},
             {"op": "quadratic", "control": [5, 1], "point": [7, -1]}, {"op": "close"}]
         self.assertEqual(result["native"]["paths"][0]["commands"], expected)
@@ -1479,7 +1886,7 @@ class PortableKnowledgeTests(unittest.TestCase):
             {"op": "move", "point": [0, 0]}, {"op": "quadratic", "control": [1, 2], "point": [2, 0]}]}]}
         with self.assertRaises(Exception):
             self.invoke(compile_style({"rules": {"authored-curve": rule}}),
-                {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+                {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"], nullable=("seed",))
 
     def test_acquired_rule_tree_controls_the_same_native_role_predicate(self):
         fit = [{"sourceWork": f"fit-{index}", "applicable": bool(index % 2), "features": {"salience": float(index % 2)}} for index in range(8)]
@@ -1561,6 +1968,20 @@ class StyleAcquisitionSourceTests(unittest.TestCase):
 class MotionAcquisitionSourceTests(unittest.TestCase):
     """Actual later-phase numerical/evidence regressions, never demonstrations."""
 
+    def test_native_creator_preserves_only_the_admitted_original_work_roster(self):
+        from asterion.owned.contracts import Budget, OwnedFault
+        from asterion.owned.portable_creator import _native_motion_original_groups
+        budget=Budget(1<<20,1000,1<<20)
+        fit=["owned-original-fit-work"]
+        self.assertEqual(_native_motion_original_groups({"groups":fit},budget),{"groups":fit})
+        self.assertEqual(_native_motion_original_groups({"groups":fit,"provenance":{"groups":fit}},budget),{"groups":fit})
+        self.assertEqual(_native_motion_original_groups({"provenance":{"groups":fit}},budget),{})
+        self.assertEqual(_native_motion_original_groups({"work_group":"unbound-hint"},budget),{})
+        with self.assertRaisesRegex(OwnedFault,"differs from its retained provenance"):
+            _native_motion_original_groups({"groups":fit,"provenance":{"groups":["held-out-work"]}},budget)
+        with self.assertRaisesRegex(OwnedFault,"typed roster"):
+            _native_motion_original_groups({"groups":"not-a-roster"},budget)
+
     def test_alignment_retains_real_monotone_path_and_cannot_bridge_missing_visibility(self):
         from asterion.knowledge_motion_acquisition import bounded_cycle_alignment
         def rows(values):
@@ -1636,6 +2057,34 @@ class MotionAcquisitionSourceTests(unittest.TestCase):
         self.assertEqual(len(result["nullspace"]), 1)
         self.assertAlmostEqual(sum(result["nullspace"][0]), 0.0, places=10)
 
+    def test_simulation_cannot_supply_rank_and_heldout_calibration_cannot_fit_itself(self):
+        from asterion.knowledge_motion_acquisition import fit_motion_physical_parameters, observe_heldout_motion_physics
+        from asterion.owned.contracts import OwnedFault
+        parameters = [{"id": role, "units": "kg" if role == "mass" else "N s/m", "bounds": [.1, 10.], "initial": 1.,
+            "terms": [{"equation": 0, "signal": signal, "component": 0, "signalUnits": units, "factor": 1.}]}
+            for role, signal, units in (("mass", "acceleration", "m/s2"), ("damping", "velocity", "m/s"))]
+        model = {"parameters": parameters, "minimumIndependentObservedConditions": 2, "equationUnits": ["N"], "frame": "world"}
+        def row(name, acceleration, velocity, right, kind="observed"):
+            return {"id":name,"sourceWork":name,"source":{"id":name},"condition":name,"kind":kind,
+                "frame":"world","equationUnits":["N"],"evidence":[name],"right":[right],"sigma":[.1],
+                "signals":{"acceleration":{"value":[acceleration],"units":"m/s2","evidence":[name]},
+                           "velocity":{"value":[velocity],"units":"m/s","evidence":[name]}}}
+        fitting = [row("fit1", 1., 1., 3.), row("fit2", 2., 2., 6.), row("simulation", 0., 1., 1., "simulated")]
+        budget = Budget(4 << 20, 1000000, 4 << 20)
+        policy = {"rankTolerance": 1e-12, "maximumConditionNumber": 1e8, "maximumPhysicalSelectionResidualSigma": 1.}
+        candidate = fit_motion_physical_parameters(fitting, model, policy, budget=budget)
+        self.assertEqual(candidate["rank"], 1)
+        self.assertEqual(candidate["state"], "unidentified-physical-parameters")
+        frozen = {"model":model,"parameters":{"mass":{"value":2.},"damping":{"value":1.}}}
+        actual = row("hold", 1., .5, 2.5)
+        self.assertEqual(observe_heldout_motion_physics(frozen, fitting, [actual], policy, budget=budget)["state"],
+                         "verified-heldout-force-equations")
+        actual["right"] = [5.]
+        self.assertEqual(observe_heldout_motion_physics(frozen, fitting, [actual], policy, budget=budget)["state"], "violating")
+        actual["evidence"] = ["fit1"]
+        with self.assertRaises(OwnedFault):
+            observe_heldout_motion_physics(frozen, fitting, [actual], policy, budget=budget)
+
     def test_motion_measurement_cannot_claim_altered_values_or_open_untouched_test_work(self):
         from asterion.knowledge_motion_acquisition import grounded_motion_evidence
         record = {"id": "observed-region", "sourceWork": "source-work", "partition": "fit", "evidence": ["root"], "value": [1.0],
@@ -1649,6 +2098,23 @@ class MotionAcquisitionSourceTests(unittest.TestCase):
         record["partition"] = "test"
         with self.assertRaisesRegex(Exception, "Untouched test works expose only"):
             grounded_motion_evidence([record], evidence, schema="asterion.motion-observation/1", context=None, budget=Budget(1 << 20, 1000, 1 << 20))
+
+
+    def test_motion_partitions_cannot_label_one_captured_original_as_two_works(self):
+        from asterion.knowledge_motion_acquisition import grounded_motion_evidence
+        record = {"id":"region","sourceWork":"fit-work","partition":"fit","evidence":["fit-alias"],"value":[1.],
+            "measurementProvenance":{"sourceRoot":"fit-alias","nativeObject":"record","extractorRevision":"observer"}}
+        observation = {key:value for key,value in record.items() if key not in ("partition","measurementProvenance")}
+        evidence = [{"id":"fit-alias","sha256":"same-actual-original","nativeMeasurements":{"record":{
+            "schema":"asterion.motion-observation/1","sourceWork":"fit-work","extractorRevision":"observer",
+            "sourceRoots":["fit-alias"],"observation":observation}}},
+            {"id":"test-alias","sha256":"same-actual-original"}]
+        test = {"id":"heldout","sourceWork":"claimed-different-work","partition":"test","evidence":["test-alias"]}
+        # Either the duplicate evidence identity is rejected during admission
+        # or its conflicting partition is rejected at the independence gate.
+        with self.assertRaisesRegex(OwnedFault, "One original capture cannot cross|One evidence identity addresses different actual sources"):
+            grounded_motion_evidence([record,test], evidence, schema="asterion.motion-observation/1",
+                                     context=None, budget=Budget(1 << 20, 1000, 1 << 20))
 
 
 if __name__ == "__main__":

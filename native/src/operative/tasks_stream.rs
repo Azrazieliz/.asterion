@@ -96,6 +96,17 @@ impl TaskOutputWriter{
         self.file.write_at(offset,bytes)?;self.length=self.length.max(next);self.position=next;Ok(())
     }
     pub(crate) fn write(&mut self,bytes:&[u8],b:&mut Budget<'_>)->Result<()>{self.write_at(self.position,bytes,b)}
+    /// Reopen bounded ranges of this owner's private, not-yet-published
+    /// output. Independent codec observers cannot read gaps or another spool.
+    pub(crate) fn observe_range(&mut self,offset:u64,bytes:&mut[u8],b:&mut Budget<'_>)->Result<()>{
+        let count=u64::try_from(bytes.len())?;
+        if count>64<<10||offset.checked_add(count).is_none_or(|end|end>self.length){
+            return Err("E_RANGE: bounded actual private codec observation range".into());
+        }
+        b.charge(count.div_ceil(16)+1,count)?;
+        self.file.read_at(offset,bytes)
+    }
+    pub(crate) fn written_extent(&self)->u64{self.length}
     pub(crate) fn finish(mut self,b:&mut Budget<'_>)->Result<Value>{
         let journal=Journal::open(&self.binding.root,self.binding.policy.clone(),false,b)?;self.binding.live(&journal)?;
         if self.length==0||self.file.len()?!=self.length{return Err("E_INTEGRITY: complete nonempty actual codec output required".into());}
@@ -127,6 +138,37 @@ impl TaskReadBinding{
         let actual=self.artifacts.get(artifact).ok_or("E_PERMISSION: retained codec source outside captured task closure")?;
         if q["name"]!=actual.name||q["role"]!=actual.role||q["mediaType"]!=actual.media_type||q["bytes"].as_u64()!=Some(actual.bytes)||q["sha256"]!=actual.sha256||q["readOnly"]!=true{
             return Err("E_INTEGRITY: codec source descriptor differs from actual captured artifact".into());}Ok(actual)
+    }
+    /// Match a complete ordered frame manifest against the live task's
+    /// already authenticated artifact roster once, with bounded metadata only.
+    /// No caller descriptor can insert bytes into this index.
+    pub(crate) fn indexed_frame_sources<'a>(&'a self,frames:&[Value],b:&mut Budget<'_>)
+        ->Result<Option<Vec<(&'a str,&'a Artifact)>>>{
+        if frames.iter().all(|row|row["journal"].is_null()){return Ok(None);}
+        let mut requested=BTreeMap::new();
+        let mut result=Vec::new();result.try_reserve_exact(frames.len())?;result.resize(frames.len(),None);
+        let work=u64::from(frames.len().max(1).ilog2()+1).checked_mul(12).ok_or("E_LIMIT: journal index work")?;
+        for (index,row) in frames.iter().enumerate(){
+            let q=&row["journal"];
+            let name=super::super::field(q,"name")?;
+            let hash=super::super::field(q,"sha256")?;
+            b.charge(work.saturating_add(u64::try_from(name.len())?).saturating_add(64),0)?;
+            if row["index"].as_u64()!=Some(u64::try_from(index)?)||!row["retained"].is_null()||
+                hash.len()!=64||!hash.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))||
+                requested.insert((name,hash),index).is_some(){
+                return Err("E_INTEGRITY: ordered uniquely identified retained animation frames".into());
+            }
+        }
+        for (id,artifact) in self.artifacts.iter(){
+            b.charge(work.saturating_add(u64::try_from(artifact.name.len())?),0)?;
+            let Some(&index)=requested.get(&(artifact.name.as_str(),artifact.sha256.as_str())) else{continue};
+            if result[index].replace((id.as_str(),artifact)).is_some(){
+                return Err("E_INTEGRITY: multiple captured frame artifacts claim the same exact journal identity".into());
+            }
+        }
+        let mut matches=Vec::new();matches.try_reserve_exact(frames.len())?;
+        for entry in result{matches.push(entry.ok_or("E_EVIDENCE: exact frame absent from the authenticated current checkpoint")?);}
+        Ok(Some(matches))
     }
     pub(crate) fn output_writer(&self,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<TaskOutputWriter>{
         if !self.owned_by(namespace,revision){return Err("E_PERMISSION: streamed codec output needs the actual task owner".into());}
@@ -200,6 +242,36 @@ mod future_stream_regressions{
         assert!(binding.produced(&reference,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut persistence).is_err());Ok(())
     }
     #[test]
+    fn recovered_artifact_ranges_address_only_real_intersected_chunks_and_reject_bad_layout()->Result<()>{
+        let directory=tempfile::tempdir()?;let inputs=tempfile::tempdir()?;
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+        let unit=BLOB_BYTES;let mut original=vec![0x16;unit];
+        original.extend(vec![0x29;unit]);original.extend(vec![0x3c;unit]);original.extend([0x4d;17]);
+        let path=inputs.path().join("original");std::fs::write(&path,&original)?;
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        journal.submit_with_inputs(specification("fixed-chunk-range"),&[SourceFile{name:"original".into(),
+            role:"authored-original".into(),media_type:"application/octet-stream".into(),path,
+            bytes:original.len()as u64,receipt:json!({"actualFixture":"exact retained chunk addressing"})}],&Boundary,&mut b)?;
+        let (_,cp)=journal.historical_checkpoint("fixed-chunk-range",Some(0),&mut b)?;
+        let id=&cp.artifacts[0];let buffer=HistoricalBuffer::capture(&journal,"fixed-chunk-range",0,id,&mut b)?;
+        let mut range=Budget::new(limits(),&cancel);
+        let start=(2*unit-3)as u64;let end=(2*unit+4)as u64;
+        assert_eq!(buffer.read(start,end,&mut range)?,[0x29,0x29,0x29,0x3c,0x3c,0x3c,0x3c]);
+        assert_eq!(range.read_bytes,2*unit as u64);
+        let before=range.read_bytes;
+        assert_eq!(buffer.read((3*unit+14)as u64,(3*unit+17)as u64,&mut range)?,[0x4d;3]);
+        assert_eq!(range.read_bytes-before,17);
+        let before=range.read_bytes;
+        assert!(buffer.read(unit as u64,unit as u64,&mut range)?.is_empty());
+        assert_eq!(range.read_bytes,before);
+        assert!(buffer.read(0,original.len()as u64+1,&mut range).is_err());
+        let mut wrong=journal.artifact_info("fixed-chunk-range",Some(0),id,&mut b)?;
+        wrong.chunks[0].bytes-=1;wrong.chunks[1].bytes+=1;
+        assert!(wrong.validate_layout(&mut b).unwrap_err().to_string().contains("fixed chunk layout"));
+        buffer.verify(&mut b)?;
+        Ok(())
+    }
+    #[test]
     fn altered_bytes_forged_handle_and_wrong_owner_never_publish()->Result<()>{
         let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
         let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;journal.submit(specification("tampered-stream"),&Boundary,&mut b)?;
@@ -237,6 +309,172 @@ mod future_stream_regressions{
         let mut reader=hound::WavReader::new(std::io::Cursor::new(bytes))?;assert_eq!(reader.duration(),4);assert_eq!(reader.spec().sample_rate,48000);
         let decoded=reader.samples::<i32>().collect::<std::result::Result<Vec<_>,_>>()?;let gain=actual["measurement"]["masterGain"].as_f64().unwrap();
         let expected=[0.25,-0.5,1.0,-0.75].into_iter().map(|value|crate::owned_signal::blocks::quantize(value*gain,24)).collect::<Result<Vec<_>>>()?;assert_eq!(decoded,expected);Ok(())
+    }
+    #[test]
+    fn native_animation_windows_resume_without_replacing_frames_and_stream_the_complete_apng()->Result<()>{
+        let directory=tempfile::tempdir()?;
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        journal.submit(specification("animation-stream"),&Boundary,&mut b)?;
+        let program=json!({"layout":"animation-window","windowFrames":2,"width":1,"height":1,"maximumFrames":3,
+            "overlapFrames":1,"maximumOverlapRms":0,"maximumOverlapAbsolute":0,"maximumEncodedFrameBytes":4096,
+            "latentShape":[1,1,2,1,1],"codecFactor":1});
+        let tensor=|values:[i32;6]|json!({"shape":[1,3,2,1,1],"values":values});
+        let retain=|binding:&TaskReadBinding,call:&StageCall,offset:usize,prior:&Value,values:[i32;6],b:&mut Budget<'_>|{
+            crate::owned_animation_windows::retain(&program,&json!({"media":{"proposal":tensor(values),"priorTail":prior,
+                "offset":offset,"totalFrames":3,
+                "latent":{"shape":[1,1,2,1,1],"values":[offset as f64+0.125,offset as f64-0.25]}}}),binding,&call.spec.entry.namespace,&call.spec.entry.revision,b)
+        };
+        let outcome_for=|actual:&Value,binding:&TaskReadBinding,call:&StageCall,b:&mut Budget<'_>|->Result<StageOutcome>{
+            let ns=&call.spec.entry.namespace;let rev=&call.spec.entry.revision;
+            let make=|row:&Value,name:String,b:&mut Budget<'_>|->Result<OwnedBytes>{
+                let stream=binding.produced(&row["bytes"],ns,rev,b)?;
+                Ok(OwnedBytes{name,role:"native-export".into(),media_type:crate::operative::field(row,"mime")?.into(),
+                    bytes:Vec::new(),receipt:json!({"namespace":ns,"revision":rev,"sha256":stream.sha256()}),stream:Some(stream)})
+            };
+            let mut outputs=Vec::new();
+            for frame in actual["retained"].as_array().ok_or("actual fixture frame outputs")?{
+                outputs.push(make(frame,format!("planar-frame-{}",frame["index"]),b)?);
+            }
+            outputs.push(make(&actual["nativeWindow"],format!("planar-window-{}",actual["nativeWindow"]["firstFrame"]),b)?);
+            Ok(StageOutcome{status:StageStatus::Yielded,phase:"retained owned planar window".into(),
+                native_state:json!({"nextIndex":actual["nextIndex"]}),
+                continuation:json!({"nativeTail":actual["nativeTail"],"offset":actual["nextIndex"]}),
+                streams:call.advanced_streams("root")?,outputs,retained_artifacts:call.prior.artifacts.iter().cloned().collect(),
+                receipt:json!({"observedScope":"authored window storage and APNG re-opening"}),pure:true,work:b.work,read_bytes:b.read_bytes})
+        };
+        let first=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("first actual window claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&first.call);
+        let actual=retain(&binding,&first.call,0,&Value::Null,[1,-1,-1,1,-1,-1],&mut b)?;
+        let outcome=outcome_for(&actual,&binding,&first.call,&mut b)?;
+        let mut persistence=Budget::new(limits(),&cancel);
+        journal.complete(&first,outcome,timing(),&Boundary,&mut persistence)?;
+        let(_,checkpoint)=journal.historical_checkpoint("animation-stream",None,&mut persistence)?;
+        assert_eq!(checkpoint.artifacts.len(),3);
+        drop(journal);
+        // Recreate the storage reader and run the next claim only from the
+        // actual durable checkpoint. A wrong overlap must not spend any frame output.
+        let mut b=Budget::new(limits(),&cancel);
+        // A read-only reopen can inspect the durable checkpoint, but
+        // only the authorized scheduler writer may claim its next stage.
+        let mut reader=Journal::open(directory.path(),Policy::default(),false,&mut b)?;
+        let (_,readback)=reader.historical_checkpoint("animation-stream",None,&mut b)?;
+        assert_eq!(readback.stage,checkpoint.stage);
+        assert!(reader.claim_task("unit","animation-stream",&Boundary,&mut b).is_err());
+        drop(reader);
+        let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+        // A committed stage has no authority to publish again, but its
+        // live operating-system lease still excludes another executor.
+        let blocked=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?;
+        assert!(blocked.lease.is_none());
+        assert!(blocked.pending.iter().any(|entry|entry["reason"]=="live_execution_lease"));
+        assert!(journal.validate_claim(&first.call,&mut b).is_err());
+        drop(first);
+        let next=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("resumed actual window claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&next.call);
+        let tail=&next.call.prior.continuation["nativeTail"];
+        assert!(retain(&binding,&next.call,2,tail,[1,-1,-1,-1,-1,1],&mut b).is_err());
+        assert_eq!(binding.streamed_bytes(),0);
+        let actual=retain(&binding,&next.call,2,tail,[-1,-1,1,-1,-1,1],&mut b)?;
+        assert_eq!(actual["retained"].as_array().unwrap().len(),1);
+        assert_eq!(actual["retained"][0]["index"],2);
+        let outcome=outcome_for(&actual,&binding,&next.call,&mut b)?;
+        let mut persistence=Budget::new(limits(),&cancel);
+        journal.complete(&next,outcome,timing(),&Boundary,&mut persistence)?;
+        drop(next);
+        let mut b=Budget::new(limits(),&cancel);
+        let final_claim=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("actual final animation claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&final_claim.call);
+        let inventory=binding.describe();
+        assert!(checkpoint.artifacts.iter().all(|id|final_claim.call.prior.artifacts.contains(id)));
+        for (start,origin,expected) in [(0,0,[0.125,-0.25]),(2,1,[2.125,1.75])]{
+            let name=format!("planar-window-{start}");
+            let mut matching=inventory["artifacts"].as_array().ok_or("actual authenticated artifact inventory")?
+                .iter().filter(|row|row["name"]==name);
+            let handle=matching.next().ok_or("actual retained native window")?;
+            assert!(matching.next().is_none());
+            let record=crate::operative::field(handle,"artifact")?;
+            // Names are descriptive labels, not immutable record identities.
+            let stage=Some(final_claim.call.prior.stage);
+            assert!(journal.artifact_info("animation-stream",stage,&name,&mut b).is_err());
+            let info=journal.artifact_info("animation-stream",stage,record,&mut b)?;
+            assert_eq!(handle["sha256"],info.sha256);
+            let resolved=journal.resolve_artifact("animation-stream",stage,&name,&info.sha256,&mut b)?;
+            assert_eq!(resolved["artifact"],record);
+            assert_eq!(resolved["stage"],final_claim.call.prior.stage);
+            assert!(journal.resolve_artifact("animation-stream",stage,&name,&"0".repeat(64),&mut b).is_err());
+            if start==0{
+                assert_eq!(journal.artifact_info("animation-stream",Some(checkpoint.stage),record,&mut b)?.sha256,info.sha256);
+            }else{
+                assert!(journal.artifact_info("animation-stream",Some(checkpoint.stage),record,&mut b).is_err());
+                assert!(journal.resolve_artifact("animation-stream",Some(checkpoint.stage),&name,&info.sha256,&mut b).is_err());
+            }
+            let bytes=journal.read_artifact_at("animation-stream",stage,record,0,info.bytes,&mut b)?;
+            let native:Value=serde_json::from_slice(&bytes)?;
+            assert_eq!(native["productionLatent"]["originFrame"],origin);
+            assert_eq!(native["productionLatent"]["values"],json!(expected));
+            assert_eq!(native["firstFrame"],start);
+        }
+        let mut frames=Vec::new();
+        for index in 0..3{
+            let handle=inventory["artifacts"].as_array().unwrap().iter().find(|row|row["name"]==format!("planar-frame-{index}"))
+                .ok_or("actual retained animation frame")?;
+            frames.push(json!({"index":index,"duration":{"numerator":7,"denominator":100},"retained":handle}));
+        }
+        let encoded=crate::owned_animation_stream::encode(&json!({"format":"apng","maximumFrames":3,"maximumFramePixels":1,
+            "maximumEncodedFrameBytes":4096}),&json!({"media":{"schema":"asterion.native-animation-frames/1","width":1,"height":1,"plays":1,"frames":frames}}),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(encoded["metadata"]["byteObservation"]["frames"],3);
+        let stream=binding.produced(&encoded["bytes"],&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        let mut bytes=Vec::new();stream.visit(&mut b,|part,_|{bytes.extend_from_slice(part);Ok(())})?;
+        let decoded=crate::owned_video::decode(&json!({"maximumFrames":3,"maximumPixels":3,"maximumFramePixels":1,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":4096}),&json!({}),&bytes,
+            &mut crate::owned_inference::Budget::new(1<<24,1<<21),&cancel)?;
+        assert_eq!(decoded["frames"]["shape"],json!([1,4,3,1,1]));
+        let expected=[1.,-1.,-1.,-1.,1.,-1.,-1.,-1.,1.,1.,1.,1.];
+        assert_eq!(decoded["frames"]["values"].as_array().unwrap().iter().map(|v|v.as_f64().unwrap()).collect::<Vec<_>>(),expected);
+        assert_eq!(decoded["durations"],json!(vec![json!({"numerator":7,"denominator":100});3]));
+        let movie_frames=frames.iter().cloned().map(|mut row|{row["duration"]=json!({"numerator":1,"denominator":100003});row}).collect::<Vec<_>>();
+        let movie=crate::owned_animation_stream::encode(&json!({"format":"mov","maximumFrames":3,"maximumFramePixels":1,
+            "maximumEncodedFrameBytes":4096}),&json!({"media":{"schema":"asterion.native-animation-frames/1","width":1,"height":1,"plays":1,"frames":movie_frames}}),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(movie["metadata"]["byteObservation"]["frames"],3);
+        assert_eq!(movie["metadata"]["byteObservation"]["exactClock"],true);
+        assert_eq!(movie["metadata"]["byteObservation"]["originalFrameDigestMatch"],true);
+        assert_eq!(movie["metadata"]["byteObservation"]["completePayloadCoverage"],true);
+        let journal_frames=frames.iter().map(|row|json!({
+            "index":row["index"],"duration":row["duration"],
+            "journal":{"name":row["retained"]["name"],"sha256":row["retained"]["sha256"]}})).collect::<Vec<_>>();
+        let mut wrong=journal_frames.clone();
+        wrong[0]["journal"]["sha256"]=json!("0".repeat(64));
+        assert!(binding.indexed_frame_sources(&wrong,&mut b).is_err());
+        let mut repeated=journal_frames.clone();
+        let other=repeated[1]["journal"].clone();
+        repeated[0]["journal"]=other;
+        assert!(binding.indexed_frame_sources(&repeated,&mut b).is_err());
+        let verified=crate::owned_animation_stream::encode(&json!({"format":"apng","maximumFrames":3,"maximumFramePixels":1,
+            "maximumEncodedFrameBytes":4096}),&json!({"media":{"schema":"asterion.native-animation-frames/1",
+                "width":1,"height":1,"plays":1,"frames":journal_frames}}),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(verified["sha256"],encoded["sha256"]);
+        // All conventional formats must consume the same authenticated
+        // compact journal roster without repeated whole-inventory scans.
+        let ugoira_program=json!({"format":"ugoira","maximumFrames":3,"maximumFramePixels":1,"maximumEncodedFrameBytes":4096});
+        let ugoira_input=|rows:&[Value]|json!({"media":{"schema":"asterion.native-animation-frames/1",
+            "width":1,"height":1,"plays":1,"frames":rows}});
+        let archive=crate::owned_animation_stream::encode(&ugoira_program,&ugoira_input(&frames),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        let indexed_archive=crate::owned_animation_stream::encode(&ugoira_program,&ugoira_input(&journal_frames),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b)?;
+        assert_eq!(indexed_archive["sha256"],archive["sha256"]);
+        assert_eq!(indexed_archive["metadata"]["frameCount"],3);
+        assert_eq!(indexed_archive["metadata"]["exactRationalDelays"],true);
+        assert_eq!(indexed_archive["metadata"]["sourceFramesReopened"],true);
+        assert!(crate::owned_animation_stream::encode(&ugoira_program,&ugoira_input(&wrong),
+            &binding,&final_claim.call.spec.entry.namespace,&final_claim.call.spec.entry.revision,&mut b).is_err());
+        Ok(())
     }
     #[test]
     fn sample_reuse_crosses_authenticated_audio_artifact_boundaries()->Result<()>{

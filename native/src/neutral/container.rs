@@ -5,7 +5,7 @@
 use super::{closure::{self, ChunkRef}, identity::{Digest, Genesis, SignedManifest}, Chunk, ChunkKind, ChunkRead, ChunkWrite};
 use crate::Result;
 use sha2::{Digest as HashDigest,Sha256};
-use std::{cell::{Cell,RefCell},collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io::{Cursor, Read, Seek, SeekFrom, Write}, path::Path,
+use std::{cell::{Cell,RefCell},collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io::{Cursor, Read, Seek, SeekFrom, Write}, path::{Path,PathBuf},
     sync::{Arc,Mutex, atomic::{AtomicBool, Ordering}}};
 #[path="container_storage.rs"]mod storage;
 use storage::Backing;
@@ -90,6 +90,7 @@ pub struct Recovery {
 
 pub struct Reader {
     file: Mutex<Backing>,
+    restart_path: Option<PathBuf>,
     limits: ReadLimits,
     directory: BTreeMap<Digest, Location>,
     manifest: SignedManifest,
@@ -500,10 +501,16 @@ impl Reader {
     /// Runtime entry point: each physical read, metadata codec/hash/parse and
     /// cryptographic origin check debits the supplied shared meter first.
     /// The authorizer must use its matching metered authority implementation.
-    pub fn open_metered(path:impl AsRef<Path>,limits:ReadLimits,required:Option<Digest>,authority:AuthorityState,
+    pub fn open_metered(path:impl AsRef<Path>,mut limits:ReadLimits,required:Option<Digest>,authority:AuthorityState,
         authorize:impl Fn(&SignedManifest)->Result<()>,maximum_read:u64,cancel:&AtomicBool,charge:&OpeningDebit<'_>)->Result<Self>{
-        Self::from_backing_metered(Backing::physical(File::open(path)?),limits,&authorize,authority,required,
-            Some((maximum_read,cancel)),charge)
+        let path=path.as_ref();let extent=(path.as_os_str().len()as u64).checked_add(64)
+            .ok_or("E_LIMIT: durable local source path extent")?;
+        limits.live_decode_bytes=limits.live_decode_bytes.checked_sub(extent)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact durable source path residency")?;
+        charge(extent.div_ceil(16)+1,0)?;
+        let mut reader=Self::from_backing_metered(Backing::physical(File::open(path)?),limits,&authorize,authority,required,
+            Some((maximum_read,cancel)),charge)?;
+        reader.restart_path=Some(path.to_owned());Ok(reader)
     }
     pub fn open(path: impl AsRef<Path>, limits: ReadLimits, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
         Self::from_file(File::open(path)?, limits, &authorize, AuthorityState::Authorized, None,None)
@@ -648,7 +655,7 @@ impl Reader {
         let metadata_read_bytes=source.read;let metadata_reserved_bytes=source.reserved;drop(source);
         let recovery=Recovery{physical_bytes:physical,ignored_tail_bytes:physical-commit.committed_end,
             rejected_footer_candidates:rejected,scan_bytes:scanned,metadata_read_bytes,metadata_reserved_bytes,retained_logical_revision};
-        let reader=Self { file: Mutex::new(file), limits, directory, manifest, revision, commit, authority, recovery,admitted_indexes:Mutex::new(BTreeMap::new()) };
+        let reader=Self { file: Mutex::new(file), restart_path:None, limits, directory, manifest, revision, commit, authority, recovery,admitted_indexes:Mutex::new(BTreeMap::new()) };
         if let Some(prefix)=reader.shared_prefix()?{reader.inherit_semantic_admission(&prefix)?;}
         Ok(reader)
     }
@@ -657,6 +664,10 @@ impl Reader {
     pub fn commit(&self) -> &Commit { &self.commit }
     pub fn authority(&self) -> AuthorityState { self.authority }
     pub fn recovery(&self) -> &Recovery { &self.recovery }
+    /// Host-only locator of this exact physically opened revision. Private
+    /// suffixes and non-runtime reader constructors do not grant restart
+    /// access. Every later opening still verifies the revision and manifest.
+    pub(crate) fn restart_path(&self)->Option<&Path>{self.restart_path.as_deref()}
     /// Transfer only trusted structural proofs for the same typed authority.
     /// No source bytes, access grant, output, or empirical claim are cached.
     /// Four fixed-size roots suffice; older Readers are never kept alive by
@@ -684,6 +695,8 @@ impl Reader {
         fn add(total:&mut u64,value:u64)->Result<()>{*total=total.checked_add(value).ok_or("E_LIMIT: retained reader memory extent")?;Ok(())}
         fn tree(total:&mut u64,len:usize,entry:u64)->Result<()>{if len!=0{add(total,1024)?;add(total,(len as u64).checked_mul(entry).ok_or("E_LIMIT: reader tree extent")?)?;}Ok(())}
         let mut total=std::mem::size_of::<Self>()as u64;tree(&mut total,self.directory.len(),256)?;
+        if let Some(path)=&self.restart_path{add(&mut total,(path.capacity()as u64).checked_add(64)
+            .ok_or("E_LIMIT: retained durable source path")?)?;}
         let manifest=&self.manifest.manifest;add(&mut total,(manifest.parents.capacity()as u64)*std::mem::size_of::<Digest>()as u64)?;
         tree(&mut total,manifest.semantic_roots.len(),256)?;for key in manifest.semantic_roots.keys(){add(&mut total,key.capacity()as u64)?;}
         for roots in [&manifest.owned_roots,&manifest.evidence_roots,&manifest.validation_receipts]{tree(&mut total,roots.len(),128)?;}

@@ -1,5 +1,6 @@
 #![recursion_limit = "512"]
 //! Independent read-only v2 kernel. Addresses are snapshot hashes, never filenames.
+#![recursion_limit = "512"]
 pub mod compiler;
 pub mod neutral;
 pub mod operative;
@@ -28,17 +29,32 @@ pub(crate) mod owned_graph;
 pub mod owned_decode;
 pub mod owned_codec;
 mod owned_gif;
+mod owned_ugoira_clock;
 pub mod owned_video;
+mod owned_plate_observation;
+mod owned_animation_stream;
+mod owned_animation_phase_replay;
+mod owned_animation_phase_acquisition;
+mod owned_animation_phase_adjudication;
+mod owned_animation_subframe;
+mod owned_spatial_edit;
+mod owned_animation_windows;
+mod owned_artwork_raster;
+mod owned_character_completion;
+mod owned_character_hull;
+mod owned_surface_edit;
 pub(crate) mod owned_json;
 pub mod owned_signal;
 pub mod owned_mechanics;
 pub mod owned_transport;
 pub mod owned_inverse_transport;
 pub mod owned_surface;
+mod owned_spatial_corpus_patch;
 pub mod owned_poisson;
 mod owned_skin;
 mod owned_element;
 mod owned_image_stream;
+mod owned_animation_vector;
 pub mod native_geometry;
 pub mod neutral_view;
 pub mod component;
@@ -48,6 +64,7 @@ mod knowledge;
 mod receipt_codec;
 mod external_model;
 pub mod scene_asset;
+mod scene_camera_dolly;
 mod compute;
 mod search;
 pub mod executor;

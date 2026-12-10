@@ -86,14 +86,32 @@ final class NativeResultPane {
         }
     }
     private Button action(String title,Runnable run){Button b=new Button(context);b.setAllCaps(false);b.setText(title);b.setOnClickListener(v->run.run());return b;}
-    void open(JSONObject output)throws Exception{
+    private static void collectSceneSaveRequests(JSONObject output,Map<String,JSONObject> requests)throws Exception{
+        JSONObject offer=output.optJSONObject("nativeSceneSaveOffer");
+        if(offer!=null){
+            JSONObject request=pin(offer,"nativeSaveE03Scene").put("operation","prepare").put("object",offer.getString("object"));
+            requests.putIfAbsent(key(offer,"object"),request);
+        }
+        for(String list:new String[]{"outputs","objects"}){
+            JSONArray rows=output.optJSONArray(list);
+            for(int i=0;rows!=null&&i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i),nested=row==null?null:row.optJSONObject("production");
+                if(nested!=null)collectSceneSaveRequests(nested,requests);
+            }
+        }
+    }
+    void open(JSONObject output)throws Exception{open(output,null);}
+    void open(JSONObject output,java.util.function.Consumer<JSONObject> openSceneSave)throws Exception{
         JSONObject previous=output.optJSONObject("previousResult"),latest=output.optJSONObject("currentResult");
         final JSONObject current=latest==null?output:latest;currentOutput=current;
         if(previous!=null)collect(previous);
         collect(current);
-        if(objects.isEmpty()&&artifacts.isEmpty())throw new IOException("No actual native result is available.");
+        Map<String,JSONObject> sceneSaves=new LinkedHashMap<>();
+        if(openSceneSave!=null)collectSceneSaveRequests(current,sceneSaves);
+        if(objects.isEmpty()&&artifacts.isEmpty()&&sceneSaves.isEmpty())throw new IOException("No actual native result is available.");
         LinearLayout form=new LinearLayout(context);form.setOrientation(1);
         ScrollView scroll=new ScrollView(context);scroll.addView(form);
+        for(JSONObject request:sceneSaves.values())form.addView(action("Save editable scene",()->openSceneSave.accept(request)));
         if(!objects.isEmpty()){
             Slot first=new Slot("Result A",0);slots.add(first);form.addView(first.root);
             if(objects.size()>1){

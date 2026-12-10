@@ -33,6 +33,9 @@ def drawing_task_program(namespace,plan,operations):
     functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions()}
     # Numerical helpers originally consume the ordinary request. They read
     # this same captured request when called from a durable task activation.
+    if "drawing_pixel_decode" in entries:
+        from .illustration_character_mark_native import character_mark_functions
+        functions.update(character_mark_functions(namespace,entries,p))
     functions=_request(functions,request)
     define=lambda name,args,body:functions.update({"drawing.task."+name:{"parameters":args,"body":body}})
     defaults={name:T(Q("eq",G(captured,"/"+name,C(None)),C(None)),C(value),G(captured,"/"+name)) for name,value in plan["request_defaults"].items()}
@@ -100,7 +103,12 @@ def drawing_task_program(namespace,plan,operations):
             ("solution",Call("drawing.solve/finish-bound",G(V("chosen"),"/state"),solver_context,G(V("chosen"),"/iterate")))],
             Merge(state,R(phase=C("project-prepare"),chosen=V("chosen"),native=G(V("solution"),"/native"))))))
     define("select",["state"],selected)
-    define("project-prepare",["state"],Merge(state,R(phase=C("project"),cursor=C(0),worldFaces=bounded(Call("drawing.paint.faces",G(state,"/native"))),projectedFaces=C([]))))
+    define("project-prepare",["state"],L([("spec",G(request,"/nativeCharacterMark",C(None))),
+        ("mounted",T(Q("eq",V("spec"),C(None)),R(native=G(state,"/native"),claim=C(None)),
+            Call("drawing.character-mark.mount",V("spec"),G(state,"/native"))))],
+        Merge(state,R(phase=C("project"),cursor=C(0),native=G(V("mounted"),"/native"),mountedCharacterMark=G(V("mounted"),"/claim"),
+            worldFaces=bounded(Call("drawing.paint.faces",G(V("mounted"),"/native"))),projectedFaces=C([])))))
+
     project=T(Q("eq",G(state,"/cursor"),Len(G(state,"/worldFaces"))),Merge(state,R(phase=C("paint"),cursor=C(0),regions=C([]))),
         Merge(state,R(cursor=Z("add",G(state,"/cursor"),C(1)),projectedFaces=bounded(Concat(G(state,"/projectedFaces"),
             Call("drawing.paint.project-world-face",At(G(state,"/worldFaces"),G(state,"/cursor")),G(state,"/native/camera")))))))
@@ -147,9 +155,12 @@ def drawing_task_program(namespace,plan,operations):
     construction=R(native=G(state,"/native"),trials=G(state,"/trials"),selected=G(state,"/chosen"),styleInvocation=G(state,"/styleInvocation"),authorityInvocations=G(state,"/authority"),
         sourceNativeConstruction=G(state,"/sourceNativeConstruction"),knowledgeCooperation=G(state,"/knowledgeCooperation"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending"),continuationScope=V("scope"))
     final=native_result("E01",namespace,plan,payload=Merge(G(state,"/native"),R(native2D=C(True),analyticConstruction=C(True),independentOutputVerification=C("pending"))),
-        construction=construction,encoded=V("png"),format_="png",medium="media:image")
+        construction=Merge(construction,R(nativeCharacterAttribution=V("nativeCharacterAttribution"))),
+        encoded=V("png"),format_="png",medium="media:image")
     unresolved=native_result("E01",namespace,plan,payload=R(state=C("unresolved-analytic-drawing"),globalInfeasibilityProved=C(False),reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=construction)
-    finished=T(Q("eq",G(state,"/phase"),C("export")),L([("png",invoke("drawing_export",R(media=G(state,"/native"))))],_request(final,request)),Merge(_request(unresolved,request),R(state=C("unresolved-analytic-drawing"))))
+    finished=T(Q("eq",G(state,"/phase"),C("export")),L([("png",invoke("drawing_export",R(media=G(state,"/native")))),
+        ("nativeCharacterAttribution",T(Q("eq",G(request,"/nativeCharacterMark",C(None)),C(None)),C(None),
+            Call("drawing.character-mark.observe",G(state,"/mountedCharacterMark"),G(state,"/native"),V("png"))))],_request(final,request)),Merge(_request(unresolved,request),R(state=C("unresolved-analytic-drawing"))))
     prior=G(context,"/continuation");first=Q("eq",G(context,"/checkpoint/stage"),C(0));terminal=lambda value:Q("in",G(value,"/phase"),C(["export","unresolved"]))
     stages=L([("scope",scope),("maximumSteps",Require(Both(Q("gt",G(request,"/maximumStageSteps"),C(0)),Q("le",G(request,"/maximumStageSteps"),C(policy["maximumStepsPerActivation"]))),G(request,"/maximumStageSteps"),"actual-drawing-activation-work-grant")),
         ("state",T(first,Require(Q("eq",prior,C(None)),call("initialize"),"first-drawing-activation-has-no-injected-continuation"),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.analytic-drawing-continuation/1")),

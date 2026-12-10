@@ -52,7 +52,7 @@ def scoped_request(handle, **fields):
                  record(namespace=get(handle, "/namespace"), revision=get(handle, "/revision"), **fields))
 
 
-def resource_functions():
+def resource_functions(*,with_preflight=False):
     handle = var("handle")
     def request(operation, **fields):
         return {"op": "native.query", "request": scoped_request(handle, operation=const(operation), id=get(handle, "/object"), **fields)}
@@ -69,25 +69,47 @@ def resource_functions():
         compare("eq", {"op":"bytes.length","bytes":get(chunk,"/bytes")}, integer("sub", var("end"), var("start")))]}
     # Non-streaming consumers must pre-admit the entire original *before*
     # concatenating even the first slice, and verify the actual assembled hash.
-    return {
+    functions = {
         "resource.read-with-info": function(["handle", "description", "maximum"], bind([
             ("info", get(var("description"), "/info")),
+            ("resource_pin", require({"op":"and","items":[
+                compare("eq",get(var("description"),"/namespace"),get(handle,"/namespace")),
+                compare("ne",get(var("description"),"/revision"),const("self")),
+                branch(compare("eq",get(handle,"/revision"),const("self")),const(True),
+                    compare("eq",get(var("description"),"/revision"),get(handle,"/revision")))]},
+                record(namespace=get(var("description"),"/namespace"),revision=get(var("description"),"/revision"),
+                    object=get(handle,"/object"),sha256=get(info,"/sha256")),
+                "resolved-exact-signed-original-resource-locator")),
             ("size", require(compare("le", get(info, "/size"), var("maximum")), get(info, "/size"), "original-source-extent-preflight")),
             ("count", integer("div", integer("add", var("size"), const((1 << 20) - 1)), const(1 << 20))),
-            ("bytes", {"op": "fold", "value": {"op": "range", "start": const(0), "end": var("count")},
-                "itemName": "index", "initial": const({"nativeBytes": []}), "body": bind([
+            ("bytes", {"op": "bytes.concat", "parts": map_(
+                {"op": "range", "start": const(0), "end": var("count")}, "index", bind([
                     ("start", integer("mul", var("index"), const(1 << 20))),
                     ("end", branch(compare("lt", integer("add", var("start"), const(1 << 20)), var("size")),
                                    integer("add", var("start"), const(1 << 20)), var("size"))),
                     ("chunk", request("readResource", start=var("start"), end=var("end"))),
-                ], {"op": "bytes.concat", "args": [var("acc"), require(same, get(chunk, "/bytes"), "authenticated-original-resource-range")]} )}),
+                ], require(same, get(chunk, "/bytes"), "authenticated-original-resource-range")))}),
         ], require({"op":"and","items":[compare("eq", {"op":"bytes.length","bytes":var("bytes")},var("size")),
             compare("eq",{"op":"bytes.sha256","bytes":var("bytes")},get(info,"/sha256"))]},
-            record(bytes=var("bytes"), metadata=info, handle=handle), "authenticated-complete-original-resource"))),
+            record(bytes=var("bytes"), metadata=info, handle=handle, resourcePin=var("resource_pin")), "authenticated-complete-original-resource"))),
         "read_resource_bounded": function(["handle", "maximum"], call("resource.read-with-info", handle, request("resourceInfo"), var("maximum"))),
         "read_resource": function(["handle"], bind([("description", request("resourceInfo"))],
             call("resource.read-with-info", handle, var("description"), get(var("description"), "/info/size")))),
     }
+    admitted=var("admittedInfo")
+    functions["resource.read-identified-original"]=function(["handle","maximum","admittedInfo"],
+        require({"op":"and","items":[compare("gt",var("maximum"),const(0)),
+                compare("gt",get(admitted,"/info/size"),const(0))]},
+            call("resource.read-with-info",handle,admitted,var("maximum")),"actual-positive-original-resource-extent"))
+    functions["read_animation_original"]=function(["handle"],bind([("admittedInfo",request("resourceInfo"))],
+        call("resource.read-identified-original",handle,get(admitted,"/info/size"),admitted)))
+    functions["read_bounded_animation_original"]=function(["handle","maximum"],
+        call("resource.read-identified-original",handle,var("maximum"),request("resourceInfo")))
+    if with_preflight:
+        functions["read_bounded_preflight_original"]=function(["handle","maximum","admittedInfo"],
+            call("resource.read-identified-original",handle,var("maximum"),admitted))
+    return functions
+
 
 def bounded_image_codec(mime):
     """One native-codec admission expression shared by direct and tiled producers."""
@@ -148,7 +170,8 @@ def value_functions():
     }
 
 
-def native_result(profile, namespace, plan, *, payload, construction, encoded=None, format_=None, medium=None, alternate_exports=()):
+def native_result(profile, namespace, plan, *, payload, construction, encoded=None, format_=None, medium=None,
+                  alternate_exports=(), acquisition_state=None):
     inputs = {"op": "input", "path": ""}
     values = [
         ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"), input=inputs)),
@@ -156,7 +179,7 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
         ("construction_id", call("identity", const(namespace), get(inputs, "/seed"), record(scope=var("identity_scope"), role=const("construction")))),
     ]
     payload = merge(payload, record(role=const("executable.results"), construction=var("construction_id"),
-        title=get(inputs, "/instruction"), acquisitionState=const("trained_candidate")))
+        title=get(inputs, "/instruction", plan.get("output_title", "")), acquisitionState=const("trained_candidate") if acquisition_state is None else acquisition_state))
     artifacts = const([])
     exports = const([])
     if encoded is not None:
@@ -164,7 +187,8 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
         dynamic_format = isinstance(format_, dict)
         filename = concat(const("Asterion-output."), format_) if dynamic_format else const(plan.get("filename", "Asterion-output." + format_))
         exports = array(record(format=format_ if dynamic_format else const(format_), resource=var("artifact_id"), filename=filename))
-        payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime")))
+        if not plan.get("independent_native_mesh_view"):
+            payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime")))
         artifacts = array(record(id=var("artifact_id"), bytes=get(encoded, "/bytes"), mime=get(encoded, "/mime"),
                                  sha256=get(encoded, "/sha256"), filename=filename, construction=var("construction_id")))
     for index, (extension, alternate) in enumerate(alternate_exports):
@@ -177,10 +201,19 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
             sha256=get(alternate, "/sha256"), filename=filename, construction=var("construction_id"))))
     if encoded is not None or alternate_exports:
         payload = merge(payload, record(exports=exports))
-    return bind(values, record(artifacts=artifacts, objects=array(
-        record(id=var("output_id"), kind=const("Object"), type=const(medium or "owned:" + profile + "-result"), payload=payload),
-        record(id=var("construction_id"), kind=const("Object"), type=const("owned:" + profile + "-construction"), payload=construction)),
-        outputs=array(var("output_id")), construction=var("construction_id"), state=const("unaccepted-candidate")))
+    objects=array(
+        record(id=var("output_id"),kind=const("Object"),type=const(medium or "owned:" + profile + "-result"),payload=payload),
+        record(id=var("construction_id"),kind=const("Object"),type=const("owned:" + profile + "-construction"),payload=construction))
+    if profile=="E03" and encoded is not None and plan.get("kind") in {
+            "native-editable-surface","native-editable-stereo-surface","native-editable-character-surface",
+            "native-editable-depth-task","native-editable-axis-assembly"}:
+        values.append(("scene_reference_id",call("identity",const(namespace),get(inputs,"/seed"),
+            record(scope=var("identity_scope"),role=const("editable-native-scene-reference")))))
+        objects=concat(objects,array(record(id=var("scene_reference_id"),kind=const("Object"),
+            type=const("owned:E03-editable-scene-reference"),payload=record(title=get(inputs,"/instruction",""),
+                construction=var("construction_id"),producer=const(plan["operation"]),representation=const("editable-metric-scene")))))
+    return bind(values,record(artifacts=artifacts,objects=objects,
+        outputs=array(var("output_id")),construction=var("construction_id"),state=const("unaccepted-candidate")))
 
 
 def audio_program(profile, namespace, plan, operations):
@@ -356,6 +389,7 @@ def visual_program(profile, namespace, plan, operations):
         from .visual_knowledge_native import visual_knowledge_functions
         functions.update(visual_knowledge_functions())
     if profile == "E04":
+        from .artwork_free_actions import PORT as FREE_ACTIONS
         from .artwork_motion_native import artwork_functions, prepare_artwork
         from .motion_verification_native import verification_functions
         if not {"artwork_source", "artwork_plan", "artwork_cycle", "artwork_observe"} <= entries.keys():
@@ -363,6 +397,17 @@ def visual_program(profile, namespace, plan, operations):
         functions.update(value_functions())
         functions.update(artwork_functions(namespace, plan, entries))
         functions.update(verification_functions())
+        from .animation_correction_native import animation_correction_functions
+        functions.update(animation_correction_functions(namespace,plan))
+        from .animation_exports import playback_functions
+        functions.update(playback_functions())
+    short_material=(profile=="E04" and plan.get("kind")!="native-planar-animation-task"
+        and plan.get("short_planar_layer_completion") is not None)
+    if short_material:
+        if "artwork_material_demand" not in entries:
+            raise OwnedFault("incomplete_plan","Short learned material needs the actual native pre-render ray demand mechanism")
+        from .animation_layer_completion_native import short_layer_functions
+        functions.update(short_layer_functions(namespace,plan,entries))
     from .construction_native import range_,and_,or_
     from .identification_native import all_
     height,width=plan["extent"][-2:]
@@ -387,6 +432,9 @@ def visual_program(profile, namespace, plan, operations):
     functions["visual.preserve"]=function(["media","source"],record(shape=get(var("media"),"/shape"),
         values=map_(range_(length(get(var("media"),"/values"))),"element",branch(at(get(var("source"),"/locality/editable"),pixel),
             at(get(var("media"),"/values"),var("element")),at(get(var("source"),"/pixels/values"),source_element)))))
+    if plan.get("kind") == "native-planar-animation-task":
+        from .animation_continuation_native import window_program
+        return window_program(namespace,plan,entries,functions)
     context_shape = plan["context_shape"]
     latent_shape = plan["latent_shape"]
     if profile == "E04" and len(latent_shape) != 5 or profile != "E04" and len(latent_shape) != 4:
@@ -395,11 +443,46 @@ def visual_program(profile, namespace, plan, operations):
     initial = {"op": "random", "seed": var("seed"), "stream": "owned-visual-flow-initial",
                "shape": const(latent_shape), "distribution": "normal"}
     sources = get(inputs, "/nativeInputs/source", [])
+    fresh_latent=branch(compare("eq", var("source_state"), const(None)),
+        get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
+        get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"),
+            record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))
+    presentation_source=var("artwork_source") if profile=="E04" else var("source_state")
     values = [
         ("seed", get(inputs, "/seed")),
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
-        *([("original_encoded", var("encoded"))] if profile == "E04" else []),
+        *([("original_encoded", var("encoded")),
+           ("placedMotionSources",require(or_(compare("eq",length(get(inputs,"/nativeMotionPlacements",[])),const(0)),
+                compare("gt",length(get(inputs,"/motionSources",[])),const(0))),const(True),
+                "every-planar-Motion-placement-needs-a-live-selected-source")),
+           ("time_edit", get(inputs,"/nativeAnimationCorrection",None)),
+           ("prior_animation",branch(compare("eq",var("time_edit"),const(None)),const(None),call("animation.source-state",var("time_edit")))),
+           ("short_kinematic",compare("gt",length(get(var("time_edit"),"/kinematicTargets",[])),const(0))),
+           ("submitted_free_actions",call("artwork.free.request",inputs,const(frames))),
+           ("prior_free_actions",get(var("prior_animation"),"/ownerPlanarActions",[])),
+           ("free_actions",branch(var("short_kinematic"),
+                branch(compare("gt",length(var("prior_free_actions")),const(0)),
+                    require(or_(compare("eq",length(var("submitted_free_actions")),const(0)),
+                        compare("eq",var("submitted_free_actions"),var("prior_free_actions"))),
+                        var("prior_free_actions"),"retain-the-signed-owner-action-timeline-through-selective-correction"),
+                    require(compare("eq",length(var("submitted_free_actions")),const(0)),const([]),
+                        "correction-cannot-replace-the-archived-live-Motion-with-a-different-timeline")),
+                var("submitted_free_actions"))),
+           ("has_native_artwork",or_(compare("gt",length(get(inputs,"/motionSources",[])),const(0)),
+                compare("gt",length(var("free_actions")),const(0)))),
+           ("prior_animation_artwork",branch(var("short_kinematic"),require(and_(get(var("prior_animation"),"/motionBound"),
+                var("has_native_artwork")),
+                call("animation.source-artwork",var("time_edit")),"short-kinematic-edit-requires-pinned-native-motion-authority"),const(None))),
+           ("prior_physical_state",branch(compare("eq",var("prior_animation"),const(None)),const(None),record(
+                schema=get(var("prior_animation"),"/schema"),operation=get(var("prior_animation"),"/operation"),
+                motionBound=get(var("prior_animation"),"/motionBound"),motionBoundary=get(var("prior_animation"),"/motionBoundary",None),
+                physicalCorrection=record(loads=get(var("prior_animation"),"/physicalCorrection/loads",None))))),
+           ("prior_basis_editable",branch(var("short_kinematic"),require(
+                compare("ne",get(var("prior_animation"),"/basisEditable",None),const(None)),
+                get(var("prior_animation"),"/basisEditable"),"signed-original-short-animation-rendering-permissions"),const(None))),
+           ("prior_original_recomposition", get(var("prior_animation"),"/originalRecomposition",None))]
+          if profile == "E04" else []),
         *condition_bindings(inputs,visual=profile in ("E01","E02")),
         *([("direct_admission",require({"op":"and","items":[compare("eq",get(var("visual_knowledge"),"/drawing"),const(None)),
             compare("eq",get(var("visual_knowledge"),"/physical"),const(None))]},const(True),
@@ -415,7 +498,7 @@ def visual_program(profile, namespace, plan, operations):
                 compare("ne",var("reference_mode"),const("creative-reference"))]}]},const(True),"native-protection-requires-an-actual-reference-correction")),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
-        ("initial", initial),
+        *([("initial",initial)] if profile!="E04" else []),
         ("source_state", branch(compare("gt", {"op": "length", "value": var("source")}, const(0)), bind([
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
             *(([("decoded",branch(var("selective"),
@@ -426,28 +509,91 @@ def visual_program(profile, namespace, plan, operations):
                         compare("eq",get(var("decoded"),"/native/height"),const(height)),
                         compare("eq",get(var("decoded"),"/native/otherColorMetadata"),const(False)))),
                     const(True),"exact-correction-needs-original-oriented-extent-use-high-resolution-task-for-other-extents"))] if profile in ("E01","E02") else [
-                ("resource", call("read_resource", var("selected"))),
+                ("resource", call("read_bounded_animation_original",var("selected"),const(plan["max_input_bytes"]))),
                 ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
+                ("resource_pin",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("resource"),"/resourcePin/sha256")),
+                    get(var("resource"),"/resourcePin"),"actual-decoded-short-artwork-binds-signed-original-bytes")),
             ])),
             ("localization",branch(var("selective"),get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs"),const(None))),
             ("locality",branch(var("selective"),call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None)),const(None))),
-            ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
-        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native"),
+            ("source_latent", const(None) if profile=="E04" else get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
+        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"),sourceMetadata=get(var("decoded"),"/native",None),
+            **({"resourcePin":var("resource_pin")} if profile=="E04" else {}),
             **({"sourcePixels":branch(var("selective"),get(var("decoded"),"/sourcePixels"),const(None))} if profile in ("E01","E02") else {}))), const(None))),
-        *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
-                prepare_artwork(namespace, plan, entries, inputs), const(None))),
+        *([("short_source_binding",branch(compare("eq",var("source_state"),const(None)),
+                record(kind=const("standalone")),
+                record(kind=const("original-artwork"),resource=get(var("source_state"),"/resourcePin")))),
+           ("short_source_authority",branch(compare("eq",var("time_edit"),const(None)),const(True),
+                require(compare("eq",get(var("prior_animation"),"/sourceBinding",None),var("short_source_binding")),
+                    const(True),"short-correction-requires-the-signed-original-artwork-or-standalone-basis"))),
+           ("short_overlap_authority",branch(compare("eq",var("time_edit"),const(None)),const(True),
+                require(and_(compare("eq",get(var("prior_animation"),"/motionOverlapMode","source"),get(inputs,"/motionOverlapMode","source")),
+                    branch(compare("eq",get(inputs,"/motionOverlapMode","source"),const("joint-blend")),
+                        and_(compare("le",get(var("prior_animation"),"/motionOverlapFirstWeight",.5),get(inputs,"/motionOverlapFirstWeight",.5)),
+                            compare("ge",get(var("prior_animation"),"/motionOverlapFirstWeight",.5),get(inputs,"/motionOverlapFirstWeight",.5))),const(True))),
+                    const(True),"short-correction-must-preserve-the-signed-Motion-overlap-and-balance"))),
+           ("artwork_motion", branch(var("has_native_artwork"),
+                prepare_artwork(namespace, plan, entries, merge(inputs,record(**{FREE_ACTIONS:var("free_actions")})),
+                    get(var("prior_animation"),"/kinematicControls",[]),
+                    var("prior_physical_state"),var("prior_animation_artwork")), const(None))),
+           ("artwork_source", branch(var("short_kinematic"),merge(var("source_state"),record(
+                locality=merge(get(var("source_state"),"/locality"),record(editable=var("prior_basis_editable"))))),var("source_state"))),
            ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
-           ("mask", branch(compare("eq", var("artwork_motion"), const(None)), var("mask"), get(var("artwork_motion"), "/mask")))] if profile == "E04" else []),
+           ("mask", branch(compare("eq", var("artwork_motion"), const(None)), var("mask"), get(var("artwork_motion"), "/mask"))),
+           ("available_original_recomposition",branch(compare("eq",var("artwork_motion"),const(None)),const(None),
+                call("artwork.original-recomposition",var("artwork_source"),get(var("artwork_motion"),"/artwork")))),
+           ("original_recomposition",branch(var("short_kinematic"),
+                branch(compare("eq",var("prior_original_recomposition"),const(None)),const(None),
+                    require(compare("eq",var("available_original_recomposition"),var("prior_original_recomposition")),
+                        var("available_original_recomposition"),"exact-original-plane-authority-for-short-motion-correction")),
+                var("available_original_recomposition"))),
+           ("prior_animation_latent",branch(and_(var("short_kinematic"),compare("eq",var("original_recomposition"),const(None))),bind([
+                ("actual",call("animation.source-latent",var("time_edit"))),
+            ],require(compare("eq",get(var("actual"),"/shape"),const(latent_shape)),var("actual"),
+                "exact-producing-short-animation-latent-clock")),const(None))),
+           ("source_state",branch(and_(compare("ne",var("source_state"),const(None)),
+                compare("eq",var("original_recomposition"),const(None)),compare("eq",var("short_kinematic"),const(False))),
+                merge(var("source_state"),record(latent=get(native_invocation(namespace, entries["source_codec"],
+                    record(media=get(var("source_state"),"/pixels"))),"/result/outputs/latent"))),var("source_state")))]
+              if profile=="E04" else []),
+        *([("initial",branch(compare("eq",var("original_recomposition"),const(None)),initial,const(None)))] if profile=="E04" else []),
         ("flow_inputs", record(state=var("initial"), native=var("context"), native_mask=var("mask"),
                                time=const({"shape": [1], "values": [0]}))),
-        ("latent", branch(compare("eq", var("source_state"), const(None)),
-            get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
-            get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"), record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))),
-        ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
-        *([("media",branch(var("selective"),call("visual.preserve",var("media"),var("source_state")),var("media")))] if profile=="E04" else []),
+        ("latent", branch(compare("ne",var("original_recomposition"),const(None)),const(None),
+            branch(var("short_kinematic"),var("prior_animation_latent"),fresh_latent)) if profile=="E04" else fresh_latent),
+        ("media", branch(compare("ne",var("original_recomposition"),const(None)),
+            call("artwork.original-completion-input",const(frames)),
+            get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media"))
+            if profile=="E04" else get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
+        ("media",branch(or_({"op":"not","value":var("selective")},compare("eq",presentation_source,const(None)),
+            compare("ne",var("original_recomposition"),const(None)) if profile=="E04" else const(False)),
+            var("media"),call("visual.preserve",var("media"),presentation_source))),
+        *([("short_prior_material",get(var("prior_animation"),"/learnedLayerCompletionSource",None)),
+           ("artwork_source",branch(compare("eq",var("artwork_motion"),const(None)),var("artwork_source"),
+                merge(var("artwork_source"),record(preferLocalChartMaterial=branch(
+                    compare("eq",var("time_edit"),const(None)),const(True),
+                    get(var("short_prior_material"),"/demandObservation/preferLocalChartMaterial",False)))))),
+           ("short_material",branch(and_(compare("ne",var("artwork_motion"),const(None)),
+                compare("eq",var("original_recomposition"),const(None)),
+                or_(compare("eq",var("time_edit"),const(None)),compare("ne",var("short_prior_material"),const(None)))),
+                call("planarLayer.short",get(var("artwork_motion"),"/artwork"),var("source_state"),
+                    var("seed"),get(inputs,"/revision"),var("original_encoded"),
+                    {"op":"rational","value":get(inputs,"/duration"),"scale":const({"numerator":1,"denominator":frames})},
+                    var("short_prior_material"),call("artwork.material-reveal-demand",
+                        get(var("artwork_motion"),"/artwork"),get(var("artwork_motion"),"/sampled"),
+                        get(var("artwork_motion"),"/solved"),var("artwork_source"))),const(None)))] if short_material else []),
         *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
                 call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
-                    get(var("artwork_motion"), "/solved"), var("source_state"), var("media")))),
+                    get(var("artwork_motion"), "/solved"), var("artwork_source"),
+                    branch(compare("eq",var("short_material"),const(None)),var("media"),
+                        merge(var("media"),record(layerBank=get(var("short_material"),"/bank"),ownedLayerDemand=const(True)))) if short_material else var("media")))),
+           ("verified_original_recomposition",branch(compare("ne",var("original_recomposition"),const(None)),
+                require(and_(compare("eq",length(get(var("artwork_render"),"/frameProvenance")),const(frames)),
+                    all_(get(var("artwork_render"),"/frameProvenance"),"frame",
+                    and_(get(var("frame"),"/completeOriginalLayerDomain"),compare("eq",get(var("frame"),"/inferredPixels"),const(0)))),
+                    get(var("artwork_render"),"/inspection/end/completeOriginalLayerDomain"),
+                    compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0))),
+                    var("original_recomposition"),"actual-original-plane-render-does-not-use-synthetic-completion"),const(None))),
            ("media", branch(compare("eq", var("artwork_render"), const(None)), var("media"), get(var("artwork_render"), "/media")))] if profile == "E04" else []),
     ]
     if profile == "E04":
@@ -459,9 +605,53 @@ def visual_program(profile, namespace, plan, operations):
         ])
         values.append(("durations", map_({"op": "range", "start": const(0), "end": const(plan["extent"][0])}, "frame",
             {"op": "rational", "value": get(inputs, "/duration"), "scale": const({"numerator": 1, "denominator": plan["extent"][0]})})))
-        export_inputs = record(media=var("media"), durations=var("durations"))
+        from .construction_native import flat
+        motion_authority=record(artwork=get(var("artwork_motion"),"/artwork"),
+            sourceSha256=get(var("source_state"),"/sourceSha256"),
+            motionPins=map_(get(var("artwork_motion"),"/sources"),"driver",get(var("driver"),"/pin")),
+            times=get(var("artwork_motion"),"/sampled/times"),fields=get(var("artwork_motion"),"/sampled/fields"))
+        poses=get(var("artwork_motion"),"/solved/frames")
+        values.extend([
+            ("motion_signature",branch(compare("eq",var("artwork_motion"),const(None)),const(None),{"op":"digest",
+                "domain":"owned-planar-correction-motion-boundary/v1","value":merge(motion_authority,record(
+                    poses=map_(poses,"pose",record(
+                        points=get(var("pose"),"/points"),velocity=get(var("pose"),"/velocity"),
+                        constraints=get(var("pose"),"/constraints",[])))))})),
+            ("motion_boundary",branch(compare("eq",var("artwork_motion"),const(None)),const(None),record(
+                authority={"op":"digest","domain":"owned-planar-correction-motion-authority/v1","value":motion_authority},
+                pointRegions=flat(map_(get(var("artwork_motion"),"/artwork/regions"),"region",
+                    map_(get(var("region"),"/points"),"point",get(var("region"),"/id")))),
+                frames=map_(poses,"pose",record(points=get(var("pose"),"/points"),velocity=get(var("pose"),"/velocity"),
+                    constraintDigest={"op":"digest","domain":"owned-planar-correction-motion-constraints/v1",
+                        "value":get(var("pose"),"/constraints",[])}))))),
+            ("current_editable", call("animation.short-permissions",get(var("source_state"),"/locality/editable",None),
+                get(inputs,"/nativeProtection",None))),
+            ("time_correction", branch(compare("eq",var("time_edit"),const(None)),
+                record(media=var("media"),scope=const(None),editable=var("current_editable")),
+                call("animation.correct",var("media"),var("durations"),var("time_edit"),var("current_editable"),
+                    get(inputs,"/nativeProtection",None),var("motion_signature"),var("motion_boundary"),var("prior_animation"),
+                    var("short_source_binding")))),
+            ("media", get(var("time_correction"),"/media")),
+        ])
+        same_frame = lambda side: map_(get(var("artwork_render"),"/inspection/"+side+"/pixels"),
+            "pixel", get(var("pixel"),"/values"))
+        endpoint = lambda side,key: get(var("artwork_render"),"/inspection/"+side+"/"+key,None)
+        same_raster = branch(compare("ne",endpoint("start","rasterDigest"),const(None)),
+            and_(compare("eq",endpoint("start","digestCodec"),const("asterion-e04-native-planar-frame-f64le/1")),
+                 compare("eq",endpoint("start","digestCodec"),endpoint("end","digestCodec")),
+                 compare("eq",endpoint("start","rasterDigest"),endpoint("end","rasterDigest"))),
+            compare("eq",same_frame("start"),same_frame("end")))
+        boundary = branch(compare("eq",var("artwork_render"),const(None)),const(False),
+            and_(call("artwork.placed-physical-seam",var("artwork_motion")),
+                 get(var("artwork_motion"),"/solved/sourceClosedSeam",True),
+                 get(var("artwork_motion"),"/sampled/authoredPlayback/proposedClosedEnd",True),
+                 compare("eq",get(var("artwork_render"),"/inspection/start/inferredPixels"),const(0)),
+                 compare("eq",get(var("artwork_render"),"/inspection/end/inferredPixels"),const(0)),
+                 same_raster))
+        values.append(("loop",call("animation.loop",get(inputs,"/playback","auto"),boundary)))
         from .animation_exports import selected_export
-        encoded_output = selected_export(namespace, entries, inputs, var("media"), var("durations"))
+        encoded_output = selected_export(namespace, entries, inputs, var("media"), var("durations"),
+            periodic=get(var("loop"),"/repeat"))
     else:
         export_inputs = record(media=var("media"))
         encoded_output = get(native_invocation(namespace, entries["export"], export_inputs), "/result")
@@ -487,6 +677,19 @@ def visual_program(profile, namespace, plan, operations):
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
             motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
+            playback=var("loop"),
+            animationSourceState=record(schema=const("asterion.native-animation-state/1"), operation=const(plan["operation"]),
+                media=var("media"), durations=var("durations"), motionBound=compare("ne",var("motion_signature"),const(None)),
+                motionSignature=var("motion_signature"),motionBoundary=var("motion_boundary"),sourceBinding=var("short_source_binding"),
+                originalRecomposition=var("verified_original_recomposition"),
+                **({"learnedLayerCompletionSource":get(var("short_material"),"/source",None)} if short_material else {}),
+                ownerPlanarActions=var("free_actions"),motionOverlapMode=get(inputs,"/motionOverlapMode","source"),
+                motionOverlapFirstWeight=get(inputs,"/motionOverlapFirstWeight",.5),
+                kinematicControls=get(var("artwork_motion"),"/kinematicControls",[]),
+                physicalCorrection=get(var("artwork_motion"),"/solved/physicalCorrection",None),
+                basisEditable=get(var("artwork_source"),"/locality/editable",None),
+                editable=get(var("time_correction"),"/editable"),
+                correction=get(var("time_correction"),"/scope")),
             exportFormat=get(var("encoded_output"), "/format"), conventionalEncoding=get(var("encoded_output"), "/metadata", None)))
         body=bind(values,native_result(profile,namespace,plan,payload=record(width=const(plan["extent"][-1]),height=const(plan["extent"][-2]),
             frameCount=const(plan["extent"][0]),source=var("source_state"),native2D=const(True),durations=var("durations")),
@@ -557,7 +760,13 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-neutral-file":
         from .closure_native import full_file_program
         return full_file_program(namespace, plan, operations)
-    if plan.get("kind") == "native-spatial-motion":
+    if plan.get("kind") in ("native-hinge-point-transform", "native-hinge-point-batch"):
+        from .spatial_hinge_transform_native import hinge_transform_program
+        return hinge_transform_program(namespace, plan["hinge_policy"], batch=plan["kind"]=="native-hinge-point-batch")
+    if plan.get("kind") in ("native-finite-spatial-motion","native-finite-spatial-motion-task"):
+        from .spatial_finite_motion_native import build as build_finite_spatial_motion
+        return build_finite_spatial_motion(namespace,plan,operations)
+    if plan.get("kind") in ("native-spatial-motion", "native-spatial-render-task"):
         from .motion_native import spatial_motion_program
         return spatial_motion_program(namespace, plan, operations)
     if plan.get("kind") in ("native-spectral-image","native-spectral-tiled-task"):
@@ -566,7 +775,7 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") in ("native-inverse-image","native-inverse-tiled-task"):
         from .radiance_inverse_native import inverse_program
         return inverse_program(namespace,plan,operations)
-    if plan.get("kind") == "native-visual-flow":
+    if plan.get("kind") in ("native-visual-flow", "native-planar-animation-task"):
         return visual_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-tiled-image-task":
         from .visual_tiling_native import tiled_program
@@ -585,6 +794,12 @@ def _compile_production(profile, namespace, plan, operations):
                 encoded=var("encoded"), format_="png", medium="media:image"))
         return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
                 "functions":uuid_functions(),"body":body}
+    if plan.get("kind") == "native-vector-source":
+        from .animation_vector_native import source_program
+        return source_program(namespace)
+    if plan.get("kind") == "native-vector-animation":
+        from .animation_vector_native import vector_program
+        return vector_program(namespace,plan,operations)
     if plan.get("kind") == "native-analytic-drawing":
         from .illustration_native import drawing_program
         return drawing_program(namespace,plan,operations)
@@ -594,6 +809,43 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") in ("native-score-audio","native-long-sound-task"):
         from .sound_native import sound_program
         return sound_program(namespace, plan, operations)
+    if plan.get("kind") == "native-planar-original-temporal-flow":
+        from .animation_temporal_flow import observation_program
+        return observation_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-loop-observation":
+        from .animation_loop_observation_native import acquisition_program
+        return acquisition_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-phase-input":
+        from .animation_phase_native import compile_phase_features
+        return compile_phase_features(plan["phase_enrollment"]["policy"])
+    if plan.get("kind") == "native-planar-fractional-phase-input":
+        from .animation_phase_native import compile_phase_features
+        return compile_phase_features(plan["phase_enrollment"]["policy"],maximum_subframe_denominator=plan["subframe_denominator"])
+    if plan.get("kind") == "native-planar-phase-lift-acquisition":
+        from .animation_phase_acquisition_native import acquisition_program
+        return acquisition_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-phase-production-adjudication":
+        from .animation_phase_adjudication_native import adjudication_program
+        return adjudication_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-phase-production-adjudication-task":
+        from .animation_phase_adjudication_continuation_native import adjudication_task_program
+        return adjudication_task_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-continuous-phase-observer":
+        from .animation_phase_native import compile_continuous_seam_observer
+        phase = plan["phase_enrollment"]
+        return compile_continuous_seam_observer(phase["policy"], enrolled=phase)
+    if plan.get("kind") == "native-planar-phase-conditioned-window":
+        from .animation_phase_native import compile_phase_conditioned_window
+        return compile_phase_conditioned_window(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-authored-raster-replay":
+        from .animation_phase_replay_native import compile_phase_raster_replay
+        return compile_phase_raster_replay(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-learned-subframe":
+        from .animation_phase_subframe_native import subframe_program
+        return subframe_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-learned-high-rate-task":
+        from .animation_phase_high_rate_native import high_rate_program
+        return high_rate_program(namespace,plan,operations)
     if plan.get("kind") == "native-original-music-observation":
         from .music_acquisition_native import observation_program
         return observation_program(namespace, plan, operations)
@@ -633,6 +885,30 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-sound-voice":
         from .sound_voice_native import voice_source_program
         return voice_source_program(namespace, plan, operations)
+    if plan.get("kind") == "native-editable-original-glb":
+        from .geometry_import import imported_scene_edit_program
+        return imported_scene_edit_program(namespace,plan,operations)
+    if plan.get("kind") == "native-editable-depth-task":
+        from .geometry_depth_task_native import measured_depth_task_program
+        return measured_depth_task_program(namespace,plan,operations)
+    if plan.get("kind") in ("native-measured-volume-absorption", "native-measured-thin-sheet", "native-measured-uv-conductor", "native-measured-affine-absorption", "native-measured-ideal-mirror", "native-measured-dielectric-slab", "native-measured-participating-medium"):
+        from .geometry_absorption_native import measured_absorption_program
+        return measured_absorption_program(namespace,plan)
+    if plan.get("kind") == "native-editable-axis-assembly":
+        from .geometry_axis_assembly_native import axis_assembly_program
+        return axis_assembly_program(namespace,plan,operations)
+    if plan.get("kind") == "native-editable-character-surface":
+        from .geometry_character_native import inherited_character_geometry_program
+        return inherited_character_geometry_program(namespace,plan,operations)
+    if plan.get("kind") == "native-editable-stereo-surface":
+        from .geometry_stereo_native import stereo_program
+        return stereo_program(namespace,plan,operations)
+    if plan.get("kind") == "native-vector-animation-task":
+        from .animation_vector_continuation import vector_task_program
+        return vector_task_program(namespace,plan,operations)
+    if plan.get("kind") == "native-retained-spatial-scene":
+        from .spatial_retained_scene_native import source_program
+        return source_program(namespace)
     if plan.get("kind") == "native-editable-surface":
         from .geometry_native import surface_program
         return surface_program(namespace, plan, operations)

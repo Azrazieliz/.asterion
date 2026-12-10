@@ -326,6 +326,7 @@ public final class PackageView extends View implements AutoCloseable {
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,EditText>>> intensityControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> featureControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.Spinner>> themeControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.Spinner[]>> drawingControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                 JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
                 if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView note=new android.widget.TextView(getContext());note.setText(slot.optString("label",id)+": bound by this operation");form.addView(note);continue;}
@@ -336,6 +337,8 @@ public final class PackageView extends View implements AutoCloseable {
                 java.util.ArrayList<android.widget.Spinner> themesByOffer=new java.util.ArrayList<>();themeControls.put(id,themesByOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
+                java.util.ArrayList<android.widget.Spinner[]> drawingChoices=new java.util.ArrayList<>();
+                if(slot.optBoolean("nativeVectorResultChoice")||slot.optBoolean("nativeRetainedSceneChoice"))drawingControls.put(id,drawingChoices);
                 for(int j=0;j<compatible.length();j++){
                     JSONObject offer=compatible.getJSONObject(j);android.widget.CheckBox choice=new android.widget.CheckBox(getContext());
                     String title=offer.isNull("title")?"":offer.optString("title");
@@ -454,8 +457,48 @@ public final class PackageView extends View implements AutoCloseable {
                     themesByOffer.add(versions);
                     final boolean selectableContext=!features.isEmpty()||versions!=null||"styleKnowledgeSource".equals(id);
                     form.addView(driverPane);
+                    if(slot.optBoolean("nativeVectorResultChoice")){
+                        JSONArray drawings=offer.optJSONArray("vectorDrawingOptions");if(drawings==null)drawings=new JSONArray();
+                        final JSONArray available=drawings;
+                        android.widget.Spinner drawing=new android.widget.Spinner(getContext()),layer=new android.widget.Spinner(getContext());
+                        drawing.setContentDescription("Saved drawing");layer.setContentDescription("Layer to animate");
+                        java.util.ArrayList<String> titles=new java.util.ArrayList<>();
+                        for(int r=0;r<available.length();r++)titles.add(available.getJSONObject(r).getString("title"));
+                        if(titles.isEmpty())titles.add("No compatible saved drawing");
+                        drawing.setAdapter(new android.widget.ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_dropdown_item,titles));
+                        drawing.setVisibility(View.GONE);layer.setVisibility(View.GONE);form.addView(drawing);form.addView(layer);
+                        drawingChoices.add(new android.widget.Spinner[]{drawing,layer});
+                        drawing.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                            public void onNothingSelected(android.widget.AdapterView<?> parent){}
+                            public void onItemSelected(android.widget.AdapterView<?> parent,View value,int index,long key){
+                                JSONObject selected=available.optJSONObject(index);
+                                JSONArray layers=selected==null?null:selected.optJSONArray("layers");
+                                java.util.ArrayList<String> names=new java.util.ArrayList<>();
+                                if(layers!=null)for(int k=0;k<layers.length();k++)names.add(layers.optJSONObject(k).optString("label"));
+                                layer.setAdapter(new android.widget.ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_dropdown_item,names));
+                            }
+                        });
+                        choice.setEnabled(available.length()>0);
+                        if(!choice.isEnabled()){
+                            android.widget.TextView note=new android.widget.TextView(getContext());note.setText("No compatible saved editable drawing found.");form.addView(note);
+                        }
+                    }else if(slot.optBoolean("nativeRetainedSceneChoice")){
+                        JSONArray scenes=offer.optJSONArray("retainedSceneOptions");if(scenes==null)scenes=new JSONArray();
+                        android.widget.Spinner scene=new android.widget.Spinner(getContext());
+                        scene.setContentDescription("Saved editable 3D scene");scene.setVisibility(View.GONE);
+                        java.util.ArrayList<String> names=new java.util.ArrayList<>();
+                        for(int k=0;k<scenes.length();k++)names.add(scenes.getJSONObject(k).getString("title"));
+                        if(names.isEmpty())names.add("No saved editable 3D scene");
+                        scene.setAdapter(new android.widget.ArrayAdapter<>(getContext(),android.R.layout.simple_spinner_dropdown_item,names));
+                        drawingChoices.add(new android.widget.Spinner[]{scene});form.addView(scene);
+                        choice.setEnabled(scenes.length()>0);
+                        if(!choice.isEnabled()){android.widget.TextView note=new android.widget.TextView(getContext());
+                            note.setText("No saved editable 3D scene found in this clip.");form.addView(note);}
+                    }
+                    final android.widget.Spinner[] exactPickers=drawingChoices.isEmpty()?null:drawingChoices.get(drawingChoices.size()-1);
                     choice.setOnCheckedChangeListener((button,checked)->{
                         if(checked&&!slot.optBoolean("multiple"))for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);
+                        if(exactPickers!=null)for(android.widget.Spinner picker:exactPickers)picker.setVisibility(checked?View.VISIBLE:View.GONE);
                         driverPane.setVisibility(checked&&(!driverChoices.isEmpty()||selectableContext)?View.VISIBLE:View.GONE);
                     });
                 }
@@ -481,7 +524,7 @@ public final class PackageView extends View implements AutoCloseable {
                 }
                 JSONObject contract=descriptor.optJSONObject("contract"),roles=contract==null?null:contract.optJSONObject("inputs");
                 if(protectedCorrection&&instruction.getText().toString().trim().isEmpty())throw new IOException("Describe the change to the selected passage.");
-                if(!fixedInstruction&&(roles==null||roles.has("instruction")))inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
+                if((!hiddenInstruction||protectedCorrection)&&!fixedInstruction&&(roles==null||roles.has("instruction")))inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
                 if(methodology!=null)methodology.bind(inputs);
                 if(roles!=null&&roles.has("nativeInputs")&&(fixedInputs==null||!fixedInputs.has("nativeInputs")))inputs.put("nativeInputs",originals);
                 if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
@@ -554,6 +597,16 @@ public final class PackageView extends View implements AutoCloseable {
                             if(selectedSubject>0){subjectSource=offer.getJSONArray("retainedSubjectChoices").getJSONObject(selectedSubject-1).getJSONObject("handle");
                                 for(java.util.Map.Entry<String,android.widget.CheckBox> feature:featureControls.get(id).get(j).entrySet())if(feature.getValue().isChecked())protectedFeatures.put(feature.getKey());}
                             selectedStyle=new JSONObject().put("subject",JSONObject.NULL).put("subjectSource",subjectSource).put("subjectPath","").put("protectedFeatures",protectedFeatures).put("conditioningPaths",new JSONArray()).put("directRealization","conditioning");
+                        }
+                        if(slot.optBoolean("nativeVectorResultChoice")){
+                            android.widget.Spinner[] pickers=drawingControls.get(id).get(j);
+                            JSONObject drawing=offer.getJSONArray("vectorDrawingOptions").getJSONObject(pickers[0].getSelectedItemPosition());
+                            JSONObject paintLayer=drawing.getJSONArray("layers").getJSONObject(pickers[1].getSelectedItemPosition());
+                            inputs.put("drawingObject",drawing.getString("object"));inputs.put("vectorLayer",paintLayer.getInt("value"));
+                        }else if(slot.optBoolean("nativeRetainedSceneChoice")){
+                            android.widget.Spinner picker=drawingControls.get(id).get(j)[0];
+                            JSONObject scene=offer.getJSONArray("retainedSceneOptions").getJSONObject(picker.getSelectedItemPosition());
+                            inputs.put("retainedSceneObject",scene.getString("object"));
                         }
                         selected.put(handle);
                     }
@@ -869,7 +922,7 @@ public final class PackageView extends View implements AutoCloseable {
                 (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},inputPicker,
                 ()->{resultPane=null;if(!closed)refresh();},textPane::show,
                 (variation,previous)->showTask(variation,true,previous),this::showTaskOutputs,this::editTask,value->showCreator(value,true));
-            resultPane.open(output);
+            resultPane.open(output,this::prepareNativeSceneSave);
         }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }
     private void editForm(JSONObject descriptor){
@@ -1142,10 +1195,41 @@ public final class PackageView extends View implements AutoCloseable {
             JSONArray options=menu.getJSONArray("options");if(options.length()>2048)throw new IOException("E_LIMIT: representation menu");
             String[] labels=new String[options.length()];for(int i=0;i<labels.length;i++)labels[i]=options.getJSONObject(i).getString("label");
             new AlertDialog.Builder(getContext()).setTitle(menu.getString("title")).setItems(labels,(dialog,index)->{
-                try{render(options.getJSONObject(index).getJSONObject("request").toString());}
-                catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+                try{
+                    JSONObject request=options.getJSONObject(index).getJSONObject("request");
+                    if("nativeSaveE03Scene".equals(request.optString("method"))&&"prepare".equals(request.optString("operation")))prepareNativeSceneSave(request);
+                    else render(request.toString());
+                }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
             }).setNegativeButton("Close",null).show();
         }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+    }
+    private void prepareNativeSceneSave(JSONObject request){
+        if(closed)return;
+        worker.execute(()->{try{
+            JSONObject staged=new JSONObject(file.request(request.toString()));
+            if(!"staged".equals(staged.optString("status"))||staged.optBoolean("published")||!staged.has("candidateRevision"))
+                throw new IOException("No exact unpublished scene revision is ready.");
+            post(()->{if(closed)return;new AlertDialog.Builder(getContext()).setTitle("Save editable scene")
+                .setMessage(staged.optBoolean("nativeOnly")?
+                    "Save the editable scene and its measured material to this Asterion file. No GLB will be created.":
+                    "Save this scene and its GLB to the current Asterion file.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Save to this file",(dialog,which)->worker.execute(()->{try{
+                    JSONObject commit=new JSONObject(request.toString()).put("operation","commit")
+                        .put("candidateRevision",staged.getString("candidateRevision")).put("publicationGrant",true);
+                    JSONObject saved=new JSONObject(file.request(commit.toString()));
+                    String status=saved.optString("status");
+                    if(!"committed".equals(status)&&!"awaiting-joint-publication".equals(status))
+                        throw new IOException("The scene has not been saved.");
+                    post(()->{if(closed)return;
+                        boolean pending="awaiting-joint-publication".equals(status);
+                        boolean reopen="reopen-required".equals(saved.optString("sessionState"));
+                        String message=pending?"Save is pending the required joint publication.":
+                            reopen?"Scene saved. Reopen this file to use the new revision.":"Editable scene saved.";
+                        Toast.makeText(getContext(),message,Toast.LENGTH_LONG).show();
+                        if(!reopen)refresh();
+                    });
+                }catch(Exception failure){post(()->taskError(failure));}})).show();});
+        }catch(Exception failure){post(()->taskError(failure));}});
     }
     private void searchNativeKnowledge(JSONObject prompt){
         if(closed)return;

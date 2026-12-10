@@ -1,7 +1,7 @@
 //! Complete native type admission for newly owned tensor topologies.
 //! This is the same finite operator algebra as the forward/adjoint engines;
 //! it supplies no domain architecture, acquired parameters or semantic facts.
-use crate::{operative::{self,Budget},owned_inference::{self as tensor,Tensor},Result};
+use crate::{operative::{self,Budget},owned_inference::{self as tensor},Result};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -21,7 +21,7 @@ fn retain(used:&mut u64,additional:u64,b:&mut Budget<'_>)->Result<()> {
 /// Shape-only admission never allocates a tensor's declared numeric storage.
 /// Attributes which the implementation does not interpret are rejected rather
 /// than silently becoming descriptions of nonexistent computational behavior.
-fn infer(operation:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<usize>>{
+fn infer(operation:&str,args:&[&[usize]],attrs:&Value)->Result<Vec<usize>>{
     let allowed:&[&str]=match operation{
         "constant"=>&["shape","values"],"position_grid"=>&["shape","spatial"],"linear"|"batch_matmul"|"embedding"=>&[],
         "rms_norm"|"unit_norm"=>&["epsilon"],"group_norm"=>&["epsilon","groups"],"attention"=>&["heads","causal"],
@@ -35,23 +35,23 @@ fn infer(operation:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<usize>>{
     if attrs.as_object().is_none_or(|fields|fields.keys().any(|key|!allowed.contains(&key.as_str()))){
         return Err("E_MODEL: proposed operator attributes have no exact native semantics".into());
     }
-    let result=tensor::primitive_shape(operation,args,attrs)?;
-    let x=args.first().map(|value|value.shape.as_slice()).unwrap_or(&[]);
+    let result=tensor::primitive_shape_descriptors(operation,args,attrs)?;
+    let x=args.first().copied().unwrap_or(&[]);
     match operation{
         "constant"=>{let values=attrs["values"].as_array().ok_or("E_MODEL: actual constant values")?;
             if values.len()!=tensor::extent(&result)?{return Err("E_MODEL: actual constant extent".into());}for value in values{scalar(value)?;}},
         "position_grid"=>{let spatial=shape(&attrs["spatial"])?;
             if spatial.is_empty()||result.len()!=3||result[0]!=1||result[2]%2!=0||tensor::extent(&spatial)?!=result[1]{return Err("E_MODEL: positional native topology".into());}},
         "linear"|"conv"|"conv_transpose"=>{let channels=if operation=="linear"{*result.last().ok_or("E_MODEL: linear output rank")?}else{result[1]};
-            if args.get(2).is_some_and(|bias|bias.shape!=vec![channels]){return Err("E_MODEL: actual native bias dimensions".into());}},
-        "rms_norm"=>{if x.is_empty()||args[1].shape!=vec![x[x.len()-1]]||tensor::number(attrs,"epsilon",1e-6)?<=0.0{return Err("E_MODEL: RMS norm native domain".into());}},
+            if args.get(2).is_some_and(|bias|*bias!=[channels].as_slice()){return Err("E_MODEL: actual native bias dimensions".into());}},
+        "rms_norm"=>{if x.is_empty()||args[1]!=[x[x.len()-1]].as_slice()||tensor::number(attrs,"epsilon",1e-6)?<=0.0{return Err("E_MODEL: RMS norm native domain".into());}},
         "group_norm"=>{let groups=tensor::integer(attrs,"groups")?;
-            if x.len()<3||groups==0||x[1]%groups!=0||args[1].shape!=vec![x[1]]||args[2].shape!=vec![x[1]]||tensor::number(attrs,"epsilon",1e-5)?<=0.0{return Err("E_MODEL: grouped norm native domain".into());}},
-        "attention"=>{let heads=tensor::integer(attrs,"heads")?;let k=&args[1].shape;let v=&args[2].shape;
+            if x.len()<3||groups==0||x[1]%groups!=0||args[1]!=[x[1]].as_slice()||args[2]!=[x[1]].as_slice()||tensor::number(attrs,"epsilon",1e-5)?<=0.0{return Err("E_MODEL: grouped norm native domain".into());}},
+        "attention"=>{let heads=tensor::integer(attrs,"heads")?;let k=args[1];let v=args[2];
             if heads==0||x.len()!=3||k.len()!=3||k!=v||x[0]!=k[0]||x[2]!=k[2]||x[2]%heads!=0||attrs.get("causal").is_some_and(|v|!v.is_boolean()){
                 return Err("E_MODEL: actual native attention topology".into());}
             let mask=vec![x[0],heads,x[1],k[1]];
-            if args.get(3).is_some_and(|value|tensor::broadcast(&value.shape,&mask).ok()!=Some(mask.clone())){return Err("E_MODEL: actual attention mask topology".into());}},
+            if args.get(3).is_some_and(|value|tensor::broadcast(*value,&mask).ok()!=Some(mask.clone())){return Err("E_MODEL: actual attention mask topology".into());}},
         "time_embedding"=>{if tensor::integer(attrs,"width")?%2!=0{return Err("E_MODEL: paired native time features".into());}tensor::number(attrs,"scale",1000.0)?;},
         "unit_norm"=>{if x.is_empty()||tensor::number(attrs,"epsilon",1e-12)?<=0.0{return Err("E_MODEL: native unit norm domain".into());}},
         "softmax"=>{if tensor::integer(attrs,"axis")?>=x.len(){return Err("E_MODEL: native softmax axis".into());}},
@@ -135,19 +135,19 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
             if declared.keys().collect::<BTreeSet<_>>()!=ports{return Err("E_MODEL: actual graph ports differ from its declared semantic contract".into());}
             for value in declared.values(){for field in ["semantic_id","native_type","schema_revision"]{named(&value[field])?;}}
         }
-        let mut edges=BTreeMap::<String,Tensor>::new();let mut lineage=BTreeMap::<String,BTreeSet<String>>::new();let mut total=0u64;let mut referenced=BTreeSet::new();
+        let mut edges=BTreeMap::<String,Vec<usize>>::new();let mut lineage=BTreeMap::<String,BTreeSet<String>>::new();let mut total=0u64;let mut referenced=BTreeSet::new();
         for(edge,descriptor)in inputs.iter().chain(local.iter()){
             b.charge(1,0)?;named(&json!(edge))?;let dimensions=shape(&descriptor["shape"])?;let n=tensor::extent(&dimensions)?as u64;
             total=total.checked_add(n).ok_or("E_LIMIT: graph storage extent")?;
             if n>count(limits,"maximum_tensor_elements")?||total>count(limits,"maximum_total_elements")?||edges.contains_key(edge){return Err("E_RESOURCE_EXHAUSTED: graph edge collision or complete declared storage extent".into());}
             if local.contains_key(edge)&&declarations.get(edge).is_none_or(|value|value["shape"]!=descriptor["shape"]){return Err("E_MODEL: shared owned parameter topology differs between graphs".into());}
             retain(&mut residency,(edge.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: actual edge type and lineage storage")?,b)?;
-            edges.insert(edge.clone(),Tensor{shape:dimensions,values:Vec::new()});lineage.insert(edge.clone(),if local.contains_key(edge){BTreeSet::from([edge.clone()])}else{BTreeSet::new()});
+            edges.insert(edge.clone(),dimensions);lineage.insert(edge.clone(),if local.contains_key(edge){BTreeSet::from([edge.clone()])}else{BTreeSet::new()});
         }
         for node in nodes{
             b.branch()?;let id=named(&node["id"])?;if edges.contains_key(id){return Err("E_MODEL: duplicate computed native edge".into());}
             let args=node["inputs"].as_array().ok_or("E_MODEL: actual native input edges")?.iter().map(named).collect::<Result<Vec<_>>>()?;
-            let tensors=args.iter().map(|edge|edges.get(*edge).ok_or("E_MODEL: unavailable or forward native edge")).collect::<std::result::Result<Vec<_>,_>>()?;
+            let tensors=args.iter().map(|edge|edges.get(*edge).map(Vec::as_slice).ok_or("E_MODEL: unavailable or forward native edge")).collect::<std::result::Result<Vec<_>,_>>()?;
             let calculated=infer(operative::field(node,"op")?,&tensors,&node["attrs"])?;
             if calculated!=shape(&node["shape"])?{return Err("E_MODEL: computed native tensor shape differs from declaration".into());}
             let n=tensor::extent(&calculated)?as u64;total=total.checked_add(n).ok_or("E_LIMIT: native graph activation extent")?;
@@ -160,7 +160,7 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
                 if !referenced.contains(edge){retain(&mut residency,(edge.len()as u64).checked_add(256).ok_or("E_LIMIT: actual referenced edge")?,b)?;referenced.insert(edge.to_owned());}
             }
             retain(&mut residency,(id.len()as u64).checked_mul(3).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: actual computed topology state")?,b)?;
-            edges.insert(id.into(),Tensor{shape:calculated,values:Vec::new()});lineage.insert(id.into(),parents);
+            edges.insert(id.into(),calculated);lineage.insert(id.into(),parents);
         }
         let mut reached=BTreeSet::new();let mut output_dependencies=BTreeMap::new();
         for(port,edge)in outputs{named(&json!(port))?;let edge=named(edge)?;
@@ -224,13 +224,20 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
 #[cfg(test)]mod tests{
     use super::*;
     #[test]fn native_topology_admission_checks_attention_without_allocating_fake_values(){
-        let q=Tensor{shape:vec![1,2,4],values:vec![]};let k=Tensor{shape:vec![1,3,4],values:vec![]};let v=Tensor{shape:vec![1,3,4],values:vec![]};
+        let q=[1,2,4];let k=[1,3,4];let v=[1,3,4];
         assert_eq!(infer("attention",&[&q,&k,&v],&json!({"heads":2})).unwrap(),vec![1,2,4]);
         assert!(infer("attention",&[&q,&k,&v],&json!({"heads":3})).is_err());
         assert!(infer("attention",&[&q,&k,&v],&json!({"heads":2,"unimplementedMask":true})).is_err());
+        assert!(infer("attention",&[&q,&k],&json!({"heads":2})).is_err());
+        // A shape-only proposal is never permission to invoke an empty
+        // or undersized runtime tensor.
+        let empty=tensor::Tensor{shape:q.to_vec(),values:vec![]};
+        let full=tensor::Tensor{shape:q.to_vec(),values:vec![0.;8]};
+        assert!(tensor::primitive_shape("relu",&[&empty],&json!({})).is_err());
+        assert_eq!(tensor::primitive_shape("relu",&[&full],&json!({})).unwrap(),q.to_vec());
     }
     #[test]fn native_parameter_bias_and_declared_scalar_are_actual_constraints(){
-        let x=Tensor{shape:vec![1,2],values:vec![]};let w=Tensor{shape:vec![3,2],values:vec![]};let bias=Tensor{shape:vec![2],values:vec![]};
+        let x=[1,2];let w=[3,2];let bias=[2];
         assert!(infer("linear",&[&x,&w,&bias],&json!({})).is_err());
         assert!(infer("add",&[&x],&json!({})).is_err());
         assert!(infer("constant",&[],&json!({"shape":[1],"values":[1e100]})).is_err());

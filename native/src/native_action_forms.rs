@@ -3,6 +3,43 @@
 //! access or canonical effects; those remain the opening host's capabilities.
 use super::*;
 
+fn picked_editable_geometry(session:&NativeSession,source:&PackageSnapshot,q:&Value,b:&mut Budget<'_>)->Result<(Value,Value)>{
+    if source.namespace()!=session.source.namespace()||source.revision()!=session.source.revision()||session.output_only{
+        return Err("E_SCOPE: picked surface finish belongs to this exact local editable file".into());
+    }
+    let selection=&session.view_state["selected"];
+    if q.get("selection").is_some_and(|value|value!=selection)||session.foreign_request(selection)||
+        selection["revision"]!=session.source.revision()||selection["namespace"]!=session.source.namespace()||
+        selection["outputView"]==true{
+        return Err("E_SCOPE: select a surface in this exact opened model before changing its finish".into());
+    }
+    let id=operative::field(selection,"object")?;
+    let node=selection["node"].as_u64().ok_or("E_SCOPE: pick a visible surface on the model")?;
+    let primitive=selection["primitive"].as_u64().ok_or("E_SCOPE: pick actual geometry, not an empty preview")?;
+    let retained=session.generated.get(id).ok_or("E_REFERENT: selected editable model is not retained")?;
+    let asset=&retained["payload"];
+    session.retained_output_right(id,asset,"local")?;
+    if retained["type"]!="media:mesh"||asset["mime"]!="model/gltf-binary"||asset["originalRepresentationRetained"]!=true||
+        asset["glbSurfaceFinishControl"]!=q["object"]{
+        return Err("E_SCOPE: selected result does not own the requested contextual finish action".into());
+    }
+    let scene=asset["scene"].as_u64().ok_or("E_BINDING: editable result has no exact original scene selection")?;
+    let resource=operative::field(asset,"resource")?;
+    let document=session.generated.get(resource).ok_or("E_REFERENT: immutable edited scene resource")?;
+    session.retained_output_right(resource,&document["payload"],"local")?;
+    if document["payload"]["consumption"]!=asset["consumption"]{
+        return Err("E_BINDING: selected model and artifact do not share the same retained authority".into());
+    }
+    let info=session.resource_info_bounded(resource,b)?;
+    let sha=info["sha256"].as_str().filter(|s|s.len()==64).ok_or("E_BINDING: actual retained original mesh digest")?;
+    if info["sha256"]!=asset["revisedScene"]||info["mime"]!=asset["mime"]{
+        return Err("E_CONFLICT: selected surface's exact resource has changed".into());
+    }
+    b.charge(256+u64::try_from(id.len()+resource.len())?,0)?;
+    Ok((json!({"namespace":source.namespace(),"revision":source.revision(),"object":resource}),
+        json!({"node":node,"primitive":primitive,"scene":scene,"sourceSha256":sha})))
+}
+
 fn cooperation_handle(offer:&Value)->Value{
     let mut value=serde_json::Map::new();
     for key in ["namespace","revision","operation","lease","lease_epoch","generation","selector","binding"]{
@@ -125,6 +162,141 @@ pub(super) fn validate_contextual_parameter_choices(payload:&Value,inputs:&serde
         }
     }
     Ok(())
+}
+
+fn vector_card_title(value:&Value,fallback:&str)->String{
+    let title=value.as_str().unwrap_or("").trim();
+    if title.is_empty(){fallback.into()}else{title.chars().take(96).collect()}
+}
+
+impl NativeSession{
+    pub(super) fn retained_scene_options(&self,slot:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()>{
+        if slot["semanticRole"]!="asterion:spatial/retained-scene"||slot["multiple"]!=false||
+            slot["requiresQuery"]!=true{return Err("E_BINDING: actual editable 3D scene selector".into());}
+        let memory=b.limits.memory_bytes;let mut retained=0u64;
+        let allow_measured=slot["nativeOnlyMeasuredOptics"]==true;
+        for offer in slot["offers"].as_array_mut().ok_or("E_TYPE: saved editable 3D scene offers")?{
+            let mut options=Vec::new();let mut unique=BTreeSet::new();
+            let mut q=cooperation_handle(offer);
+            q["operation"]=json!("scan");q["kind"]=json!("objects");q["limit"]=json!(8);
+            q["filter"]=json!({"op":"eq","left":{"path":"/type"},"right":{"literal":"owned:E03-editable-scene-reference"}});
+            for _ in 0..8{
+                let available=memory.checked_sub(retained).ok_or("E_LIMIT: retained 3D result choices")?;
+                let response=b.with_memory_cap(available,|b|self.query_metered_retained(&q,b,cancel.clone(),"local"))?;
+                let extent=crate::native_program::value_bytes(&response,available,0)?;
+                for row in response["records"].as_array().ok_or("E_TYPE: saved editable 3D results")?{
+                    b.charge(1,0)?;
+                    let item=&row["payload"];
+                    let measured=allow_measured&&matches!(item["representation"].as_str(),Some("native-inspectable-metric-scene"|"native-inspectable-affine-optical-scene"|"native-inspectable-ideal-mirror"|"native-inspectable-uv-conductor"|"native-inspectable-dielectric-slab"|"native-inspectable-participating-medium"))&&
+                        item["conventionalExportAvailable"]==false;
+                    if item["representation"]!="editable-metric-scene"&&!measured{continue;}
+                    let Some(id)=item["construction"].as_str().filter(|id|id.starts_with(&format!("{}:",offer["namespace"].as_str().unwrap_or(""))))
+                        else{continue;};
+                    if !unique.contains(id){
+                        retained=retained.checked_add(2048+id.len()as u64).filter(|v|v.checked_add(extent).is_some_and(|n|n<=memory))
+                            .ok_or("E_LIMIT: actual retained scene result options")?;
+                        unique.insert(id.to_owned());
+                        options.push(json!({"object":id,"title":vector_card_title(&item["title"],&format!("Saved editable scene {}",options.len()+1))}));
+                    }
+                }
+                if response["complete"]==true{break;}
+                q["cursor"]=response["next"].clone();
+            }
+            offer["retainedSceneOptions"]=json!(options);
+        }
+        Ok(())
+    }
+
+    pub(super) fn vector_result_options(&self,slot:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
+        if slot["semanticRole"]!="asterion:artwork/planar-drawing-source"||slot["multiple"]!=false
+            ||slot["requiresQuery"]!=true{return Err("E_BINDING: native editable-vector result selection".into());}
+        let maximum=slot["maximumCanvasPixels"].as_u64().ok_or("E_LIMIT: editable vector canvas pixels")?;
+        let offers=slot["offers"].as_array_mut().ok_or("E_TYPE: editable drawing source offers")?;
+        let mut live=0u64;let memory=b.limits.memory_bytes;
+        for offer in offers{
+            let mut rows=Vec::new();let mut cursor=Value::Null;let mut complete=false;
+            let mut query=cooperation_handle(offer);
+            query["kind"]=json!("objects");query["operation"]=json!("scan");query["limit"]=json!(8);
+            query["filter"]=json!({"op":"and","terms":[
+                {"op":"eq","left":{"path":"/type"},"right":{"literal":"media:image"}},
+                {"op":"eq","left":{"path":"/payload/analyticConstruction"},"right":{"literal":true}},
+                {"op":"eq","left":{"path":"/payload/parts"},"right":{"literal":[]}}]});
+            // Native query and its normal clipped lease settlement remain the
+            // authority. Never insert a result by scanning under E01 self.
+            for _ in 0..8{
+                query["cursor"]=cursor;
+                let available=memory.checked_sub(live).ok_or("E_LIMIT: retained vector result summaries")?;
+                let response=b.with_memory_cap(available,|b|self.query_metered_retained(&query,b,cancel.clone(),"local"))?;
+                let page=response["records"].as_array().ok_or("E_TYPE: actual editable-result page")?;
+                let page_extent=crate::native_program::value_bytes(&response,available,0)?;
+                for record in page{
+                    b.charge(1,0)?;
+                    let data=&record["payload"];
+                    let Some(object)=data["construction"].as_str()else{continue;};
+                    if data["nativeConstruction"]["schema"]!="asterion.analytic-drawing-state/1"||
+                        data["width"].as_u64().zip(data["height"].as_u64()).and_then(|(w,h)|w.checked_mul(h))
+                            .is_none_or(|pixels|pixels==0||pixels>maximum){continue;}
+                    let Some(layers)=data["layers"].as_array()else{continue;};
+                    let reserve=(layers.len()as u64).checked_mul(448).and_then(|n|n.checked_add(8192))
+                        .ok_or("E_LIMIT: editable layer labels")?;
+                    live=live.checked_add(reserve).filter(|n|n.checked_add(page_extent).is_some_and(|v|v<=memory))
+                        .ok_or("E_RESOURCE_EXHAUSTED: editable layer choices")?;
+                    let mut controls=Vec::new();
+                    for (at,layer) in layers.iter().enumerate(){
+                        b.charge(1,0)?;
+                        if layer["independentPlanar"]!=true||layer.get("transform").is_some_and(|x|!x.is_null())
+                            ||layer["layers"].as_array().is_some_and(|x|!x.is_empty()){continue;}
+                        let label=layer["regions"].get(0).or_else(||layer["paths"].get(0))
+                            .and_then(|path|path.get("role")).unwrap_or(&layer["id"]);
+                        controls.push(json!({"value":at+1,"label":vector_card_title(label,&format!("Layer {}",at+1))}));
+                    }
+                    if !controls.is_empty(){
+                        rows.push(json!({"object":object,"title":vector_card_title(&data["title"],&format!("Saved drawing {}",rows.len()+1)),
+                            "layers":controls}));
+                    }else{live=live.saturating_sub(reserve);}
+                }
+                complete=response["complete"]==true;
+                if complete{break;}
+                cursor=response["next"].clone();
+            }
+            offer["vectorDrawingOptions"]=json!(rows);
+            offer["vectorDrawingRosterComplete"]=json!(complete);
+        }Ok(())
+    }
+
+    fn prior_vector_options(&self,operation:&str,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let mut options=vec![json!({"label":"Create a new animation","value":""})];
+        let mut seen=BTreeSet::new();let mut cursor=Value::Null;let mut live=8192u64;
+        let memory=b.limits.memory_bytes;
+        let mut query=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),
+            "operation":"scan","kind":"objects","limit":8,
+            "filter":{"op":"and","terms":[{"op":"eq","left":{"path":"/type"},"right":{"literal":"media:animation"}},
+                {"op":"eq","left":{"path":"/payload/vectorProducer"},"right":{"literal":operation}}]}});
+        let mut accept=|record:&Value,b:&mut Budget<'_>|->Result<()>{
+            b.charge(1,0)?;
+            let data=&record["payload"];
+            if record["type"]!="media:animation"||data["vectorProducer"]!=operation{return Ok(());}
+            let id=operative::field(record,"id")?;let construction=operative::field(data,"construction")?;
+            self.retained_output_right(id,data,"local")?;
+            if !seen.contains(construction){
+                live=live.checked_add(2048+construction.len()as u64).filter(|n|*n<=memory/8)
+                    .ok_or("E_RESOURCE_EXHAUSTED: exact prior animation choices")?;
+                seen.insert(construction.to_owned());
+                options.push(json!({"label":vector_card_title(&data["title"],&format!("Retained animation {}",options.len())),
+                    "value":construction}));
+            }Ok(())
+        };
+        // Prefer currently retained ordinary results, then exact saved ones.
+        for record in self.generated.values().take(512){accept(record,b)?;}
+        for _ in 0..8{
+            query["cursor"]=cursor;
+            let response=b.with_memory_cap(memory.saturating_sub(memory/8),|b|self.query_metered(&query,b,cancel.clone()))?;
+            for record in response["records"].as_array().ok_or("E_TYPE: actual saved vector animations")?{accept(record,b)?;}
+            if response["complete"]==true{break;}
+            cursor=response["next"].clone();
+        }
+        Ok(json!({"id":"previousVectorAnimation","label":"Reopen an animation","type":"choice","default":"","options":options}))
+    }
 }
 
 impl NativeSession{
@@ -283,10 +455,36 @@ impl NativeSession{
                 declaration["requiredProfile"].as_str().is_none_or(|profile|offer["profile"]==profile)&&
                 declaration["requiredOperation"].as_str().is_none_or(|operation|offer["operation"]==operation)&&
                 (declaration["profileObject"]!=true||offer["readableProfileObject"].is_string())&&
+                declaration["operation"].as_str().is_none_or(|operation|offer["operation"]==operation)&&
                 fingerprint.as_ref().is_none_or(|required|offer["binding"]["requirement"]==*required)&&
                 (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query")))){
                 let mut offer=primary.clone();let mut complete=true;
                 if declaration["profileObject"]==true{offer["object"]=primary["readableProfileObject"].clone();}
+                if role=="asterion:character/spatialSceneSource"{
+                    let operation=operative::field(primary,"operation")?;
+                    let subtitle=if let Some(variant)=operation.strip_prefix("character.surface.measured-rig-variant-"){
+                        format!("Measured rig {}",variant)
+                    }else{match operation{
+                        "character.surface.read-adjusted-reconstruction"=>"Adjusted anatomy",
+                        "character.surface.read-editable-reconstruction"=>"Reconstructed anatomy",
+                        "character.surface.read-reconstructed-rig"=>"Reconstructed rig",
+                        "character.surface.read-composed-rig-appearance"=>"Composed rig and appearance",
+                        _=>"Measured rig and appearance",
+                    }.to_owned()};
+                    let label=primary["title"].as_str().filter(|title|!title.is_empty()).unwrap_or("Character");
+                    b.charge((label.len()+subtitle.len())as u64+1,0)?;
+                    offer["title"]=json!(format!("{label} · {subtitle}"));
+                }
+                if role=="asterion:character/portableDiffuseView"{
+                    let subtitle=match operative::field(primary,"operation")?{
+                        "character.surface.export-adjusted-reconstruction"=>"Adjusted diffuse GLB",
+                        "character.surface.export-editable-reconstruction"=>"Original diffuse GLB",
+                        _=>continue,
+                    };
+                    let label=primary["title"].as_str().filter(|title|!title.is_empty()).unwrap_or("Character");
+                    b.charge((label.len()+subtitle.len())as u64+1,0)?;
+                    offer["title"]=json!(format!("{label} · {subtitle}"));
+                }
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
                     if name.is_empty()||offer.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="periods"||name=="intensities"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
@@ -1210,9 +1408,18 @@ impl NativeSession{
         }
         let study=self.visual_study_form(&source,payload,&operation,b)?;
         if q["operation"]=="prepare"{
-            let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            let(offers,mut cooperation)=self.action_cooperation(payload,b,&cancel)?;
+            for slot in &mut cooperation{
+                if slot["nativeVectorResultChoice"]==true{self.vector_result_options(slot,b,cancel.clone())?;}
+                if slot["nativeRetainedSceneChoice"]==true{self.retained_scene_options(slot,b,cancel.clone())?;}
+            }
             let mut controls=if study.is_null(){contextual_parameter_controls(payload,&contract,&supplied,&action["inputs"],b)?}else{study["pairedControls"].clone()};
             let slots=if study.is_null(){payload["inputSlots"].clone()}else{study["inputSlots"].clone()};
+            if payload["nativeVectorPrevious"]==true{
+                controls.as_array_mut().ok_or("E_TYPE: native vector animation controls")?
+                    .push(self.prior_vector_options(&operation,b,cancel.clone())?);
+            }
+            if action["selectedRetainedGeometrySurface"]==true{let _=picked_editable_geometry(self,&source,q,b)?;}
             if action["selectedRetainedVocalTake"]==true{
                 let selected=&self.view_state["selected"];
                 if !self.foreign_request(selected){if let Some(voice)=selected["object"].as_str().and_then(|id|self.generated.get(id)){
@@ -1229,7 +1436,7 @@ impl NativeSession{
                 }}
             }
             let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
-                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,"fixedInputs":action["inputs"],
+                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"hideInstruction":payload["hideInstruction"]==true,"inputDefaults":supplied,"contract":contract,"fixedInputs":action["inputs"],
                 "parameterControls":controls,"inputSlots":slots,"studyForm":!study.is_null(),"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
@@ -1243,6 +1450,18 @@ impl NativeSession{
             if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
             supplied.insert(name.clone(),value.clone());
         }}
+        if action["selectedRetainedGeometrySurface"]==true{
+            if !contract.inputs.contains_key("geometrySource")||!contract.inputs.contains_key("pickedSurface")||!contract.inputs.contains_key("roughness"){
+                return Err("E_BINDING: scoped finish action has no matching signed computation inputs".into());
+            }
+            let (resource,surface)=picked_editable_geometry(self,&source,q,b)?;
+            for (name,value) in [("geometrySource",resource),("pickedSurface",surface)]{
+                if actual.get(name).is_some_and(|supplied|!supplied.is_null()&&supplied!=&value){
+                    return Err("E_CONFLICT: only the actual current picked geometry can be adjusted".into());
+                }
+                supplied.insert(name.into(),value);
+            }
+        }
         if action["selectedRetainedSoundStem"]==true||action["selectedRetainedSoundEvent"]==true{
             if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||!contract.inputs.contains_key("mixSource"){
                 return Err("E_SCOPE: stem correction belongs to the actual local Sound closure".into());
@@ -1328,6 +1547,9 @@ impl NativeSession{
         let mut result=self.derivative_invoke(&invocation,b,cancel)?;
         result["actionResult"]=json!({"context":context,"operation":operation,
             "canonicalPublication":result["operationalMemory"]["publication"]["published"]==true,"operativeContentChanged":false});
+        if let Some(offer)=self.native_scene_save_offer(&result){
+            b.charge(64,0)?;result["nativeSceneSaveOffer"]=offer;
+        }
         b.output(&result)?;Ok(result)
     }
     pub(super) fn derivative_invoke(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{

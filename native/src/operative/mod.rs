@@ -87,6 +87,12 @@ impl Default for Limits {
     }
 }
 impl Limits {
+    /// Signed host construction must admit metered signature operations.
+    /// Keep a bounded, operation-specific default; explicit and parent grants
+    /// remain authoritative, and all other resource limits are unchanged.
+    pub(crate) fn signed_construction()->Self{
+        Self{work:100_000_000,..Self::default()}
+    }
     /// Child operations can only narrow every independent resource dimension.
     pub fn intersection(&self,other:&Self)->Self{
         Self{work:self.work.min(other.work),read_bytes:self.read_bytes.min(other.read_bytes),
@@ -160,7 +166,8 @@ impl<'a> Budget<'a> {
         let next_work=self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
         let next_read=self.read_bytes.checked_add(read).ok_or("E_LIMIT: read overflow")?;
         if next_work>self.limits.work||next_read>self.limits.read_bytes {
-            return Err("E_RESOURCE_EXHAUSTED: native query budget".into());
+            return Err(format!("E_RESOURCE_EXHAUSTED: native query budget (work: used {}, requested {}, limit {}; read bytes: used {}, requested {}, limit {})",
+                self.work,work,self.limits.work,self.read_bytes,read,self.limits.read_bytes).into());
         }
         if !shared_read_meter{
             if let Some(reads)=&self.reads{reads.reserve(read)?;}

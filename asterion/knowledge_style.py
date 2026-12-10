@@ -254,7 +254,7 @@ def compile_cage(rule, identity, functions):
                 weight=G(V("target"), "/weight", C(1.0)), source=V("target")), "target"))), "controlIndex")
     unit_row = lambda index: Map(Range(C(0), V("count")), T(Q("eq", V("item"), index), C(1.0), C(0.0)))
     protected_controls = Map(Filter(Range(C(0), V("count")), Q("in", G(At(V("controls"), V("item")), "/feature", C(None)), I("/protectedFeatures"))),
-        R(coefficients=unit_row(V("index")), displacement=zero, source=R(control=G(At(V("controls"), V("index")), "/id"))), "index")
+        R(coefficients=unit_row(V("protectedIndex")), displacement=zero, source=R(control=G(At(V("controls"), V("protectedIndex")), "/id"))), "protectedIndex")
     hard_targets = Map(Filter(V("targets"), Q("eq", G(V("item"), "/mode"), C("hard"))),
         R(coefficients=unit_row(G(V("target"), "/index")), displacement=G(V("target"), "/displacement"), source=G(V("target"), "/source")), "target")
     protected_paths = Fold(Concat(records("paths"), records("regions")), C([]), T(Q("in", G(V("item"), "/feature", C(None)), I("/protectedFeatures")),
@@ -508,16 +508,24 @@ def compile_contours(rule, identity, functions):
     basis = [G(V("camera"), "/" + name) for name in ("right", "up", "forward")]
     basis_valid = Both(*[Q("le", A("abs", A("sub", dot(vector, vector), C(1.0))), C(camera_tolerance)) for vector in basis],
         *[Q("le", A("abs", dot(basis[a], basis[b])), C(camera_tolerance)) for a, b in ((0, 1), (0, 2), (1, 2))])
-    prepared = L([("camera", G(V("native"), "/camera"))], Require(Both(basis_valid,
+    camera_valid=Both(basis_valid,
         Q("gt", G(V("camera"), "/near"), C(0.0)), Q("gt", G(V("camera"), "/far"), G(V("camera"), "/near")),
-        Q("eq", G(V("camera"), "/frame"), G(V("native"), "/frame")), Q("eq", G(V("camera"), "/units"), G(V("native"), "/units"))),
-        L([("faces", faces), ("edges", edge_rows), ("groups", {"op": "group", "value": V("edges"), "key": G(V("item"), "/key")}),
-            ("candidates", candidates), ("segments", Filter(Map(Filter(V("candidates"), Both(Q("gt", Len(G(V("item"), "/classes")), C(0)),
-                Call("style.matches", V("item"), C(rule)))), clip_segment, "segment"), G(V("item"), "/clip/valid"))),
-            ("occluders", Fold(V("faces"), C([]), Concat(V("acc"), call("clip-face", V("camera"), V("item")))))],
-            R(camera=V("camera"), candidates=V("candidates"), segments=V("segments"), occluders=V("occluders"), edgeCount=Len(V("groups")))),
-        "explicit-oriented-native-camera-and-depth-scope"))
-    functions[prefix + ".prepare"] = {"parameters": ["native"], "body": prepared}
+        Q("eq", G(V("camera"), "/frame"), G(V("native"), "/frame")), Q("eq", G(V("camera"), "/units"), G(V("native"), "/units")))
+    occluders=Fold(Filter(V("faces"),G(V("item"),"/occludes")),C([]),
+        Concat(V("acc"),call("clip-face",V("camera"),V("item"))))
+    def prepare(body):
+        return L([("camera",G(V("native"),"/camera"))],Require(camera_valid,L([("faces",faces)],body),
+            "explicit-oriented-native-camera-and-depth-scope"))
+    # A caller that already holds an exact material segment needs no
+    # whole-scene edge enumeration, grouping or contour classification.
+    functions[prefix+".prepare-occluders"]={"parameters":["native"],
+        "body":prepare(R(camera=V("camera"),occluders=occluders))}
+    functions[prefix+".prepare"]={"parameters":["native"],"body":prepare(
+        L([("edges",edge_rows),("groups",{"op":"group","value":V("edges"),"key":G(V("item"),"/key")}),
+           ("candidates",candidates),("segments",Filter(Map(Filter(V("candidates"),Both(Q("gt",Len(G(V("item"),"/classes")),C(0)),
+                Call("style.matches",V("item"),C(rule)))),clip_segment,"segment"),G(V("item"),"/clip/valid"))),
+           ("occluders",occluders)],R(camera=V("camera"),candidates=V("candidates"),segments=V("segments"),
+                occluders=V("occluders"),edgeCount=Len(V("groups")))))}
     checks = L([("rayChecks", {"op": "geometry.ray-query", "triangles": Map(Filter(V("occluders"), G(V("item"), "/occludes")),
         R(id=G(V("item"), "/id"), vertices=G(V("item"), "/vertices"))), "rays": rays})],
         Require(Q("eq", Len(Filter(V("rayChecks"), Q("ne", V("item"), C(None)))), C(0)), V("rayChecks"),
@@ -559,8 +567,22 @@ def curve_functions(functions):
     define("curve", ["knots", "coordinate", "mode"], T(Q("le", V("coordinate"), At(At(V("knots"), C(0)), C(0))), At(At(V("knots"), C(0)), C(1)),
         T(Q("ge", V("coordinate"), At(At(V("knots"), Z("sub", Len(V("knots")), C(1))), C(0))),
             At(At(V("knots"), Z("sub", Len(V("knots")), C(1))), C(1)), interpolate)))
-    index = Fold(Range(C(1), Len(G(V("measure"), "/lengths"))), C(1), T(Q("lt", At(G(V("measure"), "/lengths"), Z("sub", V("item"), C(1))), V("distance")), V("item"), V("acc")))
-    point = L([("index", index), ("a", At(V("points"), Z("sub", V("index"), C(1)))), ("b", At(V("points"), V("index"))),
+    # Cumulative lengths are nondecreasing. Find the first segment whose
+    # lower endpoint is not below the requested distance, then use its
+    # predecessor. This keeps the earlier segment at an exact shared vertex.
+    bounds = V("bounds")
+    lower, upper = G(bounds, "/lower"), G(bounds, "/upper")
+    middle = Z("add", lower, Z("div", Z("sub", upper, lower), C(2)))
+    search = {"op": "iterate", "stateName": "bounds",
+        "initial": R(lower=C(1), upper=Len(V("lengths"))),
+        "condition": Q("lt", lower, upper), "maximum": Len(V("lengths")),
+        "body": L([("middle", middle)], T(Q("lt", At(V("lengths"), Z("sub", V("middle"), C(1))), V("distance")),
+            R(lower=Z("add", V("middle"), C(1)), upper=upper), R(lower=lower, upper=V("middle"))))}
+    index = Z("sub", G(V("search"), "/state/lower"), C(1))
+    point = L([("lengths", G(V("measure"), "/lengths")), ("search", search),
+        ("index", Require(G(V("search"), "/complete"), T(Q("lt", index, C(1)), C(1), index),
+            "complete-native-path-segment-search")),
+        ("a", At(V("points"), Z("sub", V("index"), C(1)))), ("b", At(V("points"), V("index"))),
         ("lower", At(G(V("measure"), "/lengths"), Z("sub", V("index"), C(1)))), ("upper", At(G(V("measure"), "/lengths"), V("index"))),
         ("direction", Call("style.sub", V("b"), V("a"))), ("fraction", A("div", A("sub", V("distance"), V("lower")), A("sub", V("upper"), V("lower"))))],
         R(point=Call("style.add", V("a"), Call("style.scale", V("direction"), V("fraction"))),
@@ -641,7 +663,12 @@ def compile_stroke(rule, identity, functions):
         displacement = A("mul", Call("style.curve", C(roughness["envelope"]), V("coordinate"), C(roughness["interpolation"])),
             _sum(Map(C(roughness["harmonics"]), A("mul", G(V("item"), "/amplitude"), A("sin", A("add", phase, G(V("item"), "/phase"),
                 A("mul", C(math.tau), G(V("item"), "/cycles"), V("coordinate"))))))))
-        displacement = T(Q("in", V("coordinate"), G(V("path"), "/protectedEndpoints", C([]))), C(0.0), displacement)
+        # Protection is an exact coordinate relation, not JSON integer/float
+        # identity. A native 0.0 is the same endpoint as an authored 0.
+        endpoints = G(V("path"), "/protectedEndpoints", C([]))
+        protected = Filter(endpoints, Both(Q("le", V("endpoint"), V("coordinate")),
+            Q("ge", V("endpoint"), V("coordinate"))), "endpoint")
+        displacement = T(Q("gt", Len(protected), C(0)), C(0.0), displacement)
     point = L([("sample", sample_native), ("displacement", displacement), ("width", width)], Require(Q("ge", V("width"), C(0.0)),
         R(point=Call("style.add", G(V("sample"), "/point"), Call("style.scale", List(A("neg", G(V("sample"), "/tangent/1")), G(V("sample"), "/tangent/0")), V("displacement"))),
             width=V("width"), coordinate=V("coordinate"), sourceSegment=G(V("sample"), "/sourceSegment"), fraction=G(V("sample"), "/fraction")),

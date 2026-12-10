@@ -191,6 +191,17 @@ class NativeTasks:
     def recover(self, *, after=None, limit=32):
         return self._control("recover", after=after, limit=limit)
 
+    def resolve_artifact(self, task, name, sha256, *, stage=None):
+        """Resolve an exact output descriptor to its immutable checkpoint record.
+
+        The caller must reuse the returned stage and artifact identity when
+        reading byte ranges; a descriptive name alone never grants access.
+        """
+        arguments = {"task": task, "name": name, "sha256": sha256}
+        if stage is not None:
+            arguments["stage"] = stage
+        return self._control("resolveArtifact", **arguments)
+
     def artifact_info(self, task, artifact, *, stage=None):
         arguments = {"task": task, "artifact": artifact}
         if stage is not None:

@@ -106,7 +106,7 @@ class NativeLibrary:
         return self._json("ast_evolution", request)
 
     def task(self, request):
-        require(request.get("operation") in ("describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage")
+        require(request.get("operation") in ("describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "resolveArtifact", "receipt", "events", "storage")
                 or request.get("taskGrant") is True,
                 "E_PERMISSION", "Durable task changes require the host task capability")
         require(request.get("operation") != "run", "E_SCOPE", "Task stages require a granted live native session")

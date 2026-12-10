@@ -23,12 +23,20 @@ def corpus_pages(namespace, identity, samples, *, count, page_size, mint_identit
     if type(count) is not int or count <= 0 or type(page_size) is not int or not 1 <= page_size <= 512 or not identity.startswith(namespace + ":"):
         raise OwnedFault("invalid_native_corpus", "A native corpus index needs its actual owner, count and bounded page extent")
     pages, rows, consumed = [], [], 0
+    partition = None
     for source in samples:
         if consumed >= count:
             raise OwnedFault("stale_receipt", "Actual source enumeration exceeds its frozen corpus extent")
         row = deepcopy(source)
-        if row.get("partition") != "construction" or not row.get("rightsReceipt") or not row.get("groups") or not row.get("sources") or not row.get("preparations"):
-            raise OwnedFault("invalid_evidence", "Native acquisition indexes require actual unsealed, attributed and authorized construction observations")
+        selected_partition = row.get("partition")
+        if partition is None:
+            partition = selected_partition
+        if (selected_partition not in ("construction", "character-metric") or selected_partition != partition
+                or not row.get("rightsReceipt") or not row.get("groups") or not row.get("sources")):
+            raise OwnedFault("invalid_evidence", "Native acquisition requires one authorized unsealed observation partition per immutable index")
+        if (selected_partition == "construction" and not row.get("preparations")
+                or selected_partition == "character-metric" and row.get("preparations", []) != []):
+            raise OwnedFault("invalid_evidence", "Statistical preparation and calibrated-only reconstruction use distinct native corpus partitions")
         if "ordinal" in row and row["ordinal"] != consumed:
             raise OwnedFault("stale_receipt", "Source ordinal disagrees with the immutable actual corpus enumeration")
         for value in row["sources"].values():
@@ -55,7 +63,9 @@ def corpus_pages(namespace, identity, samples, *, count, page_size, mint_identit
     yield {"id": identity, "kind": "Object", "type": "acquisition:corpus",
         "payload": {"schema": "asterion.native-corpus/1", "count": count, "pageSize": page_size,
             "pages": pages, "source": "authorized-existing-native-source-pins",
-            "partitionPolicy": "construction-only-with-live-rights-and-independent-group-exclusion",
+            "partitionPolicy": ("character-metric-only-with-live-rights-and-independent-group-exclusion"
+                                if partition == "character-metric"
+                                else "construction-only-with-live-rights-and-independent-group-exclusion"),
             "claimsCanonicalTruth": False}}
 
 
@@ -80,9 +90,12 @@ class NativeCorpusResolver:
             raise OwnedFault("unavailable_evidence", "Owned native architecture construction needs its actual bounded source selections")
         result, seen = [], set()
         for value in selected:
-            if not isinstance(value, dict) or set(value) != {"corpus", "ordinal", "evidenceRoots"}:
-                raise OwnedFault("permission_denied", "Exact source selection must retain its evidence roots")
+            if not isinstance(value, dict) or set(value) not in ({"corpus", "ordinal", "evidenceRoots"},
+                                                                  {"corpus", "ordinal", "evidenceRoots", "use"}):
+                raise OwnedFault("permission_denied", "Actual source selection must retain exact corpus, ordinal and evidence authority")
             corpus, ordinal, roots = value["corpus"], value["ordinal"], value["evidenceRoots"]
+            if "use" in value and (value["use"] != "character-metric" or item.derivative != "K01"):
+                raise OwnedFault("permission_denied", "Only a K01 work item can select the calibrated reconstruction partition")
             if (not isinstance(corpus, str) or not corpus or type(ordinal) is not int or ordinal < 0
                     or not isinstance(roots, (list, tuple)) or not roots
                     or not all(isinstance(root, str) and len(root) == 64 and
@@ -90,8 +103,11 @@ class NativeCorpusResolver:
                     or len(set(roots)) != len(roots) or not set(roots) <= set(item.evidence_roots)
                     or (corpus, ordinal) in seen):
                 raise OwnedFault("permission_denied", "Actual selected corpus evidence is outside this Creator item's frozen source authority")
-            seen.add((corpus, ordinal))
-            result.append({"corpus": corpus, "ordinal": ordinal, "evidenceRoots": sorted(roots)})
+            seen.add((corpus,ordinal))
+            row = {"corpus":corpus,"ordinal":ordinal,"evidenceRoots":sorted(roots)}
+            if "use" in value:
+                row["use"] = value["use"]
+            result.append(row)
         return result
 
 
@@ -143,7 +159,8 @@ def construct_native(provider, item, context, budget):
     observed = set()
     for wanted, actual in zip(selected, bindings):
         if (not isinstance(actual, dict) or actual.get("corpus") != wanted["corpus"]
-                or actual.get("ordinal") != wanted["ordinal"] or actual.get("requestedRoots") != wanted["evidenceRoots"]
+                or actual.get("ordinal") != wanted["ordinal"] or actual.get("use") != wanted.get("use")
+                or actual.get("requestedRoots") != wanted["evidenceRoots"]
                 or not isinstance(actual.get("observedRoots"), list)
                 or not set(wanted["evidenceRoots"]) <= set(actual["observedRoots"])):
             raise OwnedFault("invalid_candidate", "Native acquisition substituted its authorized initial evidence")

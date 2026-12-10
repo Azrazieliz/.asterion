@@ -96,11 +96,17 @@ def style_functions(policy):
             T(Q("eq",V("kind"),C("rule-applicability")),rulefit,
                 T(Q("eq",V("kind"),C("material-palette")),Call("style.palette.fit",V("rows")),regression)),"independent-native-style-evidence-required")))
     define("style.controls",["row"],source_binding)
-    fitted=L([("prepared",Call("style.source.prepare",V("rows"))),
-        ("value",Call("style.compute",V("prepared")))],Call("fit.envelope",V("prepared"),
+    fitted=L([("value",Call("style.compute",V("prepared")))],Call("fit.envelope",V("prepared"),
             G(At(V("prepared"),C(0)),"/kind"),V("value"),List(R(scope=C("native Style reconstruction"),
                 status=C("independent-artistic-acceptance-required"),preservedSourceUncertainty=Map(V("prepared"),G(V("item"),"/uncertainty",[]))))))
-    define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":fitted})],
+    # Only pure source admission and pure numerical fitting are recoverable
+    # attempts. Native source measurement executes outside both; its real
+    # resource and authority failures must propagate without reinterpretation.
+    define("fit.system",["system","rows"],L([
+        ("bound",{"op":"attempt","value":Call("style.source.bind",V("rows"))}),
+        ("result",T(G(V("bound"),"/accepted"),
+            L([("prepared",Call("style.source.measure",G(V("bound"),"/value")))],{"op":"attempt","value":fitted}),
+            V("bound")))],
         T(G(V("result"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=G(V("result"),"/value")),
             R(system=V("system"),state=C("unresolved"),uncertainty=Merge(Call("fit.missing",V("system"),C("Native Style fitting lacks independent support or converged admissible parameters")),
                 R(predicate=G(V("result"),"/error")))))))

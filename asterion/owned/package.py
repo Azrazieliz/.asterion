@@ -77,8 +77,16 @@ def native_dispatch_body(program_id, *, max_input_bytes, kernel="tensor.program"
     # seven-byte program. The input is already a canonical native CBOR value.
     prefix = b"\xa3" + cbor_text("inputs")
     suffix = cbor_text("kernel") + cbor_text(kernel) + cbor_text("program") + cbor_text(program_id)
-    suffix_offset = len(prefix) + max_input_bytes
-    pages = math.ceil((suffix_offset + len(suffix)) / 65536)
+    # The maximum signed input extent remains the admitted upper bound.
+    # Do not commit the entire worst-case linear memory when the caller
+    # supplies a small native handle, especially in nested native calls.
+    # Keep only the static envelope in the initial page(s), and grow to
+    # the actual request length under the existing host memory limiter.
+    static_bytes = len(prefix) + len(suffix)
+    if static_bytes + max_input_bytes >= 2**31:
+        raise OwnedFault("invalid_budget", "Portable envelope and input exceed the signed address extent")
+    initial_pages = (static_bytes + 65535) // 65536
+    pages = (static_bytes + max_input_bytes + 65535) // 65536
     def section(number, payload):
         return bytes([number]) + _unsigned(len(payload)) + payload
     def type_(parameters, results):
@@ -96,8 +104,17 @@ def native_dispatch_body(program_id, *, max_input_bytes, kernel="tensor.program"
     code = bytearray(b"\x01\x02\x7f")  # two i32 locals after the input-handle-vector parameter
     code += const32(1) + call(0) + const64(max_input_bytes) + b"\x56\x04\x40" + const32(-1) + b"\x0f\x0b"
     code += const32(1) + call(0) + b"\xa7" + set_(1)
+    # requiredPages = ceil((actual input + static envelope)/65536).
+    # All additions fit unsigned i32 under the checked signed extent.
+    code += get(1) + const32(static_bytes + 65535) + b"\x6a" + const32(16) + b"\x76" + set_(2)
+    # Grow only if needed. A denied grow returns the invalid native handle,
+    # never executes a truncated request and never passes the host limit.
+    code += get(2) + b"\x3f\x00\x4b\x04\x40"
+    code += get(2) + b"\x3f\x00\x6b\x40\x00" + const32(-1) + b"\x46\x04\x40" + const32(-1) + b"\x0f\x0b\x0b"
+    # Move the exact signed kernel/program suffix before reading input over
+    # its original position. memory.copy has overlapping move semantics.
+    code += const32(len(prefix)) + get(1) + b"\x6a" + const32(len(prefix)) + const32(len(suffix)) + b"\xfc\x0a\x00\x00"
     code += const32(1) + const64(0) + const32(len(prefix)) + get(1) + call(1) + b"\x1a"
-    code += const32(len(prefix)) + get(1) + b"\x6a" + const32(suffix_offset) + const32(len(suffix)) + b"\xfc\x0a\x00\x00"
     code += get(1) + const32(len(prefix) + len(suffix)) + b"\x6a\xad" + call(2) + set_(2)
     code += get(2) + const64(0) + const32(0) + get(1) + const32(len(prefix) + len(suffix)) + b"\x6a" + call(3) + b"\x1a"
     code += const32(2) + get(2) + call(4) + b"\x0b"
@@ -105,11 +122,11 @@ def native_dispatch_body(program_id, *, max_input_bytes, kernel="tensor.program"
     module += section(1, _unsigned(len(types)) + b"".join(types))
     module += section(2, import_data)
     module += section(3, b"\x01\x04")
-    module += section(5, b"\x01\x01" + _unsigned(pages) + _unsigned(pages))
+    module += section(5, b"\x01\x01" + _unsigned(initial_pages) + _unsigned(pages))
     module += section(7, b"\x02" + _name("memory") + b"\x02\x00" + _name("run") + b"\x00\x05")
     module += section(10, b"\x01" + _unsigned(len(code)) + code)
     module += section(11, b"\x02\x00" + const32(0) + b"\x0b" + _unsigned(len(prefix)) + prefix
-                      + b"\x00" + const32(suffix_offset) + b"\x0b" + _unsigned(len(suffix)) + suffix)
+                      + b"\x00" + const32(len(prefix)) + b"\x0b" + _unsigned(len(suffix)) + suffix)
     return bytes(module)
 
 
@@ -412,8 +429,16 @@ class OwnedNeutralMaterializer:
                 descriptor = {**descriptor, "mechanism_identity": identity}
                 program = compile_production(item.derivative, self.namespace, descriptor, operations)
                 operations[descriptor["operation"]] = mechanism(program, "native.program", descriptor["contract"], descriptor["max_input_bytes"], identity=identity)
+                dependencies=[]
+                if descriptor.get("kind")=="native-character-reconstruction":
+                    for scopes in descriptor.get("character_metric",{}).values():
+                        for row in scopes.values():
+                            if row["operation"] not in native["operations"].values():
+                                raise OwnedFault("incomplete_candidate","Creator metric acquisition operation lacks its exact owned program")
+                            dependencies.append({"table":"mechanisms","id":row["operation"]})
+                    records["mechanisms"][identity]["payload"]["dependencies"]=[root["id"] for root in dependencies]
                 operation_exports[descriptor["operation"]] = {"object": operations[descriptor["operation"]], "contract": descriptor["contract"],
-                    "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]}]}
+                    "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]},*dependencies]}
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["mode"] = descriptor.get("mode", "creative")
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["inputDefaults"] = descriptor.get("input_defaults", {})
                 if descriptor.get("continuation_protocol") is not None:

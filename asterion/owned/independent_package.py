@@ -818,7 +818,7 @@ class IndependentPackageReader:
         roots.update(pin[2] for pin in info["dependencies"] if pin[3] in (0, 2) or pin[3] == 1 and replay or pin[3] == 3 and optional)
         return roots
 
-    def closure(self, *, roots=None, include_replay=False, include_optional=False):
+    def closure(self, *, roots=None, include_replay=False, include_optional=False, include_manifest_profiles=False):
         if self.closed or self.selected is None:
             fail("closed_source", "Independent package reader is closed")
         if roots is not None and not isinstance(roots, (list, tuple)):
@@ -834,9 +834,22 @@ class IndependentPackageReader:
             frontier.reserve(len(selected_roots) * 384)
             pending = [(value, None, 0) for value in reversed(selected_roots)]
             seen, total, fingerprint = {}, 0, sha256(b"ASTERION/independent-closure/v1\0")
-            pins, identities = {}, {}
+            pins, identities, profiles = {}, {}, {}
 
             def observe(manifest_digest, info):
+                if include_manifest_profiles:
+                    if manifest_digest is None:
+                        # A selected retained logical revision can share the
+                        # latest physical footer. Hash the pinned payload,
+                        # never borrow that footer's newer manifest identity.
+                        self.budget.charge(work=len(self.selected.payload.data))
+                        actual = chunk_hash(1,self.selected.payload.data)
+                    else:
+                        actual = manifest_digest
+                    if actual not in profiles:
+                        metadata.reserve(768)
+                        profiles[actual] = {"manifest":actual.hex(),"namespace":str(uuid.UUID(bytes=info["namespace"])),
+                            "revision":info["revision"].hex(),"profile":info["profile"]}
                 if manifest_digest is not None:
                     identity = (info["namespace"], info["revision"])
                     if manifest_digest in pins and pins[manifest_digest] != identity:
@@ -886,6 +899,11 @@ class IndependentPackageReader:
             result = {"complete": True, "chunks": len(seen), "rawBytes": total, "closureDigest": fingerprint.hexdigest(),
                       "roots": [value.hex() for value in selected_roots], "includeReplay": include_replay, "includeOptional": include_optional,
                       "readBytes": self.read_bytes, "scope": "all and only reachable declared byte dependencies", "pinsChecked": len(pins)}
+            if include_manifest_profiles:
+                with Allocation(self.budget) as order:
+                    order.reserve(4096+128*len(profiles))
+                    self.budget.charge(work=len(profiles)*max(1,len(profiles).bit_length()))
+                    result["reachableManifestProfiles"] = [profiles[key] for key in sorted(profiles)]
             return result
 
     def _dependencies(self, payload, replay, optional, retained, *, manifest_digest=None, observe=None):
@@ -1016,11 +1034,13 @@ class IndependentPackageReader:
                 for role, root in info["roots"].items()}
 
     @contextmanager
-    def semantic_record(self, table, identity):
+    def semantic_record(self, table, identity, *, with_payload_digest=False):
         """Read one actual typed record through its authenticated AVL path.
 
         The returned CBOR ``Node`` remains borrowed until this context closes.
-        No JSON projection, native runtime or domain mechanism is involved.
+        With a payload digest request, a present record yields its borrowed
+        node and the actual canonical CBOR payload SHA-256. No JSON projection,
+        native runtime or domain mechanism is involved.
         Each visited node and its immediate child summaries are read from their
         real hashed chunks; ordering, height, count and namespace are checked.
         This is a selective path observation. A claim about the consistency of
@@ -1094,7 +1114,12 @@ class IndependentPackageReader:
                         with CborDocument(payload.data, self.budget, self.limits, borrowed=True) as document:
                             if semantic(document.root.field("id")) != key or expect(document.root.field("kind"), "text") != expected_name:
                                 fail("invalid_merkle", "Selective semantic record identity or four-kind declaration differs")
-                            yield document.root
+                            if with_payload_digest:
+                                body = document.span(document.root.field("payload"))
+                                self.budget.charge(work=len(body)+64)
+                                yield document.root, sha256(body).hexdigest()
+                            else:
+                                yield document.root
                     return
                 if key < node["key"]:
                     current, upper = node["left"], node["key"]

@@ -24,6 +24,23 @@ pub(super) struct Textures<'a>{
     resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,scene_work:&'a Cell<u64>,
 }
 impl<'a> Textures<'a>{
+    pub(super) fn portable_texture_parameters(value:&Value)->Result<(Value,Value)>{
+        use gltf::texture::{MagFilter,MinFilter,WrappingMode};
+        let native=Self::parameters(0,value)?;
+        let wrapping=|mode|match mode{WrappingMode::Repeat=>10497,WrappingMode::ClampToEdge=>33071,WrappingMode::MirroredRepeat=>33648};
+        let min=match native.min{MinFilter::Nearest=>9728,MinFilter::Linear=>9729,MinFilter::NearestMipmapNearest=>9984,
+            MinFilter::LinearMipmapNearest=>9985,MinFilter::NearestMipmapLinear=>9986,MinFilter::LinearMipmapLinear=>9987};
+        let mag=match native.mag{MagFilter::Nearest=>9728,MagFilter::Linear=>9729};
+        let sampler=json!({"minFilter":min,"magFilter":mag,"wrapS":wrapping(native.wrap_s),"wrapT":wrapping(native.wrap_t)});
+        let mut info=json!({"texCoord":native.texcoord});
+        let scale=value.get("scale").filter(|v|v.is_array()).cloned();
+        if value.get("offset").is_some()||value.get("rotation").is_some()||scale.is_some(){
+            info["extensions"]=json!({"KHR_texture_transform":{"offset":value.get("offset").cloned().unwrap_or(json!([0.,0.])),
+                "scale":scale.unwrap_or(json!([1.,1.])),"rotation":optional_number(value,"rotation",0.)?}});
+        }
+        Ok((info,sampler))
+    }
+
     pub fn new(resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,scene_work:&'a Cell<u64>)->Self{
         Self{images:Vec::new(),bytes:0,sources:Vec::new(),work:0,pixels:0,cache:BTreeMap::new(),resolve,budget,scene_work}
     }
@@ -61,6 +78,29 @@ impl<'a> Textures<'a>{
             check(c)?;self.charge((pixels as u64).checked_mul(256).ok_or("E_LIMIT: texture decode work")?)?;
             let image=reader.decode()?.into_rgba8();check(c)?;if image.dimensions()!=(w,h){return Err("E_INTEGRITY: native texture decoded extent".into());}
             (w,h,image.into_raw(),json!({"resource":resource,"sourceImage":source["index"],"sha256":verified,"width":w,"height":h}))
+        }else if let Some(shape)=source["shape"].as_array().filter(|v|v.len()==3){
+            let height=u32::try_from(shape[0].as_u64().ok_or("E_SHAPE: native material texture height")?)?;
+            let width=u32::try_from(shape[1].as_u64().ok_or("E_SHAPE: native material texture width")?)?;
+            let channels=usize::try_from(shape[2].as_u64().filter(|n|matches!(*n,1|3|4)).ok_or("E_SHAPE: native material texture channels")?)?;
+            let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=self.budget.texture_pixels.saturating_sub(self.pixels))
+                .ok_or("E_LIMIT: native material texture pixels")?;
+            let extent=count.checked_mul(channels).ok_or("E_LIMIT: native material texture extent")?;
+            let input=source["values"].as_array().filter(|v|v.len()==extent).ok_or("E_SHAPE: complete HWC texture samples")?;
+            if count.checked_mul(8).is_none_or(|n|n>allowance){return Err("E_LIMIT: native HWC texture allocation".into());}
+            let mut rgba=Vec::with_capacity(count*4);
+            for (i,pixel) in input.chunks_exact(channels).enumerate(){
+                if i%4096==0{check(c)?;}
+                let mut color=[255u8;4];
+                for (j,value) in pixel.iter().enumerate(){
+                    let sample=value.as_f64().filter(|n|n.is_finite()&&(0. ..=255.).contains(n)&&n.fract()==0.)
+                        .ok_or("E_TYPE: exact native HWC texture byte channel")? as u8;
+                    color[j]=sample;
+                }
+                if channels==1{color[1]=color[0];color[2]=color[0];}
+                rgba.extend_from_slice(&color);
+            }
+            self.charge((count as u64).checked_mul(64).ok_or("E_LIMIT: native HWC texture work")?)?;
+            (width,height,rgba,json!({"nativePixels":key,"width":width,"height":height}))
         }else{
             let rows=source.get("rgba").unwrap_or(source).as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: native texture RGBA rows")?;
             let height=u32::try_from(rows.len())?;let width=u32::try_from(rows[0].as_array().ok_or("E_SHAPE: native texture row")?.len())?;
@@ -136,25 +176,83 @@ impl<'a> Textures<'a>{
         if original.get("extensions").is_some_and(|v|!v.is_object())||original.get("pbrMetallicRoughness").is_some_and(|v|!v.is_object()){return Err("E_TYPE: original material property object".into());}
         if let Some(index)=optional_unsigned(&value["source"],"material")?{if root["sourceGltf"]["document"]["materials"].get(usize::try_from(index)?)!=Some(original){return Err("E_INTEGRITY: retained material differs from its owned original document".into());}}
         for extension in original["extensions"].as_object().into_iter().flat_map(|v|v.keys()){
-            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
+            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|CLEARCOAT){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
             if !original["extensions"][extension].is_object(){return Err("E_TYPE: original material extension object".into());}}
-        let pbr=&original["pbrMetallicRoughness"];let normalized=json!({"baseColor":pbr.get("baseColorFactor").cloned().unwrap_or(json!([1,1,1,1])),
-            "metallic":pbr.get("metallicFactor").cloned().unwrap_or(json!(1)),"roughness":pbr.get("roughnessFactor").cloned().unwrap_or(json!(1)),
+        let pbr=&original["pbrMetallicRoughness"];let mut normalized=json!({
+            "baseColor":value.get("base_color").or_else(||pbr.get("baseColorFactor")).cloned().unwrap_or(json!([1,1,1,1])),
+            "metallic":value.get("metallic").or_else(||pbr.get("metallicFactor")).cloned().unwrap_or(json!(1)),
+            "roughness":value.get("roughness").or_else(||pbr.get("roughnessFactor")).cloned().unwrap_or(json!(1)),
             "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
+        if let Some(ior)=value.get("ior").or_else(||original.pointer("/extensions/KHR_materials_ior/ior")){
+            normalized["ior"]=ior.clone();
+        }
+        for key in ["nativeRayTransmission","nativeDiffuseReflectance","nativeMirrorReflectance","nativeRoughConductorReflectance","nativeVolumeAbsorption"]{
+            if let Some(law)=value.get(key){normalized[key]=law.clone();}
+        }
         let mut material=self.material(&normalized,geometry_bytes,c)?;
         let strength=optional_number(&original["extensions"]["KHR_materials_emissive_strength"],"emissiveStrength",1.)?;
         if !strength.is_finite()||strength<0.{return Err("E_RANGE: original emissive strength".into());}
         for channel in &mut material.emissive{let scaled=f64::from(*channel)*strength;if scaled>f32::MAX as f64{return Err("E_RANGE: material radiance representation".into());}*channel=scaled as f32;}
-        material.base_texture=pbr.get("baseColorTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
+        material.base_texture=if let Some(texture)=value.get("texture_rgba"){
+            Some(self.texture(texture,geometry_bytes,c)?)
+        }else{pbr.get("baseColorTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?};
         material.metal_texture=pbr.get("metallicRoughnessTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
         material.emissive_texture=original.get("emissiveTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
         material.normal_texture=original.get("normalTexture").map(|v|->Result<_>{let scale=optional_number(v,"scale",1.)?;
             if scale.abs()>f32::MAX as f64{return Err("E_RANGE: glTF normal strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,scale as f32))}).transpose()?;
         material.occlusion_texture=original.get("occlusionTexture").map(|v|->Result<_>{let strength=optional_number(v,"strength",1.)?;
             if !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_RANGE: glTF occlusion strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,strength as f32))}).transpose()?;
+        if let Some(specular)=original["extensions"].get("KHR_materials_specular"){
+            if value["extensions"].get("KHR_materials_specular").is_some(){
+                return Err("E_CONFLICT: native specular is not a second authority over an exact original material".into());
+            }
+            Self::check_specular_authority(&material)?;
+            material.specular=Some(Self::resolve_specular(specular,|v|self.gltf_texture(root,v,geometry_bytes,c))?);
+        }else if value["extensions"].get("KHR_materials_specular").is_some(){
+            return Err("E_CONFLICT: material with retained original cannot acquire an unpinned optical override".into());
+        }
+        if let Some(coat)=original["extensions"].get(CLEARCOAT){
+            if value["extensions"].get(CLEARCOAT).is_some(){return Err("E_CONFLICT: clearcoat keeps the exact original material authority".into());}
+            Self::check_clearcoat_authority(&material)?;
+            material.clearcoat=Some(Clearcoat::read(coat,|v|self.gltf_texture(root,v,geometry_bytes,c))?);
+        }else if value["extensions"].get(CLEARCOAT).is_some(){
+            return Err("E_CONFLICT: clearcoat on a retained original must be a scoped original operation".into());
+        }
         Ok(material)
+    }
+    fn check_clearcoat_authority(material:&Material)->Result<()>{
+        if material.unlit||material.ray_transmission.is_some(){return Err("E_CONFLICT: clearcoat needs an actual compatible lit surface".into());}
+        Self::check_specular_authority(material)
+    }
+    fn check_specular_authority(material:&Material)->Result<()>{
+        if material.diffuse_reflectance.is_some()||material.mirror_reflectance.is_some()||
+            material.rough_conductor.is_some()||material.volume_absorption.is_some()||material.dielectric_slab.is_some(){
+            return Err("E_CONFLICT: ordinary standard specular cannot own a separate native scattering law".into());
+        }
+        Ok(())
+    }
+    fn resolve_specular(value:&Value,mut texture:impl FnMut(&Value)->Result<Texture>)->Result<Specular>{
+        if !value.is_object(){return Err("E_TYPE: actual standard specular material extension".into());}
+        let strength=optional_number(value,"specularFactor",1.)?;
+        if !(0.0..=1.0).contains(&strength){return Err("E_RANGE: authored specular weight".into());}
+        let color=value.get("specularColorFactor").map(super::vector3).transpose()?.unwrap_or([1.;3]);
+        let strength_map=value.get("specularTexture").map(&mut texture).transpose()?;
+        let color_map=value.get("specularColorTexture").map(texture).transpose()?;
+        Specular::checked(strength as f32,color,strength_map,color_map)
+    }
+    fn ray_transmission(value:&Value)->Result<Option<V3>>{
+        let Some(port)=value.get("nativeRayTransmission")else{return Ok(None);};
+        if port["schema"]!="asterion.native-rgb-surface-light-transmission/1"
+            ||port.as_object().is_none_or(|v|v.len()!=2){
+            return Err("E_SCOPE: actual typed RGB light transmission law".into());
+        }
+        let result=super::vector3(&port["linearRGB"])?;
+        if result.iter().any(|v|!(0. ..=1.).contains(v)){
+            return Err("E_RANGE: native RGB per-interface light transmission".into());
+        }
+        Ok(Some(result))
     }
     pub fn material(&mut self,value:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<Material>{
         let base=value.get("baseColor").or_else(||value.get("base_color")).map(|v|serde_json::from_value::<[f32;4]>(v.clone())).transpose()?.unwrap_or([1.;4]);
@@ -170,7 +268,114 @@ impl<'a> Textures<'a>{
         let mask=if value["alphaMode"]=="MASK"{let cutoff=optional_number(value,"alphaCutoff",0.5)?;if cutoff<0.||cutoff>f32::MAX as f64{return Err("E_RANGE: native alpha cutoff".into());}Some(cutoff as f32)}else{None};
         let mode=value.get("alphaMode").map(|v|v.as_str().ok_or("E_TYPE: native alpha mode")).transpose()?;
         let blend=match mode{None=>base[3]<1.,Some("OPAQUE"|"MASK")=>false,Some("BLEND")=>true,_=>return Err("E_TYPE: native alpha mode".into())};
-        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
-            mask,unlit:optional_boolean(value,"unlit",false)?,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture})
+        let ray_transmission=Self::ray_transmission(value)?;
+        let unlit=optional_boolean(value,"unlit",false)?;
+        let diffuse_reflectance=value.get("nativeDiffuseReflectance").map(|law|->Result<super::lambertian::Law>{
+            let valid=super::lambertian::Law::read(law)?;
+            if unlit||blend||mask.is_some()||ray_transmission.is_some()||valid.is_chart()&&(base_texture.is_some()
+                ||normal_texture.is_some()||metal_texture.is_some()||occlusion_texture.is_some()){
+                return Err("E_SCOPE: native Lambertian boundary must have a single passive opaque reflectance authority".into());
+            }
+            Ok(valid)
+        }).transpose()?;
+        let mirror_reflectance=value.get("nativeMirrorReflectance").map(|law|->Result<V3>{
+            if law["schema"]!="asterion.native-ideal-mirror-reflectance/1"||law.as_object().is_none_or(|v|v.len()!=2){
+                return Err("E_SCOPE: actual authored ideal native mirror interface".into());
+            }
+            let rgb=super::vector3(&law["linearRGB"])?;
+            if rgb.iter().any(|v|!(0. ..=1.).contains(v))||unlit||blend||mask.is_some()||ray_transmission.is_some()
+                ||diffuse_reflectance.is_some()||base_texture.is_some()||occlusion_texture.is_some()
+                ||normal_texture.is_some()||metal_texture.is_some(){
+                return Err("E_SCOPE: ideal native mirror needs a passive opaque geometric interface without competing reflection laws".into());
+            }
+            Ok(rgb)
+        }).transpose()?;
+        let rough_conductor=value.get("nativeRoughConductorReflectance").map(|law|->Result<V3>{
+            if law["schema"]!="asterion.native-ggx-conductor-reflectance/1"||law.as_object().is_none_or(|v|
+                v.keys().any(|key|!matches!(key.as_str(),"schema"|"linearNormalFresnelRGB"|"anisotropy"))){
+                return Err("E_SCOPE: actual authored native rough conductor interface".into());
+            }
+            let f0=super::vector3(&law["linearNormalFresnelRGB"])?;
+            if f0.iter().any(|v|!(0. ..=1.).contains(v))||unlit||blend||mask.is_some()||ray_transmission.is_some()
+                ||diffuse_reflectance.is_some()||mirror_reflectance.is_some()||base_texture.is_some()
+                ||normal_texture.is_some()||metal_texture.is_some()||occlusion_texture.is_some(){
+                return Err("E_SCOPE: native GGX conductor needs its own passive opaque geometric interface".into());
+            }
+            if scalar("roughness",1.)?<=0.{return Err("E_SCOPE: a delta interface requires the separate ideal-mirror law".into());}
+            Ok(f0)
+        }).transpose()?;
+        let rough_axes=value["nativeRoughConductorReflectance"].get("anisotropy").map(|port|->Result<super::RoughAxes>{
+            if port["schema"]!="asterion.native-world-tangent-ggx-axes/1"||port.as_object().is_none_or(|row|row.len()!=3){
+                return Err("E_SCOPE: actual native anisotropy axis and GGX widths".into());
+            }
+            let world=super::vector3(&port["worldTangentReference"])?;
+            let alpha=serde_json::from_value::<[f32;2]>(port["alpha"].clone())?;
+            if world.iter().all(|v|*v==0.)||alpha.iter().any(|v|!v.is_finite()||*v<=0.||*v>1.){
+                return Err("E_SCOPE: finite nonzero source direction and positive passive GGX widths".into());
+            }
+            Ok(super::RoughAxes{world,alpha})
+        }).transpose()?;
+        let volume_absorption=value.get("nativeVolumeAbsorption").map(|law|->Result<super::volume_absorption::Law>{
+            use super::volume_absorption::Law;
+            let rgb=super::vector3(&law["inverseMetresLinearRGB"])?;
+            let absorption=match law["schema"].as_str(){
+                Some("asterion.native-homogeneous-absorption-coefficient/1") if law.as_object().is_some_and(|v|v.len()==2)=>{
+                    if rgb==[0.;3]||rgb.iter().any(|v|*v<0.){
+                        return Err("E_SCOPE: nonzero passive homogeneous absorption".into());
+                    }
+                    Law::Homogeneous(rgb)
+                },
+                Some("asterion.native-homogeneous-participating-medium/1") if law.as_object().is_some_and(|v|v.len()==4)=>{
+                    let scattering=super::vector3(&law["scatteringInverseMetresLinearRGB"])?;
+                    let anisotropy=law["phaseAnisotropy"].as_f64().filter(|v|*v> -1.&&*v<1.)
+                        .ok_or("E_RANGE: normalized signed Henyey-Greenstein phase anisotropy")? as f32;
+                    if scattering==[0.;3]||scattering.iter().chain(&rgb).any(|v|*v<0.)||anisotropy.abs()>=1.{
+                        return Err("E_SCOPE: actual finite passive absorption and nonzero scattering coefficients".into());
+                    }
+                    Law::Participating{absorption:rgb,scattering,anisotropy}
+                },
+                Some("asterion.native-world-affine-absorption-coefficient/1") if law.as_object().is_some_and(|v|v.len()==4)=>{
+                    let origin=super::vector3(&law["originWorldMetres"])?;
+                    let rows=law["gradientInverseSquareMetresLinearRGB"].as_array().filter(|v|v.len()==3)
+                        .ok_or("E_SCOPE: actual three-channel world absorption gradient")?;
+                    let gradients=[super::vector3(&rows[0])?,super::vector3(&rows[1])?,super::vector3(&rows[2])?];
+                    Law::Affine{base:rgb,origin,gradients}
+                },
+                _=>return Err("E_SCOPE: actual typed homogeneous, affine or participating native optical material".into()),
+            };
+            if base[3]!=0.||!blend||unlit||emissive!=[0.;3]
+                ||ray_transmission.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||diffuse_reflectance.is_some()
+                ||base_texture.is_some()||normal_texture.is_some()||metal_texture.is_some()||occlusion_texture.is_some()||emissive_texture.is_some()
+                ||mask.is_some(){
+                return Err("E_SCOPE: volume absorption needs a passive clear geometric boundary with no competing surface laws".into());
+            }
+            Ok(absorption)
+        }).transpose()?;
+        let dielectric_slab=value.get("nativeDielectricSlabTransmission").map(|law|->Result<_>{
+            if base[3]!=0.||!blend||unlit||emissive!=[0.;3]||mask.is_some()||ray_transmission.is_some()||
+                diffuse_reflectance.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||volume_absorption.is_some()||
+                base_texture.is_some()||metal_texture.is_some()||normal_texture.is_some()||occlusion_texture.is_some()||emissive_texture.is_some(){
+                return Err("E_SCOPE: the parallel dielectric sheet must own the single passive transmitted law and no competing surface shader".into());
+            }
+            super::dielectric_slab::Law::read(law)
+        }).transpose()?;
+        let explicit_ior=value.get("ior");
+        if explicit_ior.is_some()&&(diffuse_reflectance.is_some()||mirror_reflectance.is_some()||rough_conductor.is_some()||volume_absorption.is_some()||dielectric_slab.is_some()){
+            return Err("E_CONFLICT: explicit ordinary dielectric Fresnel cannot own a separate native scattering law".into());
+        }
+        let ior=explicit_ior.map(super::ordinary_ior).transpose()?.unwrap_or(1.5);
+        let dielectric_f0=super::dielectric_fresnel(ior)?;
+        let mut material=Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,dielectric_ior:ior,dielectric_f0,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
+            mask,unlit,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,specular:None,clearcoat:None,
+            ray_transmission,dielectric_slab,diffuse_reflectance,mirror_reflectance,rough_conductor,rough_axes,volume_absorption,volume_density:1.};
+        if let Some(specular)=value["extensions"].get("KHR_materials_specular"){
+            Self::check_specular_authority(&material)?;
+            material.specular=Some(Self::resolve_specular(specular,|v|self.texture(v,geometry_bytes,c))?);
+        }
+        if let Some(coat)=value["extensions"].get(CLEARCOAT){
+            Self::check_clearcoat_authority(&material)?;
+            material.clearcoat=Some(Clearcoat::read(coat,|v|self.texture(v,geometry_bytes,c))?);
+        }
+        Ok(material)
     }
 }

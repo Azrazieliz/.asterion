@@ -11,8 +11,9 @@ from copy import deepcopy
 import math
 from .contracts import OwnedFault
 from .resolver import object_schema
-from .resolver_native import const,var,record,get,bind,call,compare,branch,map_,filter_,concat,merge,function
+from .resolver_native import const,var,record,get,at,bind,call,compare,branch,map_,filter_,concat,merge,function
 from .construction_native import flat
+from .production_native import length
 
 
 def surface_policy(value):
@@ -47,12 +48,27 @@ def surface_schema(base,policy,limits):
     array=lambda item,n,minimum=0:{"type":"array","items":item,"minItems":minimum,"maxItems":n}
     optional_count={"oneOf":[{"type":"null"},integer]}
     feature=object_schema({"vertices":array(vertex,2,2),"kind":{"enum":["seam","joint-loop","label-boundary","hard-edge","attachment"]}})
+    feature["properties"]["allowExactEdgeSubdivision"]={"type":"boolean"}
     component=object_schema({"component":label,"faceLabels":array(label,limits["faces"],1),
         "protectedVertices":array(vertex,limits["vertices"]),"featureEdges":array(feature,p["maximumConstraintEdges"]),
         "targetEdgeLength":{"type":"number","exclusiveMinimum":0,"maxDigits":24},"connectedComponents":{**integer,"minimum":1},
         "boundaryLoops":optional_count,"genusSum":optional_count,"uvMode":{"enum":["recover","preserve"]}})
+    component["properties"]["solidBoundary"]={"const":"alternating-material-nesting"}
     result=deepcopy(base)
     result["properties"]["surfaceConstruction"]=object_schema({"components":array(component,limits["components"],1)})
+    scalar={"type":"number","maxDigits":24}
+    radial=object_schema({"outerComponent":label,"innerComponent":label,"axisOriginMetres":array(scalar,3,3),
+        "axisDirection":array(scalar,3,3),"minimumRadialClearanceMetres":{**scalar,"exclusiveMinimum":0}})
+    loop=object_schema({"firstFaceLabel":label,"secondFaceLabel":label})
+    positive_scalar={**scalar,"exclusiveMinimum":0}
+    radial["properties"]["axisFromSeamRings"]=object_schema({
+        "rings":array(loop,3,3),"maximumRingResidualMetres":positive_scalar,
+        "minimumCentreSeparationMetres":positive_scalar,"maximumAxisNormalSine":{**positive_scalar,"exclusiveMaximum":1}})
+    radial["properties"]["bindHinge"]=object_schema({"joint":label,"localAxis":{"enum":["x","y","z"]},
+        "maximumPivotShiftMetres":positive_scalar})
+    radial["properties"]["bindHinge"]["properties"].update(
+        maximumReopenedPivotDistanceMetres=positive_scalar,maximumReopenedAxisSine={**positive_scalar,"exclusiveMaximum":1})
+    result["properties"]["surfaceConstruction"]["properties"]["radialInterfaces"]=array(radial,p["maximumPairChecks"])
     result["required"]=sorted([*result["required"],"surfaceConstruction"])
     return result
 
@@ -65,9 +81,16 @@ def surface_functions():
     New UV vertices remain explicitly linked to their actual geometry IDs.
     """
     protected=concat(get(var("fit"),"/observations",[]),get(var("fit"),"/protected",[]),flat(get(var("fit"),"/seams",[])))
+    authored=filter_(get(var("asset"),"/surfaceConstruction/components",[]),"authored",
+        compare("eq",get(var("authored"),"/component"),get(var("component"),"/component")))
+    original_mode=branch(compare("eq",length(authored),const(1)),
+        get(at(authored,const(0)),"/solidBoundary",None),const(None))
+    protection=record(protectedVertices={"op":"unique","value":concat(get(var("component"),"/protectedVertices"),
+        map_(filter_(var("protected"),"point",compare("eq",get(var("point"),"/component"),get(var("component"),"/component"))),
+            "point",get(var("point"),"/vertex")))})
+    current=bind([("solid",original_mode)],merge(var("component"),protection,
+        branch(compare("ne",var("solid"),const(None)),record(solidBoundary=var("solid")),record())))
     return {"surface.requirements":function(["asset","override","fit"],bind([
         ("requirements",branch(compare("eq",var("override"),const(None)),get(var("asset"),"/surfaceConstruction"),var("override"))),
         ("protected",protected),
-    ],merge(var("requirements"),record(components=map_(get(var("requirements"),"/components"),"component",
-        merge(var("component"),record(protectedVertices={"op":"unique","value":concat(get(var("component"),"/protectedVertices"),
-            map_(filter_(var("protected"),"point",compare("eq",get(var("point"),"/component"),get(var("component"),"/component"))),"point",get(var("point"),"/vertex")))})))))))}
+    ],merge(var("requirements"),record(components=map_(get(var("requirements"),"/components"),"component",current)))))}

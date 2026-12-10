@@ -14,17 +14,26 @@ from .owned.production_native import resource_functions, scoped_request, bounded
 
 def style_source_functions(namespace, plan, operations):
     policy = plan["reconstruction_policy"]
+    # These are capability-local grants. A signed native measurement
+    # needs no image decoder, a direct image needs no GLB decoder, and
+    # a geometric role measurement need not allocate a raster. Missing
+    # grants never authorize their associated original-source operations.
+    bounds = {}
     for field in ("maximumNativeSourceBytes", "maximumColorSamples", "maximumRoleFeatures", "maximumRoleRelations", "maximumStrokePoints"):
-        if type(policy.get(field)) is not int or policy[field] <= 0:
+        if field in policy and (type(policy[field]) is not int or policy[field] <= 0):
             fail("unbounded_style_source", "Native paired-source extraction requires its actual source and role bounds", field=field)
-    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
-    if not {"image_decode", "geometry_decode"} <= set(entries):
-        fail("unavailable_style_source_decoder", "Paired Style extraction requires actual original image and geometry decoders")
+        bounds[field] = policy.get(field, 0)
+    requested = plan.get("entries", {})
+    if not isinstance(requested, dict) or any(operation not in operations for operation in requested.values()):
+        fail("unavailable_style_source_decoder", "An enrolled Style source operation must resolve to an actual owned entry")
+    entries = {name: operations[operation] for name, operation in requested.items()}
     f = resource_functions()
     def define(name, args, body):
         f["style.source." + name] = {"parameters": args, "body": body}
     call = lambda name, *args: Call("style.source." + name, *args)
     def decode(name, raw):
+        if name not in entries:
+            return Require(C(False), C(None), "actual-owned-style-" + name.replace("_", "-") + "-required")
         return G({"op": "native.invoke", "request": R(namespace=C(namespace), revision=C("self"),
             operation=C(entries[name]), inputs=R(bytes=raw))}, "/result")
     pointer = lambda native, path: {"op": "get", "value": native, "path": path}
@@ -46,7 +55,7 @@ def style_source_functions(namespace, plan, operations):
         ("handle", G(G(G(source, "/native"), "/nativeResource"), "/source")),
         ("info", G({"op": "native.query", "request": scoped_request(V("handle"), operation=C("resourceInfo"), id=G(V("handle"), "/object"))}, "/info")),
         ("bounded", Require(Both(Q("eq", G(V("info"), "/sha256"), G(source, "/sha256")),
-            Q("eq", G(V("info"), "/size"), G(source, "/bytes")), Q("le", G(V("info"), "/size"), C(policy["maximumNativeSourceBytes"])),
+            Q("eq", G(V("info"), "/size"), G(source, "/bytes")), Q("le", G(V("info"), "/size"), C(bounds["maximumNativeSourceBytes"])),
             Q("in", G(V("wrapper"), "/sourceWork"), G(source, "/groups"))), C(True), "actual-style-original-byte-bound")),
         ("read", Call("read_resource", V("handle"))),
         ("raw", T(Q("eq", G(V("wrapper"), "/originalMedia/embeddedImage", None), C(None)), G(V("read"), "/bytes"), embedded)),
@@ -70,7 +79,8 @@ def style_source_functions(namespace, plan, operations):
         ("relations", G(V("annotation"), "/relations"))], Require(Both(
         Q("eq", G(V("annotation"), "/schema"), C("asterion.native-style-roles/1")),
         Q("eq", G(V("annotation"), "/source"), R(identity=G(V("wrapper"), "/identity"), revision=G(V("wrapper"), "/revision"))),
-        Q("le", Len(V("features")), C(policy["maximumRoleFeatures"])), Q("le", Len(V("relations")), C(policy["maximumRoleRelations"])),
+        Q("gt", C(bounds["maximumRoleFeatures"]), C(0)), Q("gt", C(bounds["maximumRoleRelations"]), C(0)),
+        Q("le", Len(V("features")), C(bounds["maximumRoleFeatures"])), Q("le", Len(V("relations")), C(bounds["maximumRoleRelations"])),
         Q("eq", Len(Unique(Map(V("features"), G(V("item"), "/id")))), Len(V("features"))), All(V("features"), valid_feature)),
         V("features"), "actual-style-source-role-incidence")))
     peers = Map(Filter(Entries(G(V("relation"), "/ports")), Q("ne", At(V("item"), C(1)), V("feature"))),
@@ -118,7 +128,7 @@ def style_source_functions(namespace, plan, operations):
         ("image", call("image", V("wrapper"))),
         ("coordinates", pointer(G(V("wrapper"), "/native"), G(V("measurements"), "/samples"))),
         ("width", At(G(V("image"), "/pixels/shape"), C(3))), ("height", At(G(V("image"), "/pixels/shape"), C(2)))],
-        Require(Both(Q("gt", Len(V("coordinates")), C(0)), Q("le", Len(V("coordinates")), C(policy["maximumColorSamples"])),
+        Require(Both(Q("gt", Len(V("coordinates")), C(0)), Q("le", Len(V("coordinates")), C(bounds["maximumColorSamples"])),
             Q("in", G(V("image"), "/colorEncoding"), C(["srgb", "linear-srgb"]))),
             L([("sum", Fold(Unique(V("coordinates")), R(total=C([0.0, 0.0, 0.0]), mass=C(0.0)), pixel, "coordinate", "sum"))],
                 Require(Q("gt", G(V("sum"), "/mass"), C(0.0)), Map(G(V("sum"), "/total"), A("div", V("item"), G(V("sum"), "/mass"))),
@@ -212,7 +222,7 @@ def style_source_functions(namespace, plan, operations):
                         A("mul", V("t"), call("width", V("path"), Z("add", V("segment"), C(1))))))),
                 R(distance=V("end"), width=C(None)))))
     define("stroke", ["path", "coordinate"], Require(Both(Q("ge", Len(G(V("path"), "/points")), C(2)),
-        Q("le", Len(G(V("path"), "/points")), C(policy["maximumStrokePoints"])), Q("ge", V("coordinate"), C(0.0)), Q("le", V("coordinate"), C(1.0)),
+        Q("le", Len(G(V("path"), "/points")), C(bounds["maximumStrokePoints"])), Q("ge", V("coordinate"), C(0.0)), Q("le", V("coordinate"), C(1.0)),
         Q("ne", G(V("path"), "/included", True), C(False)), Q("ne", G(V("path"), "/visible", True), C(False))), L([
         ("segments", Z("sub", Len(G(V("path"), "/points")), T(G(V("path"), "/closed", False), C(0), C(1)))),
         ("length", Sum(Map(Range(C(0), V("segments")), call("segment", V("path"), V("item"))))),
@@ -221,11 +231,11 @@ def style_source_functions(namespace, plan, operations):
         Require(Both(Q("gt", V("length"), C(0.0)), Q("ne", G(V("walk"), "/width"), C(None)), Q("ge", G(V("walk"), "/width"), C(0.0))),
             G(V("walk"), "/width"), "actual-nondegenerate-native-stroke-measurement")), "observed-bounded-native-stroke"))
 
-    _extraction(f, call, define, pointer)
+    _extraction(f, call, define, pointer, bounds, entries)
     return f
 
 
-def _extraction(functions, call, define, pointer):
+def _extraction(functions, call, define, pointer, bounds, entries):
     neutral = G(V("pair"), "/neutral/measurements")
     target = G(V("pair"), "/target/measurements")
     coordinate = lambda side, selector: pointer(G(V(side), "/native"), G(selector, "/position"))
@@ -242,7 +252,17 @@ def _extraction(functions, call, define, pointer):
     for kinds, body in reversed([(["morphometry", "hierarchy", "composition"], morphology),
         (["material-palette", "color-response"], colors), (["stroke-width"], stroke), (["rule-applicability"], applicability)]):
         measurements = T(Q("in", G(V("row"), "/kind"), C(kinds)), body, measurements)
-    prepare = L([("binding", G(V("row"), "/pairedNative")),
+    # Resolve source identity, actual role correspondence and attribution in a
+    # pure admission phase. The native resource read/decoder stays outside
+    # that phase: a rejected predicate is recoverable, a failed host authority
+    # check, cancellation or decoder failure is not a fitting counterexample.
+    binding = G(V("row"), "/pairedNative")
+    locators = Both(*[Both(Q("ne", G(binding, "/" + side + "/sourceRoot", None), C(None)),
+        Q("ne", G(binding, "/" + side + "/pointer", None), C(None))) for side in ("neutral", "target", "alignment")],
+        Q("ne", G(binding, "/feature", None), C(None)))
+    image_granted = Both(C("image_decode" in entries and bounds["maximumNativeSourceBytes"] > 0 and bounds["maximumColorSamples"] > 0),
+        T(Q("ne", G(V("target"), "/originalMedia/embeddedImage", None), C(None)), C("geometry_decode" in entries), C(True)))
+    bind = Require(locators, L([("binding", binding),
         ("neutral", call("record", G(V("binding"), "/neutral"))), ("target", call("record", G(V("binding"), "/target"))),
         ("alignment", call("record", G(V("binding"), "/alignment")))],
         Require(Both(Q("eq", G(V("alignment"), "/schema"), C("asterion.style-alignment/1")),
@@ -252,20 +272,26 @@ def _extraction(functions, call, define, pointer):
             Q("eq", G(V("neutral"), "/controlState"), G(V("target"), "/controlState")),
             Q("eq", G(V("target"), "/sourceWork"), G(V("row"), "/sourceWork")),
             Q("eq", G(V("alignment"), "/controlState"), G(V("neutral"), "/controlState")),
-            Q("eq", G(V("neutral"), "/frame"), G(V("target"), "/frame")), Q("eq", G(V("neutral"), "/units"), G(V("target"), "/units"))), L([
-            ("pair", call("pair", V("neutral"), V("target"), G(V("binding"), "/feature"))), ("measurements", measurements)],
-            Merge(V("row"), V("measurements"), R(sigma=G(V("pair"), "/sigma"), role=G(V("pair"), "/neutral/role"),
-                sourceRoots=Unique(Concat(G(V("row"), "/sourceRoots"),
-                    Map(C(["neutral", "target", "alignment"]), G(At(V("binding"), V("item")), "/sourceRoot")),
-                    Filter(List(G(V("neutral"), "/originalMedia/sourceRoot", None), G(V("target"), "/originalMedia/sourceRoot", None)), Q("ne", V("item"), C(None))))),
-                neutralFrame=G(V("neutral"), "/frame"), targetFrame=G(V("target"), "/frame"), neutralUnits=G(V("neutral"), "/units"), targetUnits=G(V("target"), "/units"),
-                controls=R(independent=C(True), evidence=G(V("alignment"), "/evidence"), neutral=G(V("neutral"), "/controlState"),
-                    treated=G(V("target"), "/controlState"), attribution=G(V("alignment"), "/attribution")),
-                extraction=R(kind=C("actual-original-pixels-and-native-role-correspondence"), pair=V("pair"), sourceBindings=V("binding"),
-                    sourceMeasurementsRecomputed=C(True), canonicalWrite=C(False))))), "independent-actual-neutral-treatment-attribution"))
-    # Direct signed/prepared measurement records remain usable. A learned raw
-    # source observation must supply selectors so its proposed numeric targets
-    # cannot masquerade as original measured paint.
+            Q("eq", G(V("neutral"), "/frame"), G(V("target"), "/frame")), Q("eq", G(V("neutral"), "/units"), G(V("target"), "/units")),
+            T(Q("in", G(V("row"), "/kind"), C(["material-palette", "color-response"])), image_granted, C(True)),
+            T(Q("eq", G(V("row"), "/kind"), C("stroke-width")), C(bounds["maximumStrokePoints"] > 0), C(True))),
+            R(paired=C(True), row=V("row"), binding=V("binding"), neutral=V("neutral"), target=V("target"), alignment=V("alignment"),
+                pair=call("pair", V("neutral"), V("target"), G(V("binding"), "/feature"))),
+            "independent-actual-neutral-treatment-attribution")), "actual-complete-style-source-locators")
     direct = Require(Q("in", G(V("row"), "/epistemic"), C(["retained-signed-native-source", "prepared-native-evidence"])),
-        V("row"), "inferred-style-targets-require-actual-source-extraction")
-    define("prepare", ["rows"], Map(V("rows"), T(Q("eq", G(V("row"), "/pairedNative", None), C(None)), direct, prepare), "row"))
+        R(paired=C(False), row=V("row")), "inferred-style-targets-require-actual-source-extraction")
+    define("bind", ["rows"], Map(V("rows"), T(Q("eq", G(V("row"), "/pairedNative", None), C(None)), direct, bind), "row"))
+
+    measured = L([(name, G(V("bound"), "/" + name)) for name in ("row", "binding", "neutral", "target", "alignment", "pair")] +
+        [("measurements", measurements)],
+        Merge(V("row"), V("measurements"), R(sigma=G(V("pair"), "/sigma"), role=G(V("pair"), "/neutral/role"),
+            sourceRoots=Unique(Concat(G(V("row"), "/sourceRoots"),
+                Map(C(["neutral", "target", "alignment"]), G(At(V("binding"), V("item")), "/sourceRoot")),
+                Filter(List(G(V("neutral"), "/originalMedia/sourceRoot", None), G(V("target"), "/originalMedia/sourceRoot", None)), Q("ne", V("item"), C(None))))),
+            neutralFrame=G(V("neutral"), "/frame"), targetFrame=G(V("target"), "/frame"), neutralUnits=G(V("neutral"), "/units"), targetUnits=G(V("target"), "/units"),
+            controls=R(independent=C(True), evidence=G(V("alignment"), "/evidence"), neutral=G(V("neutral"), "/controlState"),
+                treated=G(V("target"), "/controlState"), attribution=G(V("alignment"), "/attribution")),
+            extraction=R(kind=C("actual-original-pixels-and-native-role-correspondence"), pair=V("pair"), sourceBindings=V("binding"),
+                sourceMeasurementsRecomputed=C(True), canonicalWrite=C(False)))))
+    define("measure", ["boundRows"], Map(V("boundRows"), T(G(V("bound"), "/paired"), measured, G(V("bound"), "/row")), "bound"))
+    define("prepare", ["rows"], call("measure", call("bind", V("rows"))))

@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::FromStr,
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 #[path="native_edit.rs"]mod edit;
+#[path="native_save_e03.rs"]mod save_e03;
 #[path="native_task_stage.rs"]mod task_stage;
 #[path="native_mechanism_continuation.rs"]mod mechanism_continuation;
 #[path="native_action_tasks.rs"]mod action_tasks;
@@ -722,7 +723,7 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:voice/performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:taxonomy/revision"|"asterion:taxonomy/observations"|"asterion:taxonomy/candidates"|"asterion:character/observed"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"|"asterion:artwork/planar-drawing-source"|"asterion:spatial/retained-scene"|"asterion:character/spatialSceneSource"|"asterion:character/portableDiffuseView"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
@@ -934,7 +935,7 @@ impl NativeSession {
         let method=operative::field(&q,"method")?.to_owned();
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
             "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
-            "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
+            "viewIsolate"|"viewImage"|"viewPalette"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
         if q.get("consumerRevision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: receiver revision changed".into());}
@@ -1030,7 +1031,8 @@ impl NativeSession {
                 let foreign=self.foreign_request(&q);
                 if !foreign&&q["operation"]=="resourceInfo"{
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
-                    Ok(json!({"info":self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?,"namespace":self.source.namespace(),"revision":self.source.revision()}))
+                    let info=self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?;
+                    Ok(json!({"info":info,"namespace":self.source.namespace(),"revision":self.source.revision(),"budget":b.receipt()}))
                 }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"acquisitionCorpus"|"candidatePostings"|"conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
@@ -1116,6 +1118,7 @@ impl NativeSession {
             }
             "derivativeProfiles"=>crate::derivatives::request(&Value::Null,&q),
             "nativeInvoke"=>self.invoke_metered(&q,&mut b,cancel.clone()),
+            "nativeSaveE03Scene"=>self.save_local_e03_scene(&q,&mut b,cancel.clone()),
             "derivativeInvoke"=>self.derivative_invoke(&q,&mut b,cancel.clone()),
             "conversationResolve"|"contextCommand"=>self.resolve(&q,&mut b,cancel.clone()),
             "conversationCommit"=>self.commit_conversation(&q,&mut b,cancel.clone()),
@@ -1146,7 +1149,7 @@ impl NativeSession {
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
             "resultPick"|"resultPresentation"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
-            "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"=>
+            "viewImage"|"viewPalette"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"=>
                 crate::neutral_view::request_bounded(self,&q,&mut b),
             "history"=>self.history(&q,&mut b),
             "compare"=>self.compare(&q,&mut b),
@@ -1734,6 +1737,13 @@ impl operative::conversation::EditAuthority for NativeEditAuthority<'_>{
             let invocation=self.session.invoke_metered(&request,budget,self.cancel.clone())?;
             let result=&invocation["result"];
             if result["complete"]!=true||result["valid"]!=true{return Err("E_PENDING: required native reconciliation witness".into());}
+            // The owned K01 reconciliation acquired actual original-bound
+            // content for a portable signed record, not a local preview.
+            if (operation=="character.surface.reconcile-reconstructed-semantics"&&result["sourceDerivedExport"]==true)
+                ||(operation=="character.surface.reconcile-inferred-reconstruction-adjustment"&&result["derivedAdjustment"]==true)
+                ||(operation=="character.plate.reconcile-original-backing"&&result["originalBackedPlatePublished"]==true){
+                self.session.check_output_retention(&invocation["dependencies"],"export",self.cancel.as_ref())?;
+            }
             let returned=crate::native_program::value_bytes(&invocation,budget.limits.memory_bytes,0)?;
             let replacement=result.get("candidate").map(|value|crate::native_program::value_bytes(value,budget.limits.memory_bytes,0)).transpose()?.unwrap_or(0);
             let retained=returned.checked_add(replacement).and_then(|bytes|bytes.checked_add(crate::native_program::value_bytes(result,budget.limits.memory_bytes,0).ok()?))
@@ -1809,6 +1819,35 @@ impl Drop for LeaseCharge{
 }
 impl NativeRouter {
     fn restrict(&mut self,limits:Limits){self.reads=Arc::new(operative::ReadMeter::new(limits.read_bytes));self.resources=limits;}
+    fn retain_original_resource_consumption(&self,info:&Value,available:u64,b:&mut Budget<'_>)->Result<()>{
+        // Transient production artifacts can be valid inputs to another
+        // operation. Reading a derived local alias must not turn its
+        // restricted original leases into unrestricted export authority.
+        if info["outputRights"]["effect"]!="retain-already-computed-output"{return Ok(());}
+        if !info["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode=="local")){
+            return Err("E_PERMISSION: retained original does not permit local consumption".into());
+        }
+        let receipts=&info["consumption"];
+        let bytes=crate::native_program::value_bytes(receipts,available,0)?;
+        b.charge(bytes.div_ceil(8)+1,0)?;
+        {
+            let book=self.leases.lock().map_err(|_|"E_INTERNAL: retained original resource authority")?;
+            production::validate_retention(receipts,"local",self.observed_authority_time()?,&book)?;
+        }
+        let mut log=self.consumption.lock().map_err(|_|"E_INTERNAL: retained original resource consumption")?;
+        for receipt in receipts.as_array().into_iter().flatten(){
+            b.check()?;
+            let key=operative::digest("native-consumption",receipt)?;
+            if !log.entries.contains_key(&key){
+                let size=crate::native_program::value_bytes(receipt,available,0)?.checked_add(512)
+                    .ok_or("E_LIMIT: inherited resource consumption receipt")?;
+                log.bytes=log.bytes.checked_add(size).filter(|n|*n<=available/8)
+                    .ok_or("E_RESOURCE_EXHAUSTED: inherited source authority retention")?;
+                log.entries.insert(key,receipt.clone());
+            }
+        }
+        Ok(())
+    }
     fn source(&self,namespace:&str,revision:&str)->Result<&Arc<Reader>>{
         self.sources.get(&(namespace.into(),revision.into())).ok_or_else(||"E_UNAVAILABLE: exact pinned native source".into())
     }
@@ -1890,10 +1929,10 @@ impl NativeRouter {
         let record=snapshot.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: offered native mechanism")?;
         let reference=source.reference(export.contract)?;b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;
         let actual=source.get_bounded(reference.digest,b.limits.memory_bytes/8,b.cancellation())?;
-        if actual.kind!=ChunkKind::NATIVE||decode_projection(&actual.bytes,b.limits.memory_bytes/4)?!=record["payload"]["contract"]{
+        let mut offer:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
+        if actual.kind!=ChunkKind::NATIVE||!offer.matches_signed_representation(&record["payload"]["contract"],&decode_projection(&actual.bytes,b.limits.memory_bytes/4)?)?{
             return Err("E_INTEGRITY: bound export contract differs from its owned mechanism".into());
         }
-        let mut offer:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
         if offer.owner_revision=="self"{offer.owner_revision=source.revision().to_string();}
         let required:operative::contracts::Contract=serde_json::from_value(declaration["requirement"].clone())?;
         let witness:operative::contracts::BindingWitness=serde_json::from_value(declaration["witness"].clone())?;
@@ -2019,6 +2058,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let runtime=RuntimeSnapshot{source:&snapshot,transient};
                     let record=runtime.record("objects",id,&mut b)?.ok_or("E_UNAVAILABLE: clipped native resource")?;
                     let info=record.get("payload").ok_or("E_TYPE: native resource payload")?;
+                    if transient.is_some_and(|objects|objects.buffers.contains_key(id)){
+                        self.retain_original_resource_consumption(info,available,&mut b)?;
+                    }
                     let size=info["size"].as_u64().ok_or("E_TYPE: resource size")?;
                     if q["operation"]=="resourceInfo"{json!({"info":info,"revision":snapshot.revision(),"namespace":snapshot.namespace()})}
                     else if matches!(q["operation"].as_str(),Some("conditionImage"|"conditionAudio"|"conditionVideo"|"measureImageRegions")){
@@ -2058,7 +2100,30 @@ impl operative::sandbox::NativeCalls for NativeRouter {
             }
             1=>{
                 let operation=operative::field(&q,"operation")?;
-                if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operation,lease,&mut b)?;}
+                // File-authored expectations narrow an existing signed clip. In
+                // particular, a same-shaped export of another derivative cannot
+                // stand in for the pinned receiver's actual K04 requirement.
+                let expected_profile=q.get("expectedProfile");
+                let expected_requirement=q.get("expectedRequiredContract");
+                if (expected_profile.is_some()||expected_requirement.is_some())&&foreign.is_none(){
+                    return Err("E_SCOPE: a scoped derivative invocation requires independent clipped authority".into());
+                }
+                if let Some(expected)=expected_profile{
+                    let actual=snapshot.reader.manifest().manifest.profile.ok_or("E_INCOMPATIBLE: clipped derivative profile missing")?.to_string();
+                    if expected.as_str()!=Some(actual.as_str()){return Err("E_INCOMPATIBLE: signed clipped derivative profile differs from required profile".into());}
+                }
+                if let Some(lease)=&foreign{
+                    let binding=self.bind_foreign(&namespace,&revision,operation,lease,&mut b)?;
+                    if let Some(expected)=expected_requirement{
+                        let extent=crate::native_program::value_bytes(expected,available/8,0)?;
+                        b.charge(extent.checked_mul(8).ok_or("E_LIMIT: exact caller conformance requirement work")?,0)?;
+                        let required:operative::contracts::Contract=serde_json::from_value(expected.clone())?;
+                        let fingerprint=required.fingerprint()?;
+                        if binding["requirement"].as_str()!=Some(fingerprint.as_str()){
+                            return Err("E_INCOMPATIBLE: actual lease conformance differs from required receiver contract".into());
+                        }
+                    }
+                }
                 // Source-owned typed cooperation may additionally require one
                 // exact public contract, rather than merely any callable
                 // mechanism with similarly named fields. The assertion never

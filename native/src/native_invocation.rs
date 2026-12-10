@@ -88,7 +88,7 @@ impl NativeRouter{
             let reference=source.reference(export.contract)?;budget.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes)?;
             let actual=source.get_bounded(reference.digest,working/2,&cancel)?;
             let decode_memory=subtract(working,actual.bytes.capacity()as u64)?;
-            if actual.kind!=ChunkKind::NATIVE||decode_projection(&actual.bytes,decode_memory)?!=mechanism["contract"]{
+            if actual.kind!=ChunkKind::NATIVE||!contract.matches_signed_representation(&mechanism["contract"],&decode_projection(&actual.bytes,decode_memory)?)?{
                 return Err("E_INTEGRITY: signed export contract differs from its owned mechanism".into());
             }
         }

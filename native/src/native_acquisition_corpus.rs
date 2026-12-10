@@ -39,7 +39,7 @@ pub(super) fn query(reader:&Arc<Reader>,q:&Value,lease:&operative::leases::Lease
         let extent=crate::native_program::value_bytes(sample,b.limits.memory_bytes,0)?;
         b.charge(extent.checked_mul(2).ok_or("E_LIMIT: actual corpus sample digest work")?,0)?;
         json!({"namespace":owner,"revision":revision,"object":id,"indexDigest":index,"ordinal":ordinal,"sample":sample,
-            "sampleDigest":operative::digest("native-corpus-sample",sample)?,"claimsCanonicalTruth":false})
+            "partitionPolicy":payload["partitionPolicy"],"sampleDigest":operative::digest("native-corpus-sample",sample)?,"claimsCanonicalTruth":false})
     }else{return Err("E_UNSUPPORTED: native corpus index operation".into());};
     b.output(&result)?;Ok(result)
 }

@@ -90,6 +90,7 @@ impl NativeSession{
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
         let memory=budget.limits.memory_bytes;
         if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: staged writer transformation workspace".into());}
+        self.write_saved_e03_media(writer,snapshot,budget)?;
         let cancel=budget.cancellation();
         let mut store=MeteredWriter{writer,budget:RefCell::new(budget),memory:memory/2};
         if let Some(chunks)=snapshot.get("chunks"){

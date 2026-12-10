@@ -6,6 +6,17 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
+#[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
+#[path="owned_codec_material_glb.rs"]mod material_glb;
+#[path="owned_codec_stereo_roles.rs"]pub(crate) mod stereo_roles;
+#[path="owned_codec_character_diffuse.rs"]pub(crate) mod character_diffuse;
+#[path="owned_codec_primary_glb_clip.rs"]mod primary_glb_clip;
+#[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;
+
+#[path="owned_codec_glb_edit.rs"]mod imported_glb_edit;
+pub(crate) fn edit_original_glb(raw:&Value,digest:&Value,request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    imported_glb_edit::revise(raw,digest,request,policy,b,c)
+}
 
 fn integer(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or_else(||format!("E_TYPE: codec {key}"))?)?)}
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite media sample".into())}
@@ -20,9 +31,13 @@ fn compressed_rows(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{
     for pixels in rgba.chunks_exact(row){z.write_all(&[0])?;z.write_all(pixels)?;}Ok(z.finish()?)
 }
 fn png_header(width:usize,height:usize)->Result<Vec<u8>>{if width==0||height==0{return Err("E_TYPE: positive image extent".into());}let mut h=Vec::new();h.extend_from_slice(&u32::try_from(width)?.to_be_bytes());h.extend_from_slice(&u32::try_from(height)?.to_be_bytes());h.extend_from_slice(&[8,6,0,0,0]);Ok(h)}
-fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
+pub(crate) fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
 
+#[path="owned_motion_study.rs"]mod motion_study;
 fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<u8>>,usize,usize)>{
+    if program["layout"]=="independently-registered-planar-rotation-study"{
+        return motion_study::raster(program,value,b,c);
+    }
     if program["layout"]=="RGBA8"{
         let(width,height)=(integer(value,"width")?,integer(value,"height")?);
         let frames=value["frames"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: actual RGBA byte frames")?;
@@ -60,7 +75,7 @@ fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<
         let floor=libm::floor(scaled);let fraction=scaled-floor;let rounded=if fraction>0.5||(fraction==0.5&&(floor as u64)&1==1){floor+1.0}else{floor};rgba[output]=rounded as u8;
     }}}result.push(rgba);}Ok((result,width,height))
 }
-fn rational(value:&Value)->Result<(u64,u64)>{
+pub(crate) fn rational(value:&Value)->Result<(u64,u64)>{
     let numerator=value["numerator"].as_u64().ok_or("E_TYPE: positive frame duration numerator")?;
     let denominator=value["denominator"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive frame duration denominator")?;
     if numerator==0{return Err("E_TYPE: positive frame duration".into());}let(mut a,mut d)=(numerator,denominator);while d!=0{let r=a%d;a=d;d=r;}Ok((numerator/a,denominator/a))
@@ -77,13 +92,12 @@ fn animation(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,plays:u
         let data=compressed_rows(frame,width,height)?;if index==0{png_chunk(&mut out,b"IDAT",&data)?;}else{let mut data_record=sequence.to_be_bytes().to_vec();sequence=sequence.checked_add(1).ok_or("E_LIMIT: APNG sequence")?;data_record.extend(data);png_chunk(&mut out,b"fdAT",&data_record)?;}
     }png_chunk(&mut out,b"IEND",&[])?;Ok(out)
 }
-fn ugoira(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value)->Result<Vec<u8>>{
-    let durations=durations.as_array().filter(|v|v.len()==frames.len()).ok_or("E_TYPE: exact Ugoira schedule")?;
+fn ugoira(frames:&[Vec<u8>],width:usize,height:usize,delays:&[u64])->Result<Vec<u8>>{
+    if delays.len()!=frames.len(){return Err("E_TYPE: exact conventional Ugoira schedule".into());}
     let mut archive=zip::ZipWriter::new(Cursor::new(Vec::new()));let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let mut schedule=Vec::new();
-    for(index,frame)in frames.iter().enumerate(){let filename=format!("{index:08}.png");let(n,d)=rational(&durations[index])?;
-        let millis=u128::from(n)*1000;if millis%u128::from(d)!=0{return Err("E_RANGE: Ugoira requires exact millisecond timing".into());}
-        archive.start_file(&filename,options)?;archive.write_all(&png(frame,width,height)?)?;schedule.push(json!({"file":filename,"delay":u64::try_from(millis/u128::from(d))?}));
+    for(index,(frame,delay))in frames.iter().zip(delays).enumerate(){let filename=format!("{index:08}.png");
+        archive.start_file(&filename,options)?;archive.write_all(&png(frame,width,height)?)?;schedule.push(json!({"file":filename,"delay":delay}));
     }archive.start_file("animation.json",options)?;archive.write_all(&serde_json::to_vec(&json!({"frames":schedule}))?)?;Ok(archive.finish()?.into_inner())
 }
 
@@ -101,26 +115,23 @@ fn full_atom(kind:&[u8;4],version:u8,flags:u32,body:&[u8])->Result<Vec<u8>>{
 fn movie_matrix()->Vec<u8>{[0x0001_0000u32,0,0,0,0x0001_0000,0,0,0,0x4000_0000].iter().flat_map(|x|x.to_be_bytes()).collect()}
 fn gcd(mut a:u64,mut b:u64)->u64{while b!=0{let r=a%b;a=b;b=r;}a}
 
-/// A conventional QuickTime movie with lossless, independently decodable PNG
-/// samples. The native frame schedule is preserved as exact stts durations;
-/// there is no duplicated terminal frame, hidden frame-rate rounding, lossy
-/// chroma conversion, or dependency on an acquired video model.
-/// Atom and sample definitions: developer.apple.com/documentation/quicktime-file-format.
-fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
-    let schedule=durations.as_array().filter(|v|!v.is_empty()&&v.len()==frames.len()).ok_or("E_TYPE: exact video frame schedule")?;
+pub(crate) fn movie_clock(count:usize,durations:&Value)->Result<(u64,Vec<u32>,u64)>{
+    let schedule=durations.as_array().filter(|v|!v.is_empty()&&v.len()==count).ok_or("E_TYPE: exact video frame schedule")?;
     let times=schedule.iter().map(rational).collect::<Result<Vec<_>>>()?;
     let scale=times.iter().try_fold(1u64,|scale,(_,den)|scale.checked_div(gcd(scale,*den)).and_then(|n|n.checked_mul(*den)).filter(|n|*n<=u64::from(u32::MAX)).ok_or("E_RANGE: exact video time scale"))?;
     let ticks=times.iter().map(|(n,d)|n.checked_mul(scale/d).and_then(|n|u32::try_from(n).ok()).ok_or_else(||"E_RANGE: exact video sample duration".into())).collect::<Result<Vec<_>>>()?;
     let duration=ticks.iter().try_fold(0u64,|a,n|a.checked_add(u64::from(*n)).ok_or("E_LIMIT: movie duration"))?;
-    let sample_count=u32::try_from(frames.len())?;let w=u16::try_from(width).map_err(|_|"E_RANGE: QuickTime video width")?;let h=u16::try_from(height).map_err(|_|"E_RANGE: QuickTime video height")?;
-    let mut ftyp=b"qt  ".to_vec();ftyp.extend_from_slice(&0u32.to_be_bytes());ftyp.extend_from_slice(b"qt  ");let ftyp=atom(b"ftyp",&ftyp)?;
-    // The media data atom uses its 64-bit size form, so large outputs retain
-    // their correct offsets without a second encoding or a 4-GiB wraparound.
-    let mut mdat=Vec::new();let mut offsets=Vec::new();let mut sizes=Vec::new();
-    for frame in frames{b.charge(u64::try_from(frame.len())?,c)?;let sample=png(frame,width,height)?;b.reserve(u64::try_from(sample.len())?)?;
-        offsets.push(u64::try_from(ftyp.len())?.checked_add(16).and_then(|n|n.checked_add(mdat.len()as u64)).ok_or("E_LIMIT: movie sample offset")?);
-        sizes.push(u32::try_from(sample.len()).map_err(|_|"E_RANGE: video sample byte count")?);mdat.extend_from_slice(&sample);
-    }
+    Ok((scale,ticks,duration))
+}
+pub(crate) fn movie_header()->Result<Vec<u8>>{
+    let mut ftyp=b"qt  ".to_vec();ftyp.extend_from_slice(&0u32.to_be_bytes());ftyp.extend_from_slice(b"qt  ");
+    atom(b"ftyp",&ftyp)
+}
+pub(crate) fn movie_table(width:usize,height:usize,scale:u64,ticks:&[u32],duration:u64,offsets:&[u64],sizes:&[u32])->Result<Vec<u8>>{
+    let sample_count=u32::try_from(ticks.len())?;
+    if offsets.len()!=ticks.len()||sizes.len()!=ticks.len(){return Err("E_TYPE: complete movie tables".into());}
+    let w=u16::try_from(width).map_err(|_|"E_RANGE: QuickTime video width")?;
+    let h=u16::try_from(height).map_err(|_|"E_RANGE: QuickTime video height")?;
     let mut mvhd=Vec::new();mvhd.extend_from_slice(&[0;16]);mvhd.extend_from_slice(&(scale as u32).to_be_bytes());mvhd.extend_from_slice(&duration.to_be_bytes());
     mvhd.extend_from_slice(&0x0001_0000u32.to_be_bytes());mvhd.extend_from_slice(&0x0100u16.to_be_bytes());mvhd.extend_from_slice(&[0;10]);mvhd.extend(movie_matrix());mvhd.extend_from_slice(&[0;24]);mvhd.extend_from_slice(&2u32.to_be_bytes());
     let mut tkhd=Vec::new();tkhd.extend_from_slice(&[0;16]);tkhd.extend_from_slice(&1u32.to_be_bytes());tkhd.extend_from_slice(&[0;4]);tkhd.extend_from_slice(&duration.to_be_bytes());tkhd.extend_from_slice(&[0;16]);tkhd.extend(movie_matrix());tkhd.extend_from_slice(&(u32::from(w)<<16).to_be_bytes());tkhd.extend_from_slice(&(u32::from(h)<<16).to_be_bytes());
@@ -130,7 +141,7 @@ fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budg
     sample.extend_from_slice(&0x0048_0000u32.to_be_bytes());sample.extend_from_slice(&0x0048_0000u32.to_be_bytes());sample.extend_from_slice(&[0;4]);sample.extend_from_slice(&1u16.to_be_bytes());
     let mut compressor=[0u8;32];compressor[0]=3;compressor[1..4].copy_from_slice(b"PNG");sample.extend_from_slice(&compressor);sample.extend_from_slice(&32u16.to_be_bytes());sample.extend_from_slice(&(-1i16).to_be_bytes());
     let mut stsd=1u32.to_be_bytes().to_vec();stsd.extend(atom(b"png ",&sample)?);
-    let mut runs=Vec::<(u32,u32)>::new();for delta in ticks{if let Some((count,last))=runs.last_mut(){if *last==delta&&*count<u32::MAX{*count+=1;continue;}}runs.push((1,delta));}
+    let mut runs=Vec::<(u32,u32)>::new();for &delta in ticks{if let Some((count,last))=runs.last_mut(){if *last==delta&&*count<u32::MAX{*count+=1;continue;}}runs.push((1,delta));}
     let mut stts=u32::try_from(runs.len())?.to_be_bytes().to_vec();for(count,delta)in runs{stts.extend_from_slice(&count.to_be_bytes());stts.extend_from_slice(&delta.to_be_bytes());}
     let stsc=[1u32,1,1,1].iter().flat_map(|v|v.to_be_bytes()).collect::<Vec<_>>();
     let mut stsz=0u32.to_be_bytes().to_vec();stsz.extend_from_slice(&sample_count.to_be_bytes());for size in sizes{stsz.extend_from_slice(&size.to_be_bytes());}
@@ -140,7 +151,23 @@ fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budg
     let mut minf=full_atom(b"vmhd",0,1,&[0;8])?;minf.extend(atom(b"dinf",&full_atom(b"dref",0,0,&dref)?)?);minf.extend(atom(b"stbl",&table)?);
     let mut mdia=full_atom(b"mdhd",1,0,&mdhd)?;mdia.extend(full_atom(b"hdlr",0,0,&handler)?);mdia.extend(atom(b"minf",&minf)?);
     let mut track=full_atom(b"tkhd",1,7,&tkhd)?;track.extend(atom(b"mdia",&mdia)?);let mut moov=full_atom(b"mvhd",1,0,&mvhd)?;moov.extend(atom(b"trak",&track)?);
-    let mut output=ftyp;output.extend_from_slice(&1u32.to_be_bytes());output.extend_from_slice(b"mdat");output.extend_from_slice(&u64::try_from(mdat.len().checked_add(16).ok_or("E_LIMIT: video data extent")?)?.to_be_bytes());output.extend_from_slice(&mdat);output.extend(atom(b"moov",&moov)?);
+    atom(b"moov",&moov)
+}
+/// Conventional PNG-in-MOV with exact native sample timing.
+fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let (scale,ticks,duration)=movie_clock(frames.len(),durations)?;
+    let ftyp=movie_header()?;
+    // The media data atom uses its 64-bit size form, so large outputs retain
+    // their correct offsets without a second encoding or a 4-GiB wraparound.
+    let mut mdat=Vec::new();let mut offsets=Vec::new();let mut sizes=Vec::new();
+    for frame in frames{b.charge(u64::try_from(frame.len())?,c)?;let sample=png(frame,width,height)?;b.reserve(u64::try_from(sample.len())?)?;
+        offsets.push(u64::try_from(ftyp.len())?.checked_add(16).and_then(|n|n.checked_add(mdat.len()as u64)).ok_or("E_LIMIT: movie sample offset")?);
+        sizes.push(u32::try_from(sample.len()).map_err(|_|"E_RANGE: video sample byte count")?);mdat.extend_from_slice(&sample);
+    }
+    let table=movie_table(width,height,scale,&ticks,duration,&offsets,&sizes)?;
+    let mut output=ftyp;output.extend_from_slice(&1u32.to_be_bytes());output.extend_from_slice(b"mdat");
+    output.extend_from_slice(&u64::try_from(mdat.len().checked_add(16).ok_or("E_LIMIT: video data extent")?)?.to_be_bytes());
+    output.extend_from_slice(&mdat);output.extend(table);
     b.release(u64::try_from(mdat.len())?);Ok(output)
 }
 /// Standard FLAC/WAVE speaker ordering for file-owned conventional profiles.
@@ -366,35 +393,524 @@ fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
         for value in normal{*value/=norm;}}
     Ok(normals.into_iter().map(|value|value as f32).collect())
 }
-fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
-    let mut normalized=mesh.clone();
-    if let Some(components)=mesh["components"].as_array(){
-        normalized["parts"]=json!(components.iter().map(|component|{
-            let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
-            if let Some(joints)=component.get("joint_indices").filter(|value|value.as_array().is_some_and(|rows|!rows.is_empty())){part["joints"]=joints.clone();}
-            else if let Some(record)=part.as_object_mut(){record.remove("joint_indices");record.remove("joints");record.remove("weights");}part
-        }).collect::<Vec<_>>());
-        if let Some(joints)=mesh["joints"].as_array().filter(|joints|!joints.is_empty()){
-            let mut skeleton=Vec::new();for(index,joint)in joints.iter().enumerate(){
-                let mut native=joint.clone();native["name"]=joint["id"].clone();
-                if native.get("rotation").is_none(){native["rotation"]=json!([0,0,0,1]);}if native.get("scale").is_none(){native["scale"]=json!([1,1,1]);}
-                let matrix=mesh["inverse_bind_matrices"][index].as_array().filter(|v|v.len()==4).ok_or("E_TYPE: actual inverse bind matrix")?;
-                let mut column_major=Vec::new();for column in 0..4{for row in matrix{column_major.push(number(row.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: inverse bind matrix row")?.get(column).ok_or("E_TYPE: inverse bind matrix column")?)?);}}
-                native["inverse_bind"]=json!(column_major);skeleton.push(native);
-            }normalized["skeleton"]=json!(skeleton);
+fn world_outgoing_rates(part:&Value,frames:usize)->Result<Option<&[Value]>>{
+    let Some(value)=part.pointer("/finalWorldDeformation/outgoingVelocities") else{return Ok(None)};
+    let rates=value.as_array().filter(|v|v.len()==frames&&v.last().is_some_and(Value::is_null))
+        .ok_or("E_SHAPE: sparse outgoing world rates on the exact frame clock")?;
+    Ok(Some(rates))
+}
+
+fn mesh_normal_rates(positions:&[f32],velocities:&[f32],faces:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<f32>>{
+    if positions.len()!=velocities.len()||positions.len()%3!=0{return Err("E_TYPE: exact world normal-rate vector domain".into());}
+    let count=positions.len()/3;
+    let scratch=u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: actual world normal rates")?;
+    b.reserve(scratch)?;
+    let result=(||->Result<Vec<f32>>{
+        let mut area=vec![[0.;3];count];let mut derivative=vec![[0.;3];count];
+        let cross=|a:[f64;3],z:[f64;3]|std::array::from_fn::<_,3,_>(|k|a[(k+1)%3]*z[(k+2)%3]-a[(k+2)%3]*z[(k+1)%3]);
+        let edge=|values:&[f32],a:usize,z:usize|std::array::from_fn::<_,3,_>(|k|f64::from(values[z*3+k])-f64::from(values[a*3+k]));
+        for row in faces.as_array().ok_or("E_TYPE: actual world normal-rate triangle set")?{
+            b.charge(96,c)?;
+            let indices=row.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: exact world normal-rate triangle")?;
+            let at=|i:usize|->Result<usize>{Ok(usize::try_from(indices[i].as_u64().ok_or("E_TYPE: actual world rate face index")?)?)};
+            let ids=[at(0)?,at(1)?,at(2)?];
+            if ids.iter().any(|i|*i>=count){return Err("E_RANGE: world normal-rate position incidence".into());}
+            let [a,z,q]=ids;let x=edge(positions,a,z);let y=edge(positions,a,q);
+            let d0=cross(edge(velocities,a,z),y);let d1=cross(x,edge(velocities,a,q));
+            let n=cross(x,y);
+            for i in ids{for k in 0..3{area[i][k]+=n[k];derivative[i][k]+=d0[k]+d1[k];}}
         }
-        normalized["materials"]=json!(mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().map(|material|{
-            let mut result=if material["gltf"].is_object(){material["gltf"].clone()}else{json!({"name":material["id"],"pbrMetallicRoughness":{}})};
-            if let Some(value)=material.get("base_color"){result["pbrMetallicRoughness"]["baseColorFactor"]=value.clone();}
-            if let Some(value)=material.get("metallic"){result["pbrMetallicRoughness"]["metallicFactor"]=value.clone();}
-            if let Some(value)=material.get("roughness"){result["pbrMetallicRoughness"]["roughnessFactor"]=value.clone();}
-            if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}result
-        }).collect::<Vec<_>>());
+        let mut rates=Vec::with_capacity(positions.len());
+        for (sum,d) in area.iter().zip(&derivative){
+            b.charge(32,c)?;
+            let norm=sum[0].hypot(sum[1]).hypot(sum[2]);
+            if !norm.is_finite()||norm<=0.{return Err("E_NUMERIC: unresolved native world normal rate".into());}
+            let unit=sum.map(|v|v/norm);let radial=(0..3).map(|k|unit[k]*d[k]).sum::<f64>();
+            for k in 0..3{
+                let rate=(d[k]-unit[k]*radial)/norm;
+                if !rate.is_finite()||rate.abs()>f64::from(f32::MAX){return Err("E_NUMERIC: unrepresentable world normal rate".into());}
+                rates.push(rate as f32);
+            }
+        }
+        Ok(rates)
+    })();
+    b.release(scratch);result
+}
+// A Knowledge representation may be a single independently owned surface,
+// not an E03 scene or a legacy array of GLB parts. Lower its modern schema
+// without touching the retained object or transferring a source scene.
+fn flat_matrix(value:&Value,convention:&Value)->Result<Vec<f32>>{
+    let matrix=native_array(value,4)?;
+    if matrix.len()!=16{return Err("E_SHAPE: actual flat native 4-by-4 matrix".into());}
+    match convention.as_str(){
+        Some("column-major")=>Ok(matrix),
+        Some("row-major")|None=>{
+            let mut column_major=Vec::with_capacity(16);
+            for column in 0..4{for row in 0..4{column_major.push(matrix[row*4+column]);}}
+            Ok(column_major)
+        },
+        _=>Err("E_TYPE: actual native matrix convention".into()),
     }
-    if let Some(cloth)=mesh.pointer("/timeline/cloth").and_then(Value::as_array){
+}
+fn flat_material(value:&Value)->Result<Value>{
+    let source=value.get("gltf").unwrap_or(value);
+    if !source.is_object(){return Err("E_TYPE: actual independent material".into());}
+    let mut result=if value.get("gltf").is_some()||source.get("pbrMetallicRoughness").is_some(){source.clone()}
+        else{let mut result=json!({"pbrMetallicRoughness":{}});for key in ["name","alphaMode","alphaCutoff","doubleSided"]{
+            if let Some(v)=source.get(key){result[key]=v.clone();}
+        } result};
+    if let Some(id)=value["id"].as_str(){result["name"]=json!(id);}
+    let has_gltf_material=value.get("gltf").is_some()||value.get("pbrMetallicRoughness").is_some();
+    for (field,key) in [("base_color","baseColorFactor"),("metallic","metallicFactor"),("roughness","roughnessFactor")]{
+        if let Some(v)=value.get(field).or_else(|| if field=="base_color"{value.get("baseColor")}else{None}){
+            result["pbrMetallicRoughness"][key]=v.clone();
+        }
+    }
+    if !has_gltf_material&&result.pointer("/pbrMetallicRoughness/metallicFactor").is_none(){result["pbrMetallicRoughness"]["metallicFactor"]=json!(0.);}
+    if let Some(emissive)=value.get("emissive"){result["emissiveFactor"]=emissive.clone();}
+    if !has_gltf_material&&result.get("alphaMode").is_none()
+        &&result.pointer("/pbrMetallicRoughness/baseColorFactor/3").and_then(Value::as_f64).is_some_and(|v|v<1.){
+        result["alphaMode"]=json!("BLEND");
+    }
+    for key in ["normalTexture","metallicRoughnessTexture","occlusionTexture","emissiveTexture"]{
+        if value.get(key).is_some()||source.get(key).is_some()||source["pbrMetallicRoughness"].get(key).is_some(){
+            return Err("E_CAPABILITY: independent material needs a locally reconstructible conventional texture closure".into());
+        }
+    }
+    if let Some(extensions)=source.get("extensions"){
+        let extensions=extensions.as_object().ok_or("E_TYPE: actual independent material extension catalog")?;
+        if extensions.iter().any(|(key,value)|!matches!(key.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"|"KHR_materials_ior"|"KHR_materials_specular"|"KHR_materials_clearcoat")||!value.is_object()){
+            return Err("E_CAPABILITY: independent material has an unsupported conventional extension".into());
+        }
+        if let Some(specular)=extensions.get("KHR_materials_specular"){
+            for map in ["specularTexture","specularColorTexture"]{
+                if specular[map]["index"].is_u64(){return Err("E_DEPENDENCY: independent specular map requires locally owned texture pixels".into());}
+            }
+        }
+        if let Some(coat)=extensions.get("KHR_materials_clearcoat"){
+            for map in ["clearcoatTexture","clearcoatRoughnessTexture","clearcoatNormalTexture"]{
+                if coat[map]["index"].is_u64(){return Err("E_DEPENDENCY: independent clearcoat map requires locally owned texture pixels".into());}
+            }
+        }
+        result["extensions"]=json!(extensions);
+    }
+    if value["unlit"]==true{result["extensions"]["KHR_materials_unlit"]=json!({});}
+    if let Some(ior)=value.get("ior"){result["extensions"]["KHR_materials_ior"]=json!({"ior":crate::scene_asset::ordinary_ior(ior)?});}
+    if let Some(texture)=value.get("texture_rgba").or_else(||value.get("baseTexture")).or_else(||value.get("nativeTexture")){
+        if !texture.get("shape").is_some_and(Value::is_array)||!texture.get("values").is_some_and(Value::is_array)
+            ||["sampler","texCoord","uvSet","offset","scale","rotation"].into_iter().any(|key|texture.get(key).is_some()){
+            return Err("E_CAPABILITY: independent base texture needs owned HWC bytes and the default sampler mapping".into());
+        }
+        result["nativeTexture"]=texture.clone();
+    }else if result.pointer("/pbrMetallicRoughness/baseColorTexture").is_some(){
+        return Err("E_DEPENDENCY: actual independent material lacks its original base-image closure".into());
+    }
+    Ok(result)
+}
+fn flat_surface(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use std::collections::{BTreeMap,BTreeSet};
+    if mesh.get("parts").is_some()||mesh.get("components").is_some()||mesh.get("timeline").is_some(){
+        return Err("E_CONFLICT: independent flat surface has competing geometry or timeline".into());
+    }
+    let faces=mesh.get("faces").or_else(||mesh.get("triangles")).ok_or("E_TYPE: actual independent triangle incidence")?;
+    if mesh.get("faces").zip(mesh.get("triangles")).is_some_and(|(a,t)|a!=t){
+        return Err("E_CONFLICT: flat native face aliases".into());
+    }
+    let name=mesh.get("name").or_else(||mesh.get("id")).and_then(Value::as_str).filter(|v|!v.is_empty()).unwrap_or("Surface");
+    let mut part=json!({"name":name,"vertices":mesh["vertices"],"faces":faces});
+    for key in ["normals","tangents","uv","material","faceMaterials","weights","morphTargets","morph_targets","morphWeights","morph_weights"]{
+        if let Some(value)=mesh.get(key){part[key]=value.clone();}
+    }
+    if let Some(texcoords)=mesh.get("texcoords").or_else(||mesh.get("uvSets")){
+        if mesh.get("uvSets").zip(mesh.get("texcoords")).is_some_and(|(a,t)|a!=t){return Err("E_CONFLICT: flat native UV catalog aliases".into());}
+        part["texcoords"]=texcoords.clone();
+    }
+    if let Some(colors)=mesh.get("colors"){
+        part["colors"]=if colors.is_array(){json!({"0":colors})}else{colors.clone()};
+    }
+    if let Some(transform)=mesh.get("transform"){
+        part["flatNodeMatrix"]=json!(flat_matrix(transform,&mesh["matrixConvention"])?);
+    }
+    let mut materials=Vec::new();
+    if let Some(rows)=mesh.get("materials"){
+        let rows=rows.as_array().ok_or("E_TYPE: actual flat native material catalog")?;
+        for material in rows{b.charge(32,c)?;materials.push(flat_material(material)?);}
+    }
+    if mesh["material"].is_object(){
+        let index=materials.len();materials.push(flat_material(&mesh["material"])?);part["material"]=json!(index);
+    }else if mesh["material"].is_null()&&mesh["faceMaterials"].is_null(){
+        let index=materials.len();materials.push(flat_material(&json!({}))?);part["material"]=json!(index);
+    }
+    let authored=mesh.get("joints").map(|v|v.as_array().ok_or("E_TYPE: actual flat joint array")).transpose()?;
+    let modern=authored.and_then(|rows|rows.first()).is_some_and(Value::is_object);
+    let mut skeleton=Vec::new();
+    if modern{
+        let joints=authored.ok_or("E_TYPE: native joint records")?;
+        let matrices=mesh["inverse_bind_matrices"].as_array().filter(|v|v.len()==joints.len()).ok_or("E_SHAPE: actual inverse bind catalog")?;
+        if !matches!(mesh["matrixConvention"].as_str(),Some("row-major"|"column-major")){return Err("E_TYPE: actual inverse bind matrix convention".into());}
+        let mut names=BTreeMap::new();
+        for (i,joint) in joints.iter().enumerate(){
+            b.charge(32,c)?;
+            let id=joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual immutable joint identity")?;
+            if names.insert(id,i).is_some(){return Err("E_CONFLICT: repeated flat native joint identity".into());}
+        }
+        let mut parents=Vec::new();let mut children=vec![Vec::<usize>::new();joints.len()];let mut available=BTreeSet::new();
+        for (i,joint) in joints.iter().enumerate(){
+            b.charge(32,c)?;
+            let parent=match joint.get("parent").filter(|p|!p.is_null()){
+                None=>None,
+                Some(p)=>Some(if let Some(name)=p.as_str(){*names.get(name).ok_or("E_SCOPE: actual flat joint parent identity")?}
+                    else{p.as_u64().map(usize::try_from).transpose()?.filter(|n|*n<joints.len()).ok_or("E_SCOPE: actual flat joint parent index")?}),
+            };
+            if let Some(parent)=parent{children[parent].push(i);}else{available.insert(i);}
+            parents.push(parent);
+        }
+        let mut order=Vec::new();let mut remap=vec![usize::MAX;joints.len()];
+        while let Some(i)=available.pop_first(){
+            b.charge(64,c)?;remap[i]=order.len();order.push(i);
+            available.extend(children[i].iter().copied());
+        }
+        if order.len()!=joints.len(){return Err("E_TOPOLOGY: actual flat rig cycle".into());}
+        for source in order{
+            b.charge(64,c)?;
+            let joint=&joints[source];
+            let rotation=native_joint_rest_rotation(joint)?;
+            skeleton.push(json!({"name":joint["id"],"parent":parents[source].map(|p|remap[p]),
+                "translation":joint.get("translation").cloned().unwrap_or_else(||json!([0.,0.,0.])),
+                "scale":joint.get("scale").cloned().unwrap_or_else(||json!([1.,1.,1.])),
+                "rotation":rotation,"inverse_bind":flat_matrix(&matrices[source],&mesh["matrixConvention"])?}));
+        }
+        let indices=mesh["joint_indices"].as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: actual flat skin indices")?;
+        let mut lowered=Vec::new();
+        for row in indices{
+            let row=row.as_array().ok_or("E_TYPE: actual flat joint palette row")?;let mut result=Vec::new();
+            for index in row{b.charge(1,c)?;result.push(*remap.get(usize::try_from(index.as_u64().ok_or("E_TYPE: actual flat joint index")?)?)
+                .ok_or("E_SCOPE: actual flat joint index")?);}
+            lowered.push(result);
+        }
+        part["joints"]=json!(lowered);
+    }else{
+        if mesh["joint_indices"].as_array().is_some_and(|v|!v.is_empty()){return Err("E_INCOMPLETE: actual flat modern joint records".into());}
+        if let Some(joints)=authored.filter(|v|!v.is_empty()){
+            part["joints"]=json!(joints);
+            skeleton=mesh["skeleton"].as_array().filter(|v|!v.is_empty()).ok_or("E_INCOMPLETE: actual flat legacy joints")?.clone();
+        }else if let Some(record)=part.as_object_mut(){
+            if part_weights_are_not_empty(record.get("weights")){return Err("E_CONFLICT: flat weight channels without joints".into());}
+            record.remove("weights");
+        }
+    }
+    if mesh["space"]=="world"&&mesh["deformation"]=="final"&&part.get("joints").is_some(){
+        return Err("E_CONFLICT: independent final world coordinates cannot be skinned twice".into());
+    }
+    Ok(json!({"parts":[part],"skeleton":skeleton,"materials":materials}))
+}
+fn part_weights_are_not_empty(value:Option<&Value>)->bool{
+    value.is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|v|!v.is_empty()))
+}
+#[path="owned_codec_direct_light_glb.rs"]pub(crate) mod direct_light_glb;
+#[path="owned_codec_timed_light_glb.rs"]pub(crate) mod timed_light_glb;
+#[path="owned_codec_render_parity.rs"]mod render_parity;
+#[path="owned_codec_rotor_glb.rs"]mod rotor_glb;
+pub(crate) use render_parity::observe_surface as observe_protected_surface_raster;
+fn scene_material(material:&Value)->Result<Value>{
+    let imported=material.get("gltf");
+    if imported.is_some_and(|value|!value.is_object()){return Err("E_TYPE: actual retained ordinary material record".into());}
+    let mut result=imported.cloned().unwrap_or_else(||json!({"name":material["id"],"pbrMetallicRoughness":{}}));
+    for (field,key) in [("base_color","baseColorFactor"),("metallic","metallicFactor"),("roughness","roughnessFactor")]{
+        if let Some(value)=material.get(field).or_else(||if imported.is_none()&&field=="base_color"{material.get("baseColor")}else{None}){
+            result["pbrMetallicRoughness"][key]=value.clone();
+        }
+    }
+    if imported.is_none(){
+        if result["pbrMetallicRoughness"]["metallicFactor"].is_null(){
+            result["pbrMetallicRoughness"]["metallicFactor"]=json!(0.);
+        }
+        for key in ["alphaMode","alphaCutoff","doubleSided","normalTexture","occlusionTexture","emissiveTexture"]{
+            if let Some(value)=material.get(key){result[key]=value.clone();}
+        }
+        if result["alphaMode"].is_null()&&result["pbrMetallicRoughness"]["baseColorFactor"][3].as_f64().is_some_and(|v|v<1.){
+            result["alphaMode"]=json!("BLEND");
+        }
+        if material["unlit"]==true{result["extensions"]["KHR_materials_unlit"]=json!({});}
+        if let Some(clearcoat)=material.pointer("/extensions/KHR_materials_clearcoat"){
+            if !clearcoat.is_object(){return Err("E_TYPE: authored standard clearcoat material extension".into());}
+            result["extensions"]["KHR_materials_clearcoat"]=clearcoat.clone();
+        }
+        if let Some(specular)=material.pointer("/extensions/KHR_materials_specular"){
+            if !specular.is_object(){return Err("E_TYPE: authored standard specular material extension".into());}
+            result["extensions"]["KHR_materials_specular"]=specular.clone();
+        }
+        if let Some(values)=material.get("emissive"){
+            let channels=values.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual native emissive spectrum")?;
+            let rgb=[number(&channels[0])?,number(&channels[1])?,number(&channels[2])?];
+            if rgb.iter().any(|v|*v<0.||*v>f64::from(f32::MAX)){return Err("E_TYPE: finite nonnegative native material radiance".into());}
+            let strength=rgb.into_iter().fold(1f64,f64::max);
+            result["emissiveFactor"]=json!(rgb.map(|v|v/strength));
+            if strength>1.{result["extensions"]["KHR_materials_emissive_strength"]=json!({"emissiveStrength":strength});}
+        }
+        if let Some(texture)=material.get("metallicRoughnessTexture"){result["pbrMetallicRoughness"]["metallicRoughnessTexture"]=texture.clone();}
+        if let Some(texture)=material.get("baseTexture").or_else(||material.get("texture_rgba")){
+            result["pbrMetallicRoughness"]["baseColorTexture"]=texture.clone();
+        }
+    }else if let Some(texture)=material.get("texture_rgba"){
+        result["pbrMetallicRoughness"]["baseColorTexture"]=texture.clone();
+    }
+    if let Some(ior)=material.get("ior"){
+        result["extensions"]["KHR_materials_ior"]=json!({"ior":crate::scene_asset::ordinary_ior(ior)?});
+    }
+    Ok(result)
+}
+fn owned_material_texture(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,usize,usize)>{
+    if texture.get("shape").is_some(){
+        let (mut frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),texture,b,c)?;
+        let frame=frames.pop().ok_or("E_TYPE: actual material texture pixels")?;
+        if !frames.is_empty(){return Err("E_TYPE: actual material textures are still images".into());}
+        return Ok((frame,width,height));
+    }
+    let rows=texture.get("rgba").unwrap_or(texture).as_array().filter(|rows|!rows.is_empty())
+        .ok_or("E_TYPE: complete native rectangular RGBA texture")?;
+    let width=rows[0].as_array().map(Vec::len).filter(|n|*n>0).ok_or("E_SHAPE: actual native RGBA texture width")?;
+    let height=rows.len();let bytes=byte_extent(&[width,height,4])?;
+    b.reserve(u64::try_from(bytes)?)?;let mut image=Vec::new();image.try_reserve_exact(bytes)?;
+    let scale=if texture["dtype"]=="u8"{255.}else{1.};
+    for row in rows{
+        for pixel in row.as_array().filter(|row|row.len()==width).ok_or("E_SHAPE: native rectangular RGBA texture rows")?{
+            b.charge(4,c)?;
+            for value in pixel.as_array().filter(|p|p.len()==4).ok_or("E_SHAPE: RGBA texture pixels")?{
+                let value=number(value)?;
+                if !(0. ..=scale).contains(&value){return Err("E_RANGE: native RGBA texture channel".into());}
+                image.push((value*if scale==255.{1.}else{255.}).round()as u8);
+            }
+        }
+    }
+    Ok((image,width,height))
+}
+
+// Preserve the renderer's explicit rest orientation, including native angle/axis.
+fn native_joint_rest_rotation(joint:&Value)->Result<Value>{
+    Ok(if let Some(source)=joint.get("rotation"){
+        let mut q=native_array(&json!([source]),4)?;
+        let length=q.iter().map(|x|x*x).sum::<f32>().sqrt();
+        if !length.is_finite()||length<1e-12{return Err("E_RANGE: actual native joint rotation".into());}
+        for value in &mut q{*value/=length;}json!(q)
+    }else if let Some(angle)=joint["angle"].as_f64(){
+        let axis=native_array(&json!([joint["axis"]]),3)?;let length=axis.iter().map(|x|x*x).sum::<f32>().sqrt();
+        if !angle.is_finite()||angle.abs()>f32::MAX as f64||!length.is_finite()||length<1e-12{return Err("E_RANGE: actual native joint angle/axis".into());}
+        if let Some(limits)=joint["limits"].as_array(){
+            if limits.len()!=2||limits[0].as_f64().is_none_or(|v|angle<v)||limits[1].as_f64().is_none_or(|v|angle>v){
+        return Err("E_CONSTRAINT: actual native joint limit".into());
+            }
+        }
+        let half=angle as f32*0.5;let component=half.sin()/length;
+        json!([axis[0]*component,axis[1]*component,axis[2]*component,half.cos()])
+    }else{json!([0.,0.,0.,1.])})
+}
+
+/// The typed native renderer admits a component-owned material record
+/// without a shared catalog entry. Give those exact records conventional
+/// ordinals after the entire original palette, then use that source-derived
+/// association for independent checks (never infer it from decoded GLB).
+fn bind_inline_component_materials(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    let Some(components)=mesh["components"].as_array()else{return Ok(None);};
+    let mut additions=0usize;
+    for part in components{
+        b.charge(1,c)?;
+        if part["material"].is_object(){additions+=1;}
+    }
+    if additions==0{return Ok(None);}
+    let catalog=match mesh.get("materials"){
+        Some(value)=>value.as_array().ok_or("E_TYPE: actual material array")?.as_slice(),
+        None=>&[],
+    };
+    let original_count=catalog.len();
+    let belongs_to_original=|value:&Value|value.as_u64().and_then(|i|usize::try_from(i).ok()).is_some_and(|i|i<original_count);
+    // The animation verifier sees the bound conventional view later; its
+    // original numeric selectors must not acquire newly allocated slots.
+    let material_timeline=&mesh["timeline"]["materialChannels"];
+    if !material_timeline.is_null(){
+        for track in material_timeline["channels"].as_array().ok_or("E_TYPE: actual material animation channels")?{
+            b.charge(4,c)?;
+            if !belongs_to_original(&track["material"]){
+                return Err("E_SCOPE: native material animation index belongs to the original catalog".into());
+            }
+        }
+    }
+    for part in components{
+        b.charge(8,c)?;
+        let material=&part["material"];
+        if let Some(name)=material.as_str(){
+            // The existing conventional name lookup is restricted to the
+            // pre-existing catalog. It must not acquire a new inline match.
+            b.charge(u64::try_from(catalog.len())?.checked_mul(u64::try_from(name.len())?.saturating_add(8))
+                .ok_or("E_LIMIT: retained material identity work")?,c)?;
+            if !catalog.iter().any(|entry|entry.get("gltf").map_or(&entry["id"],|v|&v["name"]).as_str()==Some(name)){
+                return Err("E_NOT_FOUND: native component material belongs to the original catalog".into());
+            }
+        }else if !material.is_null()&&!material.is_object()&&!belongs_to_original(material){
+            return Err("E_SCOPE: native component material index belongs to the original catalog".into());
+        }
+        if let Some(assignments)=part.get("faceMaterials").filter(|v|!v.is_null()){
+            for reference in assignments.as_array().ok_or("E_TYPE: complete native face material incidence")?{
+                b.charge(2,c)?;
+                if !belongs_to_original(reference){return Err("E_SCOPE: native face material index belongs to the original catalog".into());}
+            }
+        }
+    }
+    let bytes=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    let retained=bytes.checked_add(u64::try_from(additions)?.checked_mul(192).ok_or("E_LIMIT: inline material slot extent")?)
+        .and_then(|v|v.checked_add(2048)).ok_or("E_LIMIT: simultaneous inline material source and bound palette")?;
+    b.reserve(retained)?;
+    b.charge(bytes.div_ceil(8)+1,c)?;
+    let mut bound=mesh.clone();
+    let mut palette=match bound.get_mut("materials").map(std::mem::take){
+        Some(Value::Array(rows))=>rows,None=>Vec::new(),_=>return Err("E_INVARIANT: validated original material palette".into()),
+    };
+    palette.try_reserve_exact(additions)?;
+    for part in bound["components"].as_array_mut().ok_or("E_INVARIANT: retained material components")?{
+        b.charge(8,c)?;
+        if part["material"].is_object(){
+            let index=palette.len();
+            palette.push(std::mem::replace(&mut part["material"],json!(index)));
+        }
+    }
+    bound["materials"]=Value::Array(palette);
+    Ok(Some(bound))
+}
+
+fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    glb_with_material_policy(mesh,&Value::Null,b,c)
+}
+fn glb_with_material_policy(mesh:&Value,harmonic_policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if !mesh["timeline"]["retainedExpressionPoseGeometry"].is_null()||
+        !mesh["timeline"]["coordinateProofBinding"]["expressionPoseComponents"].is_null(){
+        b.charge(32,c)?;
+        return Err(mechanical_glb::Unavailable("ordinary GLB cannot preserve this verified native world-expression surface trajectory").into());
+    }
+    // Ordinary KHR punctual lights have no measured ambient field. Do not
+    // emit a different GLB scene as an equivalent of this captured appearance.
+    let measured_lights=&mesh["explicitNativeViewLighting"];
+    if measured_lights["measuredLightObservation"]["schema"]=="asterion.e04-measured-clip-light/1"&&
+        (measured_lights.get("ambientTrack").is_some()||measured_lights["ambient"].as_array().into_iter().flatten().any(|v|v.as_f64()!=Some(0.))){
+        return Err(mechanical_glb::Unavailable("measured ambient field has no equivalent standard GLB light channel; retained native and video remain actual").into());
+    }
+
+    let unrestricted=mesh.get("material").into_iter().chain(mesh["materials"].as_array().into_iter().flatten())
+        .chain(["components","parts"].into_iter().flat_map(|key|mesh[key].as_array().into_iter().flatten())
+            .filter_map(|row|row.get("material")));
+    for material in unrestricted{
+        b.charge(16,c)?;
+        if !material["nativeDielectricSlabTransmission"].is_null(){
+            return Err(mechanical_glb::Unavailable("ordinary GLB has no verified equivalent for two-interface spectral angular slab transmission").into());
+        }
+        if material["nativeVolumeAbsorption"]["schema"]=="asterion.native-homogeneous-participating-medium/1"{
+            return Err(mechanical_glb::Unavailable("ordinary GLB has no verified equivalent for the native participating medium source radiance").into());
+        }
+    }
+    if !mesh["extras"]["asterionMeasuredIdealMirror"].is_null(){
+        return Err(mechanical_glb::Unavailable("actual measured delta reflection and reflected environment have no verified standard GLB equivalent").into());
+    }
+    if !mesh["extras"]["asterionMeasuredDirectionalConductor"].is_null(){
+        return Err(mechanical_glb::Unavailable("the fitted native world-UV conductor and independent optical measure have no verified standard GLB equivalent").into());
+    }
+    if !mesh["extras"]["asterionMeasuredAffineAbsorption"].is_null(){
+        return Err(mechanical_glb::Unavailable("measured spatially affine attenuation across real world chords has no verified standard GLB equivalent").into());
+    }
+    if !mesh["extras"]["asterionMeasuredAbsorption"].is_null(){
+        return Err(mechanical_glb::Unavailable("measured native optical paths have no exact ordinary GLB alternate; preserve the native absorbing material").into());
+    }
+    b.charge(1,c)?;
+    if !mesh["timeline"]["materialChannels"].is_null(){material_glb::check_profile(mesh,harmonic_policy,b,c)?;}
+    if mesh.get("vertices").is_some()&&mesh.get("parts").is_none()&&mesh.get("components").is_none(){
+        if !mesh["timeline"]["materialChannels"].is_null(){return Err("E_UNSUPPORTED: flat surface has no independently bound animated component".into());}
+        let native=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let scratch=native.checked_mul(8).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: flat GLB normalization workspace")?;
+        let baseline=b.live_bytes;
+        b.reserve(scratch)?;
+        let result=flat_surface(mesh,b,c).and_then(|lowered|glb(&lowered,b,c));
+        if result.is_ok(){b.release(scratch);}else{b.live_bytes=baseline;}
+        return result;
+    }
+    let character_diffuse=character_diffuse::project(mesh,b,c)?;
+    let mesh=character_diffuse.as_ref().unwrap_or(mesh);
+    let inline_materials=bind_inline_component_materials(mesh,b,c)?;
+    let mesh=inline_materials.as_ref().unwrap_or(mesh);
+    let original=mesh;
+    let mechanical_channels=mechanical_glb::lower(mesh,b,c)?;
+    let mechanical=mechanical_channels.is_some();
+    let mut normalized=mesh.clone();
+    if let Some(mut lowered)=mechanical_channels{
+        normalized["timeline"]["channels"]=lowered["channels"].take();
+        normalized["timeline"]["cloth"]=lowered["cloth"].take();
+    }
+    if let Some(components)=mesh["components"].as_array(){
+        normalized["parts"]=json!(components.iter().map(|component|->Result<Value>{
+            let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
+            if part["texcoords"].is_null()&&part["uvSets"].is_object(){part["texcoords"]=part["uvSets"].clone();}
+            if part["colors"].is_array(){part["colors"]=json!({"0":part["colors"]});}
+            if let Some(joints)=component.get("joint_indices").filter(|value|value.as_array().is_some_and(|rows|!rows.is_empty())){part["joints"]=joints.clone();}
+            else if let Some(record)=part.as_object_mut(){record.remove("joint_indices");record.remove("joints");record.remove("weights");}
+            if let Some(matrix)=component.get("transform").filter(|v|!v.is_null()){
+                if !component["flatNodeMatrix"].is_null(){return Err("E_CONFLICT: multiple conventional static object matrices".into());}
+                part["flatNodeMatrix"]=json!(flat_matrix(matrix,&component["matrixConvention"])?);
+            }
+            Ok(part)
+        }).collect::<Result<Vec<_>>>()?);
+        if let Some(joints)=mesh["joints"].as_array().filter(|joints|!joints.is_empty()){
+            use std::collections::BTreeMap;
+            b.reserve(u64::try_from(byte_extent(&[joints.len(),1024])?)?)?;
+            let mut names=BTreeMap::new();
+            for (i,joint) in joints.iter().enumerate(){
+                b.charge(96,c)?;
+                let id=joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_IDENTITY: actual retained joint name")?;
+                if names.insert(id,i).is_some(){return Err("E_CONFLICT: repeated native joint identity in conventional pose".into());}
+            }
+            let matrices=mesh["inverse_bind_matrices"].as_array().filter(|v|v.len()==joints.len())
+                .ok_or("E_SHAPE: actual conventional inverse bind catalog")?;
+            let mut skeleton=Vec::with_capacity(joints.len());
+            for (joint,matrix) in joints.iter().zip(matrices){
+                b.charge(512,c)?;
+                let parent=match joint.get("parent").filter(|p|!p.is_null()){
+                    None=>None,
+                    Some(p)=>Some(if let Some(id)=p.as_str(){*names.get(id).ok_or("E_SCOPE: actual retained joint parent identity")?}
+                        else{p.as_u64().map(usize::try_from).transpose()?.filter(|n|*n<joints.len()).ok_or("E_SCOPE: actual retained joint parent index")?}),
+                };
+                skeleton.push(json!({"name":joint["id"],"parent":parent,
+                    "rotation":native_joint_rest_rotation(joint)?,"inverse_bind":flat_matrix(matrix,&mesh["matrixConvention"])?,
+                    "translation":joint.get("translation").cloned().unwrap_or_else(||json!([0.,0.,0.])),
+                    "scale":joint.get("scale").cloned().unwrap_or_else(||json!([1.,1.,1.]))}));
+            }
+            // Keep the original palette ordinals, even when parents follow their children.
+            normalized["skeleton"]=json!(skeleton);
+        }
+        // A geometry-only component assembly has no material authority to
+        // normalize. Treat omission as an empty catalog, never invent a
+        // material or accept an explicit malformed catalog. The primitive
+        // exporter below still rejects all references outside this catalog.
+        let materials=match mesh.get("materials"){
+            Some(value)=>value.as_array().ok_or("E_TYPE: actual material array")?.as_slice(),
+            None=>&[],
+        };
+        normalized["materials"]=json!(materials.iter().map(scene_material).collect::<Result<Vec<_>>>()?);
+    }
+    if let Some(cloth)=normalized.pointer_mut("/timeline/cloth").and_then(|value|match value.take(){
+        Value::Array(rows)=>Some(rows),_=>None,
+    }){
         let parts=normalized["parts"].as_array_mut().ok_or("E_TYPE: actual cloth components")?;
         let mut selected=std::collections::BTreeSet::new();
-        for field in cloth{
+        let authored_times=if !mechanical&&cloth.iter().any(|row|row["interpolation"]=="CUBICSPLINE"){
+            let keys=mesh["timeline"]["times"].as_array().ok_or("E_CLOCK: original authored cubic surface times")?;
+            if keys.len()<2||keys.last()!=Some(&mesh["timeline"]["duration"]){
+                return Err("E_CLOCK: authored cubic conventional duration must equal its exact last key".into());
+            }
+            b.reserve(u64::try_from(byte_extent(&[keys.len(),16])?)?)?;
+            b.charge(u64::try_from(keys.len())?,c)?;
+            Some(glb_times(&mesh["timeline"]["times"])?)
+        }else{None};
+        for mut field in cloth{
+            if !mechanical&&field["interpolation"]!="CUBICSPLINE"&&
+                (field.get("velocities").is_some()||field.get("outgoingVelocities").is_some()){
+                return Err("E_SCOPE: authored surface tangents need an explicit native cubic track".into());
+            }
             let component=field["component"].as_str().ok_or("E_TYPE: native cloth component identity")?;
             if !selected.insert(component.to_owned())||field["space"]!="world"||field["deformation"]!="final"{
                 return Err("E_TYPE: cloth export requires one final world-space deformation per actual component".into());
@@ -406,12 +922,19 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             if first.len()!=original.len(){return Err("E_TYPE: cloth preserves actual component topology".into());}
             let normals=mesh_normals(&first,&part["faces"])?;
             part["vertices"]=frames[0].clone();part["normals"]=json!(normals.chunks_exact(3).collect::<Vec<_>>());
-            part["finalWorldDeformation"]=field.clone();
+            if let Some(times)=authored_times.as_ref().filter(|_|field["interpolation"]=="CUBICSPLINE"){
+                let keys=mesh["timeline"]["times"].as_array().ok_or("E_CLOCK: original authored cubic surface times")?;
+                mechanical_glb::prepare_authored_cubic_surface(&mut field,original.len()/3,keys,times,b,c)?;
+            }
+            part["finalWorldDeformation"]=field;
             // These are already posed world vertices, so applying the skin
             // again would deform twice. The original independent skin stays
             // in the retained native construction, not in this baked node.
             let record=part.as_object_mut().ok_or("E_TYPE: actual cloth part")?;
             record.remove("joints");record.remove("weights");record.remove("joint_indices");
+            // Native posed world surfaces derive tangent basis from the
+            // actual deformed surface and UVs, not rest-pose tangent fields.
+            record.remove("tangents");
         }
     }
     let mesh=&normalized;
@@ -478,14 +1001,87 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
                 attributes[format!("WEIGHTS_{set}")]=json!(append(&weight_bytes,5126,"VEC4",count,None,None)?);
             }
         }else if part["weights"].as_array().is_some_and(|rows|!rows.is_empty()){return Err("E_TYPE: actual skin weights have no joint identities".into());}
-        let faces=part["faces"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: nonempty editable triangle indices")?;let mut raw=Vec::new();
-        for face in faces{let triangle=face.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: triangle topology")?;let mut unique=std::collections::BTreeSet::new();
-            for value in triangle{let index=usize::try_from(value.as_u64().ok_or("E_TYPE: triangle index")?)?;if index>=count||!unique.insert(index){return Err("E_TYPE: invalid triangle vertices".into());}raw.extend_from_slice(&u32::try_from(index)?.to_le_bytes());}}
-        let indices=append(&raw,5125,"SCALAR",faces.len()*3,None,None)?;
-        let mut primitive=json!({"attributes":attributes,"indices":indices,"mode":4});if let Some(material)=part.get("material").filter(|value|!value.is_null()){
+        let faces=part["faces"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: nonempty editable triangle indices")?;
+        let catalog_len=mesh["materials"].as_array().map_or(0,Vec::len);
+        let default_material=if let Some(material)=part.get("material").filter(|value|!value.is_null()){
             let index=if let Some(name)=material.as_str(){mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().position(|row|row["name"].as_str()==Some(name)).ok_or("E_NOT_FOUND: native component material")?}
                 else{usize::try_from(material.as_u64().ok_or("E_TYPE: native material index")?)?};
-            if index>=mesh["materials"].as_array().ok_or("E_TYPE: actual materials")?.len(){return Err("E_TYPE: native material index range".into());}primitive["material"]=json!(index);
+            if index>=catalog_len{return Err("E_TYPE: native material index range".into());}Some(index)
+        }else{None};
+        let assignments=if part["faceMaterials"].is_null(){None}else{
+            Some(part["faceMaterials"].as_array().filter(|r|r.len()==faces.len()).ok_or("E_TYPE: complete native face material incidence")?)
+        };
+        let mut groups=std::collections::BTreeMap::<Option<usize>,Vec<u8>>::new();
+        // Keep one geometry/skin accessor domain per component. Only the
+        // actual oriented triangle index buffers split by material.
+        let mut scratch=0u64;
+        for (face_index,face) in faces.iter().enumerate(){
+            b.charge(16,c)?;
+            let material=if let Some(rows)=assignments{
+                let index=usize::try_from(rows[face_index].as_u64().ok_or("E_TYPE: exact face material index")?)?;
+                if index>=catalog_len{return Err("E_TYPE: native face material index range".into());}Some(index)
+            }else{default_material};
+            let triangle=face.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: triangle topology")?;
+            let mut ids=[0u32;3];
+            for (i,value) in triangle.iter().enumerate(){
+                let index=usize::try_from(value.as_u64().ok_or("E_TYPE: triangle index")?)?;
+                if index>=count{return Err("E_TYPE: invalid triangle vertices".into());}ids[i]=u32::try_from(index)?;
+            }
+            if ids[0]==ids[1]||ids[0]==ids[2]||ids[1]==ids[2]{return Err("E_TYPE: invalid triangle vertices".into());}
+            let extra=if groups.contains_key(&material){32}else{1024};
+            b.reserve(extra)?;scratch=scratch.checked_add(extra).ok_or("E_LIMIT: material partition index buffers")?;
+            groups.entry(material).or_default().extend(ids.into_iter().flat_map(u32::to_le_bytes));
+        }
+        let mut primitive=json!({"attributes":attributes,"mode":4});
+        let mut geometry_morph_weights=None;
+        if let Some(morphs)=part.get("morphTargets").or_else(||part.get("morph_targets")){
+            if part.get("morphTargets").zip(part.get("morph_targets")).is_some_and(|(a,b)|a!=b)
+                ||part.get("morphWeights").zip(part.get("morph_weights")).is_some_and(|(a,b)|a!=b)
+                ||part.get("finalWorldDeformation").is_some(){
+                return Err("E_CONFLICT: incompatible conventional native morph authorities".into());
+            }
+            let morphs=morphs.as_array().filter(|v|v.len()<=256).ok_or("E_LIMIT: actual native morph target extent")?;
+            if !morphs.is_empty(){
+                let mut targets=Vec::new();
+                for target in morphs{
+                    let mut access=serde_json::Map::new();
+                    for (field,semantic) in [("positions","POSITION"),("normals","NORMAL"),("tangents","TANGENT")]{
+                        if let Some(value)=target.get(field){
+                            if attributes.get(semantic).is_none()||(field!="positions"&&part.get(field).is_none()){
+                                return Err("E_CONFLICT: native morph lacks its corresponding authored base attribute".into());
+                            }
+                            let workspace=u64::try_from(byte_extent(&[count,3,8])?)?;
+                            b.reserve(workspace)?;
+                            let retained=u64::try_from(byte_extent(&[count,3,4])?)?.checked_add(256).ok_or("E_LIMIT: retained native morph storage")?;
+                            b.reserve(retained)?;
+                            let emitted=(||->Result<usize>{
+                                b.charge(workspace,c)?;let deltas=native_array(value,3)?;
+                                if deltas.len()!=count.checked_mul(3).ok_or("E_LIMIT: native morph output extent")?{return Err("E_SHAPE: actual native morph vertex incidence".into());}
+                                let raw=deltas.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();
+                                let bounds=(field=="positions").then(||{
+                                    let min=(0..3).map(|axis|deltas.chunks_exact(3).map(|v|v[axis]).fold(f32::INFINITY,f32::min)).collect::<Vec<_>>();
+                                    let max=(0..3).map(|axis|deltas.chunks_exact(3).map(|v|v[axis]).fold(f32::NEG_INFINITY,f32::max)).collect::<Vec<_>>();
+                                    (json!(min),json!(max))
+                                });
+                                let (min,max)=bounds.map(|(min,max)|(Some(min),Some(max))).unwrap_or((None,None));
+                                append(&raw,5126,"VEC3",count,min,max)
+                            })();b.release(workspace);
+                            access.insert(semantic.into(),json!(emitted?));
+                        }
+                    }
+                    if access.is_empty(){return Err("E_EMPTY: native morph has no actual delta field".into());}targets.push(Value::Object(access));
+                }
+                let weights=part.get("morphWeights").or_else(||part.get("morph_weights"));
+                geometry_morph_weights=Some(if let Some(weights)=weights{
+                    let weights=weights.as_array().filter(|weights|weights.len()==morphs.len()).ok_or("E_SHAPE: actual native morph weights")?;
+                    let weights=native_array(&json!([weights]),morphs.len())?;json!(weights)
+                }else{json!(vec![0.0;morphs.len()])});
+                primitive["targets"]=Value::Array(targets);
+            }else if part.get("morphWeights").or_else(||part.get("morph_weights")).is_some_and(|v|v.as_array().is_none_or(|v|!v.is_empty())){
+                return Err("E_SHAPE: native morph weights do not name actual targets".into());
+            }
+        }else if part.get("morphWeights").or_else(||part.get("morph_weights")).is_some_and(|v|v.as_array().is_none_or(|v|!v.is_empty())){
+            return Err("E_SHAPE: native morph weights without actual native targets".into());
         }
         if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let baseline=mesh_normals(&vertices,&part["faces"])?;let mut targets=Vec::new();
@@ -495,36 +1091,159 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
                 let position_delta=positions.iter().zip(&vertices).flat_map(|(a,b)|(a-b).to_le_bytes()).collect::<Vec<_>>();
                 let normal_delta=normals.iter().zip(&baseline).flat_map(|(a,b)|(a-b).to_le_bytes()).collect::<Vec<_>>();
                 targets.push(json!({"POSITION":append(&position_delta,5126,"VEC3",count,None,None)?,"NORMAL":append(&normal_delta,5126,"VEC3",count,None,None)?}));
-            }primitive["targets"]=json!(targets);
+            }
+            if let Some(derivatives)=part.pointer("/finalWorldDeformation/velocities").and_then(Value::as_array){
+                if derivatives.len()!=frames.len(){return Err("E_TYPE: final world derivative clock extent".into());}
+                let bytes=vertices.len().checked_mul(4).ok_or("E_LIMIT: decoded surface derivative extent")?;
+                b.reserve(u64::try_from(bytes.checked_mul(6).ok_or("E_LIMIT: derivative codec scratch")?)?)?;
+                let after=world_outgoing_rates(part,frames.len())?;
+                for (frame,derivative) in frames.iter().zip(derivatives).chain(
+                    frames.iter().zip(after.into_iter().flatten()).filter(|(_,rate)|!rate.is_null())){
+                    b.charge(u64::try_from(bytes)?,c)?;
+                    let vectors=native_array(derivative,3)?;let positions=native_array(frame,3)?;
+                    if vectors.len()!=vertices.len()||positions.len()!=vertices.len(){return Err("E_TYPE: complete final world vertex derivative".into());}
+                    let rates=mesh_normal_rates(&positions,&vectors,&part["faces"],b,c)?;
+                    let raw=vectors.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+                    let normals=rates.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+                    targets.push(json!({"POSITION":append(&raw,5126,"VEC3",count,None,None)?,
+                        "NORMAL":append(&normals,5126,"VEC3",count,None,None)?}));
+                }
+                b.release(u64::try_from(bytes*6)?);
+            }
+            primitive["targets"]=json!(targets);
         }
-        let mesh_index=meshes.len();meshes.push(json!({"name":part["name"],"primitives":[primitive]}));
-        let mut node=json!({"mesh":mesh_index,"name":part["name"]});if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}nodes.push(node);
+        let mut primitives=Vec::new();
+        for (material,raw) in groups{
+            // The retained JSON and binary surcharges outlive the private group buffers.
+            let extent=crate::native_program::value_bytes(&primitive,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(extent.checked_add(u64::try_from(raw.len())?.checked_mul(2).ok_or("E_LIMIT: GLB index storage")?)
+                .and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: GLB partition storage")?)?;
+            let mut actual=primitive.clone();
+            actual["indices"]=json!(append(&raw,5125,"SCALAR",raw.len()/4,None,None)?);
+            if let Some(index)=material{actual["material"]=json!(index);}
+            primitives.push(actual);
+        }
+        b.release(scratch);
+        let mesh_index=meshes.len();let mut definition=json!({"name":part["name"],"primitives":primitives});
+        if let Some(weights)=geometry_morph_weights{definition["weights"]=weights;}
+        meshes.push(definition);
+        let mut node=json!({"mesh":mesh_index,"name":part["name"]});
+        if let Some(rest)=crate::scene_asset::component_pose::Trs::rest(part)?{
+            if part["joints"].as_array().is_some_and(|v|!v.is_empty()){
+                return Err("E_CONFLICT: independent object-local rest pose may not compete with owned skinning".into());
+            }
+            node["translation"]=json!(rest.translation);node["rotation"]=json!(rest.rotation);node["scale"]=json!(rest.scale);
+        }
+        if let Some(matrix)=part.get("flatNodeMatrix").filter(|v|!v.is_null()){
+            let values=native_array(&json!([matrix]),16)?;
+            if [values[3],values[7],values[11],values[15]]!=[0.,0.,0.,1.]{return Err("E_TYPE: conventional object node needs an affine matrix".into());}
+            node["matrix"]=json!(values);
+        }
+        if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}
+        nodes.push(node);
     }
-    let mesh_nodes=nodes.len();let mut skins=Vec::new();
+    let mesh_nodes=nodes.len();
+    let mut scene=Vec::new();
+    if parts.iter().any(|part|!part["parentComponent"].is_null()){
+        let scratch=u64::try_from(byte_extent(&[mesh_nodes,512])?)?;
+        b.reserve(scratch)?;
+        let refs=parts.iter().collect::<Vec<_>>();
+        let graph=crate::scene_asset::component_pose::Hierarchy::read(&refs,|n|b.charge(n,c))?
+            .ok_or("E_INTERNAL: requested ordinary object hierarchy")?;
+        let mut children=vec![Vec::<usize>::new();mesh_nodes];
+        for (index,parent) in graph.parents.into_iter().enumerate(){
+            b.charge(96,c)?;
+            if let Some(parent)=parent{children[parent].push(index);}else{scene.push(index);}
+        }
+        for (i,descendants) in children.into_iter().enumerate(){
+            if !descendants.is_empty(){nodes[i]["children"]=json!(descendants);}
+        }
+        for (i,part) in parts.iter().enumerate(){
+            if (!part["parentComponent"].is_null()||!nodes[i]["children"].is_null())
+                && (!nodes[i]["skin"].is_null()||!part["finalWorldDeformation"].is_null()){
+                return Err("E_CONFLICT: explicit object hierarchy cannot mix with skin or final-world surface ownership".into());
+            }
+        }
+        b.release(scratch);
+    }else{scene.extend(0..mesh_nodes);}
+    let mut skins=Vec::new();
     if let Some(skeleton)=mesh["skeleton"].as_array().filter(|rows|!rows.is_empty()){
-        let mut inverse=Vec::new();for joint in skeleton{let matrix=native_array(&json!([joint["inverse_bind"].clone()]),16)?;inverse.extend(matrix.iter().flat_map(|v|v.to_le_bytes()));}
+        let scratch=u64::try_from(byte_extent(&[skeleton.len(),256])?)?;
+        b.reserve(scratch)?;
+        let mut inverse=Vec::new();
+        let mut children=vec![Vec::<usize>::new();skeleton.len()];
+        let mut roots=std::collections::VecDeque::new();
+        for (index,joint) in skeleton.iter().enumerate(){
+            b.charge(96,c)?;
+            let matrix=native_array(&json!([joint["inverse_bind"].clone()]),16)?;
+            inverse.extend(matrix.iter().flat_map(|v|v.to_le_bytes()));
+            if joint["parent"].is_null(){roots.push_back(index);}
+            else{
+                let parent=joint["parent"].as_u64().map(usize::try_from).transpose()?.filter(|p|*p<skeleton.len()&&*p!=index)
+                    .ok_or("E_SCOPE: actual GLB parent palette incidence")?;
+                children[parent].push(index);
+            }
+        }
+        let mut reached=0usize;
+        while let Some(node)=roots.pop_front(){b.charge(32,c)?;reached+=1;roots.extend(children[node].iter().copied());}
+        if reached!=skeleton.len(){return Err("E_TOPOLOGY: actual native rig cycle cannot export".into());}
         let inverse_id=append(&inverse,5126,"MAT4",skeleton.len(),None,None)?;
         for (index,joint)in skeleton.iter().enumerate(){
             let rotation=native_array(&json!([joint["rotation"].clone()]),4)?;let scale=native_array(&json!([joint["scale"].clone()]),3)?;
             native_array(&json!([joint["translation"].clone()]),3)?;
             if (rotation.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-5||scale.iter().any(|x|*x<=0.)||
-                (!joint["parent"].is_null()&&!joint["parent"].as_u64().is_some_and(|parent|parent<index as u64)){
+                (!joint["parent"].is_null()&&!joint["parent"].as_u64().is_some_and(|parent|parent<skeleton.len() as u64&&parent!=index as u64)){
                 return Err("E_TYPE: actual rig quaternion/scale/topological hierarchy".into());
             }
             let mut node=json!({"name":joint["name"],"translation":joint["translation"],"rotation":joint["rotation"],"scale":joint["scale"]});
-            let children=skeleton.iter().enumerate().filter(|(_,candidate)|candidate["parent"].as_u64()==Some(index as u64)).map(|(i,_)|mesh_nodes+i).collect::<Vec<_>>();if !children.is_empty(){node["children"]=json!(children);}nodes.push(node);}
+            if !children[index].is_empty(){node["children"]=json!(children[index].iter().map(|i|mesh_nodes+i).collect::<Vec<_>>());}
+            nodes.push(node);
+        }
+        drop((inverse,children,roots));
+        b.release(scratch);
         skins.push(json!({"joints":(mesh_nodes..mesh_nodes+skeleton.len()).collect::<Vec<_>>(),"inverseBindMatrices":inverse_id}));
     }
     let mut animations=Vec::new();
     if let Some(timeline)=mesh.get("timeline"){
-        let mut samplers=Vec::new();let mut channels=Vec::new();
-        for channel in timeline["channels"].as_array().ok_or("E_TYPE: retained native joint channels")?{
+        let mut samplers=Vec::new();let mut channels=Vec::new();let mut targets=std::collections::BTreeSet::new();
+        let ordinary_channels=timeline.get("channels").map(|v|v.as_array().map(Vec::as_slice)
+            .ok_or("E_TYPE: retained native animation channels")).transpose()?.unwrap_or(&[]);
+        for channel in ordinary_channels{
             let target=channel["target"]["id"].as_str().ok_or("E_TYPE: actual animation target")?;
-            if channel["target"]["kind"]!="joint"{return Err("E_TYPE: explicit native animation target kind".into());}
-            let joint=mesh["skeleton"].as_array().ok_or("E_TYPE: actual animated rig")?.iter().position(|joint|joint["name"].as_str()==Some(target)).ok_or("E_NOT_FOUND: animated joint")?;
-            let times=glb_times(channel.get("times").unwrap_or(&timeline["times"]))?;
             let path=channel["path"].as_str().ok_or("E_TYPE: animation target path")?;
-            let(columns,kind)=match path{"rotation"=>(4,"VEC4"),"translation"|"scale"=>(3,"VEC3"),_=>return Err("E_TYPE: native animated joint property".into())};
+            let(node,columns,kind)=match channel["target"]["kind"].as_str(){
+                Some("joint")=>{
+                    let joints=mesh["skeleton"].as_array().ok_or("E_TYPE: actual animated rig")?;
+                    b.charge(u64::try_from(joints.len())?,c)?;
+                    let joint=joints.iter().position(|joint|joint["name"].as_str()==Some(target)).ok_or("E_NOT_FOUND: animated joint")?;
+                    let(columns,kind)=match path{"rotation"=>(4,"VEC4"),"translation"|"scale"=>(3,"VEC3"),_=>return Err("E_TYPE: native animated joint property".into())};
+                    (mesh_nodes+joint,columns,kind)
+                },
+                Some("component") if crate::scene_asset::component_pose::direct_channel(channel)=>{
+                    b.charge(u64::try_from(parts.len())?,c)?;
+                    let mut matches=parts.iter().enumerate().filter(|(_,part)|part["name"].as_str()==Some(target));
+                    let(index,part)=matches.next().ok_or("E_NOT_FOUND: actual direct animated component")?;
+                    if matches.next().is_some()||!part["finalWorldDeformation"].is_null()||!part["flatNodeMatrix"].is_null()||
+                        part["joints"].as_array().is_some_and(|v|!v.is_empty()){
+                        return Err("E_CONFLICT: direct conventional TRS owns exactly one unskinned ordinary component without a competing matrix or final-world path".into());
+                    }
+                    if path=="rotation"{(index,4,"VEC4")}else{(index,3,"VEC3")}
+                },
+                Some("component") if path=="weights"=>{
+                    b.charge(u64::try_from(parts.len())?,c)?;
+                    let mut matches=parts.iter().enumerate().filter(|(_,part)|part["name"].as_str()==Some(target));
+                    let(index,part)=matches.next().ok_or("E_NOT_FOUND: actual animated morph component")?;
+                    if matches.next().is_some()||!part["finalWorldDeformation"].is_null(){return Err("E_CONFLICT: explicit morph track must own one actual non-final component".into());}
+                    let width=part.get("morphTargets").or_else(||part.get("morph_targets")).and_then(Value::as_array).map(Vec::len)
+                        .filter(|n|(1..=256).contains(n)).ok_or("E_SCOPE: explicit morph track needs an actual bounded morph basis")?;
+                    if meshes[index]["weights"].as_array().is_none_or(|v|v.len()!=width){return Err("E_BINDING: encoded morph target width".into());}
+                    (index,width,"SCALAR")
+                },
+                _=>return Err("E_TYPE: explicit native animation target kind/property".into()),
+            };
+            b.reserve(96)?;
+            if !targets.insert((node,path)){return Err("E_CONFLICT: duplicate native animation target".into());}
+            let times=glb_times(channel.get("times").unwrap_or(&timeline["times"]))?;
             let interpolation=channel["interpolation"].as_str().ok_or("E_TYPE: explicit native interpolation")?;
             let factor=match interpolation{"LINEAR"|"STEP"=>1,"CUBICSPLINE"=>3,_=>return Err("E_TYPE: GLB interpolation mode".into())};
             let source=channel["samples"].as_array().ok_or("E_TYPE: actual native animation samples")?;
@@ -533,20 +1252,69 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             if values.len()!=byte_extent(&[times.len(),columns,factor])?{return Err("E_TYPE: actual animation sample clock extent".into());}
             for key in values.chunks_exact(columns*factor){let row=&key[if factor==3{columns}else{0}..if factor==3{columns*2}else{columns}];
                 if path=="rotation"&&(row.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-5{return Err("E_TYPE: actual animated unit quaternion".into());}
-                if path=="scale"&&row.iter().any(|x|*x<=0.){return Err("E_TYPE: actual animated positive scale".into());}}
+                if path=="scale"&&channel["target"]["kind"]=="joint"&&row.iter().any(|x|*x<=0.){
+                    return Err("E_TYPE: actual animated positive joint scale".into());}}
+            if path=="scale"&&channel["target"]["kind"]=="component"{
+                let time_memory=u64::try_from(times.len())?.checked_mul(8).ok_or("E_LIMIT: exact conventional scale clock workspace")?;
+                b.reserve(time_memory)?;
+                let numeric=times.iter().copied().map(f64::from).collect::<Vec<_>>();
+                let scale_work=std::cell::Cell::new(0u64);let scale_limit=b.max_work.saturating_sub(b.work);
+                let admission=crate::scene_asset::component_pose::admit_scale(&numeric,&values,interpolation,&|work|{
+                    if c.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED: conventional object scale proof".into());}
+                    // Arithmetic admission is charged once below using the same proven budget units.
+                    let previous=scale_work.get();
+                    let next=previous.checked_add(work).filter(|n|*n<=scale_limit).ok_or("E_RESOURCE_EXHAUSTED: conventional object scale proof work")?;
+                    scale_work.set(next);Ok(())
+                });
+                drop(numeric);b.release(time_memory);
+                b.charge(scale_work.get(),c)?;admission?;
+            }
             b.charge(u64::try_from(values.len())?,c)?;
             let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
-            let samples=append(&values.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,kind,times.len()*factor,None,None)?;
-            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":mesh_nodes+joint,"path":path}}));
+            let output_count=if path=="weights"{values.len()}else{times.len()*factor};
+            let samples=append(&values.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,kind,output_count,None,None)?;
+            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":node,"path":path}}));
         }
         for(index,part)in parts.iter().enumerate(){if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let times=glb_times(&timeline["times"])?;if times.len()!=frames.len(){return Err("E_TYPE: cloth exact clock/frame extent".into());}
-            let weight_count=byte_extent(&[frames.len(),frames.len()])?;b.reserve(u64::try_from(byte_extent(&[weight_count,4])?)?)?;b.charge(u64::try_from(weight_count)?,c)?;
-            let weights=(0..frames.len()).flat_map(|frame|(0..frames.len()).map(move|target|if target==frame{1f32}else{0.})).collect::<Vec<_>>();
+            let cubic=part.pointer("/finalWorldDeformation/velocities").is_some();
+            let gltf_interpolation=match (cubic,part.pointer("/finalWorldDeformation/interpolation").and_then(Value::as_str)){
+                (true,None|Some("CUBICSPLINE"))=>"CUBICSPLINE",
+                (false,None|Some("LINEAR"))=>"LINEAR",
+                (false,Some("STEP"))=>"STEP",
+                _=>return Err("E_BINDING: final world morph interpolation does not match the retained derivatives".into()),
+            };
+            let after=world_outgoing_rates(part,frames.len())?;
+            if after.is_some()&&!cubic{return Err("E_TYPE: outgoing surface morph rates require cubic interpolation".into());}
+            let core_basis=frames.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: morph basis width")?;
+            let basis=core_basis.checked_add(after.into_iter().flatten().filter(|v|!v.is_null()).count())
+                .ok_or("E_LIMIT: separate outgoing morph basis width")?;
+            let mut next_extra=core_basis;
+            let slots=if cubic{3}else{1};
+            let derivative_scales=if cubic{part.pointer("/finalWorldDeformation/derivativeClockScales")
+                .and_then(Value::as_array).filter(|v|v.len()+1==frames.len())}else{None};
+            if cubic&&derivative_scales.is_none(){return Err("E_TYPE: actual native-to-GLB derivative clock scales".into());}
+            let weight_count=byte_extent(&[frames.len(),basis,slots])?;
+            let bytes=byte_extent(&[weight_count,8])?;
+            b.reserve(u64::try_from(bytes)?)?;b.charge(u64::try_from(weight_count)?,c)?;
+            let mut weights=Vec::<u8>::new();weights.try_reserve_exact(weight_count.checked_mul(4).ok_or("E_LIMIT: morph sample bytes")?)?;
+            for frame in 0..frames.len(){for slot in 0..slots{
+                b.charge(u64::try_from(basis)?,c)?;
+                let derivative=cubic&&slot!=1;
+                let coefficient=if derivative&&slot==2&&after.is_some_and(|v|!v[frame].is_null()){
+                    let extra=next_extra;next_extra+=1;extra
+                }else if derivative{frames.len()+frame}else{frame};
+                let scale_index=if derivative&&slot==0&&frame>0{Some(frame-1)}
+                    else if derivative&&slot==2&&frame+1<frames.len(){Some(frame)}else{None};
+                let amplitude=if let Some(index)=scale_index{number(&derivative_scales.ok_or("E_CLOCK: known derivative frame clock")?[index])? as f32}else{1.};
+                if !amplitude.is_finite()||amplitude<=0.{return Err("E_CLOCK: positive projected surface derivative clock".into());}
+                for target in 0..basis{weights.extend_from_slice(&(if target==coefficient{amplitude}else{0.}).to_le_bytes());}
+            }}
             let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
-            let samples=append(&weights.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",weight_count,None,None)?;
-            meshes[index]["weights"]=json!((0..frames.len()).map(|i|if i==0{1.}else{0.}).collect::<Vec<_>>());
-            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":"LINEAR"}));channels.push(json!({"sampler":sampler,"target":{"node":index,"path":"weights"}}));
+            let samples=append(&weights,5126,"SCALAR",weight_count,None,None)?;
+            drop(weights);b.release(u64::try_from(bytes/2)?);
+            meshes[index]["weights"]=json!((0..basis).map(|i|if i==0{1.}else{0.}).collect::<Vec<_>>());
+            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":gltf_interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":index,"path":"weights"}}));
         }}
         if !channels.is_empty(){animations.push(json!({"name":"Native construction","samplers":samplers,"channels":channels,
             "extras":{"nativeClock":timeline["times"],"duration":timeline["duration"],"sourcePins":timeline["sourcePins"]}}));}
@@ -554,6 +1322,8 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     drop(append);
     let mut materials=mesh.get("materials").cloned().unwrap_or(json!([]));let mut images=Vec::new();
     let mut textures=mesh.pointer("/sourceGltf/document/textures").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut conventional_samplers=mesh.pointer("/sourceGltf/document/samplers").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut authored_texture_transform=false;
     if let Some(source_images)=mesh.pointer("/sourceGltf/images").and_then(Value::as_array){
         for(index,image)in source_images.iter().enumerate(){
             if image["index"].as_u64()!=Some(index as u64)||image["state"]!="materialized"{return Err("E_UNAVAILABLE: original material image is not independently materialized".into());}
@@ -568,35 +1338,150 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
         }
     }
     for material in materials.as_array_mut().ok_or("E_TYPE: actual material array")?{
-        if let Some(texture)=material.as_object_mut().ok_or("E_TYPE: material record")?.remove("nativeTexture"){
-            let(frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),&texture,b,c)?;
-            if frames.len()!=1{return Err("E_TYPE: static material texture frame count".into());}let encoded=png(&frames[0],width,height)?;
-            b.release(u64::try_from(width.checked_mul(height).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: texture extent")?)?);
-            padded(&mut binary,0);let view=views.len();views.push(json!({"buffer":0,"byteOffset":binary.len(),"byteLength":encoded.len()}));binary.extend(encoded);
-            let image=images.len();images.push(json!({"bufferView":view,"mimeType":"image/png"}));let index=textures.len();textures.push(json!({"source":image}));
-            material["pbrMetallicRoughness"]["baseColorTexture"]=json!({"index":index});
+        let flat_native=material.as_object_mut().ok_or("E_TYPE: actual material record")?.remove("nativeTexture");
+        if let Some(texture)=flat_native{material["pbrMetallicRoughness"]["baseColorTexture"]=texture;}
+        for (field,parent,strength_key) in [("normalTexture","",Some("scale")),("occlusionTexture","",Some("strength")),
+            ("metallicRoughnessTexture","/pbrMetallicRoughness",None),("emissiveTexture","",None),
+            ("baseColorTexture","/pbrMetallicRoughness",None),
+            ("specularTexture","/extensions/KHR_materials_specular",None),
+            ("specularColorTexture","/extensions/KHR_materials_specular",None),
+            ("clearcoatTexture","/extensions/KHR_materials_clearcoat",None),
+            ("clearcoatRoughnessTexture","/extensions/KHR_materials_clearcoat",None),
+            ("clearcoatNormalTexture","/extensions/KHR_materials_clearcoat",Some("scale"))]{
+            let Some(target)=material.pointer_mut(parent)else{continue;};
+            let Some(texture)=target.get(field).filter(|v|v["index"].is_null())else{continue;};
+            if !texture["shape"].is_array()&&!texture["rgba"].is_array()&&!texture.is_array(){
+                return Err(mechanical_glb::Unavailable("an authored native material texture has no admitted inline pixels for the portable asset").into());
+            }
+            let (mut info,sampler)=crate::scene_asset::portable_native_texture_parameters(texture)?;
+            authored_texture_transform|=info.get("extensions").is_some();
+            if let Some(key)=strength_key{
+                let strength=if let Some(strength)=texture.get("strength"){number(strength)?}
+                    else if matches!(field,"normalTexture"|"clearcoatNormalTexture")&&texture["scale"].is_number(){number(&texture["scale"])?}else{1.};
+                if strength.abs()>f64::from(f32::MAX)||field=="occlusionTexture"&&!(0.0..=1.0).contains(&strength){
+                    return Err("E_TYPE: actual portable signed normal gain or bounded occlusion strength".into());
+                }
+                info[key]=json!(strength);
+            }
+            let sampler_index=conventional_samplers.len();
+            conventional_samplers.push(sampler);
+            let baseline=b.live_bytes;
+            let encoded=b.with_live_scope(|b|->Result<_>{
+                let (rgba,width,height)=owned_material_texture(texture,b,c)?;
+                let count=u64::try_from(rgba.len())?;
+                let estimate=count.checked_mul(8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: actual authored PNG codec workspace")?;
+                b.reserve(estimate)?;b.charge(count.checked_mul(12).ok_or("E_LIMIT: native portable map encoding work")?,c)?;
+                let encoded=png(&rgba,width,height)?;
+                let observation=image::load_from_memory_with_format(&encoded,image::ImageFormat::Png)?.to_rgba8();
+                if observation.dimensions()!=(u32::try_from(width)?,u32::try_from(height)?)||observation.as_raw()!=&rgba{
+                    return Err("E_EXPORT: independently reopened native map pixels changed".into());
+                }
+                Ok(encoded)
+            })?;
+            let capacity_before=binary.capacity();
+            let append=encoded.len().checked_add(3).ok_or("E_LIMIT: authored embedded map extent")?;
+            let possible_reallocation=if capacity_before.saturating_sub(binary.len())<append{
+                binary.len().checked_add(append).ok_or("E_LIMIT: actual appended GLB buffer capacity")?
+            }else{0};
+            let amount=u64::try_from(encoded.capacity().checked_add(possible_reallocation).ok_or("E_LIMIT: authored embedded map encoded owners")?)?
+                .checked_add(8192).ok_or("E_LIMIT: actual portable material map retention")?;
+            b.reserve(amount)?;
+            binary.try_reserve_exact(append)?;padded(&mut binary,0);let view=views.len();
+            let offset=binary.len();
+            views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":encoded.len()}));
+            binary.extend_from_slice(&encoded);
+            if binary.get(offset..)!=Some(encoded.as_slice()){
+                return Err("E_EXPORT: independently inspected encoded texture range changed".into());
+            }
+            let image=images.len();images.push(json!({"bufferView":view,"mimeType":"image/png"}));
+            let index=textures.len();textures.push(json!({"source":image,"sampler":sampler_index}));
+            info["index"]=json!(index);
+            target[field]=info;
+            let retained=u64::try_from(binary.capacity().saturating_sub(capacity_before))?.checked_add(8192)
+                .ok_or("E_LIMIT: appended authored map extent")?;
+            drop(encoded);b.live_bytes=baseline.checked_add(retained).ok_or("E_LIMIT: appended authored map accounting")?;
         }
     }padded(&mut binary,0);
-    let mut scene=(0..mesh_nodes).collect::<Vec<_>>();if let Some(skeleton)=mesh["skeleton"].as_array(){scene.extend(skeleton.iter().enumerate().filter(|(_,joint)|joint["parent"].is_null()).map(|(i,_)|mesh_nodes+i));}
+    if let Some(skeleton)=mesh["skeleton"].as_array(){scene.extend(skeleton.iter().enumerate().filter(|(_,joint)|joint["parent"].is_null()).map(|(i,_)|mesh_nodes+i));}
     let mut document=json!({"asset":{"version":"2.0","generator":"Asterion native owned output"},"scene":0,"scenes":[{"nodes":scene}],
         "nodes":nodes,"meshes":meshes,"skins":skins,"materials":materials,"images":images,"textures":textures,"animations":animations,
         "buffers":[{"byteLength":binary.len()}],"bufferViews":views,"accessors":accessors});
     for key in ["samplers","extensionsUsed","extensionsRequired"]{
         if let Some(value)=mesh.pointer(&format!("/sourceGltf/document/{key}")){document[key]=value.clone();}
     }
+    if !conventional_samplers.is_empty(){document["samplers"]=Value::Array(conventional_samplers);}
+    let mut extensions=document["extensionsUsed"].as_array().cloned().unwrap_or_default();
+    if authored_texture_transform&&!extensions.iter().any(|v|v=="KHR_texture_transform"){extensions.push(json!("KHR_texture_transform"));}
+    for material in document["materials"].as_array().into_iter().flatten(){
+        if let Some(map)=material["extensions"].as_object(){
+            for name in map.keys(){if !extensions.iter().any(|v|v.as_str()==Some(name.as_str())){extensions.push(json!(name));}}
+        }
+    }
+    if !extensions.is_empty(){document["extensionsUsed"]=Value::Array(extensions);}
     // Original extension/native data is retained as explicit editable extras;
     // normative glTF material/rig arrays remain ordinary independent data.
     if let Some(extras)=mesh.get("extras"){document["extras"]=extras.clone();}
+    stereo_roles::stamp(&mut document,&binary,b,c)?;
     for key in ["skins","materials","images","textures","animations"]{if document[key].as_array().is_some_and(|values|values.is_empty()){document.as_object_mut().ok_or("E_TYPE: GLB document")?.remove(key);}}
     let mut text=serde_json::to_vec(&document)?;padded(&mut text,b' ');
     let length=12usize.checked_add(8+text.len()).and_then(|n|n.checked_add(8+binary.len())).ok_or("E_LIMIT: GLB extent")?;
     let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());out.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(text.len())?.to_le_bytes());out.extend_from_slice(&0x4e4f534au32.to_le_bytes());out.extend(text);
-    out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);Ok(out)
+    out.extend_from_slice(&u32::try_from(binary.len())?.to_le_bytes());out.extend_from_slice(&0x004e4942u32.to_le_bytes());out.extend(binary);
+    let timeline=&original["timeline"];
+    let lights=&original["explicitNativeViewLighting"];
+    let camera=&original["explicitNativeViewCamera"];
+    let material_track=!timeline["materialChannels"].is_null();
+    let timed_lights=timed_light_glb::requested(lights);
+    let moving_camera=!camera["dolly"].is_null();
+    let core_curves=timeline["channels"].as_array().is_some_and(|v|!v.is_empty())||
+        timeline["cloth"].as_array().is_some_and(|v|!v.is_empty());
+    let ordinary_clock=timeline["times"].as_array().is_some_and(|keys|keys.len()>=2&&keys.iter().all(|v|v.is_object()));
+    let ordinary=original["components"].is_array()&&!mechanical&&
+        if core_curves{ordinary_clock}else{material_track||!camera["camera"].is_null()||!lights.is_null()||
+            original["components"].as_array().is_some_and(|v|v.iter().any(|p|!p["parentComponent"].is_null()))};
+    let mut observation=if mechanical{mechanical_glb::verify_binary(original,&out,b,c)?}
+        else if ordinary{mechanical_glb::observe_ordinary_scene_bytes(original,&out,b,c)?}
+        else{mechanical_glb::observe_authored_cubic_bytes(original,&out,b,c)?};
+    let actual_animated_core=mechanical||observation["actualCoreAnimationObserved"]==true;
+    let verified_appearance_only=ordinary&&!core_curves&&ordinary_clock&&observation["materialRecordObservation"].is_object();
+    if (material_track||timed_lights||moving_camera)&&!actual_animated_core&&!verified_appearance_only{
+        return Err(mechanical_glb::Unavailable("timed view/material extensions need an independently reopened base and exact native primary clock").into());
+    }
+    if verified_appearance_only&&(material_track||timed_lights||moving_camera){
+        observation["appearanceOnlyTimeline"]=json!(true);
+    }
+    if material_track{
+        let base_bytes=u64::try_from(out.capacity())?;b.reserve(base_bytes)?;
+        let next=material_glb::extend(original,&out,harmonic_policy,b,c);
+        drop(out);b.release(base_bytes);
+        let (bytes,material)=next?;out=bytes;
+        observation["materialFactorCurveObservation"]=material;
+    }
+    if !lights.is_null(){
+        let held=u64::try_from(out.capacity())?;b.reserve(held)?;
+        let result=direct_light_glb::extend(lights,&out,b,c);
+        drop(out);b.release(held);
+        let (bytes,lighting)=result?;out=bytes;
+        observation["directLightFieldObservation"]=lighting;
+        if timed_lights{
+            let held=u64::try_from(out.capacity())?;b.reserve(held)?;
+            let result=timed_light_glb::extend(lights,timeline,&out,b,c);
+            drop(out);b.release(held);
+            let (bytes,proof)=result?;out=bytes;
+            observation["directLightCurveObservation"]=proof;
+        }
+    }
+    if !camera["camera"].is_null(){
+        let held=u64::try_from(out.capacity())?;b.reserve(held)?;
+        let result=view_camera_glb::extend(camera,timeline,&out,b,c);
+        drop(out);b.release(held);
+        let (bytes,camera)=result?;out=bytes;
+        observation["productionCameraObservation"]=camera;
+    }
+    Ok((out,observation))
 }
 
-/// A codec program is immutable owned content: schema, exact format profile,
-/// input port names, tensor layouts, time units and quantization policy.
 /// Fixed-extent native 2D correction. The source is an exact oriented
 /// projection of the original, not the resampled/8-bit inference tensor.
 /// The ordinary operation and retained-tile operation share the conventional
@@ -714,30 +1599,226 @@ fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBoo
     result
 }
 
+fn native_optical_export_limit(input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let material_rows=input["materials"].as_array().into_iter().flatten();
+    let named_components=input["components"].as_array().into_iter().flatten().map(|p|&p["material"]);
+    let parts=input["parts"].as_array().into_iter().flatten().map(|p|&p["material"]);
+    let mut transmits=false;let mut reflects=false;let mut mirror=false;let mut rough_conductor=false;let mut absorbs_volume=false;let mut dielectric_slabs=false;let mut scatters=false;
+    for material in material_rows.chain(named_components).chain(parts).chain(std::iter::once(&input["material"])){
+        b.charge(48,c)?;
+        transmits|=!material["nativeRayTransmission"].is_null();
+        reflects|=!material["nativeDiffuseReflectance"].is_null();
+        mirror|=!material["nativeMirrorReflectance"].is_null();
+        rough_conductor|=!material["nativeRoughConductorReflectance"].is_null();
+        absorbs_volume|=!material["nativeVolumeAbsorption"].is_null();
+        scatters|=material["nativeVolumeAbsorption"]["schema"]=="asterion.native-homogeneous-participating-medium/1";
+        dielectric_slabs|=!material["nativeDielectricSlabTransmission"].is_null();
+    }
+    let view=&input["explicitNativeViewLighting"]["directionalShadow"];
+    let sampled_environment=!view["diffuseEnvironment"].is_null();
+    let area=view["includeEmissiveSurfaces"]==true;
+    let bounce=view["diffuseReflectionSamples"].as_u64().is_some_and(|v|v>0);
+    if !transmits&&!reflects&&!mirror&&!rough_conductor&&!absorbs_volume&&!dielectric_slabs&&view.is_null(){return Ok(Value::Null);}
+    b.reserve(2048)?;
+    Ok(json!({"nativeRGBInterfaceLawDeclared":transmits,"nativeDiffuseReflectorDeclared":reflects,
+        "nativeRoughConductorDeclared":rough_conductor,"nativeVolumeAbsorptionDeclared":absorbs_volume,
+        "nativeParticipatingMediumDeclared":scatters,"nativeSingleScatteringSamplesPerChord":view["volumeAbsorption"]["singleScatteringSamplesPerChord"],
+        "nativeParallelDielectricSlabDeclared":dielectric_slabs,"nativeRoughReflectionSamples":view["roughReflectionSamples"],
+        "nativeIdealMirrorDeclared":mirror,"nativeIdealMirrorTransportRequested":view["allowIdealMirrorTransport"]==true,
+        "nativeMaximumMirrorBounces":(view["allowIdealMirrorTransport"]==true).then_some(view["maximumMirrorBounces"].as_u64().unwrap_or(1)),
+        "nativeDirectionalVisibilityRequested":!view.is_null(),"nativeDiffuseEnvironmentRequested":sampled_environment,
+        "nativeAreaEmissionTransportRequested":area,"nativeReflectedLightRequested":bounce,
+        "nativeMaximumDiffuseBounces":bounce.then_some(view["maximumDiffuseBounces"].as_u64().unwrap_or(1)),
+        "representedByOrdinaryGlb":false,"scope":"native light-transport declarations only; conventional geometry can remain independently editable"}))
+}
+/// A codec program is immutable owned content: schema, exact format profile,
+/// input port names, tensor layouts, time units and quantization policy.
 pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     let format=program["format"].as_str().ok_or("E_TYPE: codec format")?;let port=program["input"].as_str().ok_or("E_TYPE: codec input port")?;
     let input=inputs.get(port).ok_or("E_TYPE: codec actual input")?;
     if format=="png"&&program["layout"]=="native-exact-correction"{return exact_still_correction(program,input,b,c);}
+    let plays=if let Some(role)=program.get("playCountInput"){
+        if !matches!(format,"apng"|"gif"){return Err("E_TYPE: conventional format has no native loop-count control".into());}
+        let role=role.as_str().ok_or("E_TYPE: actual playback count role")?;
+        inputs[role].as_u64().ok_or("E_TYPE: actual nonnegative animation play count")?
+    }else{program["plays"].as_u64().unwrap_or(0)};
     if format=="gif"{
         let(frames,width,height)=pixels(program,input,b,c)?;
-        let(bytes,metadata)=crate::owned_gif::encode(&frames,width,height,&inputs["durations"],program,b,c)?;
+        let (bytes,mut metadata)=if program.get("playCountInput").is_some(){
+            let temporary=crate::native_program::value_bytes(program,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(temporary)?;
+            let mut effective=program.clone();effective["plays"]=json!(plays);
+            let result=crate::owned_gif::encode(&frames,width,height,&inputs["durations"],&effective,b,c);
+            drop(effective);b.release(temporary);result?
+        }else{crate::owned_gif::encode(&frames,width,height,&inputs["durations"],program,b,c)?};
+        metadata["independentObservation"]=crate::owned_video::verify_gif_export(&bytes,&frames,width,height,
+            &inputs["durations"],&program["gifPolicy"],plays,b,c)?;
+        metadata["independentAppearanceAndClockAcceptance"]=json!("decoded-policy-bounds-observed; artistic-acceptance-deferred");
         b.release(u64::try_from(byte_extent(&[frames.len(),width,height,4])?)?);
         b.charge(u64::try_from(bytes.len())?,c)?;
         let hash=format!("{:x}",Sha256::digest(&bytes));
         return Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/gif","sha256":hash,"format":"gif","metadata":metadata}));
     }
+    let finite_glb=program["optionalObservedFiniteExport"]==true;
+    if format=="glb"&&(program["optionalMechanicalExport"]==true||finite_glb){
+        let timeline=&input["timeline"];
+        if finite_glb{
+            let channels=timeline["channels"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: finite GLB needs original native rotation or translation lanes")?;
+            if !timeline["coordinatePath"].is_null()||timeline["periodic"]!=false||
+                !timeline["cloth"].as_array().is_some_and(Vec::is_empty)||
+                timeline["sourcePins"].as_array().is_none_or(|pins|pins.len()!=channels.len()){
+                return Err("E_TYPE: finite GLB requires its own one-shot observed native source and no substituted dynamics".into());
+            }
+            for channel in channels{
+                b.charge(128,c)?;
+                if channel["interpolation"]!="LINEAR"||!matches!((channel["target"]["kind"].as_str(),channel["path"].as_str()),
+                    (Some("joint"),Some("rotation"))|(Some("component"),Some("rotation"|"translation"))){
+                    return Err("E_TYPE: actual finite observed GLB target kind or interpolation".into());
+                }
+            }
+        }else if !timeline["coordinatePath"].is_object(){
+            return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
+        }
+        let result=b.with_live_scope(|b|->Result<Value>{
+            if finite_glb{
+                // An ordinary glTF key is binary32. Check the original
+                // rational source BEFORE producing a candidate, not by
+                // forgiving a changed decoded clock in the observer.
+                // Exact native motion remains available when this optional
+                // alternate cannot honestly represent its timing.
+                for channel in timeline["channels"].as_array().ok_or("E_TYPE: finite channels")?{
+                    let own=channel.get("times");
+                    if own.is_some()&&(channel["clock"]["timeUnit"]!="s"||channel["clock"]["encoding"]!="rational"){
+                        return Err("E_CLOCK: finite source clock override needs rational seconds".into());
+                    }
+                    let source=own.unwrap_or(&timeline["times"]);
+                    let keys=source.as_array().filter(|rows|!rows.is_empty()).ok_or("E_CLOCK: actual finite source keys")?;
+                    let exact=b.with_live_scope(|b|->Result<bool>{
+                        b.reserve(u64::try_from(byte_extent(&[keys.len(),4])?)?)?;
+                        let times=match glb_times(source){
+                            Ok(times)=>times,
+                            Err(error) if error.to_string().contains("native clock loses ordering in the conventional GLB float clock")=>return Ok(false),
+                            Err(error)=>return Err(error),
+                        };
+                        for (key,time) in keys.iter().zip(times){
+                            if !mechanical_glb::exact_clock_key(key,time,b,c)?{return Ok(false);}
+                        }
+                        Ok(true)
+                    })?;
+                    if !exact{
+                        return Ok(json!({"state":"unavailable","status":{"reason":"finite observed source clock is not exactly representable in ordinary binary32 GLB keys","nativeRationalSourceRetained":true},"artifact":null}));
+                    }
+                }
+            }
+            // Independently verifying a staged alternate must not charge
+            // discarded GLB buffers as live after a failed observation or
+            // cancellation. Re-admit the actual survivors of production.
+            let (bytes,shading)=match b.with_live_scope(|b|
+                if rotor_glb::has_spatial(input){
+                    rotor_glb::encode_spatial(input,&program["harmonicMaterialApproximation"],
+                        &program["conventionalSpatialRigidApproximation"],b,c)
+                }else if rotor_glb::has_rotor(input){
+                    rotor_glb::encode(input,&program["harmonicMaterialApproximation"],
+                        &program["conventionalRotorApproximation"],b,c)
+                }else{glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c)}){
+                Ok(x)=>x,
+                Err(error)=>{
+                    b.charge(1,c)?;
+                    if error.is::<mechanical_glb::Unavailable>()||
+                        finite_glb&&error.to_string().contains("native clock loses ordering in the conventional GLB float clock"){
+                        return Ok(json!({"state":"unavailable","status":{"reason":error.to_string()},"artifact":null}));
+                    }
+                    return Err(error);
+                }
+            };
+            let capacity=u64::try_from(bytes.capacity())?;
+            let proof=crate::native_program::value_bytes(&shading,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(capacity.checked_add(proof).ok_or("E_LIMIT: retained staged GLB and decoded observation")?)?;
+            let parity=if let Some(policy)=program.get("conventionalSampleParity").filter(|v|!v.is_null()){
+                render_parity::observe(input,&bytes,policy,b,c)?
+            }else{Value::Null};
+            if parity["requiredForAlternate"]==true&&parity["state"]!="sampled-native-and-reopened-conventional-raster-parity"{
+                drop((bytes,shading));
+                return Ok(json!({"state":"unavailable","status":{"reason":"signed-native-and-reopened-raster-parity-not-established",
+                    "sampledRasterParity":parity},"artifact":null}));
+            }
+            b.charge(u64::try_from(bytes.len())?,c)?;
+            let hash=format!("{:x}",Sha256::digest(&bytes));
+            let clock=mechanical_glb::clock_observation(input,b,c)?;
+            let native_optics=native_optical_export_limit(input,b,c)?;
+            // The public codec value is a JSON octet array. Its Value slots
+            // can coexist with the original binary while serialization runs.
+            let output=u64::try_from(bytes.len())?.checked_mul(std::mem::size_of::<Value>() as u64)
+                .and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: simultaneously live optional GLB bytes and result")?;
+            b.reserve(output)?;
+            Ok(json!({"state":"available","status":{ "motion":if shading["spatialRigidConventionalObservation"]["glbBytesVerified"]==true{
+                    "decoded-full-scene-with-signed-bounded-six-axis-rigid-approximation"
+                }else if shading["rotorConventionalObservation"]["glbBytesVerified"]==true{
+                    "decoded-full-scene-with-signed-bounded-rotor-approximation"
+                }else{"decoded-joint-curves-and-world-surface-positions-where-applicable"},"clock":clock,
+                "morphShading":shading,"sampledRasterParity":parity,"unrepresentedNativeOpticalLaws":native_optics},
+                "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
+        })?;
+        let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;
+        return Ok(result);
+    }
+    let mut observation=None;
     let(bytes,mime)=match format{
         "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
             "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
-            "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(program["plays"].as_u64().unwrap_or(0))?)?,
-            "ugoira"=>ugoira(&frames,w,h,&inputs["durations"])?,
+            "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(plays)?)?,
+            "ugoira"=>{
+                let durations=inputs["durations"].as_array().filter(|rows|rows.len()==frames.len())
+                    .ok_or("E_CLOCK: complete exact original Ugoira frame durations")?;
+                let extent=u64::try_from(durations.len())?.checked_mul(768).ok_or("E_LIMIT: Ugoira clock plan workspace")?;
+                b.reserve(extent)?;
+                let encoded=(||->Result<(Vec<u8>,Value)>{
+                    let mut clock=crate::owned_ugoira_clock::Clock::new(program)?;
+                    let mut delays=Vec::new();delays.try_reserve_exact(durations.len())?;
+                    for row in durations{b.charge(1024,c)?;delays.push(clock.delay(row)?);}
+                    let timing=clock.finish()?;
+                    let conventional=json!(delays.iter().map(|millis|json!({"numerator":millis,"denominator":1000})).collect::<Vec<_>>());
+                    let artifact=ugoira(&frames,w,h,&delays)?;
+                    let mut proof=crate::owned_video::verify_lossless_export(format,&artifact,&frames,w,h,&conventional,
+                        u32::try_from(plays)?,b,c)?;
+                    proof["sourcePlaybackClock"]=timing;
+                    proof["exactRationalDelays"]=json!(clock.exact_per_frame());
+                    Ok((artifact,proof))
+                })();
+                b.release(extent);
+                let (artifact,proof)=encoded?;
+                observation=Some(proof);
+                artifact
+            },
             _=>movie(&frames,w,h,&inputs["durations"],b,c)?};
+            if matches!(format,"apng"|"mov"){
+                observation=Some(crate::owned_video::verify_lossless_export(format,&bytes,&frames,w,h,&inputs["durations"],
+                    u32::try_from(plays)?,b,c)?);
+            }
             b.release(u64::try_from(byte_extent(&[frames.len(),w,h,4])?)?);
+            if program["layout"]=="independently-registered-planar-rotation-study"{
+                b.release(u64::try_from(frames.len())?.checked_mul(48).ok_or("E_LIMIT: generated study frame owner retirement")?);
+            }
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
         "wav"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{wav(program,input,b,c)?},"audio/wav"),
         "flac"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{flac(program,input,b,c)?},"audio/flac"),
-        "glb"=>(glb(input,b,c)?,"model/gltf-binary"),
+        "glb"=>{
+            let (artifact,mut proof)=b.with_live_scope(|b|glb_with_material_policy(input,&program["harmonicMaterialApproximation"],b,c))?;
+            let held=u64::try_from(artifact.capacity())?.checked_add(crate::native_program::value_bytes(&proof,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+                .ok_or("E_LIMIT: retained ordinary GLB artifact and evidence")?;
+            b.reserve(held)?;
+            if let Some(policy)=program.get("conventionalSampleParity").filter(|v|!v.is_null()){
+                let parity=render_parity::observe(input,&artifact,policy,b,c)?;
+                if parity["requiredForAlternate"]==true&&parity["state"]!="sampled-native-and-reopened-conventional-raster-parity"{
+                    return Err("E_EVIDENCE: required ordinary native and independently reopened GLB raster parity not established".into());
+                }
+                proof["sampledRasterParity"]=parity;
+            }
+            if !proof.is_null(){observation=Some(proof);}
+            (artifact,"model/gltf-binary")
+        },
         "json"=>{
             let maximum=program["maximumBytes"].as_u64().ok_or("E_TYPE: exact owned JSON output byte grant")?;
             let(native,encoded)=crate::native_program::canonical_extent(input,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -749,11 +1830,17 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         _=>return Err("E_UNSUPPORTED: portable media encoder format".into()),
     };
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: encoded media extent".into());}
-    let hash=format!("{:x}",Sha256::digest(&bytes));Ok(json!({"bytes":{"nativeBytes":bytes},"mime":mime,"sha256":hash,"format":format}))
+    let hash=format!("{:x}",Sha256::digest(&bytes));
+    let mut result=json!({"bytes":{"nativeBytes":bytes},"mime":mime,"sha256":hash,"format":format});
+    if let Some(value)=observation{result["metadata"]=value;}
+    Ok(result)
 }
 
-pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
+#[path="owned_stereo_surface.rs"]
+mod stereo_surface;
+pub(crate) use stereo_surface::motion_hinge::observe as observe_stereo_hinge;
+
+pub(crate) fn checked_source_bytes(inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let encoded=&inputs["bytes"];
     let encoded=encoded.get("nativeBytes").unwrap_or(encoded).as_array().ok_or("E_TYPE: native encoded byte string")?;
     b.reserve(u64::try_from(encoded.len())?)?;
@@ -761,7 +1848,38 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     let mut bytes=Vec::with_capacity(encoded.len());
     for item in encoded{bytes.push(u8::try_from(item.as_u64().ok_or("E_TYPE: encoded byte")?)?);}
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
+    Ok(bytes)
+}
+pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
+    if program["format"]=="stereo-surface"{return stereo_surface::reconstruct(inputs,&program["stereo"],b,c);}
+    if program["format"]=="stereo-depth-reopen"{return stereo_surface::observe_export(inputs,&program["stereo"],b,c);}
+    let bytes=checked_source_bytes(inputs,b,c)?;
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
+        "png-pixels"=>{
+            let maximum=usize::try_from(program["maximumPixels"].as_u64().filter(|n|*n>0)
+                .ok_or("E_LIMIT: explicit captured PNG pixel bound")?)?;
+            let points=inputs["points"].as_array().ok_or("E_TYPE: exact nominated PNG coordinates")?;
+            let samples=usize::try_from(program["maximumPointSamples"].as_u64().filter(|n|*n>0)
+                .ok_or("E_LIMIT: explicit PNG sample count")?)?;
+            if points.is_empty()||points.len()>samples||image::guess_format(&bytes)?!=image::ImageFormat::Png{
+                return Err("E_TYPE: bounded nominated coordinates in actual PNG bytes".into());
+            }
+            let image=crate::owned_video::decode_image(&bytes,image::ImageFormat::Png,maximum,maximum,None,b,c)?;
+            let (width,height)=image.dimensions();
+            b.reserve(u64::try_from(points.len())?.checked_mul(384).ok_or("E_LIMIT: PNG sample readback state")?)?;
+            let mut observed=Vec::with_capacity(points.len());
+            for point in points{
+                b.charge(32,c)?;
+                let xy=point.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact PNG sample coordinates")?;
+                let x=u32::try_from(xy[0].as_u64().ok_or("E_TYPE: actual PNG column")?)?;
+                let y=u32::try_from(xy[1].as_u64().ok_or("E_TYPE: actual PNG row")?)?;
+                if x>=width||y>=height{return Err("E_SCOPE: PNG sample lies outside the actual retained picture".into());}
+                observed.push(json!({"point":[x,y],"rgba":image.get_pixel(x,y).0}));
+            }
+            b.charge(u64::try_from(bytes.len())?,c)?;
+            Ok(json!({"width":width,"height":height,"samples":observed,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+        },
         "image"=>{
             let format=if bytes.starts_with(b"II\x2b\x00")||bytes.starts_with(b"MM\x00\x2b"){image::ImageFormat::Tiff}else{image::guess_format(&bytes)?};if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP|image::ImageFormat::Gif|image::ImageFormat::Bmp|image::ImageFormat::Tiff){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let maximum=usize::try_from(program["maximumPixels"].as_u64().unwrap_or(b.max_bytes/64))?;
@@ -854,7 +1972,35 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     "conditioning":{"width":out_width,"height":out_height,"channels":channels,"filter":if conditioning.is_some(){"lanczos3"}else{"identity"},"canonicalRepresentationReplaced":false}}}))
         },
         "audio"=>audio_decode(program,inputs,bytes,b,c),
-        "video"=>crate::owned_video::decode(program,inputs,&bytes,b,c),
+        "video"=>if let Some(policy)=program.get("phaseAcquisition"){
+            let baseline=b.live_bytes;
+            let byte_storage=u64::try_from(bytes.len())?;
+            let result=(||->Result<Value>{
+                if bytes.starts_with(b"GIF")||bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"PK"){
+                    return Err("E_TYPE: actual packet-timed video is required for original phase acquisition".into());
+                }
+                let mut decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
+                crate::owned_animation_phase_acquisition::project_window(&mut decoded,&inputs["alignment"],policy,b,c)
+            })();
+            drop(bytes);b.live_bytes=baseline;b.release(byte_storage);
+            let output=result?;
+            let retained=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;Ok(output)
+        }else if let Some(policy)=program.get("loopObservation"){
+            let baseline=b.live_bytes;
+            let byte_storage=u64::try_from(bytes.len())?;
+            let result=(||->Result<Value>{
+                if bytes.starts_with(b"GIF")||bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"PK"){
+                    return Err("E_TYPE: packet-timed original capture, not scheduled animation media".into());
+                }
+                let decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
+                crate::owned_animation_windows::observe_original_loop(&decoded,inputs,policy,b,c)
+            })();
+            drop(bytes);b.live_bytes=baseline;b.release(byte_storage);
+            let output=json!({"observation":result?});
+            let retained=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;Ok(output)
+        }else{crate::owned_video::decode(program,inputs,&bytes,b,c)},
         "wav"=>{
             if program["sampleFormat"]=="float64"{return crate::owned_signal::blocks::decode_float_wav(bytes,b,c);}
             let mut reader=hound::WavReader::new(Cursor::new(&bytes))?;let spec=reader.spec();let frames=reader.duration()as usize;let channels=usize::from(spec.channels);
@@ -884,9 +2030,26 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             b.charge(bytes.len()as u64,c)?;Ok(json!({"value":value.0,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
         "glb"=>{
-            let parsed=gltf::Gltf::from_slice(&bytes)?;if parsed.buffers().any(|buffer|!matches!(buffer.source(),gltf::buffer::Source::Bin)){return Err("E_UNAVAILABLE: explicit external geometry buffer".into());}
-            let binary=parsed.blob.as_ref().ok_or("E_TYPE: actual GLB binary")?;let mut parts=Vec::new();
-            for mesh in parsed.meshes(){for primitive in mesh.primitives(){let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None});
+            let envelope=gltf::binary::Glb::from_slice(&bytes)?;
+            let binary=envelope.bin.as_deref().ok_or("E_TYPE: actual GLB binary")?;
+            let (parsed,document,appearance)=crate::scene_asset::reopen_editable_glb_document(&bytes,&envelope.json,binary,program.get("scene").filter(|v|!v.is_null()),b,c)?;
+            let mut parts=Vec::new();
+            for mesh in parsed.meshes(){for primitive in mesh.primitives(){let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+                // A shared accessor can be referenced by many primitives.
+                // Admit every actual retained decoded copy, not just file bytes.
+                let mut accessor_rows=0u64;
+                let mut charge_accessor=|accessor:gltf::Accessor<'_>|->Result<()>{
+                    accessor_rows=accessor_rows.checked_add(u64::try_from(accessor.count())?.checked_mul(u64::try_from(accessor.dimensions().multiplicity())?)
+                        .ok_or("E_LIMIT: decoded GLB accessor extent")?).ok_or("E_LIMIT: decoded GLB primitive extent")?;
+                    Ok(())
+                };
+                for (_,accessor) in primitive.attributes(){charge_accessor(accessor)?;}
+                if let Some(accessor)=primitive.indices(){charge_accessor(accessor)?;}
+                for target in primitive.morph_targets(){
+                    for accessor in [target.positions(),target.normals(),target.tangents()].into_iter().flatten(){charge_accessor(accessor)?;}
+                }
+                b.charge(accessor_rows.checked_add(128).ok_or("E_LIMIT: decoded GLB primitive work")?,c)?;
+                b.reserve(accessor_rows.checked_mul(144).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: decoded GLB repeated accessor copies")?)?;
                 let vertices=reader.read_positions().ok_or("E_TYPE: actual GLB positions")?.collect::<Vec<_>>();b.charge(u64::try_from(vertices.len())?,c)?;
                 let indices=reader.read_indices().map(|v|v.into_u32().collect::<Vec<_>>());let normals=reader.read_normals().map(|v|v.collect::<Vec<_>>());
                 let uv=reader.read_tex_coords(0).map(|v|v.into_f32().collect::<Vec<_>>());let joints=reader.read_joints(0).map(|v|v.into_u16().collect::<Vec<_>>());let weights=reader.read_weights(0).map(|v|v.into_f32().collect::<Vec<_>>());
@@ -904,9 +2067,12 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                         _=>{},
                     }
                 }
-                parts.push(json!({"mesh":mesh.index(),"primitive":primitive.index(),"vertices":vertices,"indices":indices,"normals":normals,"tangents":tangents,
+                let roles=stereo_roles::reopen(&document,mesh.index(),primitive.index(),&vertices,indices.as_deref(),b,c)?;
+                let mut part=json!({"mesh":mesh.index(),"primitive":primitive.index(),"vertices":vertices,"indices":indices,"normals":normals,"tangents":tangents,
                     "uv":uv,"texcoords":texcoords,"colors":colors,"joints":joints,"weights":weights,"jointSets":joint_sets,"weightSets":weight_sets,
-                    "morphTargets":morphs,"morphWeights":mesh.weights(),"mode":format!("{:?}",primitive.mode()),"material":primitive.material().index()}));
+                    "morphTargets":morphs,"morphWeights":mesh.weights(),"mode":format!("{:?}",primitive.mode()),"material":primitive.material().index()});
+                if let Some(roles)=roles{part["stereoSemanticAttachment"]=roles;}
+                parts.push(part);
             }}
             let nodes=parsed.nodes().map(|node|{let(translation,rotation,scale)=node.transform().decomposed();json!({
                 "index":node.index(),"name":node.name(),"matrix":node.transform().matrix(),"matrixLayout":"column-major",
@@ -914,7 +2080,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 "mesh":node.mesh().map(|mesh|mesh.index()),"skin":node.skin().map(|skin|skin.index()),"weights":node.weights(),"camera":node.camera().map(|camera|camera.index())})}).collect::<Vec<_>>();
             let mut skins=Vec::new();for skin in parsed.skins(){
                 let joints=skin.joints().map(|joint|joint.index()).collect::<Vec<_>>();
-                let matrices=skin.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None}).read_inverse_bind_matrices()
+                let matrices=skin.reader(|buffer|if buffer.index()==0{Some(binary)}else{None}).read_inverse_bind_matrices()
                     .map(|values|values.map(|matrix|matrix.into_iter().flatten().collect::<Vec<_>>()).collect::<Vec<_>>());
                 if matrices.as_ref().is_some_and(|values|values.len()!=joints.len()){return Err("E_TYPE: actual skin inverse-bind extent".into());}
                 b.charge(u64::try_from(joints.len().checked_mul(16).ok_or("E_LIMIT: skin extent")?)?,c)?;
@@ -924,7 +2090,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             let mut animations=Vec::new();for animation in parsed.animations(){
                 let mut channels=Vec::new();for channel in animation.channels(){
                     use gltf::animation::util::ReadOutputs;
-                    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None});
+                    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
                     let times=reader.read_inputs().ok_or("E_TYPE: actual animation clock")?.collect::<Vec<_>>();
                     if times.is_empty()||times.iter().any(|time|!time.is_finite()||*time<0.)||times.windows(2).any(|pair|pair[0]>=pair[1]){return Err("E_TYPE: strictly increasing finite animation clock".into());}
                     let (path,width,values)=match reader.read_outputs().ok_or("E_TYPE: actual animation samples")?{
@@ -946,8 +2112,24 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                         "cubicTripletOrder":if factor==3{Some(["inTangent","value","outTangent"])}else{None}}));
                 }animations.push(json!({"index":animation.index(),"name":animation.name(),"channels":channels}));
             }
-            let length=bytes.len();let mut document=Value::Null;let mut cursor=12usize;
-            while cursor.checked_add(8).is_some_and(|end|end<=length){let n=u32::from_le_bytes(bytes[cursor..cursor+4].try_into()?)as usize;let kind=&bytes[cursor+4..cursor+8];cursor+=8;let end=cursor.checked_add(n).filter(|end|*end<=length).ok_or("E_TYPE: GLB chunk extent")?;if kind==b"JSON"{document=serde_json::from_slice(&bytes[cursor..end])?;}cursor=end;}
+            if let Some(pointer_clips)=appearance["materialPointerClips"].as_array(){
+                let mut reordered=Vec::new();reordered.try_reserve_exact(pointer_clips.len())?;
+                for clip in pointer_clips{
+                    b.charge(128,c)?;
+                    let mut row=if let Some(i)=clip["coreIndex"].as_u64(){
+                        let previous=animations.get_mut(usize::try_from(i)?).ok_or("E_BINDING: actual original GLB core clip incidence")?;
+                        if !previous.is_object(){return Err("E_BINDING: duplicate ordinary GLB primary core clip association".into());}
+                        std::mem::take(previous)
+                    }else{json!({"channels":[]})};
+                    let bytes=crate::native_program::value_bytes(clip,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                    b.reserve(bytes.checked_add(512).ok_or("E_LIMIT: ordinary editable clip appearance merge")?)?;
+                    row["index"]=clip["index"].clone();row["name"]=clip["name"].clone();
+                    row["nativeClock"]=clip["nativeClock"].clone();row["materialTracks"]=clip["materialTracks"].clone();
+                    reordered.push(row);
+                }
+                if animations.iter().any(|core|!core.is_null()){return Err("E_BINDING: an actual GLB core clip lost its original authored association".into());}
+                animations=reordered;
+            }
             let mut images=Vec::new();for image in parsed.images(){b.charge(1,c)?;match image.source(){
                 gltf::image::Source::View{view,mime_type}=>{if view.buffer().index()!=0{return Err("E_UNAVAILABLE: embedded image depends on an external buffer".into());}
                     let start=view.offset();let end=start.checked_add(view.length()).filter(|end|*end<=binary.len()).ok_or("E_TYPE: actual embedded image byte range")?;
@@ -955,7 +2137,10 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     images.push(json!({"index":image.index(),"mime":mime_type,"bytes":{"nativeBytes":encoded},"sha256":format!("{:x}",Sha256::digest(&encoded)),"state":"materialized"}));},
                 gltf::image::Source::Uri{uri,mime_type}=>{images.push(json!({"index":image.index(),"mime":mime_type,"uri":uri,"state":"external-dependency-not-acquired"}));},
             }}
-            Ok(json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,"nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+            let mut result=json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,
+                "nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))});
+            if !appearance.is_null(){result["appearanceAnimation"]=appearance;}
+            Ok(result)
         },
         _=>Err("E_UNSUPPORTED: portable media decoder format".into()),
     }
@@ -982,5 +2167,754 @@ mod future_exact_still_correction_tests{
         let mut b=Budget::new(64<<20,1<<30);
         assert_eq!(crate::owned_video::image_color::read_png_color(&mut source,&mut b,&cancel)?,Some(color));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod wp04_glb_source_tests {
+    use super::*;
+    #[test]
+    fn ordinary_glb_does_not_silently_drop_actual_angular_dielectric_slab(){
+        let scene=json!({"materials":[{"nativeDielectricSlabTransmission":{
+            "schema":"asterion.native-parallel-dielectric-slab-transmission/1",
+            "relativeRefractiveIndexLinearRGB":[1.5,1.6,1.7],"inverseMetresLinearRGB":[0.,0.7,1.3],
+            "normalThicknessMetres":0.4}}]});
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let failure=glb(&scene,&mut b,&c).err().expect("native parallel slab is not a standard GLB BRDF");
+        assert!(failure.downcast_ref::<mechanical_glb::Unavailable>().is_some());
+    }
+
+    #[test]
+    fn exact_dielectric_index_reopens_as_a_consumed_standard_material_lobe(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=json!({"materials":[{"id":"polished","base_color":[0.,0.,0.,1.],"metallic":0.,"roughness":0.5,"ior":2.}],
+            "components":[{"id":"body","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}]});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let encoded=encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+        let mut imported=decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        let extension="KHR_materials_ior";
+        assert!(imported["document"]["extensionsUsed"].as_array().unwrap().iter().any(|v|v==extension));
+        assert_eq!(imported["document"]["materials"][0]["extensions"][extension]["ior"],2.);
+        assert!(crate::owned_surface::verify_export_materials(&source,&imported,&mut b,&c).is_ok());
+        imported["document"]["materials"][0]["extensions"][extension]["ior"]=json!(1.5);
+        assert!(crate::owned_surface::verify_export_materials(&source,&imported,&mut b,&c).is_err());
+        let bytes=encoded["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let native=crate::scene_asset::NativeAsset::from_mesh(&source,json!({}),&render_budget,&c).unwrap();
+        let reopened=crate::scene_asset::NativeAsset::load(&bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let view=crate::scene_asset::NativeView::from_value(&json!({"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"hemisphere":[0.,0.,0.],"directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+                "exposure":1.,"toneMap":"linear"}})).unwrap();
+        let frame=native.render(32,32,&view,&render_budget,&c).unwrap();
+        let portable=reopened.render(32,32,&view,&render_budget,&c).unwrap();
+        assert_eq!(frame.rgba(),portable.rgba());
+        let mut previous=source;
+        previous["materials"][0]["ior"]=json!(1.5);
+        let old=crate::scene_asset::NativeAsset::from_mesh(&previous,json!({}),&render_budget,&c).unwrap()
+            .render(32,32,&view,&render_budget,&c).unwrap();
+        assert!(frame.rgba().chunks_exact(4).zip(old.rgba().chunks_exact(4)).any(|(new,old)|new[3]==255&&new[0]>old[0]));
+        previous["materials"][0]["ior"]=json!(0.5);
+        assert!(encode(&codec,&json!({"actual":previous}),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_dielectric_factor_animation_is_consumed_on_the_retained_clock(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let start=json!({"numerator":0,"denominator":1});let end=json!({"numerator":1,"denominator":1});
+        let source=json!({"materials":[{"id":"polished","base_color":[0.,0.,0.,1.],"metallic":0.,"roughness":0.5}],
+            "components":[{"id":"body","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[start,end],"duration":end,
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[start,end],"channels":[{
+                    "component":"body","material":0,"property":"dielectric-ior","interpolation":"smooth-c1","values":[[1.5],[2.]]}]}}});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"actual"});
+        let artifact=encode(&codec,&json!({"actual":source}),&mut b,&c).unwrap();
+        assert_eq!(artifact["metadata"]["materialFactorCurveObservation"]["actualChannels"],1);
+        let edited=decode(&codec,&json!({"bytes":artifact["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(edited["animations"][0]["materialTracks"][0]["path"],"/materials/0/extensions/KHR_materials_ior/ior");
+        assert_eq!(edited["document"]["materials"][0]["extensions"]["KHR_materials_ior"]["ior"],1.5);
+        assert!(edited["document"]["extensionsRequired"].as_array().unwrap().iter().any(|v|v=="KHR_materials_ior"));
+        let rgba_bytes=artifact["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|n|n.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let native=crate::scene_asset::NativeAsset::from_mesh(&source,json!({}),&render_budget,&c).unwrap();
+        let reopened=crate::scene_asset::NativeAsset::load(&rgba_bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let frame=|time|crate::scene_asset::NativeView::from_value(&json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"hemisphere":[0.,0.,0.],"directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+                "exposure":1.,"toneMap":"linear"}})).unwrap();
+        let mut means=Vec::new();
+        for time in [0.,0.25,0.5,0.75,1.]{
+            let view=frame(time);
+            let authored=native.render(32,32,&view,&render_budget,&c).unwrap();
+            let conventional=reopened.render(32,32,&view,&render_budget,&c).unwrap();
+            assert_eq!(authored.rgba(),conventional.rgba());
+            means.push(authored.rgba().chunks_exact(4).map(|p|u64::from(p[0])).sum::<u64>());
+        }
+        assert!(means.windows(2).all(|p|p[0]<p[1]));
+        let mut legacy=source.clone();
+        legacy["materials"][0]["ior"]=json!(0.);
+        assert!(encode(&codec,&json!({"actual":legacy}),&mut b,&c).is_err());
+        let mut wrong=source;
+        wrong["timeline"]["materialChannels"]["channels"][0]["values"][1]=json!([0.75]);
+        assert!(encode(&codec,&json!({"actual":wrong}),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn ordinary_rig_and_corrective_morph_reopen_with_timed_material_camera_and_environment(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let t=|n|json!({"numerator":n,"denominator":1});let a=t(0);let z=t(1);
+        let source=json!({"lengthUnit":"m","matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "componentCoordinates":"bind-world","components":[{
+                "id":"surface","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+                "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"joint_indices":[[0],[0],[0]],"weights":[[1.],[1.],[1.]],
+                "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,0.],[0.,0.125,0.]]}],"morphWeights":[0.],
+                "uv":[[0.,0.],[1.,0.],[0.5,1.]],"material":0}],
+            "joints":[{"id":"carrier","parent":null,"translation":[0.,0.,0.],"rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]}],
+            "inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]],
+            "materials":[{"id":"paint","base_color":[0.2,0.6,0.4,1.],"roughness":0.8,
+                "baseTexture":{"shape":[1,2,4],"values":[200,100,35,255,140,110,220,255],"offset":[0.125,0.],
+                    "sampler":{"min":"nearest","mag":"nearest","wrapS":"clamp","wrapT":"clamp"}}}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[
+                    {"target":{"kind":"joint","id":"carrier"},"path":"translation","interpolation":"LINEAR","samples":[[0.,0.,0.],[0.125,0.,0.]]},
+                    {"target":{"kind":"component","id":"surface"},"path":"weights","interpolation":"CUBICSPLINE","samples":[[[0.],[0.],[0.]],[[0.],[1.],[0.]]]}],
+                "materialChannels":{"schema":"asterion.native-material-timeline/1","times":[a,z],"channels":[
+                    {"component":"surface","material":0,"property":"base-color-uv-offset","interpolation":"linear","values":[[0.125,0.],[0.25,0.]]}]}},
+            "explicitNativeViewCamera":{"width":32,"height":32,"background":[0,0,0,0],
+                "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                    "near":0.01,"far":10.,"verticalFovDegrees":55.},
+                "dolly":{"schema":"asterion.native-fixed-basis-camera-dolly/1","times":[a,z],"positions":[[0.,0.,3.],[0.,0.125,3.]],"interpolation":"linear"}},
+            "explicitNativeViewLighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.],
+                    "radianceTrack":{"schema":"asterion.native-directional-radiance-track/1","times":[a,z],
+                        "radiances":[[1.,1.,1.],[0.5,0.5,0.5]],"interpolation":"linear"}}]}});
+        assert!(source["timeline"]["coordinatePath"].is_null());
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let output=encode(&program,&json!({"scene":source}),&mut b,&c).unwrap();
+        let receipt=&output["metadata"];
+        assert_eq!(receipt["observedIndependentJointChannels"],1);
+        assert_eq!(receipt["observedIndependentMorphChannels"],1);
+        assert_eq!(receipt["materialFactorCurveObservation"]["actualChannels"],1);
+        assert_eq!(receipt["directLightCurveObservation"]["portableChannels"],1);
+        let edited_input=decode(&program,&json!({"bytes":output["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(edited_input["sourceSha256"],output["sha256"]);
+        assert_eq!(edited_input["animations"][0]["channels"].as_array().unwrap().len(),3);
+        assert_eq!(edited_input["animations"][0]["materialTracks"][0]["path"],
+            "/materials/0/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset");
+        assert_eq!(edited_input["animations"][0]["materialTracks"][0]["samples"],json!([[0.125,0.],[0.25,0.]]));
+        assert_eq!(edited_input["appearanceAnimation"]["directionalLighting"]["portableTimedRadiance"][0]["radiances"][1],
+            json!([0.5,0.5,0.5]));
+        assert_eq!(edited_input["appearanceAnimation"]["actualStandardAccessorsReopened"],true);
+        let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let asset=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
+        let view=crate::scene_asset::NativeView::from_value(&json!({"time":0.5,"animation":0,"loopAnimation":false,"background":[0,0,0,0]})).unwrap();
+        let frame=asset.render(32,32,&view,&render_budget,&c).unwrap();
+        assert_eq!(frame.view()["camera"]["position"][1],0.0625);
+        assert_eq!(frame.view()["lighting"]["directional"][0]["radiance"][0],0.75);
+        assert!(frame.face_ids().iter().any(|id|*id!=u32::MAX));
+
+        let mut core=source;
+        core.as_object_mut().unwrap().remove("explicitNativeViewCamera");
+        core.as_object_mut().unwrap().remove("explicitNativeViewLighting");
+        core["timeline"].as_object_mut().unwrap().remove("materialChannels");
+        let (actual,_)=glb(&core,&mut b,&c).unwrap();
+        core["timeline"]["channels"][1]["samples"][1][1][0]=json!(0.75);
+        assert!(mechanical_glb::observe_ordinary_scene_bytes(&core,&actual,&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn ordinary_unrigged_object_animates_directly_with_retained_correctives_and_optics(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let rotation=[0.,0.,f64::from(0.38268343f32),f64::from(0.9238795f32)];
+        let source=json!({"components":[{
+            "id":"moveable-flap","vertices":[[-0.75,-0.75,0.],[0.75,-0.75,0.],[0.,0.75,0.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0,
+            "nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[0.125,0.,0.],"scale":[-1.,1.,1.]},
+            "morphTargets":[{"positions":[[0.,0.,0.],[0.,0.,0.],[0.,0.25,0.]]}],"morphWeights":[0.]}],
+            "joints":[],"materials":[{"id":"paint","base_color":[0.25,0.5,0.75,1.],"doubleSided":true}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"translation","interpolation":"LINEAR","samples":[[0.125,0.,0.],[0.5,0.,0.]]},
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"rotation","interpolation":"LINEAR","samples":[[0.,0.,0.,1.],rotation]},
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"scale","interpolation":"CUBICSPLINE",
+                        "samples":[[[0.,0.,0.],[-1.,1.,1.],[0.,0.,0.]],[[0.,0.,0.],[-1.25,1.125,1.],[0.,0.,0.]]]},
+                    {"target":{"kind":"component","id":"moveable-flap"},"path":"weights","interpolation":"LINEAR","samples":[[0.],[1.]]}]},
+            "explicitNativeViewCamera":{"width":32,"height":32,"background":[0,0,0,0],
+                "camera":{"projection":"orthographic","position":[0.,0.,3.],"target":[0.,0.,0.],
+                    "up":[0.,1.,0.],"near":0.01,"far":10.,"height":3.}},
+            "explicitNativeViewLighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}]}});
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let encoded=encode(&codec,&json!({"scene":source}),&mut b,&c).unwrap();
+        let geometry=&encoded["metadata"];
+        assert_eq!(geometry["observedDirectComponentTrsChannels"],3);
+        assert_eq!(geometry["observedIndependentMorphChannels"],1);
+        assert_eq!(geometry["observedIndependentJointChannels"],0);
+        let decoded=decode(&codec,&json!({"bytes":encoded["bytes"]}),&mut b,&c).unwrap();
+        assert!(decoded["skins"].as_array().unwrap().is_empty());
+        assert_eq!(decoded["document"]["nodes"][0]["scale"],json!([-1.,1.,1.]));
+        assert!(decoded["document"]["nodes"][0]["matrix"].is_null());
+        for track in decoded["animations"][0]["channels"].as_array().unwrap(){
+            assert_eq!(track["target"]["node"],0);
+        }
+        let bytes=encoded["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let asset=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
+        let view=|t:f64|json!({"time":t,"animation":0,"loopAnimation":false,"background":[0,0,0,0]});
+        let first=asset.render(32,32,&crate::scene_asset::NativeView::from_value(&view(0.)).unwrap(),&render_budget,&c).unwrap();
+        let mid=asset.render(32,32,&crate::scene_asset::NativeView::from_value(&view(0.5)).unwrap(),&render_budget,&c).unwrap();
+        assert_ne!(first.face_ids(),mid.face_ids());
+        let mut native_view=view(0.5);
+        native_view["camera"]=source["explicitNativeViewCamera"]["camera"].clone();
+        native_view["lighting"]=source["explicitNativeViewLighting"].clone();
+        let native=crate::scene_asset::rasterize_native_scene(&source,&native_view,32,32,&render_budget,
+            &|_,_,_|Err("E_DEPENDENCY: unexpected object fixture media read".into()),&c).unwrap();
+        assert_eq!(native.face_ids.as_slice(),mid.face_ids());
+        // The mechanical body uses a real final-world solved surface.
+        // Ordinary TRS and its intrinsic corrective remain independently
+        // editable on the other actor in the very same conventional clip.
+        let mut hybrid=source.clone();
+        let physical=[[-0.75,-1.,-0.25],[0.75,-1.,-0.25],[0.,-0.125,-0.25]];
+        hybrid["components"].as_array_mut().unwrap().push(json!({"id":"simulated-panel","vertices":physical,
+            "triangles":[[0,1,2]],"normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}));
+        hybrid["matrixConvention"]=json!("row-major");hybrid["skinConvention"]=json!("world-joint-times-inverse-bind");
+        hybrid["componentCoordinates"]=json!("bind-world");
+        let bindings=(0..3).flat_map(|vertex|(0..3).map(move|axis|
+            json!({"kind":"component","id":"simulated-panel","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))).collect::<Vec<_>>();
+        let first=physical.into_iter().flatten().collect::<Vec<_>>();
+        let last=physical.into_iter().flat_map(|[x,y,z]|[x,y,z+0.125]).collect::<Vec<_>>();
+        hybrid["timeline"]["coordinatePath"]=json!({"schema":"asterion.mechanical-coordinate-trajectory/1",
+            "interpolation":"linear","bindings":bindings,"states":[{"coordinates":first,"velocity":vec![0.;9]},{"coordinates":last,"velocity":vec![0.;9]}],
+            "segments":[{"startTime":0.,"dt":1.,"sourceClock":{"start":a,"end":z,"units":"s"}}]});
+        let mixed_codec=json!({"schema":"asterion.codec/1","format":"glb","input":"scene","optionalMechanicalExport":true});
+        let mixed=encode(&mixed_codec,&json!({"scene":hybrid}),&mut b,&c).unwrap();
+        assert_eq!(mixed["state"],"available");
+        let mechanical=&mixed["status"]["morphShading"];
+        assert_eq!(mechanical["independentlyReopenedAuthoredComponentChannels"],4);
+        assert_eq!(mechanical["componentBounds"][0]["component"],"simulated-panel");
+        hybrid["timeline"]["channels"][0]["target"]["id"]=json!("simulated-panel");
+        assert!(encode(&mixed_codec,&json!({"scene":hybrid}),&mut b,&c).is_err());
+        let mut wrong=source;
+        wrong["timeline"]["channels"][2]["samples"][1][1][0]=json!(1.25);
+        assert!(glb(&wrong,&mut b,&c).unwrap_err().to_string().contains("singularity"));
+    }
+
+    #[test]
+    fn ordinary_animated_component_reopens_its_inline_material_without_rebinding_the_original_palette(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let source=json!({"lengthUnit":"m","components":[
+            {"id":"panel","vertices":[[-1.,-0.5,0.],[-0.125,-0.5,0.],[-0.5,0.5,0.]],"triangles":[[0,1,2]],
+                "material":{"id":"local red","unlit":true,"base_color":[1.,0.,0.,1.]}},
+            {"id":"fixed","vertices":[[0.125,-0.5,0.],[1.,-0.5,0.],[0.5,0.5,0.]],"triangles":[[0,1,2]],"material":0}],
+            "materials":[{"id":"catalog green","unlit":true,"base_color":[0.,1.,0.,1.]}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[{"target":{"kind":"component","id":"panel"},"path":"translation","interpolation":"LINEAR",
+                    "samples":[[0.,0.,0.],[0.,0.5,0.]]}]}});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let result=encode(&program,&json!({"scene":source}),&mut b,&c).unwrap();
+        let geometry=decode(&program,&json!({"bytes":result["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(geometry["document"]["materials"][0]["name"],"catalog green");
+        assert_eq!(geometry["document"]["materials"][1]["name"],"local red");
+        assert_eq!(geometry["document"]["meshes"][0]["primitives"][0]["material"],1);
+        assert_eq!(geometry["document"]["meshes"][1]["primitives"][0]["material"],0);
+        let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let authored=crate::scene_asset::NativeAsset::from_mesh(&source,json!({}),&render_budget,&c).unwrap();
+        let reopened=crate::scene_asset::NativeAsset::load(&bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let frame=|time|crate::scene_asset::NativeView::from_value(&json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear","directional":[]}})).unwrap();
+        let measure=|time|{
+            let view=frame(time);
+            let native=authored.render(64,64,&view,&render_budget,&c).unwrap();
+            let portable=reopened.render(64,64,&view,&render_budget,&c).unwrap();
+            assert_eq!(native.rgba(),portable.rgba());
+            assert!(portable.rgba().chunks_exact(4).any(|p|p[0]>p[1]&&p[3]==255));
+            assert!(portable.rgba().chunks_exact(4).any(|p|p[1]>p[0]&&p[3]==255));
+            portable.rgba().to_vec()
+        };
+        assert_ne!(measure(0.),measure(0.5));
+        let mut forged=source;
+        forged["components"][1]["material"]=json!(1);
+        assert!(encode(&program,&json!({"scene":forged}),&mut b,&c).is_err());
+        forged["components"][1]["material"]=json!(0);
+        forged["components"][1]["faceMaterials"]=json!([1]);
+        assert!(encode(&program,&json!({"scene":forged}),&mut b,&c).is_err());
+        forged["components"][1].as_object_mut().unwrap().remove("faceMaterials");
+        forged["timeline"]["materialChannels"]=json!({"schema":"asterion.native-material-timeline/1",
+            "times":[a,z],"channels":[{"component":"panel","material":1,
+                "property":"base-color-linear-rgb","interpolation":"linear",
+                "values":[[1.,0.,0.],[0.,0.,1.]]}]});
+        let error=encode(&program,&json!({"scene":forged}),&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("native material animation index belongs to the original catalog"));
+    }
+
+    #[test]
+    fn ordinary_hinged_assembly_reopens_the_rendered_parent_relationship(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
+        let source=json!({"lengthUnit":"m","components":[
+            {"id":"handle","parentComponent":"hinge","nodeTransform":{"schema":"asterion.native-component-trs/1","translation":[0.75,0.,0.]},
+                "vertices":[[-0.125,-0.125,0.],[0.125,-0.125,0.],[0.,0.125,0.]],"triangles":[[0,1,2]],"material":0},
+            {"id":"hinge","vertices":[[-0.25,-0.5,-0.125],[0.25,-0.5,-0.125],[0.,0.,-0.125]],"triangles":[[0,1,2]],"material":0}],
+            "materials":[{"id":"paint","base_color":[0.35,0.65,0.55,1.]}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z,
+                "channels":[{"target":{"kind":"component","id":"hinge"},"path":"translation","interpolation":"LINEAR",
+                    "samples":[[0.,0.,0.],[0.,0.5,0.]]}]}});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"scene"});
+        let result=encode(&program,&json!({"scene":source}),&mut b,&c).unwrap();
+        let geometry=decode(&program,&json!({"bytes":result["bytes"]}),&mut b,&c).unwrap();
+        assert_eq!(geometry["document"]["scenes"][0]["nodes"],json!([1]));
+        assert_eq!(geometry["document"]["nodes"][1]["children"],json!([0]));
+        assert_eq!(geometry["document"]["nodes"][0]["translation"],json!([0.75,0.,0.]));
+        let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        let reopened=crate::scene_asset::NativeAsset::load(&bytes,&Value::Null,json!({}),&render_budget,&c).unwrap();
+        let frame=|time|json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0],
+            "camera":{"projection":"perspective","position":[0.,0.,3.],"target":[0.,0.,0.],"up":[0.,1.,0.],
+                "near":0.01,"far":10.,"verticalFovDegrees":55.},
+            "lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}]}});
+        let observe=|time| {
+            let frame=frame(time);
+            let native=crate::scene_asset::rasterize_native_scene(&source,&frame,64,64,&render_budget,
+                &|_,_,_|Err("E_DEPENDENCY: unexpected object fixture media read".into()),&c).unwrap();
+            let conventional=reopened.render(64,64,&crate::scene_asset::NativeView::from_value(&frame).unwrap(),&render_budget,&c).unwrap();
+            // The child appears first in source order but second in active
+            // scene traversal. Compare measured occupied pixels, not renderer
+            // local face IDs that can legitimately follow traversal order.
+            assert!(native.face_ids.iter().zip(conventional.face_ids()).all(|(a,b)|(*a==u32::MAX)==(*b==u32::MAX)));
+            native.face_ids
+        };
+        assert_ne!(observe(0.0),observe(0.5));
+        let mut independent=source.clone();
+        independent["components"][0].as_object_mut().unwrap().remove("parentComponent");
+        assert!(mechanical_glb::observe_ordinary_scene_bytes(&independent,&bytes,&mut b,&c).is_err());
+        let mut staged=source.clone();
+        staged.as_object_mut().unwrap().remove("timeline");
+        let static_export=encode(&program,&json!({"scene":staged}),&mut b,&c).unwrap();
+        assert_eq!(static_export["metadata"]["activeNodes"],2);
+        assert_eq!(static_export["metadata"]["actualCoreAnimationObserved"],false);
+        let mut conflicting=source.clone();
+        conflicting["timeline"]["cloth"]=json!([{"component":"handle","space":"world","deformation":"final",
+            "positions":[[[-0.125,-0.125,0.],[0.125,-0.125,0.],[0.,0.125,0.]],
+                         [[-0.125,-0.125,0.],[0.125,-0.125,0.],[0.,0.125,0.]]]}]);
+        assert!(crate::scene_asset::NativeAsset::from_mesh(&conflicting,json!({}),&render_budget,&c).is_err());
+        assert!(encode(&program,&json!({"scene":conflicting}),&mut b,&c).is_err());
+        let mut cyclic=source;
+        cyclic["components"][1]["parentComponent"]=json!("handle");
+        assert!(glb(&cyclic,&mut b,&c).unwrap_err().to_string().contains("cyclic"));
+    }
+
+    #[test]
+    fn ordinary_material_or_optics_alone_roundtrip_without_fabricated_geometry_tracks(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let boundary=|n|json!({"numerator":n,"denominator":1});let a=boundary(0);let z=boundary(1);
+        let base=json!({"components":[{
+            "id":"surface","vertices":[[-1.,-1.,0.],[1.,-1.,0.],[0.,1.,0.]],"triangles":[[0,1,2]],
+            "normals":[[0.,0.,1.],[0.,0.,1.],[0.,0.,1.]],"material":0}],
+            "materials":[{"id":"paint","base_color":[0.25,0.5,0.75,1.],"roughness":0.8}],
+            "timeline":{"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"times":[a,z],"duration":z},
+            "explicitNativeViewCamera":{"width":32,"height":32,"background":[0,0,0,0],
+                "camera":{"projection":"orthographic","position":[0.,0.,3.],"target":[0.,0.,0.],
+                    "up":[0.,1.,0.],"near":0.01,"far":10.,"height":3.}},
+            "explicitNativeViewLighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+                "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}]}});
+        let render_budget=crate::scene_asset::RenderBudget::default();
+        for kind in ["material","light","camera"]{
+            let mut source=base.clone();
+            match kind{
+                "material"=>source["timeline"]["materialChannels"]=json!({"schema":"asterion.native-material-timeline/1",
+                    "times":[a,z],"channels":[{"component":"surface","material":0,"property":"base-color-linear-rgb",
+                        "interpolation":"linear","values":[[0.25,0.5,0.75],[0.75,0.25,0.5]]}]}),
+                "light"=>source["explicitNativeViewLighting"]["directional"][0]["radianceTrack"]=json!({
+                    "schema":"asterion.native-directional-radiance-track/1","times":[a,z],
+                    "radiances":[[1.,1.,1.],[0.25,0.25,0.25]],"interpolation":"linear"}),
+                "camera"=>source["explicitNativeViewCamera"]["dolly"]=json!({"schema":"asterion.native-fixed-basis-camera-dolly/1",
+                    "times":[a,z],"positions":[[0.,0.,3.],[0.25,0.,3.]],"interpolation":"linear"}),
+                _=>unreachable!(),
+            }
+            let (bytes,receipt)=glb(&source,&mut b,&c).unwrap();
+            assert_eq!(receipt["appearanceOnlyTimeline"],true);
+            assert_eq!(receipt["actualCoreAnimationObserved"],false);
+            let ordinary_program=json!({"schema":"asterion.codec/1","format":"glb"});
+            let reopened_for_edit=decode(&ordinary_program,&json!({"bytes":{"nativeBytes":bytes}}),&mut b,&c).unwrap();
+            assert_eq!(reopened_for_edit["appearanceAnimation"]["actualStandardAccessorsReopened"],true);
+            match kind{
+                "material"=>{
+                    assert!(reopened_for_edit["animations"][0]["channels"].as_array().unwrap().is_empty());
+                    // The standard baseColorFactor accessor includes the actual
+                    // unchanged alpha; do not compare only three of its lanes.
+                    assert_eq!(reopened_for_edit["animations"][0]["materialTracks"][0]["samples"][1],json!([0.75,0.25,0.5,1.0]));
+                },
+                "light"=>assert_eq!(reopened_for_edit["appearanceAnimation"]["directionalLighting"]["portableTimedRadiance"][0]["radiances"][1],
+                    json!([0.25,0.25,0.25])),
+                "camera"=>assert_eq!(reopened_for_edit["appearanceAnimation"]["productionCamera"]["cameraDolly"]["positions"][1],
+                    json!([0.25,0.,3.])),
+                _=>unreachable!(),
+            }
+            let name=match kind{"material"=>"materialFactorCurveObservation","light"=>"directLightCurveObservation",_=>"productionCameraObservation"};
+            assert_eq!(receipt[name]["formedActualAppearanceOnlyClip"],true);
+            let reopened=crate::scene_asset::NativeAsset::load_observed(&bytes,&Value::Null,json!({}),&render_budget,&c,&std::cell::Cell::new(0)).unwrap();
+            assert_eq!(reopened.describe()["animation"]["clips"][0]["end"],1.);
+            let render=|time|->Result<crate::scene_asset::NativeRendered>{
+                let view=crate::scene_asset::NativeView::from_value(&json!({"time":time,"animation":0,"loopAnimation":false,"background":[0,0,0,0]}))?;
+                reopened.render(32,32,&view,&render_budget,&c)
+            };
+            let first=render(0.).unwrap();let halfway=render(0.5).unwrap();
+            match kind{
+                "material"=>assert_ne!(first.rgba(),halfway.rgba()),
+                "light"=>assert_eq!(halfway.view()["lighting"]["directional"][0]["radiance"][0],0.625),
+                "camera"=>assert_eq!(halfway.view()["camera"]["position"][0],0.125),
+                _=>unreachable!(),
+            }
+            assert!(halfway.face_ids().iter().any(|id|*id!=u32::MAX));
+            let original=crate::scene_asset::rasterize_native_scene(&source,&json!({
+                "time":0.5,"cameraSourceTime":{"numerator":1,"denominator":2},"animation":0,"loopAnimation":false,
+                "camera":source["explicitNativeViewCamera"]["camera"],"cameraDolly":source["explicitNativeViewCamera"]["dolly"],
+                "background":[0,0,0,0],"lighting":source["explicitNativeViewLighting"]}),32,32,&render_budget,
+                &|_,_,_|Err("E_EVIDENCE: unexpected exterior asset read for ordinary appearance-only fixture".into()),&c).unwrap();
+            assert_eq!(original.face_ids.as_slice(),halfway.face_ids());
+        }
+    }
+
+    #[test]
+    fn optional_conventional_geometry_cannot_masquerade_as_native_reflected_lighting(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let scene=json!({"components":[{"material":{"nativeDiffuseReflectance":{
+            "schema":"asterion.native-lambertian-reflectance/1","linearRGB":[0.5,0.5,0.5]}}}],
+            "explicitNativeViewLighting":{"directionalShadow":{"includeEmissiveSurfaces":true,"diffuseReflectionSamples":4}}});
+        let scope=native_optical_export_limit(&scene,&mut b,&c).unwrap();
+        assert_eq!(scope["nativeDiffuseReflectorDeclared"],true);
+        assert_eq!(scope["nativeReflectedLightRequested"],true);
+        assert_eq!(scope["representedByOrdinaryGlb"],false);
+        assert!(native_optical_export_limit(&json!({"components":[{"material":0}]}),&mut b,&c).unwrap().is_null());
+    }
+    #[test]
+    fn phase_decoder_projects_only_selected_original_movie_pixels_but_observes_later_exact_keys(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<25,1<<26);
+        let t=|n,d|json!({"numerator":n,"denominator":d});
+        let frames=vec![vec![0,0,0,255],vec![32,0,0,255],vec![200,0,0,255],vec![255,0,0,255]];
+        let bytes=movie(&frames,1,1,&json!([t(1,4),t(1,4),t(1,4),t(1,4)]),&mut b,&c).unwrap();
+        let mut program=json!({"schema":"asterion.codec/1","format":"video","maximumFrames":8,"maximumPixels":2,
+            "maximumFramePixels":1,"maximumEncodedFrameBytes":4096,"maximumMetadataBytes":1<<20});
+        let mut input=json!({"bytes":{"nativeBytes":bytes},"alignment":{"mime":"video/quicktime","startFrame":1,
+            "phaseZeroFrame":1,"terminalFrame":3,"periodFrames":2,"cadence":t(1,4),"phaseZeroTime":t(1,4),
+            "terminalTime":t(3,4)}});
+        // A full decode has four actual pixels and must not silently
+        // reinterpret this allowance as two pixels.
+        assert!(decode(&program,&input,&mut b,&c).is_err());
+        program["phaseAcquisition"]=json!({"width":1,"height":1,"windowFrames":2,"codecFactor":1,"channels":3});
+        let admitted=decode(&program,&input,&mut b,&c).unwrap();
+        let actual_source=crate::owned_video::decode(&program,&input,&bytes,&mut b,&c).unwrap();
+        assert_eq!(actual_source["positions"].as_array().unwrap().len(),4);
+        assert_eq!(actual_source["durations"],json!([t(1,4),t(1,4),t(1,4),t(1,4)]));
+        assert_eq!(actual_source["native"]["declaredDurations"].as_array().unwrap().len(),4);
+        let first=admitted["media"]["values"][0].as_f64().unwrap();
+        let second=admitted["media"]["values"][1].as_f64().unwrap();
+        assert!((first-(32./127.5-1.)).abs()<1e-6&&(second-(200./127.5-1.)).abs()<1e-6);
+        assert_eq!(admitted["observation"]["materializedSourcePixelFrames"],2);
+        assert_eq!(admitted["observation"]["transferredRetainedPixelStorage"],true);
+        assert_eq!(admitted["observation"]["terminalFrame"],3);
+        assert_eq!(admitted["observation"]["endTime"],t(1,2));
+        input["alignment"]["terminalTime"]=t(5,8);
+        assert!(decode(&program,&input,&mut b,&c).is_err());
+    }
+    #[test]
+    fn conventional_reader_reopens_the_actually_isolated_modern_rig_and_morph(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<24,1<<23);
+        let id=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+        for (convention,bind) in [("row-major",json!([[1,0,0,-2],[0,1,0,-3],[0,0,1,-4],[0,0,0,1]])),
+                ("column-major",json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[-2,-3,-4,1]]))]{
+            let original=json!({"name":"jacket","vertices":[[0,0,0],[1,0,0],[0,1,0],[2,0,0],[3,0,0],[2,1,0]],
+                "triangles":[[0,1,2],[3,4,5]],"faceOwnership":[["body"],["coat"]],
+                "joints":[{"id":"sleeve","parent":"root","translation":[2,3,4]},{"id":"irrelevant","parent":"root"},{"id":"root"}],
+                "joint_indices":[[1],[1],[1],[0,1],[0,2],[0]],"weights":[[1],[1],[1],[1,0],[0.75,0.25],[1]],
+                "inverse_bind_matrices":[bind,id,id],"matrixConvention":convention,
+                "material":{"baseColor":[0.25,0.5,0.75,1.],"metallic":0.0,"roughness":0.6},
+                "colors":[[0.,0.,0.,1.],[0.,0.,0.,1.],[0.,0.,0.,1.],[1.,0.,0.,1.],[0.,1.,0.,1.],[0.,0.,1.,1.]],
+                "morph_targets":[{"id":"sleeve-tighten","positions":[[0.,0.,0.],[0.,0.,0.],[0.,0.,0.],[0.,0.,0.5],[0.,0.,0.],[0.,0.,0.]]}],
+                "morph_weights":[0.4]});
+            let isolated=crate::owned_element::isolate(&original,&json!("coat"),&mut budget,&cancel).unwrap();
+            let (bytes,_)=glb(&isolated,&mut budget,&cancel).unwrap();
+            let opened=gltf::Gltf::from_slice(&bytes).unwrap();
+            let blob=opened.blob.as_deref().unwrap();
+            let mesh=opened.document.meshes().next().unwrap();
+            assert_eq!(opened.document.meshes().len(),1);
+            assert_eq!(mesh.weights(),Some([0.4f32].as_slice()));
+            let primitive=mesh.primitives().next().unwrap();
+            assert_eq!(primitive.material().pbr_metallic_roughness().base_color_factor(),[0.25,0.5,0.75,1.0]);
+            let reader=primitive.reader(|_|Some(blob));
+            assert_eq!(reader.read_positions().unwrap().collect::<Vec<_>>(),vec![[2.,0.,0.],[3.,0.,0.],[2.,1.,0.]]);
+            assert_eq!(reader.read_indices().unwrap().into_u32().collect::<Vec<_>>(),vec![0,1,2]);
+            assert_eq!(reader.read_colors(0).unwrap().into_rgba_f32().next(),Some([1.,0.,0.,1.]));
+            assert_eq!(reader.read_joints(0).unwrap().into_u16().collect::<Vec<_>>(),vec![[1,0,0,0],[1,0,0,0],[1,0,0,0]]);
+            assert_eq!(reader.read_weights(0).unwrap().into_f32().collect::<Vec<_>>(),vec![[1.,0.,0.,0.],[0.75,0.25,0.,0.],[1.,0.,0.,0.]]);
+            assert_eq!(reader.read_morph_targets().next().unwrap().0.unwrap().next(),Some([0.,0.,0.5]));
+            let skin=opened.document.skins().next().unwrap();
+            let joints=skin.joints().collect::<Vec<_>>();
+            assert_eq!(joints.iter().map(|j|j.name().unwrap()).collect::<Vec<_>>(),vec!["root","sleeve"]);
+            assert_eq!(joints[0].children().next().unwrap().index(),joints[1].index());
+            let inverse=skin.reader(|_|Some(blob)).read_inverse_bind_matrices().unwrap().collect::<Vec<_>>();
+            assert_eq!(inverse[1][3],[-2.,-3.,-4.,1.]);
+        }
+    }
+
+    #[test]
+    fn observed_finite_glb_retains_later_named_parent_original_axis_and_channel_clock(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<24,1<<27);
+        let r=|n,d|json!({"numerator":n,"denominator":d});
+        let unit=json!([[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]);
+        let rotation=|radians:f64|json!([0.,0.,(radians*0.5).sin(),(radians*0.5).cos()]);
+        let mut original=json!({"lengthUnit":"m","matrixConvention":"column-major",
+            "joints":[{"id":"forearm","parent":"root","translation":[1.,0.,0.],"axis":[0.,0.,1.],"angle":0.2,"limits":[-1.,1.]},
+                {"id":"root"}],"inverse_bind_matrices":[[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[-1.,0.,0.,1.]],unit],
+            "components":[{"id":"skin","vertices":[[1.,0.,0.],[2.,0.,0.],[1.,1.,0.]],"triangles":[[0,1,2]],
+                "joint_indices":[[0],[0],[0]],"weights":[[1.],[1.],[1.]]}],
+            "materials":[],"timeline":{"periodic":false,"cloth":[],"times":[r(0,1),r(1,1)],"duration":r(1,1),
+                "sourcePins":[{"namespace":"signed-k06","revision":"verified","operation":"motion.sample-observed-interval","system":"wrist"}],
+                "channels":[{"target":{"kind":"joint","id":"forearm"},"path":"rotation","interpolation":"LINEAR",
+                    "clock":{"timeUnit":"s","encoding":"rational"},"times":[r(0,1),r(1,3),r(1,1)],
+                    "samples":[rotation(0.2),rotation(0.4),rotation(0.6)]}]}});
+        let program=json!({"schema":"asterion.codec/1","format":"glb","input":"media","optionalObservedFiniteExport":true});
+        let rejected=encode(&program,&json!({"media":original.clone()}),&mut budget,&cancel).unwrap();
+        assert_eq!(rejected["state"],"unavailable");
+        assert!(rejected["artifact"].is_null());
+        assert_eq!(original["timeline"]["channels"][0]["times"][1],r(1,3));
+        original["timeline"]["channels"][0]["times"][1]=r(1,4);
+        let result=encode(&program,&json!({"media":original}),&mut budget,&cancel).unwrap();
+        assert_eq!(result["state"],"available");
+        let bytes=result["artifact"]["bytes"]["nativeBytes"].as_array().unwrap().iter()
+            .map(|n|u8::try_from(n.as_u64().unwrap()).unwrap()).collect::<Vec<_>>();
+        let opened=gltf::Gltf::from_slice(&bytes).unwrap();
+        let nodes=opened.document.nodes().collect::<Vec<_>>();
+        assert_eq!(nodes[2].name(),Some("root"));
+        assert_eq!(nodes[2].children().next().unwrap().index(),1);
+        assert!((f64::from(nodes[1].transform().decomposed().1[2])-0.1f64.sin()).abs()<2e-7);
+        let binding=opened.document.skins().next().unwrap();
+        assert_eq!(binding.joints().next().unwrap().index(),1);
+        assert_eq!(binding.reader(|_|opened.blob.as_deref()).read_inverse_bind_matrices().unwrap().next().unwrap()[3],[-1.,0.,0.,1.]);
+        let curve=opened.document.animations().next().unwrap().channels().next().unwrap();
+        assert_eq!(curve.reader(|_|opened.blob.as_deref()).read_inputs().unwrap().collect::<Vec<_>>(),[0.,0.25,1.]);
+    }
+
+    #[test]
+    fn geometry_only_components_export_without_inventing_material_authority(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<25);
+        let source=json!({"components":[{"id":"surface","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]],
+            "triangles":[[0,1,2]]}]});
+        let (bytes,_)=glb(&source,&mut b,&c).unwrap();
+        let opened=gltf::Gltf::from_slice(&bytes).unwrap();
+        assert_eq!(opened.document.materials().len(),0);
+        let primitive=opened.document.meshes().next().unwrap().primitives().next().unwrap();
+        assert_eq!(primitive.material().index(),None);
+        for (field,invalid) in [("material",json!(0)),("faceMaterials",json!([0])),
+            ("material",json!("unavailable"))]{
+            let mut candidate=source.clone();
+            candidate["components"][0][field]=invalid;
+            assert!(glb(&candidate,&mut Budget::new(1<<24,1<<25),&c).is_err());
+        }
+        let mut malformed=source;
+        malformed["materials"]=Value::Null;
+        assert!(glb(&malformed,&mut Budget::new(1<<24,1<<25),&c).is_err());
+    }
+
+    #[test]
+    fn missing_flat_authority_does_not_export_an_invented_rig(){
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<20,1<<20);
+        let data=json!({"vertices":[[0,0,0],[1,0,0],[0,1,0]],"faces":[[0,1,2]],"joints":[{"id":"root"}],
+            "matrixConvention":"row-major","joint_indices":[[0],[0],[0]],"weights":[[1],[1],[1]]});
+        let before=budget.live_bytes;
+        assert!(glb(&data,&mut budget,&cancel).is_err());
+        assert_eq!(budget.live_bytes,before);
+    }
+
+    #[test]
+    fn mechanical_timeline_is_not_silently_discarded_even_with_other_channels() {
+        let c=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        for channels in [json!([]),json!([{"target":{"kind":"joint","id":"wrist"}}])] {
+            let source=json!({"timeline":{"channels":channels,"coordinatePath":{
+                "schema":"asterion.mechanical-coordinate-trajectory/1",
+                "interpolation":"unhandled-source-path",
+                "states":[{"coordinates":[0.]},{"coordinates":[1.]}]
+            }}});
+            let error=glb(&source,&mut budget,&c).unwrap_err();
+            assert!(error.to_string().contains("equivalent GLB encoding"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod wp04_lossless_source_tests{
+    use super::*;
+    #[test]
+    fn finite_spatial_schedule_can_override_the_default_infinite_apng_loop(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<24);
+        let program=json!({"schema":"asterion.codec/1","format":"apng","layout":"RGBA8","input":"media",
+            "plays":0,"playCountInput":"plays"});
+        let input=json!({"media":{"width":1,"height":1,"frames":[[0,0,0,255],[255,255,255,255]]},
+            "durations":[{"numerator":1,"denominator":20},{"numerator":1,"denominator":20}],"plays":1});
+        let result=encode(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(result["metadata"]["decodedPlayCount"],1);
+    }
+    #[test]
+    fn d10_ordinary_ugoira_reopens_180_exact_total_balanced_frames()->Result<()>{
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<28,1<<29);
+        let frames=(0u8..180).map(|v|vec![v,0,255-v,255]).collect::<Vec<_>>();
+        let input=json!({"media":{"width":1,"height":1,"frames":frames},
+            "durations":vec![json!({"numerator":1,"denominator":30});180]});
+        let mut program=json!({"schema":"asterion.codec/1","format":"ugoira","layout":"RGBA8","input":"media"});
+        assert!(encode(&program,&input,&mut b,&c).is_err());
+        program["ugoiraClock"]=json!("exact-total-nearest-millisecond");
+        let output=encode(&program,&input,&mut b,&c)?;
+        let proof=&output["metadata"];
+        assert_eq!(proof["decodedFrames"],180);
+        assert_eq!(proof["decodedOrderedRgba"],"exact");
+        assert_eq!(proof["sourcePlaybackClock"]["exactSourceTotalMilliseconds"],6000);
+        assert_eq!(proof["exactRationalDelays"],false);
+        let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap() as u8).collect::<Vec<_>>();
+        let mut archive=zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+        let file=archive.by_name("animation.json")?;
+        let timetable:Value=serde_json::from_reader(file)?;
+        let mut accumulated=0i64;
+        for (i,frame) in timetable["frames"].as_array().unwrap().iter().enumerate(){
+            assert_eq!(frame["file"],format!("{i:08}.png"));
+            accumulated+=frame["delay"].as_i64().unwrap();
+            assert!((3*accumulated-(i64::try_from(i)?+1)*100).abs()*2<=3);
+        }
+        assert_eq!(accumulated,6000);
+        Ok(())
+    }
+
+    #[test]
+    fn decoded_frame_clock_and_pixels_are_checked_for_each_lossless_container(){
+        let c=AtomicBool::new(false);
+        let durations=json!([{"numerator":1,"denominator":20},{"numerator":3,"denominator":100}]);
+        let frames=vec![vec![255,0,0,255],vec![0,255,0,255]];
+        let input=json!({"media":{"width":1,"height":1,"frames":frames},"durations":durations});
+        for format in ["apng","ugoira","mov"]{
+            let mut b=Budget::new(1<<24,1<<24);
+            let output=encode(&json!({"schema":"asterion.codec/1","format":format,"layout":"RGBA8","input":"media","plays":2}),&input,&mut b,&c).unwrap();
+            assert_eq!(output["metadata"]["decodedOrderedRgba"],"exact");
+            assert_eq!(output["metadata"]["decodedOrderedTiming"],"exact-rational");
+            let bytes=output["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|value|value.as_u64().unwrap()as u8).collect::<Vec<_>>();
+            let incorrect=json!([{"numerator":3,"denominator":100},{"numerator":1,"denominator":20}]);
+            assert!(crate::owned_video::verify_lossless_export(format,&bytes,&frames,1,1,&incorrect,2,&mut b,&c).is_err());
+            // The second independently presented frame must be checked too.
+            let mut altered=frames.clone();altered[1][0]^=1;
+            assert!(crate::owned_video::verify_lossless_export(format,&bytes,&altered,1,1,&durations,2,&mut b,&c).is_err());
+            assert!(crate::owned_video::verify_lossless_export(format,&bytes[..bytes.len()/2],&frames,1,1,&durations,2,&mut b,&c).is_err());
+        }
+    }
+}
+
+/// Replace a declared space/time intersection without re-quantization or
+/// per-sample tensor clones through the interpreter. Generic numeric samples
+/// remain in their exact native representation; playback encoding is separate.
+pub(crate) fn splice_animation(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let previous=&request["previous"];let proposed=&request["proposed"];
+    let axes=proposed["shape"].as_array().filter(|v|v.len()==5).ok_or("E_TYPE: NCTHW correction tensor")?;
+    if previous["shape"]!=proposed["shape"]{return Err("E_TYPE: animation correction tensor shape differs".into());}
+    let mut dimensions=[0usize;5];
+    for(index,axis)in axes.iter().enumerate(){
+        dimensions[index]=usize::try_from(axis.as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive animation axis")?)?;
+    }
+    let [batch,channels,frames,height,width]=dimensions;
+    if batch!=1{return Err("E_TYPE: correction must identify one complete native animation".into());}
+    let plane=byte_extent(&[height,width])?;
+    let count=byte_extent(&[channels,frames,plane])?;
+    let start=integer(request,"firstFrame")?;let end=integer(request,"lastFrameExclusive")?;
+    if start>=end||end>frames{return Err("E_RANGE: animation correction frame window".into());}
+    let proposed=proposed["values"].as_array().filter(|a|a.len()==count).ok_or("E_TYPE: proposed native samples")?;
+    let previous=previous["values"].as_array().filter(|a|a.len()==count).ok_or("E_TYPE: previous native samples")?;
+    let mask=|value:&Value|->Result<()>{
+        if value["shape"]!=json!([height,width]){return Err("E_TYPE: animation pixel-mask extent".into());}
+        Ok(())
+    };
+    fn bits(value:&Value,plane:usize)->Result<&[Value]>{
+        Ok(value.as_array().filter(|v|v.len()==plane).ok_or("E_TYPE: complete animation pixel mask")?)
+    }
+    mask(&request["region"])?;
+    let region=bits(&request["region"]["values"],plane)?;
+    let protection=&request["protection"];
+    let protection=if protection.is_null(){None}else{mask(protection)?;Some(bits(&protection["values"],plane)?)};
+    let optional=|key:&str|->Result<Option<&[Value]>>{
+        let field=&request[key];
+        if field.is_null(){Ok(None)}else{Ok(Some(bits(field,plane)?))}
+    };
+    let earlier=optional("earlierEditable")?;let current=optional("currentEditable")?;
+    if request["requirePriorEditable"]==true&&earlier.is_none(){
+        return Err("E_SCOPE: short animation correction lacks the signed prior editable domain".into());
+    }
+    let admitted=count.checked_add(plane.checked_mul(2).ok_or("E_LIMIT: animation correction masks")?)
+        .and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: animation correction output")?;
+    b.reserve(u64::try_from(admitted)?)?;
+    let mut editable=Vec::new();editable.try_reserve_exact(plane)?;
+    let mut active=Vec::new();active.try_reserve_exact(plane)?;
+    let read=|field:Option<&[Value]>,i:usize,default:bool|->Result<bool>{
+        match field{Some(mask)=>Ok(mask[i].as_bool().ok_or("E_TYPE: boolean animation mask")?),None=>Ok(default)}
+    };
+    for base in (0..plane).step_by(4096){
+        let stop=plane.min(base.saturating_add(4096));b.charge(u64::try_from(stop-base)?*12,c)?;
+        for i in base..stop{
+            let writable=read(earlier,i,true)? & read(current,i,true)? & !read(protection,i,false)?;
+            active.push(writable & read(Some(region),i,false)?);
+            editable.push(Value::Bool(writable));
+        }
+    }
+    let mut values=Vec::new();values.try_reserve_exact(count)?;
+    for (index,(old,new)) in previous.iter().zip(proposed).enumerate(){
+        if index%4096==0{b.charge(u64::try_from((count-index).min(4096))?*8,c)?;}
+        let frame=(index/plane)%frames;
+        let writable=frame>=start&&frame<end&&active[index%plane];
+        // Motion-bound artwork was already solved and independently verified
+        // on the actual proposal. Check rather than modifying that raster
+        // after verification, so its native correspondence and receipts
+        // continue to describe the actual published result.
+        let observe=request["observeOnly"]==true;
+        if observe&&!writable&&number(old)?.to_bits()!=number(new)?.to_bits(){
+            return Err("E_SCOPE: Motion-bound appearance proposal changes protected or unaffected native pixels".into());
+        }
+        let sample=if writable||observe{new}else{old};
+        number(sample)?;
+        values.push(sample.clone());
+    }
+    let mut result=json!({"media":{"shape":dimensions,"values":null},"editable":null});
+    result["media"]["values"]=Value::Array(values);
+    result["editable"]=Value::Array(editable);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod native_mov_playback_tests{
+    use super::*;
+    #[test]
+    fn png_in_mov_playback_selects_the_actual_track_clock_and_reads_only_one_picture(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<23);
+        let bytes=movie(&[vec![255,0,0,255],vec![0,255,0,255]],1,1,
+            &json!([{"numerator":1,"denominator":24},{"numerator":1,"denominator":12}]),&mut b,&c).unwrap();
+        let picture=|time|crate::owned_video::movie_preview(std::io::Cursor::new(&bytes),bytes.len()as u64,Some(time),&Value::Null,
+            1<<20,64,&mut Budget::new(1<<24,1<<23),&c).unwrap();
+        assert_eq!(picture(41).1.unwrap().get_pixel(0,0).0,[255,0,0,255]);
+        let (info,green)=picture(42);
+        assert_eq!(info["durationMs"],125);
+        assert_eq!(green.unwrap().get_pixel(0,0).0,[0,255,0,255]);
+        assert_eq!(picture(999).1.unwrap().get_pixel(0,0).0,[0,255,0,255]);
     }
 }

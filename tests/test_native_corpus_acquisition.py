@@ -77,3 +77,33 @@ def test_work_item_resolver_preserves_actual_roots_in_native_request():
         bad = NativeCorpusResolver(grant_identity="owner", selections={"actual": [{**selection, "evidenceRoots": roots}]})
         with pytest.raises(OwnedFault):
             bad.native_evidence(item)
+
+
+def test_k01_calibrated_reconstruction_partition_preserves_native_and_media_sources():
+    from types import SimpleNamespace
+    from asterion.owned.native_corpus import NativeCorpusResolver
+
+    ordinary = source_sample()
+    metric = {**copy.deepcopy(ordinary), "partition": "character-metric", "preparations": [],
+              "rightsReceipt": "calibrated-construction-grant", "groups": ["metric-source-cohort"]}
+    metric["sources"]["signed-camera"] = {"kind": "native-record", "digest": "4" * 64,
+        "resource": {"namespace": "owner", "revision": "camera-native-pin", "object": "owner:camera"}}
+    page, header = corpus_pages("owner", "owner:metric", [metric], count=1, page_size=1,
+                                mint_identity=lambda: "owner:page")
+    assert header["payload"]["partitionPolicy"] == "character-metric-only-with-live-rights-and-independent-group-exclusion"
+    assert page["payload"]["rows"][0]["sources"] == metric["sources"]
+    selected = {"CH000017": [{"corpus": "training", "ordinal": 0, "evidenceRoots": ["3" * 64]},
+                             {"corpus": "metric", "ordinal": 0, "use": "character-metric",
+                              "evidenceRoots": ["4" * 64, "a" * 64]}]}
+    resolver = NativeCorpusResolver(grant_identity="approved", selections=selected)
+    item = SimpleNamespace(grant="approved", identity="CH000017", derivative="K01",
+                           evidence_roots=["3" * 64, "4" * 64, "a" * 64])
+    assert resolver.native_evidence(item)[1]["use"] == "character-metric"
+    with pytest.raises(OwnedFault):
+        resolver.native_evidence(SimpleNamespace(**{**vars(item), "derivative": "E03"}))
+    with pytest.raises(OwnedFault):
+        list(corpus_pages("owner", "owner:mixed", [ordinary, metric], count=2, page_size=2,
+                          mint_identity=lambda: "owner:page"))
+    with pytest.raises(OwnedFault):
+        list(corpus_pages("owner", "owner:metric", [{**metric, "preparations": ordinary["preparations"]}],
+                          count=1, page_size=1, mint_identity=lambda: "owner:page"))

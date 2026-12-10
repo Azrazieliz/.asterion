@@ -124,14 +124,33 @@ fn short_metadata_reads_consume_the_local_reservation_without_a_refund(){
 #[test]
 fn branch_parent_cannot_borrow_the_live_storage_head_workspace(){
     let fixture=fixture().unwrap();let cancel=AtomicBool::new(false);
-    let limits=ReadLimits{live_decode_bytes:32<<10,..Default::default()};
     let authorize=|signed:&SignedManifest|fixture.trust.authorize(signed);
-    let first=Reader::open_revision_bounded(&fixture.path,limits,fixture.first,authorize,1<<20,&cancel).unwrap();
-    let last=Reader::open_bounded(&fixture.path,limits,authorize,1<<20,&cancel).unwrap();
-    assert_eq!(first.revision(),fixture.first);assert_eq!(last.revision(),fixture.last);
-    drop(first);drop(last);
+    let independent=|memory:u64|->Result<()>{
+        let limits=ReadLimits{live_decode_bytes:memory,..Default::default()};
+        let first=Reader::open_revision_bounded(&fixture.path,limits,fixture.first,authorize,1<<20,&cancel)?;
+        assert_eq!(first.revision(),fixture.first);drop(first);
+        let last=Reader::open_bounded(&fixture.path,limits,authorize,1<<20,&cancel)?;
+        assert_eq!(last.revision(),fixture.last);drop(last);
+        drop(Writer::append_bounded(&fixture.path,limits,fixture.last,authorize,1<<20,&cancel)?);
+        Ok(())
+    };
+    // Derive the exact standalone admission boundary from the actual
+    // readers. A historical 32 KiB literal is no longer sufficient after
+    // charging the complete CBOR workspace and retained structures.
+    let mut lo=0u64;let mut hi=1u64<<20;
+    independent(hi).unwrap();
+    while hi-lo>1{
+        let mid=lo+(hi-lo)/2;
+        if independent(mid).is_ok(){hi=mid;}else{lo=mid;}
+    }
+    independent(hi).unwrap();
+    let limits=ReadLimits{live_decode_bytes:hi,..Default::default()};
     let before=std::fs::metadata(&fixture.path).unwrap().len();
-    assert!(Writer::append_branch_bounded(&fixture.path,limits,fixture.last,fixture.first,authorize,1<<20,&cancel).is_err());
+    let denied=Writer::append_branch_bounded(&fixture.path,limits,fixture.last,fixture.first,authorize,1<<20,&cancel);
+    assert!(denied.is_err(),"a parent must not borrow the already retained storage head's workspace");
+    assert_eq!(std::fs::metadata(&fixture.path).unwrap().len(),before);
+    let ample=ReadLimits{live_decode_bytes:1<<20,..Default::default()};
+    drop(Writer::append_branch_bounded(&fixture.path,ample,fixture.last,fixture.first,authorize,1<<20,&cancel).unwrap());
     assert_eq!(std::fs::metadata(&fixture.path).unwrap().len(),before);
     assert_eq!(Reader::open(&fixture.path,ReadLimits::default(),authorize).unwrap().revision(),fixture.last);
 }

@@ -1595,8 +1595,8 @@ function nativeCooperation(card, slot) {
     if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
     unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
   }
-  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map(), intensitySelections = new Map(), knowledgeSelections = new Map();
-  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections };
+  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map(), intensitySelections = new Map(), knowledgeSelections = new Map(), drawings = [];
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections, drawings };
   for (const [index, offer] of offers.entries()) {
     const row = el("label"), field = el("input"); field.type = "checkbox";
     const driverPanel = el("fieldset",null,"motion-drivers");driverPanel.hidden=true;driverPanels.push(driverPanel);
@@ -1691,13 +1691,43 @@ function nativeCooperation(card, slot) {
       driverPanel.hidden=!field.checked||!(driverSelections.has(index)||knowledgeSelections.has(index));
     };
     controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row,driverPanel);
+    if (slot.nativeVectorResultChoice) {
+      const available = offer.vectorDrawingOptions || [], pane = el("div", null, "view-controls"),
+        painting = el("select"), layer = el("select");
+      painting.setAttribute("aria-label", "Saved drawing"); layer.setAttribute("aria-label", "Layer to animate");
+      for (const [index, record] of available.entries()) {
+        const option = el("option", record.title); option.value = String(index); painting.append(option);
+      }
+      const selectLayer = () => {
+        layer.replaceChildren();
+        for (const paint of available[Number(painting.value)]?.layers || []) {
+          const option = el("option", paint.label); option.value = String(paint.value); layer.append(option);
+        }
+      };
+      painting.onchange = selectLayer; selectLayer(); pane.hidden = true; pane.append(painting, layer); box.append(pane);
+      const toggle = field.onchange;
+      field.onchange = () => { toggle(); for (const [at, drawing] of drawings.entries()) if (drawing) drawing.pane.hidden = !selected.has(at); };
+      drawings[index] = { available, painting, layer, pane };
+      if (!available.length) { field.disabled = true; box.append(el("p", "No compatible saved editable drawing found.", "caption")); }
+    } else if (slot.nativeRetainedSceneChoice) {
+      const available = offer.retainedSceneOptions || [], pane = el("div", null, "view-controls"), scene = el("select");
+      scene.setAttribute("aria-label", "Saved editable 3D scene");
+      for (const [at, record] of available.entries()) {
+        const option = el("option", record.title); option.value = String(at); scene.append(option);
+      }
+      pane.hidden = true; pane.append(scene); box.append(pane);
+      const toggle = field.onchange;
+      field.onchange = () => { toggle(); for (const [at, pick] of drawings.entries()) if (pick) pick.pane.hidden = !selected.has(at); };
+      drawings[index] = { available, scene, pane };
+      if (!available.length) { field.disabled = true; box.append(el("p", "No saved editable 3D scene found in this clip.", "caption")); }
+    }
   }
   if (!offers.length) box.append(el("p", "Attach a compatible Knowledge file to make a selection.", "caption"));
   return box;
 }
 function cooperationInputs(card) {
   const result = {};
-  for (const { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections } of Object.values(card.taskCooperation || {})) {
+  for (const { slot, offers, selected, driverSelections, periodSelections, intensitySelections, knowledgeSelections, drawings } of Object.values(card.taskCooperation || {})) {
     if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
@@ -1719,6 +1749,15 @@ function cooperationInputs(card) {
         const intensities=Object.fromEntries([...(intensitySelections?.get(index)||new Map())].filter(([id])=>chosen.has(id)));
         if(Object.values(intensities).some(value=>!Number.isFinite(value)))throw new Error("Enter an intensity within the actual Motion interval.");
         if(Object.keys(intensities).length)handle.intensities=intensities;
+      }
+      if (slot.nativeVectorResultChoice) {
+        const pick = drawings[index], record = pick.available[Number(pick.painting.value)], layer = Number(pick.layer.value);
+        if (!record?.object || !record.layers?.some(option => option.value === layer)) throw new Error("Choose a saved drawing and a layer.");
+        result.drawingObject = record.object; result.vectorLayer = layer;
+      } else if (slot.nativeRetainedSceneChoice) {
+        const pick = drawings[index], record = pick?.available[Number(pick.scene.value)];
+        if (!record?.object) throw new Error("Choose a saved editable 3D scene.");
+        result.retainedSceneObject = record.object;
       }
       return handle;
     });
@@ -1937,6 +1976,41 @@ async function operationOutputs(result, box, owner, expanded) {
   if (!result.outputs?.length && result.objects?.length) for (const object of result.objects) {
     if (object.namespace && object.revision && object.object) { const card=await resolveCard(object,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));count++; }
   }
+  const saveOffer = result.nativeSceneSaveOffer;
+  if (saveOffer?.object && saveOffer.namespace && saveOffer.revision) {
+    const saveBox = el("div", null, "actions");
+    const source = { object: saveOffer.object, namespace: saveOffer.namespace, revision: saveOffer.revision, expected: saveOffer.revision };
+    saveBox.append(button("Save editable scene", async node => {
+      node.disabled = true;
+      try {
+        const staged = await rpc("nativeSaveE03Scene", { ...source, operation: "prepare" });
+        if (staged.status !== "staged" || !staged.candidateRevision || staged.published) throw new Error("The file did not return an exact unpublished scene revision.");
+        const message = staged.nativeOnly === true
+          ? "Save the editable scene and its measured material to this Asterion file. No GLB will be created."
+          : "Save this scene and its GLB to the current Asterion file.";
+        saveBox.replaceChildren(el("p", message, "caption"),
+          button("Save to this file", async confirmation => {
+            confirmation.disabled = true;
+            try {
+              const saved = await rpc("nativeSaveE03Scene", { ...source, operation: "commit",
+                candidateRevision: staged.candidateRevision, publicationGrant: true });
+              if (saved.status === "awaiting-joint-publication") {
+                saveBox.replaceChildren(el("p", "Save is pending the required joint publication.", "caption"));
+              } else if (saved.status !== "committed") {
+                throw new Error("The scene has not been saved.");
+              } else if (saved.sessionState === "reopen-required") {
+                saveBox.replaceChildren(el("p", "Scene saved. Reopen this file to use the new revision.", "caption"));
+              } else {
+                await load();
+                status("Editable scene saved.");
+              }
+            } finally { confirmation.disabled = false; }
+          }, "primary"),
+          button("Cancel", () => saveBox.replaceChildren(node)));
+      } finally { node.disabled = false; }
+    }));
+    box.append(saveBox);
+  }
   if (result.artifacts?.length) { const downloads = el("div", null, "actions");
     for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; downloads.append(button(artifact.filename || words(artifact.format || "Download output"), async () => {
       const pin = nativePin(artifact, owner);
@@ -2106,7 +2180,7 @@ async function production(card, expanded) {
           if(d.inputSlots?.length){baseline.nativeInputs={...task.inputs};candidate.nativeInputs={...task.inputs};}
           inputs.baselineInputs=baseline;inputs.candidateInputs=candidate;
         }
-        if(!Object.hasOwn(fixed,"instruction")&&(d.contract?.inputs?.instruction||Object.hasOwn(defaults,"instruction")))inputs.instruction=optional.open?instructions.value:"";
+        if(!d.hideInstruction&&!Object.hasOwn(fixed,"instruction")&&(d.contract?.inputs?.instruction||Object.hasOwn(defaults,"instruction")))inputs.instruction=optional.open?instructions.value:"";
         if(d.producerRole){const offer=local.taskProducer;if(!offer)throw new Error("Choose an attached executable with the required native construction role.");
           inputs.producer={namespace:offer.namespace,revision:offer.revision,operation:offer.operation,constructionRole:offer.constructionRole,inputs:producerInputs(offer,task),
             ...(offer.lease?{lease:offer.lease,lease_epoch:offer.lease_epoch,generation:offer.generation}:{}),...(offer.binding?{binding:offer.binding}:{})};

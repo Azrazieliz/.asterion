@@ -26,8 +26,113 @@ def _owners(rows,count,owner,label):
     return selected
 
 
+def _isolated_skin(native,result,used,vertex_count,budget):
+    """Preserve both admitted native skin layouts without guessing either."""
+    authored=native.get("joints")
+    skeleton=native.get("skeleton")
+    modern=native.get("joint_indices")
+    if ((authored is not None and not isinstance(authored,list)) or (skeleton is not None and not isinstance(skeleton,list))):
+        fail("invalid_element_skin","Actual joint rows and joint records require explicit array domains")
+    authored=authored if authored is not None else []
+    joints_are_records=bool(authored and isinstance(authored[0],dict))
+    budget.charge(work=len(authored))
+    if authored and any(isinstance(row,dict)!=joints_are_records for row in authored):
+        fail("invalid_element_skin","Native joint records cannot be mixed with actual per-vertex index rows")
+    if skeleton is not None and joints_are_records and skeleton!=authored:
+        fail("invalid_element_skin","Competing skeleton and native joint record authorities")
+    records=authored if joints_are_records else skeleton
+    legacy=authored if not joints_are_records and "joints" in native else None
+    if modern is not None and legacy is not None and modern!=legacy:
+        fail("invalid_element_skin","The two native per-vertex palette aliases disagree")
+    refs=modern if modern is not None else legacy
+    weights=native.get("weights")
+    if ((refs is not None and not isinstance(refs,list)) or (weights is not None and not isinstance(weights,list))):
+        fail("invalid_element_skin","Complete authored skin row arrays are required")
+    if not refs:
+        if weights:
+            fail("invalid_element_skin","Actual native skin weights have no joint index domain")
+        # Empty atlas channels are not evidence of an actual skin.
+        return []
+    if native.get("space")=="world" and native.get("deformation")=="final":
+        fail("invalid_element_skin","Already deformed world-space equipment cannot declare unapplied influences")
+    if not records or not isinstance(weights,list) or len(refs)!=vertex_count or len(weights)!=vertex_count:
+        fail("invalid_element_skin","Actual native rig and complete per-vertex joint/weight incidence are required")
+    ids={}
+    for i,record in enumerate(records):
+        budget.charge(work=1,reserve=128)
+        if not isinstance(record,dict):
+            fail("invalid_element_skin","Actual native skeleton records are not indexed row data")
+        name=record.get("id")
+        if name is not None:
+            if not isinstance(name,str) or not name or name in ids:
+                fail("invalid_element_skin","Actual skeleton identifiers must be unique")
+            ids[name]=i
+    matrices=native.get("inverse_bind_matrices")
+    if joints_are_records and matrices is None:
+        fail("invalid_element_skin","Modern native joint records require their actual inverse binds")
+    if matrices is not None:
+        if not isinstance(matrices,list) or len(matrices)!=len(records) or native.get("matrixConvention") not in ("row-major","column-major"):
+            fail("invalid_element_skin","The exact inverse-bind catalog needs complete joint incidence and matrix convention")
+        for matrix in matrices:
+            budget.charge(work=16)
+            if not isinstance(matrix,list) or len(matrix)!=4 or any(not isinstance(row,list) or len(row)!=4 for row in matrix):
+                fail("invalid_element_skin","Native inverse binds retain actual 4×4 matrices")
+            for row in matrix:
+                for value in row:
+                    if abs(finite(value))>3.4028234663852886e38:
+                        fail("invalid_element_skin","Native inverse bind exceeds its representable range")
+    def parent(index):
+        value=records[index].get("parent")
+        if value is None:return None
+        if isinstance(value,str):value=ids.get(value,-1)
+        if type(value) is not int or not 0<=value<len(records):
+            fail("invalid_element_skin","Native skeleton has invalid parent incidence")
+        return value
+    active=set()
+    selected_rows=[]
+    for i in used:
+        joint_row,weight_row=refs[i],weights[i]
+        if (not isinstance(joint_row,list) or not isinstance(weight_row,list) or not joint_row or len(joint_row)!=len(weight_row)
+                or any(type(j) is not int or not 0<=j<len(records) for j in joint_row)):
+            fail("invalid_element_skin","The isolated skin row must retain its exact joint palette")
+        budget.charge(work=len(joint_row)*8,reserve=256+len(joint_row)*64)
+        if any(not 0<=finite(w)<=1 for w in weight_row) or abs(sum(weight_row)-1)>1e-6:
+            fail("invalid_element_skin","The actual source skin is not a nonnegative partition")
+        influenced=[(j,w) for j,w in zip(joint_row,weight_row) if w>0]
+        active.update(j for j,_ in influenced)
+        selected_rows.append(influenced)
+    closure=set()
+    for first in active:
+        chain=set()
+        current=first
+        while current is not None and current not in closure:
+            budget.charge(work=4,reserve=64)
+            if current in chain:fail("invalid_element_skin","Native skeleton has cyclic influencing ancestry")
+            chain.add(current);current=parent(current)
+        closure.update(chain)
+    indices=sorted(closure)
+    mapping={old:new for new,old in enumerate(indices)}
+    retained=[]
+    for i in indices:
+        budget.charge(work=1,reserve=256)
+        p=parent(i)
+        retained.append({**deepcopy(records[i]),"parent":None if p is None else mapping[p]})
+    row_indices=[[mapping[i] for i,_ in row] for row in selected_rows]
+    if modern is not None:result["joint_indices"]=row_indices
+    if legacy is not None:result["joints"]=deepcopy(row_indices)
+    if joints_are_records:result["joints"]=retained
+    if skeleton is not None:result["skeleton"]=deepcopy(retained)
+    result["weights"]=[[w for _,w in row] for row in selected_rows]
+    if matrices is not None:
+        budget.charge(work=len(indices)*16,reserve=len(indices)*384)
+        result["inverse_bind_matrices"]=[deepcopy(matrices[i]) for i in indices]
+    return indices
+
+
 def _mesh(native,owner,label,budget):
-    vertices=native.get("vertices");faces=native.get("faces")
+    vertices=native.get("vertices");faces=native.get("faces",native.get("triangles"))
+    if "triangles" in native and native["triangles"]!=faces:
+        fail("invalid_element_geometry","Actual face and triangle aliases disagree")
     if not isinstance(vertices,list) or not isinstance(faces,list) or not vertices or not faces:
         fail("unavailable_element_geometry","Separate element requires actual decoded native coordinates and face incidence",representation=label)
     budget.charge(work=len(vertices)*3+len(faces)*8)
@@ -40,55 +145,140 @@ def _mesh(native,owner,label,budget):
     selected=_owners(native.get("faceOwnership"),len(faces),owner,label)
     if not selected:fail("empty_element","The actual source contains no owned element surface",representation=label)
     used=sorted({vertex for index in selected for vertex in faces[index]});mapping={old:new for new,old in enumerate(used)}
-    keep=("frame","units","material","materials","skeleton","morphWeights","name","skin","skinConvention","matrixConvention")
+    keep=("frame","units","material","materials","morphWeights","morph_weights","name","skin","skinConvention","matrixConvention","transform","space","deformation",
+        "uvMode","surfaceFeatureIndexSpace")
     result={name:deepcopy(native[name]) for name in keep if name in native}
     result.update(vertices=[deepcopy(vertices[i]) for i in used],faces=[[mapping[i] for i in faces[j]] for j in selected],faceOwnership=[[owner] for _ in selected])
-    for name in ("normals","tangents","uv","joints","weights"):
+    if "triangles" in native:result["triangles"]=deepcopy(result["faces"])
+    def subset(rows, indices, source_count, attribute, *, empty=False):
+        if not isinstance(rows,list) or (len(rows)!=source_count and not (empty and not rows)):
+            fail("invalid_element_attribute","Every retained attribute must have its actual source incidence",attribute=attribute)
+        budget.charge(work=len(indices)+1)
+        return [deepcopy(rows[i]) for i in indices] if rows else []
+
+    for name in ("normals","tangents","uv","topologyVertices","uvVertices","sourceVertexWeights"):
         if name in native:
-            if not isinstance(native[name],list) or len(native[name]) not in (0,len(vertices)):
-                fail("invalid_element_attribute","Every native attribute must have its actual vertex incidence",attribute=name)
-            result[name]=[deepcopy(native[name][i]) for i in used] if native[name] else []
-    for name in ("uvSets",):
+            result[name]=subset(native[name],used,len(vertices),name,empty=True)
+    for name in ("faceLabels","faceMaterials","sourceFaces","topologyFaces"):
         if name in native:
-            if not isinstance(native[name],dict) or any(not isinstance(values,list) or len(values)!=len(vertices) for values in native[name].values()):
-                fail("invalid_element_attribute","Every named texture coordinate set must retain actual source vertex incidence")
-            result[name]={key:[deepcopy(values[i]) for i in used] for key,values in native[name].items()}
-    if native.get("morphTargets") is not None:
-        result["morphTargets"]=[]
-        for target in native["morphTargets"]:
-            output={}
-            for name,values in target.items():
-                if name in ("positions","normals","tangents"):
-                    if len(values)!=len(vertices):fail("invalid_element_attribute","Actual morph target incidence differs from its source mesh")
-                    output[name]=[deepcopy(values[i]) for i in used]
-                else:output[name]=deepcopy(values)
-            result["morphTargets"].append(output)
-    # Joints are coordinate scaffolding, never body geometry. Keep only the
-    # actual influencing ancestor closure and reindex every skin row.
-    source_joints=[]
-    if result.get("joints"):
-        skeleton=result.get("skeleton")
-        if not isinstance(skeleton,list) or not skeleton or len(result.get("weights",[]))!=len(used):
-            fail("invalid_element_skin","The isolated native skin needs all actual authored inverse binds and weights")
-        active=set()
-        for ids,weights in zip(result["joints"],result["weights"]):
-            if len(ids)!=len(weights) or not ids or any(type(i) is not int or not 0<=i<len(skeleton) for i in ids):
-                fail("invalid_element_skin","The isolated skin row must retain its exact joint palette")
-            if any(finite(w)<0 for w in weights) or abs(sum(weights)-1)>1e-6:
-                fail("invalid_element_skin","The actual source skin is not a nonnegative partition of unity")
-            active.update(i for i,w in zip(ids,weights) if w>0)
-        for joint in list(active):
-            chain=set()
-            while joint is not None:
-                if joint in chain or type(joint) is not int or not 0<=joint<len(skeleton):fail("invalid_element_skin","Native skeleton has invalid parent incidence")
-                chain.add(joint);active.add(joint);joint=skeleton[joint].get("parent")
-        indices=sorted(active);source_joints=indices;remap={old:new for new,old in enumerate(indices)}
-        result["skeleton"]=[{**deepcopy(skeleton[i]),"parent":None if skeleton[i].get("parent") is None else remap[skeleton[i]["parent"]]} for i in indices]
-        result["joints"]=[[remap[i] for i,w in zip(ids,weights) if w>0] for ids,weights in zip(result["joints"],result["weights"])]
-        result["weights"]=[[w for w in weights if w>0] for weights in result["weights"]]
-    else:result.pop("skeleton",None)
+            result[name]=subset(native[name],selected,len(faces),name)
+    for name in ("uvSets","texcoords","colors"):
+        if name not in native:
+            continue
+        data=native[name]
+        if name=="colors" and isinstance(data,list):
+            result[name]=subset(data,used,len(vertices),name)
+        elif isinstance(data,dict):
+            result[name]={key:subset(rows,used,len(vertices),f"{name}/{key}") for key,rows in data.items()}
+        else:
+            fail("invalid_element_attribute","Every named vertex attribute needs its actual source incidence",attribute=name)
+    for left,right in (("morphTargets","morph_targets"),("morphWeights","morph_weights")):
+        if left in native and right in native and native[left]!=native[right]:
+            fail("invalid_element_attribute","The two native morph aliases disagree",attribute=left)
+    for field in ("morphTargets","morph_targets"):
+        if field not in native:continue
+        targets=native[field]
+        if not isinstance(targets,list) or any(not isinstance(target,dict) for target in targets):
+            fail("invalid_element_attribute","Actual morph targets require an ordered object list",attribute=field)
+        result[field]=[
+            {name:subset(values,used,len(vertices),name) if name in ("positions","normals","tangents") else deepcopy(values)
+                for name,values in target.items()} for target in targets
+        ]
+    # Joint scaffolding does not retain any body geometry, only the true
+    # influencing ancestry, inverse binds, and exact nonzero vertex weights.
+    source_joints=_isolated_skin(native,result,used,len(vertices),budget)
     return result,{"kind":"actual-face-and-vertex-extraction","sourceFaces":selected,"sourceVertices":used,
         "sourceVertexCount":len(vertices),"sourceFaceCount":len(faces),"sourceJoints":source_joints,"sourceDigest":digest(native)}
+
+
+def _component_source(native,budget):
+    """Select a signed explicit E03 component, not a component guessed by name."""
+    selector=native.get("elementComponent")
+    components=native.get("components")
+    if (not isinstance(selector,str) or not selector or not isinstance(components,list) or not components
+            or any(key in native for key in ("vertices","triangles","faces","parts"))):
+        fail("unscoped_element_component","Independent extraction requires one exact, explicitly selected E03 component ID")
+    components_by_id={}
+    for component in components:
+        budget.charge(work=1,reserve=64)
+        identity=component.get("id") if isinstance(component,dict) else None
+        if not isinstance(identity,str) or not identity or identity in components_by_id:
+            fail("unscoped_element_component","The native scene must have unique immutable component identities")
+        components_by_id[identity]=component
+    if selector not in components_by_id:
+        fail("unscoped_element_component","The selected component is not retained by its native scene")
+    source=components_by_id[selector]
+    if any(key in source for key in ("components","parts","resource")):
+        fail("unresolved_element_separation","Use actual selected geometry, not mixed scene/source primitives")
+    part={name:value for name,value in source.items() if name not in ("sourcePrimitive","materials")}
+    if "name" not in part:part["name"]=selector
+    for shared in ("joints","skeleton","inverse_bind_matrices"):
+        if shared not in native:continue
+        if shared in source and source[shared]!=native[shared]:
+            fail("conflicting_element_component","The selected part and native scene disagree about a shared authority",field=shared)
+        part[shared]=native[shared]
+    for field in ("frame","units"):
+        if field in native and field not in part:part[field]=native[field]
+    root_order=native.get("matrixConvention","row-major")
+    part_order=source.get("matrixConvention","row-major")
+    if root_order not in ("row-major","column-major") or part_order not in ("row-major","column-major"):
+        fail("invalid_element_component","The native part transform and root bind matrices need actual matrix conventions")
+    if "transform" in source:
+        transform=source["transform"]
+        if not isinstance(transform,list) or len(transform)!=4 or any(not isinstance(row,list) or len(row)!=4 for row in transform):
+            fail("invalid_element_component","The actual component transform must be a complete 4×4 matrix")
+        for row in transform:
+            for scalar in row:finite(scalar)
+        if part_order!=root_order:part["transform"]=[list(row) for row in zip(*transform)]
+    part["matrixConvention"]=root_order
+    if "joints" in native and native.get("inverse_bind_matrices") is None and source.get("joint_indices"):
+        fail("unresolved_element_separation","The shared modern scene rig does not supply its actual inverse binds")
+    if "materials" in native and "materials" in source and source["materials"]!=native["materials"]:
+        fail("conflicting_element_component","The selected part and native scene disagree about a shared catalog")
+    return part,selector,native.get("materials",source.get("materials",[]))
+
+
+def _component_materials(result,catalog,budget):
+    """Keep actual local surface assignments, not unrelated scene materials."""
+    if not isinstance(catalog,list):
+        fail("invalid_element_component","The shared source must expose its actual list of materials")
+    by_name={}
+    for index,row in enumerate(catalog):
+        budget.charge(work=1,reserve=64)
+        if not isinstance(row,dict):fail("invalid_element_component","Actual material rows require typed objects")
+        name=row.get("id",row.get("name"))
+        if name is not None:
+            if not isinstance(name,str) or not name or name in by_name:
+                fail("conflicting_element_component","Shared material IDs must be unique")
+            by_name[name]=index
+    def resolve(value):
+        if isinstance(value,str):value=by_name.get(value)
+        if type(value) is not int or not 0<=value<len(catalog):
+            fail("invalid_element_component","An actual retained primitive refers to an unavailable material")
+        return value
+    def validate(row):
+        original=row.get("gltf",{})
+        if not isinstance(original,dict):
+            fail("invalid_element_component","The actual independent material declaration is malformed")
+        pbr=original.get("pbrMetallicRoughness",{})
+        if not isinstance(pbr,dict):fail("invalid_element_component","The actual native material's PBR record is malformed")
+        source=row.get("source",{})
+        if not isinstance(source,dict):fail("invalid_element_component","The original material source pin is malformed")
+        if (source.get("material") is not None
+                or ("baseColorTexture" in pbr and "texture_rgba" not in row)
+                or "metallicRoughnessTexture" in pbr or any(key in original for key in ("normalTexture","occlusionTexture","emissiveTexture"))):
+            fail("unresolved_element_material_closure","The selected material still needs an original scene closure; provide an independently materialized material")
+        return row
+    material=result.get("material")
+    face=[resolve(value) for value in result.get("faceMaterials",[])]
+    default=resolve(material) if material is not None and not isinstance(material,dict) else None
+    ids=sorted(set(face)|({default} if default is not None else set()))
+    remap={source:i for i,source in enumerate(ids)}
+    if "faceMaterials" in result:result["faceMaterials"]=[remap[i] for i in face]
+    if default is not None:result["material"]=remap[default]
+    if isinstance(material,dict):validate(material)
+    if ids:result["materials"]=[deepcopy(validate(catalog[i])) for i in ids]
+    return ids
 
 
 def _drawing(native,owner,label,budget):
@@ -147,7 +337,12 @@ def isolate_descriptor(descriptor,owner,label,budget):
     if not isinstance(owner,str) or not owner:fail("unbound_element_identity","An independent item needs its established native element identity")
     native=descriptor.get("native")
     if not isinstance(native,dict):fail("unavailable_element_geometry","Actual decoded native independent representation is required",representation=label)
-    if native.get("vertices") is not None:
+    if "components" in native:
+        part,selected_component,materials=_component_source(native,budget)
+        extracted,witness=_mesh(part,owner,label,budget)
+        witness.update(sourceComponent=selected_component,sourceDigest=digest(native),
+                       sourceMaterials=_component_materials(extracted,materials,budget))
+    elif native.get("vertices") is not None:
         extracted,witness=_mesh(native,owner,label,budget)
     elif native.get("paths") is not None or native.get("layers") is not None:
         extracted,witness=_drawing(native,owner,label,budget)
@@ -219,16 +414,21 @@ def remap_correspondences(character,representation,witness):
         if model.get("representation")!=representation:continue
         base=model.get("baseNative")
         if base is not None and len(base.get("vertices",[]))==witness["sourceVertexCount"]:
-            old=deepcopy(base);base["vertices"]=[deepcopy(old["vertices"][i]) for i in witness["sourceVertices"]]
-            if len(old.get("faces",[]))!=witness["sourceFaceCount"]:fail("incompatible_shape_topology","Actual corrective reference faces differ from source extraction incidence")
-            base["faces"]=[[remap(index,vertices) for index in old["faces"][face]] for face in witness["sourceFaces"]]
-            for key in ("normals","tangents","uv","joints","weights"):
-                if key in old and old[key]:base[key]=[deepcopy(old[key][i]) for i in witness["sourceVertices"]]
+            old=base;old_faces=old.get("faces",old.get("triangles"))
+            if (not isinstance(old_faces,list) or len(old_faces)!=witness["sourceFaceCount"]
+                    or "triangles" in old and old["triangles"]!=old_faces):
+                fail("incompatible_shape_topology","Actual corrective reference faces differ from source extraction incidence")
+            base={key:deepcopy(old[key]) for key in ("frame","units") if key in old}
+            base["vertices"]=[deepcopy(old["vertices"][i]) for i in witness["sourceVertices"]]
+            base["faces"]=[[remap(index,vertices) for index in old_faces[face]] for face in witness["sourceFaces"]]
+            for key in ("normals","tangents","uv"):
+                if key in old and old[key]:
+                    if not isinstance(old[key],list) or len(old[key])!=witness["sourceVertexCount"]:
+                        fail("incompatible_shape_topology","Actual corrective base attribute differs from source extraction incidence",attribute=key)
+                    base[key]=[deepcopy(old[key][i]) for i in witness["sourceVertices"]]
             # The target's exact isolated skin and material fields are already
             # retained by assembly. A corrective base supplies shape only.
-            for key in ("skeleton","joints","weights","faceOwnership","isolation","morphTargets","uvSets"):
-                base.pop(key,None)
-            model["baseNative"]={key:base[key] for key in ("vertices","faces","normals","tangents","uv","frame","units") if key in base}
+            model["baseNative"]=base
         for mode in values(model.get("modes",{})):
             deltas=mode.get("deltas",[])
             if len(deltas)==witness["sourceVertexCount"]:mode["deltas"]=[deepcopy(deltas[i]) for i in witness["sourceVertices"]]

@@ -40,7 +40,7 @@ def compile_motion_samples(mechanical_operation):
         R(previous=V("item"), first=C(False), valid=Both(G(V("acc"), "/valid"),
             T(G(V("acc"), "/first"), Q("ge", V("item"), G(V("acc"), "/previous")),
                 Q("gt", V("item"), G(V("acc"), "/previous"))), Q("le", V("item"), V("end")))))
-    sample = L([("value", Call("motion.field", G(V("field"), "/nativeDriver"), _rational(V("time"), floating=True)))],
+    sample = L([("value", Call("motion.field-rational", G(V("field"), "/nativeDriver"), V("time")))],
         R(time=V("time"), value=G(V("value"), "/value"), derivative=G(V("value"), "/derivative")))
     mapped = Filter(G(V("evaluated"), "/retargeting/mapped", C([])), Q("eq", G(V("item"), "/id"), G(V("field"), "/id")))
     field = L([("mapped", mapped)], Merge(V("field"), R(samples=Map(V("times"), sample, "time"),

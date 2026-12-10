@@ -26,6 +26,31 @@ def _rational(value, *, scale=None, offset=None, floating=False):
         **({"offset": offset} if offset is not None else {}), **({"float": True} if floating else {})}
 
 
+def _constructed_fraction(numerator, denominator):
+    """Reduce an internally constructed integer ratio before strict admission.
+
+    Input rational records still pass through the canonical decoder unchanged.
+    Euclid's algorithm requires at most 94 divisions for two uint64 operands;
+    the bounded native loop allows 128 and explicitly requires completion.
+    """
+    n, d = V("fractionNumerator"), V("fractionDenominator")
+    state = V("fractionGcd")
+    a, b = G(state, "/a"), G(state, "/b")
+    gcd = {"op": "iterate", "initial": R(a=n, b=d),
+           "condition": Q("ne", b, C(0)),
+           "body": R(a=b, b=Z("rem", a, b)), "maximum": C(128),
+           "stateName": "fractionGcd", "indexName": "fractionIteration"}
+    return L([("fractionNumerator", numerator), ("fractionDenominator", denominator)],
+        Require(Both(Q("gt", d, C(0)), Q("eq", Z("rem", d, C(1)), C(0)),
+                     Q("eq", Z("rem", n, C(1)), C(0))),
+            L([("fractionResult", gcd),
+               ("fractionDivisor", Require(G(V("fractionResult"), "/complete"),
+                   G(V("fractionResult"), "/state/a"), "native-fraction-Euclidean-completion"))],
+                R(numerator=Z("div", n, V("fractionDivisor")),
+                  denominator=Z("div", d, V("fractionDivisor")))),
+            "internally-constructed-integer-fraction-with-positive-denominator"))
+
+
 def period_functions(functions):
     """Search exact frame-aligned cycles inside every admitted period interval.
 
@@ -98,6 +123,129 @@ def period_functions(functions):
         "nonempty-native-motion-period-schedule"))
 
 
+def validate_contact_isolation(continuous):
+    """Keep the exact integer event clock distinct from binary64 geometry depth."""
+    impact_work = continuous.get("maximumImpactWorkResidualJoules")
+    if impact_work is not None and finite(impact_work) <= 0:
+        fail("invalid_motion_dynamics", "An independent impact work gate needs a positive signed joule tolerance")
+    permit = continuous.get("allowPolynomialContactDiscovery")
+    keys = ("maximumContactPolynomialDegree", "maximumContactIsolationDepth", "maximumContactIsolationCells")
+    if permit is not None and type(permit) is not bool:
+        fail("invalid_motion_dynamics", "Polynomial contact discovery requires an explicit boolean authority")
+    normalize = continuous.get("allowVariableContactNormalization")
+    if normalize is not None and (type(normalize) is not bool or normalize and permit is not True):
+        fail("invalid_motion_dynamics", "Moving contact normalization requires signed exact polynomial isolation")
+    bounded = continuous.get("boundedInwardEventExecution")
+    if bounded is not None:
+        bounds = {"maximumClockErrorSeconds", "maximumPositionErrorMetres",
+                  "maximumVelocityErrorMetresPerSecond", "maximumFlightAccelerationErrorMetresPerSecondSquared"}
+        if (permit is not True or not isinstance(bounded, dict) or set(bounded) != bounds | {"schema"}
+                or bounded["schema"] != "asterion.native-bounded-inward-event-execution/1"
+                or any(finite(bounded[k]) <= 0 for k in bounds)):
+            fail("invalid_motion_dynamics", "Bounded physical event execution requires exact isolation and independently calibrated positive error budgets")
+    if permit is not True:
+        if any(continuous.get(key) is not None for key in keys):
+            fail("invalid_motion_dynamics", "Contact isolation limits do not authorize polynomial contact discovery")
+        return
+    degree, depth, cells = (continuous.get(key) for key in keys)
+    degree = 4 if degree is None else degree
+    depth = continuous.get("maximumDepth") if depth is None else depth
+    cells = continuous.get("maximumIntervals") if cells is None else cells
+    if (type(degree) is not int or not 3 <= degree <= 6 or type(depth) is not int or not 1 <= depth <= 63
+            or type(cells) is not int or cells < 1):
+        fail("invalid_motion_dynamics", "Exact polynomial contact needs its bounded degree, integer clock depth and work grant")
+
+
+def validate_hybrid_pattern(shooting):
+    bounded = shooting.get("allowBoundedInwardEventCycle")
+    if bounded is not None and (type(bounded) is not bool or bounded and shooting.get("allowExactHybridCycle") is not True):
+        fail("invalid_motion_dynamics", "Bounded inward-event cycles require separate explicit hybrid replay authority")
+    value = shooting.get("hybridPattern")
+    if value is None:
+        return
+    if (not isinstance(value, dict) or value.get("schema") != "asterion.native-hybrid-pattern-shooting/1"
+            or shooting.get("allowExactHybridCycle") is not True or shooting.get("deriveElasticAffineOrbitSeed") is True
+            or any(type(value.get(key)) is not int or value[key] < 1 for key in ("maximumRounds", "maximumProbes"))
+            or value.get("maximumProbesPerStage") is not None
+            and (type(value["maximumProbesPerStage"]) is not int or value["maximumProbesPerStage"] < 1)
+            or not 0 < finite(value.get("initialScaledStep")) <= finite(value.get("maximumScaledDisplacement"))):
+        fail("invalid_motion_dynamics", "Hybrid candidate discovery needs actual separately signed phase and work bounds")
+
+
+def validate_harmonic_phase_seed(shooting):
+    value=shooting.get("linearHarmonicSeed")
+    if value is None:
+        return
+    if isinstance(value,dict) and value.get("schema")=="asterion.native-coupled-harmonic-phase-seed/1":
+        matrices=("massKilograms","stiffnessNewtonsPerMetre","viscousDampingNewtonSecondsPerMetre")
+        expected={"schema",*matrices,"coordinates","meanPositionsMetres","harmonics","maximumCoordinates",
+            "maximumTerms","minimumRelativePivot","maximumScaledSeedDisplacement"}
+        if (set(value)!=expected or shooting.get("deriveElasticAffineOrbitSeed") is True or shooting.get("hybridPattern") is not None
+                or any(type(value[key]) is not int or value[key]<1 for key in ("maximumCoordinates","maximumTerms"))
+                or not 0<finite(value["minimumRelativePivot"])<1 or finite(value["maximumScaledSeedDisplacement"])<=0):
+            fail("invalid_motion_dynamics","Resolve an exact bounded coupled harmonic preconditioning grant")
+        coordinates=value["coordinates"]
+        if (not isinstance(coordinates,list) or not 2<=len(coordinates)<=value["maximumCoordinates"]
+                or any(type(i) is not int or i<0 for i in coordinates) or len(set(coordinates))!=len(coordinates)):
+            fail("invalid_motion_dynamics","A coupled response must preserve its actual original coordinate order")
+        n=len(coordinates)
+        def vector(row):
+            if not isinstance(row,list) or len(row)!=n:
+                fail("invalid_motion_dynamics","Actual complete coupled harmonic coefficient vector required")
+            return [finite(item) for item in row]
+        vector(value["meanPositionsMetres"])
+        for key in matrices:
+            matrix=value[key]
+            if not isinstance(matrix,list) or len(matrix)!=n:
+                fail("invalid_motion_dynamics","Actual signed complete coupled response matrix required",field=key)
+            numbers=[vector(row) for row in matrix]
+            if any(numbers[i][j]!=numbers[j][i] for i in range(n) for j in range(i)):
+                fail("invalid_motion_dynamics","Actual symmetric coupled matrix required",field=key)
+            if any(numbers[i][i]<0 if key=="viscousDampingNewtonSecondsPerMetre" else numbers[i][i]<=0 for i in range(n)):
+                fail("invalid_motion_dynamics","Actual physical coupled coefficient diagonal required",field=key)
+        terms=value["harmonics"]
+        if not isinstance(terms,list) or not 1<=len(terms)<=value["maximumTerms"]:
+            fail("invalid_motion_dynamics","Actual bounded coupled force harmonics are required")
+        seen=set()
+        for row in terms:
+            if (not isinstance(row,dict) or set(row)!={"cyclesPerSourcePeriod","cosineForceNewtons","sineForceNewtons"}
+                    or type(row["cyclesPerSourcePeriod"]) is not int or not 1<=row["cyclesPerSourcePeriod"]<=2**53
+                    or row["cyclesPerSourcePeriod"] in seen):
+                fail("invalid_motion_dynamics","Coupled force harmonics require unique exact clock cycles")
+            seen.add(row["cyclesPerSourcePeriod"])
+            vector(row["cosineForceNewtons"]);vector(row["sineForceNewtons"])
+        return
+    fields={"schema","coordinateProfiles","maximumTerms","minimumResponseMagnitudeNewtonsPerMetre","maximumScaledSeedDisplacement"}
+    if (not isinstance(value,dict) or set(value)!=fields or value["schema"]!="asterion.native-linear-harmonic-phase-seed/1"
+            or shooting.get("deriveElasticAffineOrbitSeed") is True or shooting.get("hybridPattern") is not None
+            or type(value["maximumTerms"]) is not int or value["maximumTerms"]<1
+            or any(finite(value[key])<=0 for key in ("minimumResponseMagnitudeNewtonsPerMetre","maximumScaledSeedDisplacement"))
+            or not isinstance(value["coordinateProfiles"],list) or not value["coordinateProfiles"]):
+        fail("invalid_motion_dynamics","Harmonic phase preconditioning needs a separately pinned mechanical seed profile")
+    coordinates=set()
+    terms=0
+    for row in value["coordinateProfiles"]:
+        expected={"coordinate","massKilograms","stiffnessNewtonsPerMetre","viscousDampingNewtonSecondsPerMetre","meanPositionMetres","harmonics"}
+        if (not isinstance(row,dict) or set(row)!=expected or type(row["coordinate"]) is not int or row["coordinate"]<0
+                or row["coordinate"] in coordinates or not isinstance(row["harmonics"],list) or not row["harmonics"]
+                or finite(row["massKilograms"])<=0 or finite(row["stiffnessNewtonsPerMetre"])<=0
+                or finite(row["viscousDampingNewtonSecondsPerMetre"])<0):
+            fail("invalid_motion_dynamics","Resolve an actual positive-mass harmonic coordinate and unique force harmonics")
+        coordinates.add(row["coordinate"])
+        finite(row["meanPositionMetres"])
+        terms+=len(row["harmonics"])
+        cycles=set()
+        for term in row["harmonics"]:
+            if (not isinstance(term,dict) or set(term)!={"cyclesPerSourcePeriod","cosineForceNewtons","sineForceNewtons"}
+                    or type(term["cyclesPerSourcePeriod"]) is not int or not 1<=term["cyclesPerSourcePeriod"]<=2**53
+                    or term["cyclesPerSourcePeriod"] in cycles):
+                fail("invalid_motion_dynamics","Each harmonic needs an exact cycle count and signed force amplitudes")
+            cycles.add(term["cyclesPerSourcePeriod"])
+            finite(term["cosineForceNewtons"]);finite(term["sineForceNewtons"])
+    if terms>value["maximumTerms"]:
+        fail("invalid_motion_dynamics","Actual harmonic phase profile exceeds its declared term grant")
+
+
 def mechanics_program(policy):
     """Retain the Motion file's actual integration and shooting policy."""
     if not isinstance(policy, dict):
@@ -118,14 +266,40 @@ def mechanics_program(policy):
         for field in positive:
             if finite(values[field]) <= 0:
                 fail("invalid_motion_dynamics", "Coupled mechanics needs its explicit numerical scale", field=section + "." + field)
+    validate_hybrid_pattern(result["shooting"])
+    validate_harmonic_phase_seed(result["shooting"])
+    trial_step_grant = result["shooting"].get("maximumTrialStepsPerStage")
+    if trial_step_grant is not None and (type(trial_step_grant) is not int or trial_step_grant <= 0):
+        fail("invalid_motion_dynamics", "A journaled trial stage needs a positive solver-step grant",
+             field="shooting.maximumTrialStepsPerStage")
+    boundary = result["shooting"].get("multipleShooting")
+    if boundary is not None:
+        if (not isinstance(boundary, dict) or set(boundary) != {
+                "schema", "maximumBlocks", "maximumVariables", "maximumIterations", "maximumLineSearch", "regularization"}
+                or boundary["schema"] != "asterion.native-multiple-shooting-policy/1"
+                or any(type(boundary[key]) is not int or boundary[key] < threshold
+                       for key, threshold in (("maximumBlocks", 2), ("maximumVariables", 2),
+                                              ("maximumIterations", 1), ("maximumLineSearch", 1)))
+                or finite(boundary["regularization"]) <= 0):
+            fail("invalid_motion_dynamics", "A native periodic boundary fallback requires its own signed block, variable and iteration profile")
     if result["shooting"]["pivotTolerance"] >= 1 or result["forceSolve"]["relaxation"] > 1:
         fail("invalid_motion_dynamics", "Owned mechanical pivot/relaxation policy is outside its domain")
     if result.get("continuous") is not None:
         continuous = result["continuous"]
+        if not isinstance(continuous, dict):
+            fail("invalid_motion_dynamics", "Continuous native constraints require their typed numerical policy")
+        validate_contact_isolation(continuous)
         if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"] <= 0 or
                 type(continuous.get("maximumDepth")) is not int or not 1 <= continuous["maximumDepth"] <= 53 or
                 not 0 < finite(continuous["minimumParameterWidth"]) <= 1 or finite(continuous["scaledTolerance"]) < 0):
             fail("invalid_motion_dynamics", "Continuous native constraints need the actual bounded interval proof policy")
+        balance = continuous.get("forceBalance")
+        if isinstance(balance, dict) and balance.get("schema") == "asterion.native-affine-manifold-force-balance-policy/1":
+            for key in ("maximumCoordinates", "maximumConstraints"):
+                if type(balance.get(key)) is not int or balance[key] <= 0:
+                    fail("invalid_motion_dynamics", "Continuous manifold force proof needs an explicit positive signed budget", field=key)
+            if finite(balance["absoluteToleranceNewtons"]) < 0:
+                fail("invalid_motion_dynamics", "Continuous manifold force proof needs a nonnegative Newton residual tolerance")
     result.update(schema="asterion.mechanics/1", numericPolicy="strict-reference-v1", operation="periodic-cycle", warmStart=False)
     return result
 
@@ -284,20 +458,20 @@ def nonlinear_functions(functions, mechanism):
     # The exact rational source clock is retained beside the derived floating
     # integration time. End constraints use the actual sampled end phase;
     # same-state force laws remain expressions throughout the step solve.
-    definition = L([("startTime", _rational(V("period"), scale=R(numerator=V("sample"), denominator=V("frames")), floating=True)),
+    definition = L([("startTime", _rational(V("period"), scale=_constructed_fraction(V("sample"), V("frames")), floating=True)),
         ("sampleTime", A("add", V("startTime"), V("dt"))), ("fields", fields)],
         Merge(Obj(Filter(Entries(V("dynamics")), Q("in", At(V("item"), C(0)),
             C(["inverseMass", "massMatrix", "potentialExpression", "stateScale", "forceScale", "coordinateUnits", "velocityUnits", "forceUnits", "trajectory"])) )),
             R(time=V("startTime"), dt=V("dt"), damping=G(V("dynamics"), "/stepDamping"), forceExpressions=forces,
                 constraints=Concat(G(V("dynamics"), "/constraints"), contacts), controlReceipts=V("fields"),
-                clock=R(start=_rational(V("period"), scale=R(numerator=V("sample"), denominator=V("frames"))),
-                    end=_rational(V("period"), scale=R(numerator=Z("add", V("sample"), C(1)), denominator=V("frames"))), units=C("s")))))
+                clock=R(start=_rational(V("period"), scale=_constructed_fraction(V("sample"), V("frames"))),
+                    end=_rational(V("period"), scale=_constructed_fraction(Z("add", V("sample"), C(1)), V("frames"))), units=C("s")))))
     invoked = {"op": "native.invoke", "request": R(operation=C(mechanism), revision=C("self"), inputs=R(
         initial=G(V("dynamics"), "/initial"), stateScale=G(V("dynamics"), "/stateScale"), fixed=G(V("dynamics"), "/fixed"), steps=V("definitions")))}
     trajectory = Map(Range(C(0), V("frames")), L([("state", T(Q("eq", V("sample"), C(0)), G(V("response"), "/initial"),
         G(At(G(V("response"), "/frames"), Z("sub", V("sample"), C(1))), "/state")))],
         R(value=G(V("state"), "/coordinates"), derivative=G(V("state"), "/velocity"),
-            mechanicalState=V("state"), time=_rational(V("period"), scale=R(numerator=V("sample"), denominator=V("frames"))))), "sample")
+            mechanicalState=V("state"), time=_rational(V("period"), scale=_constructed_fraction(V("sample"), V("frames"))))), "sample")
     dynamics_fields = ["schema", "initial", "inverseMass", "massMatrix", "potentialExpression", "stateScale", "forceScale", "coordinateUnits", "velocityUnits", "forceUnits",
         "stiffnessUnits", "dampingUnits", "forces", "forceExpressions", "constraints", "fixed", "stepDamping", "trajectory", "unresolved", "source", "evidence", "metadata"]
     shape = Both(Q("gt", V("extent"), C(0)), Q("gt", V("frames"), C(0)),

@@ -35,7 +35,7 @@ def fail(code, message, **details):
 INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "query", "nativeResourceRead", "resourceInfo", "nativeVerify", "characterGraphMatch",
     "derivativeDescribe", "derivativeSelect", "derivativeValidate", "derivativeProfiles", "verifyClosure", "viewState",
     "derivativeView", "sceneDescribe", "scenePick", "imagePick", "viewSection", "viewSelect", "viewOrbit", "viewMode",
-    "viewIsolate", "viewImage", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
+    "viewIsolate", "viewImage", "viewPalette", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
     "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare", "nativeText",
     "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence",
     "resultPick", "resultPresentation", "nativeRecognitionCorrection", "nativeConstructedView"})
@@ -404,6 +404,14 @@ class NativeExperimentSession:
                     fail("stale_receipt", "Host options and frozen file revision differ", role=role)
                 options.update(revision=file.revision, compute=True, budget=grant.native())
                 self.options[role] = options
+            if primary=="motion" and "acquisition-original" in self.files:
+                # Positively establish raw-pair closure before _open makes
+                # any Creator dependency visible. A contaminated host fails
+                # before any native session is allocated.
+                from .wp04_d15_candidate import preflight_d15_acquisition
+                self._d15_original_preflight=preflight_d15_acquisition(self,frozenset(self.files))
+                self._retained.claim(self._d15_original_preflight)
+            for role in self.files:
                 self._open(role)
         except BaseException:
             self.close()
@@ -458,7 +466,7 @@ class NativeExperimentSession:
     def __exit__(self, *_):
         self.close()
 
-    def _invoke(self, role, request, deadline, owner, *, submission_prefix=None):
+    def _invoke(self, role, request, deadline, owner, *, submission_prefix=None, rejected_dispatch=None):
         if role in self._reopen_required:
             fail("stale_receipt", "An actual publication requires the explicit native reopen step before further use", file=role)
         method = request.get("method")
@@ -522,7 +530,16 @@ class NativeExperimentSession:
                 call["budget"] = granted
                 call["maximumReplyBytes"] = min(reply_limit, granted["output_bytes"])
                 with native_deadline(session, deadline, self.budget.cancelled):
-                    result = session.request(call)
+                    try:
+                        result = session.request(call)
+                    except Exception:
+                        if rejected_dispatch is not None:
+                            # Proof of an actual native call, not a local
+                            # request-resolution or privilege check failure.
+                            rejected_dispatch.update(actualNativeDispatch=True,
+                                requestDigest=digest(request),nativeRequestMethod=method,
+                                sourceNamespace=self.files[role].namespace,sourceRevision=self.revisions[role])
+                        raise
                 if not isinstance(result, dict):
                     fail("invalid_receipt", "Native experiment returned no named result envelope")
                 reply_bytes = len(canonical(result))
@@ -561,6 +578,13 @@ class NativeExperimentSession:
                 "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
                 "workAccounting": accounting, "outputAccounting": output_accounting,
                 "replyBytes": reply_bytes, "chargedOutputBytes": output}
+            if method == "nativeInvoke":
+                # Positive proof belongs to the actual host dispatch, not to
+                # the producer result. Expected-error evidence is recorded by
+                # the separate exception path and cannot impersonate success.
+                observation.update(actualNativeDispatch=True, nativeRequestMethod=method,
+                    nativeOperation=request.get("operation"), sourceNamespace=self.files[role].namespace,
+                    sourceRevision=self.revisions[role])
             if binding is not None:
                 observation["hostBinding"] = binding
                 observation["nativeOperation"] = request.get("operation")
@@ -590,11 +614,13 @@ class NativeExperimentSession:
             if retained_bridge:
                 self.budget.release(retained_bridge)
 
-    def _capture(self, raw, *, identity, role):
+    def _capture(self, raw, *, identity, role, media_type="image/png"):
         if self.capture_root is None:
             fail("unavailable_output", "The host did not grant a directory for actual device observations")
+        self.budget.charge(work=len(raw))
         fingerprint = sha256(raw).hexdigest()
-        path = self.capture_root / ("native-frame-" + fingerprint + ".png")
+        path = self.capture_root / (("native-frame-" + fingerprint + ".png") if media_type == "image/png"
+            else ("native-codec-" + fingerprint + ".bin"))
         try:
             descriptor = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=self._capture_directory)
         except FileExistsError:
@@ -627,7 +653,7 @@ class NativeExperimentSession:
                 except FileNotFoundError:
                     pass
                 raise
-        return Artifact(identity, "image/png", fingerprint, len(raw), self.files[role].namespace, self.revisions[role], path=str(path))
+        return Artifact(identity, media_type, fingerprint, len(raw), self.files[role].namespace, self.revisions[role], path=str(path))
 
     def _capture_native_artifact(self, role, step, artifacts, earlier, deadline):
         """Read actual live native bytes before a later step closes that session.
@@ -751,17 +777,50 @@ class NativeExperimentSession:
                   "registeredTarget":deepcopy(handle)}
         return artifact,observed
 
-    def closure_observation(self, role, *, include_replay=False):
+    def _capture_inline_codec(self, result, export, role):
+        # Actual nativeInvoke production artifacts can be returned as codec
+        # bytes before publication. Observe those bytes directly rather
+        # than treating a claimed output resource or a producer hash as
+        # conventional reimport. The host owns the disposable destination.
+        if set(export) != {"id", "pointer", "kind", "mediaTypes", "maximumBytes"}:
+            fail("invalid_artifact", "Inline codec selection must freeze its exact output extent and media scope")
+        if not isinstance(result, dict) or not isinstance(result.get("bytes"), dict):
+            fail("invalid_artifact", "Actual native inline artifact omitted its codec octets")
+        media = result.get("mime")
+        allowed = export["mediaTypes"]
+        maximum = export["maximumBytes"]
+        if not isinstance(allowed, list) or not allowed or any(not isinstance(item, str) or not item for item in allowed) or media not in allowed:
+            fail("invalid_artifact", "Actual inline codec media differs from the frozen independent reader")
+        if type(maximum) is not int or maximum <= 0:
+            fail("invalid_artifact", "Inline codec maximum extent must be frozen")
+        octets = result["bytes"].get("nativeBytes")
+        claimed = result.get("sha256")
+        if not isinstance(octets, list) or not 0 < len(octets) <= maximum or not isinstance(claimed, str) or len(claimed) != 64:
+            fail("invalid_artifact", "Actual bounded native inline bytes and digest are required")
+        self.budget.charge(work=len(octets))
+        if any(type(value) is not int or not 0 <= value <= 255 for value in octets):
+            fail("invalid_artifact", "Native codec reply contains a non-octet")
+        with reserved(self.budget, 2 * len(octets) + 65536):
+            raw = bytes(octets)
+            self.budget.charge(work=len(raw))
+            if sha256(raw).hexdigest() != claimed:
+                fail("changed_observation", "Actual native codec bytes disagree with the producer's content identity")
+            return self._capture(raw, identity=export["id"], role=role, media_type=media)
+
+    def closure_observation(self, role, *, include_replay=False, include_manifest_profiles=False):
         """Independently hash actual owned closure bytes before/after use."""
         file = self.files[role]
         limits = ReaderLimits(read_bytes=self.grant.read_bytes, closure_bytes=self.grant.read_bytes)
         with self.paths[role].open("rb") as source, IndependentPackageReader(source, self.budget, limits=limits,
             trusted_keys=file.options["trustedKeys"], revoked_keys=file.options.get("revokedKeys", ()),
             minimum_epoch=file.options.get("minimumEpochs", {}), revision=self.revisions[role]) as reader:
-            report, closure = reader.report(), reader.closure(include_replay=include_replay)
+            report, closure = reader.report(), reader.closure(include_replay=include_replay,
+                include_manifest_profiles=include_manifest_profiles)
             result = {"namespace": report["namespace"], "revision": report["revision"], "authority": report["authority"],
                 "signedManifestChunk": report["signedManifestChunk"], "closureDigest": closure["closureDigest"],
                 "materialized": closure["complete"], "chunks": closure["chunks"], "rawBytes": closure["rawBytes"]}
+            if include_manifest_profiles:
+                result["requiredManifestProfiles"] = closure["reachableManifestProfiles"]
             reader.unchanged_source()
             return result
 
@@ -1194,7 +1253,51 @@ class NativeExperimentSession:
         results, receipts, artifacts = {}, [], {}
         owner.claim(results)
         try:
-            before = {role: self.closure_observation(role) for role in sorted(fixed)}
+            scope = experiment.get("executionScope")
+            execution_scope = None
+            if scope is not None:
+                from .wp04_planar_dependency_scope import D24_SCOPE, admit_planar_host
+                from .wp04_d23_seed_observation import D23_SCOPE,admit_precreator_host
+                from .wp04_d15_candidate import D15_CLEAN_SCOPE,admit_d15_acquisition
+                from .wp04_k01_measured_reuse import EXECUTION_SCOPE as K01_REUSE_SCOPE,admit_measured_k01_reuse
+                from .wp04_g02_retained_character import EXECUTION_SCOPE as G02_RETAINED_SCOPE,admit_retained_character_reuse
+                if scope==D24_SCOPE and self.primary=="animation" and self.files[self.primary].profile=="E04":
+                    execution_scope={"schema":scope,"hostGrants":admit_planar_host(
+                        self.files,self.options,self.paths,self.revisions,fixed,self.budget,retained=owner)}
+                elif scope==D23_SCOPE and self.primary=="motion" and self.files[self.primary].profile=="K06":
+                    execution_scope={"schema":scope,**admit_precreator_host(self.files,self.options,self.paths,fixed,self.budget,
+                                                                       maximum_seed_bytes=self.grant.read_bytes)}
+                elif scope==D15_CLEAN_SCOPE:
+                    execution_scope=admit_d15_acquisition(self,fixed,experiment)
+                elif scope==K01_REUSE_SCOPE:
+                    execution_scope=admit_measured_k01_reuse(self,fixed)
+                elif scope==G02_RETAINED_SCOPE:
+                    execution_scope=admit_retained_character_reuse(self,fixed)
+                else:
+                    fail("invalid_experiment", "Unknown or unrelated scoped native experiment")
+                owner.claim(execution_scope)
+            def observe_closures():
+                observed = {}
+                for role in sorted(fixed):
+                    if time.monotonic() >= deadline:
+                        fail("resource_exhausted", "Independent closure observations exceeded the frozen experiment wall grant")
+                    result = self.closure_observation(role, include_manifest_profiles=execution_scope is not None)
+                    if scope==D24_SCOPE and any(row["profile"]=="E03" for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture", "D24 signed required dependency closure contains a 3D specialist",role=role)
+                    if scope in ("asterion.wp04.measured-k01-self-owned-consumers/1","asterion.wp04.g02-retained-k01-clean-signed-consumers/1") and role!="original" and any(
+                            row["profile"]=="E09" for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture","Measured portable K01 and recipients must not retain an E09 dependency",role=role)
+                    if scope=="asterion.wp04.d15-clean-portable-motion/1" and role in {"motion","receiver"} and any(
+                            row["profile"]=="E09" for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture","D15 working K06 and novel receiver must independently reopen without E09",role=role)
+                    if scope=="asterion.d23-precreator-motion-seed/1" and any(
+                            row["profile"] not in (None,"neutral","K06") for row in result["requiredManifestProfiles"]):
+                        fail("incomplete_worked_fixture","D23 real seed closure has an unexpected specialist dependency",role=role)
+                    observed[role] = result
+                    owner.claim(observed)
+                return observed
+            before = (observe_closures() if execution_scope is not None
+                      else {role: self.closure_observation(role) for role in sorted(fixed)})
             owner.claim(before)
             retained_prefix = None
             initial_pins = self._file_pins()
@@ -1287,8 +1390,11 @@ class NativeExperimentSession:
                 kind = step.get("kind", "request")
                 expected_error = step.get("expectedError")
                 result, observation = None, None
+                rejected_dispatch={} if expected_error is not None and kind=="request" else None
                 try:
                     if kind == "request":
+                        if scope=="asterion.wp04.d15-clean-portable-motion/1" and role in {"motion","receiver"} and "creator" in self.sessions:
+                            fail("invalid_experiment","D15 ordinary receiving call cannot run while the Creator session is available")
                         with MemoryOwner(self.budget) as transient:
                             request = resolve_observed(step["request"], results, self.budget)
                             transient.claim(request)
@@ -1298,7 +1404,7 @@ class NativeExperimentSession:
                                      "steps": results, "stepOrder": recovery["prefixOrder"], "receiversBefore": before},
                                     artifacts, receipts, self._artifact_sources(artifacts, steps, deadline))
                                 prefix_digest = retained_store.capture_prefix(prefix, experiment, self.budget)
-                                result, observation = self._invoke(role, request, deadline, owner, submission_prefix=prefix_digest)
+                                result, observation = self._invoke(role, request, deadline, owner, submission_prefix=prefix_digest, rejected_dispatch=rejected_dispatch)
                                 if (result.get("submission") != submission_binding or result.get("found") is not True
                                         or result.get("prefixDigest") != prefix_digest):
                                     fail("invalid_receipt", "Actual native submission did not bind the exact retained prefix")
@@ -1309,10 +1415,49 @@ class NativeExperimentSession:
                                 result, observation = self._resume_publication(role, request, results[previous_step["id"]]["result"],
                                     stage_request, deadline, owner)
                             else:
-                                result, observation = self._invoke(role, request, deadline, owner)
+                                result, observation = self._invoke(role, request, deadline, owner, rejected_dispatch=rejected_dispatch)
                             request = None
                     elif kind == "completeDerivativeTask":
                         result, observation = self._complete_derivative_task(role, step, results, deadline, owner, recovery=recovery)
+                    elif kind=="d15RetireCreator":
+                        replay=results.get("reconstruct-motion",{})
+                        actual=replay.get("result",{})
+                        if (scope!="asterion.wp04.d15-clean-portable-motion/1" or role!="creator" or role not in self.sessions
+                                or set(step)!={"id","kind","file","namespace","revision"} or expected_error is not None
+                                or replay.get("observation",{}).get("operation")!="nativeInvoke"
+                                or any(actual.get(k)!=step[k] for k in ("namespace","revision"))
+                                or (step["namespace"],step["revision"])!=(self.files[role].namespace,self.revisions[role])):
+                            fail("invalid_experiment", "D15 Creator must actually close after the exact pinned replay")
+                        self._close_file(role)
+                        result={"namespace":step["namespace"],"revision":step["revision"]}
+                        observation={"operation":"closed_creator_before_ordinary_reuse"}
+                    elif kind in {"d24Task","d24AcceptedPlate"}:
+                        from .wp04_d24_task_runner import bind_edited_plate,run_durable
+                        allowed={"id","kind","file","request"}|({"controller","artifacts"} if kind=="d24Task" else set())
+                        if scope!="asterion.d24-native-flat-experiment/1" or set(step)-allowed or expected_error is not None:
+                            fail("invalid_experiment", "D24 durable calls require their exact admitted closed host scope")
+                        with MemoryOwner(self.budget) as transient:
+                            request=resolve_observed(step["request"],results,self.budget)
+                            transient.claim(request)
+                            if kind=="d24Task":
+                                result,observation=run_durable(self,role,request,step["controller"],deadline,owner)
+                            else:
+                                result,observation=bind_edited_plate(self,role,request,deadline,owner)
+                    elif kind == "g06Task":
+                        from .wp04_g06_native_task import run_g06
+                        if (set(step)!={"id","kind","file","recipe","artifacts"} or role!=self.primary
+                                or fixed!={role} or expected_error is not None or scope is not None
+                                or not isinstance(step["artifacts"],list)):
+                            fail("invalid_experiment", "G06 mechanics must remain in its exact signed native spatial task")
+                        result,observation=run_g06(self,role,step["recipe"],deadline,owner)
+                    elif kind == "g13LearnedClosure":
+                        from .wp04_g13_learned_closure import observe_owned_learned
+                        if (set(step)!={"id","kind","file","operation","bindings","source","maximumInputBytes"}
+                                or role!=self.primary or self.files[role].profile not in ("E03","E04")
+                                or expected_error is not None or not fixed==self.files.keys()):
+                            fail("invalid_experiment", "G13 learned production audit must retain all authorized immutable files")
+                        result=observe_owned_learned(self,role,step["operation"],step["bindings"],step["source"],step["maximumInputBytes"])
+                        observation={"operation":"independent_owned_learned_read","implementation":"asterion.independent-python-reader/1"}
                     elif kind == "reopen":
                         if set(step) - {"id", "kind", "file"}:
                             fail("invalid_experiment", "Reopen cannot replace a captured source or its policy")
@@ -1344,6 +1489,99 @@ class NativeExperimentSession:
                         result = self.closure_variant_observation(role, step["variant"], step["omittedDigest"],
                                                                   execution_role=step.get("executionFileRole"))
                         observation = {"operation": "independent_physical_closure_omission", "executionEffectsObserved": False}
+                    elif kind in {"d29AdmitPrivateEdit","d29CommitPrivateEdit","d29SignedPrivateEdit"}:
+                        from .wp04_d29_equipment_edit import (ROLE,STEPS,admit_edit_host,admit_resolved_patch,
+                                                             edit_selectors,patch_selector,read_signed_edit)
+                        if role!=ROLE or self.primary!="character":
+                            fail("invalid_experiment", "D29 edit steps cannot select an unrelated owner or writer")
+                        if kind=="d29AdmitPrivateEdit":
+                            if set(step)!={"id","kind","file"}:
+                                fail("invalid_experiment", "D29 private fork admission cannot override a native source")
+                            admit_edit_host(self.files,self.paths,self.revisions,fixed)
+                            result=self.closure_observation(role)
+                            original=before["character"]
+                            if any(result[key]!=original[key] for key in ("namespace","revision","authority",
+                                   "materialized","signedManifestChunk","closureDigest")):
+                                fail("invalid_experiment", "D29 private edit fork differs from the original owner-signed closure")
+                            observation={"operation":"actual_independently_admitted_private_equipment_fork"}
+                        elif kind=="d29CommitPrivateEdit":
+                            if (set(step)!={"id","kind","file","request","patchGuard"} or STEPS+"admit" not in results
+                                    or results[STEPS+"admit"]["result"].get("revision")!=self.revisions[role]
+                                    or step["request"]!={"method":"conversationCommit",
+                                          "resolution":{"observedStep":STEPS+"resolve","pointer":"/resolution"},
+                                          "patch":{"observedStep":STEPS+"resolve","pointer":"/patch"}}):
+                                fail("invalid_experiment", "D29 commit must follow its own actual admitted resolver and unchanged fork")
+                            with MemoryOwner(self.budget) as transient:
+                                request=resolve_observed(step["request"],results,self.budget)
+                                transient.claim(request)
+                                admit_resolved_patch(request,step["patchGuard"],self.files[role].namespace,self.revisions[role],self.budget)
+                                result,observation=self._invoke(role,request,deadline,owner)
+                        else:
+                            if (set(step)!={"id","kind","file","objects","changes"} or step["objects"]!=edit_selectors()
+                                    or step["changes"]!=patch_selector() or self.revisions[role]==self.revisions["character"]):
+                                fail("invalid_experiment", "D29 edit signature read must follow actual native publication and reselection")
+                            with MemoryOwner(self.budget) as transient:
+                                objects=resolve_observed(step["objects"],results,self.budget)
+                                changes=resolve_observed(step["changes"],results,self.budget)
+                                transient.claim({"objects":objects,"changes":changes})
+                                result=read_signed_edit(self.paths,self.files,self.revisions,objects,changes,
+                                                        self.budget,self.grant.read_bytes,deadline)
+                                owner.claim(result)
+                            observation={"operation":"independent_signed_equipment_edit",
+                                         "implementation":"asterion.independent-python-reader/1"}
+                    elif kind in {"d08AdmitFile","d08GuardResolvedPatch","d08SignedHistory"}:
+                        from .wp04_d08_qualification import admit_d08_host,guard_d08_resolved,read_d08_publication
+                        if role!="character" or self.primary!=role:
+                            fail("invalid_experiment", "D08 cannot substitute another mutation authority or private writer")
+                        if kind=="d08AdmitFile":
+                            if set(step)!={"id","kind","file"}:
+                                fail("invalid_experiment", "D08 admission cannot override a source package")
+                            admit_d08_host(self.files,self.paths,fixed)
+                            result=self.closure_observation(role)
+                            original=before["original"]
+                            if any(result[key]!=original[key] for key in ("namespace","revision","authority","materialized",
+                                                                          "signedManifestChunk","closureDigest")):
+                                fail("invalid_experiment", "D08 mutation copy differs from the independently pinned original")
+                            observation={"operation":"admit_signed_private_character_publication"}
+                        elif kind=="d08GuardResolvedPatch":
+                            if (set(step)!={"id","kind","file","guard"} or "d08-private-authority" not in results
+                                    or results["d08-private-authority"]["result"].get("revision")!=self.revisions[role]):
+                                fail("invalid_experiment", "D08 actual resolver requires the initially admitted unchanged private fork")
+                            result=guard_d08_resolved(results,step["guard"],self.files[role].namespace,self.revisions[role],self.budget)
+                            observation={"operation":"independent_guard_actual_resolved_edit"}
+                        else:
+                            if (set(step)!={"id","kind","file","sources"} or "d08-authorized-resolver" not in results
+                                    or "reopened" not in results or "published-closure" not in results or "prior-closure" not in results
+                                    or self.revisions[role]==self.revisions["original"]):
+                                fail("invalid_experiment", "D08 signed historical product read cannot precede actual controlled publication")
+                            result=read_d08_publication(self.paths[role],self.files[role],
+                                (results["prior-closure"]["result"]["revision"],self.revisions[role]),step["sources"],
+                                self.budget,self.grant.read_bytes,deadline)
+                            owner.claim(result)
+                            observation={"operation":"independent_signed_character_history","implementation":"asterion.independent-python-reader/1"}
+                    elif kind == "d29SignedEquipment":
+                        if set(step)!={"id","kind","file","objects"} or role!="character" or self.primary!=role or role not in fixed:
+                            fail("invalid_experiment", "D29 signed equipment read cannot replace the immutable actual K01 authority")
+                        from .wp04_d29_equipment_qualification import read_equipment_originals
+                        from .wp04_equipment_view_observation import _equipment_original_selectors
+                        if step["objects"]!=_equipment_original_selectors():
+                            fail("invalid_experiment", "D29 independent read must follow the actual two selected equipment cards")
+                        with MemoryOwner(self.budget) as transient:
+                            objects=resolve_observed(step["objects"],results,self.budget)
+                            transient.claim(objects)
+                            result=read_equipment_originals(self.paths[role],self.files[role],self.revisions[role],
+                                objects,self.budget,self.grant.read_bytes,deadline)
+                            owner.claim(result)
+                        observation={"operation":"independent_signed_equipment_objects",
+                                     "implementation":"asterion.independent-python-reader/1"}
+                    elif kind == "d19SignedReplacement":
+                        if set(step)!={"id","kind","file","operation"} or role!="animation" or self.primary!=role:
+                            fail("invalid_experiment", "D19 signed read cannot substitute another host file or authority")
+                        from .wp04_d19_signed_replacement import observe_signed_replacement
+                        result=observe_signed_replacement(self.paths,self.revisions,self.files,step["operation"],
+                            self.budget,self.grant.read_bytes,deadline)
+                        observation={"operation":"independent_signed_export_replacement",
+                                     "implementation":"asterion.independent-python-reader/1"}
                     elif kind == "threeReaders":
                         if self.reader_configuration is None:
                             fail("unavailable_independent_reader", "The host did not grant the three actual reader implementations")
@@ -1433,7 +1671,8 @@ class NativeExperimentSession:
                     if expected_error is None or code != expected_error or code in {"cancelled", "E_CANCELLED", "resource_exhausted"}:
                         raise
                     result = {"actualError": code, "message": str(error)}
-                    observation = {"operation": kind, "expectedFailureObserved": True, "actualCode": code}
+                    observation = {"operation": kind, "expectedFailureObserved": True, "actualCode": code,
+                                   **(rejected_dispatch or {})}
                 else:
                     if expected_error is not None:
                         fail("unexpected_success", "An invalid/conflicting trial operation unexpectedly succeeded", step=step["id"])
@@ -1443,7 +1682,40 @@ class NativeExperimentSession:
                 owner.claim(receipts)
                 # Conventional outputs are selected explicitly from actual
                 # returned handles. A candidate filename never grants a path.
-                for identity, handle, expected_mime in artifact_selections(step, result, self.budget):
+                ordinary_exports = []
+                for export in step.get("artifacts", ()):
+                    if not isinstance(export, dict):
+                        fail("invalid_artifact", "An artifact selector is not a named record")
+                    if export.get("kind") is None:
+                        ordinary_exports.append(export)
+                        continue
+                    self.budget.charge(work=1)
+                    if "id" not in export or "pointer" not in export:
+                        fail("invalid_artifact", "A scoped artifact requires an exact observed handle selector")
+                    handle = exact_pointer(result, export["pointer"])
+                    identity = export["id"]
+                    if identity in artifacts or not isinstance(identity, str) or not identity:
+                        fail("invalid_artifact", "Trial export must select a unique actual native artifact identity")
+                    if export.get("kind")=="g06-task-codec":
+                        from .wp04_g06_native_task import capture_g06
+                        if kind!="g06Task":
+                            fail("invalid_artifact","Only an actual authenticated G06 task can supply its retained artifact")
+                        artifacts[identity]=capture_g06(self,role,result,handle,export,step["recipe"],deadline)
+                        owner.claim(artifacts)
+                        continue
+                    if export.get("kind")=="d24-task-codec":
+                        from .wp04_d24_task_runner import capture_durable
+                        if kind!="d24Task" or scope!="asterion.d24-native-flat-experiment/1":
+                            fail("invalid_artifact", "D24 retained bytes require their actual dedicated ordinary task")
+                        artifacts[identity]=capture_durable(self,role,result,handle,export,step["controller"],deadline)
+                        owner.claim(artifacts)
+                        continue
+                    if export.get("kind") == "inline-codec":
+                        artifacts[identity] = self._capture_inline_codec(handle, export, role)
+                        owner.claim(artifacts)
+                        continue
+                    fail("invalid_artifact", "Unknown scoped native artifact capture kind")
+                for identity, handle, expected_mime in artifact_selections({**step, "artifacts": ordinary_exports}, result, self.budget):
                     if (not isinstance(identity, str) or not identity or identity in artifacts
                             or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str)):
                         fail("invalid_artifact", "Trial export must select a unique actual native resource handle")
@@ -1467,12 +1739,15 @@ class NativeExperimentSession:
                         None if checkpoint is None else checkpoint["prefix"], prefix, experiment, self.budget)
                     from .retained_trial import RetainedSources
                     retained_prefix = RetainedSources(retained_store.root(), dict(artifacts))
-            after = {role: self.closure_observation(role) for role in sorted(fixed)}
+            after = (observe_closures() if execution_scope is not None
+                     else {role: self.closure_observation(role) for role in sorted(fixed)})
             if before != after:
                 fail("receiver_adaptation", "Native experiment changed an actual immutable receiver closure")
             observed = {"experiment": digest(experiment), "files": self._file_pins(),
                 "steps": results, "receiversBefore": before, "receiversAfter": after, "receiverUnchanged": before == after,
                 "networkConfinementObserved": False, "processPeakMemoryObserved": False}
+            if execution_scope is not None:
+                observed["executionScope"] = execution_scope
             owner.claim(observed)
             sources = self._artifact_sources(artifacts, steps, deadline, retained=retained_prefix)
             return NativeExperimentOutcome(profile=self.files[self.primary].profile, native_state=observed,

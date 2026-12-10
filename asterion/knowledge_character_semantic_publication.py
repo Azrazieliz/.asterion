@@ -1,0 +1,189 @@
+"""Publish the actual original-bound K01 feature projection using native CAS."""
+from .knowledge_providers import (At, Both, C, Concat, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
+    Require, T, V, ordinary_contract)
+from .owned.knowledge_reconstruction_native import G as optional_get
+from .knowledge_character_study_binding import EDITABLE_STUDY_DOMAIN
+from .owned.production_native import native_invocation
+
+OBSERVE="character.surface.correspond-reconstructed-features"
+BODY="character.surface.read-editable-reconstruction"
+RECONCILE="character.surface.reconcile-reconstructed-semantics"
+STAGE="character.surface.stage-reconstructed-semantics"
+READ="character.surface.read-retained-reconstructed-semantics"
+SCHEMA="asterion.character-retained-reconstructed-semantics/1"
+DOMAIN="K01-retained-reconstructed-semantic-correspondence/v1"
+
+
+def _read_current(object_id):
+    page=V("page")
+    return L([("page",{"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),
+        id=C(object_id),pointer=C("/payload/correspondence"))})],
+        G(At(Require(Both(G(page,"/complete"),Q("eq",Len(G(page,"/records")),C(1))),G(page,"/records"),
+            "exact-local-K01-published-semantic-correspondence"),C(0)),"/value"))
+
+
+def _digest(body):
+    return {"op":"digest","domain":DOMAIN,"value":body}
+
+
+def _head_record(input_path,object_id):
+    return G(At(I(input_path+"/objects"),C(object_id)),"/payload/correspondence")
+
+
+def _portable_geometry(original):
+    part=V("component")
+    return R(frame=G(original,"/asset/frame"),units=G(original,"/asset/lengthUnit"),space=G(original,"/asset/space"),
+        role=C("original-bound-editable-native-body-geometry"),
+        components=Map(G(original,"/asset/components"),R(component=G(part,"/id"),vertices=G(part,"/vertices"),
+            orientedTriangles=G(part,"/triangles")),"component"))
+
+
+def _verified(entry):
+    report=G(entry,"/body/report")
+    source=G(entry,"/body/source")
+    return Both(Q("eq",G(entry,"/schema"),C(SCHEMA)),Q("eq",G(entry,"/state"),C("retained-original-bound-correspondence")),
+        Q("eq",G(entry,"/digest"),_digest(G(entry,"/body"))),
+        Q("eq",G(report,"/state"),C("registered-reconstructed-character-feature-correspondence")),
+        Q("eq",G(source,"/candidateDigest"),G(report,"/source/candidateDigest")),
+        Q("eq",G(entry,"/body/geometry/frame"),G(report,"/scope/identity/frame")),
+        Q("eq",G(report,"/canonicalMutation"),C(False)),Q("eq",G(report,"/receiverTrainingRequired"),C(False)))
+
+
+def _receipt(candidate, slot, *, acquired):
+    return R(complete=C(True),valid=C(True),candidate=candidate,slot=C(slot),
+        sourceDerivedExport=C(acquired),canonicalIdentityAssigned=C(False),
+        interpretation=C("observed-original-2D-to-native-3D-correspondence"))
+
+
+def install_publication(assembly, layer_names, witnesses):
+    """One explicitly owner-authorized native object; subsequent opens need no refit."""
+    slot=assembly.object("character/reconstructed-semantic-correspondence", "character:registered-semantic-correspondence",
+        {"correspondence":{"schema":SCHEMA,"state":"unacquired"}}, evidence=tuple(row["evidence"] for row in witnesses))
+    ns=assembly.namespace
+    profile=assembly.identity("asterion.profile")
+    known_layers=sorted(layer_names)
+    empty=C({"schema":SCHEMA,"state":"unacquired"})
+    layer=G(I("/request"),"/layer")
+    patch=L([("prior",_read_current(slot))],Require(Q("in",layer,C(known_layers)),R(patch=R(
+        namespace=C(ns),expected_revision=I("/revision"),targets=List(R(kind=C("objects"),id=C(slot),
+            pointer=C("/payload/correspondence"),expected=V("prior"),
+            replacement=R(schema=C(SCHEMA),state=C("acquisition-request"),layer=layer),
+            authority=C(ns),evidence=C(sorted(row["evidence"] for row in witnesses)))),
+        preconditions=C([]),protected=C({}),reconciliation=C([RECONCILE]),effects=C(["edit:local-knowledge"]),
+        retention=C("local"),interpreted_intent=C("Retain the Character reconstruction's independently supported original correspondences")),
+        state=C("ready-to-stage-owner-signed-native-patch"),published=C(False),canonicalMutation=C(False)),
+        "actual-enrolled-semantic-layer-for-owner-review"))
+    assembly.program(STAGE,Program(patch),ordinary_contract("character","surface-stage-reconstructed-semantics",
+        ["request","revision"],["patch","state","published","canonicalMutation"]),dependencies=[slot])
+
+    incoming=V("entry")
+    candidate=I("/candidate")
+    fresh=G(I("/candidate"),"/revision")
+    prior=G(I("/before"),"/revision")
+    new_body=R(geometry=_portable_geometry(V("editable")),source=G(V("editable"),"/source"),
+        report=V("report"),originalEvidence=C(witnesses),empiricalAcceptance=C(False))
+    intent=G(incoming,"/layer")
+    record=V("slot-record")
+    save=L([("slot-record",At(G(candidate,"/objects"),C(slot))),
+        ("next-value",R(schema=C(SCHEMA),state=C("retained-original-bound-correspondence"),body=V("body"),digest=_digest(V("body")))),
+        ("new-record",Merge(record,R(payload=Merge(G(record,"/payload"),R(correspondence=V("next-value")))))),
+        ("new-candidate",Merge(candidate,R(objects=Merge(G(candidate,"/objects"),
+            {"op":"object","entries":List(List(C(slot),V("new-record")))}))))],
+        _receipt(V("new-candidate"),slot,acquired=True))
+    acquire=L([
+        ("layer",Require(Both(Q("eq",G(incoming,"/schema"),C(SCHEMA)),
+            Q("eq",G(incoming,"/state"),C("acquisition-request")),Q("in",intent,C(known_layers))),intent,
+            "no-caller-supplied-Character-correspondence-or-geometry")),
+        ("editable",G(native_invocation(ns,assembly.operation(BODY),R(request=R())),"/result")),
+        ("report",G(native_invocation(ns,assembly.operation(OBSERVE),R(request=R(layer=V("layer")))),"/result")),
+        ("body",Require(Both(Q("eq",G(V("report"),"/state"),C("registered-reconstructed-character-feature-correspondence")),
+            Q("eq",G(V("report"),"/scope/bindingGeometryDigest"),G(V("editable"),"/bindingGeometryDigest")),
+            Q("eq",G(V("report"),"/scope/attachmentCorrespondenceDigest"),G(V("editable"),"/attachmentCorrespondenceDigest")),
+            Q("eq",G(V("report"),"/source"),G(V("editable"),"/source")),
+            Q("eq",G(V("report"),"/scope/layer"),V("layer"))),new_body,
+            "actual-reconstructed-feature-projections-into-the-same-native-shape")),
+    ],save)
+    # The first stage (same expected revision) obtains the actual observation;
+    # byte-backed reconciliation inside the reopened successor only validates
+    # the exact retained payload. The writer also compares all signed records
+    # to the candidate produced by the first stage.
+    def except_correspondence(record):
+        return Merge(record,R(payload=Merge(G(record,"/payload"),R(correspondence=C(None)))))
+    unchanged_metadata=Q("eq",except_correspondence(At(G(candidate,"/objects"),C(slot))),
+        except_correspondence(At(G(I("/before"),"/objects"),C(slot))))
+    checked=T(Q("in",C(slot),I("/affected")),
+        L([("entry",_head_record("/candidate",slot))],Require(unchanged_metadata,T(Q("eq",fresh,prior),acquire,
+            Require(_verified(incoming),_receipt(candidate,slot,acquired=False),"actually-reopened-portable-Character-correspondence")),
+            "do-not-replace-Character-correspondence-record-authority-or-provenance")),
+        _receipt(candidate,slot,acquired=False))
+    # Do not let an ordinary profile edit silently unregister the durable
+    # authority, then bypass the guard in a subsequent patch.
+    portable_role=R(record=C(slot),stage=C(STAGE),read=C(READ),schema=C(SCHEMA))
+    if_profile=G(At(G(candidate,"/objects"),C(profile)),"/payload/data")
+    checked=Require(T(Q("in",C(profile),I("/affected")),Both(
+        Q("eq",G(if_profile,"/retainedReconstructedSemantics"),portable_role),
+        Q("in",C(RECONCILE),G(if_profile,"/mandatoryReconciliation"))),C(True)),checked,
+        "ordinary-profile-edits-preserve-retained-Character-semantic-authority")
+    assembly.program(RECONCILE,Program(checked),ordinary_contract("character","surface-reconcile-reconstructed-semantics",
+        ["before","candidate","affected"],["complete","valid","candidate","slot","sourceDerivedExport","canonicalIdentityAssigned","interpretation"]),
+        dependencies=[slot,{"table":"mechanisms","id":assembly.operation(OBSERVE)},{"table":"mechanisms","id":assembly.operation(BODY)}])
+    assembly.data["mandatoryReconciliation"]=sorted(set([*assembly.data.get("mandatoryReconciliation",[]),RECONCILE]))
+    assembly.data["retainedReconstructedSemantics"]={"record":slot,"stage":STAGE,"read":READ,"schema":SCHEMA}
+
+    entry=V("entry")
+    report=G(entry,"/body/report")
+    select=I("/request")
+    face=V("face")
+    region=V("region")
+    pixel=V("pixel")
+    evidence=V("evidence")
+    feature=optional_get(select,"/feature",None)
+    component=optional_get(select,"/component",None)
+    triangle=optional_get(select,"/triangle",None)
+    root=optional_get(select,"/originalEvidenceRoot",None)
+    rows=G(report,"/regions")
+    qface=Filter(G(report,"/faceBindings"), Both(Q("eq",G(face,"/locator/component"),component),
+        Q("eq",G(face,"/locator/triangle"),triangle)),"face")
+    qregion=Filter(rows,Q("eq",G(region,"/feature"),feature),"region")
+    def recorded_pixels(region, side):
+        bank=optional_get(region,"/independent2DTo3DAnchor/"+side,[])
+        return Filter(bank,Both(Q("eq",G(evidence,"/evidenceRoot"),root),Q("eq",G(evidence,"/ray/pixel"),pixel)),"evidence")
+    pixels=Map(rows,R(feature=G(region,"/feature"),locator=optional_get(region,"/independent2DTo3DAnchor/nativeBodyLocator",None),
+        fitOriginals=recorded_pixels(region,"fitOriginals"),heldoutOriginals=recorded_pixels(region,"heldoutOriginals")),"region")
+    qpixel=L([("pixel",G(select,"/pixel"))],Filter(pixels,Both(Q("ne",G(V("item"),"/locator"),C(None)),
+        Q("gt",Len(Concat(G(V("item"),"/fitOriginals"),G(V("item"),"/heldoutOriginals"))),C(0)))))
+    mode=G(select,"/mode")
+    pair=V("studyPair")
+    study=V("targetStudy")
+    study_side=V("studySide")
+    target=optional_get(select,"/studySource",None)
+    active_by_digest=V("currentStudyDigest")
+    role_match=lambda role:Both(*[Q("eq",G(study_side,"/studySource/"+key),G(study,"/"+key)) for key in ("namespace","object")],
+        T(Q("eq",G(study,"/revision"),C("self")),
+            Both(Q("ne",active_by_digest,C(None)),Q("eq",active_by_digest,G(study_side,"/studyNativeDigest"))),
+            Q("eq",G(study_side,"/studySource/revision"),G(study,"/revision"))),
+        T(Q("eq",optional_get(select,"/studyRole",None),C(None)),C(True),Q("eq",G(select,"/studyRole"),C(role))))
+    matches_study=lambda role:L([("studySide",G(pair,"/studies/"+role))],role_match(role))
+    qstudy=L([("targetStudy",Require(Both(Q("ne",target,C(None)),
+        T(Q("eq",G(target,"/revision"),C("self")),C(True),Q("eq",Len(G(target,"/revision")),C(64))),
+        Q("eq",G(target,"/namespace"),C(ns))),target,"exact-independent-editable-study-view-selection")),
+        ("currentStudyDigest",T(Q("eq",G(study,"/revision"),C("self")),L([
+            ("currentStudy",{"op":"native.query","request":R(revision=C("self"),operation=C("get"),kind=C("objects"),
+                id=G(study,"/object"),pointer=C("/payload"),limit=C(1))}),
+        ],T(Both(G(V("currentStudy"),"/complete"),Q("eq",Len(G(V("currentStudy"),"/records")),C(1))),
+            {"op":"digest","domain":EDITABLE_STUDY_DOMAIN,"value":G(At(G(V("currentStudy"),"/records"),C(0)),"/value")},C(None))),C(None)))],
+        Filter(optional_get(report,"/studyViewCorrespondences",[]),
+            T(Q("eq",G(pair,"/state"),C("independently-observed-editable-study-views")),
+                T(matches_study("fit"),C(True),matches_study("heldout")),C(False)),"studyPair"))
+    choice=T(Q("eq",mode,C("face")),qface,T(Q("eq",mode,C("feature")),qregion,
+        T(Q("eq",mode,C("original-pixel")),qpixel,T(Q("eq",mode,C("study-view")),qstudy,C([])))))
+    main=L([("entry",_read_current(slot))],T(Q("eq",entry,empty),R(state=C("unacquired"),
+        matches=C([]),correspondence=C(None),nativeGeometry=C(None),source=C(None),receiverTrainingRequired=C(False),canonicalMutation=C(False)),
+        Require(Both(_verified(entry),Q("in",mode,C(["face","feature","original-pixel","atlas","study-view"]))),R(
+            state=G(entry,"/state"),matches=choice,correspondence=T(Q("eq",mode,C("atlas")),report,C(None)),
+            nativeGeometry=T(Q("eq",optional_get(select,"/includeNativeGeometry",False),C(True)),G(entry,"/body/geometry"),C(None)),
+            source=R(record=C(slot),digest=G(entry,"/digest"),original=G(entry,"/body/source")),
+            receiverTrainingRequired=C(False),canonicalMutation=C(False)),"exact-native-Character-correspondence-read-and-mode")))
+    assembly.program(READ,Program(main),ordinary_contract("character","surface-read-retained-reconstructed-semantics",["request"],
+        ["state","matches","correspondence","nativeGeometry","source","receiverTrainingRequired","canonicalMutation"],
+        nullable=["correspondence","nativeGeometry","source"]),dependencies=[slot])

@@ -82,6 +82,14 @@ pub struct Contract {
 }
 impl Contract {
     pub fn fingerprint(&self)->Result<String>{digest("contract",&serde_json::to_value(self)?)}
+    /// A signed export may retain the original owned representation or the
+    /// exact typed serialization emitted by the constructor. Only schema-set
+    /// normalization (statuses, effects and reference checks) is introduced;
+    /// the ordered predicate vectors, role shapes, numeric policy and owner
+    /// revision must still match. The caller has parsed the owned contract.
+    pub(crate) fn matches_signed_representation(&self,owned:&Value,signed:&Value)->Result<bool>{
+        Ok(signed==owned||*signed==serde_json::to_value(self)?)
+    }
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,7 +185,11 @@ pub(crate) fn exact_real_compare(a:&Value,b:&Value)->Result<Option<std::cmp::Ord
     struct Real{negative:bool,numerator:u128,denominator:u128,exponent:i32}
     fn parts(value:&Value)->Result<Option<Real>>{
         if value.is_object()&&value.get("numerator").is_some(){
-            let rational:Rational=serde_json::from_value(value.clone())?;rational.validate()?;
+            let fields=value.as_object().ok_or("E_TYPE: native rational object")?;
+            if fields.len()!=2{return Err("E_TYPE: exact rational requires only numerator and denominator".into());}
+            let rational=Rational{numerator:value["numerator"].as_i64().ok_or("E_TYPE: exact rational numerator")?,
+                denominator:value["denominator"].as_u64().ok_or("E_TYPE: exact rational denominator")?};
+            rational.validate()?;
             return Ok(Some(Real{negative:rational.numerator<0,numerator:rational.numerator.unsigned_abs()as u128,
                 denominator:rational.denominator as u128,exponent:0}));
         }
@@ -259,4 +271,32 @@ pub fn require_all(predicates:&[Value],state:&Value,budget:&mut Budget<'_>)->Res
             Truth::Unknown=>return Err(format!("E_INDETERMINATE: mandatory predicate {i}").into()),
         }
     }Ok(())
+}
+
+#[cfg(test)]
+mod signed_contract_representation_regressions {
+    use super::*;
+    #[test]
+    fn signed_constructor_sets_do_not_change_owned_contract_authority()->Result<()> {
+        let role=json!({"semantic_id":"native:input","native_type":"native:number","schema_revision":"native/1",
+            "shape":[],"unit":null,"frame":null,"orientation":null,"range":{"lower":null,"upper":null},
+            "statuses":["known","unknown","conflicted","inapplicable"]});
+        let raw=json!({"id":"native:law","version":1,"owner_revision":"self","inputs":{"x":role},"outputs":{},
+            "effects":["z","a"],"preconditions":[true,false],"postconditions":[],"numeric_policy":"strict-reference-v1",
+            "fidelity":{},"reference_checks":["z","a"],"applicability":"owned-law"});
+        let owned:Contract=serde_json::from_value(raw.clone())?;
+        let canonical=serde_json::to_value(&owned)?;
+        assert_ne!(canonical,raw);
+        assert!(owned.matches_signed_representation(&raw,&raw)?);
+        assert!(owned.matches_signed_representation(&raw,&canonical)?);
+        let mut modified=canonical.clone();modified["effects"]=json!(["a"]);
+        assert!(!owned.matches_signed_representation(&raw,&modified)?);
+        modified=canonical.clone();modified["preconditions"]=json!([false,true]);
+        assert!(!owned.matches_signed_representation(&raw,&modified)?);
+        modified=canonical.clone();modified["inputs"]["x"]["statuses"]=json!(["known"]);
+        assert!(!owned.matches_signed_representation(&raw,&modified)?);
+        modified=canonical.clone();modified["owner_revision"]=json!("foreign");
+        assert!(!owned.matches_signed_representation(&raw,&modified)?);
+        Ok(())
+    }
 }

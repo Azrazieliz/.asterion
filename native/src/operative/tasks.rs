@@ -75,6 +75,27 @@ pub struct BlobRef{pub digest:String,pub bytes:u64,pub kind:u16}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Artifact{pub name:String,pub role:String,pub media_type:String,pub bytes:u64,pub sha256:String,pub chunks:Vec<BlobRef>,pub receipt:String}
+impl Artifact{
+    // All three journal producers (captured inputs, inline outputs and
+    // streamed outputs) publish the same fixed-size chunk layout. Validate
+    // that complete layout once when an immutable record is captured.
+    fn validate_layout(&self,b:&mut Budget<'_>)->Result<()>{
+        let unit=BLOB_BYTES as u64;
+        b.charge(u64::try_from(self.chunks.len())?.saturating_mul(4).saturating_add(1),0)?;
+        if self.chunks.len()as u64!=self.bytes.div_ceil(unit){
+            return Err("E_INTEGRITY: retained artifact fixed chunk count".into());
+        }
+        let mut remaining=self.bytes;
+        for chunk in &self.chunks{
+            let expected=remaining.min(unit);
+            if chunk.bytes!=expected||chunk.kind!=ChunkKind::NATIVE.0{
+                return Err("E_INTEGRITY: retained artifact fixed chunk layout".into());
+            }
+            remaining-=expected;
+        }
+        if remaining!=0{return Err("E_INTEGRITY: retained artifact exact extent".into());}Ok(())
+    }
+}
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Checkpoint{
@@ -512,7 +533,9 @@ impl Journal{
                 let key=digest("task-stage",&json!({"spec":current.spec,"checkpoint":current.checkpoint,"stage":stage,"dependencies":dependencies}))?;
                 let mut artifacts=BTreeMap::new();let mut artifact_memory=0u64;for record in &prior.artifacts{let value=read_record(db,record,policy,b)?;
                     artifact_memory=artifact_memory.checked_add(crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?).filter(|n|*n<=b.limits.memory_bytes/8).ok_or("E_RESOURCE_EXHAUSTED: resumed artifact descriptors")?;
-                    artifacts.insert(record.clone(),serde_json::from_value::<Artifact>(value)?);}
+                    let artifact:Artifact=serde_json::from_value(value)?;
+                    artifact.validate_layout(b)?;
+                    artifacts.insert(record.clone(),artifact);}
                 let resources=specification.resources.clone();
                 db.execute("UPDATE tasks SET status='running',fence=?2,worker=?3,claim=?4,reason=NULL,work=?5,memory=?6,read_bytes=?7,output_bytes=?8,wall=?9,cpu=?10 WHERE id=?1 AND status='queued'",
                     params![id,fence,worker,key,resources.work,resources.memory_bytes,resources.read_bytes,resources.output_bytes,resources.wall_nanos,resources.cpu_nanos])?;
@@ -728,15 +751,65 @@ impl Journal{
     /// verify every touched immutable chunk against its captured digest.
     fn read_captured_artifact(&self,artifact:&Artifact,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
         if start>end||end>artifact.bytes||end-start>b.limits.output_bytes||end-start>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: artifact range".into());}
-        let mut bytes=Vec::with_capacity(usize::try_from(end-start)?);let mut offset=0u64;
-        for chunk in &artifact.chunks{let next=offset.checked_add(chunk.bytes).ok_or("E_LIMIT: artifact layout")?;
-            if next>start&&offset<end{bytes.extend(read_blob(&self.db,chunk,start.saturating_sub(offset),end.min(next)-offset,b)?);}offset=next;}
-        if offset!=artifact.bytes||bytes.len()as u64!=end-start{return Err("E_INTEGRITY: retained artifact exact extent".into());}Ok(bytes)
+        let unit=BLOB_BYTES as u64;
+        b.charge(1,0)?;
+        if artifact.chunks.len()as u64!=artifact.bytes.div_ceil(unit){
+            return Err("E_INTEGRITY: retained artifact fixed chunk count".into());
+        }
+        if start==end{return Ok(Vec::new());}
+        // The entire authenticated layout was validated when the host
+        // captured this record. Address only the intersected fixed-size
+        // chunks, charge the actual lookups, and rehash every touched blob.
+        let first=start/unit;let last=(end-1)/unit;
+        let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(end-start)?)?;
+        for index in first..=last{
+            b.charge(4,0)?;
+            let chunk=artifact.chunks.get(usize::try_from(index)?).ok_or("E_INTEGRITY: retained artifact chunk index")?;
+            let offset=index.checked_mul(unit).ok_or("E_LIMIT: artifact layout")?;
+            let expected=(artifact.bytes-offset).min(unit);
+            if chunk.bytes!=expected||chunk.kind!=ChunkKind::NATIVE.0{
+                return Err("E_INTEGRITY: retained artifact fixed chunk layout".into());
+            }
+            let next=offset.checked_add(expected).ok_or("E_LIMIT: artifact layout")?;
+            bytes.extend(read_blob(&self.db,chunk,start.saturating_sub(offset),end.min(next)-offset,b)?);
+        }
+        if bytes.len()as u64!=end-start{return Err("E_INTEGRITY: retained artifact exact extent".into());}Ok(bytes)
     }
     pub fn artifact_info(&self,task:&str,stage:Option<u64>,record:&str,b:&mut Budget<'_>)->Result<Artifact>{
         let(_,cp)=self.historical_checkpoint(task,stage,b)?;
+        b.charge(u64::try_from(cp.artifacts.len())?.saturating_add(1),0)?;
         if !cp.artifacts.iter().any(|id|id==record){return Err("E_PERMISSION: artifact is not retained by this task checkpoint".into());}
-        Ok(serde_json::from_value(read_record(&self.db,record,&self.policy,b)?)?)
+        let artifact:Artifact=serde_json::from_value(read_record(&self.db,record,&self.policy,b)?)?;
+        artifact.validate_layout(b)?;Ok(artifact)
+    }
+    /// Resolve a produced artifact's descriptive name and actual content
+    /// digest within one authenticated historical checkpoint. The result is
+    /// the immutable record identity, never an ambient filename or alias.
+    pub fn resolve_artifact(&self,task:&str,stage:Option<u64>,name:&str,sha256:&str,b:&mut Budget<'_>)->Result<Value>{
+        if name.is_empty()||name.len()>4096||sha256.len()!=64||
+            !sha256.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')){
+            return Err("E_TYPE: exact retained artifact name and SHA-256 required".into());
+        }
+        let(pin,cp)=self.historical_checkpoint(task,stage,b)?;
+        let scratch=b.limits.memory_bytes.checked_sub(cp.resident_bytes()?)
+            .filter(|n|*n>=64<<10).ok_or("E_RESOURCE_EXHAUSTED: retained checkpoint artifact lookup")?;
+        b.with_memory_cap(scratch,|b|{
+            let mut selected=None;
+            for record in &cp.artifacts{
+                b.charge(u64::try_from(name.len())?.saturating_add(65),0)?;
+                let actual:Artifact=serde_json::from_value(read_record(&self.db,record,&self.policy,b)?)?;
+                if actual.name==name&&actual.sha256==sha256{
+                    actual.validate_layout(b)?;
+                    if selected.replace(record).is_some(){
+                        return Err("E_INTEGRITY: ambiguous retained artifact name and digest".into());
+                    }
+                }
+            }
+            let record=selected.ok_or("E_PERMISSION: artifact name and digest absent from the pinned task checkpoint")?;
+            let result=json!({"task":task,"stage":cp.stage,"checkpoint":pin,"artifact":record,
+                "name":name,"sha256":sha256,"readOnly":true});
+            b.output(&result)?;Ok(result)
+        })
     }
     /// Evidence inspection is scoped to an actual checkpoint (or one of its
     /// retained artifacts), never an unrestricted journal record lookup.
@@ -841,7 +914,33 @@ impl Journal{
 /// an old binding to read or promote buffers under a fresh task context.
 #[derive(Clone)]
 pub struct TaskReadBinding{root:PathBuf,policy:Policy,task:String,checkpoint:String,stage:u64,fence:u64,claim:String,artifacts:Arc<BTreeMap<String,Artifact>>,outputs:Arc<stream::OutputSet>}
+fn spatial_liquid_matches_checkpoint(continuation:&Value,inputs:&Value)->bool{
+    let spatial=&continuation["spatial"];
+    continuation["schema"]=="asterion.spatial-render-continuation/1"&&
+        spatial["schema"]=="asterion.spatial-solve-state/3"&&
+        spatial["liquidSource"].is_object()&&inputs["source"]==spatial["liquidSource"]&&
+        spatial.get("liquidFrontier").is_some_and(|prior|inputs.get("frontier")==Some(prior))
+}
+
 impl TaskReadBinding{
+    /// A valid executing task alone does not grant authority to submit a
+    /// caller-constructed mechanical frontier. The solver consumes the
+    /// source and exact frontier admitted in the current owner's journal.
+    pub(crate) fn require_spatial_liquid_input(&self,inputs:&Value,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<()>{
+        if !self.owned_by(namespace,revision){return Err("E_PERMISSION: liquid restart requires the actual producing task owner".into());}
+        let journal=Journal::open(&self.root,self.policy.clone(),false,b)?;
+        let current=self.live(&journal)?;
+        let prior=checkpoint(&journal.db,&current,&self.policy,b)?;
+        let retained=prior.resident_bytes()?.checked_add(DB_RESERVATION).filter(|n|*n<=b.limits.memory_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: exact retained liquid frontier binding workset")?;
+        b.charge(retained.div_ceil(16)+1,0)?;
+        if !spatial_liquid_matches_checkpoint(&prior.continuation,inputs){
+            return Err("E_PERMISSION: liquid source or frontier differs from the current authenticated task checkpoint".into());
+        }
+        self.live(&journal)?;
+        Ok(())
+    }
+
     pub fn for_call(root:PathBuf,policy:Policy,call:&StageCall)->Self{
         Self::for_call_slice(root,policy,call,&call.resources.limits())
     }
@@ -1032,4 +1131,27 @@ mod attempt_accounting_fixtures{
         Ok(())
     }
 
+}
+
+
+#[cfg(test)]
+mod future_spatial_liquid_context_fixtures{
+    use super::*;
+    #[test]
+    fn exact_current_liquid_source_and_frontier_are_both_required_even_for_an_active_task(){
+        let source=json!({"channel":{"component":"water","immersedParticle":{"component":"measured-tracer"}}});
+        let frontier=json!({"immersedParticle":{"velocityMetresPerSecond":0.1},"sourceStep":1});
+        let continuation=json!({"schema":"asterion.spatial-render-continuation/1",
+            "spatial":{"schema":"asterion.spatial-solve-state/3","liquidSource":source,"liquidFrontier":frontier}});
+        let actual=json!({"source":source,"frontier":frontier});
+        assert!(spatial_liquid_matches_checkpoint(&continuation,&actual));
+        let mut substituted=actual.clone();substituted["frontier"]["immersedParticle"]["velocityMetresPerSecond"]=json!(2.);
+        assert!(!spatial_liquid_matches_checkpoint(&continuation,&substituted));
+        let mut substituted=actual.clone();substituted["source"]["channel"]["component"]=json!("replacement");
+        assert!(!spatial_liquid_matches_checkpoint(&continuation,&substituted));
+        let mut opening=continuation.clone();opening["spatial"]["liquidFrontier"]=Value::Null;
+        assert!(!spatial_liquid_matches_checkpoint(&opening,&actual));
+        assert!(spatial_liquid_matches_checkpoint(&opening,&json!({"source":source,"frontier":null})));
+        assert!(!spatial_liquid_matches_checkpoint(&opening,&json!({"source":source})));
+    }
 }

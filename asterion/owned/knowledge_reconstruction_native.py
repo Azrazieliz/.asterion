@@ -59,6 +59,63 @@ def reconstruction_policy(value, derivative):
         for field in ("maximumExpressionNodes","maximumExpressionDepth"):
             if type(numerics.get(field)) is not int or numerics[field]<=0:
                 fail("invalid_motion_acquisition","Source observer expression bounds must be positive",field=field)
+        angular=policy.get("angularSource")
+        if angular is not None:
+            names={"maximumQuaternionNormError","maximumPerpendicularQuaternion","maximumPerpendicularTangent","maximumUnaliasedAnglePerKnot"}
+            if (not isinstance(angular,dict) or set(angular)!=names or any(finite(angular[k])<=0 for k in names)
+                    or angular["maximumQuaternionNormError"]>=1. or angular["maximumPerpendicularQuaternion"]>=1.
+                    or angular["maximumUnaliasedAnglePerKnot"]>=3.141592653589793):
+                fail("invalid_motion_acquisition","Original angular Motion sources require bounded observable hinge charts")
+        stereo=policy.get("stereoHingeSource")
+        if stereo is not None:
+            numeric={"maximumRayGapMetres","maximumReprojectionPixels","maximumArmErrorMetres","minimumTriangulationSine",
+                     "maximumUnaliasedAnglePerKnot","maximumAngularSigmaRad","minimumBaselineMetres"}
+            if (not isinstance(stereo,dict) or set(stereo)!=numeric or any(finite(stereo[k])<=0 for k in numeric)
+                    or stereo["minimumTriangulationSine"]>=1. or stereo["maximumUnaliasedAnglePerKnot"]>=3.141592653589793
+                    or stereo["maximumAngularSigmaRad"]>=stereo["maximumUnaliasedAnglePerKnot"]*.5):
+                fail("invalid_motion_acquisition","Original stereo hinge requires finite metric, reprojection, temporal and uncertainty grants")
+        stereo_orientation=policy.get("stereoOrientationSource")
+        if stereo_orientation is not None:
+            numeric={"maximumRayGapMetres","maximumReprojectionPixels","maximumArmErrorMetres","minimumTriangulationSine",
+                     "maximumAngularSigmaRad","minimumBaselineMetres"}
+            if (not isinstance(stereo_orientation,dict) or set(stereo_orientation)-{"maximumCameraViews"}!=numeric
+                    or type(stereo_orientation.get("maximumCameraViews",2)) is not int
+                    or not 2<=stereo_orientation.get("maximumCameraViews",2)<=min(16,policy["maximumSources"])
+                    or any(finite(stereo_orientation[key])<=0 for key in numeric)
+                    or stereo_orientation["minimumTriangulationSine"]>=1.
+                    or stereo_orientation["maximumAngularSigmaRad"]>=3.141592653589793
+                    or policy["maximumDimensions"]<4):
+                fail("invalid_motion_acquisition","Original articulated stereo needs two rigid local marker bases and a bounded unit quaternion domain")
+        texture=policy.get("originalTextureTracking")
+        if texture is not None:
+            numeric={"patchRadius","maximumStepPixels","maximumSecondDifferencePixels","maximumReappearanceFrames","pixelSubdivisions"}
+            real={"minimumMeanSquaredContrast","maximumMeanSquaredPatchError","minimumDistinctMatchSeparation","minimumAlpha"}
+            calibration_pin=texture.get("independentCalibration") if isinstance(texture,dict) else None
+            automatic_seed=texture.get("automaticSeed") if isinstance(texture,dict) else None
+            if (not isinstance(texture,dict) or set(texture)-{"automaticSeed"}!=numeric|real|{"independentCalibration"}
+                or automatic_seed is not None and (not isinstance(automatic_seed,dict)
+                    or set(automatic_seed)!={"maximumCenters","maximumAlternatives"}
+                    or any(type(n) is not int for n in automatic_seed.values())
+                    or not 1<=automatic_seed["maximumAlternatives"]<=automatic_seed["maximumCenters"])
+                or any(type(texture[k]) is not int or texture[k]<0 for k in numeric)
+                or min(texture["patchRadius"],texture["maximumStepPixels"],texture["pixelSubdivisions"])<=0
+                or texture["pixelSubdivisions"]&(texture["pixelSubdivisions"]-1)
+                or (texture["patchRadius"]*2+1)**2>policy["maximumPixelsPerObservation"]
+                or any(finite(texture[k])<=0 for k in real-{"minimumAlpha"}) or not 0<=finite(texture["minimumAlpha"])<=1
+                or not isinstance(calibration_pin,dict) or set(calibration_pin)!={"partition","revision","evidenceRoot","mediaSha256"}
+                or calibration_pin["partition"]!="protected-independent" or calibration_pin["revision"]!=calibration["revision"]
+                or calibration_pin["evidenceRoot"] not in calibration["evidence"]
+                or not isinstance(calibration_pin["mediaSha256"],str) or len(calibration_pin["mediaSha256"])!=64
+                or any(symbol not in "0123456789abcdef" for symbol in calibration_pin["mediaSha256"])):
+                fail("invalid_motion_acquisition","Original natural texture tracking needs signed independent appearance and work bounds")
+        world_stereo=policy.get("stereoWorldPointSource")
+        if world_stereo is not None:
+            numeric={"maximumRayGapMetres","maximumReprojectionPixels","minimumTriangulationSine","minimumBaselineMetres",
+                     "maximumPositionSigmaMetres"}
+            if (not isinstance(world_stereo,dict) or set(world_stereo)!=numeric or any(finite(world_stereo[k])<=0 for k in numeric)
+                    or world_stereo["minimumTriangulationSine"]>=1.
+                    or world_stereo["maximumPositionSigmaMetres"]<world_stereo["maximumRayGapMetres"]):
+                fail("invalid_motion_acquisition","Original world-point stereo needs signed positioning and independent camera bounds")
         continuous=numerics["continuous"]
         if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"]<=0
                 or type(continuous.get("maximumDepth")) is not int or not 1<=continuous["maximumDepth"]<=53

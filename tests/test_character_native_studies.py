@@ -13,8 +13,10 @@ import tempfile
 import unittest
 import uuid
 
-from asterion.knowledge_character_studies import install_studies, compile_study_reconstruction, compile_study_verification
-from asterion.knowledge_providers import Assembly, Program, R, I, G, C, ordinary_contract, KnowledgeProvider
+from asterion.knowledge_character_studies import (install_studies, prepare_model, compile_study_reconstruction,
+    compile_study_verification, compile_study_local_correction)
+from asterion.knowledge_character_study_binding import study_binding_functions
+from asterion.knowledge_providers import Assembly, Call, L, List, Program, R, I, G, C, V, ordinary_contract, KnowledgeProvider
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.creator import WorkItem
@@ -37,7 +39,10 @@ def authored_study(feature="anchor"):
     locator = lambda command, parameter: {"kind":"bezier-parameter", "path":"/paths/0", "id":"actual-cubic-study", "command":command, "parameter":parameter}
     target = {"kind":"affine", "sourceDimensions":2, "sourcePath":f"/features/{feature}/native/position",
         "sourceFrame":"canonical-authored-planar", "sourceUnits":"px", "sourceFramePath":f"/features/{feature}/native/frame",
-        "sourceUnitsPath":f"/features/{feature}/native/units", "matrix":[[1.0, 0.0], [0.0, 1.0]], "offset":[0.0, 0.0]}
+        "sourceUnitsPath":f"/features/{feature}/native/units",
+        "side":"left", "sidePath":f"/features/{feature}/native/side",
+        "orientation":"outward", "orientationPath":f"/features/{feature}/native/orientation",
+        "matrix":[[1.0, 0.0], [0.0, 1.0]], "offset":[0.0, 0.0]}
     model = {"representation":"canonical", "frame":native["frame"], "units":native["units"], "evidence":[root],
         "paths":[{"pointer":"/paths/0", "id":"actual-cubic-study"}],
         "policy":{"editWeight":1.0, "curvatureWeight":1.0, "constraintTolerance":1e-8, "stationarityTolerance":1e-8,
@@ -53,7 +58,7 @@ def authored_study(feature="anchor"):
                 {"pointer":"/palette/swatches/0/rgb", "encoding":"byte", "role":"palette", "matrix":[[255, 0, 0], [0, 255, 0], [0, 0, 255]],
                     "offset":[0, 0, 0], "tolerance":0}]}}}
     feature_value = {"role":"authored-test-anchor", "native":{"position":[3.0, 0.0], "frame":"canonical-authored-planar", "units":"px",
-        "colour":[.2, .3, .4], "colorSpace":"srgb"}, "evidence":[root]}
+        "colour":[.2, .3, .4], "colorSpace":"srgb", "side":"left", "orientation":"outward"}, "evidence":[root]}
     return root, native, model, feature_value
 
 
@@ -86,7 +91,7 @@ class NativeCharacterStudyTests(unittest.TestCase):
         self.specification = self.knowledge["nativeStudies"]
         self.original = deepcopy(self.assembly.records["objects"][self.study])
 
-    def invoke(self, program, inputs, outputs, *, knowledge=None):
+    def invoke(self, program, inputs, outputs, *, knowledge=None, pin_local_source=False):
         # A fresh package per invocation makes the current signed canonical
         # source explicit, including the independent verifier's profile query.
         assembly = Assembly(self.assembly.item, budget(), self.namespace)
@@ -101,9 +106,12 @@ class NativeCharacterStudyTests(unittest.TestCase):
         exports = {**state["exports"], "asterion.profile":{"object":profile, "contract":ordinary_contract("character", "profile", [], ["native"]),
             "policy":{}, "closureRoots":[{"table":"objects", "id":profile}]}}
         path = self.root/("native-study-"+str(uuid.uuid4())+".asterion")
-        self.library.construct({"construct":True, "edit":True, "path":str(path), "namespace":self.namespace, "profile":"K01",
+        created = self.library.construct({"construct":True, "edit":True, "path":str(path), "namespace":self.namespace, "profile":"K01",
             "signingKeyFile":str(self.key), "trustedKeys":self.trust, "records":state["records"], "chunks":state["chunks"],
             "exports":exports, "ownedRoots":state["ownedRoots"], "evidenceRoots":[self.evidence], "validationReceipts":[]})
+        if pin_local_source:
+            inputs=deepcopy(inputs)
+            inputs["request"]["source"]["revision"]=created["revision"]
         with self.library.open(path, trustedKeys=self.trust, compute=True) as session:
             return session.request({"method":"nativeInvoke", "operation":"controlled-study-regression", "inputs":inputs})["result"]
 
@@ -112,8 +120,8 @@ class NativeCharacterStudyTests(unittest.TestCase):
             "before":self.knowledge, "candidate":candidate, "records":[self.original], "affected":[self.feature], "allocated":{}, "seed":19},
             ["knowledge", "records", "chunks", "witnesses", "uncertainty"])
 
-    def verify(self, candidate, record, *, before_override=None):
-        before = {"objects":{self.study:self.original}}
+    def verify(self, candidate, record, *, before_override=None, source_override=None):
+        before = {"objects":{self.study:self.original if source_override is None else source_override}}
         if before_override is not None:
             before["objects"][self.specification["profileObject"]] = before_override
         return self.invoke(compile_study_verification(self.namespace, self.specification), {
@@ -152,6 +160,31 @@ class NativeCharacterStudyTests(unittest.TestCase):
         tampered = deepcopy(record)
         tampered["payload"]["paths"][0]["commands"][1]["control1"][1] += .2
         self.assertFalse(self.verify(candidate, tampered, before_override=forged_profile)["valid"])
+
+    def test_actual_signed_study_cannot_be_substituted_in_the_staged_before_snapshot(self):
+        candidate = deepcopy(self.knowledge)
+        candidate["features"][self.feature]["native"]["position"] = [3.0, 1.0]
+        record = self.reconstruct(candidate)["records"]["objects"][self.study]
+        self.assertTrue(self.verify(candidate, record)["valid"])
+        forged_source = deepcopy(self.original)
+        forged_candidate = deepcopy(record)
+        for media in (forged_source, forged_candidate):
+            # Changing both snapshots identically used to make the
+            # independent-field comparison certify substituted artwork.
+            media["payload"]["paths"][1]["points"][0][0] += 1
+        self.assertFalse(self.verify(candidate, forged_candidate, source_override=forged_source)["valid"])
+        self.assertFalse(self.verify(self.knowledge, forged_source, source_override=forged_source)["valid"])
+
+    def test_signed_same_sided_native_study_refuses_mirrored_canonical_anchor(self):
+        for key, value in (("side", "right"), ("orientation", "inward")):
+            candidate = deepcopy(self.knowledge)
+            candidate["features"][self.feature]["native"][key] = value
+            # Unchanged numeric coordinates cannot disguise altered
+            # anatomical authority as an unaffected independent drawing.
+            with self.assertRaisesRegex(Exception, "(?i)(actual-canonical-feature-dimension|native|require)"):
+                self.reconstruct(candidate)
+            with self.assertRaises(Exception):
+                self.verify(candidate, self.original)
 
     def test_independent_verification_rejects_unrelated_edit_and_forged_minimum(self):
         candidate = deepcopy(self.knowledge)
@@ -220,6 +253,85 @@ class NativeCharacterStudyTests(unittest.TestCase):
             candidate["features"][self.feature]["native"][field] = value
             with self.assertRaises(Exception):
                 self.reconstruct(candidate)
+
+    def test_direct_signed_local_study_gesture_keeps_other_controls_paint_and_heldout_membership(self):
+        root,native,model,_=authored_study()
+        hold=sha256(b"independent pre-enrolled study interior observation").hexdigest()
+        path=native["paths"][0]
+        path["commands"]=[{"op":"M","point":[1.0,1.0]},
+            {"op":"C","control1":[3.,6.],"control2":[5.,6.],"point":[7.,1.]},{"op":"Z"}]
+        path["closed"]=True
+        def locator(command,parameter):
+            return {"kind":"bezier-parameter","path":"/paths/0","id":path["id"],"command":command,"parameter":parameter}
+        model["orientation"]={"curve-area":{"locators":[locator(0,0.),locator(1,.5),locator(1,1.)],
+            "minimumAreaRatio":0.5,"minimumDoubleArea":0.5,"scope":"measured local handedness grid","evidence":[root]}}
+        model["localCorrection"]={"schema":"asterion.character-study-local-edit-policy/1","anchors":["anchor/end"],
+            "maximumTargets":1,"maximumDisplacement":1.0,"protectedInterior":[{
+                "path":"/paths/0","scope":"held-out retained nonempty and empty pixel membership","evidence":[hold],
+                "witnesses":[{"pixel":[3,2],"radius":0},{"pixel":[7,7],"radius":0,"membership":"outside"}]}],
+            "protectedExterior":{"schema":"asterion.character-study-exterior-protection/1","scope":"retained independent study bottom row",
+                "editableRectangle":[0,0,8,7],"evidence":[hold]}}
+        model["representation"]=self.study
+        prepared=prepare_model(model,native,self.knowledge,{"anchor":self.feature},[root,hold],self.assembly.budget)
+        self.assembly.records["objects"][self.study]["payload"]=deepcopy(native)
+        program=compile_study_local_correction(self.namespace,{"models":{"canonical":prepared}})
+        request={"schema":"asterion.character-study-local-correction/1","model":"canonical","frame":native["frame"],"units":"px",
+            "source":{"namespace":self.namespace,"revision":"self","object":self.study},
+            "targets":[{"anchor":"anchor/end","displacement":[0.0,0.25]}]}
+        outputs=["state","source","candidate","checks","canonicalMutation","scope"]
+        result=self.invoke(program,{"request":request},outputs,pin_local_source=True)
+        changed=result["candidate"]["payload"]
+        end=changed["paths"][0]["commands"][1]["point"]
+        self.assertAlmostEqual(end[0],7.)
+        self.assertAlmostEqual(end[1],1.25)
+        self.assertEqual(changed["paths"][0]["commands"][1]["control1"],path["commands"][1]["control1"])
+        self.assertEqual(changed["paths"][0]["commands"][1]["control2"],path["commands"][1]["control2"])
+        self.assertEqual(changed["paths"][1],native["paths"][1])
+        self.assertEqual(changed["palette"],native["palette"])
+        self.assertTrue(result["checks"]["heldoutInterior"][0]["valid"])
+        self.assertTrue(result["checks"]["heldoutExterior"]["complete"])
+        self.assertEqual(result["checks"]["heldoutExterior"]["checkedExteriorPixels"],8)
+        self.assertFalse(result["canonicalMutation"])
+        self.assertFalse(changed["studyLocalCorrection"]["published"])
+        with self.assertRaises(Exception):
+            self.invoke(program,{"request":request},outputs)
+        narrow=deepcopy(prepared)
+        narrow["localCorrection"]["protectedExterior"]["editableRectangle"]=[0,0,1,1]
+        narrow_program=compile_study_local_correction(self.namespace,{"models":{"canonical":narrow}})
+        escaped=deepcopy(request)
+        escaped["targets"][0]["displacement"]=[0.,0.8]
+        with self.assertRaises(Exception):
+            self.invoke(narrow_program,{"request":escaped},outputs,pin_local_source=True)
+        bad=deepcopy(request)
+        bad["targets"].append({"anchor":"anchor/end","displacement":[0.0,0.5]})
+        with self.assertRaises(Exception):
+            self.invoke(program,{"request":bad},outputs,pin_local_source=True)
+
+    def test_registered_original_cell_uses_entire_error_patch_in_native_independent_study(self):
+        # The correspondence path first authenticates an immutable source/target
+        # registration. This future fixture isolates its actual numerical
+        # mapping and the separately rasterized derived membership check, not
+        # third-party calibration, artifact publication, or owner acceptance.
+        profile={"maximumBindings":2,"maximumMappedRaysPerBinding":6,"maximumPatchRadiusPixels":4,
+            "minimumAbsoluteDeterminant":1e-8,"maximumRegisteredErrorPixels":1.,
+            "bindings":{}}
+        functions=study_binding_functions(self.namespace,profile)
+        program=Program(L([
+            ("mapped",Call("hull.study.map-ray",I("/ray"),I("/registration"),I("/view"))),
+            ("proof",{"op":"media.verify-plate-coverage","request":R(path=I("/path"),width=C(8),height=C(8),
+                witnesses=List(V("mapped")))}),
+        ],R(mapped=V("mapped"),proof=V("proof"))),functions)
+        original={"ray":{"pixel":[3,3],"barycentricEnclosure":[[.4,.6],[.1,.3],[.1,.3]]},
+            "registration":{"matrix":[[1.,0.,0.],[0.,1.,0.]],"maximumErrorPixels":0.1,"evidenceRoot":"signed-registration-fixture"},
+            "view":{"root":"independent-original-fixture","sourceMediaSha256":"a"*64,"partition":"heldout"},
+            "path":{"points":[[0.,0.],[8.,0.],[8.,8.],[0.,8.]],"closed":True}}
+        result=self.invoke(program,original,["mapped","proof"])
+        self.assertEqual(result["mapped"]["pixel"],[3,3])
+        self.assertEqual(result["mapped"]["radius"],2)
+        self.assertTrue(result["proof"]["complete"])
+        narrower=deepcopy(original)
+        narrower["path"]["points"]=[[2.,2.],[5.,2.],[5.,5.],[2.,5.]]
+        self.assertFalse(self.invoke(program,narrower,["mapped","proof"])["proof"]["complete"])
 
     def test_no_canonical_change_preserves_exact_independent_record(self):
         record = self.reconstruct(deepcopy(self.knowledge))["records"]["objects"][self.study]

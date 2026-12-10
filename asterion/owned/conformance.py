@@ -85,14 +85,26 @@ class DecodedFrames(list):
     context manager so failure, cancellation and successful observation all
     release the same allocation.
     """
-    def __init__(self, budget):
+    def __init__(self, budget, projector=None):
         super().__init__()
         self.budget, self.retained, self.closed = budget, 0, False
+        self.projector = projector
 
     def retain(self, frame):
         if self.closed:
             fail("closed_observation", "Independent decoded frame scope is closed")
-        size = (frame["rgba"].nbytes if hasattr(frame["rgba"], "nbytes") else len(frame["rgba"])) + 1024
+        if self.projector is not None:
+            frame = self.projector(len(self), frame)
+            if not isinstance(frame, dict):
+                fail("invalid_observation", "Independent frame projection did not return a named record")
+        if self.projector is None:
+            rgba = frame.get("rgba", b"")
+            size = (rgba.nbytes if hasattr(rgba, "nbytes") else len(rgba)) + 1024
+        else:
+            from .ownership import inventory
+            actual = inventory(frame)
+            self.budget.charge(work=len(actual))
+            size = sum(actual.values())+1024
         self.budget.charge(reserve=size)
         self.retained += size
         self.append(frame)
@@ -433,12 +445,12 @@ def decode_png16(raw, budget, *, maximum_frames, maximum_pixels):
         raise
 
 
-def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
+def decode_images(raw, budget, *, maximum_frames, maximum_pixels, projector=None):
     try:
         from PIL import Image
     except ImportError as error:
         raise OwnedFault("unavailable_independent_reader", "Pillow is required for independent conventional image decoding") from error
-    observed = DecodedFrames(budget)
+    observed = DecodedFrames(budget, projector)
     try:
         with Image.open(io.BytesIO(raw)) as image:
             gif_clock = image.format == "GIF"
@@ -487,6 +499,7 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
                         row["duration"]=[duration.numerator,duration.denominator]
                         elapsed+=duration
                     observed.retain(row)
+                    row = actual = None
         return observed
     except BaseException:
         observed.close()
@@ -653,8 +666,8 @@ def archive_member(archive, name, budget):
         yield raw
 
 
-def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels):
-    output = DecodedFrames(budget)
+def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels, projector=None):
+    output = DecodedFrames(budget, projector)
     try:
         with safe_archive(raw, budget, maximum_members=maximum_frames + 1, maximum_expanded=budget.max_bytes - budget.reservations) as archive:
             if "animation.json" not in archive.namelist():
@@ -674,6 +687,7 @@ def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels):
                     total_pixels += frame["width"] * frame["height"]
                     frame["duration"] = [delay, 1000]
                     output.retain(frame)
+                    frame = None
             if set(archive.namelist()) != names | {"animation.json"}:
                 fail("incomplete_animation", "Ugoira carries unaccounted frame members")
         return output
@@ -682,7 +696,7 @@ def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels):
         raise
 
 
-def decode_video(raw, budget, *, maximum_frames, maximum_pixels):
+def decode_video(raw, budget, *, maximum_frames, maximum_pixels, projector=None):
     """Independently decode actual video frames and retain the container clock.
 
     Timestamps come from the decoder/container. Missing duration metadata is
@@ -693,7 +707,7 @@ def decode_video(raw, budget, *, maximum_frames, maximum_pixels):
         import av
     except ImportError as error:
         raise OwnedFault("unavailable_independent_reader", "PyAV/libav is required for independent conventional video decoding") from error
-    output = DecodedFrames(budget)
+    output = DecodedFrames(budget, projector)
     try:
         with av.open(io.BytesIO(raw), mode="r") as container:
             video = list(container.streams.video)

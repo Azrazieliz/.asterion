@@ -72,6 +72,9 @@ def drawing_schema(profile):
         object_schema({"op":{"enum":["cubic"]},"control1":vector(2),"control2":vector(2),"point":vector(2)}),object_schema({"op":{"enum":["close"]}})]}
     curve=object_schema({"id":label,"role":label,"feature":optional_label,"commands":array(command,1,p["maximumControls"]),
         "fill":color,"strokeColor":color,"width":{**real,"minimum":0},"closed":{"type":"boolean"},"layer":{"type":"integer","minimum":0,"maximum":p["maximumCurves"]},"space":{"enum":["independent-planar"]}})
+    motion_locator=object_schema({"command":{"type":"integer","minimum":0,"maximum":p["maximumControls"]-1},
+        "coordinate":{"enum":["point","control1","control2"]}})
+    curve["properties"]["motionAnchors"]=object_schema({"attachment":motion_locator,"distal":motion_locator})
     camera=object_schema({"projection":{"enum":["perspective","orthographic"]},"origin":vector(3),"rotation":vector(3),
         "focalPixels":operand,"pixelsPerUnit":operand,"principalPoint":vector(2),"near":{**real,"exclusiveMinimum":0},"far":{**real,"exclusiveMinimum":0}})
     common={"id":label,"hard":{"type":"boolean"},"tolerance":{**real,"exclusiveMinimum":0},"weight":{**real,"exclusiveMinimum":0},
@@ -260,7 +263,16 @@ def _materialize_functions(functions,p,extent):
         Q("eq",Len(Filter(Range(C(1),Len(G(V("material"),"/bands"))),Q("ge",G(At(G(V("material"),"/bands"),V("item")),"/upper"),
             G(At(G(V("material"),"/bands"),Z("sub",V("item"),C(1))),"/upper")))),Z("sub",Len(G(V("material"),"/bands")),C(1))))
     palette=Q("eq",Len(Filter(G(V("state"),"/materials"),palette_valid,"material")),Len(G(V("state"),"/materials")))
-    define("admit",["state"],Require(Both(*bounds,*unique,geometry,scope,palette),V("state"),"complete-actual-editable-anatomy-and-planar-incidence-required"))
+    authored_anchors=G(V("curve"),"/motionAnchors",C(None))
+    commands=G(V("curve"),"/commands")
+    def valid_anchor(name):
+        locator=G(authored_anchors,"/"+name);index=G(locator,"/command")
+        return T(Both(Q("ge",index,C(0)),Q("lt",index,Len(commands))),
+            Q("in",G(locator,"/coordinate"),{"op":"keys","value":At(commands,index)}),C(False))
+    valid_charts=T(Q("eq",authored_anchors,C(None)),C(True),Both(
+        Q("ne",G(authored_anchors,"/attachment"),G(authored_anchors,"/distal")),valid_anchor("attachment"),valid_anchor("distal")))
+    charts=Q("eq",Len(Filter(G(V("state"),"/curves"),valid_charts,"curve")),Len(G(V("state"),"/curves")))
+    define("admit",["state"],Require(Both(*bounds,*unique,geometry,scope,palette,charts),V("state"),"complete-actual-editable-anatomy-and-planar-incidence-required"))
     curves=call("curves",V("values"),V("state"))
     materialize=L([("joints",call("joints",V("values"),V("state"))),("camera",call("camera",V("values"),V("state"))),
         ("camera",Require(Both(Q("gt",G(V("camera"),"/near"),C(0.)),Q("gt",G(V("camera"),"/far"),G(V("camera"),"/near")),
@@ -270,9 +282,10 @@ def _materialize_functions(functions,p,extent):
         R(width=C(extent[1]),height=C(extent[0]),background=G(V("state"),"/background"),colorSpace=C("srgb"),
             frame=C(p["frame"]),units=C(p["units"]),camera=V("camera"),joints=V("joints"),parts=V("parts"),materials=G(V("state"),"/materials"),
             lights=Map(G(V("state"),"/lights"),Merge(V("item"),R(position=call("vector",G(V("item"),"/position"),V("values"),V("state"))))),
-            paths=C([]),regions=C([]),layers=Map(V("curves"),R(id=G(V("item"),"/id"),
+            paths=C([]),regions=C([]),layers=Map(V("curves"),R(id=G(V("item"),"/id"),role=G(V("item"),"/role"),
                 regions=T(Both(G(V("item"),"/closed"),Q("gt",G(V("item"),"/fill/3"),C(0.))),List(V("item")),C([])),
-                paths=T(Q("gt",G(V("item"),"/width"),C(0.)),List(V("item")),C([])),independentPlanar=C(True))),
+                paths=T(Q("gt",G(V("item"),"/width"),C(0.)),List(V("item")),C([])),independentPlanar=C(True),
+                motionAnchors=G(V("item"),"/motionAnchors",C(None)))),
             semanticAnchors=Map(V("joints"),R(id=G(V("item"),"/id"),role=G(V("item"),"/role"),feature=G(V("item"),"/feature"),position=G(V("item"),"/origin"),frame=C(p["frame"]),units=C(p["units"]))),
             nativeConstruction=R(schema=C("asterion.analytic-drawing-state/1"),state=Merge(V("state"),R(parameters=Map(Range(C(0),Len(G(V("state"),"/parameters"))),
                 L([("parameter",At(G(V("state"),"/parameters"),V("index")))],Merge(V("parameter"),R(initial=T(G(V("parameter"),"/locked",C(False)),
@@ -303,6 +316,9 @@ def drawing_program(namespace,plan,operations):
     from .visual_knowledge_native import visual_knowledge_functions
     p=drawing_profile(plan["drawing_profile"]);entries={key:operations[name] for key,name in plan["entries"].items()}
     functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions()}
+    if "drawing_pixel_decode" in entries:
+        from .illustration_character_mark_native import character_mark_functions
+        functions.update(character_mark_functions(namespace,entries,p))
     inputs=I("")
     # Foreign construction remains native computation. The source verifier is
     # invoked on this actual image state and the retained structural state,
@@ -342,7 +358,11 @@ def drawing_program(namespace,plan,operations):
             A("add",G(At(V("feasible"),C(0)),"/solution/verification/softCost"),C(p["softCostSlack"])))))),
     ]
     selected=L([("chosen",G(Call("choose",R(complete=C(True),values=Map(V("feasible"),R(value=V("item")))),G(inputs,"/seed"),G(inputs,"/deterministic",C(False))),"/value")),
-        ("native",Call("drawing.paint.finish",G(V("chosen"),"/solution/native"))),
+        ("sourceNative",G(V("chosen"),"/solution/native")),
+        ("markSpec",G(inputs,"/nativeCharacterMark",C(None))),
+        ("mounted",T(Q("eq",V("markSpec"),C(None)),R(native=V("sourceNative"),claim=C(None)),
+            Call("drawing.character-mark.mount",V("markSpec"),V("sourceNative")))),
+        ("native",Call("drawing.paint.finish",G(V("mounted"),"/native"))),
         ("style",G(inputs,"/styleSource",C(None))),
         ("styled",T(Q("eq",V("style"),C(None)),C(None),{"op":"native.invoke","request":scoped_request(V("style"),operation=G(V("style"),"/operation"),expectedContract=C("asterion.style.apply/1"),
             inputs=R(native=V("native"),protectedFeatures=protected,seed=G(inputs,"/seed")))})),
@@ -353,10 +373,13 @@ def drawing_program(namespace,plan,operations):
             operation=G(V("check"),"/source/operation"),inputs=R(native=V("native"),construction=G(V("chosen"),"/solution"),protectedFeatures=protected))})],
             R(source=G(V("check"),"/source"),reply=V("reply"),accepted=Q("eq",At(G(V("reply"),"/result"),G(V("check"),"/acceptedRole")),C(True)))),"check")),
         ("admitted",Require(Q("eq",Len(Filter(V("authority"),G(V("item"),"/accepted"))),Len(V("authority"))),C(True),"actual-foreign-native-identity-authority-rejected-drawing")),
-        ("encoded_output",G(native_invocation(namespace,entries["drawing_export"],R(media=V("native"))),"/result"))],
+        ("encoded_output",G(native_invocation(namespace,entries["drawing_export"],R(media=V("native"))),"/result")),
+        ("nativeCharacterAttribution",T(Q("eq",G(inputs,"/nativeCharacterMark",C(None)),C(None)),C(None),
+            Call("drawing.character-mark.observe",G(V("mounted"),"/claim"),V("native"),V("encoded_output"))))],
         native_result("E01",namespace,plan,payload=Merge(V("native"),R(native2D=C(True),analyticConstruction=C(True),independentOutputVerification=C("pending"))),
             construction=R(native=V("native"),trials=V("trials"),selected=V("chosen"),styleInvocation=V("styled"),authorityInvocations=V("authority"),
-                sourceNativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending")),
+                sourceNativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),protectedFeatures=protected,
+                nativeCharacterAttribution=V("nativeCharacterAttribution"),independentAnatomyAppearanceAcceptance=C("pending")),
             encoded=V("encoded_output"),format_="png",medium="media:image"))
     unresolved=native_result("E01",namespace,plan,payload=R(state=C("unresolved-analytic-drawing"),globalInfeasibilityProved=C(False),
         reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=R(trials=V("trials"),sourceNativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained")))

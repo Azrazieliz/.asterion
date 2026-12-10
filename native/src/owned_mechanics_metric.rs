@@ -35,6 +35,11 @@ fn matrix(value:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         for value in row{b.charge(1,c)?;values.push(real(value)?);}}Ok(values)
 }
 impl Metric{
+    pub(super) fn from_effective_inverse(values:Vec<f64>,b:&mut Budget)->Result<Self>{
+        let n=values.len();
+        b.reserve(bytes(n,8)?)?;
+        Ok(Self{kind:Kind::InverseDiagonal(values),inertial:vec![0.;n],length:n,state_dependent:false})
+    }
     pub fn parse(inputs:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let n=state.coordinates.len();if state.velocity.len()!=n{return Err("E_TYPE: actual kinetic phase-space extent".into());}b.reserve(bytes(n,8)?)?;let mut inertial=vec![0.;n];
         if let Some(source)=super::optional(inputs,"massMatrix"){
@@ -86,6 +91,32 @@ impl Metric{
             Kind::MassDense{values,..}=>{b.reserve(bytes(velocity.len(),8)?)?;let mut result=Vec::new();result.try_reserve_exact(velocity.len())?;for row in values.chunks_exact(self.length){b.charge(self.length as u64,c)?;result.push(dot(row,velocity)?);}Ok(result)},
         }
     }
+    pub(super) fn coordinate_diagonal(&self)->bool{matches!(&self.kind,Kind::InverseDiagonal(_))}
+    pub(super) fn exact_source_inverse_entry(&self,i:usize,j:usize)->Option<f64>{
+        if i>=self.length||j>=self.length{return None;}
+        match &self.kind{
+            Kind::InverseDiagonal(values)=>Some(if i==j{values[i]}else{0.}),
+            Kind::InverseDense{values,..}=>Some(values[i*self.length+j]),
+            Kind::MassDense{..}=>None,
+        }
+    }
+    /// Only exact input inverse entries can establish a structural zero
+    /// here. The inverse of a state-evaluated forward M(q,t) is not inferred
+    /// block-diagonal from rounded values or the sparsity of its factor.
+    pub(super) fn visit_exact_inverse_links(&self,mut visit:impl FnMut(usize,usize,&mut Budget)->Result<()>,
+        b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        match &self.kind{
+            Kind::InverseDiagonal(_)=>Ok(true),
+            Kind::InverseDense{values,..}=>{
+                for i in 0..self.length{for j in 0..i{
+                    b.charge(4,c)?;
+                    if values[i*self.length+j]!=0.{visit(i,j,b)?;}
+                }}
+                Ok(true)
+            },
+            Kind::MassDense{..}=>Ok(false),
+        }
+    }
     pub fn fixed(&self,index:usize)->bool{matches!(&self.kind,Kind::InverseDiagonal(values) if values[index]==0.)}
     /// Local cloth constraints retain local work under a diagonal metric. A
     /// genuinely coupled dense metric uses its actual nonlocal response.
@@ -102,6 +133,106 @@ impl Metric{
     }
 }
 
+pub(super) struct PrescribedCompliance<'a>{pub expression:&'a Value,pub minimum:f64,pub maximum:f64}
+pub(super) fn declared_prescribed_compliance<'a>(constraint:&'a Value,program:&Value,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<PrescribedCompliance<'a>>>{
+    let Some(source)=super::optional(constraint,"prescribedCompliance")else{return Ok(None);};
+    let policy=&program["continuous"]["forceBalance"];
+    if source["schema"]!="asterion.native-prescribed-compliance/1"||source.as_object().is_none_or(|v|v.len()!=4)||
+        constraint["unit"]!="m"||real(&constraint["compliance"])?<=0.||
+        policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||policy["allowPrescribedComplianceTime"]!=true{
+        return Err("E_SCOPE: signed time-prescribed compliance needs a positive dimensional bound and independent force observer".into());
+    }
+    let (minimum,maximum)=(real(&source["minimumMetresPerNewton"])?,real(&source["maximumMetresPerNewton"])?);
+    if minimum<=0.||maximum<minimum{return Err("E_SCOPE: actual time-compliance bounds must remain positive and ordered".into());}
+    fn time_only(value:&Value,depth:usize,remaining:&mut usize,max:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        b.charge(16,c)?;
+        *remaining=remaining.checked_sub(1).ok_or("E_LIMIT: bounded prescribed compliance expression")?;
+        if depth>max{return Err("E_LIMIT: bounded prescribed compliance depth".into());}
+        if matches!(value["op"].as_str(),Some("velocity"|"coordinate")){
+            return Err("E_SCOPE: a prescribed compliance law cannot depend on the body state".into());
+        }
+        if let Some(args)=value["args"].as_array(){for arg in args{time_only(arg,depth+1,remaining,max,b,c)?;}}
+        Ok(())
+    }
+    let mut limit=super::size(&program["maximumExpressionNodes"])?;
+    let expression=&source["expression"];
+    time_only(expression,0,&mut limit,super::size(&program["maximumExpressionDepth"])?,b,c)?;
+    Ok(Some(PrescribedCompliance{expression,minimum,maximum}))
+}
+impl PrescribedCompliance<'_>{
+    pub(super) fn at(&self,time:Option<f64>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+        let time=time.ok_or("E_CLOCK: actual authored time for prescribed compliance")?;
+        let value=expression::scalar(self.expression,expression::State{coordinates:&[],velocity:&[],time:Some(time)},program,b,c)?;
+        if !(self.minimum..=self.maximum).contains(&value){
+            return Err("E_EVIDENCE: actual time-prescribed compliance left its signed dimensional bounds".into());
+        }
+        Ok(value)
+    }
+}
+
+pub(super) const NORMAL_DASHPOT:&str="normalDampingNewtonSecondsPerMetre";
+pub(super) fn declared_dashpot(constraint:&Value,program:&Value)->Result<Option<f64>>{
+    let Some(source)=super::optional(constraint,NORMAL_DASHPOT)else{return Ok(None);};
+    let coefficient=real(source)?;
+    let policy=&program["continuous"]["forceBalance"];
+    if coefficient<0.||constraint["unit"]!="m"||real(&constraint["compliance"])?<=0.||
+        !matches!(constraint["kind"].as_str(),Some("equal"|"nonnegative"))||
+        policy["schema"]!="asterion.native-affine-manifold-force-balance-policy/1"||policy["allowCompliantDashpot"]!=true{
+        return Err("E_SCOPE: signed metric compliant dashpot requires an independent admitted force observer".into());
+    }
+    if super::optional(constraint,"friction").is_some()&&
+        (constraint["kind"]!="nonnegative"||policy["allowCompliantDashpotFrictionCoupling"]!=true){
+        return Err("E_SCOPE: viscous and tangential contact need an explicitly signed shared normal load".into());
+    }
+    Ok(Some(coefficient))
+}
+fn relative_dashpot(constraint:&Value,coefficient:f64,gap:f64,gradient:&expression::SparseGradient,
+    state:expression::State<'_>,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let mut rate=gradient.time;
+    for &(i,direction) in &gradient.coordinates{b.charge(16,c)?;rate+=direction*state.velocity[i];}
+    if !rate.is_finite(){return Err("E_NUMERIC: actual signed material gap speed".into());}
+    let unload=constraint["kind"]=="nonnegative"&&(gap>0.||rate>=0.);
+    let force=if unload{0.}else{-coefficient*rate};
+    if !force.is_finite(){return Err("E_NUMERIC: actual compliant viscous normal load".into());}
+    Ok(force)
+}
+
+pub(super) fn normal_friction_multiplier(constraint:&Value,elastic:f64,state:expression::State<'_>,dt:f64,
+    program:&Value,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let Some(coefficient)=declared_dashpot(constraint,program)?else{return Ok(elastic);};
+    if coefficient==0.{return Ok(elastic);}
+    let load=b.with_live_scope(|b|{
+        let expr=&constraint["expression"];
+        no_velocity(expr,0,super::size(&program["maximumExpressionDepth"])?,b,c)?;
+        let (gap,gradient)=expression::sparse(expr,state,program,b,c)?;
+        relative_dashpot(constraint,coefficient,gap,&gradient,state,b,c)
+    })?;
+    let multiplier=elastic+load*(dt*dt);
+    if !multiplier.is_finite()||multiplier<0.{return Err("E_NUMERIC: actual combined elastic and viscous XPBD cone normal load".into());}
+    Ok(multiplier)
+}
+
+fn add_contact_damping(inputs:&Value,state:expression::State<'_>,program:&Value,output:&mut[f64],
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for constraint in inputs["constraints"].as_array().into_iter().flatten(){
+        let Some(coefficient)=declared_dashpot(constraint,program)? else{continue;};
+        let expression=&constraint["expression"];let depth=super::size(&program["maximumExpressionDepth"])?;
+        no_velocity(expression,0,depth,b,c)?;
+        b.with_live_scope(|b|{
+            let (gap,gradient)=expression::sparse(expression,state,program,b,c)?;
+            let load=relative_dashpot(constraint,coefficient,gap,&gradient,state,b,c)?;
+            if load!=0.{
+                for &(i,direction) in &gradient.coordinates{
+                    b.charge(16,c)?;output[i]+=load*direction;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) fn forces(inputs:&Value,state:expression::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
     let n=state.coordinates.len();b.charge(n as u64,c)?;let mut result=if let Some(source)=inputs.get("forces"){vector(source,n,b)?}else{
         if super::optional(inputs,"forceExpressions").is_none()&&super::optional(inputs,"potentialExpression").is_none(){return Err("E_TYPE: actual native force authority is absent".into());}b.reserve(bytes(n,8)?)?;vec![0.;n]};
@@ -111,5 +242,28 @@ pub(super) fn forces(inputs:&Value,state:expression::State<'_>,program:&Value,b:
         if !gradient.velocity.is_empty(){return Err("E_TYPE: velocity-dependent potential requires an explicit generalized force law".into());}
         for(index,value)in &gradient.coordinates{b.charge(1,c)?;result[*index]-=value;}let held=gradient.bytes()?;drop(gradient);b.release(held);
     }
+    add_contact_damping(inputs,state,program,&mut result,b,c)?;
     if result.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: same-state coupled force sum overflow".into());}Ok(result)
+}
+
+#[cfg(test)]
+mod future_combined_cone_source{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn viscous_load_uses_physical_units_in_the_actual_coulomb_cone(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<24);
+        let mut policy=json!({"maximumExpressionDepth":8,"maximumExpressionNodes":32,"continuous":{"forceBalance":{
+            "schema":"asterion.native-affine-manifold-force-balance-policy/1","allowCompliantDashpot":true,
+            "allowCompliantDashpotFrictionCoupling":true}}});
+        let constraint=json!({"kind":"nonnegative","unit":"m","compliance":1.,"normalDampingNewtonSecondsPerMetre":2.,
+            "expression":{"op":"coordinate","index":0},"friction":{"coefficient":0.5}});
+        let observed=|q,v,policy:&Value,b:&mut Budget|normal_friction_multiplier(&constraint,0.5,
+            expression::State{coordinates:&[q],velocity:&[v],time:Some(0.)},0.25,policy,b,&c);
+        assert_eq!(observed(-1.,-1.,&policy,&mut b).unwrap(),0.625);
+        assert_eq!(observed(-1.,1.,&policy,&mut b).unwrap(),0.5);
+        assert_eq!(observed(1.,-1.,&policy,&mut b).unwrap(),0.5);
+        policy["continuous"]["forceBalance"]["allowCompliantDashpotFrictionCoupling"]=json!(false);
+        assert!(observed(-1.,-1.,&policy,&mut b).is_err());
+    }
 }

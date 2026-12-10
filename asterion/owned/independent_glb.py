@@ -117,7 +117,8 @@ class IndependentGLB:
             required = set(document.get("extensionsRequired", []))
             # Unsupported required extensions cannot be silently decoded as a
             # different geometry/material model. Optional metadata is retained.
-            require(required <= {"KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength"},
+            require(required <= {"KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength",
+                                 "KHR_animation_pointer", "KHR_lights_punctual"},
                     "This independent reader cannot certify an unsupported required glTF extension")
         except BaseException:
             self.close()
@@ -202,19 +203,90 @@ class IndependentGLB:
         self.cache[index] = values
         return values
 
-    def _channels(self, animation, time):
+    def _standard_pointer(self, target):
+        """Resolve only actual standard properties produced by Asterion's GLB interchange."""
+        ext="KHR_animation_pointer"
+        envelope=target.get("extensions",{}).get(ext)
+        require(ext in self.document.get("extensionsUsed",[]) and set(target)=={"path","extensions"} and
+            isinstance(envelope,dict) and set(envelope)=={"pointer"} and set(target["extensions"])=={ext},
+            "Actual animation pointer must be a node-free declared extension channel")
+        pointer=envelope["pointer"]
+        require(isinstance(pointer,str) and len(pointer)<=256 and pointer.startswith("/") and "~" not in pointer,
+            "Actual supported animation pointer must be a bounded canonical path")
+        fields=pointer[1:].split("/")
+        suffix=None
+        if len(fields)>=3 and fields[0]=="materials":
+            index_at=1
+            suffix="/".join(fields[2:])
+            profiles={
+                "pbrMetallicRoughness/metallicFactor":(1,(1.,),0.,1.),
+                "pbrMetallicRoughness/roughnessFactor":(1,(1.,),0.,1.),
+                "pbrMetallicRoughness/baseColorFactor":(4,(1.,)*4,0.,1.),
+                "pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform/offset":(2,(0.,0.),None,None),
+                "extensions/KHR_materials_ior/ior":(1,(1.5,),1.,None),
+                "extensions/KHR_materials_specular/specularFactor":(1,(1.,),0.,1.),
+                "extensions/KHR_materials_specular/specularColorFactor":(3,(1.,)*3,0.,1.),
+                "extensions/KHR_materials_clearcoat/clearcoatFactor":(1,(0.,),0.,1.),
+                "extensions/KHR_materials_clearcoat/clearcoatRoughnessFactor":(1,(0.,),0.,1.),
+                "alphaCutoff":(1,(0.5,),0.,None),"emissiveFactor":(3,(0.,)*3,0.,1.),
+                "normalTexture/scale":(1,(1.,),None,None),"occlusionTexture/strength":(1,(1.,),0.,1.)}
+            profile=profiles.get(suffix)
+        elif len(fields)==5 and fields[:3]==["extensions","KHR_lights_punctual","lights"] and fields[4]=="color":
+            index_at=3
+            profile=(3,(1.,)*3,0.,1.)
+        elif len(fields)==4 and fields[0]=="cameras" and fields[2:]==["perspective","yfov"]:
+            index_at=1
+            profile=(1,None,0.,math.pi)
+        else:
+            profile=None
+        require(profile is not None,"Unknown conventional animated property cannot be treated as pose-equivalent")
+        width,default,lo,hi=profile
+        raw=fields[index_at]
+        require(raw.isascii() and raw.isdecimal() and len(raw)<=9 and str(int(raw))==raw,
+            "Actual animation property has noncanonical target index")
+        cursor=self.document
+        for i,field in enumerate(fields):
+            self.budget.charge(work=1)
+            if i==index_at:
+                index=int(raw)
+                require(isinstance(cursor,list) and index<len(cursor),"Actual animated property has no such target")
+                cursor=cursor[index]
+            else:
+                require(isinstance(cursor,dict),"Actual animated property lost its standard parent")
+                if i!=len(fields)-1:
+                    require(field in cursor,"Actual animated property lost its standard parent")
+                    cursor=cursor[field]
+                else:
+                    initial=cursor.get(field,default)
+                    if type(initial) in (int,float):initial=(initial,)
+                    require(isinstance(initial,(tuple,list)) and len(initial)==width and all(type(x) in (int,float) and math.isfinite(x) for x in initial),
+                        "Actual standard property has invalid initial arity")
+        return pointer,width,lo,hi
+
+    def _animation_channels(self, animation, time):
         animations = self.document.get("animations", [])
         if animation is None:
-            return {}
+            return {},{}
         require(type(animation) is int and 0 <= animation < len(animations) and math.isfinite(time), "Independent animation selection/time")
         clip = animations[animation]
-        result = {}
+        result,properties = {},{}
         for channel in clip["channels"]:
             self.budget.charge(work=1)
-            target, sampler = channel["target"], clip["samplers"][channel["sampler"]]
-            node, path = target["node"], target["path"]
-            require(type(node) is int and 0 <= node < len(self.document.get("nodes", [])) and path in ("translation", "rotation", "scale", "weights"), "Actual animated target")
-            require(path not in result.get(node, {}), "Animation has competing channels for one target")
+            index=channel.get("sampler")
+            require(type(index) is int and 0<=index<len(clip["samplers"]),"Animation channel has no actual sampler")
+            target, sampler = channel["target"], clip["samplers"][index]
+            node, path = target.get("node"), target["path"]
+            if path=="pointer":
+                pointer,width,lo,hi=self._standard_pointer(target)
+                require(pointer not in properties,"Animation has competing channels for one standard property")
+                accessors=self.document["accessors"]
+                for accessor,kind in ((sampler["input"],"SCALAR"),(sampler["output"],"SCALAR" if width==1 else f"VEC{width}")):
+                    require(type(accessor) is int and 0<=accessor<len(accessors) and
+                        accessors[accessor]["componentType"]==5126 and accessors[accessor]["type"]==kind and
+                        not accessors[accessor].get("normalized"),"Actual standard property keys must use ordinary FLOAT arity")
+            else:
+                require(type(node) is int and 0 <= node < len(self.document.get("nodes", [])) and path in ("translation", "rotation", "scale", "weights"), "Actual animated target")
+                require(path not in result.get(node, {}), "Animation has competing channels for one target")
             times = self.accessor(sampler["input"])
             require(times and all(len(row) == 1 and row[0] >= 0 for row in times) and all(a[0] < b[0] for a, b in zip(times, times[1:])), "Actual animation clock must be finite and strictly increasing")
             output = self.accessor(sampler["output"])
@@ -227,7 +299,8 @@ class IndependentGLB:
                 require(width > 0 and len(output) == len(times) * factor * width and all(len(row) == 1 for row in output), "Morph animation actual scalar extent")
                 output = [tuple(row[0] for row in output[start:start + width]) for start in range(0, len(output), width)]
             else:
-                width = 4 if path == "rotation" else 3
+                if path!="pointer":
+                    width = 4 if path == "rotation" else 3
                 require(len(output) == len(times) * factor and all(len(row) == width for row in output), "Animation actual vector extent")
             left = max(0, next((i - 1 for i, row in enumerate(times) if row[0] > time), len(times) - 1))
             right = min(left + 1, len(times) - 1)
@@ -252,8 +325,21 @@ class IndependentGLB:
                     value = tuple((math.sin((1-alpha)*angle)*x + math.sin(alpha*angle)*y) / math.sin(angle) for x, y in zip(a, b))
             else:
                 value = tuple((1-alpha)*x + alpha*y for x, y in zip(output[left], output[right]))
-            result.setdefault(node, {})[path] = normalized_quaternion(value) if path == "rotation" else value
-        return result
+            if path=="pointer":
+                require(all(math.isfinite(v) and (lo is None or v>=lo) and (hi is None or v<=hi) for v in value)
+                    and (not pointer.endswith("/yfov") or 0.<value[0]<math.pi),"Actual sampled standard property is outside its bounded physical domain")
+                self._retain(len(pointer)*4+width*48+512)
+                properties[pointer]=list(value)
+            else:
+                result.setdefault(node, {})[path] = normalized_quaternion(value) if path == "rotation" else value
+        return result,properties
+
+    def _channels(self, animation, time):
+        return self._animation_channels(animation,time)[0]
+
+    def animated_properties(self, *, animation, time):
+        """Independently sample actual decoded standard float channels, not a producer receipt."""
+        return self._animation_channels(animation,time)[1]
 
     def materials(self, *, maximum_texture_pixels):
         """Inspect actual PBR channels and independently decode embedded images.
@@ -343,14 +429,21 @@ class IndependentGLB:
         self.budget.charge(output=len(canonical(result)))
         return result
 
-    def pose(self, *, animation=None, time=0.0, overrides=None, weight_tolerance=1e-4, scene=None):
+    def pose(self, *, animation=None, time=0.0, overrides=None, weight_tolerance=1e-4, scene=None,
+             include_geometry=False, uv_geometry_sets=()):
         """Return observations of actual posed geometry under a novel edit.
 
         ``overrides`` is the independent task's explicit local TRS/weight edit,
         not a producer-suggested pose. The editable source graph is preserved.
         """
+        require(type(include_geometry) is bool, "Actual decoded geometry retention must be explicitly granted")
+        require(isinstance(uv_geometry_sets, (list, tuple)) and len(uv_geometry_sets) <= 8
+                and all(isinstance(value, str) and value in {f"TEXCOORD_{i}" for i in range(8)} for value in uv_geometry_sets)
+                and len(set(uv_geometry_sets)) == len(uv_geometry_sets) and (include_geometry or not uv_geometry_sets),
+                "Actual per-vertex UV retention requires explicit geometry and bounded unique chart sets")
+        selected_uv = set(uv_geometry_sets)
         require(math.isfinite(weight_tolerance) and weight_tolerance >= 0, "Explicit finite skin weight tolerance is required")
-        channels = self._channels(animation, time)
+        channels,properties = self._animation_channels(animation,time)
         nodes = self.document.get("nodes", [])
         scenes = self.document.get("scenes", [])
         scene = self.document.get("scene", 0) if scene is None else scene
@@ -422,6 +515,9 @@ class IndependentGLB:
                     require(all(suffix.isdecimal() for suffix in suffixes) and {int(suffix) for suffix in suffixes} == set(range(len(suffixes))), "Actual skin support sets must be consecutive")
                     influence_sets = [(self.accessor(attributes[f"JOINTS_{n}"]), self.accessor(attributes[f"WEIGHTS_{n}"])) for n in range(len(suffixes))]
                 lower, upper, observed = [math.inf]*3, [-math.inf]*3, sha256()
+                if include_geometry:
+                    self._retain(len(positions)*192 + len(indices)*48 + 1024)
+                actual_positions = [] if include_geometry else None
                 for vertex, position in enumerate(positions):
                     self.budget.charge(work=256 + len(weights)*12 + len(influence_sets)*256)
                     position = tuple(position[axis] + sum(weight*delta[vertex][axis] for weight, delta in zip(weights, deltas) if delta is not None) for axis in range(3))
@@ -440,6 +536,8 @@ class IndependentGLB:
                         position = tuple(sum(value*p[axis] for value, p in zip(values, transformed))/total for axis in range(3))
                     require(all(math.isfinite(value) for value in position), "Actual posed geometry overflowed")
                     observed.update(struct.pack("<ddd", *position))
+                    if include_geometry:
+                        actual_positions.append(list(position))
                     lower = [min(a, b) for a, b in zip(lower, position)]
                     upper = [max(a, b) for a, b in zip(upper, position)]
                 topology = sha256()
@@ -448,9 +546,47 @@ class IndependentGLB:
                 summaries.append({"node": index, "primitive": primitive_index, "vertices": len(positions), "triangles": triangles,
                     "posedPositionSha256": observed.hexdigest(), "topologySha256": topology.hexdigest(), "bounds": [lower, upper] if positions else None,
                     "attributes": sorted(attributes), "morphTargets": len(targets), "skinJoints": len(joint_matrices), "skinInfluenceSets": len(influence_sets), "material": primitive.get("material")})
+                if include_geometry:
+                    summaries[-1]["mode"] = mode
+                    summaries[-1]["actualPositions"] = actual_positions
+                    summaries[-1]["actualIndices"] = [row[0] for row in indices]
+                    # Read actual two-dimensional accessor values and retain
+                    # compact, pose-independent chart evidence, not accessor names.
+                    texcoords = {}
+                    chart_geometry = {}
+                    for attribute, accessor in attributes.items():
+                        if not attribute.startswith("TEXCOORD_"):
+                            continue
+                        mapping = self.accessor(accessor)
+                        require(len(mapping) == len(positions) and all(len(uv) == 2 for uv in mapping),
+                                "Actual texture coordinate incidence or dimensionality differs from posed vertices")
+                        if attribute in selected_uv:
+                            self._retain(512 + len(mapping) * 160)
+                            self.budget.charge(work=len(mapping) * 8 + 1)
+                            chart_geometry[attribute] = [list(uv) for uv in mapping]
+                        uv_digest = sha256()
+                        for uv in mapping:
+                            self.budget.charge(work=16)
+                            uv_digest.update(struct.pack("<dd", *uv))
+                        collapsed = 0
+                        if mode == 4:
+                            for offset in range(0, len(indices), 3):
+                                self.budget.charge(work=24)
+                                a,b,c = (mapping[indices[offset+k][0]] for k in range(3))
+                                area = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+                                require(math.isfinite(area), "Actual texture chart area is nonfinite")
+                                collapsed += area == 0
+                        self._retain(512 + len(attribute)*4)
+                        texcoords[attribute] = {"wireSha256":uv_digest.hexdigest(),
+                            "actualTriangles":triangles if mode == 4 else None, "collapsedTriangles":collapsed if mode == 4 else None}
+                    summaries[-1]["actualTextureCoordinates"] = texcoords
+                    if selected_uv:
+                        summaries[-1]["actualUvGeometry"] = chart_geometry
         result = {"source": "actual independent GLB accessor, animation, morph and skin re-import", "animation": animation, "time": time, "scene": scene,
                 "vertices": total_vertices, "triangles": total_triangles, "primitives": summaries, "materialCount": len(self.document.get("materials", [])),
                 "materialSha256": sha256(canonical(self.document.get("materials", []))).hexdigest(),
                 "animations": len(self.document.get("animations", [])), "nodes": len(nodes), "independentEditApplied": bool(overrides)}
+        if properties:
+            result["animatedStandardProperties"]=properties
         self.budget.charge(output=len(canonical(result)))
         return result

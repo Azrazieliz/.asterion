@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/media.rs"]mod media;
+pub(crate) use media::color as illustration_paint_color;
 #[path="neutral_view/knowledge.rs"]mod knowledge;
 #[path="neutral_view/identification.rs"]mod identification;
 #[path="neutral_view/recognition_pages.rs"]mod recognition_pages;
@@ -46,6 +47,16 @@ pub fn rasterize_illustration_bounded(native:&Value,extent:Option<[u32;2]>,resol
 pub(crate) fn rasterize_illustration_observed(native:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,
     maximum_memory:u64,maximum_work:u64,work:&mut u64)->Result<(image::RgbaImage,u64)>{
     media::rasterize_illustration_observed(native,extent,resolve,cancel,maximum_memory,maximum_work,work)
+}
+
+pub(crate) fn rasterize_illustration_vectors_only(native:&Value,cancel:&AtomicBool,
+    maximum_memory:u64,maximum_work:u64,work:&mut u64)->Result<(image::RgbaImage,u64)>{
+    media::rasterize_illustration_mode(native,None,&|_,_,_|Err("E_PERMISSION: isolated element vectors cannot read resources".into()),
+        cancel,maximum_memory,maximum_work,work,true)
+}
+pub(crate) fn registered_plate_bitmap(value:&Value,maximum:u64,work:&mut u64,maximum_work:u64,cancel:&AtomicBool)
+    ->Result<(Vec<u8>,[u32;2])>{
+    media::registered_bitmap(value,maximum,work,maximum_work,cancel)
 }
 
 #[path="neutral_view/editorial.rs"] pub(crate) mod editorial;
@@ -198,6 +209,10 @@ fn view(s:&NativeSession,q:&Value)->Result<NativeView>{
     for key in ["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{
         if let Some(value)=q.get(key){state[key]=value.clone();}
     }
+    if let Some(node)=q.get("authoredCameraNode"){state["authoredCameraNode"]=node.clone();}
+    else if q["object"].is_string()&&q["object"]!=state["authoredCameraObject"]{
+        state["authoredCameraNode"]=Value::Null;
+    }
     if q.get("animation").is_none()&&q["object"].is_string()&&q["object"]!=s.view_state["media"]{state["animation"]=Value::Null;state["time"]=json!(0);}
     if q.get("time").is_none()&&state["animation"].is_u64(){state["time"]=json!(s.view_state["animationStart"].as_f64().unwrap_or(0.)+s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50)) as f64/1000.);}
     if q.get("feature").is_none()&&state["feature"].is_null(){state["feature"]=s.view_state["selected"]["feature"].clone();}
@@ -311,6 +326,9 @@ fn blit(f:&mut Frame,rgba:&[u8],w:u32,h:u32,r:[f32;4],clip:[f32;4],c:&AtomicBool
     }}Ok(())
 }
 fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    draw_image_linked(s,snapshot,card,f,r,expanded,grant,held,c,None)
+}
+fn draw_image_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool,paired_asset:Option<&str>)->Result<()>{
     let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: image viewport retention")?;let _cap=grant.cap(available(s,live)?)?;
     let time_ms=s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50));
     let animated=matches!(card["medium"].as_str(),Some("animation"|"animation-study"))||card["native"]["frames"].is_array()||s.view_state["media"]==card["id"];
@@ -329,6 +347,7 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     let state=if expanded{&s.view_state}else{&Value::Null};let image_bounds=image_rect(&image,r,state);
     ui.blit(f,image.as_raw(),image.width(),image.height(),image_bounds,r)?;
     let mut q=action(snapshot,"imagePick");q["object"]=card["id"].clone();q["imageRect"]=json!(image_bounds);q["imageExtent"]=json!([image.width(),image.height()]);
+    if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
     if let Some(path)=card["nativePath"].as_str(){q["nativePath"]=json!(path);q["studyProjection"]=card["studyProjection"].clone();}
     q["pan"]=json!(expanded);q["imagePanX"]=state["imagePanX"].as_f64().unwrap_or(0.).into();q["imagePanY"]=state["imagePanY"].as_f64().unwrap_or(0.).into();
     ui.interaction(f,r,q,Some(("image",card["title"].as_str().unwrap_or("Native illustration"))))?;
@@ -348,40 +367,201 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
                     let point=[f64::from(image_bounds[0])+x*f64::from(image_bounds[2])/if normalized{1.}else{f64::from(image.width())},f64::from(image_bounds[1])+y*f64::from(image_bounds[3])/if normalized{1.}else{f64::from(image.height())}];
                     if point.iter().any(|value|!value.is_finite()||value.abs()>f64::from(f32::MAX)){return Err("E_NUMERIC: native image correspondence transform".into());}mapped.push(point.map(|v|v as f32));}
                 if let Some(first)=mapped.first().copied(){mapped.push(first);}f.path(&mapped,ACCENT,false);
+            }else if locator["kind"]=="point"{
+                let [x,y]=real_array::<2>(&locator["point"])?;
+                let [sx,sy]=if locator["coordinateSpace"]=="normalized"{[1.,1.]}else{[f64::from(image.width()),f64::from(image.height())]};
+                let x=image_bounds[0]+(x/sx)as f32*image_bounds[2];let y=image_bounds[1]+(y/sy)as f32*image_bounds[3];
+                if [x,y].into_iter().all(f32::is_finite)&&x>=r[0]&&x<r[0]+r[2]&&y>=r[1]&&y<r[1]+r[3]{
+                    grant.charge(64)?;
+                    f.path(&[[x-5.,y],[x+5.,y]],ACCENT,false);
+                    f.path(&[[x,y-5.],[x,y+5.]],ACCENT,false);
+                }
             }
         }
     }Ok(())
 }
 fn draw_mesh(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    draw_mesh_linked(s,snapshot,card,f,r,grant,held,c,None)
+}
+fn draw_mesh_linked(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool,paired_asset:Option<&str>)->Result<()>{
     let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: mesh viewport retention")?;
     let id=card["id"].as_str().ok_or("E_TYPE: mesh object")?;let (key,asset,budget)=asset(s,snapshot,id,grant,live,c)?;let view=view(s,&json!({"object":id}))?;
     let w=r[2].floor().max(1.) as u32;let h=r[3].floor().max(1.) as u32;
     let rendered=mesh_frame(s,grant,live,&key,&asset,w,h,&view,budget,c)?;
     let ui=Ui{session:s,grant,held,cancel:c};ui.blit(f,rendered.rgba(),w,h,[r[0],r[1],w as f32,h as f32],r)?;
-    let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["orbit"]=json!(true);
-    ui.interaction(f,r,q,Some(("image","Interactive native mesh")))
+    let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["view"]["object"]=json!(id);q["orbit"]=json!(q["view"]["authoredCameraNode"].is_null());
+    if let Some(id)=paired_asset{q["pairedAsset"]=json!(id);}
+    let mut label="Interactive native mesh".to_owned();
+    if q["view"]["mode"]=="material"{
+        let _detail_memory=ui.scopes(f,8192)?;
+        let selected=&s.view_state["selected"];
+        let same_revision=selected["namespace"]==snapshot["namespace"]&&selected["revision"]==snapshot["revision"];
+        let same_object=selected["object"]==id||paired_asset.is_some_and(|pair|selected["object"]==pair&&selected["meshObject"]==id);
+        let mut detail=Value::Null;
+        if same_revision&&same_object{
+            let indices=["node","primitive","triangle"].map(|field|selected[field].as_u64().and_then(|v|usize::try_from(v).ok()));
+            if let [Some(node),Some(primitive),Some(triangle)]=indices{
+                grant.charge(asset.describe()["components"].as_array().map_or(0,Vec::len) as u64*24+192)?;
+                detail=rendered.material_at(node,primitive,triangle)?;
+            }
+        }
+        let title=match detail["activeLaw"].as_str(){
+            Some("ordinary-metallic-roughness")=>"Surface material",Some("native-lambertian")=>"Diffuse reflector",
+            Some("native-absorbing-volume")=>"Absorbing volume",Some("native-ideal-mirror")=>"Mirror",
+            Some("native-rough-conductor")=>"Rough metal",Some("unlit")=>"Unlit color",_=>"Tap a surface to inspect its material",
+        };
+        let factors=match(detail["roughness"].as_f64(),detail["dielectricIor"].as_f64(),detail["metalness"].as_f64()){
+            (Some(roughness),Some(ior),Some(metal))=>format!("Roughness {roughness:.2}  ·  Index {ior:.2}  ·  Metal {metal:.2}"),
+            (Some(roughness),_,_)=>format!("Roughness {roughness:.2}"),
+            _=>String::new(),
+        };
+        let mapping=if let (Some(width),Some(height),Some(set))=(detail["baseTexture"]["width"].as_u64(),
+            detail["baseTexture"]["height"].as_u64(),detail["baseTexture"]["uvSet"].as_u64()){
+            format!("Base texture {width} × {height}, UV set {set}")
+        }else{String::new()};
+        label=format!("{title}. {factors}. {mapping}. Inspection without scene lighting.");
+        if r[2]>=150.&&r[3]>=82.{
+            let bottom=r[1]+r[3];let three_lines=!mapping.is_empty();let h=if three_lines{65.}else if factors.is_empty(){31.}else{48.};
+            ui.fill(f,[r[0],bottom-h,r[2],h],[24,35,41])?;
+            ui.text(f,r[0]+8.,bottom-h+18.,13.,title,INK,r[2]-16.,Face::Sans)?;
+            if !factors.is_empty(){ui.text(f,r[0]+8.,bottom-h+35.,12.,&factors,ACCENT,r[2]-16.,Face::Sans)?;}
+            if three_lines{ui.text(f,r[0]+8.,bottom-h+52.,12.,&mapping,INK,r[2]-16.,Face::Sans)?;}
+        }
+    }
+    ui.interaction(f,r,q,Some(("image",&label)))
 }
-fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)->Result<f32>{
-    let mut y=r[1];let value=body(&card["palette"]);let swatches=value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array());
-    if let Some(swatches)=swatches{let width=(r[2]/swatches.len().clamp(1,8) as f32).min(160.);let mut x=r[0];
-        for (i,swatch) in swatches.iter().enumerate(){ui.grant.charge(1)?;if i>0&&x+width>r[0]+r[2]+1.{x=r[0];y+=45.;}
+fn swatch_rows(card:&Value)->Option<&Vec<Value>>{
+    let value=body(&card["palette"]);
+    value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array())
+}
+fn swatches_per_page(width:f32)->usize{((width/46.).floor() as usize).clamp(1,8)}
+fn legend_rows(card:&Value)->(&str,Option<&Vec<Value>>){
+    let value=body(&card["legend"]);
+    (value.as_str().or_else(||value["text"].as_str()).unwrap_or(""),
+        value.as_array().or_else(||value["entries"].as_array()))
+}
+fn palette_panel_height(card:&Value,width:f32)->f32{
+    let (legend,entries)=legend_rows(card);
+    let complex=legend.len() as f32>width/8. || entries.is_some_and(|rows|rows.len()>1||
+        rows.first().and_then(content_text).is_some_and(|text|text.len()as f32>width/8.));
+    84.+if swatch_rows(card).is_some_and(|rows|rows.len()>swatches_per_page(width)){30.}else{0.}
+       +if complex{32.}else{0.}
+}
+fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>,paired_asset:Option<&str>)->Result<f32>{
+    let mut y=r[1];
+    if let Some(swatches)=swatch_rows(card){
+        let page_size=swatches_per_page(r[2]);
+        let pages=swatches.len().div_ceil(page_size).max(1);
+        let id=paired_asset.or_else(||card["id"].as_str()).ok_or("E_TYPE: card identity")?;
+        let active=selected(ui.session)==Some(id);
+        let page=if active{ui.session.view_state["palettePage"].as_u64().unwrap_or(0).min(pages as u64-1) as usize}else{0};
+        let start=page*page_size;let end=(start+page_size).min(swatches.len());
+        let shown=&swatches[start..end];
+        let width=(r[2]/shown.len().max(1) as f32).min(160.);let mut x=r[0];
+        let mut registered=std::collections::BTreeMap::<&str,&str>::new();
+        let related=snapshot["data"]["character"]["correspondences"].as_array();
+        let records=related.into_iter().flatten();
+        let mut matched=0u64;
+        for edge in records.clone(){
+            ui.grant.charge(1)?;
+            if edge["representation"]==card["id"]&&edge["scope"]=="independent-equipment-original-registration"&&
+                edge["locator"]["swatch"].is_string(){matched=matched.checked_add(1).ok_or("E_LIMIT: plate swatch association count")?;}
+        }
+        let _palette_links=ui.grant.hold(matched.checked_mul(160).and_then(|n|n.checked_add(128))
+            .ok_or("E_LIMIT: registered plate swatch view workspace")?)?;
+        if matched!=0{for edge in records{
+            ui.grant.charge(1)?;
+            if edge["representation"]==card["id"]&&edge["scope"]=="independent-equipment-original-registration"{
+                if let Some(swatch)=edge["locator"]["swatch"].as_str(){
+                    let feature=edge["feature"].as_str().ok_or("E_TYPE: registered plate swatch association")?;
+                    if registered.insert(swatch,feature).is_some(){
+                        return Err("E_AMBIGUOUS: registered plate swatch selects several equipment features".into());
+                    }
+                }
+            }
+        }}
+        for swatch in shown{ui.grant.charge(1)?;
             let rgb=if let Some(v)=swatch["rgb"].as_array(){if v.len()<3{return Err("E_TYPE: palette color".into());}std::array::from_fn(|k|v[k].as_u64().unwrap_or(256).min(256) as u16)}else{
                 let hex=swatch["hex"].as_str().or_else(||swatch["color"].as_str()).ok_or("E_TYPE: palette color")?.trim_start_matches('#');
                 if hex.len()!=6{return Err("E_TYPE: palette color".into());}let mut rgb=[0u16;3];for(k,pair)in hex.as_bytes().chunks_exact(2).enumerate(){rgb[k]=u16::from_str_radix(std::str::from_utf8(pair)?,16)?;}rgb};
             if rgb.iter().any(|v|*v>255){return Err("E_TYPE: palette channel".into());}ui.fill(f,[x,y,width-8.,16.],rgb.map(|v|v as u8))?;
             let title=label(swatch);ui.text(f,x,y+34.,12.,title,MUTED,width-8.,Face::Sans)?;
-            if let Some(feature)=swatch["feature"].as_str().or_else(||swatch["target"].as_str()){
-                let mut q=select_action(snapshot,card["id"].as_str().ok_or("E_TYPE: card identity")?);q["feature"]=json!(feature);
+            let observed_feature=swatch["id"].as_str().and_then(|id|registered.get(id).copied());
+            if let Some(feature)=swatch["feature"].as_str().or_else(||swatch["target"].as_str()).or(observed_feature){
+                let id=paired_asset.or_else(||card["id"].as_str()).ok_or("E_TYPE: card identity")?;
+                let mut q=select_action(snapshot,id);q["feature"]=json!(feature);q["pane"]=json!("representation");
+                // A related swatch selects the same feature in both genuine
+                // representations. Keep the paired card open during review.
                 ui.interaction(f,[x,y,width-8.,40.],q,Some(("button",title)))?;
             }x+=width;
-        }y+=45.;
+        }
+        if !shown.is_empty(){y+=45.;}
+        if pages>1 && y+26.<=r[1]+r[3]{
+            let button_width=(r[2]-6.)/2.;
+            for (prev,label) in [(true,"Previous colours"),(false,"Next colours")]{
+                if (prev&&page==0)||(!prev&&page+1==pages){continue;}
+                let mut request=if active{action(snapshot,"viewPalette")}else{
+                    let mut request=select_action(snapshot,id);request["pane"]=json!("representation");request
+                };
+                if active{request["object"]=json!(id);request["page"]=json!(if prev{page-1}else{page+1});}
+                let x=if prev{r[0]}else{r[0]+button_width+6.};
+                ui.button(f,[x,y,button_width,24.],label,request,false)?;
+            }
+            y+=28.;
+        }
     }
-    let legend=body(&card["legend"]);
-    if let Some(value)=legend.as_str().or_else(||legend["text"].as_str()){y+=ui.paragraph(f,[r[0],y,r[2],r[3]-(y-r[1])],value,12.,MUTED)?;}
-    else if let Some(entries)=legend.as_array().or_else(||legend["entries"].as_array()){
-        for entry in entries.iter().take(64){let value=entry["text"].as_str().or_else(||entry["description"].as_str()).unwrap_or_else(||label(entry));
-            if y+16.>r[1]+r[3]{break;}y+=ui.paragraph(f,[r[0],y,r[2],48.],value,12.,MUTED)?;}
-    }Ok(y-r[1])
+    let (legend,entries)=legend_rows(card);
+    if !legend.is_empty()||entries.is_some_and(|v|!v.is_empty()){
+        let id=paired_asset.or_else(||card["id"].as_str()).ok_or("E_TYPE: legend owner identity")?;
+        let active=selected(ui.session)==Some(id);
+        let room=(r[1]+r[3]-y).max(0.);
+        let simple=room<48.;
+        let text_room=if simple{room}else{room-25.};
+        let line_height=17.76f32;
+        let per_page=if text_room>=12.{((text_room-12.)/line_height).floor()as usize+1}else{0};
+        if per_page>0{
+            let _lined=ui.scopes(f,2<<20)?;
+            let raw_page=if active{ui.session.view_state["legendPage"].as_u64().unwrap_or(0)as usize}else{0};
+            let mut line_count=0usize;
+            let mut draw=|page:usize,count:&mut usize|->Result<()>{
+                let base=page.checked_mul(per_page).ok_or("E_LIMIT: actual legend page")?;
+                let end=base.checked_add(per_page).ok_or("E_LIMIT: actual legend line bound")?;
+                let mut piece=|value:&str|->Result<()>{
+                    typography::visit_native_lines(value,12.,r[2],Face::Sans,ui.cancel,&|work|ui.grant.charge(work),&mut|line|{
+                        if (base..end).contains(count){
+                            ui.text(f,r[0],y+12.+((*count-base) as f32)*line_height,12.,line,MUTED,r[2],Face::Sans)?;
+                        }
+                        *count=count.checked_add(1).ok_or("E_LIMIT: original legend line count")?;Ok(())
+                    })?;Ok(())
+                };
+                if !legend.is_empty(){piece(legend)?;}
+                else if let Some(entries)=entries{for entry in entries{
+                    ui.grant.charge(1)?;
+                    piece(content_text(entry).unwrap_or_else(||label(entry)))?;
+                }}
+                Ok(())
+            };
+            draw(raw_page,&mut line_count)?;
+            let pages=line_count.div_ceil(per_page).max(1);
+            let page=raw_page.min(pages-1);
+            if page!=raw_page{let mut measured=0;draw(page,&mut measured)?;}
+            drop(draw);
+            if !simple&&pages>1{
+                let width=(r[2]-6.)/2.;let top=r[1]+r[3]-24.;
+                for (prev,label) in [(true,"Previous legend"),(false,"Next legend")]{
+                    if (prev&&page==0)||(!prev&&page+1==pages){continue;}
+                    let mut request=if active{action(snapshot,"viewPalette")}else{
+                        let mut request=select_action(snapshot,id);request["pane"]=json!("representation");request
+                    };
+                    if active{request["object"]=json!(id);request["legendPage"]=json!(if prev{page-1}else{page+1});}
+                    let x=if prev{r[0]}else{r[0]+width+6.};
+                    ui.button(f,[x,top,width,22.],label,request,false)?;
+                }
+            }
+            y+=room;
+        }
+    }
+    Ok(y-r[1])
 }
 fn content_text(value:&Value)->Option<&str>{value.as_str().or_else(||value["text"].as_str()).or_else(||value["description"].as_str()).or_else(||value["summary"].as_str())}
 fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],ui:&Ui<'_,'_,'_>)->Result<()>{
@@ -474,14 +654,18 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     if medium=="identity"{return identity(snapshot,card,f,r,&ui);}
     if medium=="independent-asset"{
         let gap=16.;let half=(r[2]-gap)*0.5;
-        draw_image(s,snapshot,&card["illustration"],f,[r[0],r[1],half,r[3]-84.],expanded,grant,held,c)?;
-        palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-76.,half,76.],&ui)?;
-        return draw_mesh(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c);
+        let pair=card["id"].as_str().filter(|_|expanded);
+        let below=palette_panel_height(&card["illustration"],half).min((r[3]-12.).max(0.));
+        draw_image_linked(s,snapshot,&card["illustration"],f,[r[0],r[1],half,(r[3]-below).max(1.)],expanded,grant,held,c,pair)?;
+        palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-below+8.,half,(below-8.).max(0.)],&ui,
+            card["id"].as_str())?;
+        return draw_mesh_linked(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c,pair);
     }
     if is_image(snapshot,card){
-        let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}else{84.};
+        let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}
+            else{palette_panel_height(card,r[2]).min((r[3]-12.).max(0.))};
         draw_image(s,snapshot,card,f,[r[0],r[1],r[2],(r[3]-palette_height).max(1.)],expanded,grant,held,c)?;
-        if palette_height>0.{palette(snapshot,card,f,[r[0],r[1]+r[3]-palette_height+8.,r[2],palette_height-8.],&ui)?;}
+        if palette_height>0.{palette(snapshot,card,f,[r[0],r[1]+r[3]-palette_height+8.,r[2],palette_height-8.],&ui,None)?;}
         return Ok(());
     }
     if music::available(v){return music::draw(s,snapshot,card,f,r,grant,held,c);}
@@ -827,8 +1011,26 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
     };
     if is_mesh(snapshot,&card){
         let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;
+        let picked=&s.view_state["selected"];
+        if let Some(control)=card["native"]["glbSurfaceFinishControl"].as_str().filter(|_|picked["object"]==id&&
+            picked["namespace"]==snapshot["namespace"]&&picked["revision"]==snapshot["revision"]&&
+            picked["node"].is_u64()&&picked["primitive"].is_u64()){
+            let mut request=action(snapshot,"viewOperation");request["object"]=json!(control);request["action"]=json!("produce");
+            push("Adjust picked surface finish",request)?;
+        }
         for mode in asset.describe()["viewerModes"].as_array().into_iter().flatten(){let mut request=action(snapshot,"viewMode");request["mode"]=mode.clone();
-            push(match mode.as_str(){Some("surface")=>"Surface and materials",Some("topology")=>"Triangle topology",Some("uv")=>"Texture coordinates",_=>"Cross-section"},request)?;}
+            push(match mode.as_str(){Some("surface")=>"Lit surface",Some("material")=>"Inspect surface materials",Some("topology")=>"Triangle topology",Some("uv")=>"Texture coordinates",_=>"Cross-section"},request)?;}
+        if let Some(cameras)=asset.describe()["authoredCameraNodes"].as_array().filter(|v|!v.is_empty()){
+            let mut orbit=action(snapshot,"viewMode");orbit["object"]=json!(id);orbit["authoredCameraNode"]=Value::Null;
+            push("Free orbit",orbit)?;
+            for row in cameras{
+                let Some(node)=row["node"].as_u64()else{return Err("E_INTEGRITY: original native camera node identity".into());};
+                let mut request=action(snapshot,"viewMode");request["object"]=json!(id);request["authoredCameraNode"]=json!(node);
+                let label=row["name"].as_str().filter(|name|!name.is_empty()).unwrap_or("Original camera");
+                let _label=grant.hold(label.len()as u64*2+128)?;
+                push(&format!("{label} · camera {}",node+1),request)?;
+            }
+        }
         for(factor,label)in [(0.8,"Zoom out"),(1.25,"Zoom in")]{let mut request=action(snapshot,"viewOrbit");request["zoom"]=json!((s.view_state["zoom"].as_f64().unwrap_or(1.)*factor).clamp(0.1,20.));push(label,request)?;}
         if s.view_state["selected"]["node"].is_u64(){let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([{"node":s.view_state["selected"]["node"],"primitive":s.view_state["selected"]["primitive"]}]);push("Isolate selected surface",request)?;}
         if s.view_state["isolation"].as_array().is_some_and(|a|!a.is_empty()){let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([]);push("Show complete object",request)?;}
@@ -843,6 +1045,22 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
             push(if s.view_state["playing"]==true{"Pause"}else{"Play"},request)?;}
     }else if card["medium"]=="independent-asset"{
         for(key,label)in [("illustration","Explore illustration"),("mesh","Explore model")]{if let Some(id)=card[key]["id"].as_str(){push(label,select_action(snapshot,id))?;}}
+        if selected(s)==Some(id)&&card["mesh"]["id"].is_string(){
+            let yaw=s.view_state["yaw"].as_f64().unwrap_or(0.35);
+            for (step,label) in [(-0.4,"Rotate model left"),(0.4,"Rotate model right")]{
+                let mut request=action(snapshot,"viewOrbit");request["yaw"]=json!((yaw+step).rem_euclid(std::f64::consts::TAU));
+                push(label,request)?;
+            }
+            if s.view_state["selected"]["meshObject"]==card["mesh"]["id"]&&s.view_state["selected"]["node"].is_u64(){
+                let mut request=action(snapshot,"viewIsolate");
+                request["isolation"]=json!([{"node":s.view_state["selected"]["node"],"primitive":s.view_state["selected"]["primitive"]}]);
+                push("Isolate selected model surface",request)?;
+            }
+            if s.view_state["isolation"].as_array().is_some_and(|v|!v.is_empty()){
+                let mut request=action(snapshot,"viewIsolate");request["isolation"]=json!([]);
+                push("Show complete model",request)?;
+            }
+        }
     }else if matches!(card["medium"].as_str(),Some("audio"|"audio-study")){
         let info=media::info_granted(grant,snapshot,id,c)?;if info["playable"]==true{let mut request=action(snapshot,"mediaSelect");request["object"]=json!(id);request["playing"]=json!(s.view_state["media"]!=id||s.view_state["playing"]!=true);
             push(if s.view_state["media"]==id&&s.view_state["playing"]==true{"Pause"}else{"Play"},request)?;}
@@ -904,7 +1122,7 @@ fn image_pick(snapshot:&Value,q:&Value,grant:&media::Grant<'_>,state:&mut Value,
 /// and both candidate and returned copies fit one live session reservation.
 fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::operative::Budget<'_>)->Result<Option<Value>>{
     let clearing=method=="viewSelect"&&q["object"].is_null();
-    if !clearing&&!matches!(method,"viewSection"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"toggle"|"tick"|"textScale"){return Ok(None);}
+    if !clearing&&!matches!(method,"viewSection"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewPalette"|"viewScroll"|"viewGraph"|"toggle"|"tick"|"textScale"){return Ok(None);}
     let c=work.cancellation();check(c)?;let bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(65536+196608)).ok_or("E_LIMIT: presentation state projection")?;
     if bytes>work.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: native presentation state grant".into());}work.charge(bytes.div_ceil(16)+1,0)?;
     let _memory=s.reserve_external(bytes)?;let mut state=s.view_state.clone();
@@ -915,9 +1133,27 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::oper
             if !definition["sections"].as_array().is_some_and(|sections|sections.iter().any(|value|value["id"]==id)){return Err("E_SCOPE: derivative section".into());}
             state["section"]=json!(id);state["selected"]=Value::Null;state["scroll"]=json!(0);},
         "viewOrbit"|"viewMode"|"viewIsolate"=>{let validated=view(s,q)?;let value=validated.value();
-            for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}},
+            for key in["yaw","pitch","zoom","mode","uvSet","sectionAxis","sectionPosition","isolation","feature","time","animation","loopAnimation"]{state[key]=value[key].clone();}
+            if method=="viewOrbit"{state["authoredCameraNode"]=Value::Null;state["authoredCameraObject"]=Value::Null;}
+            else if q.get("authoredCameraNode").is_some(){
+                if value["authoredCameraNode"].is_u64()&&q["object"].as_str().is_none(){
+                    return Err("E_SCOPE: original camera selection requires the exact opened object".into());
+                }
+                state["authoredCameraNode"]=value["authoredCameraNode"].clone();
+                state["authoredCameraObject"]=if value["authoredCameraNode"].is_null(){Value::Null}else{q["object"].clone()};
+            }},
         "viewImage"=>{for key in["imageZoom","imagePanX","imagePanY"]{if let Some(value)=q.get(key){let number=value.as_f64().filter(|n|n.is_finite()&&n.abs()<1_000_000.).ok_or("E_RANGE: image view")?;
             if key=="imageZoom"&&!(0.1..=20.).contains(&number){return Err("E_RANGE: image zoom".into());}state[key]=json!(number);}}},
+        "viewPalette"=>{
+            let id=q["object"].as_str().ok_or("E_TYPE: actual palette owner")?;
+            if selected(s)!=Some(id){return Err("E_STALE: palette owner is no longer the active representation".into());}
+            let (field,value)=match(q.get("page"),q.get("legendPage")){
+                (Some(v),None)=>("palettePage",v),(None,Some(v))=>("legendPage",v),
+                _=>return Err("E_TYPE: select one actual palette or legend page".into()),
+            };
+            let page=value.as_u64().filter(|v|*v<=100_000).ok_or("E_LIMIT: actual palette page")?;
+            state[field]=json!(page);
+        },
         "viewScroll"=>{let offset=q["offset"].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=10_000_000.).ok_or("E_RANGE: view scroll")?;
             let field=match q["area"].as_str(){None|Some("scroll")=>"scroll",Some("detailScroll")=>"detailScroll",Some("graphDetailScroll")=>"graphDetailScroll",_=>return Err("E_SCOPE: scroll panel".into())};state[field]=json!(offset);},
         "viewGraph"=>{if let Some(value)=q.get("focus"){if !value.is_null()&&value.as_str().is_none_or(|value|value.len()>4096){return Err("E_TYPE: bounded graph focus identity".into());}state["graphFocus"]=value.clone();state["graphOffset"]=json!(0);state["graphDetailScroll"]=json!(0);}
@@ -947,6 +1183,13 @@ pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operativ
         let grant=media::Grant::from_caller(s,budget,s.available_memory()?.min(budget.limits.memory_bytes-state_bytes))?;
         let output=(||->Result<Value>{grant.charge(state_bytes.div_ceil(32))?;
         let mut scope=q.clone();
+        if matches!(method,"imagePick"|"scenePick"){if let Some(value)=q.get("pairedAsset"){
+            let pair=value.as_str().ok_or("E_TYPE: paired independent asset identity")?;
+            if selected(s)!=Some(pair){return Err("E_STALE: equipment pair is not the selected native card".into());}
+            // Load the actual parent and its two closure children, never a
+            // caller-provided representation substitute.
+            scope["object"]=json!(pair);
+        }}
         if scope["object"].is_null(){
             let object=if matches!(method,"audio"|"mediaSeek"){s.view_state["media"].as_str()}else{selected(s)};
             if let Some(id)=object{scope["object"]=json!(id);}
@@ -961,6 +1204,15 @@ pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operativ
     check(c)?;s.view_state=state;Ok(result)
 }
 
+fn paired_asset<'a>(snapshot:&Value,q:&'a Value,child:&str,dimension:&str,grant:&media::Grant<'_>)->Result<Option<&'a str>>{
+    let Some(pair)=q["pairedAsset"].as_str() else{return Ok(None);};
+    let card=card_for(snapshot,pair,grant)?;
+    let _scope=grant.hold(value_memory(&[&card])?)?;
+    if card["medium"]!="independent-asset"||card[dimension]["id"]!=child{
+        return Err("E_SCOPE: picked surface is not the exact child of the selected equipment pair".into());
+    }
+    Ok(Some(pair))
+}
 fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:&media::Grant<'_>,held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     match method{
         "viewStudy"|"mediaCompare"=>studies::request(s,snapshot,q,method,grant,held,state,c),
@@ -1033,6 +1285,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             let _cap=grant.cap(available(s,held)?)?;let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32))?;Ok(asset.describe().clone())},
         "scenePick"=>{
             let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?.to_owned();
+            let pair=paired_asset(snapshot,q,&id,"mesh",grant)?;
             let width=u32::try_from(q["width"].as_u64().ok_or("E_TYPE: viewport width")?)?;let height=u32::try_from(q["height"].as_u64().ok_or("E_TYPE: viewport height")?)?;
             let pixel=|name:&str,extent:u32|->Result<u32>{let value=q[name].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<extent as f64).ok_or("E_RANGE: pixel coordinate")?;Ok(value.floor() as u32)};
             let mut result={let(key,asset,budget)=asset(s,snapshot,&id,grant,held,c)?;let view=view(s,q.get("view").unwrap_or(q))?;
@@ -1042,17 +1295,36 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             result["object"]=json!(id);result["revision"]=snapshot["revision"].clone();result["feature"]=Value::Null;
             if !result["selection"].is_null(){let bindings=result["selection"]["semanticBindings"].as_array().ok_or("E_TYPE: selection bindings")?;
                 let feature=if bindings.len()==1{bindings[0]["target"].clone()}else{Value::Null};
-                result["feature"]=feature.clone();state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],
+                result["feature"]=feature.clone();state["selected"]=json!({"object":pair.unwrap_or(&id),"namespace":snapshot["namespace"],"revision":snapshot["revision"],
                     "node":result["selection"]["node"],"primitive":result["selection"]["primitive"],"triangle":result["selection"]["triangle"],
                     "feature":feature});
+                if let Some(pair)=pair{result["pairedAsset"]=json!(pair);state["selected"]["meshObject"]=json!(id);}
+            }else if state["selected"]["object"]==id&&state["selected"]["node"].is_u64(){
+                state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"]});
             }Ok(result)
         },
-        "imagePick"=>image_pick(snapshot,q,grant,state,c),
+        "imagePick"=>{
+            let child=q["object"].as_str().ok_or("E_TYPE: illustration object")?;
+            let pair=paired_asset(snapshot,q,child,"illustration",grant)?;
+            let mut result=image_pick(snapshot,q,grant,state,c)?;
+            if let Some(pair)=pair.filter(|_|result["selection"].is_object()){
+                result["pairedAsset"]=json!(pair);
+                state["selected"]["illustrationObject"]=json!(child);
+                state["selected"]["object"]=json!(pair);
+            }
+            Ok(result)
+        },
         "viewSelect"=>{
             let result=selected_card(snapshot,q,grant)?;let _result=grant.hold(value_memory(&[&result])?)?;
             if identification::applicable(&result["content"]["native"]){identification::select(&result["content"]["native"],q,state,snapshot)?;}
             let mut handle=result["selection"].clone();for key in ["feature","node","frame","time","nativePath"]{if let Some(value)=q.get(key){handle[key]=value.clone();}}
             if let Some(pane)=q.get("pane"){if !matches!(pane.as_str(),Some("representation"|"knowledge")){return Err("E_TYPE: selection pane".into());}state["detailPane"]=pane.clone();}
+            if result["content"]["medium"]=="independent-asset"&&state["selected"]["object"]!=handle["object"]{
+                // Mesh indices and highlighted material edges belong to the
+                // preceding asset, never to the next independent element.
+                state["isolation"]=json!([]);state["feature"]=Value::Null;
+            }
+            if state["selected"]["object"]!=handle["object"]{state["palettePage"]=json!(0);state["legendPage"]=json!(0);}
             if state["selected"]!=handle{state["detailScroll"]=json!(0);state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);}
             state["selected"]=handle;Ok(result)},
         "viewVersion"=>{let id=q["version"].as_str().ok_or("E_TYPE: Theme version")?;

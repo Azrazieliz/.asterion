@@ -135,12 +135,20 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     if q["program"]!=program_id{return Err("E_PERMISSION: substitution of owned program".into());}
     let record=source.record("objects",program_id,budget)?.ok_or("E_INCOMPLETE: owned native program")?;
     let program=record.get("payload").ok_or("E_TYPE: owned program payload")?;
-    let remaining=budget.limits.work.saturating_sub(budget.work);
     let request_memory=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
     let resident=crate::native_program::value_bytes(&mechanism,budget.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&record,budget.limits.memory_bytes,0)?)
         .and_then(|bytes|bytes.checked_add(request_memory))
         .ok_or("E_RESOURCE_EXHAUSTED: owned program metadata memory")?;
     let compute_memory=budget.limits.memory_bytes.checked_sub(resident).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: owned kernel live memory")?;
+    if q["kernel"]=="mechanics.program"&&program["operation"]=="conserved-liquid-channel-stage"{
+        let task=task.ok_or("E_PERMISSION: a liquid replay frontier requires the authenticated native task journal")?;
+        let memory=budget.limits.memory_bytes;
+        budget.limits.memory_bytes=compute_memory;
+        let result=task.require_spatial_liquid_input(&q["inputs"],source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;
+        result?;
+    }
+    let remaining=budget.limits.work.saturating_sub(budget.work);
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
     let eligible=matches!(q["kernel"].as_str(),Some("tensor.program"|"tensor.flow"|"sequence.decode"|"sequence.encode"));
     let scratch=if eligible{
@@ -157,6 +165,61 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     numeric.acceleration.configure(program)?;
     numeric.acceleration.bind_qualifications(qualification,trust,json!({"namespace":source.namespace(),"revision":source.revision(),"mechanism":mechanism_id,
         "mechanismDigest":operative::digest("native-acceleration-mechanism",&mechanism)?,"programDigest":operative::digest("native-acceleration-program",acquisition_context.map(|context|&context.program).unwrap_or(program))?}),now,acquisition_authorized)?;
+    if q["kernel"]=="media.decode"&&program["layout"]=="animation-original-temporal-flow"{
+        let value=crate::owned_animation_windows::observe_original_temporal_capture(program,&q["inputs"],&budget.limits,&mut numeric,cancelled)?;
+        let output=json!({"observation":value});
+        let retained=crate::native_program::value_bytes(&output,compute_memory,0)?;
+        numeric.reserve(retained)?;
+        return Ok(output);
+    }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-window"{
+        let task=task.ok_or("E_PERMISSION: retaining animation windows requires the captured authenticated task writer")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_windows::retain(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-window-frame"{
+        let task=task.ok_or("E_PERMISSION: projected frames require the captured authenticated native window")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_windows::project_retained_frame(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-phase-bands"{
+        task.ok_or("E_PERMISSION: phase cut comparison requires the captured authenticated animation task")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_windows::phase_bands(program,&q["inputs"],budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-phase-replay"{
+        return crate::owned_animation_phase_replay::execute(program,&q["inputs"],&mut numeric,cancelled);
+    }
+    if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-learned-subframe-kernel/1"
+        &&program["layout"]=="animation-phase-high-rate-spool"{
+        let task=task.ok_or("E_PERMISSION: denser phase PNG retention requires the authenticated materialization task")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_subframe::spool(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;return result;
+    }
+    if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-learned-subframe-kernel/1"
+        &&program["layout"]=="animation-phase-high-rate-repeat-observer"{
+        let task=task.ok_or("E_PERMISSION: learned repeat observation requires actual authenticated retained output frames")?;
+        if !task.owned_by(source.namespace(),source.revision()){
+            return Err("E_PERMISSION: repeat observation requires the actual producing task owner".into());
+        }
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_subframe::observe_repeat(program,&q["inputs"],task,&mut numeric,budget,cancelled);
+        budget.limits.memory_bytes=memory;return result;
+    }
+    if q["kernel"]=="media.encode"&&program["layout"]=="animation-frames"{
+        let task=task.ok_or("E_PERMISSION: streaming animation requires the captured authenticated task frames")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_animation_stream::encode(program,&q["inputs"],task,source.namespace(),source.revision(),budget);
+        budget.limits.memory_bytes=memory;
+        return result;
+    }
     if q["kernel"]=="media.encode"&&matches!(program["layout"].as_str(),Some("native-image-tile"|"image-tiles")){
         let task=task.ok_or("E_PERMISSION: native tiled image requires the captured authenticated task artifact capability")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
@@ -239,6 +302,12 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         let value=crate::owned_training::acquire(program,&graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage,None)?;
         return Ok(value);
     }
+    if q["kernel"]=="media.render"&&program["schema"]=="asterion.native-artwork-raster-window/1"{
+        return crate::owned_artwork_raster::render(program,&q["inputs"],&mut numeric,cancelled);
+    }
+    if q["kernel"]=="media.render"&&program["schema"]=="asterion.native-artwork-chart-candidate-window/1"{
+        return crate::owned_artwork_raster::prepare_chart_candidates(program,&q["inputs"],&mut numeric,cancelled);
+    }
     if q["kernel"]=="media.render"{
         if program["schema"]!="asterion.render/1"||program["layout"]!="native-scene"{return Err("E_UNSUPPORTED: owned native scene render program".into());}
         let scene=&q["inputs"][operative::field(program,"input")?];let view=&q["inputs"][operative::field(program,"viewInput")?];
@@ -248,12 +317,17 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         let outputs=program["outputs"].as_array().ok_or("E_TYPE: actual render buffer outputs")?;
         let mut selected=std::collections::BTreeSet::new();for name in outputs{
             let name=name.as_str().ok_or("E_TYPE: render buffer role")?;
-            if !matches!(name,"rgba"|"depth"|"faceIds")||!selected.insert(name){return Err("E_TYPE: unique supported scene render buffers".into());}
+            if !matches!(name,"rgba"|"depth"|"faceIds"|"frontFragmentOpacity")||!selected.insert(name){return Err("E_TYPE: unique supported scene render buffers".into());}
         }
         if selected.is_empty(){return Err("E_TYPE: a render requires an actual output buffer".into());}
+        if selected.contains("frontFragmentOpacity")&&view.get("mode").is_some_and(|mode|mode!="surface"){
+            return Err("E_SCOPE: front material opacity requires a surface raster, not an inspection overlay".into());
+        }
         let pixels=u64::from(extent[0]).checked_mul(u64::from(extent[1])).ok_or("E_LIMIT: scene raster extent")?;
         let projection_work=pixels.checked_mul(16).filter(|work|*work<=remaining/4).ok_or("E_RESOURCE_EXHAUSTED: scene raster projection work")?;
-        let output_memory=pixels.checked_mul(4).and_then(|bytes|bytes.checked_mul(selected.len()as u64)).and_then(|bytes|bytes.checked_mul(40))
+        let output_channels=selected.iter().try_fold(0u64,|size,role|
+            size.checked_add(if *role=="frontFragmentOpacity"{1}else{4}).ok_or("E_LIMIT: admitted raster output roles"))?;
+        let output_memory=pixels.checked_mul(output_channels).and_then(|bytes|bytes.checked_mul(40))
             .and_then(|bytes|bytes.checked_add(64<<10)).filter(|bytes|*bytes<=compute_memory/2).ok_or("E_RESOURCE_EXHAUSTED: scene raster native buffer projection")?;
         let decode_memory=compute_memory-output_memory;
         let mut render=crate::scene_asset::RenderBudget::default();render.resource_bytes=render.resource_bytes.min(usize::try_from(decode_memory/8)?);
@@ -271,12 +345,22 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
             crate::native_session::read_resource(source,info,0,bytes,&mut reads)
         };
         let mut scene_work=0;
-        let raster=crate::scene_asset::rasterize_native_scene_observed(scene,view,extent[0],extent[1],&render,&resolve,cancelled,&mut scene_work);
+        let collision=program.get("collisionGeometryInput").map(|_|->Result<&Value>{
+            let role=operative::field(program,"collisionGeometryInput")?;
+            q["inputs"].get(role).filter(|v|v.is_object()).or_else(||scene.pointer("/timeline/retainedExpressionPoseGeometry")
+                .filter(|v|v.is_object())).ok_or_else(||"E_BINDING: required rendered collision geometry is absent".into())
+        }).transpose()?;
+        let raster=crate::scene_asset::rasterize_native_scene_bound(scene,view,extent[0],extent[1],&render,&resolve,cancelled,&mut scene_work,collision.map(|geometry|(geometry,&program["collisionPositionPolicy"])));
         let read_receipt=reads.borrow();budget.record_observed(read_receipt.work,read_receipt.read_bytes,read_receipt.read_meter().is_some())?;drop(read_receipt);
         budget.record_observed(scene_work,0,true)?;
         let raster=raster?;budget.charge(projection_work,0)?;
         let mut result=json!({"width":raster.width,"height":raster.height,"metadata":raster.metadata,"work":raster.work,"alpha":"straight","colorSpace":"srgb"});
         if selected.contains("rgba"){result["rgba"]=json!({"nativeBytes":raster.rgba});}
+        if selected.contains("frontFragmentOpacity"){
+            result["frontFragmentOpacity"]=json!({"bytes":{"nativeBytes":raster.front_fragment_opacity},"dtype":"u8",
+                "shape":[raster.height,raster.width],"authority":"nearest-contributing-mesh-fragment-before-compositing",
+                "uncovered":0});
+        }
         if selected.contains("depth"){
             let mut bytes=Vec::new();bytes.try_reserve_exact(raster.depth.len().checked_mul(4).ok_or("E_LIMIT: depth bytes")?)?;
             for block in raster.depth.chunks(65536){budget.check()?;for value in block{bytes.extend_from_slice(&value.to_le_bytes());}}
@@ -294,6 +378,9 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if q["kernel"]=="mechanics.program"{
+        if program["operation"]=="periodic-cycle-stage"&&task.is_none(){
+            return Err("E_PERMISSION: a period replay frontier requires the authenticated native task journal".into());
+        }
         let value=crate::owned_mechanics::execute(program,&q["inputs"],&mut numeric,cancelled)?;
         return Ok(value);
     }
@@ -314,6 +401,37 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("media.encode"|"media.decode")){
+        if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-phase-acquisition-kernel/1"{
+            return match program["layout"].as_str(){
+                Some("animation-phase-latent-moments")=>crate::owned_animation_phase_acquisition::summarize(
+                    &q["inputs"]["latent"],program,&mut numeric,cancelled),
+                Some("animation-phase-harmonic-fit")=>crate::owned_animation_phase_acquisition::fit(
+                    &q["inputs"]["observations"],program,&mut numeric,cancelled),
+                _=>Err("E_UNSUPPORTED: actual E04 phase acquisition operation".into()),
+            };
+        }
+        if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-phase-production-observer-kernel/1"
+            &&program["layout"]=="animation-phase-production-ab"{
+            return crate::owned_animation_phase_adjudication::compare(program,&q["inputs"],&mut numeric,cancelled);
+        }
+        if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-learned-subframe-kernel/1"{
+            return match program["layout"].as_str(){
+                Some("animation-phase-subframe-noise")=>crate::owned_animation_subframe::interpolate_noise(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-frame")=>crate::owned_animation_subframe::render_frame(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-observe")=>crate::owned_animation_subframe::observe(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-anchors")=>crate::owned_animation_subframe::observe_boundary(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                Some("animation-phase-subframe-interior")=>crate::owned_animation_subframe::observe_interior(
+                    program,&q["inputs"],&mut numeric,cancelled),
+                _=>Err("E_UNSUPPORTED: native learned subframe numerical instrument".into()),
+            };
+        }
+        if q["kernel"]=="media.encode"&&program["layout"]=="animation-editable-vector"{
+            return crate::owned_animation_vector::run(program,&q["inputs"],&mut numeric,cancelled);
+        }
         if q["kernel"]=="media.encode"&&program["layout"]=="native-illustration"{
             if program["format"]!="png"{return Err("E_UNSUPPORTED: native illustration export format".into());}
             let port=program["input"].as_str().unwrap_or("illustration");let native=&q["inputs"][port];

@@ -64,9 +64,21 @@ pub(super) fn selected_text(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget
         "derivation":"independent-literal-alignment-with-fixed-outside-edges","producerEditMapUsed":false}))
 }
 
-fn normalized(value:&Value,b:&mut Budget<'_>)->Result<Vec<u8>>{
-    b.charge(crate::native_program::value_bytes(value,4096,0)?,0)?;
-    let mut claim=value["claim"].as_object().ok_or("E_TYPE: actual independent typed semantic commitment")?.clone();
+fn normalized(value:&Value,commitment:&Value,speaker:&Value,workspace:u64,retained:&mut u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
+    // Use the instrument's admitted workspace, not a stale 4 KiB
+    // serialized-size approximation for a live nested JSON object.
+    // Charge the actual tree before cloning, include canonical
+    // normalization/escaping and sort scratch, and retain each result.
+    let available=workspace.checked_sub(*retained).ok_or("E_RESOURCE_EXHAUSTED: independent semantic commitment storage")?;
+    let mut bytes=0u64;
+    for field in [value,commitment,speaker]{
+        bytes=bytes.checked_add(crate::native_program::value_bytes(field,available,0)?)
+            .ok_or("E_LIMIT: independent semantic commitment extent")?;
+    }
+    let scratch=bytes.checked_mul(16).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: independent semantic commitment scratch")?;
+    if scratch>available{return Err("E_RESOURCE_EXHAUSTED: independent semantic commitment scratch".into());}
+    b.charge(bytes,0)?;
+    let mut claim=value.as_object().ok_or("E_TYPE: actual independent typed semantic commitment")?.clone();
     claim.remove("reference");
     let clock=match claim.get("time"){Some(time) if !time.is_null()=>json!(crate::native_program::observation_rational(time,b)?),_=>Value::Null};
     claim.insert("time".into(),clock);
@@ -75,7 +87,11 @@ fn normalized(value:&Value,b:&mut Budget<'_>)->Result<Vec<u8>>{
         b.charge(rows.iter().map(|v|v.len()as u64).sum::<u64>().saturating_mul(rows.len()as u64+1),0)?;
         rows.sort_unstable();rows.dedup();*participants=json!(rows);
     }
-    operative::canonical(&json!({"claim":claim,"commitment":value["commitment"],"speaker":value["speaker"]}))
+    let normalized=operative::canonical(&json!({"claim":claim,"commitment":commitment,"speaker":speaker}))?;
+    let extent=u64::try_from(normalized.capacity())?.checked_add(256).ok_or("E_LIMIT: independent normalized commitment storage")?;
+    *retained=retained.checked_add(extent).filter(|n|*n<=workspace)
+        .ok_or("E_RESOURCE_EXHAUSTED: independent semantic commitment storage")?;
+    Ok(normalized)
 }
 
 pub(super) fn commitments(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
@@ -101,19 +117,25 @@ pub(super) fn commitments(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'
     let rules=count(&spec["maximumChecks"])?;
     let size=required.len().checked_add(forbidden.len()).ok_or("E_LIMIT: semantic truth count")?;
     if size==0||size>rules{return Err("E_SCOPE: nonempty frozen semantic truth and exclusion set".into());}
-    let expected=required.iter().map(|item|normalized(item,b)).collect::<Result<Vec<_>>>()?;
-    let excluded=forbidden.iter().map(|item|normalized(item,b)).collect::<Result<Vec<_>>>()?;
+    let workspace=super::workspace(spec)?;
+    let mut retained=u64::try_from(rules)?.checked_mul(64).ok_or("E_LIMIT: independent semantic roster")?;
+    let mut expected=Vec::new();expected.try_reserve_exact(required.len())?;
+    for item in required{expected.push(normalized(&item["claim"],&item["commitment"],&item["speaker"],workspace,&mut retained,b)?);}
+    let mut excluded=Vec::new();excluded.try_reserve_exact(forbidden.len())?;
+    for item in forbidden{excluded.push(normalized(&item["claim"],&item["commitment"],&item["speaker"],workspace,&mut retained,b)?);}
     let mut covered=0usize;let mut worst=0usize;
     let mut misses=Vec::new();
     for entry in list(&result["interpretation"]["readings"])?{
         b.branch()?;
         if entry["supportedInterpretation"]!=true||entry["check"]["compatible"]!=true||entry["check"]["completeLiteralCoverage"]!=true{return Ok(None);}
+        if covered>=rules{return Err("E_LIMIT: maximum independent readings".into());}
         let mut observed=std::collections::BTreeSet::new();let mut occurrences=0usize;
+        let mut reading_retained=retained;
         for clause in list(&entry["reading"]["clauses"])?{
             for claim in list(&clause["claims"])?{
                 b.charge(4,0)?;
                 occurrences+=1;if occurrences>rules{return Err("E_LIMIT: independent observed semantic scope".into());}
-                observed.insert(normalized(&json!({"claim":claim,"commitment":clause["commitment"],"speaker":clause["speaker"]}),b)?);
+                observed.insert(normalized(claim,&clause["commitment"],&clause["speaker"],workspace,&mut reading_retained,b)?);
             }
         }
         let mut failed=0usize;

@@ -19,12 +19,17 @@ fn split(mesh:&mut Mesh,e:Edge,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool
     let uses=&t.edges[&e];if mesh.vertices.len()==p.vertices||mesh.faces.len().checked_add(uses.len()).is_none_or(|n|n>p.faces){return Ok(false);}
     b.charge((p.origins+p.influences+uses.len()*p.face_sources+32)as u64,c)?;
     let a=&mesh.vertices[e[0]];let z=&mesh.vertices[e[1]];
+    // A unit-vector tangent accessor cannot in general encode the
+    // unnormalized affine midpoint of different authored frames. Rechart
+    // untouched geometry, but only subdivide a truly constant basis edge.
+    if a.basis!=z.basis||mesh.morph_scope==MorphScope::Directions||
+        mesh.morph_scope==MorphScope::Positions&&a.weights!=z.weights{return Ok(false);}
     let(position,midpoint_error)=crate::native_geometry::midpoint_with_error(a.position,z.position,b,c)?;
     if position==a.position||position==z.position{return Ok(false);}
     let vertex=Vertex{position,uv:std::array::from_fn(|i|a.uv[i]*0.5+z.uv[i]*0.5),weights:merge_weights(&a.weights,&z.weights,p)?,
-        sources:merge_sources(&a.sources,&z.sources,p)?,active:true};let id=mesh.vertices.len();
-    let mut replacements=Vec::new();for u in uses{let source=&mesh.faces[u.face];let first=Face{vertices:[u.from,id,u.opposite],label:source.label.clone(),sources:source.sources.clone()};
-        let second=Face{vertices:[id,u.to,u.opposite],label:source.label.clone(),sources:source.sources.clone()};replacements.push((u.face,first,second));}
+        sources:merge_sources(&a.sources,&z.sources,p)?,active:true,basis:a.basis};let id=mesh.vertices.len();
+    let mut replacements=Vec::new();for u in uses{let source=&mesh.faces[u.face];let first=Face{vertices:[u.from,id,u.opposite],label:source.label.clone(),material:source.material,sources:source.sources.clone()};
+        let second=Face{vertices:[id,u.to,u.opposite],label:source.label.clone(),material:source.material,sources:source.sources.clone()};replacements.push((u.face,first,second));}
     // The midpoint is exact up to a declared finite binary64 construction.
     // Any rounding departure from the line is included in the conservative
     // cumulative bound before the candidate can be published.
@@ -42,7 +47,7 @@ fn valid_faces(mesh:&Mesh,changed:&[(usize,Face)],p:&Policy,b:&mut Budget,c:&Ato
     Ok(true)
 }
 fn collapse(mesh:&mut Mesh,e:Edge,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-    if t.edges[&e].len()!=2||locked(mesh,e[0])||locked(mesh,e[1]){return Ok(false);}
+    if mesh.exact_appearance||t.edges[&e].len()!=2||locked(mesh,e[0])||locked(mesh,e[1]){return Ok(false);}
     let common=t.neighbors[e[0]].intersection(&t.neighbors[e[1]]).copied().collect::<BTreeSet<_>>();
     let expected=t.edges[&e].iter().map(|u|u.opposite).collect::<BTreeSet<_>>();if common!=expected||common.len()!=2{return Ok(false);}
     let distance=crate::native_geometry::distance_upper_add(0.,mesh.vertices[e[0]].position,mesh.vertices[e[1]].position)?;
@@ -75,14 +80,14 @@ fn quality(mesh:&Mesh,face:&Face)->f64{
     2.*libm::sqrt(3.)*length(cross(x,y))/lengths.iter().map(|v|(v/scale)*(v/scale)).sum::<f64>()
 }
 fn flip(mesh:&mut Mesh,e:Edge,t:&Topology,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<bool>{
-    let uses=&t.edges[&e];if uses.len()!=2||mesh.features.contains_key(&e){return Ok(false);}
+    let uses=&t.edges[&e];if mesh.exact_appearance||uses.len()!=2||mesh.features.contains_key(&e){return Ok(false);}
     let a=uses[0];let z=uses[1];if a.opposite==z.opposite||t.edges.contains_key(&edge(a.opposite,z.opposite)){return Ok(false);}
-    let first=&mesh.faces[a.face];let second=&mesh.faces[z.face];if first.label!=second.label{return Ok(false);}
+    let first=&mesh.faces[a.face];let second=&mesh.faces[z.face];if first.label!=second.label||first.material!=second.material{return Ok(false);}
     let points=[a.from,a.to,a.opposite,z.opposite].map(|i|mesh.vertices[i].position);
     if crate::native_geometry::orientation_3d(points,b,c)?!=std::cmp::Ordering::Equal{return Ok(false);}
     let source=first.sources.iter().chain(&second.sources).copied().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();if source.len()>p.face_sources{return Ok(false);}
-    let left=Face{vertices:[a.opposite,z.opposite,a.to],label:first.label.clone(),sources:source.clone()};
-    let right=Face{vertices:[z.opposite,a.opposite,a.from],label:second.label.clone(),sources:source};
+    let left=Face{vertices:[a.opposite,z.opposite,a.to],label:first.label.clone(),material:first.material,sources:source.clone()};
+    let right=Face{vertices:[z.opposite,a.opposite,a.from],label:second.label.clone(),material:second.material,sources:source};
     if !valid_faces(mesh,&[(a.face,left.clone()),(z.face,right.clone())],p,b,c)?{return Ok(false);}
     let old=quality(mesh,first).min(quality(mesh,second));let new=quality(mesh,&left).min(quality(mesh,&right));
     if !new.is_finite()||new<=old+p.flip_gain{return Ok(false);}

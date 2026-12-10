@@ -9,7 +9,7 @@ remain separately granted host effects. No output here is an accepted file.
 from __future__ import annotations
 
 from .contracts import OwnedFault
-from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
+from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, filter_, concat, merge, require, function
 from .production_native import length, integer, native_invocation, value_functions, scoped_request
 from .construction_native import kind_is, and_, or_, flat, range_, fold
 from .identification_native import all_, keys, object_
@@ -19,6 +19,12 @@ DERIVATIVES = tuple([f"K{i:02}" for i in range(1, 8)] + [f"E{i:02}" for i in ran
 KERNELS = ("tensor.program", "tensor.flow", "tensor.acquire", "native.program", "sequence.encode", "sequence.decode",
            "media.encode", "media.decode", "media.render", "media.transport", "media.inverse-transport", "signal.program", "mechanics.program", "geometry.ray-query")
 LEARNED = ("tensor.program", "tensor.flow", "sequence.encode", "sequence.decode")
+
+
+def _projected_record(**fields):
+    # Keep computed fields as expressions until native execution. The same
+    # shapes in literal records denote typed chunks or native byte strings.
+    return {"op": "object", "entries": array(*(array(const(key), value) for key, value in fields.items()))}
 
 
 def file_candidate_schema(derivative, **limits):
@@ -99,7 +105,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
             record(name=var("name"),kind=var("kind"))),"stream":"E09-fitted-native-resource"})
     characters = {character: ord(character) for character in "0123456789abcdef-:"}
     functions["closure.ascii-id"] = function(["identity"], require(compare("eq", length(var("identity")), const(73)),
-        record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
+        _projected_record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
     emitted = require(const(False), const(None), "unknown-portable-kernel")
     for kernel in reversed(KERNELS):
         relocation = native_dispatch_relocation(max_input_bytes=maximum_input_bytes, kernel=kernel)
@@ -223,14 +229,16 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
                 "same-native-performance-meaning-for-retained-vocal-continuation"),get(var("fit"),"/program"))),
         branch(compare("eq",keys(var("program")),const(["nativeInduction"])),
             call("closure.induce-program",var("row")),var("program")))))
-    functions["closure.fit-resource"] = function(["name"],bind([
-        ("sample",get(at(call("closure.fit-resources"),var("name")),"/resource")),("bytes",get(var("sample"),"/bytes")),
+    functions["closure.fit-resource"] = function(["name"],
+        call("closure.actual-local-media",var("name"),get(at(call("closure.fit-resources"),var("name")),"/resource")))
+    functions["closure.actual-local-media"] = function(["name","sample"],bind([
+        ("bytes",get(var("sample"),"/bytes")),
         ("size",{"op":"bytes.length","bytes":var("bytes")}),("sha",{"op":"bytes.sha256","bytes":var("bytes")}),
         ("valid",require(and_(compare("gt",var("size"),const(0)),compare("eq",var("sha"),get(var("sample"),"/sha256"))),const(True),"actual-fitted-native-media-bytes")),
         ("digest",{"op":"chunk.digest","kind":const(6),"bytes":var("bytes")}),
         ("resource",call("closure.fit-resource-id",var("name"),const("resource"))),("asset",call("closure.fit-resource-id",var("name"),const("asset"))),
     ],record(records=array(record(id=var("resource"),kind=const("Object"),type=const("native:resource"),payload=record(
-            mime=get(var("sample"),"/mime"),size=var("size"),sha256=var("sha"),chunks=array(record(chunk=var("digest"),kind=const(6),bytes=var("size"))))),
+            mime=get(var("sample"),"/mime"),size=var("size"),sha256=var("sha"),chunks=array(_projected_record(chunk=var("digest"),kind=const(6),bytes=var("size"))))),
         record(id=var("asset"),kind=const("Object"),type=const("knowledge:representation"),payload=record(
             resource=var("resource"),mime=get(var("sample"),"/mime"),bytes=var("size"),sha256=var("sha"),title=get(var("sample"),"/name"),
             attribution=get(var("sample"),"/attribution"),source=get(var("sample"),"/source"),evidence=get(var("sample"),"/evidence"),
@@ -299,7 +307,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
         ("size", {"op": "bytes.length", "bytes": var("body")}),
     ], record(program=record(id=var("program_id"), kind=const("Object"), type=const("owned:constructed-program"), payload=var("program")),
         mechanism=record(id=var("id"), kind=const("Mechanism"), type=branch(var("learned"), const("owned:learned-closure"), const("owned:program-closure")),
-            payload=record(contract=var("contract"), program=var("program_id"), body=record(chunk=var("digest"), kind=const(6), bytes=var("size")),
+            payload=record(contract=var("contract"), program=var("program_id"), body=_projected_record(chunk=var("digest"), kind=const(6), bytes=var("size")),
                 bodySha256=var("sha256"), entry=const("run"), abi=const("asterion.native/1"), imports=const(["length", "read", "allocate", "write", "request"]),
                 numericalPolicy=const("strict-reference-v1"), mode=get(var("row"), "/mode"), effects=get(var("contract"), "/effects"),
                 nativeKernel=get(var("row"), "/kernel"),
@@ -308,6 +316,19 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes, derivati
                 acquiredAssets=var("acquired"))),
         chunk=record(kind=const(6), bytes=var("body"), expectedSha256=var("sha256")), ownedRoot=var("digest"), assets=var("assets"))))
     return functions
+
+
+def _measured_element_export(inputs,contract):
+    element_mechanism=at(var("ids"),var("metric_element_role"))
+    roots=concat(
+        array(record(table=const("mechanisms"),id=element_mechanism),record(table=const("objects"),id=var("profile_id"))),
+        map_(var("metric_element_keys"),"item",record(table=const("objects"),id=at(var("ids"),get(var("item"),"/key")))),
+        map_(var("metric_element_unrigged_rest"),"item",record(table=const("objects"),
+            id=at(var("ids"),concat(get(var("item"),"/key"),const(":original-unrigged-rest"))))),
+        map_(var("metric_element_observed_articulation"),"item",record(table=const("objects"),
+            id=at(var("ids"),concat(get(var("item"),"/key"),const(":observed-articulation"))))),
+    )
+    return record(object=element_mechanism,contract=const(contract),policy=get(inputs,"/objective/export_policy"),closureRoots=roots)
 
 
 def full_file_program(namespace, plan, operations):
@@ -320,8 +341,19 @@ def full_file_program(namespace, plan, operations):
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"], derivative=derivative)}
     if derivative == "K01":
+        from ..knowledge_character_metric_surface import METRIC_OBSERVED_PATCH
+        from .character_reconstruction_native import (METRIC_FIT, METRIC_OPERATION, metric_reconstruction_contract,
+            METRIC_SCENE_OPERATION, METRIC_SCENE_SCHEMA, METRIC_SCENE_RECORD_SCHEMA, METRIC_SCENE_STATE, METRIC_SCENE_OBSERVED_RIG_STATE, METRIC_SCENE_DOMAIN,
+            metric_scene_contract, portable_metric_scene_program, METRIC_FROZEN_OPERATION, METRIC_FROZEN_SCHEMA,
+            metric_frozen_contract, portable_metric_frozen_program, METRIC_FROZEN_DIFFUSE_SCHEMA,
+            METRIC_FROZEN_DIFFUSE_RECORD, METRIC_FROZEN_DIFFUSE_STATE, METRIC_FROZEN_DIFFUSE_DOMAIN,
+            METRIC_FROZEN_DIFFUSE_EXPORT, portable_metric_diffuse_export_program)
+        from .character_scene_cooperation import character_diffuse_view_contract
+        from .creator_character_elements import OPERATION as MEASURED_ELEMENT_OPERATION, ROLES as ELEMENT_ROLES, element_contract, portable_element_program
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
+        from ..knowledge_character_plate_fit import plate_assembly_functions
+        functions.update(plate_assembly_functions())
     inputs = {"op": "input", "path": ""}
     # The durable host continuation is not a new decoder feature or a
     # candidate-provided law. Only the exact native finalizer consumes it.
@@ -329,7 +361,140 @@ def full_file_program(namespace, plan, operations):
         "body":compare("ne",at(var("entry"),const(0)),const("inductionCheckpoints"))},
         "entry",at(var("entry"),const(0)),at(var("entry"),const(1)))
     proposal = var("proposal")
+    finite_motion_setup=[]
+    if derivative=="K06":
+        from ..knowledge_motion_native_finite import (FIT_KIND as FINITE_MOTION_FIT,OPERATION as FINITE_MOTION_OPERATION,
+            PROGRAM_ROLE as FINITE_MOTION_ROLE,contract as finite_motion_contract,program as finite_motion_program)
+        template=finite_motion_program(const({}))
+        template_body=template["body"]
+        fitted_laws=object_(var("finite_motion_systems"),"motion_fit",var("motion_fit"),record(nativeFit=var("motion_fit")))
+        sampler=merge(const(template),record(body=merge(const(template_body),
+            record(bindings=concat(array(record(name=const("laws"),value=record(op=const("const"),value=fitted_laws))),
+                                   const(template_body["bindings"][1:]))))))
+        new_sampler=record(key=const(FINITE_MOTION_ROLE),kernel=const("native.program"),mode=const("deterministic"),
+                           program=sampler,contract=const(finite_motion_contract()))
+        system_keys=filter_(keys(var("fit_catalog")),"motion_fit",
+            compare("eq",get(at(var("fit_catalog"),var("motion_fit")),"/kind"),const(FINITE_MOTION_FIT)))
+        conflicts=filter_(get(var("proposal"),"/mechanisms"),"mechanism",
+                       compare("eq",get(var("mechanism"),"/key"),const(FINITE_MOTION_ROLE)))
+        unique=and_(compare("eq",length(conflicts),const(0)),
+            {"op":"not","value":compare("in",const(FINITE_MOTION_OPERATION),keys(get(var("proposal"),"/operations")))})
+        update=merge(var("proposal"),record(mechanisms=concat(get(var("proposal"),"/mechanisms"),array(new_sampler)),
+            operations=merge(get(var("proposal"),"/operations"),record(**{
+                FINITE_MOTION_OPERATION:record(nativeRef=const(FINITE_MOTION_ROLE))}))))
+        finite_motion_setup=[("finite_motion_systems",system_keys),
+            ("proposal",branch(compare("gt",length(var("finite_motion_systems")),const(0)),
+                require(unique,update,"finite-observed-Motion-may-not-replace-existing-operation-authority"),var("proposal")))]
+        from ..knowledge_motion_variation import OPERATION as VARIATION_OPERATION,ROLE as VARIATION_ROLE
+        from ..knowledge_motion_variation import contract as variation_contract,program as variation_program
+        variation_drivers=get(var("proposal"),"/data/motion/drivers",{})
+        variation_rows=branch(kind_is(variation_drivers,"object"),filter_(keys(variation_drivers),"driver_key",
+            kind_is(get(at(variation_drivers,var("driver_key")),"/variationBounds",None),"object")),const([]))
+        variation_mechanism=record(key=const(VARIATION_ROLE),kernel=const("native.program"),mode=const("deterministic"),
+            program=const(variation_program({"nativeRef":"$profile"})),contract=const(variation_contract()))
+        variation_conflicts=filter_(get(var("proposal"),"/mechanisms"),"mechanism",
+            compare("eq",get(var("mechanism"),"/key"),const(VARIATION_ROLE)))
+        variation_update=merge(var("proposal"),record(
+            mechanisms=concat(get(var("proposal"),"/mechanisms"),array(variation_mechanism)),
+            operations=merge(get(var("proposal"),"/operations"),record(**{
+                VARIATION_OPERATION:record(nativeRef=const(VARIATION_ROLE))}))))
+        finite_motion_setup.extend([
+            ("variation_enabled",compare("gt",length(variation_rows),const(0))),
+            ("proposal",branch(var("variation_enabled"),require(and_(compare("eq",length(variation_conflicts),const(0)),
+                {"op":"not","value":compare("in",const(VARIATION_OPERATION),keys(get(var("proposal"),"/operations")))}),
+                variation_update,"periodic Motion variation cannot replace an existing operation"),var("proposal")))])
+
+    can_generate_studies=derivative=="K06" and "motion_study" in plan["entries"]
+    study_rows=[]
+    if can_generate_studies:
+        from .motion_demonstration_native import functions as motion_study_functions
+        limits=plan["motion_study_limits"]
+        functions.update(motion_study_functions(namespace,operations[plan["entries"]["motion_study"]],limits))
+        requested=get(inputs,"/objective/nativeMotionDemonstrations",[])
+        s=var("study")
+        named=get(s,"/name")
+        own_motion=get(var("data"),"/motion",{})
+        storage_name=concat(const("motion-study/"),named)
+        custody=call("closure.actual-local-media",storage_name,call("closure.generate-motion-study",s,own_motion,var("fit_catalog")))
+        selected=var("generatedMotion")
+        record_ref=get(s,"/asset")
+        existing=get(own_motion,"/loopObjects",{})
+        declarations=object_(var("generatedMotion"),"study",named,record_ref)
+        assets=map_(selected,"study",record_ref)
+        present=compare("gt",length(selected),const(0))
+        motion_object=var("existingMotionObject")
+        linked=map_(filter_(selected,"study",compare("eq",get(s,"/driver"),get(motion_object,"/payload/id",None))),
+            "study",record_ref)
+        study_rows=[
+            ("nativeMotionStudies",require(and_(kind_is(requested,"array"),compare("le",length(requested),const(limits["maximumStudies"])),
+                all_(requested,"study",and_(kind_is(named,"string"),compare("gt",length(named),const(0)),
+                    {"op":"not","value":compare("in",named,keys(existing))})),
+                compare("eq",length({"op":"unique","value":map_(requested,"study",named)}),length(requested))),
+                requested,"exact distinct private authored study identities under the acquired display grant")),
+            ("generatedMotion",map_(var("nativeMotionStudies"),"study",merge(custody,record(
+                name=named,driver=get(s,"/driver"),asset=call("closure.fit-resource-id",storage_name,const("asset")))))),
+            ("content",branch(present,merge(var("content"),record(**{"motion.loops":concat(get(var("content"),"/motion.loops",[]),assets)})),var("content"))),
+            ("data",branch(present,merge(var("data"),record(motion=merge(own_motion,record(loopObjects=merge(existing,declarations))))),var("data"))),
+            ("objects",branch(present,concat(map_(var("objects"),"existingMotionObject",
+                branch(compare("eq",get(motion_object,"/type"),const("motion:periodic-field")),merge(motion_object,
+                    record(payload=merge(get(motion_object,"/payload"),record(demonstrations=concat(
+                        get(motion_object,"/payload/demonstrations",[]),linked))))),motion_object)),
+                flat(map_(selected,"study",get(s,"/records")))),var("objects"))),
+        ]
+    local_studies=var("generatedMotion") if can_generate_studies else const([])
     groups = ("objects", "assertions", "relations", "mechanisms")
+    metric_element_key=lambda item, suffix: concat(get(item,"/key"),const(suffix))
+    metric_element_ref=lambda item, suffix: record(nativeRef=metric_element_key(item,suffix))
+    metric_illustrations=var("metric_illustrations")
+    metric_illustration=var("measured_illustration")
+    element_link=var("measured_element_link")
+    element_item=var("measured_element")
+    def element_link_key(item, link):
+        return concat(get(item,"/key"),const(":feature:"),{"op":"digest",
+            "domain":"K01-retained-independent-element-feature/v1","value":get(link,"/name")})
+    def element_feature_ref(item, link):
+        return record(nativeRef=element_link_key(item,link))
+    def element_edges(item, link):
+        base=dict(feature=element_feature_ref(item,link),scope=const("independent-equipment-original-registration"),
+            evidence=array(get(item,"/evidenceRoot"),get(item,"/illustration/originalEvidenceRoot")))
+        return array(record(**base,representation=metric_element_ref(item,""),
+                locator=record(kind=const("triangle-barycentric"),triangle=get(link,"/triangle"),barycentric=get(link,"/barycentric"))),
+            record(**base,representation=metric_element_ref(item,":illustration"),
+                locator=record(kind=const("point"),point=get(link,"/point"),coordinateSpace=const("pixels"),tolerance=const(2),
+                    path=get(link,"/path"),id=get(link,"/pathId"),index=get(link,"/pointIndex"),swatch=get(link,"/swatch"),
+                    curveParameter=get(link,"/curveParameter",None))))
+    element_links=lambda item: get(item,"/illustration/links",[])
+    native_element=lambda item: branch(compare("gt",length(element_links(item)),const(0)),
+        merge(get(item,"/native"),record(semanticBindings=map_(element_links(item),"measured_element_link",
+            record(node=get(item,"/native/node",0),primitive=get(item,"/native/primitive",0),
+                triangle=get(element_link,"/triangle"),target=element_feature_ref(item,element_link))))),get(item,"/native"))
+    def observed_ordinal_map(item):
+        return get(item,"/observedArticulationNative/originalArticulationCorrespondence/originalFaces")
+    def observed_links(item):
+        return filter_(element_links(item),"candidate_link",
+            compare("in",get(var("candidate_link"),"/triangle"),observed_ordinal_map(item)))
+    def observed_ordinal(item,link):
+        matches=filter_(range_(length(observed_ordinal_map(item))),"local_face",
+            compare("eq",at(observed_ordinal_map(item),var("local_face")),get(link,"/triangle")))
+        return at(require(compare("eq",length(matches),const(1)),matches,"unique-original-triangle-in-observed-element"),const(0))
+    def observed_native(item):
+        return merge(get(item,"/observedArticulationNative"),record(semanticBindings=map_(observed_links(item),
+            "observed_link",record(node=const(0),primitive=const(0),triangle=observed_ordinal(item,var("observed_link")),
+                target=element_feature_ref(item,var("observed_link"))))))
+    def observed_edges(item, link):
+        return record(feature=element_feature_ref(item,link),scope=const("independent-equipment-observed-articulation-registration"),
+            representation=metric_element_ref(item,":observed-articulation"),
+            locator=record(kind=const("triangle-barycentric"),triangle=observed_ordinal(item,link),barycentric=get(link,"/barycentric")),
+            evidence=array(get(item,"/evidenceRoot"),get(item,"/illustration/originalEvidenceRoot")))
+    def metric_content(role):
+        key="character."+role
+        retained=get(get(proposal,"/content"),"/"+key,[])
+        added=map_(filter_(metric_illustrations,"measured_illustration",
+            compare("eq",get(metric_illustration,"/role"),const(role))),"measured_illustration",
+            metric_element_ref(metric_illustration,":annex-a"))
+        return bind([("added",added)],branch(compare("gt",length(var("added")),const(0)),
+            record(**{key:concat(branch(compare("eq",retained,const(None)),const([]),
+                branch(kind_is(retained,"array"),retained,array(retained))),var("added"))}),const({})))
     identity = {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=get(inputs, "/seed"), key=var("key")), "stream": "E09-owned-record"}
     rows = {}
     for name, kind in zip(groups[:3], ("Object", "Assertion", "Relation")):
@@ -351,6 +516,176 @@ def full_file_program(namespace, plan, operations):
             nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","inducedProgram":"nativeInduction","originalFragment":"retainedOriginal","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
+        *([("metric_fit_available", compare("in",const(METRIC_FIT),keys(call("closure.fit-catalog")))),
+            ("metric_fit_role",const("creator-measured-K01-source")),
+            ("metric_frozen_read_role",const("creator-measured-K01-frozen-metric-reader")),
+            ("metric_frozen_candidate",branch(var("metric_fit_available"),get(at(call("closure.fit-catalog"),const(METRIC_FIT)),"/value"),const(None))),
+            ("metric_scene_role",const("creator-measured-K01-native-scene")),
+            ("metric_scene_read_role",const("creator-measured-K01-native-scene-reader")),
+            ("metric_element_role",const("creator-measured-K01-elements")),
+            ("metric_elements",branch(var("metric_fit_available"),
+                get(at(call("closure.fit-catalog"),const(METRIC_FIT)),"/value/independentElements",[]),const([]))),
+            ("metric_element_keys",map_(var("metric_elements"),"item",merge(var("item"),record(key=concat(
+                const("creator-measured-K01-element:"),{"op":"digest","domain":"K01-retained-element-semantic-role/v1",
+                    "value":get(var("item"),"/element")}))))),
+            ("metric_elements_available",compare("gt",length(var("metric_element_keys")),const(0))),
+            ("metric_illustrations",filter_(var("metric_element_keys"),"item",
+                compare("eq",get(var("item"),"/independent2DAcquired"),const(True)))),
+            ("metric_element_unrigged_rest",filter_(var("metric_element_keys"),"item",
+                compare("ne",get(var("item"),"/originalUnriggedRestNative",None),const(None)))),
+            ("metric_element_observed_articulation",filter_(var("metric_element_keys"),"item",
+                compare("ne",get(var("item"),"/observedArticulationNative",None),const(None)))),
+            ("metric_scene",branch(var("metric_fit_available"),
+                get(at(call("closure.fit-catalog"),const(METRIC_FIT)),"/value/riggedAppearanceScene",None),const(None))),
+            ("metric_scene_bound",and_(
+                compare("eq",get(var("metric_scene"),"/schema",None),const(METRIC_SCENE_RECORD_SCHEMA)),
+                compare("in",get(var("metric_scene"),"/state",None),const([METRIC_SCENE_STATE,METRIC_SCENE_OBSERVED_RIG_STATE])),
+                compare("eq",get(var("metric_scene"),"/canonicalMutation",None),const(False)))),
+            ("metric_frozen_bound",and_(var("metric_fit_available"),{"op":"not","value":var("metric_scene_bound")})),
+            ("metric_frozen_diffuse",get(var("metric_frozen_candidate"),"/frozenDiffuseScene",None)),
+            ("metric_frozen_diffuse_bound",and_(var("metric_frozen_bound"),
+                compare("eq",get(var("metric_frozen_diffuse"),"/schema",None),const(METRIC_FROZEN_DIFFUSE_RECORD)),
+                compare("eq",get(var("metric_frozen_diffuse"),"/state",None),const(METRIC_FROZEN_DIFFUSE_STATE)),
+                compare("eq",get(var("metric_frozen_diffuse"),"/rigAcquired",None),const(False)))),
+            ("metric_frozen_view_role",const("creator-measured-K01-native-diffuse-view")),
+            ("metric_frozen_view_policy",get(var("metric_frozen_candidate"),"/frozenDiffuseViewPolicy",None)),
+            ("metric_frozen_view_bound",and_(var("metric_frozen_diffuse_bound"),
+                compare("eq",get(var("metric_frozen_view_policy"),"/schema",None),const("asterion.character-conventional-diffuse-view-policy/1")))),
+            ("proposal",branch(var("metric_fit_available"),require(and_(
+                {"op":"not","value":compare("in",const(METRIC_OPERATION),keys(get(proposal,"/operations")))},
+                branch(var("metric_frozen_bound"),and_(
+                    {"op":"not","value":compare("in",const(METRIC_FROZEN_OPERATION),keys(get(proposal,"/operations")))},
+                    {"op":"not","value":compare("in",const(METRIC_FROZEN_OPERATION),keys(get(proposal,"/exports")))}),const(True)),
+                {"op":"not","value":compare("in",const(METRIC_OPERATION),keys(get(proposal,"/exports")))},
+                branch(var("metric_frozen_view_bound"),and_(
+                    {"op":"not","value":compare("in",const(METRIC_FROZEN_DIFFUSE_EXPORT),keys(get(proposal,"/operations")))},
+                    {"op":"not","value":compare("in",const(METRIC_FROZEN_DIFFUSE_EXPORT),keys(get(proposal,"/exports")))}),const(True)),
+                branch(var("metric_scene_bound"),and_(
+                    {"op":"not","value":compare("in",const(METRIC_SCENE_OPERATION),keys(get(proposal,"/operations")))},
+                    {"op":"not","value":compare("in",const(METRIC_SCENE_OPERATION),keys(get(proposal,"/exports")))}),const(True)),
+                branch(var("metric_elements_available"),and_(
+                    {"op":"not","value":compare("in",const(MEASURED_ELEMENT_OPERATION),keys(get(proposal,"/operations")))},
+                    {"op":"not","value":compare("in",const(MEASURED_ELEMENT_OPERATION),keys(get(proposal,"/exports")))}),const(True))),
+                merge(proposal,record(objects=concat(get(proposal,"/objects"),branch(var("metric_scene_bound"),
+                    array(record(key=var("metric_scene_role"),type=const("native:representation"),payload=var("metric_scene"))),const([])),
+                    map_(var("metric_element_keys"),"item",record(key=get(var("item"),"/key"),
+                        type=const("native:representation"),payload=native_element(var("item")))),
+                    map_(var("metric_element_unrigged_rest"),"item",record(
+                        key=concat(get(var("item"),"/key"),const(":original-unrigged-rest")),
+                        type=const("native:representation"),payload=get(var("item"),"/originalUnriggedRestNative"))),
+                    map_(var("metric_element_observed_articulation"),"item",record(
+                        key=concat(get(var("item"),"/key"),const(":observed-articulation")),type=const("native:representation"),
+                        payload=observed_native(var("item")))),
+                    flat(map_(metric_illustrations,"measured_element",map_(element_links(element_item),"measured_element_link",
+                        record(key=element_link_key(element_item,element_link),type=const("character:feature"),
+                            payload=record(role=const("independent-equipment-feature"),name=get(element_link,"/name"),
+                                native=record(position=get(element_link,"/worldPosition"),frame=get(element_item,"/native/frame"),
+                                    units=const("m"),registeredLabel=get(element_link,"/name")),
+                                originalRegistration=record(projectedPixel=get(element_link,"/projectedPixel"),
+                                    observedPixel=get(element_link,"/point"),errorPixels=get(element_link,"/errorPixels"),
+                                    maximumErrorPixels=get(element_link,"/maximumErrorPixels"),
+                                    originalMeshResult=get(element_item,"/sourceDigest"),
+                                    originalPlateResult=get(element_item,"/illustration/originalCandidateDigest")),
+                                evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot"))))))),
+                    map_(metric_illustrations,"measured_illustration",record(
+                        key=metric_element_key(metric_illustration,":illustration"),type=const("native:representation"),
+                        payload=get(metric_illustration,"/illustration/native"))),
+                    map_(metric_illustrations,"measured_illustration",record(
+                        key=metric_element_key(metric_illustration,":annex-a"),type=const("native:representation"),
+                        payload=record(title=get(metric_illustration,"/element"),independent=const(True),
+                            isolation=record(includesCharacterBody=const(False)),
+                            representations=record(**{"2d":metric_element_ref(metric_illustration,":illustration"),
+                                "3d":metric_element_ref(metric_illustration,"")}))))),
+                    content=merge(get(proposal,"/content"),*(metric_content(role) for role in ELEMENT_ROLES)),
+                    relations=concat(get(proposal,"/relations"),flat(map_(metric_illustrations,"measured_element",
+                        map_(element_links(element_item),"measured_element_link",record(
+                            key=concat(element_link_key(element_item,element_link),const(":registration")),
+                            type=const("character:independent-equipment-registration"),payload=record(
+                                subject=element_feature_ref(element_item,element_link),
+                                ports=record(mesh=metric_element_ref(element_item,""),plate=metric_element_ref(element_item,":illustration")),
+                                evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot")))))))),
+                    mechanisms=concat(get(proposal,"/mechanisms"),array(record(
+                    key=var("metric_fit_role"),kernel=const("native.program"),mode=const("deterministic"),
+                    program=const({"nativeFitProgram":METRIC_FIT}),contract=const(metric_reconstruction_contract()))),
+                    branch(var("metric_frozen_bound"),array(record(key=var("metric_frozen_read_role"),kernel=const("native.program"),
+                        mode=const("deterministic"),program=const(portable_metric_frozen_program()),contract=const(metric_frozen_contract()))),const([])),
+                    branch(var("metric_frozen_view_bound"),array(record(key=var("metric_frozen_view_role"),kernel=const("native.program"),
+                        mode=const("deterministic"),program=const(portable_metric_diffuse_export_program()),
+                        contract=const(character_diffuse_view_contract()))),const([])),
+                    branch(var("metric_scene_bound"),array(record(key=var("metric_scene_read_role"),kernel=const("native.program"),
+                        mode=const("deterministic"),program=const(portable_metric_scene_program()),contract=const(metric_scene_contract()))),const([])),
+                    branch(var("metric_elements_available"),array(record(key=var("metric_element_role"),kernel=const("native.program"),
+                        mode=const("deterministic"),program=const(portable_element_program()),contract=const(element_contract()))),const([]))),
+                    operations=merge(get(proposal,"/operations"),record(**{METRIC_OPERATION:record(nativeRef=var("metric_fit_role"))}),
+                        branch(var("metric_frozen_bound"),record(**{METRIC_FROZEN_OPERATION:record(nativeRef=var("metric_frozen_read_role"))}),const({})),
+                        branch(var("metric_frozen_view_bound"),record(**{METRIC_FROZEN_DIFFUSE_EXPORT:record(nativeRef=var("metric_frozen_view_role"))}),const({})),
+                        branch(var("metric_scene_bound"),record(**{METRIC_SCENE_OPERATION:record(nativeRef=var("metric_scene_read_role"))}),const({})),
+                        branch(var("metric_elements_available"),
+                            record(**{MEASURED_ELEMENT_OPERATION:record(nativeRef=var("metric_element_role"))}),const({}))),
+                    data=merge(get(proposal,"/data"),record(character=merge(get(proposal,"/data/character",{}),
+                        record(correspondences=concat(get(proposal,"/data/character/correspondences",[]),
+                            flat(map_(metric_illustrations,"measured_element",flat(map_(element_links(element_item),
+                                "measured_element_link",element_edges(element_item,element_link))))),
+                            flat(map_(var("metric_element_observed_articulation"),"observed_element",
+                                map_(observed_links(var("observed_element")),"observed_link",
+                                    observed_edges(var("observed_element"),var("observed_link")))))),
+                        measuredMetricAcquisition=record(state=const("retained-native-inferred-candidate"),
+                            operation=record(nativeRef=var("metric_fit_role")),independentlyAccepted=const(False),canonical=const(False),
+                            independentElements=map_(var("metric_element_keys"),"item",record(
+                                element=get(var("item"),"/element"),role=get(var("item"),"/role"),source=get(var("item"),"/source"),
+                                originalEvidenceRoot=get(var("item"),"/evidenceRoot"),originalCandidateDigest=get(var("item"),"/sourceDigest"),
+                                acquisition=get(var("item"),"/acquisition",None),rigAcquisition=get(var("item"),"/rigAcquisition",None),
+                                geometryDigest=branch(compare("ne",get(var("item"),"/acquisition",None),const(None)),
+                                    {"op":"digest","domain":"K01-creator-controlled-element-native/v1","value":get(var("item"),"/native")},const(None)),
+                                rigGeometryDigest=branch(compare("eq",get(var("item"),"/rigAcquisition/state",None),
+                                    const("independently-observed-portable-element-skin")),
+                                    {"op":"digest","domain":"K01-creator-controlled-element-rigged-native/v1",
+                                     "value":merge(get(var("item"),"/native"),record(semanticBindings=const(None)))},const(None)),
+                                originalUnriggedRest=branch(compare("ne",get(var("item"),"/originalUnriggedRestNative",None),const(None)),
+                                    record(object=metric_element_ref(var("item"),":original-unrigged-rest"),
+                                        nativeDigest={"op":"digest","domain":"K01-independent-isolated-element-rig-rest/v1",
+                                            "value":get(var("item"),"/originalUnriggedRestNative")},
+                                        spatiallySelectable=get(var("item"),"/originalUnriggedRestSelectable")),const(None)),
+                                observedArticulation=branch(compare("ne",get(var("item"),"/observedArticulationNative",None),const(None)),
+                                    record(object=metric_element_ref(var("item"),":observed-articulation"),
+                                        nativeDigest={"op":"digest","domain":"K01-independent-observed-element-articulation/v1",
+                                            "value":get(var("item"),"/observedArticulationNative")},
+                                        spatiallySelectable=get(var("item"),"/observedArticulationSelectable"),
+                                        observedSurfaceOnly=const(True)),const(None)),
+                                object=record(nativeRef=get(var("item"),"/key")),requiresExactClippedRevision=const(True),
+                                independent2DAcquired=get(var("item"),"/independent2DAcquired"),
+                                illustration=branch(get(var("item"),"/independent2DAcquired"),record(
+                                    object=metric_element_ref(var("item"),":illustration"),
+                                    nativeDigest=get(var("item"),"/illustration/nativeDigest"),
+                                    source=get(var("item"),"/illustration/source"),
+                                    originalEvidenceRoot=get(var("item"),"/illustration/originalEvidenceRoot"),
+                                    originalCandidateDigest=get(var("item"),"/illustration/originalCandidateDigest"),
+                                    originalBitmapProvenance=get(var("item"),"/illustration/originalBitmapProvenance",[])),const(None)),
+                                e04Selectable=get(var("item"),"/e04Selectable"),
+                                providerOperation=const(MEASURED_ELEMENT_OPERATION))),
+                            frozenGeometry=branch(var("metric_frozen_bound"),merge(record(
+                                schema=branch(var("metric_frozen_diffuse_bound"),const(METRIC_FROZEN_DIFFUSE_SCHEMA),const(METRIC_FROZEN_SCHEMA)),
+                                operation=const(METRIC_FROZEN_OPERATION),requiresExactClippedRevision=const(True),
+                                candidateDigest=get(var("metric_frozen_candidate"),"/candidateDigest"),
+                                bindingGeometryDigest=get(var("metric_frozen_candidate"),"/rigBindingGeometryDigest")),
+                                branch(compare("eq",get(var("metric_frozen_candidate"),"/state"),const(METRIC_OBSERVED_PATCH)),
+                                    record(wholeCharacterCoverageCertified=const(False),unobservedGeometryState=const("not-constructed")),const({})),
+                                branch(var("metric_frozen_diffuse_bound"),record(permitsRigClaims=const(False),
+                                    permitsIndependentlySupportedNativeDiffuse=const(True),
+                                    appearanceCandidateDigest={"op":"digest","domain":METRIC_FROZEN_DIFFUSE_DOMAIN,
+                                        "value":var("metric_frozen_diffuse")}),record(permitsClaimsOnRigOrAppearance=const(False))),
+                                branch(var("metric_frozen_view_bound"),record(conventionalDiffuseOperation=const(METRIC_FROZEN_DIFFUSE_EXPORT),
+                                    viewPolicyDigest={"op":"digest","domain":"K01-metric-diffuse-view-policy/v1","value":var("metric_frozen_view_policy")}),
+                                    const({}))),const(None)),
+                            riggedScene=branch(var("metric_scene_bound"),record(
+                                object=record(nativeRef=var("metric_scene_role")),
+                                schema=const(METRIC_SCENE_SCHEMA),
+                                operation=const(METRIC_SCENE_OPERATION),
+                                candidateDigest={"op":"digest","domain":METRIC_SCENE_DOMAIN,"value":var("metric_scene")},
+                                bindingGeometryDigest=get(var("metric_scene"),"/bindingGeometryDigest"),
+                                rigCatalogDigest=get(var("metric_scene"),"/actualRigCatalogDigest"),
+                                requiresExactClippedRevision=const(True)),const(None))))))))),
+                "retain-exact-K01-metric-acquisition-without-replacing-other-exports"),proposal))] if derivative=="K01" else []),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
         ("induction_catalog",call("closure.induction-catalog")),
         ("induction_coverage",require(all_(var("induction_catalog"),"observed",
@@ -377,6 +712,7 @@ def full_file_program(namespace, plan, operations):
             all_(get(var("fit"),"/sourceScope/sourceRoots"),"root",compare("in",var("root"),flat(map_(get(inputs,"/evidence"),"source",
                 concat(array(get(var("source"),"/root")),get(var("source"),"/provenance/sources",[]))))))))),
             const(True),"actual-sourced-native-fit-envelopes")),
+        *finite_motion_setup,
         ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),
             fits={"op":"unique","value":branch(compare("eq",get(var("mechanism"),"/kernel"),const("native.program")),
                 branch(compare("eq",keys(get(var("mechanism"),"/program")),const(["nativeInduction"])),const([]),
@@ -421,6 +757,20 @@ def full_file_program(namespace, plan, operations):
         ("operations", call("closure.bind-value", get(proposal, "/operations"), var("ids"))),
         ("content", call("closure.bind-value", get(proposal, "/content"), var("ids"))),
         ("data", call("closure.bind-value", get(proposal, "/data"), var("ids"))),
+        *([("data",branch(compare("gt",length(var("metric_illustrations")),const(0)),
+            merge(var("data"),record(character=merge(get(var("data"),"/character",{}),record(features=merge(
+                get(var("data"),"/character/features",{}),object_(
+                    flat(map_(metric_illustrations,"measured_element",map_(element_links(element_item),"measured_element_link",
+                        record(key=element_link_key(element_item,element_link),label=get(element_link,"/name"),
+                            position=get(element_link,"/worldPosition"),frame=get(element_item,"/native/frame"),
+                            evidence=array(get(element_item,"/evidenceRoot"),get(element_item,"/illustration/originalEvidenceRoot")))))),
+                    "registered_feature",at(var("ids"),get(var("registered_feature"),"/key")),
+                    record(role=const("independent-equipment-feature"),name=get(var("registered_feature"),"/label"),
+                        native=record(position=get(var("registered_feature"),"/position"),frame=get(var("registered_feature"),"/frame"),units=const("m")),
+                        evidence=get(var("registered_feature"),"/evidence")))))))),var("data")))] if derivative=="K01" else []),
+        *([("objects",call("plate.materialize",var("objects"),var("content"),var("data"),
+            flat(map_(get(inputs,"/evidence"),"source",concat(array(get(var("source"),"/root")),
+                get(var("source"),"/provenance/sources",[]))))))] if derivative=="K01" else []),
         ("fit_uncertainty",get(var("reconstruction"),"/uncertainty",[])),
         ("data",merge(var("data"),branch(compare("gt",length(var("reconstruction")),const(0)),record(knowledgeReconstruction=record(
             state=get(var("reconstruction"),"/state"),sourceRevision=get(inputs,"/revision"),evidence=get(var("reconstruction"),"/evidence"),
@@ -433,6 +783,7 @@ def full_file_program(namespace, plan, operations):
         ("data", merge(var("data"),record(constructionIdentityMap=var("ids")),
             branch(compare("eq",get(inputs,"/objective/collectionSource",None),const(None)),const({}),
                 record(collectionSource=get(inputs,"/objective/collectionSource"))))),
+        *study_rows,
         ("profile_record", record(id=var("profile_id"), kind=const("Object"), type=const("asterion:profile"), payload=record(content=var("content"), data=var("data"), operations=var("operations")))),
         ("objects", concat(var("objects"), array(var("profile_record")))),
         ("mechanism_rows", map_(var("mechanisms"), "item", get(var("item"), "/mechanism"))),
@@ -450,6 +801,50 @@ def full_file_program(namespace, plan, operations):
                 record(**{"character.voice":record(object=var("vocal_export"),contract=get(at(var("fit_catalog"),const("character.vocalIdentity")),"/contract"),
                     policy=branch(compare("ne",get(var("retained_voice"),"/publicOperation",None),const(None)),get(var("retained_voice"),"/exports/character.voice/policy"),get(inputs,"/objective/export_policy")),
                     closureRoots=array(record(table=const("mechanisms"),id=var("vocal_export"))))}),const({}))))] if derivative == "K01" else []),
+        *([("exports",merge(var("exports"),branch(var("metric_fit_available"),
+            record(**{METRIC_OPERATION:record(object=at(var("ids"),var("metric_fit_role")),
+                contract=const(metric_reconstruction_contract()),policy=get(inputs,"/objective/export_policy"),
+                closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_fit_role")))))}),const({}))))]
+            if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(var("metric_frozen_bound"),
+            record(**{METRIC_FROZEN_OPERATION:record(object=at(var("ids"),var("metric_frozen_read_role")),contract=const(metric_frozen_contract()),
+                policy=get(inputs,"/objective/export_policy"),
+                closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_frozen_read_role"))),
+                    record(table=const("mechanisms"),id=at(var("ids"),var("metric_fit_role"))),
+                    record(table=const("objects"),id=var("profile_id"))))}),const({}))))]
+            if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(var("metric_frozen_view_bound"),
+            record(**{METRIC_FROZEN_DIFFUSE_EXPORT:record(object=at(var("ids"),var("metric_frozen_view_role")),
+                contract=const(character_diffuse_view_contract()),policy=get(inputs,"/objective/export_policy"),
+                closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_frozen_view_role"))),
+                    record(table=const("mechanisms"),id=at(var("ids"),var("metric_fit_role"))),
+                    record(table=const("objects"),id=var("profile_id"))))}),const({}))))]
+            if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(var("metric_scene_bound"),
+            record(**{METRIC_SCENE_OPERATION:record(object=at(var("ids"),var("metric_scene_read_role")),contract=const(metric_scene_contract()),
+                policy=get(inputs,"/objective/export_policy"),
+                closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),var("metric_scene_read_role"))),
+                    record(table=const("objects"),id=var("profile_id")),
+                    record(table=const("objects"),id=at(var("ids"),var("metric_scene_role")))))}),const({}))))]
+            if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(var("metric_elements_available"),
+            record(**{MEASURED_ELEMENT_OPERATION:_measured_element_export(inputs,element_contract())}),const({}))))]
+            if derivative=="K01" else []),
+        *([("exports",merge(var("exports"),branch(compare("gt",length(var("finite_motion_systems")),const(0)),
+            require({"op":"not","value":compare("in",const(FINITE_MOTION_OPERATION),keys(var("exports")))},
+                record(**{FINITE_MOTION_OPERATION:record(object=at(var("ids"),const(FINITE_MOTION_ROLE)),
+                    contract=const(finite_motion_contract()),policy=get(inputs,"/objective/export_policy"),
+                    closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(FINITE_MOTION_ROLE)))))}),
+            "native finite Motion stable export must not shadow an existing authority"),const({}))))]
+            if derivative=="K06" else []),
+        *([("exports",merge(var("exports"),branch(var("variation_enabled"),
+            require({"op":"not","value":compare("in",const(VARIATION_OPERATION),keys(var("exports")))},
+                record(**{VARIATION_OPERATION:record(object=at(var("ids"),const(VARIATION_ROLE)),
+                    contract=const(variation_contract()),policy=get(inputs,"/objective/export_policy"),
+                    closureRoots=array(record(table=const("mechanisms"),id=at(var("ids"),const(VARIATION_ROLE))),
+                        record(table=const("objects"),id=var("profile_id"))))}),
+                "permitted Motion variation must preserve its owning profile"),const({}))))]
+            if derivative=="K06" else []),
         ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),
@@ -458,10 +853,12 @@ def full_file_program(namespace, plan, operations):
     ]
     constructed = record(portableClosure=const(True), namespace=var("target_namespace"), derivative=const(derivative), records=var("records"), content=var("content"), data=var("data"),
         operations=var("operations"), profile_id=var("profile_id"), identities=var("ids"), exports=var("exports"),
-        chunks=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),map_(var("fit_resources"),"item",get(var("item"),"/chunk"))),
+        chunks=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),map_(var("fit_resources"),"item",get(var("item"),"/chunk")),
+            map_(local_studies,"study",get(var("study"),"/chunk"))),
         ownedRoots=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/ownedRoot")),
             flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk")))),
-            map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot")),get(var("retained_voice"),"/closureRoots",[])),
+            map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot")),get(var("retained_voice"),"/closureRoots",[]),
+            map_(local_studies,"study",get(var("study"),"/ownedRoot"))),
         assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
         discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
             retainedVocalKnowledge=var("retained_voice"),

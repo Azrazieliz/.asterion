@@ -94,11 +94,39 @@ def verification_functions():
         ],record(complete=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/complete"))),length(var("checks"))),
             coherent=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/coherent"))),length(var("checks"))),sources=var("checks"),
             scope=const("every-selected-independent-Motion-complete-owned-closure-obligations")))))
+    placed_phase=bind([
+        ("sample",at(get(var("field"),"/samples"),var("index"))),
+        ("source_time",{"op":"rational","value":get(var("sample"),"/sourceTime"),"float":True}),
+        ("period",get(var("field"),"/nativeDriver/period")),
+        ("turns",arithmetic("add",arithmetic("div",var("source_time"),
+            arithmetic("div",at(var("period"),const(0)),at(var("period"),const(1)))),
+            get(var("field"),"/nativeDriver/phase",0.0))),
+    ],arithmetic("sub",var("turns"),arithmetic("floor",var("turns"))))
+    artwork_effect=get(var("field"),"/effect")
+    appearance_effect=compare("in",artwork_effect,const(["opacity","pigment","flow"]))
+    appearance_cells=filter_(var("cells"),"cell",
+        compare("eq",get(var("cell"),"/region"),get(var("field"),"/mapping/region")))
+    def per_cell(path,units):
+        return observed(map_(var("ownedCells"),"cell",get(var("cell"),path)),const(units),get(var("field"),"/frame"))
+    static_phase=branch(compare("eq",get(var("field"),"/placement",None),const(None)),phase,placed_phase)
+    f["motion.verify.artwork-appearance-state"]=function(["cells","field","phase"],bind([
+        ("ownedCells",require(and_(appearance_effect,compare("gt",length(appearance_cells),const(0))),
+            appearance_cells,"actual-receiving-cells-for-appearance-motion-role"))],
+        merge(record(phase=observed(var("phase"),const("cycle"),get(var("field"),"/frame"))),
+            branch(compare("eq",artwork_effect,const("opacity")),record(opacity=per_cell("/opacity","unit")),
+                branch(compare("eq",artwork_effect,const("pigment")),record(material=per_cell("/pigment","native-pigment-laws")),
+                    record(flow=per_cell("/flow","px")))))))
+    kinematic_field=branch(compare("eq",get(var("field"),"/placement",None),const(None)),field,
+        merge(field,record(phase=observed(placed_phase,const("cycle"),get(var("field"),"/frame")))))
+    # Appearance laws own a receiving region and typed cell state, not
+    # arbitrary scalar q indices from an unrelated mechanical region.
+    artwork_field=branch(appearance_effect,call("motion.verify.artwork-appearance-state",var("cells"),var("field"),static_phase),
+        kinematic_field)
     f["motion.verify.artwork-snapshot"]=function(["artwork","sampled","solved","index","appearance","selectedFields","receiver"],bind([
         ("frame",at(get(var("solved"),"/frames"),var("index"))),
         ("state",var("frame")),("time",{"op":"rational","value":at(get(var("sampled"),"/times"),var("index")),"float":True}),
         ("cells",call("artwork.cells",var("artwork"),get(var("frame"),"/points"),get(var("sampled"),"/fields"),var("index"))),
-    ],record(byDriver={"op":"object","entries":map_(var("selectedFields"),"field",array(get(var("field"),"/id"),field))},
+    ],record(byDriver={"op":"object","entries":map_(var("selectedFields"),"field",array(get(var("field"),"/id"),artwork_field))},
         pose=observed(get(var("frame"),"/points"),const("px"),get(var("artwork"),"/frame")),
         velocity=observed(get(var("frame"),"/velocity"),const("px/s"),get(var("artwork"),"/frame")),
         contact=observed(call("motion.verify.contacts",get(var("frame"),"/constraints"),var("frame"),var("time")),const("native-planar-contact"),get(var("artwork"),"/frame")),
@@ -109,12 +137,20 @@ def verification_functions():
     actual=get(var("prepared"),"/sampled/calls")
     def raster(side):
         selected=get(var("raster"),"/inspection/"+side,None)
-        return branch(compare("eq",selected,const(None)),const(None),record(value=get(selected,"/pixels"),units=const("signed-unit-rgba"),frame=const("render-pixel-grid"),
-            status=branch(compare("eq",get(selected,"/inferredPixels"),const(0)),const("known"),const("unknown")),observation=const("actual-raster; inferred-completion-is-not-independent-boundary-evidence")))
+        raster_digest=get(selected,"/rasterDigest",None)
+        return branch(compare("eq",selected,const(None)),const(None),
+            branch(compare("ne",raster_digest,const(None)),record(
+                value=record(sha256=raster_digest,codec=get(selected,"/digestCodec")),units=const("actual-full-raster-digest"),frame=const("render-pixel-grid"),
+                status=branch(compare("eq",get(selected,"/inferredPixels"),const(0)),const("known"),const("unknown")),
+                observation=const("complete-indexed-raster-identity; not a substitute for a raw-color or inferred-pixel measurement")),
+            record(value=get(selected,"/pixels"),units=const("signed-unit-rgba"),frame=const("render-pixel-grid"),
+                status=branch(compare("eq",get(selected,"/inferredPixels"),const(0)),const("known"),const("unknown")),
+                observation=const("actual-raster; inferred-completion-is-not-independent-boundary-evidence"))))
     artwork_production=record(schema=const("asterion.motion-produced-cycle/1"),clock=record(start=const({"numerator":0,"denominator":1}),end=get(var("prepared"),"/sampled/duration"),units=const("s")),
         motions=map_(get(var("prepared"),"/sources"),"s",get(var("s"),"/pin")),receiver=record(kind=const("supplied-native-state"),digest={"op":"digest","domain":"motion-receiver-state/v1","value":get(var("prepared"),"/receiver")}),
         constructionDigest={"op":"digest","domain":"motion-produced-artwork/v1","value":record(prepared=var("prepared"),raster=var("raster"))},
         provenance=record(producer=var("producer"),source=get(var("selected"),"/pin"),trajectory=get(var("prepared"),"/solved"),
+            placement=get(var("selected"),"/placement",None),
             eventTimelines=get(var("measured"),"/eventTimelines")),
         drivers=map_(get(var("selected"),"/fields"),"field",get(var("field"),"/id")),
         periods={"op":"object","entries":map_(get(var("selected"),"/choices"),"choice",array(get(var("choice"),"/driver"),get(var("choice"),"/choice/period")))},
@@ -126,7 +162,9 @@ def verification_functions():
             integer("sub",length(get(var("prepared"),"/sampled/times")),const(1)),raster("end"),get(var("selected"),"/fields"),get(var("prepared"),"/receiver")),get(var("measured"),"/endByDriver")),ledgers=get(var("measured"),"/ledgers"))
     artwork_production=bind([("measured",call("motion.observation.collect",get(var("prepared"),"/solved/observationFrames",[]),get(var("selected"),"/pin")))],artwork_production)
     f["motion.verify.artwork"]=function(["prepared","raster","producer"],bind([
-        ("checks",map_(actual,"selected",call("motion.verify.source",get(var("selected"),"/source"),get(var("selected"),"/pin"),artwork_production))),
+        ("checks",map_(actual,"selected",merge(
+            call("motion.verify.source",get(var("selected"),"/source"),get(var("selected"),"/pin"),artwork_production),
+            record(placementId=get(var("selected"),"/placement/clipId",None),sampleCallIndex=get(var("selected"),"/sampleCallIndex",None))))),
     ],record(complete=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/complete"))),length(var("checks"))),
         coherent=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/coherent"))),length(var("checks"))),sources=var("checks"),
         scope=const("every-selected-independent-Motion-complete-owned-closure-obligations"))))

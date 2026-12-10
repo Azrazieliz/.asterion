@@ -20,10 +20,11 @@ CONSTRUCTION = TRUST | {"/path", "/signingKeyFile", "/construct", "/edit", "/nam
     "/profile", "/nexusOriginals", "/maximumCandidateBytes"}
 HOST_METHODS = {
     "projectionCache": frozenset(),
-    "nativeTask": TRUST | {"/journal", "/files", "/schedulerPolicy", "/taskGrant", "/executionAuthorized"},
+    "nativeTask": TRUST | {"/journal", "/files", "/schedulerPolicy", "/taskGrant", "/executionAuthorized", "/worker"},
     "nativeConstruct": CONSTRUCTION,
     "nativeStageCandidate": CONSTRUCTION | {"/stagingPath", "/baseFile"},
     "nativePublishCandidate": TRUST | {"/path", "/candidateFile", "/namespace", "/construct", "/edit", "/publicationGrant", "/maximumCandidateBytes"},
+    "nativeCommitPatch": frozenset({"/publicationGrant"}),
     "nativeTransaction": TRUST | {"/journal", "/coordinatorJournal", "/participant", "/files", "/participants",
         "/coordinators", "/independentEvaluators", "/transactionGrant", "/signingKeyFile"},
     "nativeEvolution": TRUST | {"/ledger", "/evaluatorNamespace", "/signingKeyFile", "/evaluationGrant", "/executionAuthorized",
@@ -32,7 +33,6 @@ HOST_METHODS = {
         "/evaluationGrant", "/executionAuthorized", "/maximumCases", "/maximumRecordBytes", "/maximumInvocationWork"}),
     "derivativeTask": frozenset({"/submission"}),
     "derivativeAction": frozenset(),
-    "nativeCommitPatch": frozenset({"/publicationGrant"}),
     # Future exact-original visual trials use the genuine native importer.
     # The protected independent host, never the trial, supplies the path.
     "nativeImport": frozenset({"/path", "/sourceReceipt"}),

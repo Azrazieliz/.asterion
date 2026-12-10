@@ -77,7 +77,7 @@ fn task()->TaskSpec{
     TaskSpec{protocol:"asterion.task/1".into(),id:"item-task".into(),entry:Entry{namespace:namespace.to_string(),revision:hash.clone(),operation:"future-unit-constructor".into(),mechanism:object,body:hash.clone(),contract:hash.clone(),closure:hash.clone()},
         request:json!({"fixture":"journal boundary only"}),context:json!({"collection":{"run":"collection","scope":scope()}}),
         pins:vec![Pin{namespace:namespace.to_string(),revision:hash.clone(),manifest:hash.clone(),roots:BTreeSet::from([hash])}],streams:BTreeMap::from([("collection".into(),SeedStream{seed:"17".repeat(32),counter:0})]),
-        numeric_policy:json!("strict-reference-v1"),dependencies:vec![],priority:0,resources:Resources{work:1000,memory_bytes:16<<20,read_bytes:1<<20,output_bytes:1<<20,wall_nanos:1_000_000_000,cpu_nanos:1_000_000_000},
+        numeric_policy:json!("strict-reference-v1"),dependencies:vec![],priority:0,resources:Resources{work:1000,memory_bytes:64<<20,read_bytes:1<<20,output_bytes:1<<20,wall_nanos:1_000_000_000,cpu_nanos:1_000_000_000},
         continuation_protocol:Some(HOST_COLLECTION_PROTOCOL.into()),rebase:None}
 }
 

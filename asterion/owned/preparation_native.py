@@ -7,6 +7,7 @@ generated observation or missing label becomes an independent target.
 from __future__ import annotations
 
 from copy import deepcopy
+from fractions import Fraction
 from .contracts import OwnedFault
 from .resolver_native import const, var, record, get, at, bind, call, compare, branch, map_, array, merge, require, native_role
 from .production_native import length, integer, native_invocation, resource_functions, scoped_request
@@ -36,13 +37,85 @@ def tokenizer_from_context(context, *, maximum_tokens):
         "context_encode": {"input": "text", "textOnly": True}, "tokenizer": deepcopy(context["tokenizer"])}
 
 
+_SPATIAL_FIELDS=("positions","normals","texcoords","topology","faceArea","positionValid","normalValid","texcoordValid","faceValid")
+
+
+def spatial_patch_policy(value):
+    required={"maximumVertices","maximumFaces","maximumNodes"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or not 1<=n<=2**31 for n in value.values()) or
+            not 3<=value["maximumVertices"]<=2**24):
+        raise OwnedFault("invalid_geometry_preparation","Geometry curriculum needs signed vertex, face and scene grants; retained indices must be exactly representable")
+    return deepcopy(value)
+
+
+def spatial_patch_preparation(operation,source,*,node,primitive,first_face,face_count,frame,field_prefix="geometry"):
+    """Build an actual corpus preparation, not authored values for its tensors."""
+    if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/geometry/")
+            or any(type(n) is not int or n<0 for n in (node,primitive,first_face,face_count)) or not face_count
+            or frame not in ("original-accessor","original-active-world-metres")):
+        raise OwnedFault("invalid_geometry_preparation","Select an actual signed original GLB source and finite face window")
+    return {"operation":operation,"source":source,"selection":{"geometryPatch":{
+            "schema":"asterion.original-spatial-patch/1","node":node,"primitive":primitive,
+            "firstFace":first_face,"faceCount":face_count,"frame":frame}},
+        "fields":{field_prefix+"."+name:"/"+name for name in _SPATIAL_FIELDS}}
+
+
+_MOTION_FIELDS=("timeSeconds","values","incomingTangents","outgoingTangents","tangentValid","valueValid","clockValid","property","interpolation")
+_PHASE_FIELDS=("phaseSeconds","phaseClockValid","phaseValues","phaseValueValid","phaseIncomingRates","phaseIncomingValid",
+               "phaseOutgoingRates","phaseOutgoingValid")
+
+
+def spatial_motion_policy(value):
+    required={"maximumChannels","maximumKeys","maximumWidth","maximumNodes"}
+    if (not isinstance(value,dict) or set(value)!=required or
+            any(type(n) is not int or not 1<=n<=2**31 for n in value.values())):
+        raise OwnedFault("invalid_geometry_preparation","Original animation curriculum needs signed channel, key, width and scene grants")
+    return deepcopy(value)
+
+
+def spatial_motion_preparation(operation,source,*,clip,windows,field_prefix="motion",sample_times=None):
+    """Choose recorded node/property windows; no caller-supplied key values."""
+    if (not all(isinstance(v,str) and v for v in (operation,source,field_prefix))
+            or not operation.startswith("acquire/prepare/observe/geometry/")
+            or type(clip) is not int or clip<0 or not isinstance(windows,list) or not windows):
+        raise OwnedFault("invalid_geometry_preparation","Select an actual original GLB clip and its exact recorded key windows")
+    seen=set()
+    for window in windows:
+        if (not isinstance(window,dict) or set(window)!={"node","path","firstKey","keyCount"}
+                or any(type(window[k]) is not int or window[k]<0 for k in ("node","firstKey","keyCount"))
+                or window["keyCount"]<=0 or window["path"] not in ("translation","rotation","scale","weights")
+                or (window["node"],window["path"]) in seen):
+            raise OwnedFault("invalid_geometry_preparation","Each actual animated target needs one independently identified original source window")
+        seen.add((window["node"],window["path"]))
+    if sample_times is not None:
+        if not isinstance(sample_times,list) or not sample_times:
+            raise OwnedFault("invalid_geometry_preparation","Original-curve samples need a nonempty exact rational clock")
+        previous=None
+        for q in sample_times:
+            if (not isinstance(q,dict) or set(q)!={"numerator","denominator"}
+                    or any(type(v) is not int for v in q.values()) or not 0<=q["numerator"]<2**63
+                    or not 0<q["denominator"]<2**64):
+                raise OwnedFault("invalid_geometry_preparation","Actual derived motion samples need exact nonnegative rational time")
+            time=Fraction(q["numerator"],q["denominator"])
+            if (time.numerator,time.denominator)!=(q["numerator"],q["denominator"]) or previous is not None and previous>=time:
+                raise OwnedFault("invalid_geometry_preparation","Derived source-curve times must be reduced and strictly increasing")
+            previous=time
+    return {"operation":operation,"source":source,"selection":{"originalAnimation":{
+            "schema":"asterion.original-spatial-key-windows/1","clip":clip,"windows":deepcopy(windows),
+            **({"sampleTimes":deepcopy(sample_times)} if sample_times is not None else {})}},
+        "fields":{field_prefix+"."+name:"/"+name for name in (*_MOTION_FIELDS,*(_PHASE_FIELDS if sample_times is not None else ()))}}
+
+
 def source_program(namespace, plan, operations, *, tokenizer_operation=None, token_capacity=None, tokenizer=None):
     modality = plan["modality"]
     inputs = {"op": "input", "path": ""}
     handle, selection = get(inputs, "/resource"), get(inputs, "/selection")
-    functions = resource_functions()
-    prefix = [("read", call("read_resource_bounded", handle, const(plan["maximum_source_bytes"]))),
-        ("bounded", require(compare("le", get(var("read"), "/metadata/size"), const(plan["maximum_source_bytes"])), const(True), "actual-acquisition-source-extent")),
+    functions = resource_functions(with_preflight=True)
+    info={"op":"native.query","request":scoped_request(handle,operation=const("resourceInfo"),id=get(handle,"/object"))}
+    prefix = [("original_info",info),
+        ("read",call("read_bounded_preflight_original",handle,const(plan["maximum_source_bytes"]),var("original_info"))),
         ("decoded", get(native_invocation(namespace, operations[plan["entries"]["decode"]], record(bytes=get(var("read"), "/bytes"),
             **({"track": get(selection, "/track", None)} if modality in ("audio", "video") else {}),
             **({"schedule": get(selection, "/schedule", None)} if modality == "video" else {}))), "/result"))]
@@ -101,7 +174,31 @@ def source_program(namespace, plan, operations, *, tokenizer_operation=None, tok
     elif modality == "geometry":
         # Exact decoded geometry remains native: point/face/rig fields can be
         # selected directly or projected by an owned fitted construction graph.
-        fields = record(native=var("decoded"))
+        patch=get(selection,"/geometryPatch",None)
+        motion=get(selection,"/originalAnimation",None)
+        has_patch=compare("ne",patch,const(None))
+        has_motion=compare("ne",motion,const(None))
+        prefix.extend([
+            ("actualSha",require(compare("eq",get(var("decoded"),"/sourceSha256"),get(var("read"),"/resourcePin/sha256")),
+                const(True),"actual-glb-decoder-must-match-the-exact-signed-original")),
+            ("scope",require(compare("eq",and_(has_patch,has_motion),const(False)),const(True),
+                "each original geometry operation must have one exact tensor profile at a time")),
+        ])
+        for found,selection_,key,validation,operator,name in (
+                (has_patch,patch,"geometry_patch",spatial_patch_policy,"geometry.prepare-acquisition-patch","patch"),
+                (has_motion,motion,"spatial_motion",spatial_motion_policy,"geometry.prepare-acquisition-motion","motion")):
+            if plan.get(key) is not None:
+                prefix.append((name,branch(found,{"op":operator,"decoded":var("decoded"),
+                    "selection":selection_,"policy":const(validation(plan[key]))},const(None))))
+            else:
+                prefix.append(("without_"+name,require(compare("eq",found,const(False)),const(True),
+                    "requested observation requires the actual signed bounded "+name+" preparation")))
+                prefix.append((name,const(None)))
+        chosen=branch(has_patch,var("patch"),var("motion"))
+        prefix.append(("compactSpatial",chosen))
+        compact=compare("ne",var("compactSpatial"),const(None))
+        fields=branch(compact,get(var("compactSpatial"),"/fields"),record(native=var("decoded")))
+        source=merge(source,record(spatialObservation=branch(compact,get(var("compactSpatial"),"/source"),const(None))))
     else:
         raise OwnedFault("unavailable_preparation", "Actual native source modality has no preparation mechanism")
     body = bind(prefix, record(fields=fields, source=source, sourceRevision=get(inputs, "/revision"),

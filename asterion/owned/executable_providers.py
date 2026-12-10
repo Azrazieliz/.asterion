@@ -42,6 +42,50 @@ def spatial_schema(limits):
     material = object_schema({"id": label, "base_color": array({**number, "minimum":0, "maximum":1},4,4),
         "metallic": {**number,"minimum":0,"maximum":1}, "roughness": {**number,"minimum":0,"maximum":1},
         "native_controls": vec(6)})
+    # Optional native appearance fields stay operative when this structure
+    # becomes the actual E04 posed scene. No emission/transmission is invented
+    # for a material whose admitted candidate did not contain it.
+    material["properties"].update({
+        "emissive": array({**number, "minimum": 0},3,3),
+        "doubleSided": {"type":"boolean"},
+        "nativeDiffuseReflectance":{"oneOf":[object_schema({
+            "schema":{"const":"asterion.native-lambertian-reflectance/1"},
+            "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)}),
+            object_schema({"schema":{"const":"asterion.native-triangular-bernstein-diffuse/1"},
+                "degree":{"type":"integer","minimum":1,"maximum":12},
+                "controlsLinearRGB":array(array({**number,"minimum":0,"maximum":1},3,3),91,3)})]},
+        "nativeRoughConductorReflectance": object_schema({
+            "schema":{"const":"asterion.native-ggx-conductor-reflectance/1"},
+            "linearNormalFresnelRGB":array({**number,"minimum":0,"maximum":1},3,3)
+        }),
+        "nativeMirrorReflectance": object_schema({
+            "schema":{"const":"asterion.native-ideal-mirror-reflectance/1"},
+            "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)
+        }),
+        "nativeVolumeAbsorption":{"oneOf":[
+            object_schema({"schema":{"const":"asterion.native-homogeneous-absorption-coefficient/1"},
+                "inverseMetresLinearRGB":array({**number,"minimum":0},3,3)}),
+            object_schema({"schema":{"const":"asterion.native-homogeneous-participating-medium/1"},
+                "inverseMetresLinearRGB":array({**number,"minimum":0},3,3),
+                "scatteringInverseMetresLinearRGB":array({**number,"minimum":0},3,3),
+                "phaseAnisotropy":{**number,"exclusiveMinimum":-1,"exclusiveMaximum":1}}),
+            object_schema({"schema":{"const":"asterion.native-world-affine-absorption-coefficient/1"},
+                "inverseMetresLinearRGB":array(number,3,3),"originWorldMetres":array(number,3,3),
+                "gradientInverseSquareMetresLinearRGB":array(array(number,3,3),3,3)})]},
+        "nativeDielectricSlabTransmission":object_schema({
+            "schema":{"const":"asterion.native-parallel-dielectric-slab-transmission/1"},
+            "relativeRefractiveIndexLinearRGB":array({**number,"minimum":1},3,3),
+            "inverseMetresLinearRGB":array({**number,"minimum":0},3,3),
+            "normalThicknessMetres":{**number,"exclusiveMinimum":0}}),
+        "nativeRayTransmission": object_schema({
+            "schema":{"const":"asterion.native-rgb-surface-light-transmission/1"},
+            "linearRGB":array({**number,"minimum":0,"maximum":1},3,3)
+        })
+    })
+    material["properties"]["nativeRoughConductorReflectance"]["properties"]["anisotropy"] = object_schema({
+        "schema":{"const":"asterion.native-world-tangent-ggx-axes/1"},
+        "worldTangentReference":vec(3),"alpha":array({**number,"exclusiveMinimum":0,"maximum":1},2,2)
+    })
     joint = object_schema({"id": label, "parent": {"oneOf":[{"type":"null"},integer]}, "translation":vec(3),
         "rotation":vec(4),"scale":array({**number,"minimum":1e-8},3,3),"axis":vec(3),"limits":vec(2)})
     component = object_schema({"id":label,"vertices":array(vec(3),limits["vertices"],3),
@@ -133,10 +177,12 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" or settings.get("layout") in ("image-tiles","native-exact-correction") else [])]
+                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_ in ("gif","apng","ugoira","mov") or settings.get("layout") in ("image-tiles","native-exact-correction") else [])]
+            if settings.get("optionalMechanicalExport") or settings.get("optionalObservedFiniteExport"):
+                outputs=["state","status","artifact"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
-                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","gif","ugoira","mov") else [input_],
+                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations",*(["plays"] if settings.get("playCountInput") else [])] if format_ in ("apng","gif","ugoira","mov") and settings.get("layout")!="animation-frames" else [input_],
                     outputs,nullable=("track","schedule") if kernel=="media.decode" and format_=="video" else ("track",) if kernel=="media.decode" and format_=="audio" else ())})
             return name
 
@@ -223,13 +269,20 @@ class ExecutableNativeConstructor:
                 visual_slots=[];visual_controls={}
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
+                defaults["styleSource"]=None
                 defaults["surfaceFit"]=None
+                defaults["nativeSurfaceCorrection"]=None
+                defaults["protectedSurfaceRaster"]=None
+                defaults["protectedSurfaceRasterReplay"]=None
                 defaults["surfaceConstruction"]=None
                 defaults["solidReconstruction"]=None
+                defaults["directDepthConstruction"]=None
+                defaults["directDepthPreset"]="auto"
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
-                defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng")
+                defaults.update(instruction="",nativeArtwork=None,motionSources=[],outputFormat="apng",
+                    nativeAnimationCorrection=None,playback="auto")
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None,soundMode="auto",referenceRole=None,referenceWindow=None,voiceLyrics=[])
             elif item.derivative=="E06":
@@ -247,6 +300,7 @@ class ExecutableNativeConstructor:
                 "contract":contract(operation,["instruction","seed","revision",*defaults],["artifacts","objects","outputs","construction","state"],nullable=defaults)}
             native_capacity=context_capacity
             if item.derivative in ("E03","E04"):
+                plan["maximum_original_geometry_bytes"]=profile["maximum_source_bytes"]
                 native_entries["geometry_decode"]=codec(prefix+"source-geometry","glb",kernel="media.decode")
             if item.derivative in ("E01","E02","E03","E04","E05","E08"):
                 construction_profile=profile["construction"]
@@ -290,7 +344,8 @@ class ExecutableNativeConstructor:
                         {"media":[1,spec.input_channels,*extent[-2:]]},output_extent=extent,outputs=["latent"])
                     native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode",
                         conditioningChannels=spec.input_channels)
-                    native_entries["export"]=codec(prefix+"export","apng" if item.derivative=="E04" else "png",layout="NCTHW" if item.derivative=="E04" else "NCHW",sampleDomain="signed-unit",plays=0)
+                    native_entries["export"]=codec(prefix+"export","apng" if item.derivative=="E04" else "png",layout="NCTHW" if item.derivative=="E04" else "NCHW",sampleDomain="signed-unit",
+                        **({"playCountInput":"plays","plays":1} if item.derivative=="E04" else {}))
                     if item.derivative in ("E01","E02"):
                         from .visual_tiling_native import tiling_policy
                         factor=2**len(spec.codec_widths)
@@ -358,9 +413,19 @@ class ExecutableNativeConstructor:
                             "actionLabels":{"produce":"Rasterize native vector and paint"},
                             "inputSlots":[],"parameterControls":[],"inputDefaults":vector_defaults,
                             "nativeStateRetained":True},role="executable.production")
+                        pixel_reader=prefix+"drawing-verify-png-pixel"
+                        native_entries["drawing_pixel_decode"]=pixel_reader
+                        codecs.append({"operation":pixel_reader,"program": {"schema":"asterion.codec/1","format":"png-pixels",
+                            "maximumPixels":math.prod(extent),"maximumPointSamples":min(64,drawing["maximumVisiblePieces"])},
+                            "kernel":"media.decode","max_input_bytes":maximum_input,
+                            "contract":contract(pixel_reader,["bytes","points"],["width","height","samples","sourceSha256"])})
+                        from .animation_vector_native import SOURCE_OPERATION as vector_source_operation, source_contract as vector_source_contract
+                        if not any(candidate["operation"]==vector_source_operation for candidate in plans):
+                            plans.append({**plan,"operation":vector_source_operation,"kind":"native-vector-source","entries":{},
+                                "mode":"deterministic","input_defaults":{"object":None},"contract":vector_source_contract()})
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
-                            "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[]}
+                            "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[],"nativeCharacterMark":None}
                         drawing_plan={**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
                             "input_defaults":drawing_defaults,"acquisition":provenance,
                             "contract":contract(drawing_operation,["instruction","seed","revision",*drawing_defaults],
@@ -383,15 +448,414 @@ class ExecutableNativeConstructor:
                             "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True,
                             "contextualOperations":{**visual_controls,"retainedDrawingCorrection":{"schema":"asterion.retained-drawing-correction/1","source":"retained-analytic-drawing","scope":"exclusive-feature-parameter-incidence","preserve":"all-other-native-state"}}},role="executable.production")
                     if item.derivative=="E04":
-                        from .animation_exports import format_control, gif_policy
+                        from .animation_exports import format_control, gif_policy, ugoira_clock_policy
+                        plan["ugoira_clock"]=ugoira_clock_policy(profile.get("ugoira_clock","exact"))
+                        from .artwork_motion_placement_native import PORT as PLANAR_PLACEMENTS
+                        from .artwork_free_actions import PORT as FREE_ACTIONS, control_defaults as free_defaults, controls as free_controls, schema as free_schema
                         from .motion_verification_native import related_verifier
-                        gif=gif_policy(profile["gif"])
-                        controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]},format_control()]
-                        native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",plays=0,gifPolicy=gif)
-                        native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
-                        native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
-                        from .artwork_motion_native import artwork_schema
                         artwork=profile["artwork"]
+                        observed_layers=[]
+                        if "artwork_layer_acquisition" in assets:
+                            from .animation_original_layers import observed_artwork_layouts
+                            observed_layers=observed_artwork_layouts(assets["artwork_layer_acquisition"],actual,
+                                extent,spec.input_channels,artwork["limits"],budget)
+                        timed_controls=free_controls(observed_layers,artwork)
+                        axis_overlap_control={"id":"motionOverlapMode","label":"Overlapping Motion","type":"choice","default":"source",
+                            "options":[{"value":"source","label":"Keep each Motion’s composition"},
+                                {"value":"disjoint-axes","label":"Combine independent horizontal and vertical moves"},
+                                {"value":"joint-blend","label":"Blend two motions while keeping attachments"}]}
+                        overlap_balance_control={"id":"motionOverlapFirstWeight","label":"Two-motion blend: first clip balance",
+                            "type":"number","minimum":0.001,"maximum":0.999,"default":0.5}
+                        planar_defaults={**defaults,PLANAR_PLACEMENTS:[],FREE_ACTIONS:[],**free_defaults(),
+                            "motionOverlapMode":"source","motionOverlapFirstWeight":0.5}
+                        plan["input_defaults"]=planar_defaults
+                        plan["contract"]=contract(operation,["instruction","seed","revision",*planar_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=planar_defaults)
+                        gif=gif_policy(profile["gif"])
+                        duration_control={"id":"duration","label":"Duration","type":"number","minimum":0.001,
+                            "units":"seconds","default":profile["duration"]}
+                        controls=[duration_control,format_control(),axis_overlap_control,overlap_balance_control,*timed_controls]
+                        from .animation_exports import playback_control, stream_format_control
+                        controls.append(playback_control())
+                        native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",playCountInput="plays",plays=1,gifPolicy=gif)
+                        native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit",
+                            ugoiraClock=plan["ugoira_clock"])
+                        native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        from . import animation_vector_finite_hinge as vector_hinge
+                        vector_hinge_calibrations=vector_hinge.enroll(assets.get("vector_hinge_acquisition"),actual,extent)
+                        vector_short_plan=None
+                        if extent[0]>=2:
+                            from .animation_vector_native import ROLE as vector_source_role,SOURCE_OPERATION as vector_source_export,source_contract as vector_source_contract,vector_controls,vector_defaults
+                            vector_kernel=prefix+"render-native-vector-timeline"
+                            vector_operation="produce/planar-vector/"+label
+                            vector_parameters=vector_controls(profile["duration"],artwork["numerics"]["maximumDisplacement"])
+                            vector_input_defaults=vector_defaults(vector_parameters)
+                            if vector_hinge_calibrations:
+                                vector_parameters=vector_parameters+vector_hinge.controls()
+                                vector_input_defaults.update(vector_hinge.defaults())
+                            vector_outputs=["artifacts","objects","outputs","construction","state"]
+                            vector_entries={role:native_entries[role] for role in ("export","export_gif","export_ugoira","export_mov")}
+                            vector_entries["vector_raster"]=vector_kernel
+                            codecs.append({"operation":vector_kernel,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
+                                "format":"png","continuousPaint":True,"frames":extent[0],"maximumPixels":math.prod(extent[1:]),
+                                "maximumActions":artwork["limits"]["drivers"],"maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
+                                "kernel":"media.encode","max_input_bytes":maximum_input,
+                                "contract":contract(vector_kernel,["source","actions","previous","motion","paintObservation"],["media","timeline","observation"],
+                                    nullable=["previous","paintObservation"])})
+                            vector_short_plan={**plan,"operation":vector_operation,"kind":"native-vector-animation","entries":vector_entries,
+                                "input_defaults":vector_input_defaults,"vector_hinge_calibrations":vector_hinge_calibrations,"vector_motion_policy":{
+                                    "limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
+                                "contract":contract(vector_operation,["seed","revision",*vector_input_defaults],vector_outputs,
+                                    nullable=set(vector_input_defaults)-{"drawingSource"})}
+                            plans.append(vector_short_plan)
+                            from ..knowledge_motion_samples import sample_contract as vector_motion_contract
+                            assembly.object("production/planar-vector/"+label,"owned:production-interface",{
+                                "title":"Animate editable artwork","description":"Move chosen vector layers of an authorized saved drawing without flattening the original paths.",
+                                "actions":{"produce":{"operation":vector_operation,"mode":"creative"}},
+                                "actionLabels":{"produce":"Animate vector layers"},"inputSlots":[],"hideInstruction":True,
+                                "nativeVectorPrevious":True,
+                                "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
+                                    "requiredContract":vector_source_contract(),"requiredProfile":"E01","operation":vector_source_export,
+                                    "requiresQuery":True,"multiple":False,"required":True,
+                                    "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
+                                    {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                                     "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False},
+                                    *([vector_hinge.clip_slot()] if vector_hinge_calibrations else [])],
+                                "parameterControls":vector_parameters,"inputDefaults":vector_input_defaults,
+                                "nativeStateRetained":True},role="executable.production")
+                        phase_long=None
+                        if "long_animation" in profile:
+                            from .animation_continuation_native import (animation_window_policy, pin_material_charts,
+                                pin_learned_layers, pin_temporal_material_change, registered_paint_occupancy)
+                            factor=2**len(spec.codec_widths)
+                            evidence=assets.get("animation_continuation_acquisition",{})
+                            if not evidence.get("revision") or not evidence.get("evidence") or not set(evidence["evidence"])<=actual.keys():
+                                raise OwnedFault("unacquired_temporal_continuation","Long E04 windows need actual authorized model and overlap calibration evidence")
+                            registrations={}
+                            window_policy=animation_window_policy(profile["long_animation"],extent,factor,
+                                actual=actual,authorized=evidence["evidence"],budget=budget,registrations=registrations)
+                            try:
+                                pin_material_charts(window_policy,actual,evidence["evidence"],registrations=registrations)
+                            except BaseException:
+                                budget.release(sum(registered_paint_occupancy(row) for row in registrations.values()))
+                                raise
+                            pin_learned_layers(window_policy,actual,evidence["evidence"])
+                            stable_material=window_policy.get("learnedLayerCompletion")
+                            if stable_material is not None and stable_material["schema"]=="asterion.native-planar-learned-layer-policy/2":
+                                plan.update(short_planar_layer_completion=stable_material,short_planar_layer_factor=factor)
+                            dynamic_rest_demand=("short_planar_layer_completion" in plan and
+                                "revealedMaterialContinuity" not in window_policy)
+                            if "committedFeatureTracking" in window_policy:
+                                from .animation_feature_tracking_native import pin_feature_tracks
+                                pin_feature_tracks(window_policy["committedFeatureTracking"],actual,evidence["evidence"],spec.input_channels)
+                            if "heldOutTemporalFlow" in window_policy:
+                                from .animation_temporal_flow import enrolled_temporal_flow
+                                window_policy["heldOutTemporalFlow"]=enrolled_temporal_flow(window_policy["heldOutTemporalFlow"],
+                                    window_policy.get("committedFeatureTracking"),actual,evidence["evidence"],extent=extent,
+                                    maximum_frames=window_policy["maximumFrames"],namespace=assembly.namespace,budget=budget)
+                                if spec.input_channels not in (3,4) and any("resource" in row["original"] for row in window_policy["heldOutTemporalFlow"]):
+                                    raise OwnedFault("invalid_planar_temporal_flow","An exact raw-video locator needs compatible signed RGB(A) raster patch observability")
+                            pin_temporal_material_change(window_policy)
+                            flow_capture=prefix+"reopen-exact-original-planar-flow-capture"
+                            from .animation_vector_paint_observation import enroll_vector_paint
+                            vector_paint=enroll_vector_paint(window_policy.get("heldOutTemporalFlow",()),actual,extent)
+                            if vector_paint and vector_short_plan is not None:
+                                vector_short_plan["vector_paint_evidence"]=vector_paint
+                                vector_short_plan["entries"]["vector_paint_original"]=flow_capture
+                            temporal_flow_controls=[]
+                            if "heldOutTemporalFlow" in window_policy:
+                                layer_completion=window_policy.get("learnedLayerCompletion",{})
+                                material_witness=layer_completion.get("independentVisibleChange",{}).get("witness")
+                                comparison_options=[{"value":row["id"],"label":row["label"]}
+                                    for row in window_policy["heldOutTemporalFlow"] if material_witness in (None,row["id"])]
+                                temporal_flow_controls=[{"id":"temporalFlowWitness","label":"Compare actual motion to an original recording",
+                                    "type":"choice","default":material_witness or "none",
+                                    "options":([{"value":"none","label":"Do not compare to a recording"}] if material_witness is None else [])+
+                                        comparison_options}]
+                            window_operation=prefix+"retain-animation-window"
+                            native_entries["retain_animation_window"]=window_operation
+                            retention_policy={k:v for k,v in window_policy.items() if k not in ("registeredInferredPaint","sourceChartFallback")}
+                            window_codec={"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
+                                "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],
+                                "latentShape":profile["latent_shape"],"codecFactor":factor,**retention_policy,
+                                **({"allowGrowingLearnedRestRoster":True} if dynamic_rest_demand else {})},
+                                "kernel":"media.encode","max_input_bytes":maximum_input,
+                                "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow","correctionObservation"],
+                                    nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])}
+                            codecs.append(window_codec)
+                            window_project=prefix+"project-retained-animation-window-frame"
+                            native_entries["project_animation_window_frame"]=window_project
+                            codecs.append({"operation":window_project,"program":{"schema":"asterion.codec/1","format":"png",
+                                "layout":"animation-window-frame","windowFrames":extent[0],"height":extent[1],"width":extent[2],
+                                "channels":spec.input_channels,"maximumFrames":window_policy["maximumFrames"],
+                                "maximumEncodedFrameBytes":window_policy["maximumEncodedFrameBytes"]},
+                                "kernel":"media.encode","max_input_bytes":maximum_input,
+                                "contract":contract(window_project,["index","window","locator","retained"],
+                                    ["index","windowSha256","verifiedBlocks","bytes","sha256","mime"])})
+                            native_entries["animation_latent_decode"]=codec(prefix+"reopen-planar-window-latent","json",kernel="media.decode",
+                                maximumBytes=math.prod(profile["latent_shape"])*32+512)
+                            planar_blocks=spec.input_channels*extent[0]*((extent[1]*extent[2]+4095)//4096)
+                            native_entries["animation_sample_decode"]=codec(prefix+"reopen-planar-window-samples","json",kernel="media.decode",
+                                maximumBytes=max(4096*32+2,planar_blocks*320+512))
+                            native_entries["export_animation_windows"]=codec(prefix+"complete-stream-planar-animation","apng",layout="animation-frames",
+                                maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            native_entries["export_animation_windows_mov"]=codec(prefix+"complete-stream-planar-mov","mov",layout="animation-frames",
+                                maximumFrames=window_policy["maximumFrames"],maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            native_entries["export_animation_windows_ugoira"]=codec(prefix+"complete-stream-planar-ugoira","ugoira",layout="animation-frames",
+                                maximumFrames=min(window_policy["maximumFrames"],65533),maximumEncodedFrameBytes=window_policy["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2],ugoiraClock=plan["ugoira_clock"])
+                            if extent[0]>=4:
+                                vector_task="produce/planar-vector-task/"+label
+                                long_controls=[c for c in vector_parameters if c["id"]!="outputFormat"]+[
+                                    stream_format_control(),{"id":"frameCount","label":"Frames","type":"integer","minimum":4,
+                                        "maximum":window_policy["maximumFrames"],"default":extent[0]}]
+                                vector_task_defaults=vector_defaults(long_controls)
+                                if vector_hinge_calibrations:
+                                    vector_task_defaults.update(vector_hinge.defaults())
+                                vector_task_defaults.pop("previousVectorAnimation")
+                                vector_frame=prefix+"one-editable-vector-frame"
+                                codecs.append({"operation":vector_frame,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
+                                    "format":"png","frameSampling":True,"continuousPaint":True,"frames":window_policy["maximumFrames"],
+                                    "maximumPixels":math.prod(extent[1:]),"maximumActions":artwork["limits"]["drivers"],
+                                    "maximumDisplacement":artwork["numerics"]["maximumDisplacement"]},
+                                    "kernel":"media.encode","max_input_bytes":maximum_input,
+                                    "contract":contract(vector_frame,["source","actions","motion","previous","frame","frameCount","paintObservation"],
+                                        ["media","timeline","observation"],nullable=["previous","paintObservation"])})
+                                task_entries={"frame":vector_frame,"png":codec(prefix+"editable-vector-frame-png","png",layout="RGBA8"),
+                                    "apng":native_entries["export_animation_windows"],"mov":native_entries["export_animation_windows_mov"],
+                                    "ugoira":native_entries["export_animation_windows_ugoira"]}
+                                if vector_paint:
+                                    task_entries["vector_paint_original"]=flow_capture
+                                plans.append({**plan,"operation":vector_task,"kind":"native-vector-animation-task","entries":task_entries,
+                                    "vector_paint_evidence":vector_paint,"vector_hinge_calibrations":vector_hinge_calibrations,
+                                    "vector_long_policy":{k:window_policy[k] for k in ("maximumFrames","maximumEncodedFrameBytes")},
+                                    "vector_motion_policy":{"limits":artwork["limits"],"maximumCycles":artwork["maximumCycles"]},
+                                    "mode":"creative","continuation_protocol":"asterion.continuation/1","input_defaults":{},
+                                    "request_defaults":vector_task_defaults,
+                                    "request_contract":contract(vector_task+"/request",["seed","revision",*vector_task_defaults],[],
+                                        nullable=set(vector_task_defaults)-{"drawingSource"}),
+                                    "contract":contract(vector_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                        ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                                assembly.object("production/planar-vector-task/"+label,"owned:production-interface",{
+                                    "title":"Recoverable editable vector animation",
+                                    "description":"Animate saved paths directly. Resume at the next safely saved frame.",
+                                    "actions":{"produce":{"operation":vector_task,"taskOperation":vector_task,
+                                        "mode":"creative","continuationProtocol":"asterion.continuation/1"}},
+                                    "actionLabels":{"produce":"Start recoverable vector animation"},"inputSlots":[],"hideInstruction":True,
+                                    "cooperationSlots":[{"id":"drawingSource","label":"Saved editable artwork","semanticRole":vector_source_role,
+                                        "requiredContract":vector_source_contract(),"requiredProfile":"E01","operation":vector_source_export,
+                                    "requiresQuery":True,"multiple":False,"required":True,
+                                        "nativeVectorResultChoice":True,"maximumCanvasPixels":math.prod(extent[1:])},
+                                        {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                                         "requiredContract":vector_motion_contract(),"requiresQuery":True,"multiple":True,"required":False},
+                                        *([vector_hinge.clip_slot()] if vector_hinge_calibrations else [])],
+                                    "parameterControls":long_controls,"inputDefaults":vector_task_defaults,"nativeStateRetained":True},role="executable.production")
+                            long_operation="produce/planar-animation-task/"+label
+                            long_defaults={**planar_defaults,"frameCount":extent[0],"outputFormat":"apng","checkpointFrameProjection":False}
+                            if temporal_flow_controls:
+                                long_defaults["temporalFlowWitness"]=material_witness or "none"
+                            request_contract=contract(long_operation+"/request",["instruction","seed","revision",*long_defaults],
+                                ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
+                            long_plan={**plan,"operation":long_operation,"kind":"native-planar-animation-task","animation_windows":window_policy,
+                                "acquisition":evidence,"codec_factor":factor,"mode":"creative","continuation_protocol":"asterion.continuation/1",
+                                "request_contract":request_contract,"request_defaults":long_defaults,"input_defaults":{},
+                                "contract":contract(long_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])}
+                            if dynamic_rest_demand:
+                                long_plan["windowed_rest_material_demand"]=True
+                            plans.append(long_plan)
+                            if temporal_flow_controls and spec.input_channels in (3,4):
+                                # Reobserve signed sparse endpoints from actual original video,
+                                # without requiring playback, learning or a model invocation.
+                                flow_roster=window_policy["heldOutTemporalFlow"]
+                                capture_frames=max(row["frameCount"] for row in flow_roster)
+                                capture_pixels=math.prod(extent[1:])
+                                flow_capture=prefix+"reopen-exact-original-planar-flow-capture"
+                                native_entries["observe_temporal_capture"]=flow_capture
+                                flow_operation="observe/planar-original-flow/"+label
+                                codecs.append({"operation":flow_capture,"program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                    "layout":"animation-original-temporal-flow","maximumFrames":capture_frames,"maximumPixels":capture_frames*capture_pixels,
+                                    "maximumFramePixels":capture_pixels,"maximumEncodedFrameBytes":maximum_input,"maximumMetadataBytes":maximum_input,
+                                    "width":extent[2],"height":extent[1],"heldOutTemporalFlow":flow_roster,
+                                    "committedFeatureTracking":window_policy["committedFeatureTracking"]},
+                                    "kernel":"media.decode","max_input_bytes":maximum_input,
+                                    "contract":contract(flow_capture,["bytes","track","witnessId","mime"],["observation"],nullable=["track"])})
+                                plans.append({**plan,"operation":flow_operation,"kind":"native-planar-original-temporal-flow",
+                                    "entries":{"observe_temporal_capture":flow_capture},"original_flow_maximum_input":maximum_input,
+                                    "original_flow_roster":[{k:row[k] for k in ("id","original")} for row in flow_roster],
+                                    "mode":"deterministic","input_defaults":{"track":None},
+                                    "contract":contract(flow_operation,["source","witnessId","track"],
+                                        ["observation","sourcePin","independentEvidenceRoot","calibrationCreated"],nullable=["track"])})
+                            if "animation_phase_acquisition" in assets:
+                                from .animation_phase_native import FEATURE_OUTPUTS, SEAM_OUTPUTS, WINDOW_OUTPUTS, phase_enrollment, phase_lift_enrollment
+                                phase=phase_enrollment(assets["animation_phase_acquisition"],actual)
+                                if phase["policy"]["maximumPeriodFrames"]>window_policy["maximumFrames"]:
+                                    raise OwnedFault("invalid_planar_phase_policy","Owning animation profile cannot admit that exact phase period extent")
+                                phase_input="prepare/planar-phase-input/"+label
+                                phase_seam="observe/planar-continuous-phase/"+label
+                                base={**plan,"entries":{},"phase_enrollment":phase,"mode":"deterministic","input_defaults":{}}
+                                plans.extend([
+                                    {**base,"operation":phase_input,"kind":"native-planar-phase-input",
+                                        "contract":contract(phase_input,["periodFrames","originFrame","strideFrames","sampleCount","harmonics"],
+                                            FEATURE_OUTPUTS)},
+                                    {**base,"operation":phase_seam,"kind":"native-planar-continuous-phase-observer",
+                                        "contract":contract(phase_seam,["source"],[*SEAM_OUTPUTS,"sourcePin","instrumentEnrollment"])},
+                                ])
+                                if "animation_phase_lift_acquisition" in assets:
+                                    from .animation_phase_acquisition_native import FIT_OUTPUTS, PHASE_FIT_OUTPUTS, phase_fit_enrollment
+                                    phase_fit=phase_fit_enrollment(assets["animation_phase_lift_acquisition"],phase,actual,
+                                        item.objective["namespace"],maximum_input,extent,factor,profile["latent_shape"])
+                                    phase_policy=phase_fit["policy"]
+                                    phase_decode=prefix+"reopen-aligned-original-phase-video"
+                                    codecs.append({"operation":phase_decode,"program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                        **phase_policy["codec"],"phaseAcquisition":{"windowFrames":extent[0],"height":extent[1],
+                                            "width":extent[2],"channels":spec.input_channels,"codecFactor":factor}},
+                                        "kernel":"media.decode","max_input_bytes":maximum_input,
+                                        "contract":contract(phase_decode,["bytes","track","schedule","alignment"],["media","observation"],
+                                            nullable=["track","schedule"])})
+                                    # This genuinely consumes the entire video tensor. The
+                                    # existing source.animation entry expands only a single still.
+                                    phase_encode=tensor(prefix+"encode-aligned-original-phase-video","codec.encode",
+                                        {"media":[1,spec.input_channels,*extent]},outputs=["latent"])
+                                    phase_moments=prefix+"observe-original-phase-latent-moments"
+                                    phase_fit_kernel=prefix+"fit-original-phase-harmonics"
+                                    for operation_,layout,port,outputs_,nullable_ in (
+                                        (phase_moments,"animation-phase-latent-moments","latent",
+                                            ["latentShape","moments","cellsPerMoment","spatialResidualRetained"],[]),
+                                        (phase_fit_kernel,"animation-phase-harmonic-fit","observations",FIT_OUTPUTS,
+                                            ["bias","coefficients","minimumPivotRatio","calibratedRmse"])):
+                                        codecs.append({"operation":operation_,"program":{**phase_policy,
+                                            "schema":"asterion.planar-phase-acquisition-kernel/1","layout":layout,
+                                            "latentShape":profile["latent_shape"],"harmonics":phase_fit["harmonics"],"sourceWindowFrames":extent[0]},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(operation_,[port],outputs_,nullable=nullable_)})
+                                    acquire="acquire/planar-phase-lift/"+label
+                                    plans.append({**base,"operation":acquire,"kind":"native-planar-phase-lift-acquisition",
+                                        "entries":{"phase_input":phase_input,"phase_decode":phase_decode,"phase_encode":phase_encode,
+                                            "phase_moments":phase_moments,"phase_fit_kernel":phase_fit_kernel,
+                                            "flow_source":native_entries["flow_source"]},
+                                        "phase_fit":phase_fit,"codec_factor":factor,"phase_input_channels":spec.input_channels,
+                                        "contract":contract(acquire,["histories"],PHASE_FIT_OUTPUTS,nullable=["candidateLift"])})
+                                    if "animation_phase_production_adjudication" in assets:
+                                        from .animation_phase_adjudication_native import OUTPUTS as ADJUDICATION_OUTPUTS, adjudication_enrollment
+                                        adjudication=adjudication_enrollment(assets["animation_phase_production_adjudication"],phase_fit,actual)
+                                        phase_observer=prefix+"observe-paired-phase-original-pixels"
+                                        codecs.append({"operation":phase_observer,"program":{**adjudication["pixelPolicy"],
+                                            "schema":"asterion.planar-phase-production-observer-kernel/1","layout":"animation-phase-production-ab",
+                                            "sourceShape":[1,spec.input_channels,*extent]},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(phase_observer,["original","conditioned","control","clock"],
+                                                ["state","passed","truePhaseError","shuffledPhaseError","trueTransitionError","shuffledTransitionError",
+                                                    "reverseReferenceError","originalDirectionWitness","originalTransitionActivity","armPixelDifference",
+                                                    "conditionedRasterDigest","controlRasterDigest","framesIndependentlyReopenedPerArm",
+                                                    "sameExtentAndPixelClock","metricScope","continuousTrajectoryOrCreativeQualityQualified"])})
+                                        adjudicate="observe/planar-phase-production-ab/"+label
+                                        adjudication_plan={**base,"operation":adjudicate,"kind":"native-planar-phase-production-adjudication",
+                                            "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
+                                                |{"phase_input":phase_input,"phase_decode":phase_decode,"phase_encode":phase_encode,
+                                                     "phase_moments":phase_moments,"phase_pixel_observer":phase_observer},
+                                            "phase_fit":phase_fit,"phase_adjudication":adjudication,"codec_factor":factor,
+                                            "phase_input_channels":spec.input_channels,"contract":contract(adjudicate,["lift","histories"],ADJUDICATION_OUTPUTS)}
+                                        plans.append(adjudication_plan)
+                                        from .animation_phase_adjudication_continuation_native import OUTPUTS as ADJUDICATION_TASK_OUTPUTS
+                                        adjudicate_task="observe/planar-phase-production-ab-task/"+label
+                                        plans.append({**adjudication_plan,"operation":adjudicate_task,"kind":"native-planar-phase-production-adjudication-task",
+                                            "continuation_protocol":"asterion.continuation/1","request_defaults":{},
+                                            "request_contract":contract(adjudicate_task+"/request",["lift","histories"],ADJUDICATION_OUTPUTS),
+                                            "contract":contract(adjudicate_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                                ADJUDICATION_TASK_OUTPUTS,nullable=["nativeState","continuation"])})
+                                if "animation_phase_lift" in assets:
+                                    lift=phase_lift_enrollment(assets["animation_phase_lift"],phase,actual)
+                                    if profile["latent_shape"][2]>phase["policy"]["maximumWindowSamples"]:
+                                        raise OwnedFault("invalid_planar_phase_lift","The actual latent window exceeds its signed phase input budget")
+                                    phase_window="produce/planar-phase-conditioned-window/"+label
+                                    plans.append({**base,"operation":phase_window,"kind":"native-planar-phase-conditioned-window",
+                                        "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
+                                            |{"phase_input":phase_input},"phase_lift":lift,"codec_factor":factor,
+                                        "phase_input_channels":spec.input_channels,"mode":"creative",
+                                        "input_defaults":{"nativeConstruction":None},
+                                        "contract":contract(phase_window,["instruction","seed","periodFrames","originFrame","nativeConstruction"],
+                                            WINDOW_OUTPUTS,nullable=["nativeConstruction"])})
+                                    overlap=window_policy["overlapFrames"]
+                                    terminal_lead=overlap-factor if overlap>=2*factor else overlap+factor
+                                    minimum=max(extent[0],(2*lift["harmonics"]+1)*factor)
+                                    maximum=phase["policy"]["maximumPeriodFrames"]//factor*factor
+                                    # Degenerate window profiles may still produce an enrolled
+                                    # single candidate, but cannot independently straddle both
+                                    # sides of the actual cut from a different temporal context.
+                                    if minimum<=maximum and terminal_lead+factor<=extent[0] and extent[0]-overlap>=factor:
+                                        phase_retainer=prefix+"retain-phase-animation-window"
+                                        calibrated_phase_features=None
+                                        # Rendering-only source maps remain solely in the producer, and a
+                                        # phase retainer owns a different learned overlap observation lane.
+                                        phase_window_policy={k:v for k,v in retention_policy.items()
+                                            if k not in ("committedFeatureTracking","learnedLayerCompletion","heldOutTemporalFlow")}
+                                        if "animation_phase_feature_tracking" in assets:
+                                            from .animation_feature_tracking_native import phase_feature_enrollment
+                                            calibrated_phase_features=phase_feature_enrollment(assets["animation_phase_feature_tracking"],phase,lift,
+                                                actual,extent,spec.input_channels,(minimum,maximum,factor,extent[0]-overlap))
+                                            phase_window_policy["committedFeatureTracking"]=calibrated_phase_features["tracks"]
+                                            phase_window_policy["featureTrackingPeriodFrames"]=calibrated_phase_features["periodFrames"]
+                                        codecs.append({**window_codec,"operation":phase_retainer,
+                                            "program":{**{k:v for k,v in window_codec["program"].items() if k not in
+                                                ("committedFeatureTracking","learnedLayerCompletion")},
+                                                **phase_window_policy,"cyclicFirstWindow":True},
+                                            "contract":contract(phase_retainer,["media"],["nextIndex","nativeTail","anchor","retained",
+                                                "overlapObservation","nativeWindow","correctionObservation"],
+                                                nullable=["nativeTail","anchor","overlapObservation","correctionObservation"])})
+                                        phase_bands=prefix+"observe-planar-phase-bands"
+                                        codecs.append({"operation":phase_bands,"program":{"schema":"asterion.codec/1","format":"png","input":"request",
+                                            "layout":"animation-phase-bands","channels":spec.input_channels,"windowFrames":extent[0],
+                                            "height":extent[1],"width":extent[2],"probeFrames":factor,**phase_window_policy},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(phase_bands,["request"],["band","preTerminal","postTerminal"],
+                                                nullable=["band","preTerminal","postTerminal"])})
+                                        phase_long={"window":phase_window,"retainer":phase_retainer,"terminalLead":terminal_lead,
+                                            "bands":phase_bands,"minimumFrames":minimum,"maximumFrames":maximum,
+                                            "calibratedFeatures":calibrated_phase_features}
+                            # Original seam acquisition has a separate signed
+                            # policy/evidence contract. Temporal overlap's
+                            # quality policy cannot silently authorize repeat.
+                            if "animation_periodic_observation_acquisition" in assets:
+                                from .animation_loop_observation_native import observation_policy
+                                enrolled=assets["animation_periodic_observation_acquisition"]
+                                if not isinstance(enrolled,dict) or not enrolled.get("revision") or not enrolled.get("evidence") or not set(enrolled["evidence"])<=actual.keys():
+                                    raise OwnedFault("unacquired_planar_loop_observation","Original loop witnesses need their separately enrolled signed policy and source evidence")
+                                loop_policy=observation_policy(enrolled.get("policy"))
+                                if loop_policy["maximumSourceBytes"]>maximum_input:
+                                    raise OwnedFault("invalid_loop_observation_policy","Declared original loop resource exceeds the executable source admission")
+                                loop_decoder=prefix+"observe-original-planar-loop"
+                                codecs.append({"operation":loop_decoder,"program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                    **loop_policy["codec"],"loopObservation":{name:loop_policy[name] for name in
+                                        ("minimumProbeSeconds","maximumProbeSeconds","maximumStencilCondition")}},
+                                    "kernel":"media.decode","max_input_bytes":maximum_input,
+                                    "contract":contract(loop_decoder,["bytes","track","schedule","loopWitness"],["observation"],nullable=["track","schedule"])})
+                                loop_operation="acquire/planar-loop-observation/"+label
+                                plans.append({**plan,"operation":loop_operation,"kind":"native-planar-loop-observation",
+                                    "entries":{"observe_original_loop":loop_decoder},"loop_observation_policy":loop_policy,
+                                    "loop_observation_evidence":{"revision":enrolled["revision"],"evidence":enrolled["evidence"]},
+                                    "mode":"deterministic","input_defaults":{},
+                                    "contract":contract(loop_operation,["histories"],["schema","state","candidateEnvelope","admittedEnvelope",
+                                        "observations","heldoutChecks","fittedOnlyFromPositiveHistories","numericPolicy","acquisitionEvidence",
+                                        "continuousDerivativeProved","learnedPeriodicConditioningAcquired","productionRepeatAuthorized"],
+                                        nullable=["admittedEnvelope"])})
+                            from ..knowledge_motion_samples import sample_contract
+                            assembly.object("production/planar-long/"+label,"owned:production-interface",{
+                                "title":"Recoverable 2D animation","description":"Resume at the next retained image-native window, optionally with selected Motion files.",
+                                "actions":{"produce":{"operation":long_operation,"taskOperation":long_operation,"mode":"creative",
+                                    "continuationProtocol":"asterion.continuation/1"}},"actionLabels":{"produce":"Construct long 2D animation"},
+                                "inputSlots":[{"id":"source","label":"Original artwork","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
+                                    "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
+                                "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                                    "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,
+                                    "multiple":True,"required":False}],
+                                "parameterControls":[duration_control,{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
+                                    "maximum":window_policy["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),
+                                    axis_overlap_control,overlap_balance_control,*timed_controls,*temporal_flow_controls],
+                                "typedPlanarActions":free_schema(artwork),"inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
+                        from .artwork_motion_native import artwork_schema
                         artwork_context_count=math.prod(profile["latent_shape"][-2:])
                         native_entries["artwork_source"]=tensor(prefix+"artwork-source","animation.source.context",
                             {"media":[1,spec.input_channels,*extent[-2:]]},outputs=["context"])
@@ -404,52 +868,490 @@ class ExecutableNativeConstructor:
                         codecs.append({"operation":native_entries["artwork_cycle"],"program":mechanics_program(artwork["mechanics"]),
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_cycle"],["initial","stateScale","fixed","steps"],MECHANICAL_CYCLE_OUTPUTS)})
+                        if "long_animation" in profile:
+                            native_entries["artwork_cycle_stage"]=prefix+"journal-artwork-periodic-shooting"
+                            codecs.append({"operation":native_entries["artwork_cycle_stage"],
+                                "program":{**mechanics_program(artwork["mechanics"]),"operation":"periodic-cycle-stage"},
+                                "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["artwork_cycle_stage"],["initial","stateScale","fixed","steps","frontier"],
+                                    ["state","frontier","solution"],nullable=["frontier","solution"])})
+                        native_entries["artwork_static_contact"]=prefix+"verify-planar-static-contact"
+                        codecs.append({"operation":native_entries["artwork_static_contact"],
+                            "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-static-contacts",
+                                       "artworkContactTolerancePixels":artwork["numerics"]["contactTolerance"],
+                                       "artworkMinimumOrientedAreaPixelsSquared":artwork["numerics"]["minimumArea"],
+                                       **({"artworkPlanarPairSeparation":artwork["numerics"]["planarPairSeparation"]}
+                                          if "planarPairSeparation" in artwork["numerics"] else {})},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_static_contact"],
+                                ["times","frames","regions","contacts"],["intervals","passed","tolerance","comparison","scope",
+                                "sampledPredicateSubstitution","physicalModelValidity"])})
+                        native_entries["artwork_force_window"]=prefix+"observe-planar-force-window"
+                        codecs.append({"operation":native_entries["artwork_force_window"],
+                            "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-force-window"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_force_window"],
+                                ["times","laws","coupledForces"],["observation"])})
+                        native_entries["artwork_feedback_curve"]=prefix+"observe-planar-feedback-curve"
+                        codecs.append({"operation":native_entries["artwork_feedback_curve"],
+                            "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-planar-feedback-curve"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_feedback_curve"],
+                                ["times","stepClocks","states","laws","coupledForces"],["observation"])})
                         native_entries["artwork_observe"]=prefix+"artwork-retained-path-observations"
                         codecs.append({"operation":native_entries["artwork_observe"],
                             "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_observe"],["previous","current","time","dt","clock","trajectory","controlReceipts"],["observations"])})
+                        plane_sources=[{"artworkSha256":row["artworkSha256"],"authoritySha256":row["sourceAuthority"]["mediaSha256"],
+                                        "planes":row["observedRenderPlanes"]}
+                                       for row in observed_layers if row["observedRenderPlanes"]]
+                        native_entries["artwork_raster"]=prefix+"owned-tiled-planar-artwork-raster"
+                        codecs.append({"operation":native_entries["artwork_raster"],"program":{
+                            "schema":"asterion.native-artwork-raster-window/1","channels":spec.input_channels,
+                            "height":extent[1],"width":extent[2],"maximumFrames":extent[0],
+                            "maximumCells":artwork["limits"]["regions"]*artwork["limits"]["triangles"],
+                            "minimumArea":artwork["numerics"]["minimumArea"],
+                            "preservePartiallyObservedFilterSupport":True,
+                            "sourceChartMaterialContinuation":{"schema":"asterion.native-planar-source-chart-continuation/1",
+                                "radiusPx":8,"maximumPremultipliedDisagreement":0.035},
+                            **({"originalRenderPlanes":plane_sources} if plane_sources else {}),
+                            **({"maximumLearnedMaterialRegions":window_policy["learnedLayerCompletion"]["maximumRegions"],
+                                **({"learnedLayerCoordinateDomain":"original-rest-canvas"} if
+                                    window_policy["learnedLayerCompletion"]["schema"].endswith(("/2","/3")) else {}),
+                                **({"learnedLayerTemporalMaterial":True} if
+                                    window_policy["learnedLayerCompletion"]["schema"].endswith("/3") else {})}
+                               if "long_animation" in profile and "learnedLayerCompletion" in window_policy else {})},
+                            "kernel":"media.render","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_raster"],["source","completion","originalCells","frames","origin","emitMedia"],
+                                ["media","inspection","frameProvenance"],nullable=["media"])})
+                        if "short_planar_layer_completion" in plan:
+                            source_raster=codecs[-1]
+                            demand=prefix+"observe-ordinary-original-material-demand"
+                            native_entries["artwork_material_demand"]=demand
+                            codecs.append({**source_raster,"operation":demand,
+                                "program":{**source_raster["program"],"measureLayerDemand":True},
+                                "contract":contract(demand,["source","completion","originalCells","frames","origin","emitMedia"],
+                                    ["schema","layers","unknownCanvas","checkedFrames","origin","sourceSha256","constructedMedia"],
+                                    nullable=["completion"])})
+                            if dynamic_rest_demand:
+                                scoped=demand+"-window"
+                                native_entries["artwork_material_demand_window"]=scoped
+                                codecs.append({**codecs[-1],"operation":scoped,
+                                    "program":{**codecs[-1]["program"],"measureLayerDemandWindow":True},
+                                    "contract":contract(scoped,["source","completion","originalCells","frames","origin","emitMedia"],
+                                        ["schema","layers","unknownCanvas","checkedFrames","origin","sourceSha256","constructedMedia"],
+                                        nullable=["completion"])})
+                        if "long_animation" in profile and "sourceChartFallback" in window_policy:
+                            native_entries["artwork_chart_fallback"]=prefix+"prepare-native-local-chart-paint"
+                            codecs.append({"operation":native_entries["artwork_chart_fallback"],"kernel":"media.render",
+                                "max_input_bytes":maximum_input,"program":{
+                                    "schema":"asterion.native-artwork-chart-candidate-window/1","channels":spec.input_channels,
+                                    "height":extent[1],"width":extent[2],"maximumFrames":extent[0],
+                                    "maximumCells":artwork["limits"]["regions"]*artwork["limits"]["triangles"],
+                                    "minimumArea":artwork["numerics"]["minimumArea"],
+                                    "maximumLayersPerRay":window_policy["revealedMaterialContinuity"]["maximumBackedLayersPerRay"]+1,
+                                    "policy":window_policy["sourceChartFallback"]},
+                                "contract":contract(native_entries["artwork_chart_fallback"],["source","originalCells","frames"],
+                                    ["frames"])})
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
-                            artwork_context_count=artwork_context_count)
+                            artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
+                        if "long_animation" in profile:
+                            if plane_sources and "revealedMaterialContinuity" in window_policy:
+                                from .animation_original_layers import heldout_original_plane_crops
+                                raw_crops=heldout_original_plane_crops(observed_layers,window_policy["revealedMaterialContinuity"],budget)
+                                if raw_crops:
+                                    window_codec["program"]["heldOutOriginalLayerCrops"]=raw_crops
+                            if plane_sources and "learnedLayerCompletion" not in window_policy:
+                                from .animation_original_layers import recomposition_inventory
+                                window_codec["program"]["authorizedOriginalRecompositions"]=recomposition_inventory(observed_layers)
+                            long_plan.update(artwork_profile={**plan["artwork_profile"],"maximumFrames":window_policy["maximumFrames"]},
+                                artwork_context_count=artwork_context_count,observedArtworkLayers=observed_layers)
+                            if phase_long is not None:
+                                from .animation_phase_replay_native import OUTPUTS as PHASE_REPLAY_OUTPUTS
+                                phase_replay="seek/planar-phase-raster/"+label
+                                replay_kernel=prefix+"planar-phase-raster-replay"
+                                replay_limits={"maximumFrames":phase_long["maximumFrames"],"maximumFramePixels":extent[1]*extent[2],
+                                    "maximumEncodedFrameBytes":window_policy["maximumEncodedFrameBytes"]}
+                                codecs.append({"operation":replay_kernel,
+                                    "program":{"schema":"asterion.planar-phase-replay-kernel/1","layout":"animation-phase-replay",**replay_limits},
+                                    "kernel":"media.encode","max_input_bytes":maximum_input,
+                                    "contract":contract(replay_kernel,["action","request","frames"],["raster","observation","selection"],
+                                        nullable=["raster","observation","selection"])})
+                                plans.append({**plan,"operation":phase_replay,"kind":"native-planar-authored-raster-replay",
+                                    "entries":{"replay_kernel":replay_kernel},"phase_replay":replay_limits,
+                                    "mode":"deterministic","input_defaults":{"time":None},
+                                    "contract":contract(phase_replay,["source","mode","time"],PHASE_REPLAY_OUTPUTS,nullable=["time","raster"])})
+                                phase_task="produce/planar-phase-conditioned-animation-task/"+label
+                                calibrated_features=phase_long["calibratedFeatures"]
+                                phase_defaults={**long_defaults,"playback":"once","frameCount":phase_long["minimumFrames"] if calibrated_features is None
+                                    else calibrated_features["periodFrames"]}
+                                if "animation_phase_learned_subframes" in assets:
+                                    from .animation_phase_subframe_native import OUTPUTS as LEARNED_SUBFRAME_OUTPUTS, subframe_enrollment
+                                    subframe=subframe_enrollment(assets["animation_phase_learned_subframes"],actual,phase,window_policy)
+                                    subframe_operation="seek/planar-phase-learned-subframe/"+label
+                                    high_rate_operation="produce/planar-phase-learned-high-rate-task/"+label
+                                    subframe={**subframe,"operation":subframe_operation,"taskOperation":phase_task,
+                                        "rasterReplayOperation":phase_replay,"maximumFrames":phase_long["maximumFrames"],
+                                        "highRateOperation":high_rate_operation}
+                                    learned_repeat=None
+                                    if "animation_phase_learned_repeat" in assets:
+                                        from .animation_phase_repeat_native import RATE_OUTPUTS, repeat_enrollment
+                                        learned_repeat=repeat_enrollment(assets["animation_phase_learned_repeat"],actual,phase,lift,subframe)
+                                    fractional="prepare/planar-fractional-phase-input/"+label
+                                    plans.append({**base,"operation":fractional,"kind":"native-planar-fractional-phase-input",
+                                        "subframe_denominator":subframe["policy"]["maximumSubframeDenominator"],
+                                        "contract":contract(fractional,["periodFrames","originFrame","strideFrames","sampleCount","harmonics","offset"],
+                                            [*FEATURE_OUTPUTS,"offset"])})
+                                    subframe_entries={}
+                                    for key,layout,inputs_,outputs_ in (
+                                        ("phase_noise","animation-phase-subframe-noise",["left","right","offset"],["noise"]),
+                                        ("phase_frame","animation-phase-subframe-frame",["media","localFrame"],["raster","localFrame"]),
+                                        ("phase_subframe_observer","animation-phase-subframe-observe",["left","right","replayLeft","replayRight","sample","fraction"],
+                                            ["state","passed","leftDecodedPixelsExact","rightDecodedEndpoint","rightDecodedEndpointWithinPolicy",
+                                             "interiorDifferenceFromLinearReference","interiorWithinPolicy","interiorDifferenceFromLeft",
+                                             "interiorDifferenceFromRight","scope","sampleSha256","fraction","learnedContinuousTrajectoryProved","conventionalRepeatAuthorized"]),
+                                        ("phase_subframe_boundaries","animation-phase-subframe-anchors",["left","right","replayLeft","replayRight"],
+                                            ["schema","passed","state","leftDecodedPixelsExact","rightDecodedEndpointWithinPolicy","rightDecodedEndpoint",
+                                             "originalLeftSha256","originalRightSha256","learnedLeftSha256","learnedRightSha256","continuousTrajectoryProved"]),
+                                        ("phase_subframe_interior","animation-phase-subframe-interior",["left","right","sample","fraction"],
+                                            ["schema","passed","state","sampleSha256","originalLeftSha256","originalRightSha256",
+                                              "interiorDifferenceFromLinearReference","fraction","scope","learnedEndpointCorrespondenceTestedHere","continuousTrajectoryProved"]),
+                                        ("phase_subframe_spool","animation-phase-high-rate-spool",["raster"],["bytes","sha256","mime"])):
+                                        op=prefix+layout
+                                        subframe_entries[key]=op
+                                        codecs.append({"operation":op,"program":{"schema":"asterion.planar-learned-subframe-kernel/1",
+                                            "layout":layout,"latentShape":profile["latent_shape"],"mediaShape":[1,spec.input_channels,*extent],
+                                            "codecFactor":factor,"maximumEncodedFrameBytes":subframe["maximumEncodedFrameBytes"],**subframe["policy"]},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,"contract":contract(op,inputs_,outputs_)})
+                                    if learned_repeat is not None:
+                                        op=prefix+"animation-phase-high-rate-repeat-observer"
+                                        subframe_entries["phase_repeat_observer"]=op
+                                        codecs.append({"operation":op,"program":{"schema":"asterion.planar-learned-subframe-kernel/1",
+                                            "layout":"animation-phase-high-rate-repeat-observer","mediaShape":[1,spec.input_channels,*extent],
+                                            "maximumEncodedFrameBytes":subframe["maximumEncodedFrameBytes"],
+                                            "maximumSubframeDenominator":subframe["policy"]["maximumSubframeDenominator"],
+                                            "maximumFrames":window_policy["maximumFrames"],"repeatPolicy":learned_repeat["policy"]},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(op,["delay","frameCount","subdivisions","frames","anchorSha256",
+                                                "incomingEndpointSha256","outgoingEndpointSha256"],RATE_OUTPUTS)})
+                                    subframe_plan={**base,"operation":subframe_operation,"kind":"native-planar-learned-subframe",
+                                        "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
+                                            |{"phase_input":phase_input,"phase_fractional_input":fractional}|subframe_entries,
+                                        "phase_lift":lift,"codec_factor":factor,"phase_input_channels":spec.input_channels,"subframe_capability":subframe,
+                                        "contract":contract(subframe_operation,["source","leftFrame","fraction"],LEARNED_SUBFRAME_OUTPUTS,nullable=["raster"])}
+                                    plans.append(subframe_plan)
+                                    from .animation_phase_high_rate_native import OUTPUTS as HIGH_RATE_OUTPUTS
+                                    plans.append({**subframe_plan,"operation":high_rate_operation,"kind":"native-planar-learned-high-rate-task",
+                                        "entries":{**subframe_plan["entries"],**{key:native_entries[key] for key in
+                                            ("export_animation_windows","export_animation_windows_mov","export_animation_windows_ugoira")}},
+                                        "continuation_protocol":"asterion.continuation/1","request_defaults":{"playback":"once"},
+                                        "learned_repeat_qualification":learned_repeat,
+                                        "high_rate_maximum_frames":window_policy["maximumFrames"],
+                                        "request_contract":contract(high_rate_operation+"/request",["revision","source","subdivisions","outputFormat","playback"],
+                                            ["artifacts","objects","outputs","construction","state"],nullable=["playback"]),
+                                        "contract":contract(high_rate_operation,
+                                            ["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                            HIGH_RATE_OUTPUTS,nullable=["nativeState","continuation"])})
+                                    phase_long={**phase_long,"subframe":subframe}
+                                plans.append({**long_plan,"operation":phase_task,"request_defaults":phase_defaults,
+                                    "entries":{**native_entries,"phase_window":phase_long["window"],
+                                        "retain_animation_window":phase_long["retainer"],"phase_bands":phase_long["bands"]},
+                                    "phase_candidate":{**phase_long,"replayOperation":phase_replay},
+                                    "request_contract":contract(phase_task+"/request",["instruction","seed","revision",*phase_defaults],
+                                        ["artifacts","objects","outputs","construction","state"],nullable=phase_defaults),
+                                    "contract":contract(phase_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                        ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],
+                                        nullable=["nativeState","continuation"])})
                         from .motion_native import mechanical_schema
                         spatial=profile["spatial"]
+                        from .spatial_hinge_transform_native import hinge_contract,hinge_policy
+                        hinge_profile=hinge_policy(spatial,extent)
+                        for hinge_batch in (False,True):
+                            hinge_kind="native-hinge-point-batch" if hinge_batch else "native-hinge-point-transform"
+                            hinge_operation=("animation.hinge-point-batch/" if hinge_batch else "animation.d19-hinge-transform/")+label
+                            plans.append({**base,"operation":hinge_operation,"kind":hinge_kind,"hinge_policy":hinge_profile,
+                                "entries":{},"mode":"deterministic","input_defaults":{},"contract":hinge_contract(hinge_profile,batch=hinge_batch)})
                         native_entries["spatial_scene"]=decoder(prefix+"spatial-scene",spatial_schema(spatial["surface_limits"]),"spatial_scene",
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
                         native_entries["spatial_plan"]=decoder(prefix+"spatial-motion",mechanical_schema(spatial["mechanical_limits"]),"spatial_plan",
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
+                        viscous_fields=["viscousMetric"] if spatial["mechanics"].get("forceSolve",{}).get("allowMixedInertialViscousMetric") is True else []
                         for operation_kind,key,inputs_,outputs_ in (
                             ("constrained-step","mechanical_step",["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
-                                "inverseMass","massMatrix","stateScale","forceScale","constraints","controlReceipts","trajectory","collisionGeometry","clock"],
-                                ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","constraintGeneralizedImpulse","forceVerification","continuousVerification","integration"]),
+                                "inverseMass","massMatrix","stateScale","forceScale","forceUnits","constraints","controlReceipts","trajectory","collisionGeometry","clock",
+                                "initialContactImpact","contactImpactBoundary","discoverContactImpact",*viscous_fields],
+                                ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","constraintGeneralizedImpulse",
+                                "forceVerification","continuousVerification","integration","segmentFrames"]),
                             ("periodic-cycle","mechanical_cycle",["initial","stateScale","fixed","steps"],
                                 ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","maximumScaledShootingResidual","scaledShootingResidual","trace","frames","forceVerification","continuousVerification","method","endpointBlending","empiricalAcceptance"])):
                             native_entries[key]=prefix+key
                             codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"schema":"asterion.mechanics/1",
                                 "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
                                 "contract":contract(native_entries[key],inputs_,outputs_,
-                                    nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix"] if operation_kind=="constrained-step" else [])})
+                                    nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix","forceUnits","initialContactImpact",
+                                        "contactImpactBoundary","discoverContactImpact","segmentFrames",*viscous_fields] if operation_kind=="constrained-step" else [])})
+                        native_entries["mechanical_fluid"]=prefix+"conserved-liquid-channel"
+                        fluid_policy=spatial["mechanics"].get("fluid",{"maximumCells":spatial["mechanical_limits"]["coordinates"],
+                            "maximumSubsteps":spatial["mechanics"]["continuous"]["maximumIntervals"]})
+                        codecs.append({"operation":native_entries["mechanical_fluid"],"program":{**spatial["mechanics"],"fluid":fluid_policy,
+                            "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["mechanical_fluid"],
+                                ["channel","times","trajectory","periodic","coordinates","bindings","initial","collisionGeometry","collidingNativeSurface","clippedForceWindows"],
+                                ["state","initial","frames","converged","conservation"])})
+                        if isinstance(fluid_policy.get("conventionalRotorApproximation"), dict):
+                            for key, operation_kind, inputs_, outputs_ in (
+                                ("rotor_conventional_keys","build-immersed-rotor-conventional-keys",["timeline"],
+                                    ["candidate","continuousObservation"]),
+                                ("rotor_conventional_observe","observe-immersed-rotor-conventional-keys",["timeline","candidate"],
+                                    ["schema","accepted","glbBytesVerified","exactAnalyticEquivalence","component","qualifiedCurves",
+                                     "clockPolicy","units","maximumErrors","signedThresholds","verifiedOriginalHolds","verifiedKeyIntervals"]),
+                            ):
+                                native_entries[key]=prefix+operation_kind
+                                codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"fluid":fluid_policy,
+                                    "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":operation_kind},
+                                    "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                    "contract":contract(native_entries[key],inputs_,outputs_)})
+                        native_entries["spatial_action_schedule"]=prefix+"schedule-spatial-actions"
+                        codecs.append({"operation":native_entries["spatial_action_schedule"],"program":{**spatial["mechanics"],
+                            "schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"schedule-spatial-actions"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["spatial_action_schedule"],["requirements","times"],["requirements"])})
+                        native_entries["spatial_events"]=prefix+"observe-spatial-anchor-events"
+                        codecs.append({"operation":native_entries["spatial_events"],"program":{
+                            **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                            "operation":"observe-spatial-events"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["spatial_events"],["requirements","timeline","geometry","certified","view","viewport","appearance"],
+                                ["complete","sequences","scope","contactLoadOrGraspProved","rasterVisibilityProved","empiricalAcceptance"],nullable=["view","appearance"])})
+                        if spatial["mechanics"]["continuous"].get("allowVariableContactNormalization") is True:
+                            native_entries["finite_contact_bracket"]=prefix+"observe-original-finite-contact-bracket"
+                            axes=["state","time","dt","damping","forces","forceExpressions","coordinateUnits","forceUnits",
+                                  "inverseMass","constraints","controlReceipts","collisionGeometry","clock","discoverContactImpact"]
+                            report=["schema","state","sourceWindow","constraint","first","second","physicalRootLowerAbsolute",
+                                    "physicalRootUpperAbsolute","physicalRootPolynomialDegree","completeIsolatingDepth","visitedIsolationCells",
+                                    "earlierInwardRootsExcludedInSignedRelation","originalFaceAreaStrictlyPositive",
+                                    "originalMaterialAnchorsAndFiniteSupportingPlaneProvedAtIsolatedRoot",
+                                    "sameSignedFacePairPreBracketPenetrationExcluded","wholeSceneClearanceClaimed","eventKey",
+                                    "pointClockEqualityClaimed","impulseProved","trajectoryModified"]
+                            codecs.append({"operation":native_entries["finite_contact_bracket"],"program":{
+                                **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                "operation":"observe-original-finite-contact-bracket"},
+                                "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["finite_contact_bracket"],axes,report,
+                                    nullable=["forceExpressions","controlReceipts","eventKey"])})
                         native_entries["spatial_render"]=prefix+"spatial-render"
                         codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
+                            "collisionGeometryInput":"collisionGeometry","collisionPositionPolicy":{
+                                "maximumExpressionNodes":spatial["mechanics"]["maximumExpressionNodes"],
+                                "maximumExpressionDepth":spatial["mechanics"]["maximumExpressionDepth"],
+                                # Explicit raster-observation tolerances for f32 world projection,
+                                # not a physical clearance or swept-motion guarantee.
+                                "absoluteMetres":1e-5,"relative":4e-6},
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
-                            "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
-                        native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
+                            "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"],
+                                nullable=["collisionGeometry"])})
+                        # Keep full opacity/depth evidence a separately enrolled
+                        # read-only probe; ordinary frame generation does not
+                        # retain or serialize these additional raster lanes.
+                        inspect_opacity=spatial.get("inspect_front_opacity",False)
+                        if type(inspect_opacity) is not bool:
+                            raise OwnedFault("invalid_spatial_opacity_inspection","Use an explicit boolean for independent front-fragment inspection")
+                        if inspect_opacity:
+                            original=codecs[-1]
+                            operation=prefix+"inspect-spatial-fragment-opacity"
+                            native_entries["spatial_opacity_inspect"]=operation
+                            codecs.append({**original,"operation":operation,"program":{**original["program"],
+                                "outputs":["frontFragmentOpacity","faceIds","depth"]},
+                                "contract":contract(operation,["scene","view","extent","collisionGeometry"],
+                                    ["width","height","metadata","work","alpha","colorSpace","frontFragmentOpacity","faceIds","depth"])})
+                        harmony=spatial.get("conventional_harmonic_material")
+                        if harmony is not None:
+                            from math import isfinite
+                            if (not isinstance(harmony,dict) or set(harmony)!={"schema","maximumAbsoluteNativeFactorError"}
+                                or harmony["schema"]!="asterion.native-harmonic-material-glb-policy/1"
+                                or type(harmony["maximumAbsoluteNativeFactorError"]) not in (int,float)
+                                or not 0<harmony["maximumAbsoluteNativeFactorError"]<=3.402823466e38
+                                or not isfinite(harmony["maximumAbsoluteNativeFactorError"])):
+                                raise OwnedFault("invalid_resource_profile", "Harmonic GLB needs an explicit finite native-factor error grant.")
+                        native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb",optionalMechanicalExport=True,
+                            **({"conventionalSampleParity":spatial["conventional_sample_parity"]}
+                                if "conventional_sample_parity" in spatial else {}),
+                            **({"harmonicMaterialApproximation":harmony} if harmony is not None else {}),
+                            **({"conventionalRotorApproximation":fluid_policy["conventionalRotorApproximation"]}
+                                if isinstance(fluid_policy.get("conventionalRotorApproximation"), dict) else {}),
+                            **({"conventionalSpatialRigidApproximation":fluid_policy["conventionalSpatialRigidApproximation"]}
+                                if isinstance(fluid_policy.get("conventionalSpatialRigidApproximation"), dict) else {}))
                         for name in ("apng","gif","ugoira","mov"):
-                            native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,**({"gifPolicy":gif} if name=="gif" else {}))
-                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native"}
+                            native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,
+                                **({"playCountInput":"plays"} if name in ("apng","gif") else {}),
+                                **({"gifPolicy":gif} if name=="gif" else {"ugoiraClock":plan.get("ugoira_clock","exact")} if name=="ugoira" else {}))
+                        from .spatial_action_library_native import admit_action_library,event_library_controls
+                        action_presets=admit_action_library(spatial.get("action_presets"),spatial["mechanics"]["maximumExpressionNodes"])
+                        action_defaults,action_controls=event_library_controls(action_presets)
+                        if action_presets:
+                            spatial={**spatial,"action_presets":action_presets}
+                        spatial_defaults={**defaults,**action_defaults,"instruction":"","nativeScene":None,"nativeCharacterScene":None,"nativeEditableCharacterScene":None,"nativeDynamics":None,"nativeSpatialCorrection":None,"nativeSpatialEvents":None,"nativeSpatialMaterials":None,
+                            "view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native"}
+                        from .spatial_retained_scene_native import INPUT as RETAINED_3D,OBJECT as RETAINED_OBJECT,slot as retained_3d_slot
+                        spatial_defaults.update({RETAINED_3D:None,RETAINED_OBJECT:""})
                         from ..knowledge_motion import mechanical_fields_contract
                         spatial_operation="produce/spatial/"+label
-                        plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
-                            "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
+                        spatial_direct_defaults={**spatial_defaults,"additionalOutputFormats":[],"nativeSpatialStyle":None}
+                        plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_direct_defaults,"spatial_profile":spatial,
+                            "contract":contract(spatial_operation,["seed","revision",*spatial_direct_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_direct_defaults)})
+                        spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
+                            "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
+                        spatial_slots.append({"id":"meteredLighting","label":"Calibrated changing light originals",
+                            "acceptedMimeTypes":["application/json"],"extensions":[".json"],"required":False,
+                            "multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["meteredLighting"]})
+                        from .geometry_character_native import character_geometry_slots
+                        spatial_cooperation=[retained_3d_slot(allow_native_optical=True),*character_geometry_slots(),
+                            {"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
+                            "multiple":True,"required":False,"requiredContract":mechanical_fields_contract(),
+                            "requiredRelatedContracts":related_verifier()}]
+                        if extent[0]>=2:
+                            from .spatial_finite_motion_native import KIND as FINITE_SPATIAL,clip_slot,defaults as finite_defaults
+                            from .animation_exports import format_control
+                            from .character_scene_cooperation import character_slot
+                            finite_formats=format_control()
+                            finite_formats["options"]=[choice for choice in finite_formats["options"] if choice["value"]!="ugoira"]
+                            finite_operation="produce/finite-spatial-motion/"+label
+                            finite_inputs=finite_defaults()
+                            finite_bounds=spatial.get("maximum_finite_spatial_knots",max(256,extent[0]+1))
+                            if type(finite_bounds) is not int or finite_bounds<2:
+                                raise OwnedFault("invalid_resource_profile","Finite spatial playback needs a positive owned observation-knot allowance")
+                            finite_glb=codec(prefix+"finite-spatial-glb","glb",optionalObservedFiniteExport=True,
+                                **({"conventionalSampleParity":spatial["conventional_sample_parity"]}
+                                    if "conventional_sample_parity" in spatial else {}))
+                            finite_glb_control={"id":"includeAnimatedGlb","label":"Include editable animated GLB","type":"boolean","default":False}
+                            finite_entries={key:native_entries[key] for key in ("spatial_render","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov")}
+                            finite_entries["spatial_finite_glb"]=finite_glb
+                            plans.append({**plan,"entries":finite_entries,"operation":finite_operation,
+                                "kind":FINITE_SPATIAL,"input_defaults":finite_inputs,"maximum_finite_spatial_knots":finite_bounds,
+                                "character_scene_limits":spatial["surface_limits"],"contract":contract(finite_operation,["seed","revision",*finite_inputs],
+                                    ["artifacts","objects","outputs","construction","state"],nullable=finite_inputs)})
+                            assembly.object("production/spatial-finite/"+label,"owned:production-interface",{
+                                "title":"Observed spatial motion","description":"Use an observed Motion range once without wrapping or filling gaps.",
+                                "actions":{"produce":{"operation":finite_operation,"mode":"creative"}},
+                                "actionLabels":{"produce":"Render observed Motion"},
+                                "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),character_slot(),clip_slot(),clip_slot(additional=True)],
+                                "parameterControls":[
+                                    {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
+                                        "maximum":86400000,"default":0},
+                                    {"id":"motionDurationMillis","label":"Duration (ms)","type":"integer","minimum":1,
+                                        "maximum":86400000,"default":1000},finite_formats,finite_glb_control],
+                                "inputDefaults":finite_inputs,"nativeStateRetained":True},role="executable.production")
+                        if "long_render" in spatial:
+                            from .spatial_animation_continuation_native import spatial_render_policy
+                            long_render=spatial_render_policy(spatial["long_render"],extent)
+                            native_entries["mechanical_fluid_stage"]=prefix+"journal-conserved-liquid-window"
+                            codecs.append({"operation":native_entries["mechanical_fluid_stage"],"program":{
+                                **spatial["mechanics"],"fluid":fluid_policy,"schema":"asterion.mechanics/1",
+                                "numericPolicy":"strict-reference-v1","operation":"conserved-liquid-channel-stage"},
+                                "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["mechanical_fluid_stage"],["source","frontier"],
+                                    ["complete","frame","frontier","conservation","solution"],nullable=["frame","frontier","conservation","solution"])})
+                            native_entries["mechanical_cycle_stage"]=prefix+"journal-periodic-shooting"
+                            codecs.append({"operation":native_entries["mechanical_cycle_stage"],"program":{
+                                **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                "operation":"periodic-cycle-stage","warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries["mechanical_cycle_stage"],["initial","stateScale","fixed","steps","frontier"],
+                                    ["state","frontier","solution"],nullable=["frontier","solution"])})
+                            force_policy=spatial["mechanics"].get("forceSolve",{})
+                            force_grants=tuple(force_policy.get(key) for key in ("maximumForceIterationsPerStage","maximumProjectionSweepsPerStage"))
+                            if any(value is not None for value in force_grants):
+                                if any(type(value) is not int or value<=0 for value in force_grants if value is not None):
+                                    raise OwnedFault("invalid_resource_profile", "Long spatial force and XPBD stages need positive owned iteration/sweep grants")
+                                native_entries["mechanical_step_stage"]=prefix+"journal-coupled-force-iteration"
+                                step_inputs=["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
+                                    "inverseMass","massMatrix","stateScale","forceScale","forceUnits","constraints","controlReceipts",
+                                    "trajectory","collisionGeometry","clock","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier",*viscous_fields]
+                                codecs.append({"operation":native_entries["mechanical_step_stage"],"program":{
+                                    **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                    "operation":"constrained-step-stage","warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                    "contract":contract(native_entries["mechanical_step_stage"],step_inputs,
+                                        ["state","frontier","solution"],nullable=["forceExpressions","potentialExpression","inverseMass",
+                                            "massMatrix","forceUnits","initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier","solution",*viscous_fields])})
+                                branch_observer=prefix+"observe-original-algebraic-coulomb-branches"
+                                # Same owned staged policy, inputs and warm-start
+                                # rule. The observer never returns a replacement
+                                # frontier or an authorized impulse.
+                                native_entries["algebraic_coulomb_branches"]=branch_observer
+                                codecs.append({"operation":branch_observer,"program":{
+                                    **spatial["mechanics"],"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                                    "operation":"observe-original-algebraic-coulomb-branches","warmStart":False},
+                                    "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                    "contract":contract(branch_observer,step_inputs,
+                                        ["schema","state","sourceEquationDigest","originalInputFrontierCursor","operationAdvanced","authorizedImpulse"],
+                                        nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix","forceUnits",
+                                            "initialContactImpact","contactImpactBoundary","discoverContactImpact","frontier",
+                                            "originalInputFrontierCursor",*viscous_fields])})
+                            native_entries["spatial_frame_png"]=codec(prefix+"journal-spatial-frame","png",layout="RGBA8")
+                            native_entries["spatial_frames_apng"]=codec(prefix+"complete-stream-spatial","apng",layout="animation-frames",
+                                maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            native_entries["spatial_frames_mov"]=codec(prefix+"complete-stream-spatial-mov","mov",layout="animation-frames",
+                                maximumFrames=long_render["maximumFrames"],maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2])
+                            native_entries["spatial_frames_ugoira"]=codec(prefix+"complete-stream-spatial-ugoira","ugoira",layout="animation-frames",
+                                maximumFrames=min(long_render["maximumFrames"],65533),maximumEncodedFrameBytes=long_render["maximumEncodedFrameBytes"],
+                                maximumFramePixels=extent[1]*extent[2],ugoiraClock=plan.get("ugoira_clock","exact"))
+                            staged="produce/spatial-render-task/"+label
+                            long_defaults={**spatial_defaults,"frameCount":extent[0],"outputFormat":"apng"}
+                            request_contract=contract(staged+"/request",["seed","revision",*long_defaults],
+                                ["artifacts","objects","outputs","construction","state"],nullable=long_defaults)
+                            plans.append({**plan,"operation":staged,"kind":"native-spatial-render-task","spatial_profile":spatial,
+                                "spatial_long_render":long_render,"mode":"creative","continuation_protocol":"asterion.continuation/1",
+                                "request_contract":request_contract,"request_defaults":long_defaults,"input_defaults":{},
+                                "contract":contract(staged,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                            if extent[0]>=2:
+                                from .spatial_finite_motion_native import TASK as FINITE_TASK
+                                finite_staged="produce/finite-spatial-motion-task/"+label
+                                finite_long_inputs={**finite_inputs,"frameCount":extent[0]}
+                                finite_long_entries={key:native_entries[key] for key in (
+                                    "spatial_render","spatial_frame_png","spatial_frames_apng","spatial_frames_mov")}
+                                finite_long_entries["spatial_finite_glb"]=finite_glb
+                                finite_long_contract=contract(finite_staged+"/request",["seed","revision",*finite_long_inputs],
+                                    ["artifacts","objects","outputs","construction","state"],nullable=finite_long_inputs)
+                                plans.append({**plan,"entries":finite_long_entries,"operation":finite_staged,"kind":FINITE_TASK,
+                                    "spatial_long_render":long_render,"maximum_finite_spatial_knots":finite_bounds,
+                                    "character_scene_limits":spatial["surface_limits"],"mode":"creative","continuation_protocol":"asterion.continuation/1",
+                                    "request_contract":finite_long_contract,"request_defaults":finite_long_inputs,"input_defaults":{},
+                                    "contract":contract(finite_staged,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                        ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                                finite_long_formats=format_control()
+                                finite_long_formats["options"]=[row for row in finite_long_formats["options"] if row["value"] in ("apng","mov")]
+                                assembly.object("production/spatial-finite-long/"+label,"owned:production-interface",{
+                                    "title":"Recoverable observed spatial motion",
+                                    "description":"Resume one-shot spatial playback from the last retained native picture.",
+                                    "actions":{"produce":{"operation":finite_staged,"mode":"creative","taskOperation":finite_staged,
+                                        "continuationProtocol":"asterion.continuation/1"}},
+                                    "actionLabels":{"produce":"Render recoverable observed Motion"},
+                                    "inputSlots":[],"cooperationSlots":[retained_3d_slot(allow_native_optical=True),character_slot(),clip_slot(),clip_slot(additional=True)],
+                                    "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":2,
+                                        "maximum":long_render["maximumFrames"],"default":extent[0]},
+                                        {"id":"motionStartMillis","label":"Original start (ms)","type":"integer","minimum":0,
+                                        "maximum":86400000,"default":0},
+                                        {"id":"motionDurationMillis","label":"Duration (ms)","type":"integer","minimum":1,
+                                        "maximum":86400000,"default":1000},finite_long_formats,finite_glb_control],
+                                    "inputDefaults":finite_long_inputs,"nativeStateRetained":True},role="executable.production")
+                            spatial_action={"operation":staged,"mode":"creative","taskOperation":staged,"continuationProtocol":"asterion.continuation/1"}
+                            assembly.object("production/spatial-long/"+label,"owned:production-interface",{
+                                "title":"Recoverable spatial animation","description":"Resume at the next retained frame of a verified native trajectory.",
+                                "actions":{"produce":spatial_action},"actionLabels":{"produce":"Render recoverable spatial animation"},
+                                "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
+                                "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
+                                    "maximum":long_render["maximumFrames"],"default":extent[0]},stream_format_control(),playback_control(),*action_controls],
+                                "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
-                            "inputSlots":[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
-                                "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
-                            "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,"multiple":True,"required":False,
-                                "requiredContract":mechanical_fields_contract(),"requiredRelatedContracts":related_verifier()}],
-                            "parameterControls":[*controls,{"id":"loopPolicy","label":"Trajectory continuity","type":"choice","default":"native",
-                                "options":[{"value":"native","label":"Use native motion continuity"},{"value":"periodic","label":"Require closed loop"},{"value":"finite","label":"Finite trajectory"}]}],
-                            "inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
+                            "parameterControls":[*controls,*action_controls,{"id":"loopPolicy","label":"Trajectory continuity","type":"choice","default":"native",
+                                "options":[{"value":"native","label":"Use native motion continuity"},{"value":"periodic","label":"Require closed loop"},{"value":"finite","label":"Finite trajectory"}]}],"inputDefaults":spatial_direct_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema
                         physical=profile["physical"]
@@ -1001,9 +1903,13 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema
-                from .geometry_poisson_native import poisson_policy,solid_schema
+                from .geometry_poisson_native import direct_depth_presets,poisson_policy,solid_schema
                 from .geometry_skin_native import skin_policy
                 plan["kind"]="native-editable-surface"
+                from .spatial_retained_scene_native import SOURCE_OPERATION as retained_source,source_contract as retained_source_contract
+                if not any(candidate["operation"]==retained_source for candidate in plans):
+                    plans.append({**plan,"operation":retained_source,"kind":"native-retained-spatial-scene","entries":{},
+                        "mode":"deterministic","input_defaults":{"object":None},"contract":retained_source_contract()})
                 references=profile["references"]
                 reference_extent=references["extent"]
                 reference_count=math.prod([math.ceil(value/(2**len(spec.codec_widths))) for value in reference_extent])
@@ -1012,6 +1918,12 @@ class ExecutableNativeConstructor:
                     raise OwnedFault("unavailable_calibration","3D correspondence/camera calibration refers to unavailable authorized evidence")
                 preparation=surface_policy(profile["surface_preparation"])
                 solid=poisson_policy(profile["solid_reconstruction"])
+                direct_depth=direct_depth_presets(profile.get("direct_depth_presets"),solid,actual.keys())
+                if solid.get("requireExplicitDepthPartition") and solid.get("maximumClosedHeldoutFirstHitSigma") is not None:
+                    controls.append({"id":"directDepthPreset","label":"Reconstruction source","type":"choice","default":"auto",
+                        "options":[{"value":"auto","label":"From reference or direction"},
+                            {"value":"selected-depth","label":"Reconstruct from selected depth captures"}]+
+                            [{"value":key,"label":key} for key in direct_depth]})
                 rig=skin_policy(profile["rig_acquisition"])
                 depth_conditioning=profile["depth_conditioning"]
                 depth_extent=depth_conditioning.get("extent") if isinstance(depth_conditioning,dict) else None
@@ -1019,7 +1931,8 @@ class ExecutableNativeConstructor:
                     raise OwnedFault("invalid_resource_profile","Actual depth perception requires its bounded acquired raster extent")
                 depth_count=math.prod(math.ceil(n/(2**len(spec.codec_widths))) for n in depth_extent)
                 plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition,surface_preparation=preparation,
-                    solid_reconstruction=solid,depth_conditioning=depth_conditioning,depth_context_count=depth_count,
+                    solid_reconstruction=solid,direct_depth_presets=direct_depth,
+                    depth_conditioning=depth_conditioning,depth_context_count=depth_count,
                     rig_acquisition=rig,surface_limits=deepcopy(profile["surface_limits"]))
                 native_entries["reference_decode"]=codec(prefix+"reference-image","image",kernel="media.decode",
                     conditioningExtent=[reference_extent[1],reference_extent[0]],conditioningChannels=spec.input_channels)
@@ -1034,6 +1947,218 @@ class ExecutableNativeConstructor:
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
                 native_entries["depth_fields"]=tensor(prefix+"depth-fields","geometry.depth-context",{"media":[1,6,*depth_extent]},outputs=["context"])
+                from .spatial_retained_scene_native import INPUT as absorption_scene, OBJECT as absorption_object, ROLE as absorption_role, slot as absorption_slot
+                measured_absorption="produce/measured-transparent-material/"+label
+                measured_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"absorptionOriginals":[]}}
+                measured_contract=contract(measured_absorption,["revision","seed",*measured_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                measured_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":measured_absorption,"kind":"native-measured-volume-absorption","output_title":"Measured transparent surface","entries":{},
+                    "mode":"deterministic","input_defaults":measured_defaults,"contract":measured_contract,
+                    "maximum_absorption_originals":max(3,solid["maximumSources"]),"max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-transparent-material/"+label,"owned:production-interface",{
+                    "title":"Measured transparent material",
+                    "description":"Use a retained closed shell and actual transmission originals to recover editable native absorption.",
+                    "actions":{"produce":{"operation":measured_absorption,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover transparent material"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"absorptionOriginals",
+                        "label":"Original absorption calibrations","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["absorptionOriginals"]}],
+                    "parameterControls":[],"inputDefaults":measured_defaults,"hideInstruction":True,"nativeStateRetained":True},
+                    role="executable.production")
+                sheet_operation="produce/measured-portable-sheet/"+label
+                sheet_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"sheetOriginals":[]}}
+                sheet_contract=contract(sheet_operation,["revision","seed",*sheet_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                sheet_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":sheet_operation,"kind":"native-measured-thin-sheet",
+                    "output_title":"Measured portable thin sheet","entries":{},"mode":"deterministic",
+                    "independent_native_mesh_view":True,
+                    "input_defaults":sheet_defaults,"contract":sheet_contract,
+                    "maximum_absorption_originals":min(32,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-portable-sheet/"+label,"owned:production-interface",{
+                    "title":"Measured portable thin sheet",
+                    "description":"Recover an editable single-layer material from calibrated images over different solid backings. Native inspection and standard GLB.",
+                    "actions":{"produce":{"operation":sheet_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover portable sheet"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"sheetOriginals",
+                        "label":"Original thin-sheet calibrations","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["sheetOriginals"]}],
+                    "parameterControls":[],"inputDefaults":sheet_defaults,"hideInstruction":True,"nativeStateRetained":True},
+                    role="executable.production")
+                conductor_operation="produce/measured-uv-conductor/"+label
+                conductor_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"conductorOriginals":[]}}
+                conductor_contract=contract(conductor_operation,["revision","seed",*conductor_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                conductor_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":conductor_operation,"kind":"native-measured-uv-conductor",
+                    "output_title":"Measured brushed material","entries":{},"mode":"deterministic",
+                    "input_defaults":conductor_defaults,"contract":conductor_contract,
+                    "maximum_absorption_originals":min(32,max(4,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-uv-conductor/"+label,"owned:production-interface",{
+                    "title":"Measured brushed material",
+                    "description":"Recover both directional widths from independent metered originals and a retained metric UV coupon.",
+                    "actions":{"produce":{"operation":conductor_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover brushed material"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"conductorOriginals",
+                        "label":"Original angular material calibrations","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["conductorOriginals"]}],"parameterControls":[],"inputDefaults":conductor_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                affine_operation="produce/measured-varying-absorption/"+label
+                affine_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"affineAbsorptionOriginals":[]}}
+                affine_contract=contract(affine_operation,["revision","seed",*affine_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                affine_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":affine_operation,"kind":"native-measured-affine-absorption",
+                    "output_title":"Measured varying transparent material","entries":{},"mode":"deterministic",
+                    "input_defaults":affine_defaults,"contract":affine_contract,
+                    "maximum_absorption_originals":min(128,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-varying-absorption/"+label,"owned:production-interface",{
+                    "title":"Measured varying transparent material",
+                    "description":"Fit how absorption changes through a closed material using original ray calibrations over different angles and offsets.",
+                    "actions":{"produce":{"operation":affine_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover spatial absorption"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"affineAbsorptionOriginals",
+                        "label":"Original spatial transmission calibrations","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["affineAbsorptionOriginals"]}],"parameterControls":[],"inputDefaults":affine_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                mirror_operation="produce/measured-ideal-mirror/"+label
+                mirror_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"mirrorOriginals":[]}}
+                mirror_contract=contract(mirror_operation,["revision","seed",*mirror_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                mirror_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":mirror_operation,"kind":"native-measured-ideal-mirror",
+                    "output_title":"Measured mirror","entries":{},"mode":"deterministic",
+                    "input_defaults":mirror_defaults,"contract":mirror_contract,
+                    "maximum_absorption_originals":min(64,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-ideal-mirror/"+label,"owned:production-interface",{
+                    "title":"Measured mirror",
+                    "description":"Recover native mirror reflectance from calibrated original views of an actual retained metric mirror surface.",
+                    "actions":{"produce":{"operation":mirror_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover measured mirror"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"mirrorOriginals",
+                        "label":"Original mirror calibration views","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["mirrorOriginals"]}],"parameterControls":[],"inputDefaults":mirror_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                dielectric_operation="produce/measured-dielectric-slab/"+label
+                dielectric_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"dielectricSlabOriginals":[]}}
+                dielectric_contract=contract(dielectric_operation,["revision","seed",*dielectric_defaults],
+                    ["artifacts","objects","outputs","construction","state"])
+                dielectric_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":dielectric_operation,"kind":"native-measured-dielectric-slab",
+                    "output_title":"Measured dielectric transmission","entries":{},"mode":"deterministic",
+                    "input_defaults":dielectric_defaults,"contract":dielectric_contract,
+                    "maximum_absorption_originals":min(64,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-dielectric-slab/"+label,"owned:production-interface",{
+                    "title":"Measured dielectric transmission",
+                    "description":"Recover native angular transmission from separately calibrated original through-path radiometry.",
+                    "actions":{"produce":{"operation":dielectric_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover measured dielectric"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"dielectricSlabOriginals",
+                        "label":"Original dielectric radiometry","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["dielectricSlabOriginals"]}],"parameterControls":[],"inputDefaults":dielectric_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                scattering_operation="produce/measured-participating-medium/"+label
+                scattering_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"scatteringOriginals":[]}}
+                scattering_contract=contract(scattering_operation,["revision","seed",*scattering_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                scattering_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":scattering_operation,"kind":"native-measured-participating-medium",
+                    "output_title":"Measured scattering material","entries":{},"mode":"deterministic",
+                    "input_defaults":scattering_defaults,"contract":scattering_contract,
+                    "maximum_absorption_originals":min(64,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-participating-medium/"+label,"owned:production-interface",{
+                    "title":"Measured scattering material",
+                    "description":"Recover actual camera in-scatter through the selected closed material using independent calibrated originals.",
+                    "actions":{"produce":{"operation":scattering_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover measured scattering"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"scatteringOriginals",
+                        "label":"Original scattering radiometry","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["scatteringOriginals"]}],"parameterControls":[],"inputDefaults":scattering_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                from .geometry_axis_assembly_native import enrolled_axis_assemblies
+                axis_assembly="produce/axis-assembly/"+label
+                axis_defaults={**base,"kind":"native-editable-axis-assembly",
+                    "surface_preparation":preparation,"surface_limits":deepcopy(profile["surface_limits"]),
+                    "entries":{key:native_entries[key] for key in ("export","export_decode")},"mode":"creative"}
+                axis_outputs=["artifacts","objects","outputs","construction","state"]
+                plans.append({**axis_defaults,"operation":axis_assembly,"input_defaults":{},
+                    "contract":contract(axis_assembly,["revision","seed","assembly"],axis_outputs)})
+                axis_presets=enrolled_axis_assemblies(profile.get("axis_assembly_presets"),profile["surface_limits"])
+                plan["axis_assembly_producers"]=[axis_assembly]
+                for preset_id,preset in axis_presets.items():
+                    operation=axis_assembly+"/"+preset_id
+                    controls_=[row[3] for row in preset["controls"]]
+                    defaults_={c["id"]:c["default"] for c in controls_}
+                    plans.append({**axis_defaults,"operation":operation,"axis_assembly_preset":preset,"input_defaults":defaults_,
+                        "contract":contract(operation,["revision","seed",*defaults_],axis_outputs)})
+                    plan["axis_assembly_producers"].append(operation)
+                    assembly.object("production/axis-assembly/"+label+"/"+preset_id,"owned:production-interface",{
+                        "title":preset["title"],"description":"Change dimensions, check actual clearances, and create separate editable 3D parts.",
+                        "actions":{"produce":{"operation":operation,"mode":"creative"}},
+                        "actionLabels":{"produce":"Build editable assembly"},"inputSlots":[],"parameterControls":controls_,
+                        "inputDefaults":defaults_,"nativeStateRetained":True},role="executable.production")
+                from .geometry_character_native import character_geometry_slots
+                from .character_scene_cooperation import character_diffuse_view_slot
+                inherited="produce/from-character/"+label
+                character_defaults={"nativeCharacterScene":None,"nativeEditableCharacterScene":None,
+                    "nativeCharacterElements":None,"nativeCharacterPortableView":None}
+                plans.append({**base,"operation":inherited,"kind":"native-editable-character-surface",
+                    "surface_preparation":preparation,"surface_limits":deepcopy(profile["surface_limits"]),
+                    "entries":{key:native_entries[key] for key in ("export","export_decode")},
+                    "mode":"creative","input_defaults":character_defaults,
+                    "contract":contract(inherited,["revision","seed",*character_defaults],
+                        ["artifacts","objects","outputs","construction","state"],nullable=character_defaults)})
+                assembly.object("production/from-character/"+label,"owned:production-interface",{
+                    "title":"Native Character scene","description":"Use a clipped Character's actual editable body, appearance and available rig.",
+                    "actions":{"produce":{"operation":inherited,"mode":"creative"}},
+                    "actionLabels":{"produce":"Open as an editable 3D scene"},"inputSlots":[],"hideInstruction":True,
+                    "cooperationSlots":[*character_geometry_slots(),character_diffuse_view_slot()],"parameterControls":[],
+                    "inputDefaults":character_defaults,"nativeStateRetained":True},role="executable.production")
+                if profile.get("stereo_reconstruction") is not None:
+                    from .geometry_stereo_native import stereo_enrollment
+                    enrollment=stereo_enrollment(profile["stereo_reconstruction"],profile["maximum_source_bytes"],profile["surface_limits"])
+                    fit=prefix+"calibrated-original-stereo"
+                    codecs.append({"operation":fit,"program":{"schema":"asterion.codec/1","format":"stereo-surface","stereo":enrollment["policy"]},
+                        "kernel":"media.decode","max_input_bytes":maximum_input,
+                        "contract":contract(fit,["bytes","rightBytes","calibration","heldout","supportViews","registrationDepth"],
+                            ["components","frame","lengthUnit","sourceSha256","supportSourceSha256","independentDepthObservation","rasterSampleSites","supportedMeshVertices","missesLeftOpen","displayAppearance","cameraCalibration"],
+                            nullable=["heldout","displayAppearance","registrationDepth"])})
+                    replay=prefix+"observe-reopened-calibrated-stereo"
+                    codecs.append({"operation":replay,"program":{"schema":"asterion.codec/1","format":"stereo-depth-reopen",
+                        "stereo":enrollment["policy"]},"kernel":"media.decode","max_input_bytes":maximum_input,
+                        "contract":contract(replay,["decoded","authored","heldout"],
+                            ["state","actualVisibleDepthCount","hitCount","maximumErrorSigma","heldoutUsedForFitting",
+                             "reopenedGlbSha256","usedActualActiveScene","displayColorAccessorObserved","nativeDepthObservation"],
+                            nullable=["heldout","maximumErrorSigma"])})
+                    stereo="produce/calibrated-stereo/"+label
+                    plans.append({**base,"operation":stereo,"kind":"native-editable-stereo-surface","stereo":enrollment,
+                        "surface_preparation":preparation,"maximum_original_bytes_total":maximum_input,
+                        "entries":{key:native_entries[key] for key in ("export","export_decode","depth_decode")}|{"stereo_fit":fit,"stereo_reopen":replay},
+                        "mode":"creative","input_defaults":{"capture":next(iter(enrollment["collections"]))},
+                        "contract":contract(stereo,["capture","revision","seed"],["artifacts","objects","outputs","construction","state"])})
+                    options=[{"value":key,"label":key} for key in enrollment["collections"]]
+                    assembly.object("production/calibrated-stereo/"+label,"owned:production-interface",{
+                        "title":"Calibrated color reconstruction",
+                        "description":"Build an editable visible surface from signed overlapping originals. Unknown regions stay open.",
+                        "actions":{"produce":{"operation":stereo,"mode":"creative"}},
+                        "actionLabels":{"produce":"Reconstruct from the selected color views"},"inputSlots":[],"hideInstruction":True,
+                        "parameterControls":[{"id":"capture","label":"Original view collection","type":"choice","default":options[0]["value"],"options":options}],
+                        "inputDefaults":{"capture":options[0]["value"]},"nativeStateRetained":True},role="executable.production")
+                    plan["stereo_reconstruction_enabled"]=True
             elif item.derivative=="E07":
                 from .document_continuation_native import document_limits, outline_schema
                 from .document_exports import format_control as document_format_control
@@ -1250,6 +2375,11 @@ class ExecutableNativeConstructor:
                             observation_plan["video_source_limits"]={name:selected["decode_limits"][name]
                                 for name in ("maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes")}
                     elif modality=="geometry":
+                        from .preparation_native import spatial_patch_policy,spatial_motion_policy
+                        if "geometry_patch" in selected:
+                            observation_plan["geometry_patch"]=spatial_patch_policy(selected["geometry_patch"])
+                        if "spatial_motion" in selected:
+                            observation_plan["spatial_motion"]=spatial_motion_policy(selected["spatial_motion"])
                         construction_profile=selected["construction_profile"]
                         nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
                         observation_plan.update(construction_profile=construction_profile,decoder_context_capacity=context_capacity+nodes)
@@ -1288,8 +2418,22 @@ class ExecutableNativeConstructor:
                     "entries":vocal_entries,"vocal_policy":vocal,"profile_object":assembly.identity("asterion.profile"),
                     "mode":"deterministic","input_defaults":{},"contract":vocal_contract()})
                 from .knowledge_reconstruction_native import reconstruction_contract, reconstruction_policy
+                from ..knowledge_character_metric_surface import install_creator_metric_surface
+                character_metric=install_creator_metric_surface(assembly,prefix,assets.get("character_metric_acquisition"),
+                    set(item.evidence_roots))
+                if character_metric:
+                    assembly.data.setdefault("characterMetricAcquisitionScopes",{})[label]={
+                        identity:list(scopes) for identity,scopes in character_metric.items()}
+                    originals=assembly.data.setdefault("characterMetricOriginalInputs",{})
+                    for identity,scopes in character_metric.items():
+                        rows=originals.setdefault(identity,[])
+                        for scope in scopes.values():
+                            for original in scope["roster"]:
+                                if original not in rows:
+                                    rows.append(original)
                 plans.append({**plan,"operation":"reconstruct/native/K01/"+label,"kind":"native-character-reconstruction",
                     "derivative":"K01","entries":{"vocal":"acquire/vocal-identity/"+label},"vocal_policy":vocal,
+                    "character_metric":character_metric,
                     "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("K01")})
                 for derivative in ("K04","K05","K06"):
                     reconstruction=reconstruction_policy(assets["knowledge_reconstruction"][derivative],derivative)
@@ -1297,9 +2441,22 @@ class ExecutableNativeConstructor:
                         raise OwnedFault("permission_denied","Native Knowledge reconstruction calibration is outside actual acquired evidence")
                     reconstruction_entries=({"audio_decode":prefix+"source-audio"} if derivative=="K05" else
                         {"image_decode":prefix+"source-image","geometry_decode":geometry_decode} if derivative=="K04" else
-                        {"geometry_decode":geometry_decode,"video_decode":prefix+"source-video",
-                            "json_decode":codec(prefix+"motion-original-json","json",kernel="media.decode")})
+                        {"geometry_decode":geometry_decode,"json_decode":codec(prefix+"motion-original-json","json",
+                            kernel="media.decode",maximumBytes=reconstruction["maximumNativeSourceBytes"])})
                     if derivative=="K06":
+                        from .animation_loop_observation_native import CODEC_LIMITS as MOTION_VIDEO_CODEC_LIMITS
+                        contracted_video=observation_profiles["video"]["decode_limits"]
+                        if any(type(contracted_video.get(key)) is not int or contracted_video[key]<=0 for key in MOTION_VIDEO_CODEC_LIMITS):
+                            raise OwnedFault("invalid_motion_acquisition","Original Motion region measurements need actual bounded presentation decoding")
+                        video_regions=prefix+"motion-original-video-regions"
+                        codecs.append({"operation":video_regions,"kernel":"media.decode","max_input_bytes":maximum_input,
+                            "program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                **{key:contracted_video[key] for key in MOTION_VIDEO_CODEC_LIMITS},
+                                "motionObservation":{key:reconstruction[key] for key in ("maximumObservations","maximumPixelsPerObservation")}},
+                            "contract":contract(video_regions,["bytes","track","schedule","regions"],
+                                ["rows","width","height","sourceSha256","originalFrameCount","completeOriginalClockObserved","originalSourcePreserved"],
+                                nullable=("track","schedule"))})
+                        reconstruction_entries["video_decode"]=video_regions
                         observer_operation=prefix+"motion-original-path-observations"
                         observer_program={"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
                             **reconstruction["observationNumerics"],"operation":"observe-path"}
@@ -1316,6 +2473,16 @@ class ExecutableNativeConstructor:
                         "entries":{"construction":name},"mode":"deterministic",
                         "contract":contract("construct/"+derivative,["evidence","objective","seed"],["nativeCandidate","derivative","evidence","state","sourceRevision","canonicalWrite","acquisitionPerformed"])})
                 from .closure_native import DERIVATIVES, file_candidate_schema
+                motion_study_profile=assets["knowledge_reconstruction"]["K06"]
+                motion_study_limits={
+                    "maximumStudyFrames":motion_study_profile["maximumObservations"],
+                    "maximumStudyPixels":motion_study_profile["maximumPixelsPerObservation"],
+                    "maximumStudyEncodedBytes":motion_study_profile["maximumNativeSourceBytes"],
+                    "maximumStudies":motion_study_profile["maximumSources"],
+                }
+                motion_study=codec(prefix+"owned-original-motion-study","apng",
+                    layout="independently-registered-planar-rotation-study",plays=0,
+                    **{label:bound for label,bound in motion_study_limits.items() if label!="maximumStudies"})
                 for derivative in DERIVATIVES:
                     architecture_name = prefix + derivative + "-architecture-proposal"
                     decoder(architecture_name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
@@ -1329,7 +2496,9 @@ class ExecutableNativeConstructor:
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     operation = "construct/file/" + derivative + "/" + label
                     plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
-                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{},"inductionCheckpoints":{}},
+                        "entries":{"construction":name,**({"motion_study":motion_study} if derivative=="K06" else {})},
+                        **({"motion_study_limits":motion_study_limits} if derivative=="K06" else {}),
+                        "mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{},"inductionCheckpoints":{}},
                         "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
                         "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],
                             ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"))})
@@ -1415,6 +2584,9 @@ class ExecutableNativeConstructor:
                     from .motion_verification_native import related_verifier
                     cooperation_slots=[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                         "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]
+                elif item.derivative=="E03":
+                    from .geometry_style_native import style_slot
+                    cooperation_slots=[style_slot()]
                 elif item.derivative=="E06":
                     from ..knowledge_providers import character_voice_contract
                     cooperation_slots=[{"id":"voiceIdentity","label":"Acquired Character voice","semanticRole":"asterion:voice/performance",
@@ -1456,8 +2628,72 @@ class ExecutableNativeConstructor:
                         "width":extent[1],"height":extent[0],"sourceRole":"source","protectionRole":"nativeProtection",
                         "preservation":"decoded-source-samples-outside-selected-region"}}
                         if item.derivative in ("E01","E02") else {}),
-                    "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
+                    "parameterControls":production_controls,"inputDefaults":planar_defaults if item.derivative=="E04"
+                        else {**defaults,"instruction":""} if item.derivative in ("E03","E05","E06") else defaults,
+                    **({"typedPlanarActions":free_schema(artwork)} if item.derivative=="E04" else {}),
                     "nativeStateRetained":True},role="executable.production")
+                if item.derivative=="E03":
+                    from .geometry_import import original_scene_edit_policy
+                    original_operation="revise/original-3d-scene/"+label
+                    finish_operation="revise/picked-3d-finish/"+label
+                    edit_policy=original_scene_edit_policy(profile,plan["surface_preparation"])
+                    finish_defaults={"geometrySource":None,"pickedSurface":None,"roughness":0.5,"instruction":""}
+                    control=assembly.object("production/selected-3d-surface-finish/"+label,"owned:production-interface",{
+                        "title":"Adjust a picked surface",
+                        "description":"Pick a surface on the opened model. Change only its finish; the other parts stay as they were.",
+                        "actions":{"produce":{"operation":finish_operation,"mode":"creative","selectedRetainedGeometrySurface":True}},
+                        "actionLabels":{"produce":"Adjust picked surface finish"},
+                        "parameterControls":[{"id":"roughness","label":"Surface finish","type":"choice","default":0.5,
+                            "options":[{"label":name,"value":value} for name,value in (
+                                ("Mirror-smooth",0.0),("Glossy",0.15),("Satin",0.3),("Balanced",0.5),("Soft matte",0.75),("Fully matte",1.0))]}],
+                        "inputDefaults":finish_defaults,"hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                    plans.append({**plan,"operation":finish_operation,"kind":"native-editable-original-glb",
+                        "mode":"creative","original_scene_edit":edit_policy,"finish_control":control,"picked_finish":True,
+                        "input_defaults":finish_defaults,
+                        "contract":contract(finish_operation,["seed","revision",*finish_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=["geometrySource","pickedSurface","instruction"])})
+                    original_defaults={"nativeInputs":{},"scene":None,"edits":[],"instruction":""}
+                    plans.append({**plan,"operation":original_operation,"kind":"native-editable-original-glb",
+                        "mode":"creative","original_scene_edit":edit_policy,"finish_control":control,
+                        "input_defaults":original_defaults,
+                        "contract":contract(original_operation,["seed","revision",*original_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=["scene","instruction"])})
+                    assembly.object("production/edit-original-3d-scene/"+label,"owned:production-interface",{
+                        "title":"Open an editable original model",
+                        "description":"Inspect or revise the selected model with its original component hierarchy, rig, materials and animation intact.",
+                        "actions":{"produce":{"operation":original_operation,"mode":"creative"}},
+                        "actionLabels":{"produce":"Open editable original"},
+                        "inputSlots":[{"id":"geometry","label":"Original editable 3D model","acceptedMimeTypes":["model/gltf-binary"],
+                            "extensions":[".glb"],"required":True,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
+                        "parameterControls":[],"inputDefaults":original_defaults,"nativeStateRetained":True},role="executable.production")
+                if (item.derivative=="E03" and plan["solid_reconstruction"].get("requireExplicitDepthPartition")
+                        and plan["solid_reconstruction"].get("maximumClosedHeldoutFirstHitSigma") is not None):
+                    staged="produce/recoverable-measured-scene/"+label
+                    from .geometry_depth_task_native import staged_depth_presets
+                    scene_presets=staged_depth_presets(plan)
+                    depth_defaults={"nativeInputs":{},"instruction":""}
+                    depth_controls=[]
+                    if scene_presets:
+                        depth_defaults["directDepthPreset"]="selected-depth"
+                        depth_controls.append({"id":"directDepthPreset","label":"Original reconstruction scope","type":"choice",
+                            "default":"selected-depth","options":[{"value":"selected-depth","label":"Use registered depth captures"},
+                                *[{"value":key,"label":key} for key in scene_presets]]})
+                    plans.append({**plan,"operation":staged,"kind":"native-editable-depth-task",
+                        "mode":"creative","continuation_protocol":"asterion.continuation/1",
+                        "request_contract":contract(staged+"/request",["seed","revision",*depth_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=["instruction"]),
+                        "input_defaults":{},"request_defaults":depth_defaults,
+                        "contract":contract(staged,["protocol","request","context","task","nativeState","continuation","streams",
+                            "artifacts","operationSeed"],["protocol","status","phase","nativeState","continuation","retainedArtifacts"],
+                            nullable=["nativeState","continuation"])})
+                    assembly.object("production/recoverable-measured-scene/"+label,"owned:production-interface",{
+                        "title":"Recoverable measured reconstruction",
+                        "description":"Reconstruct from original depth and calibrated color. Continue from the last retained region.",
+                        "actions":{"produce":{"operation":staged,"mode":"creative","taskOperation":staged,
+                            "continuationProtocol":"asterion.continuation/1"}},
+                        "actionLabels":{"produce":"Reconstruct selected captures"},
+                        "inputSlots":[{**depth_slot(profile["maximum_source_bytes"]),"required":True}],
+                        "parameterControls":depth_controls,"inputDefaults":depth_defaults,"nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     from ..knowledge_providers import artist_development_contract
                     from .music_study_native import artist_study_program, study_contract, ARTIST_DEVELOPMENT_EXPORT
@@ -1620,6 +2856,27 @@ class ExecutableNativeConstructor:
             "improvements":[],"regressions":[],"boundaries":configuration["declared_boundaries"]},role="executable.evolution")
         assembly.data={"domain":item.derivative,"architecture":spec.record(),"resourceProfiles":capacities,
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
+        if item.derivative=="E04":
+            phase_fit_operations=[plan["operation"] for plan in plans if plan.get("kind")=="native-planar-phase-lift-acquisition"]
+            if "animation_phase_lift_acquisition" in assets and not phase_fit_operations:
+                raise OwnedFault("unacquired_planar_phase_fit", "An actual long animation and phase-feature enrollment must own the phase-lift fitting instrument")
+            assembly.data["planarPhaseLiftAcquisitionOperations"]=phase_fit_operations
+            production_checks=[plan["operation"] for plan in plans if plan.get("kind")=="native-planar-phase-production-adjudication"]
+            if "animation_phase_production_adjudication" in assets and not production_checks:
+                raise OwnedFault("unacquired_planar_phase_adjudicator", "An actual source acquisition and owned rendering profile must support this separate phase production check")
+            assembly.data["planarPhaseProductionObservationOperations"]=production_checks
+            assembly.data["planarPhaseProductionObservationTaskOperations"]=[
+                plan["operation"] for plan in plans if plan.get("kind")=="native-planar-phase-production-adjudication-task"]
+            learned_subframes=[plan["operation"] for plan in plans if plan.get("kind")=="native-planar-learned-subframe"]
+            if "animation_phase_learned_subframes" in assets and not learned_subframes:
+                raise OwnedFault("unacquired_planar_subframe", "Subframe inspection needs an admitted actually owned standalone phase-conditioned production profile")
+            assembly.data["planarLearnedSubframeOperations"]=learned_subframes
+            assembly.data["planarLearnedHighRateOperations"]=[
+                plan["operation"] for plan in plans if plan.get("kind")=="native-planar-learned-high-rate-task"]
+            repeat_qualified=[plan["operation"] for plan in plans if plan.get("learned_repeat_qualification") is not None]
+            if "animation_phase_learned_repeat" in assets and not repeat_qualified:
+                raise OwnedFault("unacquired_planar_learned_repeat","Repeat needs actual owned learned high-rate production and a separately enrolled witness")
+            assembly.data["planarLearnedSampledRepeatOperations"]=repeat_qualified
         if item.derivative=="E05":
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations
