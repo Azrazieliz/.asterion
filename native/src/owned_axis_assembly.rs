@@ -150,9 +150,16 @@ fn output_part(part:MetricPart,id:&str,frame:&Frame,material:usize,attached:bool
     let (ji,w)=if attached{
         (json!(vec![[0,0,0,0];vertices.len()]),json!(vec![[1.,0.,0.,0.];vertices.len()]))
     }else{(json!([]),json!([]))};
+    let profile=part.profile.map(|p|{
+        let mut value=p.accuracy;
+        if value["controlRows"].is_u64() && value["controlColumns"].is_u64(){
+            value["localToAuthoredFrame"]=json!({"origin":frame.origin,"u":frame.u,"v":frame.v,"axis":frame.axis});
+        }
+        value
+    });
     Ok(json!({"id":id,"material":material,"vertices":vertices,"normals":normals,"triangles":faces,
         "uv":uv,"uvVertices":chart_ids,"topologyVertices":topology,"faceLabels":labels,"weights":w,"joint_indices":ji,
-        "attachedToHinge":attached,"profileTessellation":part.profile.map(|p|p.accuracy),"editableChartMethod":"continuous-section-atlas-with-metric-seam-aliases"}))
+        "attachedToHinge":attached,"profileTessellation":profile,"editableChartMethod":"continuous-section-atlas-with-metric-seam-aliases"}))
 }
 
 pub(crate) fn construct(request:&Value,limits:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{

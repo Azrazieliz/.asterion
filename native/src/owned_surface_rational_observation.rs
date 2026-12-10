@@ -1,0 +1,113 @@
+//! Re-evaluate the exact retained original tensor controls using the
+//! un-subdivided Bernstein basis and observe the actual conventional mesh.
+use super::*;
+
+fn basis(degree:usize,t:f64,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+    let mut row=vec![0.;degree+1];row[0]=1.;
+    for stage in 1..=degree{
+        for j in (1..=stage).rev(){b.charge(4,c)?;row[j]=row[j]*(1.-t)+row[j-1]*t;}
+        b.charge(1,c)?;row[0]*=1.-t;
+    }
+    Ok(row)
+}
+fn authored(controls:&[[f64;4]],shape:[usize;2],param:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Point>{
+    let [width,height]=shape;
+    let u=basis(width-1,param[0],b,c)?;let v=basis(height-1,param[1],b,c)?;
+    let mut sum=[0.;4];
+    for (row,&y) in controls.chunks_exact(width).zip(&v){
+        for (control,&x) in row.iter().zip(&u){
+            b.charge(16,c)?;
+            let w=x*y*control[3];
+            for i in 0..3{sum[i]+=w*control[i];}
+            sum[3]+=w;
+        }
+    }
+    if sum[3]<=0.||!sum[3].is_finite(){return Err("E_NUMERIC: original rational control witness denominator".into());}
+    let world=std::array::from_fn(|i|sum[i]/sum[3]);
+    if world.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: independently evaluated tensor rational point".into());}
+    Ok(world)
+}
+
+pub(super) fn observe(recipe:&Value,part:&Value,component:&Value,indices:&[Value],maximum_error:f64,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.with_live_scope(|b|{
+        let exact_recipe=array(&recipe["components"])?.iter().find(|row|row["id"]==component["id"]);
+        let Some(row)=exact_recipe.filter(|row|row["shape"]=="rational-patch")else{return Ok(Value::Null);};
+        let control_rows=array(&row["controlNetMetres"])?;
+        let height=control_rows.len();
+        let width=control_rows.first().map(array).transpose()?.map_or(0,Vec::len);
+        if width<2||height<2{return Err("E_EXPORT: exact rational source control extent".into());}
+        let n=width.checked_mul(height).ok_or("E_LIMIT: rational source control population")?;
+        b.reserve(bytes(n,64)?.checked_add(bytes(width.checked_add(height).ok_or("E_LIMIT: rational source axes")?,8)?).ok_or("E_LIMIT: rational independent control evaluator")?)?;
+        let mut controls=Vec::with_capacity(n);
+        for row in control_rows{
+            let points=array(row)?;
+            if points.len()!=width{return Err("E_EXPORT: actual rectangular rational source controls".into());}
+            for p in points{
+                b.charge(12,c)?;
+                let vector=vector::<4>(p)?;
+                if vector[3]<=0.{return Err("E_EXPORT: positive rational source weight".into());}
+                controls.push(vector);
+            }
+        }
+        let transform=&component["profileTessellation"]["localToAuthoredFrame"];
+        let origin=vector::<3>(&transform["origin"])?;
+        let u=vector::<3>(&transform["u"])?;
+        let v=vector::<3>(&transform["v"])?;
+        let z=vector::<3>(&transform["axis"])?;
+        let frame_error=(length(u)-1.).abs().max((length(v)-1.).abs()).max((length(z)-1.).abs())
+            .max(dot(u,v).abs()).max(dot(v,z).abs()).max(dot(z,u).abs())
+            .max(length(sub(cross(u,v),z)));
+        if frame_error>1.0e-10{return Err("E_EXPORT: actual rational shape uses proper retained metric frame".into());}
+        let positions=array(&part["vertices"])?;
+        let coordinates=array(&part["uv"])?;
+        let top=array(&component["topologyVertices"])?;
+        if positions.len()!=top.len()||positions.len()!=coordinates.len(){return Err("E_EXPORT: authored tensor chart was split inconsistently".into());}
+        let cells=indices.len().checked_div(6).filter(|n|*n!=0&&indices.len()%6==0)
+            .ok_or("E_EXPORT: actual complete rational quadrilateral triangulation")?;
+        // Infer the actual square grid size from independent accessor counts,
+        // never from the tessellator's receipt or asserted refinement depth.
+        let shift=cells.ilog2()/2;
+        let steps=1usize.checked_shl(shift).ok_or("E_LIMIT: reopened tensor chart depth")?;
+        if steps.checked_mul(steps)!=Some(cells)||!steps.is_power_of_two(){return Err("E_EXPORT: conforming dyadic tensor mesh extent".into());}
+        let stride=steps.checked_add(1).ok_or("E_LIMIT: reopened tensor chart stride")?;
+        let vertices=stride.checked_mul(stride).ok_or("E_LIMIT: reopened tensor chart population")?;
+        b.reserve(bytes(vertices,32)?)?;
+        let mut seen=vec![None::<Point>;vertices];let mut actual_max=0f64;
+        for (i,(xyz,tex)) in positions.iter().zip(coordinates).enumerate(){
+            b.charge(48,c)?;
+            let id=count(&top[i])?;
+            let value=vector::<3>(xyz)?;
+            let lookup=seen.get_mut(id).ok_or("E_EXPORT: rational chart topology index outside actual grid")?;
+            let param=[(id%stride) as f64/steps as f64,(id/stride) as f64/steps as f64];
+            let uv=vector::<2>(tex)?;
+            let agreement=(0..2).all(|k|(uv[k]-(0.03+0.94*param[k])/3.).abs()<=1.0e-7);
+            if !agreement{return Err("E_EXPORT: decoded UV does not identify the actual rational material point".into());}
+            if let Some(prior)=lookup{
+                if *prior!=value{return Err("E_EXPORT: independently seen rational grid seams disagree".into());}
+                continue;
+            }
+            let p=authored(&controls,[width,height],param,b,c)?;
+            let expected=add(origin,add(scale(u,p[0]),add(scale(v,p[1]),scale(z,p[2]))));
+            let residual=length(sub(expected,value));
+            if !residual.is_finite()||residual>maximum_error*3.{
+                return Err("E_EXPORT: conventional patch differs from independent rational basis evaluation".into());
+            }
+            actual_max=actual_max.max(residual);*lookup=Some(value);
+        }
+        if seen.iter().any(|row|row.is_none()){return Err("E_EXPORT: actual decoded rational patch is missing a grid vertex".into());}
+        for (i,faces) in indices.chunks_exact(6).enumerate(){
+            b.charge(64,c)?;
+            let a=(i/steps)*stride+i%steps;
+            let grid=[a,a+1,a+stride+1,a,a+stride+1,a+stride];
+            for (slot,&wanted) in faces.iter().zip(&grid){
+                let decoded=count(slot)?;
+                if top.get(decoded).map(count).transpose()?!=Some(wanted){return Err("E_EXPORT: reopened rational native chart triangle changed".into());}
+            }
+        }
+        Ok(json!({"state":"independently-reopened-rational-control-surface","actualGridVertices":vertices,
+            "actualGridTriangles":indices.len()/3,"largestReopenedVertexDistanceMetres":actual_max,
+            "observer":"direct Bernstein basis; does not reuse production de Casteljau subdivisions",
+            "wholeSurfaceBoundIsSeparate":true,"originalMeasurementClaimed":false}))
+    })
+}

@@ -807,6 +807,7 @@ fn active_scene_instances(decoded:&Value,components:&[Value],joint_count:usize,b
 
 type SceneTriangle=([[f64;3];3],[usize;3],usize,usize);
 #[path="owned_surface_port_observation.rs"]mod assembly_ports;
+#[path="owned_surface_rational_observation.rs"]mod rational_surface;
 
 fn cross_instance_observation(rows:&[SceneTriangle],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(rows.len()as u64,c)?;
@@ -974,6 +975,12 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         }
         if decoded.pointer("/document/extras/asterionSurfaceCorrespondence")!=expected.pointer("/extras/asterionSurfaceCorrespondence"){
             return Err("E_EXPORT: actual native seam/source correspondences did not survive the conventional container".into());}
+        let rational_recipe=&requirements["verifyAuthoredRationalAssembly"];
+        if !rational_recipe.is_null()&&(
+            rational_recipe!=&expected["extras"]["asterionAxisAssembly"]["nativeInputs"]||
+            rational_recipe!=&decoded["document"]["extras"]["asterionAxisAssembly"]["nativeInputs"]){
+            return Err("E_EXPORT: actual rational assembly controls were lost or substituted".into());
+        }
         let diagonal_envelope=&expected["extras"]["asterionDiagonalMaterialPoints"];
         if decoded["document"]["extras"]["asterionDiagonalMaterialPoints"]!=*diagonal_envelope{
             return Err("E_EXPORT: exact diagonal material-point authority omitted or substituted".into());
@@ -1349,6 +1356,10 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             let refined_morphs=b.with_live_scope(|b|position_morph_refinement::observe(component,part,b,c))?;
             let morph_bytes=crate::native_program::value_bytes(&refined_morphs,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(morph_bytes)?;
+            let rational_replay=if rational_recipe.is_null(){Value::Null}else{
+                rational_surface::observe(rational_recipe,part,component,&indices,coordinate_error,b,c)?
+            };
+            b.reserve(crate::native_program::value_bytes(&rational_replay,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;
             let edit=actual_edit(&mesh,&check,policy,b,c)?;
             if !cap_labels.is_empty()&&component["id"]==trim["component"]&&!array(&decoded_cap["poses"])?.is_empty(){
                 let roles=array(&component["faceLabels"])?;
@@ -1358,7 +1369,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 }
             }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
-                 "uvPairChecks":tested,"decodedUvDistortion":uv_distortion, "decodedVertexColorSets":color_lanes, "actualAuthoredNormalTangentBasisDecoded":tangent_basis, "actualDecodedCorrectiveMorphTargets":morph_lanes,"defaultCorrectiveBindSurface":default_corrective,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"interiorSubdivisionVerification":interior,"diagonalMaterialPointVerification":diagonal_point_observation,"diagonalFieldVerification":diagonal_field_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
+                 "uvPairChecks":tested,"decodedUvDistortion":uv_distortion, "decodedVertexColorSets":color_lanes, "actualAuthoredNormalTangentBasisDecoded":tangent_basis, "actualDecodedCorrectiveMorphTargets":morph_lanes,"defaultCorrectiveBindSurface":default_corrective,"baseSelfIntersection":baseline,"nestedMaterialBoundary":decoded_solid_boundary,"openDepthSurfaceVerification":observed_depth,"closedDepthSurfaceVerification":closed_depth_observation,"trimSurfaceVerification":trim_observation,"protectedFeatureRefinementVerification":protected_features,"positionMorphRefinementVerification":refined_morphs,"exactEdgeAttributeRefinementVerification":exact_split,"interiorSubdivisionVerification":interior,"diagonalMaterialPointVerification":diagonal_point_observation,"diagonalFieldVerification":diagonal_field_observation,"authoredRationalSurfaceReplay":rational_replay,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
         if !diagonal_fields_envelope.is_null()&&observed_diagonal_fields!=array(&diagonal_fields_envelope["domains"])?.len(){
             return Err("E_BINDING: an original diagonal field domain has no actual active decoded component".into());
