@@ -275,6 +275,44 @@ pub(crate) fn verify_reopened_trim(cut:&Value,component:&Value,positions:&[Value
     }else{halfspace_trim::verify_reopened(cut,component,positions,indices,b,c)}
 }
 pub fn apply(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut edit=apply_edit(request,b,c)?;
+    let Some(asset)=edit.get_mut("asset")else{return Ok(edit);};
+    let prior=rows(&request["source"],"components")?;
+    let Some(revised)=asset["components"].as_array_mut()else{return Err("E_INTEGRITY: edited native component roster".into());};
+    if !prior.iter().any(|part|part["profileTessellation"]["actualAnalyticTangentNormals"]==true){return Ok(edit);}
+    // The original control net is immutable provenance. After an independent
+    // mesh edit, that net no longer controls a changed mesh (even if it
+    // currently looks similar). Material-only changes keep the operative
+    // analytic geometry, whereas arbitrary vertex or index edits do not.
+    let mut retired=0usize;
+    for part in revised{
+        let name=id(part,"id")?;
+        b.charge(u64::try_from(prior.len())?.saturating_mul(8),c)?;
+        let Some(old)=prior.iter().find(|row|row["id"]==name)else{continue;};
+        let proof=&old["profileTessellation"];
+        if proof["actualAnalyticTangentNormals"]!=true{continue;}
+        let fields=["vertices","normals","triangles","uv","topologyVertices","uvVertices"];
+        if fields.into_iter().try_fold(true,|unchanged,key|->Result<bool>{
+            if !unchanged{return Ok(false);}
+            let bytes=crate::native_program::value_bytes(&old[key],b.max_bytes,0)?;
+            b.charge(bytes.div_ceil(4)+1,c)?;
+            Ok(part[key]==old[key])
+        })?{continue;}
+        b.reserve(1024)?;
+        let object=part.as_object_mut().ok_or("E_INTEGRITY: edited analytic component structure")?;
+        object.remove("profileTessellation");
+        object.insert("analyticSurfaceScope".into(),json!({"state":"historical-original-only",
+            "source":"asterionAxisAssembly.nativeInputs","analyticallyEquivalentEditClaimed":false}));
+        retired=retired.checked_add(1).ok_or("E_LIMIT: retired analytic surface count")?;
+    }
+    if retired!=0{
+        b.reserve(1024)?;
+        edit["retiredAnalyticSurfaceCount"]=json!(retired);
+    }
+    Ok(edit)
+}
+
+fn apply_edit(request:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     let source=&request["source"];let scope=&request["scope"];
     if scope["schema"]!="asterion.surface-correction/1"{return Err("E_TYPE: admitted local E03 surface correction schema".into());}

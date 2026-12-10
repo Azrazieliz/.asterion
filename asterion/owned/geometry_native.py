@@ -360,6 +360,7 @@ def surface_program(namespace,plan,operations):
             regions=get(scope,"/regions"),changedVertices=get(var("native_edit"),"/changedVertices"),
             materialChanges=get(var("native_edit"),"/materialChanges",[]),topologyChanges=get(var("native_edit"),"/topologyChanges",[]),
             insertedVertices=get(var("native_edit"),"/insertedVertices",0),
+            retiredAnalyticSurfaceCount=get(var("native_edit"),"/retiredAnalyticSurfaceCount",0),
             maximumCumulativeSurfaceDisplacementMetres=get(var("native_edit"),"/maximumCumulativeSurfaceDisplacementMetres",None),
             maximumCumulativeNormalFieldDifference=get(var("native_edit"),"/maximumCumulativeNormalFieldDifference",None),
             maximumCumulativeUVFieldDifference=get(var("native_edit"),"/maximumCumulativeUVFieldDifference",None),untargetedState=get(var("native_edit"),"/untargetedState")),const(None)),
