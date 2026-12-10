@@ -1,0 +1,36 @@
+name: WP04 focused continuous vector proof
+on:
+  push:
+    branches:
+      - verify/wp04-vector-continuous-20261210
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Run existing and new vector production regressions
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib owned_animation_vector:: 2>&1 | tee vector.log
+          grep -F 'uniform_and_composed_vector_motion_respect_the_original_between_frame_displacement_grant ... ok' vector.log
+          grep -F 'production_vector_observes_whole_native_motion_clock_not_only_nonfolded_raster_frames ... ok' vector.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vector-interval-log
+          path: vector.log
+          if-no-files-found: warn
