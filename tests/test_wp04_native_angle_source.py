@@ -53,7 +53,10 @@ def test_original_motion_preflight_checks_each_row_and_keeps_one_decode_per_sour
     assert sum(node.get("name")=="motion.source.validated-source" for node in batch)==2
     assert any(node.get("code")=="all observations independently admit the very same exact native source and scope" for node in batch)
     assert any(node.get("path")=="/index" for node in walk(terms["motion.source.animation"]["body"]))
-    assert any(node.get("path")=="/native/clockEvidence" for node in walk(terms["motion.source.prepare"]["body"]))
+    prepare=terms["motion.source.prepare"]["body"]
+    assert prepare["bindings"][0]["value"]["name"]=="motion.source.disjoint-captures"
+    assert any(node.get("name")=="motion.source.capture-roots" for node in walk(terms["motion.source.disjoint-captures"]["body"]))
+    assert any(node.get("path")=="/native/clockEvidence" for node in walk(terms["motion.source.capture-roots"]["body"]))
 
 
 def test_stereo_reuse_preflights_every_rows_original_authority_before_opening_a_camera_bank():
