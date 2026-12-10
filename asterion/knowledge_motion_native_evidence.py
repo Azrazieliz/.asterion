@@ -114,7 +114,18 @@ def motion_source_functions(namespace,plan,operations):
             Q("eq",G(actual,"/sourceFrame"),G(first_sample,"/sourceFrame"))),
             T(All(G(actual,"/visible"),Q("eq",V("item"),C(True))),G(actual,"/value"),C(None)),
             "all actual marker readbacks must share the same genuine original frame")),"markerIndex")
-    capture_frames=Map(Range(C(0),Len(first_track)),Merge(capture_identity,Obj(supported_roles)),"pictureIndex")
+    captured_markers=Obj(supported_roles)
+    # World-point captures have owner-selected role names under their own
+    # subobject. Articulated roles are fixed. Neither can overwrite the real
+    # presentation stamp or camera identity with a measured pixel tuple.
+    capture_frames=Map(Range(C(0),Len(first_track)),Merge(capture_identity,
+        T(stereo_point,R(points=captured_markers),captured_markers)),"pictureIndex")
+    hinge_roles=List(C("root"),C("hinge"),C("tip"))
+    joint_roles=List(*(C(key) for key in ("origin","parentX","parentY","childX","childY")))
+    valid_roles=T(stereo_point,Q("eq",roles,List(G(stereo_pin,"/stereoChart/featureRole"))),
+        T(stereo_rotation,Both(Q("eq",Len(roles),C(5)),All(joint_roles,Q("in",V("item"),roles))),
+            Both(All(hinge_roles,Q("in",V("item"),roles)),
+                All(roles,Q("in",V("item"),C(["root","hinge","tip","axis"]))))))
     define("stereo-video-frames",["row","viewRef","values"],L([
         ("candidates",Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),video_root))),
         ("videoEye",Require(Both(Q("in",video_root,G(V("row"),"/sourceRoots")),Q("eq",Len(V("candidates")),C(1))),
@@ -123,7 +134,7 @@ def motion_source_functions(namespace,plan,operations):
         ("sourceBinding",Require(Both(Q("eq",G(definition,"/schema"),C("asterion.native-stereo-video-marker-selection/1")),
             Q("eq",G(definition,"/sourceRoot"),video_root),Q("eq",G(definition,"/sourceSha256"),G(eye,"/sha256")),
             Q("in",G(V("row"),"/sourceWork"),G(eye,"/groups",G(eye,"/provenance/groups",[]))),
-            Q("gt",Len(roles),C(0)),T(Q("eq",G(eye,"/native/clockEvidence",None),C(None)),C(True),
+            valid_roles,T(Q("eq",G(eye,"/native/clockEvidence",None),C(None)),C(True),
                 Q("in",G(eye,"/native/clockEvidence/root"),G(V("row"),"/sourceRoots")))),
             C(True),"actual original video and camera mask-work authority")),
         ("pixels",call("original-bytes",eye)),
