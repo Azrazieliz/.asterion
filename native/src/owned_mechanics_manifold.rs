@@ -1615,7 +1615,12 @@ pub(in crate::owned_mechanics) mod tests{
         let vertices=a.iter().chain(&z).enumerate().map(|(i,p)|json!({
             "id":i,"position":p,"source":{"component":if i<3{"loaded"}else{"support"}}})).collect::<Vec<_>>();
         let (mut program,mut inputs)=data();
-        program["maximumExpressionNodes"]=json!(4096);
+        // Rotation 3 retains the full prescribed carrier and its local
+        // translation in each original vertex. Its normalized original
+        // normal law contains 5,734 AST nodes, rather than the 4,096
+        // admission used by the smaller fixtures. Admit the actual signed
+        // source extent; the evaluator's resource accounting is unchanged.
+        program["maximumExpressionNodes"]=json!(if rotation==3{8192}else{4096});
         program["continuous"]["forceBalance"]["requireFiniteLoadSupportWindows"]=json!(true);
         // This authored finite-contact fixture is also executed through
         // XPBD, which needs the complete explicit tangent solver policy.
@@ -2432,7 +2437,7 @@ pub(in crate::owned_mechanics) mod tests{
         let run=|a:&[f64;3],z:&[f64;3],v:&[f64;3],b:&mut Budget|
             super::super::super::continuous::verify(&program,&inputs,a,v,z,v,b,&c).unwrap();
         let actual=run(&[0.,0.125,0.],&[0.,0.25,0.],&[0.,0.125,0.],&mut b);
-        assert_eq!(actual["state"],"proved");
+        assert_eq!(actual["state"],"proved","{}",super::super::super::continuous::failure_location(&actual));
         let cells=actual["geometry"]["pairs"][0]["intervals"].as_array().unwrap();
         assert!(cells.iter().all(|cell|cell["exactFiniteLoadSupport"]["actualRotatingReferenceTangentialTranslationChecked"]==true));
         let loads=actual["continuousManifoldForceBalance"]["intervals"].as_array().unwrap();
@@ -2467,7 +2472,7 @@ pub(in crate::owned_mechanics) mod tests{
         }
         let q0=[0.,0.125,0.];let v=[0.,0.125,0.];let q1=[0.,0.25,0.];
         let certificate=super::super::super::continuous::verify(&program,&inputs,&q0,&v,&q1,&v,&mut b,&c).unwrap();
-        assert_eq!(certificate["state"],"proved");
+        assert_eq!(certificate["state"],"proved","{}",super::super::super::continuous::failure_location(&certificate));
         let witnessed=&certificate["continuousManifoldForceBalance"];
         let rows=witnessed["intervals"].as_array().unwrap();
         assert!(!rows.is_empty());
