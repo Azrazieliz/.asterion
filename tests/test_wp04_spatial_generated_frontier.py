@@ -3,6 +3,7 @@ import unittest
 
 from asterion.knowledge_providers import At, C, Call, G, I, List, Program, R, V
 from asterion.owned.spatial_animation_continuation_native import spatial_continuation
+from asterion.owned.motion_native import event_schedule_function
 import test_knowledge_portable as portable_fixtures
 
 
@@ -25,6 +26,7 @@ class GeneratedSpatialFrontier(unittest.TestCase):
         prepared = {"motion":motion,"initial":{"coordinates":[0.],"velocity":[0.]},
                     "collisionGeometry":{"scope":"fixture"},"receiverState":{"scope":"fixture"}}
         definitions = {
+            "motion.schedule-events":event_schedule_function("fixture","fixture/spatial_action_schedule"),
             "motion.validate":fn(["scene","motion"],V("motion")),
             "spatial.action.bind-plan":fn(["motion","requirements"],V("motion")),
             "motion.prepare-receiver":fn(["scene","motion","sources"],C(prepared)),

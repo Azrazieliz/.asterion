@@ -185,7 +185,11 @@ pub(crate) fn exact_real_compare(a:&Value,b:&Value)->Result<Option<std::cmp::Ord
     struct Real{negative:bool,numerator:u128,denominator:u128,exponent:i32}
     fn parts(value:&Value)->Result<Option<Real>>{
         if value.is_object()&&value.get("numerator").is_some(){
-            let rational:Rational=serde_json::from_value(value.clone())?;rational.validate()?;
+            let fields=value.as_object().ok_or("E_TYPE: native rational object")?;
+            if fields.len()!=2{return Err("E_TYPE: exact rational requires only numerator and denominator".into());}
+            let rational=Rational{numerator:value["numerator"].as_i64().ok_or("E_TYPE: exact rational numerator")?,
+                denominator:value["denominator"].as_u64().ok_or("E_TYPE: exact rational denominator")?};
+            rational.validate()?;
             return Ok(Some(Real{negative:rational.numerator<0,numerator:rational.numerator.unsigned_abs()as u128,
                 denominator:rational.denominator as u128,exponent:0}));
         }

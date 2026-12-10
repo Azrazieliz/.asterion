@@ -17,6 +17,15 @@ from .production_native import arithmetic,integer,length,native_invocation,nativ
 from .construction_native import native_functions,condition_bindings,range_,flat,fold,and_,or_,kind_is
 
 
+def event_schedule_function(namespace, operation):
+    """Compile the real signed action schedule, with an explicit no-event branch."""
+    candidate_times=concat(array(const({"numerator":0,"denominator":1})),
+        map_(get(var("motion"),"/steps"),"step",get(var("step"),"/time")))
+    return function(["motion","eventRequirements"],branch(
+        compare("eq",var("eventRequirements"),const(None)),const(None),get(native_invocation(namespace,
+            operation,record(requirements=var("eventRequirements"),times=candidate_times)),"/result/requirements")))
+
+
 def filter_(value,name,predicate):
     return {"op":"filter","value":value,"itemName":name,"body":predicate}
 
@@ -1425,9 +1434,7 @@ def spatial_motion_program(namespace,plan,operations):
             const(None)))],
         record(motion=var("motion"),solved=var("solved"),converged=and_(get(var("solved"),"/converged"),get(var("events"),"/complete",True)),
             eventAssessment=var("events"),admission=var("admission")))
-    functions["motion.schedule-events"]=function(["motion","eventRequirements"],branch(
-        compare("eq",var("eventRequirements"),const(None)),const(None),get(native_invocation(namespace,
-            entries["spatial_action_schedule"],record(requirements=var("eventRequirements"),times=candidate_times)),"/result/requirements")))
+    functions["motion.schedule-events"]=event_schedule_function(namespace,entries["spatial_action_schedule"])
     functions["motion.assess"] = function(["scene","motion","sources","eventRequirements","viewOverride","materialChannels"],bind([
         ("eventRequirements",call("motion.schedule-events",var("motion"),var("eventRequirements"))),
         ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),

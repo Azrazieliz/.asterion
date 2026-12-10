@@ -144,7 +144,7 @@ fn check_type(value:&Value,kind:&str)->bool{match kind{
 }}
 enum SortKey{Canonical(Vec<u8>),Numeric(Value)}
 impl SortKey{
-    fn heap_bytes(&self)->u64{match self{Self::Canonical(bytes)=>bytes.capacity()as u64,Self::Numeric(_)=>0}}
+    fn heap_bytes(&self,limit:u64)->Result<u64>{match self{Self::Canonical(bytes)=>Ok(bytes.capacity()as u64),Self::Numeric(value)=>Ok(value_bytes(value,limit,0)?.saturating_sub(VALUE_BYTES))}}
     fn compare(&self,other:&Self,budget:&mut Budget<'_>)->Result<std::cmp::Ordering>{
         match(self,other){
             (Self::Canonical(left),Self::Canonical(right))=>{budget.charge(left.len().min(right.len())as u64+1,0)?;Ok(left.cmp(right))},
@@ -680,9 +680,15 @@ impl Machine<'_,'_,'_>{
                     let key=if let Some(key)=e.get("key"){
                         let mut local=self.memory.scope(scope)?;self.memory.slot("item")?;local.insert("item".into(),self.memory.copy(value)?);self.eval(key,&local,depth+1)?
                     }else{self.memory.copy(value)?};
-                    let ordered=if numeric_order{if !key.is_number()||key.as_f64().is_none_or(|value|!value.is_finite()){return Err("E_TYPE: finite actual numeric sort key".into());}SortKey::Numeric(self.memory.copy(&key)?)}else{SortKey::Canonical(self.canonical(&key)?)};
+                    let ordered=if numeric_order{
+                        // Validate even a singleton sort key. Exact native rational clocks,
+                        // wide integers and binary64 share the same represented-real order.
+                        self.budget.charge(256,0)?;
+                        if contracts::exact_real_compare(&key,&key)?.is_none(){return Err("E_TYPE: finite actual numeric sort key".into());}
+                        SortKey::Numeric(self.memory.copy(&key)?)
+                    }else{SortKey::Canonical(self.canonical(&key)?)};
                     let copy=self.memory.copy(value)?;
-                    retained=retained.checked_add(ordered.heap_bytes()).and_then(|n|n.checked_add(value_bytes(&copy,self.memory.limit,0).ok()?.saturating_sub(VALUE_BYTES))).ok_or("E_LIMIT: sorting retained values")?;
+                    retained=retained.checked_add(ordered.heap_bytes(self.memory.limit)?).and_then(|n|n.checked_add(value_bytes(&copy,self.memory.limit,0).ok()?.saturating_sub(VALUE_BYTES))).ok_or("E_LIMIT: sorting retained values")?;
                     if indexed.len()==indexed.capacity(){let next=indexed.capacity().max(4).checked_mul(2).ok_or("E_LIMIT: sort index capacity")?;
                         self.memory.reserve((next as u64).checked_mul(std::mem::size_of::<(SortKey,usize,Value)>()as u64).ok_or("E_LIMIT: sort replacement allocation")?)?;
                         self.budget.charge(indexed.len()as u64,0)?;indexed.try_reserve_exact(next-indexed.len())?;
@@ -1839,6 +1845,24 @@ mod tests{
         assert!(run(&source,&json!([{"value":"1"}]),limits(),&AtomicBool::new(false)).is_err());
         let canonical=program(json!({"op":"sort","value":{"op":"input"}}));assert_eq!(run(&canonical,&json!([2,10,1]),limits(),&AtomicBool::new(false))?,json!([1,10,2]));
         assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());Ok(())
+    }
+    #[test]
+    fn numeric_sort_and_unique_keep_original_rational_clocks_exact()->Result<()>{
+        let body=json!({"op":"sort","order":"numeric","value":{"op":"input"}});
+        let source=program(body.clone());
+        let a=json!({"numerator":9007199254740993i64,"denominator":1});
+        let b=json!({"numerator":18014398509481985i64,"denominator":2});
+        let c=json!({"numerator":9007199254740992i64,"denominator":1});
+        let negative=json!({"numerator":-1,"denominator":3});
+        let half=json!({"numerator":1,"denominator":2});
+        let input=json!([a,b,negative,0.5,c,half,0]);
+        assert_eq!(run(&source,&input,limits(),&AtomicBool::new(false))?,json!([negative,0,0.5,half,c,b,a]));
+        let mut unique=body;unique["op"]=json!("unique");
+        assert_eq!(run(&program(unique),&input,limits(),&AtomicBool::new(false))?,json!([negative,0,0.5,c,b,a]));
+        for invalid in [json!({"numerator":2,"denominator":4}),json!({"numerator":1,"denominator":0}),json!({"numerator":1,"denominator":2,"extra":false}),json!({"numerator":[],"denominator":2})]{
+            assert!(run(&source,&json!([invalid]),limits(),&AtomicBool::new(false)).is_err());
+        }
+        Ok(())
     }
     #[test]
     fn exact_numeric_sums_preserve_integer_units_cancellation_and_directed_bounds()->Result<()>{
