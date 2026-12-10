@@ -388,6 +388,68 @@ fn isolate_skin(native:&Value,out:&mut Value,used:&[usize],vertices:usize,b:&mut
     Ok(source)
 }
 
+// These native K01 lanes are one source map, not independent annotations.
+// Legacy element payloads without the explicit denominator keep their
+// existing contract. A new measured map must be complete before projection.
+fn measured_element_source_authority(native:&Value,vertices:usize,faces:usize,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    let denominator=native.get("sourceVertexAuthorityDenominator");
+    let authority=native.get("sourceFaceAuthority");
+    if denominator.is_none()&&authority.is_none(){return Ok(false);}
+    let n=denominator.and_then(Value::as_u64).filter(|n|(1..=1<<20).contains(n))
+        .ok_or("E_BINDING: bounded exact measured element source-weight denominator")?;
+    let weights=rows(&native["sourceVertexWeights"])?;
+    let source_faces=rows(&native["sourceFaces"])?;
+    let authority=rows(authority.ok_or("E_BINDING: complete measured element face authority")?)?;
+    if weights.len()!=vertices||source_faces.len()!=faces||authority.len()!=faces{
+        return Err("E_BINDING: complete measured element source incidence".into());
+    }
+    let partition=|items:&[Value]|->Result<u64>{
+        items.iter().try_fold(0u64,|sum,value|sum.checked_add(value.as_u64().filter(|v|*v<=n)
+            .ok_or("E_BINDING: exact measured source numerator")?).ok_or_else(||"E_LIMIT: exact measured element numerator sum".into()))
+    };
+    for weight in weights{
+        b.charge(32,c)?;
+        let entries=rows(weight)?;
+        if !(1..=3).contains(&entries.len()){return Err("E_BINDING: actual measured source vertex arity".into());}
+        let mut last=None;let mut sum=0u64;
+        for entry in entries{
+            b.charge(16,c)?;
+            let tuple=rows(entry)?;
+            if tuple.len()!=2{return Err("E_BINDING: actual measured source vertex numerator pair".into());}
+            let id=tuple[0].as_u64().ok_or("E_BINDING: exact measured source vertex identity")?;
+            let value=tuple[1].as_u64().filter(|v|(1..=n).contains(v)).ok_or("E_BINDING: positive measured source vertex numerator")?;
+            if last.is_some_and(|p|p>=id){return Err("E_BINDING: ordered distinct measured source vertices".into());}
+            last=Some(id);sum=sum.checked_add(value).ok_or("E_LIMIT: actual measured source vertex weight sum")?;
+        }
+        if sum!=n{return Err("E_BINDING: measured source vertex coefficients do not match their retained denominator".into());}
+    }
+    for (row,face) in authority.iter().zip(source_faces){
+        b.charge(64,c)?;
+        if face.as_u64().is_none()||row["face"]!=*face{
+            return Err("E_BINDING: measured element face authority differs from its original face index".into());
+        }
+        let fields=row.as_object().map_or(0,|v|v.len());
+        let valid=match row["kind"].as_str(){
+            Some("whole-face")=>fields==3&&row["region"].as_u64().is_some(),
+            Some("measured-child")=>fields==4&&row["subcell"].as_u64().is_some()&&row["mixedRegionIndex"].as_u64().is_some(),
+            Some("exact-whole-face-refinement")=>{
+                let corners=rows(&row["sourceBarycentricNumerators"])?;
+                let mut valid=fields==5&&row["region"].as_u64().is_some()&&
+                    row["sourceBarycentricDenominator"].as_u64()==Some(n)&&corners.len()==3;
+                for weights in corners{
+                    b.charge(16,c)?;
+                    let weights=rows(weights)?;
+                    valid&=weights.len()==3&&partition(weights)?==n;
+                }
+                valid
+            }
+            _=>false,
+        };
+        if !valid{return Err("E_BINDING: exact measured whole, refined or child face source authority".into());}
+    }
+    Ok(true)
+}
+
 fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{let vertices=rows(&native["vertices"])?;let faces=rows(native.get("faces").or_else(||native.get("triangles")).ok_or("E_TYPE: actual independent faces")?)?;
     if let (Some(a),Some(t))=(native.get("faces"),native.get("triangles")){
         b.charge(crate::native_program::value_bytes(t,b.max_bytes,0)?,c)?;
@@ -399,14 +461,18 @@ fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Val
     let selected=annotations(&native["faceOwnership"],faces.len(),owner,b,c)?;if selected.is_empty(){return Err("E_EMPTY: no actually owned element surface".into());}
     let mut active=BTreeSet::new();for &face in &selected{for i in rows(&faces[face])?{active.insert(index(i,vertices.len())?);}}
     let source=active.into_iter().collect::<Vec<_>>();let mapping=source.iter().enumerate().map(|(i,j)|(*j,i)).collect::<BTreeMap<_,_>>();
+    let measured=measured_element_source_authority(native,vertices.len(),faces.len(),b,c)?;
     let mut result=attributes(native,&["frame","units","material","materials","morphWeights","morph_weights","name","skin","skinConvention","matrixConvention","transform","space","deformation","uvMode","surfaceFeatureIndexSpace"]);
+    if measured{
+        result["sourceVertexAuthorityDenominator"]=native["sourceVertexAuthorityDenominator"].clone();
+    }
     result["vertices"]=json!(source.iter().map(|i|&vertices[*i]).collect::<Vec<_>>());
     result["faces"]=json!(selected.iter().map(|i|rows(&faces[*i]).and_then(|row|row.iter().map(|v|Ok(mapping[&index(v,vertices.len())?])).collect::<Result<Vec<_>>>())).collect::<Result<Vec<_>>>()?);
     if native.get("triangles").is_some(){result["triangles"]=result["faces"].clone();}
     result["faceOwnership"]=json!(vec![vec![owner];selected.len()]);
     for name in ["normals","tangents","uv","topologyVertices","uvVertices","sourceVertexWeights"]{if let Some(value)=native.get(name){let values=rows(value)?;if !values.is_empty()&&values.len()!=vertices.len(){return Err("E_TYPE: complete isolated native attribute incidence".into());}
         result[name]=if values.is_empty(){json!([])}else{json!(source.iter().map(|i|&values[*i]).collect::<Vec<_>>())};}}
-    for name in ["faceLabels","faceMaterials","sourceFaces","topologyFaces"]{if let Some(value)=native.get(name){
+    for name in ["faceLabels","faceMaterials","sourceFaces","topologyFaces","sourceFaceAuthority"]{if let Some(value)=native.get(name){
         let values=rows(value)?;if values.len()!=faces.len(){return Err("E_TYPE: complete isolated face attribute incidence".into());}
         b.charge(selected.len()as u64,c)?;result[name]=json!(selected.iter().map(|i|&values[*i]).collect::<Vec<_>>());
     }}
@@ -510,7 +576,8 @@ fn selected_component(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Res
     let mut part=attributes(source,&["name","vertices","triangles","faces","faceOwnership","frame","units","material","morphWeights",
         "morph_weights","skin","skinConvention","transform","space","deformation","uvMode","surfaceFeatureIndexSpace",
         "normals","tangents","uv","topologyVertices","uvVertices","sourceVertexWeights","faceLabels","faceMaterials","sourceFaces",
-        "topologyFaces","uvSets","texcoords","colors","morphTargets","morph_targets","joints","joint_indices","weights",
+        "topologyFaces","sourceFaceAuthority","sourceVertexAuthorityDenominator",
+        "uvSets","texcoords","colors","morphTargets","morph_targets","joints","joint_indices","weights",
         "skeleton","inverse_bind_matrices"]);
     if part.get("name").is_none(){part["name"]=json!(selector);}
     for key in ["joints","skeleton","inverse_bind_matrices","materials"]{

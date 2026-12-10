@@ -158,6 +158,18 @@ fn difference(a:&[Range],z:&[Range])->Result<f64>{
         largest=largest.max(e.low.abs().max(e.high.abs()));
     }Ok(largest)
 }
+// Distinct output rays may resolve the same exact source coordinate at
+// the same clock. They are simultaneous constraints on one material
+// sample, not a permission for temporal appearance drift.
+fn same_frame_sample(first:&[Range],other:&[Range])->Result<Vec<Range>>{
+    if first.len()!=other.len(){return Err("E_BINDING: same-clock material channel extent".into());}
+    first.iter().zip(other).map(|(a,z)|{
+        if !a.defined||!z.defined{return Err("E_NUMERIC: same-clock material observation".into());}
+        let common=Range::interval(a.low.max(z.low),a.high.min(z.high));
+        if !common.defined{return Err("E_UNACCEPTED: committed rays disagree on the same material coordinate at one clock".into());}
+        Ok(common)
+    }).collect()
+}
 fn contains(r:Range,v:f64)->bool{r.defined&&r.low<=v&&v<=r.high}
 /// A chart is an independently acquired, convex area on just one original
 /// material/occluder identity. Its spatial bound is a signed premise, not
@@ -1720,11 +1732,18 @@ pub(super) fn observe_with_original_crops(policy:&Value,input:&Value,prior:&Valu
         for row in rows{
             b.charge(128,0)?;
             let id=key(row,width,height)?;let first=count(&row["firstFrame"])?;let last=count(&row["lastFrame"])?;
-            let first_sample=retained_sample(&row["firstSample"],channels,limits.composite)?;
-            let last_sample=retained_sample(&row["lastSample"],channels,limits.composite)?;
-            if first>last||last>=offset
-                ||first!=last&&difference(&first_sample,&last_sample)?>limits.difference||
-                atlas.insert(id,Entry{first,last,first_sample,last_sample}).is_some(){
+            let mut first_sample=retained_sample(&row["firstSample"],channels,limits.composite)?;
+            let mut last_sample=retained_sample(&row["lastSample"],channels,limits.composite)?;
+            if first>last||last>=offset||first!=last&&difference(&first_sample,&last_sample)?>limits.difference{
+                return Err("E_BINDING: authentic retained committed appearance samples".into());
+            }
+            if first==last{
+                // Older frontiers can retain two observations of their
+                // sole frame. Reopen their common support before reuse.
+                first_sample=same_frame_sample(&first_sample,&last_sample)?;
+                last_sample=first_sample.clone();
+            }
+            if atlas.insert(id,Entry{first,last,first_sample,last_sample}).is_some(){
                 return Err("E_BINDING: authentic retained committed appearance samples".into());
             }
         }
@@ -1952,6 +1971,13 @@ pub(super) fn observe_with_original_crops(policy:&Value,input:&Value,prior:&Valu
 fn retain_observation(atlas:&mut BTreeMap<Key,Entry>,id:Key,frame:usize,observed:Vec<Range>,atlas_limit:usize,difference_limit:f64,
     largest:&mut f64,repeated:&mut usize,reappeared:&mut usize)->Result<()>{
     if let Some(entry)=atlas.get_mut(&id){
+        if frame<entry.last{return Err("E_CLOCK: material observation cannot precede its last committed sample".into());}
+        if frame==entry.last{
+            let common=same_frame_sample(&entry.last_sample,&observed)?;
+            if entry.first==frame{entry.first_sample=common.clone();}
+            entry.last_sample=common;
+            return Ok(());
+        }
         let error=difference(&entry.first_sample,&observed)?.max(difference(&entry.last_sample,&observed)?);
         if error>difference_limit{
             return Err("E_UNACCEPTED: actual reappearing material differs from retained committed appearance".into());
@@ -1997,6 +2023,44 @@ mod tests{
             OriginalCrop{region:"opaque unrelated",layer:2,full:[0,0,1,1],crop:Some(([0,0,1,1],b"ff0000ff"))},
         ];
         assert!(verify_original_crop_composite(&foreign,&ray,[0.,0.],0,&original,output,constraints,0.0001,&mut b).is_err());
+    }
+
+    #[test]
+    fn committed_same_clock_material_identity_survives_occlusion_and_refuses_a_split_colour(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&c);
+        let policy=json!({"schema":"asterion.native-revealed-material-continuity-policy/1",
+            "maximumAtlasSamples":16,"maximumWindowSamples":16,"maximumAppearanceDifference":0.125});
+        let one=json!({"region":"rear","originalOccluder":"front","sourceCoordinate":[0.,0.],
+            "pixelIndex":0,"completionWasGenerated":true,"completionSample":[0.25,0.5,-0.25],
+            "surfaceOpacity":1.,"pigmentOperationCount":0});
+        let mut two=one.clone();
+        two["pixelIndex"]=json!(1);
+        two["completionSample"][0]=json!(0.3125);
+        let mut initial=json!({"schema":"asterion.native-artwork-revealed-material-samples/1",
+            "sourceSha256":"a".repeat(64),"frames":[
+            {"frame":0,"sampleCount":2,"samples":[one,two]},{"frame":1,"sampleCount":0,"samples":[]}]});
+        let mut actual=json!([0.25,0.3125,0.,0.,0.5,0.5,0.,0.,-0.25,-0.25,0.,0.]);
+        let run=|input:&Value,proposed:&Value,b:&mut Budget<'_>|observe(&policy,input,&Value::Null,
+            proposed.as_array().unwrap(),&Value::Null,[3,2,2,1],[0,0,2],b);
+        assert!(matches!(run(&initial,&actual,&mut b),Err(error) if error.to_string().contains("one clock")));
+        initial["frames"][0]["samples"][1]["completionSample"][0]=json!(0.25);
+        actual[1]=json!(0.25);
+        let (prior,first)=run(&initial,&actual,&mut b).unwrap();
+        assert_eq!(first["actualRepeatedSourceCoordinateComparisons"],0);
+        let mut resumed=initial.clone();
+        resumed["frames"]=json!([{"frame":2,"sampleCount":1,"samples":[initial["frames"][0]["samples"][0]]}]);
+        let later_values=json!([0.25,0.,0.5,0.,-0.25,0.]);
+        let reopen=|old:&Value,b:&mut Budget<'_>|observe(&policy,&resumed,old,later_values.as_array().unwrap(),
+            &Value::Null,[3,1,2,1],[2,0,1],b);
+        let (_,receipt)=reopen(&prior,&mut b).unwrap();
+        assert_eq!(receipt["actualMaterialReappearancesAfterVisibilityGap"],1);
+        let mut split=prior;
+        split["entries"][0]["lastSample"][0]=json!(0.3125);
+        assert!(matches!(reopen(&split,&mut b),Err(error) if error.to_string().contains("one clock")));
+        let merged=same_frame_sample(&[Range::interval(0.125,0.375)],&[Range::interval(0.25,0.5)]).unwrap();
+        assert_eq!([merged[0].low,merged[0].high],[0.25,0.375]);
     }
 
     #[test]

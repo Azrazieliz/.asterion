@@ -143,13 +143,31 @@ def _frame(case, suffix, steps, records, file):
     artifact="d29-"+case+"-"+suffix
     capture=steps[artifact]
     reader=records[artifact]
-    frames=reader.get("decoded",{}).get("frames")
+    decoded=reader.get("decoded")
+    if not isinstance(decoded,dict):
+        _fail("missing exact independently decoded captured viewport")
+    frames=decoded.get("frames")
+    envelope=decoded.get("envelope")
+    digest=reader.get("sha256")
     if (capture["observation"].get("operation")!="actual_native_frame" or capture["observation"].get("file")!="character" or
-            reader.get("sha256")!=capture["result"].get("sha256") or
-            any(reader.get(k)!=file[k] for k in ("namespace","revision")) or not isinstance(frames,list) or len(frames)!=1 or
-            (frames[0].get("width"),frames[0].get("height"))!=_EXTENT):
+            reader.get("identity")!=artifact or reader.get("mediaType")!="image/png" or
+            not isinstance(digest,str) or len(digest)!=64 or any(c not in "0123456789abcdef" for c in digest) or
+            digest!=capture["result"].get("sha256") or
+            any(reader.get(k)!=file[k] for k in ("namespace","revision")) or decoded.get("decoder")!="independent-pillow/1" or
+            not isinstance(envelope,dict) or (envelope.get("width"),envelope.get("height"))!=_EXTENT or
+            envelope.get("plays") is not None or envelope.get("frames")!=[] or
+            not isinstance(frames,list) or len(frames)!=1 or not isinstance(frames[0],dict) or
+            (frames[0].get("width"),frames[0].get("height"))!=_EXTENT or
+            not isinstance(frames[0].get("rgba"),bytes) or len(frames[0]["rgba"])!=4*_EXTENT[0]*_EXTENT[1]):
         _fail("missing exact independently decoded captured viewport")
     return frames[0]
+
+
+def decoded_comparison(case, pixels, extent=_EXTENT):
+    """Project exact observed PNG comparisons, not a decoder-success flag."""
+    return {"case":case,"mediaType":"image/png","extent":list(extent),
+            "paired":{role:pixels[role] for role in ("plate","palette","mesh")},
+            "orbited":{"mesh":pixels["orbit"]}}
 
 
 def _feature_links(feature, mesh, vector, name, reference, selection, budget):
@@ -210,6 +228,7 @@ def observe_equipment_views(native, records, truth, budget):
     steps=native["steps"]
     unique=set()
     results=[]
+    comparisons=[]
     for case in _CASES:
         ref=truth[case]
         names={"vertices","triangles","feature","featureLinks","legendPointer","legend","plate","palette","mesh","orbit",
@@ -271,6 +290,7 @@ def observe_equipment_views(native, records, truth, budget):
         if (state.get("isolation")!=[{"node":selection["node"],"primitive":selection["primitive"]}] or
                 state.get("yaw")!=(.5 if case=="first" else -.5)):
             _fail("scoped isolate and orbit actions are not reflected in the native rendering state")
+        comparisons.append(decoded_comparison(case,readback,(paired["width"],paired["height"])))
         results.append({"card":content["id"],"plate":vector["id"],"mesh":mesh["id"],"feature":picked["feature"],
             "paletteRGBA":readback["palette"],"meshRGBA":readback["mesh"],"plateRGBA":readback["plate"],
             "orbitRGBA":readback["orbit"]})
@@ -278,4 +298,5 @@ def observe_equipment_views(native, records, truth, budget):
             or results[0]["meshRGBA"]==results[1]["meshRGBA"]):
         _fail("the frozen two-card witnesses do not discriminate switched content and context")
     return {"equipment_content_selection":results,"per_plate_palette":[row["paletteRGBA"] for row in results],
-        "independent_equipment_assets":[len(results)],"qualification":"D29-K01-source-witness-only"}
+        "decoded_comparison":comparisons,"independent_equipment_assets":[len(results)],
+        "qualification":"D29-K01-source-witness-only"}

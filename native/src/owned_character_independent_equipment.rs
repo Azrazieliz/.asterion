@@ -199,9 +199,10 @@ pub(super) fn compose(regions:&Value,partial:&Value,vertices:&[Point],triangles:
         let source_faces=mesh.authority.iter().map(|v|&v["face"]).collect::<Vec<_>>();
         let mut native=json!({"name":"observed-equipment","frame":frame,"units":"m","space":"world","deformation":"final",
             "vertices":mesh.vertices,"triangles":mesh.faces,"sourceFaces":source_faces,"sourceVertexWeights":mesh.keys,
+            "sourceVertexAuthorityDenominator":n,"sourceFaceAuthority":mesh.authority,
             "faceOwnership":vec![vec![owner];mesh.faces.len()]});
         let reopened=crate::owned_element::isolate(&native,owner,b,c)?;
-        for field in ["vertices","triangles","sourceFaces","sourceVertexWeights","faceOwnership"]{
+        for field in ["vertices","triangles","sourceFaces","sourceVertexWeights","sourceVertexAuthorityDenominator","sourceFaceAuthority","faceOwnership"]{
             if reopened[field]!=native[field]{return Err("E_EVIDENCE: native element consumer changed actual original geometry or authority".into());}
         }
         native=reopened;b.release(native_staging);
@@ -261,7 +262,22 @@ mod fixtures{
         assert_eq!(out["state"],"independently-verified-observed-element-geometry");
         assert_eq!(out["qualifiedOriginalWholeFaces"],2);
         assert_eq!(out["qualifiedOriginalChildren"],1);
-        assert_eq!(out["nativeEquipment"]["sourceFaces"],json!([1,2,2,3]));
+        let element=&out["nativeEquipment"];
+        assert_eq!(element["sourceFaces"],json!([1,2,2,3]));
+        assert_eq!(element["sourceVertexAuthorityDenominator"],2);
+        assert_eq!(element["sourceFaceAuthority"],out["sourceFaceAuthority"]);
+        assert_eq!(element["sourceFaceAuthority"][0]["kind"],"measured-child");
+        assert_eq!(element["sourceFaceAuthority"][0]["subcell"],0);
+        let reopened=crate::owned_element::isolate(element,&owner,&mut b,&c).unwrap();
+        for field in ["sourceFaces","sourceVertexWeights","sourceVertexAuthorityDenominator","sourceFaceAuthority"]{
+            assert_eq!(reopened[field],element[field]);
+        }
+        let mut wrong_denominator=element.clone();wrong_denominator["sourceVertexAuthorityDenominator"]=json!(4);
+        assert!(crate::owned_element::isolate(&wrong_denominator,&owner,&mut b,&c).is_err());
+        let mut wrong_face=element.clone();wrong_face["sourceFaceAuthority"][0]["face"]=json!(0);
+        assert!(crate::owned_element::isolate(&wrong_face,&owner,&mut b,&c).is_err());
+        let mut missing=element.clone();missing.as_object_mut().unwrap().remove("sourceFaceAuthority");
+        assert!(crate::owned_element::isolate(&missing,&owner,&mut b,&c).is_err());
         assert_eq!(out["glbVerification"]["state"],"geometry-only-equipment-glb-independently-reopened");
         assert_eq!(out["unobservedCapsAdded"],false);
         assert_eq!(out["wholeElementCoverageCertified"],false);

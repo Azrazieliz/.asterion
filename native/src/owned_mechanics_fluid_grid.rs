@@ -91,6 +91,7 @@ impl Lateral{
 pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
 const BYPASS:&str="asterion.native-original-lateral-baffle-bypass/1";
 const HULL_APERTURE:&str="asterion.native-posed-rigid-wet-aperture-transport/1";
+const HULL_APERTURE_SCOPE:&str="exact original moving rigid cross sections limit shared water, tracer and momentum transport; existing pressure exchange remains separate";
 
 // If the rounded head and the original crest differ, the rounding bin
 // cannot cross that representable crest. At equality, the residual of
@@ -578,7 +579,7 @@ impl HydraulicLedger{
             "maximumOpeningFractionEnclosureWidth":self.maximum_hull_opening_enclosure,
             "absoluteWaterAndTracerTransferCubicMetres":self.hull_apertures.absolute.map(|r|[r.low,r.high]),
             "maximumWaterAndTracerResidualCubicMetres":self.hull_apertures.error,
-            "scope":"exact original moving rigid cross sections limit shared water, tracer and momentum transport; existing pressure exchange remains separate"}))}else{None};
+            "scope":HULL_APERTURE_SCOPE}))}else{None};
         json!({"schema":"asterion.native-grid-hydraulic-topology-observation/1",
             "scope":"published actual finite-volume face-time substeps, including dry cells; no continuous wet-front or moving-solid sweep claim",
             "observedSubsteps":self.steps,"maximumHydraulicComponents":self.maximum_components,
@@ -656,17 +657,41 @@ pub(super) fn merge_hydraulic(before:&mut Value,after:&Value)->Result<()>{
     }
     Ok(())
 }
-pub(super) fn bind_hull_apertures(config:&Value,receipt:&Value,steps:usize)->Result<()>{
+pub(super) fn bind_hull_apertures(config:&Value,receipt:&Value,steps:usize,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let hull=&config["immersedPlanarSolid"];
     let wanted=!hull["spatialRigidResponse"]["freeSurface"].is_null();
     let a=&receipt["movingHullTransportApertures"];
     if !wanted{return if a.is_null(){Ok(())}else{Err("E_BINDING: no signed original moving hull aperture route".into())};}
-    let limit=array(&hull["cells"])?.len().checked_mul(steps).and_then(|v|v.checked_mul(2))
+    // These are originally admitted *shared* faces, not two potential
+    // faces per wet cell. Rebuild the signed cell rectangle and exclude
+    // outer edges, row wrapping and a forged missing interior source cell.
+    let cells=array(&hull["cells"])?;
+    let columns=size(&config["grid"]["columns"])?;
+    let rows=size(&config["grid"]["rows"])?;
+    if columns<2||rows<2{return Err("E_BINDING: original moving hull aperture grid extent".into());}
+    let first=size(cells.first().ok_or("E_BINDING: original moving hull aperture rectangle")?)?;
+    let last=size(cells.last().ok_or("E_BINDING: original moving hull aperture rectangle")?)?;
+    let [x0,z0]=[first%columns,first/columns];let [x1,z1]=[last%columns,last/columns];
+    if x1<x0||z1<z0||z1>=rows{return Err("E_BINDING: original moving hull aperture rectangle".into());}
+    let [width,height]=[x1-x0+1,z1-z0+1];
+    if width.checked_mul(height)!=Some(cells.len()){
+        return Err("E_BINDING: complete original moving hull aperture rectangle".into());
+    }
+    for (i,key) in cells.iter().enumerate(){
+        b.charge(48,c)?;
+        let row=z0+i/width;let col=x0+i%width;
+        let expected=row.checked_mul(columns).and_then(|x|x.checked_add(col))
+            .ok_or("E_LIMIT: original moving hull aperture cell identity")?;
+        if size(key)?!=expected{return Err("E_BINDING: actual original moving hull aperture cell missing or substituted".into());}
+    }
+    let limit=(width-1).checked_mul(height).and_then(|across|{
+        (height-1).checked_mul(width).and_then(|along|across.checked_add(along))
+    }).and_then(|shared|shared.checked_mul(steps))
         .ok_or("E_LIMIT: actual retained moving hull face-substep population")?;
     let actual=size(&a["clippedFaceSubsteps"])?;
     let open=real(&a["minimumAppliedOpenFraction"])?;
     let uncertainty=real(&a["maximumOpeningFractionEnclosureWidth"])?;
-    if a["schema"]!=HULL_APERTURE||size(&a["observedSubsteps"])?!=steps||actual>limit||
+    if a["schema"]!=HULL_APERTURE||a["scope"]!=HULL_APERTURE_SCOPE||size(&a["observedSubsteps"])?!=steps||actual>limit||
         !(0. ..=1.).contains(&open)||!(0. ..=1.).contains(&uncertainty)||
         (actual==0&&(open!=1.||uncertainty!=0.)){
         return Err("E_BINDING: original hull aperture coverage or validated range changed across recovery".into());
@@ -1323,6 +1348,25 @@ pub(super) fn solve_with_trial(program:&Value,config:&Value,clock:&[Value],bed:&
 #[cfg(test)]
 mod future_grid_channel_fixtures{
     use super::*;
+    #[test]
+    fn retained_moving_hull_aperture_counts_cannot_invent_original_shared_faces(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);
+        let mut source=json!({"grid":{"columns":3,"rows":3},"immersedPlanarSolid":{"cells":[0,1,3,4],
+            "spatialRigidResponse":{"freeSurface":{}}},"maximumVolumeResidualCubicMetres":1e-8,
+            "maximumTracerResidualCubicMetres":1e-8});
+        let mut proof=json!({"movingHullTransportApertures":{"schema":HULL_APERTURE,"scope":HULL_APERTURE_SCOPE,
+            "observedSubsteps":2,"clippedFaceSubsteps":8,"minimumAppliedOpenFraction":0.5,
+            "maximumOpeningFractionEnclosureWidth":0.,"absoluteWaterAndTracerTransferCubicMetres":[[0.,0.],[0.,0.]],
+            "maximumWaterAndTracerResidualCubicMetres":[0.,0.]}});
+        bind_hull_apertures(&source,&proof,2,&mut b,&c).unwrap();
+        proof["movingHullTransportApertures"]["clippedFaceSubsteps"]=json!(9);
+        assert!(bind_hull_apertures(&source,&proof,2,&mut b,&c).unwrap_err().to_string().contains("aperture coverage"));
+        proof["movingHullTransportApertures"]["clippedFaceSubsteps"]=json!(8);
+        source["immersedPlanarSolid"]["cells"]=json!([0,2,3,4]);
+        assert!(bind_hull_apertures(&source,&proof,2,&mut b,&c).unwrap_err().to_string().contains("substituted"));
+        source["immersedPlanarSolid"]["cells"]=json!([2,3]);
+        assert!(bind_hull_apertures(&source,&proof,2,&mut b,&c).is_err());
+    }
     #[test]
     fn original_hull_aperture_limits_one_shared_water_dye_and_tangential_flux_without_second_bed_pressure(){
         let e=interval::Range::exact;

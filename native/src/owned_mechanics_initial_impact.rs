@@ -520,10 +520,15 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
         if !closing_proved||!work_slack.is_finite()||!dissipated.defined||dissipated.high>work_slack{
             return Err("E_EVIDENCE: material-relative impact work or approaching material motion was not independently admissible".into());
         }
-        let independent_jump=if angular{
+        // A direct configuration/time metric can change between the
+        // rounded producer time and the exact signed source clock even
+        // when all coordinates carry linear units. Reopen that original
+        // inertia independently rather than confirming its own proposal.
+        let directed_momentum=angular||metric.state_dependent;
+        let independent_jump=if directed_momentum{
             Some(work_metric::momentum_jump(inputs,&before_phase,velocity,&after,program,b,c)?)
         }else{None};
-        let nominal_momentum=if angular{None}else{Some((metric.momentum(velocity,b,c)?,metric.momentum(&after,b,c)?))};
+        let nominal_momentum=if directed_momentum{None}else{Some((metric.momentum(velocity,b,c)?,metric.momentum(&after,b,c)?))};
         let mut maximum=0f64;
         let mut maximum_angular=0f64;
         let mut generalized_rows=Vec::new();
@@ -578,6 +583,9 @@ pub(super) fn apply(inputs:&Value,program:&Value,position:&[f64],velocity:&[f64]
             ("coulombTangentialImpulse",tangent_receipt),("independentCoulombSupportBlocks",impact_groups),
             ("largeCoupledImpulseContractionUpperBounds",impact_contractions),("solverMultipliersUsed",json!(false)),("pinnedSupportMomentumIndependentlyInferred",json!(false))]{
             output.insert(key.into(),value);
+        }
+        if metric.state_dependent{
+            output.insert("originalDirectInertiaObservedWithDirectedMomentum".into(),json!(true));
         }
         if let Some(tolerance)=angular_tolerance{
             output.insert("maximumAngularMomentumResidualNewtonMetreSeconds".into(),json!(maximum_angular));
@@ -676,6 +684,38 @@ mod fixtures{
         }
         (inputs,program)
     }
+    #[test]
+    fn coupled_cartesian_impact_reopens_configuration_inertia_at_original_clock()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1<<27,1<<30);
+        let (mut input,program)=restitution_fixture(false);
+        input["coordinateUnits"]=json!(["m","m"]);input["forceUnits"]=json!(["N","N"]);
+        input.as_object_mut().unwrap().remove("inverseMass");
+        input["trajectory"]["interpolation"]=json!("cubic-hermite");
+        let install=|input:&mut Value,n:i64,d:u64|{
+            let nominal=n as f64/d as f64;
+            let source=json!({"numerator":n,"denominator":d});
+            input["clock"]["start"]=source.clone();
+            input["contactImpactBoundary"]=source;
+            input["time"]=json!(nominal);
+            // At the represented producer time and q=1, M=[[4,2],[2,2]].
+            // At exact t=1/3 the first coefficient is in fact 4+2/3.
+            input["massMatrix"]=json!({"entries":[[
+                {"op":"add","args":[3.,{"op":"coordinate","index":0},
+                    {"op":"mul","args":[36028797018963968.0,{"op":"sub","args":[{"op":"time"},nominal]}]}]},
+                2.],[2.,2.]]});
+        };
+        install(&mut input,1,4);
+        let (after,receipt)=apply(&input,&program,&[1.,0.],&[-2.,0.],&mut b,&cancel)?
+            .ok_or("actual applied Cartesian finite impulse")?;
+        assert_eq!(after,[1.,-3.]);
+        assert_eq!(receipt["impulseNewtonSeconds"],6.);
+        assert_eq!(receipt["originalDirectInertiaObservedWithDirectedMomentum"],true);
+        install(&mut input,1,3);
+        let error=apply(&input,&program,&[1.,0.],&[-2.,0.],&mut b,&cancel).unwrap_err();
+        assert!(error.to_string().contains("actual momentum jump does not match"),"{error}");
+        Ok(())
+    }
+
     #[test]
     fn exact_original_articulated_impact_transfers_and_reopens_separate_angular_momentum()->Result<()>{
         // A 0.5 m/rad screw support moves under the real contact load. Its

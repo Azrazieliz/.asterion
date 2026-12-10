@@ -9,7 +9,7 @@ from .contracts import OwnedFault
 from .independent_metrics import compile_instrument
 from .independent_package import IndependentPackageReader, Limits
 from .native_evaluation import observed_fingerprint
-from .wp04_equipment_view_observation import equipment_observation_steps
+from .wp04_equipment_view_observation import decoded_comparison, equipment_observation_steps
 from .wp04_d29_equipment_edit import (
     OBSERVABLE as EDIT_OBSERVABLE, METRIC as EDIT_METRIC, WORKED as EDIT_WORKED,
     equipment_edit_steps, validate_edit_truth,
@@ -20,7 +20,8 @@ OUTPUT="wp04-d29-equipment-observation"
 ROOT="/conventional/"+OUTPUT
 CASES=("first","second")
 ROLES=("card","plate","mesh")
-WORKED={"equipment_content_selection":"actual_effects","per_plate_palette":"contextual_changes"}
+WORKED={"equipment_content_selection":"actual_effects","per_plate_palette":"contextual_changes",
+        "decoded_comparison":"actual_effects"}
 METRICS={key:"G17/D29/K01/"+key for key in WORKED.values()}
 EQUATION="D29/independent_equipment_assets"
 
@@ -109,13 +110,16 @@ def compile_equipment_qualification(*,card_pointers,picks,image_picks,source,vie
         expected.append({role:source["objects"][case][role]["identity"] for role in ROLES} | {
             "feature":group["feature"],**{field+"RGBA":group[field][2] for field in ("palette","plate","mesh","orbit")}})
     truth={"wp04EquipmentViews":deepcopy(views),"wp04EquipmentEnrollment":{
-        "source":deepcopy(source),"selected":expected,"palettes":[item["paletteRGBA"] for item in expected]}}
+        "source":deepcopy(source),"selected":expected,"palettes":[item["paletteRGBA"] for item in expected],
+        "decodedComparison":[decoded_comparison(case, {role:deepcopy(views[case][role][2])
+            for role in ("plate","palette","mesh","orbit")}) for case in CASES]}}
     steps,readers=equipment_observation_steps(card_pointers,picks,image_picks,signed_originals=True)
     request={"wp04Qualification":SCHEMA,"wp04EquipmentObservation":{"cardPointers":deepcopy(card_pointers),
         "picks":deepcopy(picks),"imagePicks":deepcopy(image_picks),"signedOriginals":True},
         "experiments":{"candidate":{"schema":"asterion.native-experiment/1","immutableReceivers":["character"],"steps":steps}},
         "outputObservations":{"candidate":readers}}
-    independent=[_metric(METRICS["actual_effects"],"/equipment_content_selection","selected",export_policy,max_input_bytes),
+    independent=[_metric(METRICS["actual_effects"],"/equipment_content_selection","selected",export_policy,max_input_bytes,
+        additional=[{"actual":"/decoded_comparison","truth":"/decodedComparison","relation":"equal"}]),
         _metric(METRICS["contextual_changes"],"/per_plate_palette","palettes",export_policy,max_input_bytes)]
     if (editing is None)!=(edit_truth is None):
         _fail("an actual ordinary edit request and independent edit truth must both be enrolled")
@@ -212,6 +216,7 @@ def equipment_measurement_input(task,frozen,observed):
         _fail("narrow K01 equipment qualification cannot replace other D29 or G17 obligations")
     report=observed.conventional.get(OUTPUT)
     if (not isinstance(report,dict) or not report.get("signedOriginals") or not report.get("rejectedNativeCrossedPlate")
+            or not isinstance(report.get("decoded_comparison"),list) or len(report["decoded_comparison"])!=len(CASES)
             or (EDIT_OBSERVABLE in measurements and not report.get("actualConversationalEdit"))):
         _fail("signed independent instruments require the native and independently decoded end-to-end report")
     scoped={**task,"request":{"qualification":SCHEMA,"fullRequestDigest":frozen["requestDigest"],

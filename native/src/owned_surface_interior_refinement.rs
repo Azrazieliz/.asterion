@@ -295,6 +295,14 @@ fn refine_vertex(source:&Value,part:&Value,output:&mut Value,indices:[usize;3],n
                 }
                 Err(error)=>return Err(error),
             }
+        }else if source["inverse_bind_matrices"].is_array(){
+            // Equal weight rows preserve affine interpolation, but a blend of
+            // independently invertible joints can still collapse the face.
+            // For an actual bound rig, certify the common map over its clock.
+            let support=[indices[0],indices[1],indices[2],indices[0]];
+            if diagonal_skin::native(source,part,support,b,c)?{
+                return Err("E_INVARIANT: uniform interior interpolation changed its original palette law".into());
+            }
         }
         push(output,"joint_indices",json!(palette.keys().collect::<Vec<_>>()))?;
         push(output,"weights",json!(palette.values().collect::<Vec<_>>()))?;
@@ -641,6 +649,14 @@ pub(crate) fn observe(component:&Value,decoded:&Value,joints:&[Vec<usize>],skin:
                 if !joints.is_empty()&&ids.iter().any(|&v|joints[v]!=joints[m]||skin[v]!=skin[m]){
                     return Err("E_EXPORT: independently reopened interior skin palette changed the articulated material domain".into());
                 }
+                if let Some((asset,glb))=scene.filter(|(asset,_)|asset["inverse_bind_matrices"].is_array()){
+                    if component["joint_indices"].as_array().is_some_and(|rows|!rows.is_empty()){
+                        if joints.is_empty(){return Err("E_EXPORT: independently reopened uniform interior lost its original skin".into());}
+                        let corners=[ids[0],ids[1],ids[2],m];
+                        diagonal_skin::bind_wire_palette(component,decoded,corners,b,c)?;
+                        diagonal_skin::reopen_uniform(asset,glb,decoded,corners,b,c)?;
+                    }
+                }
             },
             _=>return Err("E_EXPORT: unknown retained interior skin law".into()),
         }
@@ -776,6 +792,60 @@ mod tests{
         assert_eq!(read["actualCommonLinearIndependentTranslationInteriorDomains"],1);
         source["timeline"]["channels"][5]["samples"][1][0]=json!(2.625);
         assert!(apply(&source,&scope(),&mut b,&c).is_err());
+    }
+
+    #[test]
+    fn actual_uniform_interior_skin_must_reopen_a_nonsingular_blend_over_the_authored_clock(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<31);
+        let mut source=fixture();
+        let joint=|name:&str,parent:Value|json!({"id":name,"parent":parent,"translation":[0.,0.,0.],
+            "scale":[1.,1.,1.],"rotation":[0.,0.,0.,1.]});
+        source["joints"]=json!([joint("root",Value::Null),joint("child",json!(0))]);
+        let bind=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+        source["inverse_bind_matrices"]=json!([bind,bind]);
+        source["lengthUnit"]=json!("m");
+        source["matrixConvention"]=json!("row-major");
+        source["skinConvention"]=json!("world-joint-times-inverse-bind");
+        source["componentCoordinates"]=json!("bind-world");
+        source["materials"]=json!([{"id":"surface-matte","base_color":[1.,1.,1.,1.]}]);
+        source["components"][0]["material"]=json!(0);
+        source["components"][0]["faceMaterials"]=json!([0,0]);
+        source["components"][0]["weights"]=json!([[0.5,0.5],[0.5,0.5],[0.5,0.5],[1.]]);
+        let ticks=|n:u64|json!({"numerator":n,"denominator":1});
+        let z=f64::from(0.38268343f32);let w=f64::from(0.9238795f32);
+        source["timeline"]=json!({"units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+            "times":[ticks(0),ticks(1)],"duration":ticks(1),"channels":[
+                {"target":{"kind":"joint","id":"child"},"path":"rotation",
+                    "interpolation":"LINEAR","samples":[[0.,0.,0.,1.],[0.,0.,z,w]]}]});
+        let edited=apply(&source,&scope(),&mut b,&c).unwrap();
+        let codec=json!({"schema":"asterion.codec/1","format":"glb","input":"media"});
+        let reopen=|asset:&Value,b:&mut Budget|->Result<Value>{
+            let encoded=crate::owned_codec::encode(&codec,&json!({"media":asset}),b,&c)?;
+            crate::owned_codec::decode(&codec,&json!({"bytes":encoded["bytes"]}),b,&c)
+        };
+        let ids=vec![vec![0,1],vec![0,1],vec![0,1],vec![0],vec![0,1]];
+        let weights=vec![vec![0.5,0.5],vec![0.5,0.5],vec![0.5,0.5],vec![1.],vec![0.5,0.5]];
+        let observe_actual=|asset:&Value,glb:&Value,b:&mut Budget|->Result<Value>{
+            observe(&asset["components"][0],&glb["parts"][0],&ids,&weights,Some((asset,glb)),None,b,&c)
+        };
+        let asset=&edited["asset"];
+        let glb=reopen(asset,&mut b).unwrap();
+        assert_eq!(observe_actual(asset,&glb,&mut b).unwrap()["actualSubdivisions"],1);
+
+        // Both actual joint matrices stay invertible. At the final key the
+        // equal blend of identity and a 180-degree Z rotation collapses XY.
+        let collapse=json!([0.,0.,1.,0.]);
+        source["timeline"]["channels"][0]["samples"][1]=collapse.clone();
+        let failed_source=apply(&source,&scope(),&mut b,&c).unwrap_err();
+        assert!(failed_source.to_string().contains("uniform skin collapses"));
+        // Reopen genuine bytes with the same exact bad key and all unchanged
+        // subdivisions/weights. Reject the collapse independently, not merely
+        // because a key differs from the native asset being compared.
+        let mut altered=asset.clone();
+        altered["timeline"]["channels"][0]["samples"][1]=collapse;
+        let glb=reopen(&altered,&mut b).unwrap();
+        let failed_reopen=observe_actual(&altered,&glb,&mut b).unwrap_err();
+        assert!(failed_reopen.to_string().contains("uniform skin collapses"));
     }
 
     #[test]
