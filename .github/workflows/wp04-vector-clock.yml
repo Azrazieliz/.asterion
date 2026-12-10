@@ -1,0 +1,52 @@
+name: WP04 focused exact vector clock and derivative binding
+on:
+  push:
+    branches:
+      - verify/wp04-vector-clock-20261210
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q asterion tests
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            wp04-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/Cargo.lock') }}-
+      - name: Verify generated durable analytic derivative proofs
+        run: |
+          python -m pip install -r requirements.txt
+          PYTHONPATH=.:tests python -c "from test_wp04_durable_vector_task_source import test_frame_journal_retains_source_lease_and_exact_independently_sampled_terminal as check; check()"
+      - name: Run existing and new vector production regressions
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib owned_animation_vector:: 2>&1 | tee vector.log
+          grep -F 'actual_vector_analytic_derivatives_and_shared_clock_bind_disjoint_original_layers ... ok' vector.log
+          grep -F 'continuous_original_opacity_and_composed_pigment_reject_hidden_invalid_phases ... ok' vector.log
+      - name: Reopen authenticated journal and interrupted playback
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path native/Cargo.toml --lib operative::tasks::stream:: 2>&1 | tee journal.log
+          grep -F 'recovered_artifact_ranges_address_only_real_intersected_chunks_and_reject_bad_layout ... ok' journal.log
+          grep -F 'native_animation_windows_resume_without_replacing_frames_and_stream_the_complete_apng ... ok' journal.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vector-clock-and-journal-log
+          path: |
+            vector.log
+            journal.log
+          if-no-files-found: warn
