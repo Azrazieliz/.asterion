@@ -25,6 +25,11 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
     private final LinearLayout body;
     private final ScrollView scroll;
     private PackageView preview;
+    private PackageView.InputPicker inputPicker;
+    private PackageView.OutputPicker outputPicker;
+    private java.util.concurrent.CompletableFuture<Void> previewDrained=java.util.concurrent.CompletableFuture.completedFuture(null);
+    public void setInputPicker(PackageView.InputPicker picker){inputPicker=picker;}
+    public void setOutputPicker(PackageView.OutputPicker picker){outputPicker=picker;}
     private View previewBack;
     private volatile boolean closed;
     private boolean busy,writable;
@@ -54,9 +59,12 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
     private void perform(Work work,ResultAction then){
         if(closed||busy)return;
         busy=true;status.setText("Working");
+        final java.util.concurrent.CompletableFuture<Void> ready=previewDrained;
         worker.execute(()->{
             if(closed)return;
             try{
+                ready.join();
+                if(closed)return;
                 JSONObject result=work.run();
                 post(()->{
                     if(closed)return;
@@ -88,7 +96,12 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         label(body,title);
     }
     private void releasePreview(){
-        if(preview!=null){removeView(preview);preview.close();preview=null;}
+        if(preview!=null){
+            PackageView previous=preview;preview=null;removeView(previous);
+            java.util.concurrent.CompletableFuture<Void> drained=new java.util.concurrent.CompletableFuture<>();
+            previewDrained=java.util.concurrent.CompletableFuture.allOf(previewDrained,drained);
+            previous.closeWithRelease(()->drained.complete(null));
+        }
         if(previewBack!=null){removeView(previewBack);previewBack=null;}
     }
     private JSONObject object(String id,String type,Object value) throws JSONException{
@@ -181,6 +194,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
             scroll.setVisibility(View.GONE);
             // Use a button outside the preview; remove it with the preview on return.
             preview=new PackageView(getContext(),file);
+            preview.setInputPicker(inputPicker);preview.setOutputPicker(outputPicker);
             previewBack=back;addView(back,new LayoutParams(-1,-2));
             addView(preview,new LayoutParams(-1,0,1));
             back.setOnClickListener(v->{if(!closed&&!busy)refresh();});
@@ -479,9 +493,14 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
             if(home.isChecked())q.put("home",text(id));commit(q);
         });
     }
-    @Override public void close(){
-        if(closed)return;
+    @Override public void close(){closeWithRelease(null);}
+    public void closeWithRelease(Runnable release){
+        if(closed){if(release!=null)throw new IllegalStateException("Editor already closed");return;}
         closed=true;releasePreview();
-        file.cancel();worker.shutdownNow();
+        final java.util.concurrent.CompletableFuture<Void> ready=previewDrained;
+        try{file.cancel();}finally{
+            worker.execute(()->ready.whenComplete((ignored,error)->{if(release!=null)release.run();}));
+            worker.shutdown();
+        }
     }
 }

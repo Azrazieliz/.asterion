@@ -27,6 +27,7 @@ public class DocumentWorkspaceActivity extends Activity {
     private ScrollView scroll;
     private PackageView view;
     private DocumentEditorView editor;
+    private java.util.concurrent.CompletableFuture<Void> viewsDrained=java.util.concurrent.CompletableFuture.completedFuture(null);
     private DocumentPackage document;
     private NativePackage file;
     private File workingFile;
@@ -363,7 +364,8 @@ public class DocumentWorkspaceActivity extends Activity {
     }
     private interface Operation {void run() throws Exception;}
     private void work(Operation operation) {
-        io.execute(()->{try {operation.run();}catch(Exception e){runOnUiThread(()->{
+        final java.util.concurrent.CompletableFuture<Void> ready=viewsDrained;
+        io.execute(()->{try {ready.join();operation.run();}catch(Exception e){runOnUiThread(()->{
             if(!isDestroyed()){releaseViews();showSurface(scroll);home();label(String.valueOf(e.getMessage()));}
         });}});
     }
@@ -456,8 +458,19 @@ public class DocumentWorkspaceActivity extends Activity {
         bar.addView(b,new LinearLayout.LayoutParams(0,Math.round(48*getResources().getDisplayMetrics().density),1));return b;
     }
     protected final void releaseViews(){
-        if(view!=null){view.close();view=null;}
-        if(editor!=null){editor.close();editor=null;}
+        productionSelection=null;productionOutput=null;
+        if(view!=null){
+            PackageView previous=view;view=null;
+            java.util.concurrent.CompletableFuture<Void> drained=new java.util.concurrent.CompletableFuture<>();
+            viewsDrained=java.util.concurrent.CompletableFuture.allOf(viewsDrained,drained);
+            previous.closeWithRelease(()->drained.complete(null));
+        }
+        if(editor!=null){
+            DocumentEditorView previous=editor;editor=null;
+            java.util.concurrent.CompletableFuture<Void> drained=new java.util.concurrent.CompletableFuture<>();
+            viewsDrained=java.util.concurrent.CompletableFuture.allOf(viewsDrained,drained);
+            previous.closeWithRelease(()->drained.complete(null));
+        }
     }
     private void showReader(boolean technical) throws Exception{
         query(method("presentation").put("mode",technical?"inspect":"read"));
@@ -501,19 +514,8 @@ public class DocumentWorkspaceActivity extends Activity {
             });
         }
         view=new PackageView(this,file);
-        view.setInputPicker((types,multiple,selection)->{
-            productionSelection=selection;
-            Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(types.length==1?types[0]:"*/*")
-                .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
-            if(types.length>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types);
-            startActivityForResult(picker,PRODUCTION_INPUT);
-        });
-        view.setOutputPicker((mime,name,selection)->{
-            productionOutput=selection;
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime)
-                .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                .putExtra(Intent.EXTRA_TITLE,name),PRODUCTION_OUTPUT);
-        });
+        view.setInputPicker(this::chooseProductionInput);
+        view.setOutputPicker(this::chooseProductionOutput);
         layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));showSurface(layout);
     }
     private void componentPermission(boolean enable){
@@ -521,6 +523,19 @@ public class DocumentWorkspaceActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Allow local component computation?")
             .setMessage("This enables bounded, sandboxed local WebAssembly computation for this document session. Components receive no filesystem, network or device APIs. Reopening or switching documents resets the grant.")
             .setNegativeButton("Cancel",null).setPositiveButton("Allow for this session",(d,w)->reopenWithCompute(true)).show();
+    }
+    private void chooseProductionInput(String[] types,boolean multiple,PackageView.InputSelection selection){
+        productionSelection=selection;
+        Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(types.length==1?types[0]:"*/*")
+            .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if(types.length>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types);
+        picker.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
+        startActivityForResult(picker,PRODUCTION_INPUT);
+    }
+    private void chooseProductionOutput(String mime,String name,PackageView.OutputSelection selection){
+        productionOutput=selection;
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime).addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_TITLE,name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION),PRODUCTION_OUTPUT);
     }
     private void reopenWithCompute(boolean enable){
         final File local=workingFile;final Uri uri=sourceUri;
@@ -553,6 +568,7 @@ public class DocumentWorkspaceActivity extends Activity {
             toolbarButton(bar,"Save As",this::chooseSaveAs);
             toolbarButton(bar,"Library",()->{releaseViews();showSurface(scroll);home();});
             editor=new DocumentEditorView(this,file);
+            editor.setInputPicker(this::chooseProductionInput);editor.setOutputPicker(this::chooseProductionOutput);
             layout.addView(editor,new LinearLayout.LayoutParams(-1,0,1));showSurface(layout);
         });
     }
@@ -591,5 +607,10 @@ public class DocumentWorkspaceActivity extends Activity {
         else if(file!=null)file.close();
         file=null;workingFile=null;sourceUri=null;path.clear();
     }
-    @Override protected void onDestroy(){releaseViews();io.execute(this::closeFile);io.shutdown();super.onDestroy();}
+    @Override protected void onDestroy(){
+        releaseViews();
+        final java.util.concurrent.CompletableFuture<Void> ready=viewsDrained;
+        io.execute(()->{ready.join();closeFile();});
+        io.shutdown();super.onDestroy();
+    }
 }
