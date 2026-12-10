@@ -113,7 +113,8 @@ fn manifest_bound(memory:u64)->Result<u64>{
 pub(crate) fn sign(manifest:neutral::identity::RevisionManifest,scope:neutral::identity::AuthorityScope,key:&ed25519_dalek::SigningKey,budget:&mut Budget<'_>)->Result<SignedManifest>{
     let maximum=manifest_bound(budget.limits.memory_bytes)?;
     let cell=RefCell::new(budget);let work=|units|cell.borrow_mut().charge(units,0);
-    let extent=manifest.workspace_bytes(maximum,&work)?;
+    let extent=manifest.workspace_bytes(maximum,&work)
+        .map_err(|error|format!("{error} (revision signing workspace)"))?;
     let scope_extent=crate::neutral::cbor::value_bytes(&scope.applicability,maximum)?
         .checked_add(scope.purpose.len()as u64+8192).and_then(|n|n.checked_add((scope.propositions.len()as u64).checked_mul(256)?))
         .ok_or("E_LIMIT: signature scope workspace")?;

@@ -63,7 +63,7 @@ impl Write for FaultText {
 struct State {
     limits:StoreLimits,policy:Policy,buffers:BTreeMap<i32,Buffer>,next:i32,
     bytes:usize,metadata:usize,work:u64,random:BTreeMap<u32,u64>,calls:Box<dyn NativeCalls>,
-    cancel:Arc<AtomicBool>,fault:Option<AbiFault>,receipts:Vec<serde_json::Value>,
+    cancel:Arc<AtomicBool>,fault:Option<AbiFault>,fault_workspace:Option<String>,receipts:Vec<serde_json::Value>,
 }
 impl State {
     fn valid(&self)->Result<()> {
@@ -113,19 +113,37 @@ impl State {
         let id=self.next;self.buffers.insert(id,Buffer{bytes,writable});
         self.next=next;self.bytes=total;self.metadata=metadata;Ok(id)
     }
+    fn reserve_fault_workspace(&mut self)->Result<()> {
+        self.scratch(MAX_ABI_FAULT_BYTES+256)?;
+        let mut text=String::new();
+        text.try_reserve_exact(MAX_ABI_FAULT_BYTES)?;
+        let cost=text.capacity().checked_add(256).ok_or("E_LIMIT: bounded ABI fault workspace")?;
+        self.retain_metadata(cost)?;
+        self.fault_workspace=Some(text);
+        Ok(())
+    }
     fn fail(&mut self,error:impl fmt::Display)->i32 {
         if self.fault.is_none(){
             let typed=(||->Option<String>{
-                if self.scratch(MAX_ABI_FAULT_BYTES+256).is_err(){return None;}
-                let mut text=FaultText{text:String::new(),maximum:MAX_ABI_FAULT_BYTES};
-                text.text.try_reserve_exact(MAX_ABI_FAULT_BYTES).ok()?;
-                let cost=text.text.capacity().checked_add(256)?;
-                self.scratch(cost).ok()?;
-                self.metadata=self.metadata.checked_add(cost)?;
+                // Admission normally reserves the first-fault channel before
+                // any guest allocations or nested requests. Never let a
+                // saturated workset erase the first authoritative rejection.
+                if self.fault_workspace.is_none(){self.reserve_fault_workspace().ok()?;}
+                let mut text=FaultText{text:self.fault_workspace.take()?,maximum:MAX_ABI_FAULT_BYTES};
                 let _=write!(&mut text,"{error}");
-                let name=text.text.split_once(':')?.0;
-                if name.len()<3||name.len()>64||!name.starts_with("E_")||
-                    !name.bytes().all(|b|b.is_ascii_uppercase()||b.is_ascii_digit()||b==b'_'){return None;}
+                let typed=text.text.split_once(':').is_some_and(|(name,_)|
+                    name.len()>=3&&name.len()<=64&&name.starts_with("E_")&&
+                    name.bytes().all(|b|b.is_ascii_uppercase()||b.is_ascii_digit()||b==b'_'));
+                if !typed{
+                    // A non-Asterion error is not silently discarded and is
+                    // not misrepresented as a typed permission or evidence
+                    // failure. Prefix it within the existing allocation.
+                    const PREFIX:&str="E_COMPONENT: ";
+                    let mut end=text.text.len().min(MAX_ABI_FAULT_BYTES-PREFIX.len());
+                    while !text.text.is_char_boundary(end){end-=1;}
+                    text.text.truncate(end);
+                    text.text.insert_str(0,PREFIX);
+                }
                 Some(text.text)
             })();
             self.fault=Some(typed.map_or(AbiFault::Unavailable,AbiFault::Typed));
@@ -263,7 +281,8 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
     let limits=StoreLimitsBuilder::new().memory_size(policy.wasm_memory).table_elements(4096)
         .instances(1).memories(1).tables(1).build();
     let mut state=State{limits,policy,buffers:BTreeMap::new(),next:1,bytes:0,metadata:0,work:0,
-        random:BTreeMap::new(),calls,cancel,fault:None,receipts:Vec::new()};
+        random:BTreeMap::new(),calls,cancel,fault:None,fault_workspace:None,receipts:Vec::new()};
+    state.reserve_fault_workspace()?;
     state.retain_metadata(inputs.len().checked_mul(192).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: input identity vector and CBOR arguments")?)?;
     let mut ids=Vec::new();for input in inputs{ids.push(state.insert(input,false)?);}
     // Handle zero is deliberately never valid. The invocation receives a CBOR
@@ -339,7 +358,7 @@ mod retained_metadata_tests{
         State{limits:StoreLimitsBuilder::new().build(),policy:Policy{module_bytes:64,wasm_memory:0,handle_bytes:total,handles:65536,
             output_bytes:total,fuel:1000,host_work:1000,request_work:1000,allowed_imports:BTreeSet::new(),seed:[0;32],total_memory:total,runtime_reservation:0},
             buffers:BTreeMap::new(),next:1,bytes:0,metadata:0,work:0,random:BTreeMap::new(),calls:Box::new(NoCalls),cancel:Arc::new(AtomicBool::new(false)),
-            fault:None,receipts:Vec::new()}
+            fault:None,fault_workspace:None,receipts:Vec::new()}
     }
     #[test]
     fn zero_length_handles_exhaust_their_real_metadata_grant(){
@@ -392,6 +411,7 @@ mod retained_metadata_tests{
         const MODULE:&[u8]=b"\0asm\x01\0\0\0\x01\x0c\x02\x60\x02\x7f\x7f\x01\x7f\x60\x01\x7f\x01\x7f\x02\x1d\x01\x11asterion.native/1\x07request\0\0\x03\x02\x01\x01\x07\x0a\x01\x06invoke\0\x01\x0a\x0a\x01\x08\0\x41\0\x20\0\x10\0\x0b";
         let mut policy=state(2<<20).policy;
         policy.runtime_reservation=1<<20;policy.handle_bytes=1<<20;
+        policy.module_bytes=MODULE.len();
         policy.allowed_imports.insert("request".into());
         let digest=format!("{:x}",Sha256::digest(MODULE));
         let error=invoke(MODULE,&digest,"invoke",Vec::new(),policy,Box::new(Denied),Arc::new(AtomicBool::new(false)))
@@ -410,6 +430,23 @@ mod retained_metadata_tests{
         let mut small=state(1024);
         small.fail("E_PERMISSION: not enough admitted memory to retain detail");
         assert!(matches!(small.fault,Some(AbiFault::Unavailable)));
+    }
+    #[test]
+    fn admitted_fault_workspace_preserves_first_rejection_at_full_residency(){
+        let mut actual=state(16384);
+        actual.reserve_fault_workspace().unwrap();
+        let remaining=actual.policy.total_memory-actual.metadata;
+        actual.retain_metadata(remaining).unwrap();
+        actual.fail("E_PERMISSION: original scoped request denied");
+        actual.fail("E_SCOPE: later failure must not replace the first");
+        let Some(AbiFault::Typed(first))=actual.fault else{panic!("reserved fault lost");};
+        assert_eq!(first,"E_PERMISSION: original scoped request denied");
+        assert_eq!(actual.metadata,actual.policy.total_memory);
+
+        let mut foreign=state(8192);foreign.reserve_fault_workspace().unwrap();
+        foreign.fail("underlying runtime conversion error");
+        let Some(AbiFault::Typed(detail))=foreign.fault else{panic!("foreign fault lost");};
+        assert_eq!(detail,"E_COMPONENT: underlying runtime conversion error");
     }
     #[test]
     fn cancelled_callback_can_settle_only_the_work_consumed() {

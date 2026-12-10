@@ -900,6 +900,13 @@ mod tests{
                 row["observedPoint"]=json!([10.+1.5*x+0.25*y,10.-0.125*x+1.25*y]);
             }
         }
+        // The similarity fixture's signed 1.8--2.2 stretch interval
+        // does not admit this different affine original (both principal
+        // stretches are below 1.8). Preserve the rejection, then grant
+        // the intended separately authored affine study its own bounds.
+        assert!(calibrate(&rotated,&mut b,&c).unwrap().is_none());
+        rotated["geometricRegistration"]["minimumScale"]=json!(1.0);
+        rotated["geometricRegistration"]["maximumScale"]=json!(2.0);
         let model=calibrate(&rotated,&mut b,&c).unwrap().unwrap();
         let actual=position_registered(&json!([10.,20.]),&model,[96.,96.],&mut b,&c).unwrap().unwrap();
         let actual=coordinate(&actual).unwrap();

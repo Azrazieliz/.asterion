@@ -14,9 +14,13 @@ from .owned.knowledge_reconstruction_native import G, All, Sum, Unique
 
 
 def palette_functions(policy):
-    policies = policy.get("palettePolicies")
-    if not isinstance(policies, dict) or not policies:
-        fail("unacquired_palette_hierarchy", "Native material fitting requires its actual owned per-system palette laws")
+    # The law belongs to the material system, not to unrelated native
+    # shape, composition or stroke systems. Preserve an explicit missing
+    # law as an unresolved material observation instead of rejecting an
+    # otherwise independently supported acquisition program at compilation.
+    policies = policy.get("palettePolicies", {})
+    if not isinstance(policies, dict):
+        fail("invalid_palette_hierarchy", "Native material fitting requires actual owned per-system palette laws")
     for identity, specification in policies.items():
         roles = specification.get("luminanceOrder")
         coefficients = specification.get("luminanceCoefficients")
@@ -102,7 +106,8 @@ def palette_functions(policy):
         Both(Q("eq", Len(V("matches")), C(1)), Q("ge", A("abs", A("sub", G(At(V("matches"), C(0)), "/luminance"),
             G(V("line"), "/linearLuminance"))), G(V("line"), "/minimumContrast")))), "line")
     body = L([("system", G(At(V("rows"), C(0)), "/system")),
-        ("spec", At(C(deepcopy(policies)), V("system"))),
+        ("spec", Require(Q("in", V("system"), C(sorted(policies))),
+            At(C(deepcopy(policies)), V("system")), "actual-owned-per-system-palette-law-required")),
         ("fit", Filter(V("rows"), Q("eq", G(V("item"), "/partition"), C("fit")))),
         ("selection", Filter(V("rows"), Q("eq", G(V("item"), "/partition"), C("selection"))))],
         Require(All(V("rows"), Both(Q("eq", G(V("item"), "/colorSpace"), C("linear-srgb")), Q("eq", Len(G(V("item"), "/target")), C(3)),

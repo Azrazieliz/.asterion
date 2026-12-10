@@ -3331,11 +3331,21 @@ mod tests{
         mesh["inverse_bind_matrices"]=json!([IDENTITY]);
         let cancel=AtomicBool::new(false);
         let mut budget=RenderBudget::default();let asset=NativeAsset::from_mesh(&mesh,json!({}),&budget,&cancel)?;
-        let metadata=crate::native_program::value_bytes(&asset.asset.description,budget.decoded_bytes as u64,0)?
-            +crate::native_program::value_bytes(&asset.asset.bindings,budget.decoded_bytes as u64,0)?;
-        budget.fragment_work=2*512+metadata.div_ceil(16);
+        // Admission includes the entire mutable posed-scene shell, not
+        // just the old JSON metadata tariff. First prove that a denied
+        // initialization does not bill a speculative clone. Then admit
+        // precisely the complete setup and deny its following component.
+        let mut cloned=RetainedScene(0);
+        cloned.asset_clone_shell(&asset.asset)?;
+        let setup=2*512+cloned.0.div_ceil(8);
+        let view=NativeView::from_value(&explicit_fixture_view())?;
+        budget.fragment_work=setup-1;
+        let mut denied=0;
+        assert!(asset.render_observed(64,64,&view,&budget,&cancel,1,&mut denied).is_err());
+        assert_eq!(denied,0);
+        budget.fragment_work=setup;
         let mut work=0;
-        let result=asset.render_observed(64,64,&NativeView::from_value(&explicit_fixture_view())?,&budget,&cancel,1,&mut work);
+        let result=asset.render_observed(64,64,&view,&budget,&cancel,1,&mut work);
         assert!(result.err().ok_or("over-budget pose promoted a viewport")?.to_string().contains("posed scene numerical work"));
         assert_eq!(work,budget.fragment_work);
         Ok(())

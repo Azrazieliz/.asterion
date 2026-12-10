@@ -14,17 +14,26 @@ from .owned.production_native import resource_functions, scoped_request
 
 def style_source_functions(namespace, plan, operations):
     policy = plan["reconstruction_policy"]
+    # These are capability-local grants. A signed native measurement
+    # needs no image decoder, a direct image needs no GLB decoder, and
+    # a geometric role measurement need not allocate a raster. Missing
+    # grants never authorize their associated original-source operations.
+    bounds = {}
     for field in ("maximumNativeSourceBytes", "maximumColorSamples", "maximumRoleFeatures", "maximumRoleRelations", "maximumStrokePoints"):
-        if type(policy.get(field)) is not int or policy[field] <= 0:
+        if field in policy and (type(policy[field]) is not int or policy[field] <= 0):
             fail("unbounded_style_source", "Native paired-source extraction requires its actual source and role bounds", field=field)
-    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
-    if not {"image_decode", "geometry_decode"} <= set(entries):
-        fail("unavailable_style_source_decoder", "Paired Style extraction requires actual original image and geometry decoders")
+        bounds[field] = policy.get(field, 0)
+    requested = plan.get("entries", {})
+    if not isinstance(requested, dict) or any(operation not in operations for operation in requested.values()):
+        fail("unavailable_style_source_decoder", "An enrolled Style source operation must resolve to an actual owned entry")
+    entries = {name: operations[operation] for name, operation in requested.items()}
     f = resource_functions()
     def define(name, args, body):
         f["style.source." + name] = {"parameters": args, "body": body}
     call = lambda name, *args: Call("style.source." + name, *args)
     def decode(name, raw):
+        if name not in entries:
+            return Require(C(False), C(None), "actual-owned-style-" + name.replace("_", "-") + "-required")
         return G({"op": "native.invoke", "request": R(namespace=C(namespace), revision=C("self"),
             operation=C(entries[name]), inputs=R(bytes=raw))}, "/result")
     pointer = lambda native, path: {"op": "get", "value": native, "path": path}
@@ -46,7 +55,7 @@ def style_source_functions(namespace, plan, operations):
         ("handle", G(G(G(source, "/native"), "/nativeResource"), "/source")),
         ("info", G({"op": "native.query", "request": scoped_request(V("handle"), operation=C("resourceInfo"), id=G(V("handle"), "/object"))}, "/info")),
         ("bounded", Require(Both(Q("eq", G(V("info"), "/sha256"), G(source, "/sha256")),
-            Q("eq", G(V("info"), "/size"), G(source, "/bytes")), Q("le", G(V("info"), "/size"), C(policy["maximumNativeSourceBytes"])),
+            Q("eq", G(V("info"), "/size"), G(source, "/bytes")), Q("le", G(V("info"), "/size"), C(bounds["maximumNativeSourceBytes"])),
             Q("in", G(V("wrapper"), "/sourceWork"), G(source, "/groups"))), C(True), "actual-style-original-byte-bound")),
         ("read", Call("read_resource", V("handle"))),
         ("raw", T(Q("eq", G(V("wrapper"), "/originalMedia/embeddedImage", None), C(None)), G(V("read"), "/bytes"), embedded)),
@@ -70,7 +79,8 @@ def style_source_functions(namespace, plan, operations):
         ("relations", G(V("annotation"), "/relations"))], Require(Both(
         Q("eq", G(V("annotation"), "/schema"), C("asterion.native-style-roles/1")),
         Q("eq", G(V("annotation"), "/source"), R(identity=G(V("wrapper"), "/identity"), revision=G(V("wrapper"), "/revision"))),
-        Q("le", Len(V("features")), C(policy["maximumRoleFeatures"])), Q("le", Len(V("relations")), C(policy["maximumRoleRelations"])),
+        Q("gt", C(bounds["maximumRoleFeatures"]), C(0)), Q("gt", C(bounds["maximumRoleRelations"]), C(0)),
+        Q("le", Len(V("features")), C(bounds["maximumRoleFeatures"])), Q("le", Len(V("relations")), C(bounds["maximumRoleRelations"])),
         Q("eq", Len(Unique(Map(V("features"), G(V("item"), "/id")))), Len(V("features"))), All(V("features"), valid_feature)),
         V("features"), "actual-style-source-role-incidence")))
     peers = Map(Filter(Entries(G(V("relation"), "/ports")), Q("ne", At(V("item"), C(1)), V("feature"))),
@@ -118,7 +128,7 @@ def style_source_functions(namespace, plan, operations):
         ("image", call("image", V("wrapper"))),
         ("coordinates", pointer(G(V("wrapper"), "/native"), G(V("measurements"), "/samples"))),
         ("width", At(G(V("image"), "/pixels/shape"), C(3))), ("height", At(G(V("image"), "/pixels/shape"), C(2)))],
-        Require(Both(Q("gt", Len(V("coordinates")), C(0)), Q("le", Len(V("coordinates")), C(policy["maximumColorSamples"])),
+        Require(Both(Q("gt", Len(V("coordinates")), C(0)), Q("le", Len(V("coordinates")), C(bounds["maximumColorSamples"])),
             Q("in", G(V("image"), "/colorEncoding"), C(["srgb", "linear-srgb"]))),
             L([("sum", Fold(Unique(V("coordinates")), R(total=C([0.0, 0.0, 0.0]), mass=C(0.0)), pixel, "coordinate", "sum"))],
                 Require(Q("gt", G(V("sum"), "/mass"), C(0.0)), Map(G(V("sum"), "/total"), A("div", V("item"), G(V("sum"), "/mass"))),
@@ -139,7 +149,7 @@ def style_source_functions(namespace, plan, operations):
                         A("mul", V("t"), call("width", V("path"), Z("add", V("segment"), C(1))))))),
                 R(distance=V("end"), width=C(None)))))
     define("stroke", ["path", "coordinate"], Require(Both(Q("ge", Len(G(V("path"), "/points")), C(2)),
-        Q("le", Len(G(V("path"), "/points")), C(policy["maximumStrokePoints"])), Q("ge", V("coordinate"), C(0.0)), Q("le", V("coordinate"), C(1.0)),
+        Q("le", Len(G(V("path"), "/points")), C(bounds["maximumStrokePoints"])), Q("ge", V("coordinate"), C(0.0)), Q("le", V("coordinate"), C(1.0)),
         Q("ne", G(V("path"), "/included", True), C(False)), Q("ne", G(V("path"), "/visible", True), C(False))), L([
         ("segments", Z("sub", Len(G(V("path"), "/points")), T(G(V("path"), "/closed", False), C(0), C(1)))),
         ("length", Sum(Map(Range(C(0), V("segments")), call("segment", V("path"), V("item"))))),

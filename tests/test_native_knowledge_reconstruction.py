@@ -190,6 +190,31 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertFalse(fit["independentlyAccepted"])
         self.assertEqual(set(fit["sourceScope"]["sourceWorks"]),{"work-A","work-B"})
 
+    def test_unenrolled_palette_and_unbound_raw_style_sources_do_not_block_independent_morphometry(self):
+        evidence=self.style_sources()
+        # The existing morphometry cohort has its own independent controls.
+        # A separate palette cohort has real numeric observations but no
+        # enrolled per-system luminance law; it must stay unresolved.
+        for package in evidence:
+            rows=package["native"]["reconstructionEvidence"]["observations"]
+            extra={**deepcopy(rows[0]),"system":"material-without-law",
+                   "kind":"material-palette","band":"authored-band","colorSpace":"linear-srgb",
+                   "target":[.2,.3,.4],"id":rows[0]["id"]+"/palette"}
+            rows.append(extra)
+        result=self.reconstruct("K04",evidence)
+        self.assertIn("shape",result["fittedKnowledge"])
+        self.assertNotIn("material-without-law",result["fittedKnowledge"])
+        self.assertTrue(result["uncertainty"])
+        # A raw paired observation cannot fall back to caller-provided
+        # coefficients when its actual extraction grant is absent.
+        for package in evidence:
+            rows=package["native"]["reconstructionEvidence"]["observations"]
+            for row in rows:
+                if row["system"]=="shape":
+                    row["pairedNative"]={"neutral":{"sourceRoot":"not-enrolled"}}
+        result=self.reconstruct("K04",evidence)
+        self.assertNotIn("shape",result["fittedKnowledge"])
+
     def test_native_style_does_not_claim_underdetermined_or_confounded_parameters(self):
         evidence=self.style_sources()
         for row in evidence[0]["native"]["reconstructionEvidence"]["observations"]:row["neutral"]=[0,0]
