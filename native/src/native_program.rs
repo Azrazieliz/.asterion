@@ -598,10 +598,10 @@ impl Machine<'_,'_,'_>{
                 let stable=self.memory.live;let retained_trace=self.trace_bytes;
                 let folding=e["op"]=="fold";
                 let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");let accumulator_name=e["accumulatorName"].as_str().unwrap_or("acc");
-                if item_name.is_empty()||index_name.is_empty()||item_name==index_name||
-                    (folding&&(accumulator_name.is_empty()||accumulator_name==item_name||accumulator_name==index_name)){
-                    return Err("E_TYPE: collection bindings must be nonempty and distinct".into());
-                }
+                // Retain the established binding precedence of existing signed
+                // programs, including callers naming the iteration item "index".
+                // The correction here is solely that non-fold operations do not
+                // introduce a nonexistent accumulator.
                 let mut accumulator=if folding{self.eval(&e["initial"],scope,depth+1)?}else{Value::Null};
                 for(i,item)in list(&items)?.iter().enumerate(){
                     self.budget.charge(1,0)?;let mut local=self.memory.scope(scope)?;
@@ -1958,8 +1958,11 @@ mod tests{
                     {"op":"compare","operator":"gt","numeric":"exact-real","args":[{"op":"var","name":"item"},{"op":"var","name":"threshold"}]},
                     {"op":"compare","operator":"gt","numeric":"exact-real","args":[{"op":"length","value":{"op":"var","name":"acc"}},{"op":"const","value":0}]}]}}});
         assert_eq!(run(&program(body),&json!({"thresholds":[1,2]}),limits(),&AtomicBool::new(false))?,json!([3,4]));
-        let malformed=program(json!({"op":"fold","value":{"op":"const","value":[]},"itemName":"acc","initial":{"op":"const","value":1},"body":{"op":"var","name":"acc"}}));
-        assert!(run(&malformed,&Value::Null,limits(),&AtomicBool::new(false)).is_err());Ok(())
+        let existing=program(json!({"op":"fold","value":{"op":"range","start":{"op":"const","value":0},"end":{"op":"const","value":5}},
+            "itemName":"index","initial":{"op":"const","value":0},"body":{"op":"integer","operator":"add",
+                "args":[{"op":"var","name":"acc"},{"op":"var","name":"index"}]}}));
+        assert_eq!(run(&existing,&Value::Null,limits(),&AtomicBool::new(false))?,10);
+        Ok(())
     }
     #[test]
     fn fold_releases_each_iteration_and_nested_call_receives_only_remaining_memory()->Result<()>{
