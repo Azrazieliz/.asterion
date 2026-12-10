@@ -50,6 +50,7 @@ impl OriginalMotionTexture {
     }
 
     pub(crate) fn observe(&mut self,rgba:&image::RgbaImage,b:&mut Numerical,c:&AtomicBool)->Result<Option<[f64;2]>>{
+        b.charge(1,c)?;
         b.with_live_scope(|b|{
             b.reserve(self.workspace)?;
             let mut local=Budget::new(crate::operative::Limits{work:b.max_work.saturating_sub(b.work),read_bytes:0,

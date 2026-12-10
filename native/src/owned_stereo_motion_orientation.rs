@@ -58,6 +58,32 @@ struct CameraSample { index:usize, pixel:[f64;2], ray:V3 }
 #[derive(Clone,Copy)]
 struct Geometry { baseline:f64, gap:f64, leverage:f64, pixels:f64 }
 
+fn corroborated(cameras:&[Camera],samples:&[Option<CameraSample>],point:V3,
+    geometry:Geometry,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    // Every actual visible camera is authority. Never discard an
+    // inconvenient readback to manufacture a good pair.
+    for sample in samples.iter().flatten(){
+        b.charge(192,c)?;
+        let camera=cameras[sample.index];
+        let arm=sub(point,camera.origin);
+        if dot(arm,sample.ray)<=0.||length(cross(arm,sample.ray))>geometry.gap||
+            !camera.project(point).is_some_and(|p|
+                (p[0]-sample.pixel[0]).hypot(p[1]-sample.pixel[1])<=geometry.pixels){
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn extend_enclosure((lo,hi):&mut (V3,V3),point:V3){
+    for axis in 0..3{
+        lo[axis]=lo[axis].min(point[axis]);
+        hi[axis]=hi[axis].max(point[axis]);
+    }
+}
+const EMPTY_ENCLOSURE:(V3,V3)=([f64::INFINITY;3],[f64::NEG_INFINITY;3]);
+fn span((lo,hi):(V3,V3))->f64{length(sub(hi,lo))}
+
 fn measure_point(cameras:&[Camera],active:&[Option<&Value>],marker:&str,
     geometry:Geometry,b:&mut Budget,c:&AtomicBool)->Result<Option<(V3,u16)>>{
     let mut support=[None;16];
@@ -74,8 +100,13 @@ fn measure_point(cameras:&[Camera],active:&[Option<&Value>],marker:&str,
         mask|=1u16<<index;
     }
     let candidates=&support[..count];
-    let mut best:Option<(V3,f64)>=None;
-    let (mut lo,mut hi)=([f64::INFINITY;3],[f64::NEG_INFINITY;3]);
+    // Pairs are bounded by the signed <=16-camera roster. Retain their
+    // finite point candidates once and prove when exploring every other
+    // candidate cannot widen the set of possible accepted positions.
+    let mut proposals=[([0.;3],0.);120];
+    let mut n=0usize;
+    let mut maximum=0usize;
+    let mut possible=EMPTY_ENCLOSURE;
     for (i,u) in candidates.iter().flatten().enumerate(){
         for v in candidates[i+1..].iter().flatten(){
             b.charge(640,c)?;
@@ -84,25 +115,25 @@ fn measure_point(cameras:&[Camera],active:&[Option<&Value>],marker:&str,
             if length(sub(a.origin,z.origin))<geometry.baseline||angle<geometry.leverage{continue;}
             let Ok(point)=triangulate(a,z,u.pixel,v.pixel,geometry.leverage,geometry.gap,geometry.pixels)
                 else{continue};
-            let mut agreement=true;
-            // Do not discard an inconvenient actual visible marker to get
-            // an apparently good fit from the other original cameras.
-            for sample in candidates.iter().flatten(){
-                b.charge(192,c)?;
-                let camera=cameras[sample.index];
-                let arm=sub(point,camera.origin);
-                agreement&=dot(arm,sample.ray)>0.&&length(cross(arm,sample.ray))<=geometry.gap
-                    &&camera.project(point).is_some_and(|p|
-                        (p[0]-sample.pixel[0]).hypot(p[1]-sample.pixel[1])<=geometry.pixels);
-            }
-            if agreement{
-                for axis in 0..3{
-                    lo[axis]=lo[axis].min(point[axis]);
-                    hi[axis]=hi[axis].max(point[axis]);
-                }
-                if length(sub(hi,lo))>geometry.gap{return Ok(None);}
-                if best.is_none_or(|(_,prior_angle)|angle>prior_angle){best=Some((point,angle));}
-            }
+            extend_enclosure(&mut possible,point);
+            proposals[n]=(point,angle);
+            if angle>proposals[maximum].1{maximum=n;}
+            n+=1;
+        }
+    }
+    if n==0{return Ok(None);}
+    let tight=span(possible)<=geometry.gap;
+    if tight&&corroborated(cameras,candidates,proposals[maximum].0,geometry,b,c)?{
+        return Ok(Some((proposals[maximum].0,mask)));
+    }
+    let mut proven=EMPTY_ENCLOSURE;
+    let mut best:Option<(V3,f64)>=None;
+    for (i,&(point,angle)) in proposals[..n].iter().enumerate(){
+        if tight&&i==maximum{continue;} // this candidate was actually rejected above
+        if corroborated(cameras,candidates,point,geometry,b,c)?{
+            extend_enclosure(&mut proven,point);
+            if span(proven)>geometry.gap{return Ok(None);}
+            if best.is_none_or(|(_,prior_angle)|angle>prior_angle){best=Some((point,angle));}
         }
     }
     Ok(best.map(|(point,_)|(point,mask)))
@@ -278,6 +309,28 @@ fn observe_scoped(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Res
 mod future_observation_cases{
     use super::*;
     use super::super::add;
+
+    #[test]
+    fn exact_many_view_consensus_checks_the_best_pair_against_every_ray_without_cubic_repetition(){
+        let cameras=(0..8).map(|id|{
+            let x=(f64::from(id)-3.5)*0.16;
+            Camera::new(&json!([[200.,0.,80.,-200.*x],[0.,200.,60.,0.],[0.,0.,1.,0.]])).unwrap()
+        }).collect::<Vec<_>>();
+        let target=[0.17,0.07,2.0];
+        let views=cameras.iter().map(|camera|json!({"origin":camera.project(target)})).collect::<Vec<_>>();
+        let actual=views.iter().map(Some).collect::<Vec<_>>();
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<28);
+        let geometry=Geometry{baseline:0.1,gap:0.0001,leverage:0.025,pixels:0.05};
+        let (measured,mask)=measure_point(&cameras,&actual,"origin",geometry,&mut b,&cancel).unwrap().unwrap();
+        assert_eq!(mask,255);
+        assert!(length(sub(measured,target))<1e-8);
+        assert!(b.work<25_000); // otherwise all 28 pair hypotheses were checked against all 8 rays
+        let mut broken=views.clone();
+        broken[7]["origin"]=json!([101.,38.]);
+        let actual=broken.iter().map(Some).collect::<Vec<_>>();
+        assert!(measure_point(&cameras,&actual,"origin",geometry,&mut b,&cancel).unwrap().is_none());
+    }
 
     #[test]
     fn actual_two_camera_rays_remove_parent_motion_and_recover_multi_axis_joint(){
