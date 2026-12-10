@@ -109,7 +109,7 @@ impl Policy{
         "angularVisibility":if self.angular_samples>1{"deterministic solid-angle emitter samples"}else{"point direction"},
         "scalarPerSurfaceAlphaTransmission":self.alpha_transmission,
         "authoredRGBSurfaceTransmission":self.rgb_transmission,
-        "parallelDielectricSlabTransmission":self.dielectric_slabs.then_some("unpolarized Snell-angle two-interface Fresnel and Beer-Lambert; no parallax offset or reflected image"),
+        "parallelDielectricSlabTransmission":self.dielectric_slabs.then_some("Snell-angle two-interface Fresnel, Beer-Lambert and linear Stokes composition on actual sheet axes; no parallax offset or reflected image"),
         "sampledPosedAreaEmission":self.emissive_area,
         "diffuseEnvironment":self.environment.map(|env|json!({"worldFrame":true,"samples":env.samples,
             "scope":"native cosine quadrature against actual posed obstruction; no specular environment integration"})),
@@ -146,14 +146,6 @@ struct Face{
 // topology. A rounded zero or similar depth is not proof of a shared edge.
 #[derive(Clone,Copy)]
 struct SheetFace{law:dielectric_slab::Law,normal:V3}
-impl SheetFace{
-    fn transmission(self,direction:[f64;3])->Result<V3>{
-        let length=direction[0].hypot(direction[1]).hypot(direction[2]);
-        if !length.is_finite()||length==0.{return Err("E_BINDING: finite incident ray at actual slab surface".into());}
-        let cosine=self.normal.into_iter().zip(direction).map(|(n,d)|f64::from(n)*d/length).sum::<f64>();
-        Ok(self.law.transmission(cosine))
-    }
-}
 struct Slabs{faces:Vec<Option<SheetFace>>,eligible:Vec<bool>}
 fn interior_ray_edge(hit:&crate::native_geometry::Hit)->Option<usize>{
     let bounds=hit.barycentric_bounds;
@@ -438,13 +430,16 @@ impl Shadow{
                 path.at(Some([parameter;2]),meter,c)?
             }else{[1.;3]};
             let Some(slabs)=slabs else{return Ok(volume);};
-            let mut through=volume;
+            let mut beam=dielectric_slab::Beam::new(direction)?;
+            let delivered=|beam:&dielectric_slab::Beam|{
+                let slab=beam.intensity();std::array::from_fn(|k|volume[k]*slab[k])
+            };
             let mut excluded=[usize::MAX;64];let mut used=0usize;
             let extent=Interval::open(0.,parameter);
             for _ in 0..policy.maximum_hits{
                 let Some(hit)=tree.closest_filtered(ray,extent,&excluded[..used],Some(&slabs.eligible),meter,c)?
-                    else{return Ok(through);};
-                meter.charge(736,c)?;
+                    else{return Ok(delivered(&beam));};
+                meter.charge(1120,c)?;
                 let duplicate=interior_ray_edge(&hit).is_some_and(|opposite|{
                     let mate=faces[hit.index].transmission_mates[opposite];
                     mate!=usize::MAX&&excluded[..used].binary_search(&mate).is_ok()
@@ -453,15 +448,14 @@ impl Shadow{
                 excluded.copy_within(insert..used,insert+1);excluded[insert]=hit.index;used+=1;
                 if duplicate{continue;}
                 let slab=slabs.faces[hit.index].ok_or("E_BINDING: actual posed camera dielectric face")?;
-                let factor=slab.transmission(direction)?;
+                beam.pass(slab.law,slab.normal)?;
                 crossings=crossings.checked_add(1).ok_or("E_LIMIT: actual camera dielectric crossing count")?;
-                for k in 0..3{through[k]*=factor[k];}
-                if through==[0.;3]{return Ok(through);}
+                if beam.intensity()==[0.;3]{return Ok([0.;3]);}
             }
             if tree.closest_filtered(ray,extent,&excluded[..used],Some(&slabs.eligible),meter,c)?.is_some(){
                 return Err("E_RESOURCE_EXHAUSTED: actual camera dielectric surface chain exceeds signed hit grant".into());
             }
-            Ok(through)
+            Ok(delivered(&beam))
         });
         *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual camera optical work")?;
         self.slab_crossings=self.slab_crossings.checked_add(crossings).ok_or("E_LIMIT: actual dielectric ray crossings")?;
@@ -786,6 +780,11 @@ impl Shadow{
             }else{None};
             let mut excluded=[usize::MAX;65];excluded[0]=receiver;let mut used=1usize;
             let mut transmittance=[1f32;3];
+            let mut polarization:Option<dielectric_slab::Beam>=None;
+            let delivered=|scalar:V3,volume:V3,beam:&Option<dielectric_slab::Beam>|{
+                let slab=beam.as_ref().map_or([1.;3],dielectric_slab::Beam::intensity);
+                std::array::from_fn(|k|scalar[k]*volume[k]*slab[k])
+            };
             let mut emission=[0f64;3];
             let mut bounce=None;
             for _ in 0..self.policy.maximum_hits{
@@ -793,7 +792,7 @@ impl Shadow{
                     self.surface_eligible.as_deref(),&mut self.meter,c)?;
                 let Some(hit)=hit else{
                     let volume=path.as_ref().map(|path|path.at(distance.map(|d|[d;2]),&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
-                    return Ok((std::array::from_fn(|k|transmittance[k]*volume[k]),emission,bounce));
+                    return Ok((delivered(transmittance,volume,&polarization),emission,bounce));
                 };
                 self.meter.charge(160,c)?;
                 self.hits=self.hits.checked_add(1).ok_or("E_LIMIT: retained actual transport hit count")?;
@@ -809,12 +808,13 @@ impl Shadow{
                 excluded.copy_within(at..used,at+1);excluded[at]=hit.index;used+=1;
                 if duplicate||material.volume_absorption.is_some(){continue;}
                 if material.dielectric_slab.is_some(){
-                    self.meter.charge(672,c)?;
+                    self.meter.charge(1056,c)?;
                     let sheet=self.slabs.as_ref().and_then(|v|v.faces[hit.index]).ok_or("E_BINDING: actual light ray dielectric surface")?;
-                    let actual=sheet.transmission(direction)?;
+                    if polarization.is_none(){polarization=Some(dielectric_slab::Beam::new(direction)?);}
+                    let beam=polarization.as_mut().ok_or("E_INTEGRITY: actual light ray polarization frame")?;
+                    beam.pass(sheet.law,sheet.normal)?;
                     self.slab_crossings=self.slab_crossings.checked_add(1).ok_or("E_LIMIT: actual dielectric ray crossings")?;
-                    for k in 0..3{transmittance[k]*=actual[k];}
-                    if transmittance==[0.;3]{return Ok(([0.;3],emission,bounce));}
+                    if beam.intensity()==[0.;3]{return Ok(([0.;3],emission,bounce));}
                     continue;
                 }
                 let g=&instance.geometry;
@@ -838,8 +838,8 @@ impl Shadow{
                 let native_bounce=(reflection&&material.diffuse_reflectance.is_some())||(mirror&&material.mirror_reflectance.is_some());
                 let illuminated=if (emissive&&coverage>0.&&material.emissive!=[0.;3])||(native_bounce&&bounce.is_none()){
                     let volume=path.as_ref().map(|path|path.at(Some(hit.parameter_bounds),&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
-                    std::array::from_fn(|k|transmittance[k]*volume[k])
-                }else{transmittance};
+                    delivered(transmittance,volume,&polarization)
+                }else{delivered(transmittance,[1.;3],&polarization)};
                 if emissive&&coverage>0.&&material.emissive!=[0.;3]{
                     self.meter.charge(384,c)?;
                     if material.double_sided||(hit.front_facing^source.mirrored){
@@ -891,7 +891,7 @@ impl Shadow{
                     self.surface_eligible.as_deref(),&mut self.meter,c)?;
             if more.is_some(){return Err("E_RESOURCE_EXHAUSTED: actual transparent occluder chain exceeds shadow grant".into());}
             let volume=path.as_ref().map(|path|path.at(distance.map(|d|[d;2]),&mut self.meter,c)).transpose()?.unwrap_or([1.;3]);
-            Ok((std::array::from_fn(|k|transmittance[k]*volume[k]),emission,bounce))
+            Ok((delivered(transmittance,volume,&polarization),emission,bounce))
         })();
         self.meter.release(self.meter.live_bytes.saturating_sub(baseline));
         *work=work.checked_add(self.meter.work-before).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: actual native shadow comparisons")?;
@@ -1060,6 +1060,58 @@ mod future_directional_shadow_source{
         pane["materials"][1]["nativeRayTransmission"]=json!({"schema":"asterion.native-rgb-surface-light-transmission/1",
             "linearRGB":[1,1,1]});
         assert!(NativeAsset::from_mesh(&pane,Value::Null,&budget,&c).is_err());
+    }
+
+    #[test]
+    fn actual_layered_camera_and_light_paths_compose_parallel_crossed_and_rotated_polarization(){
+        let c=AtomicBool::new(false);let budget=RenderBudget::default();
+        let receiver=json!({"id":"receiver","vertices":[[-2,-2,0],[2,-2,0],[0,2,0]],"triangles":[[0,1,2]],"material":0});
+        let tilt=2.6f64;
+        let pane=|ordinal:usize,azimuth:f64|{
+            let centre=(ordinal+1)as f64*2.;
+            let surface=[[-0.33,-0.41],[0.44,-0.38],[0.07,0.65]].map(|[u,v]|[
+                u*libm::cos(azimuth)-v*libm::sin(azimuth),u*libm::sin(azimuth)+v*libm::cos(azimuth),centre-tilt*u]);
+            json!({"id":format!("sheet-{ordinal}"),"vertices":surface,"triangles":[[0,1,2]],"material":1})
+        };
+        let index=2.1f64;
+        let sheet=json!({"base_color":[1,1,1,0],"alphaMode":"BLEND","nativeDielectricSlabTransmission":{
+            "schema":"asterion.native-parallel-dielectric-slab-transmission/1","relativeRefractiveIndexLinearRGB":[index,index,index],
+            "inverseMetresLinearRGB":[0,0,0],"normalThicknessMetres":0.012}});
+        let settings=json!({"lighting":{"ambient":[0,0,0],"directional":[],"exposure":1,"toneMap":"linear",
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":1000,
+                "maximumIntersectionsPerRay":4,"surfaceBiasMetres":0.,"allowDielectricSlabTransmission":true}}});
+        let view=NativeView::from_value(&settings).unwrap();
+        let measure=|orientations:&[f64]|{
+            let parts=std::iter::once(receiver.clone()).chain(orientations.iter().enumerate().map(|(i,a)|pane(i,*a))).collect::<Vec<_>>();
+            let assembled=NativeAsset::from_mesh(&json!({"components":parts,"materials":[{},sheet]}),Value::Null,&budget,&c).unwrap();
+            let mut work=0;
+            let mut native=Shadow::new(&assembled.asset,&view,view.directional_shadow.unwrap(),64<<20,&mut work,1<<29,&c).unwrap();
+            let camera=native.camera_transmission([0.;3],[0.,0.,1.],8.,&mut work,1<<29,&c).unwrap();
+            let light=native.visibility(&assembled.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
+            let reverse=native.camera_transmission([0.,0.,8.],[0.,0.,-1.],8.,&mut work,1<<29,&c).unwrap();
+            assert!(camera.into_iter().zip(light).zip(reverse).all(|((a,b),c)|(a-b).abs()<2e-6&&(a-c).abs()<2e-6));
+            assert_eq!(native.observation().value()["actualParallelDielectricSlabCrossings"],3*orientations.len());
+            f64::from(camera[0])
+        };
+        // Independent explicit incoherent Jones path amplitudes. Preserve
+        // cross terms only inside the same round trip, never between paths.
+        let cosine=1./1f64.hypot(tilt);
+        let ct=libm::cos(libm::asin(libm::sqrt(1.-cosine*cosine)/index));
+        let rs=((cosine-index*ct)/(cosine+index*ct)).powi(2);
+        let rp=((index*cosine-ct)/(index*cosine+ct)).powi(2);
+        let (ts,tp,cross)=(0..128).fold((0.,0.,0.),|(s,p,c),round|{
+            let a=(1.-rs)*rs.powi(round);
+            let z=(1.-rp)*rp.powi(round);
+            (s+a*a,p+z*z,c+a*z)
+        });
+        let (a,b)=((ts+tp)*0.5,(ts-tp)*0.5);
+        let parallel=measure(&[0.,0.]);let crossed=measure(&[0.,std::f64::consts::FRAC_PI_2]);
+        assert!((parallel-(ts*ts+tp*tp)*0.5).abs()<3e-6);
+        assert!((crossed-ts*tp).abs()<3e-6);
+        assert!(parallel-crossed>0.02);
+        let middle=measure(&[0.,std::f64::consts::FRAC_PI_4,0.]);
+        assert!((middle-(a*a*a+b*b*cross)).abs()<3e-6);
+        assert!(middle-a*a*a>0.01);
     }
 
     #[test]
