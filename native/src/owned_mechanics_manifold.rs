@@ -772,7 +772,7 @@ impl Problem<'_,'_>{
         let mut possible=true;
         for law in &self.laws{
             b.charge(8,c)?;
-            if self.finite.as_ref().is_some_and(|s|s.outside_step(law.id)){
+            if self.finite.as_ref().is_some_and(|s|s.outside_cell(law.id,u)){
                 // The absent finite chart has no active infinite-plane
                 // predicate or normal dual on this retained clock.
                 gaps.push(Range::interval(f64::NAN,f64::NAN));continue;
@@ -1591,6 +1591,12 @@ pub(in crate::owned_mechanics) mod tests{
             let displacement=(0..3).map(|k|expr("sub",vec![anchor(&a,wa,k),anchor(&z,wz,k)])).collect::<Vec<_>>();
             let tangents=if let Some(matrix)=&rotation_frame{
                 std::array::from_fn(|column|std::array::from_fn(|axis|matrix[axis][column].clone()))
+            }else if sloping{
+                // The authored z=x plane has oriented normal (-1,0,1)/sqrt(2).
+                // Its tangent cannot be the world x axis. Keep the actual
+                // frame invariant (including proper orientation) in the fixture.
+                let s=std::f64::consts::FRAC_1_SQRT_2;
+                [[s,0.,s],[0.,1.,0.]].map(|p|p.map(constant))
             }else{[[1.,0.,0.],[0.,1.,0.]].map(|p|p.map(constant))};
             let friction=json!({"coefficient":if frictional{0.75}else{0.},
                 "unit":"m","basis":"orthonormal-material-displacement","compliance":0.,
