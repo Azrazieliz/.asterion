@@ -210,7 +210,7 @@ impl<'a> Source<'a>{
     /// finite support chart proves its positive orientation. The focal
     /// motion may change its in-plane material coordinates freely.
     pub(super) fn fixed_normal_focal(&self,side:usize,vertex:usize,chart:super::super::cartesian_face_slide::Chart,coordinates:usize,
-        state:&interval::State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
+        state:&interval::State<'_>,affine_path:Option<(&super::Path<'_>,f64)>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<Range>>>{
         use crate::native_geometry::exact_affine_enclosure;
         let face=(1-side)*3;let point=side*3+vertex;
         let direction=chart.direction.unwrap_or_else(||std::array::from_fn(|i|if i==chart.axis{chart.sign}else{0.}));
@@ -234,6 +234,12 @@ impl<'a> Source<'a>{
             .ok_or("E_LIMIT: exact focal sheet and native covector storage")?)?;
         let mut k=doubled.to_vec();let mut v=self.constant[point].into_iter().chain(self.constant[face]).collect::<Vec<_>>();
         k.try_reserve_exact(n-6)?;v.try_reserve_exact(n-6)?;
+        let mut terms=Vec::new();
+        if affine_path.is_some(){
+            b.reserve(super::super::bytes(self.terms.len(),size_of::<(&Value,f64)>())?)?;
+            terms.try_reserve_exact(self.terms.len())?;
+        }
+        let mut varying=false;let mut affine_coefficients=true;
         let mut gradient=vec![Range::exact(0.);coordinates];
         for (term,basis,_) in &self.terms{
             b.charge(24,c)?;
@@ -241,8 +247,14 @@ impl<'a> Source<'a>{
             let [lo,hi]=projected(*basis,point,face,b)?;
             if lo==0.&&hi==0.{continue;}
             let value=interval::evaluate(term,state,program,b,c)?;
-            if !value.defined||value.low!=value.high{return Ok(None);}
-            if value.low!=0.{
+            if !value.defined{return Ok(None);}
+            if affine_path.is_some(){
+                if lo==hi{terms.push((*term,lo));}else{affine_coefficients=false;}
+            }
+            if value.low!=value.high{
+                if affine_path.is_none(){return Ok(None);}
+                varying=true;
+            }else if value.low!=0.{
                 if lo!=hi{return Ok(None);}
                 k.push(lo);v.push(value.low);
             }
@@ -254,7 +266,17 @@ impl<'a> Source<'a>{
                 if !component.defined{return Ok(None);}
             }
         }
-        if exact_affine_enclosure(&k,&v,0.,b,c)?!=[0.,0.]{return Ok(None);}
+        let seated=if varying{
+            let Some((path,start))=affine_path else{return Ok(None);};
+            let [base,high]=projected(self.constant,point,face,b)?;
+            if !affine_coefficients||base!=high{return Ok(None);}
+            // The same independently sourced normal projection can
+            // vanish on the retained path while its separate q and t
+            // terms both vary. Its q partials above remain actual.
+            let gap=super::super::cartesian_face_slide::FixedNormalGap{base,norm:1.,terms};
+            gap.closes_on_affine_path(path,start,b,c)?
+        }else{exact_affine_enclosure(&k,&v,0.,b,c)?==[0.,0.]};
+        if !seated{return Ok(None);}
         Ok(Some(gradient))
     }
 

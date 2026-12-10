@@ -280,7 +280,16 @@ fn require_complete(frame:&Value)->Result<()>{
     if frame["converged"]!=true||frame["continuousVerification"]["state"]!="proved"
         ||frame["forceVerification"]["finiteContactProjection"]["state"]!="proved"
         ||!frame["segmentFrames"].is_null(){
-        return Err("E_EVIDENCE: an actual independently checked finite contact child did not converge; no stitched path published".into());
+        let proof=&frame["continuousVerification"];
+        let clock=&frame["integration"]["sourceClock"];
+        let finite=&frame["forceVerification"]["finiteContactProjection"];
+        let focal=&frame["integration"]["originalSweptFocalSelection"];
+        let manifold=&proof["continuousManifoldForceBalance"];
+        return Err(format!("E_EVIDENCE: an actual independently checked finite contact child did not converge; no stitched path published (clock {clock}, continuous {:.64}, geometry {:.64}, projection {:.64}, focal {:.64}, manifold {:.96}{})",
+            proof["state"].as_str().unwrap_or("missing"),proof["geometry"]["state"].as_str().unwrap_or("missing"),
+            finite["state"].as_str().unwrap_or("missing"),focal["state"].as_str().unwrap_or("not enrolled"),
+            manifold["reason"].as_str().unwrap_or("no rejection reason"),
+            super::super::continuous::failure_location(proof)).into());
     }
     Ok(())
 }

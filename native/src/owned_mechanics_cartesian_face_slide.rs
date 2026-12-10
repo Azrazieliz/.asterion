@@ -317,6 +317,20 @@ impl FixedNormalGap<'_>{
             Ok(Some([Range::interval(lo,hi),Range::interval(dl,dh)]))
         })
     }
+    /// Reopen the exact affine source law on the actual retained path.
+    /// Two zero endpoint values establish a zero linear gap; for Hermite
+    /// curves both exact endpoint rates must also vanish. This determines
+    /// the complete polynomial, not just its start and end samples.
+    pub fn closes_on_affine_path(&self,path:&super::continuous::Path<'_>,start:f64,b:&mut Budget,c:&AtomicBool)->Result<bool>{
+        use crate::native_geometry::exact_affine_enclosure;
+        let [end,high]=exact_affine_enclosure(&[1.,1.],&[start,path.dt],0.,b,c)?;
+        if end!=high{return Ok(false);}
+        let zero=|v:Range|v.defined&&v.low==0.&&v.high==0.;
+        let Some([first,first_rate])=self.affine_endpoint(path.previous,path.previous_velocity,start,b,c)?else{return Ok(false);};
+        let Some([last,last_rate])=self.affine_endpoint(path.current,path.current_velocity,end,b,c)?else{return Ok(false);};
+        Ok(zero(first)&&zero(last)&&(!path.cubic||zero(first_rate)&&zero(last_rate)))
+    }
+
     pub fn evaluate(&self,state:expression::State<'_>,rate_scale:f64,with_gradient:bool,
         program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(f64,Vec<(usize,f64)>)>{
         let result=b.with_live_scope(|b|{
@@ -943,7 +957,11 @@ mod future_sustained_friction{
         }
         let mut scalar=program.clone();
         scalar["forceSolve"]["jointFiniteNormalProjection"]=json!(false);
-        assert!(!matches!(super::super::execute(&scalar,&inputs,&mut b,&cancel),Ok(v) if v["converged"]==true));
+        // The rejected scalar receipt is only a negative probe and is
+        // dropped before staging. Retain the successful direct receipt,
+        // but revoke this temporary receipt's allocation, not its work.
+        assert!(b.with_live_scope(|b|Ok(!matches!(
+            super::super::execute(&scalar,&inputs,b,&cancel),Ok(v) if v["converged"]==true)))?);
         program["operation"]=json!("constrained-step-stage");
         let staged=super::super::execute(&program,&inputs,&mut b,&cancel)?;
         assert_eq!(staged["state"],"completed");
@@ -1574,6 +1592,19 @@ mod future_sustained_friction{
         wrong["continuous"]["forceBalance"]["automaticFiniteContactSubdivision"]["phaseImpacts"][0]["startClock"]=k(1,4);
         input["frontier"]=Value::Null;
         assert!(super::super::execute(&wrong,&input,&mut b,&c).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn original_affine_focal_gap_does_not_certify_bowed_interpolation_at_equal_endpoints()->Result<()>{
+        use super::super::continuous::Path;
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let coordinate=json!({"op":"coordinate","index":0});let time=json!({"op":"time"});
+        let gap=FixedNormalGap{base:0.5,norm:1.,terms:vec![(&coordinate,1.),(&time,-1.)]};
+        let exact=Path{previous:&[0.25],current:&[0.5],previous_velocity:&[1.],current_velocity:&[1.],dt:0.25,cubic:true};
+        assert!(gap.closes_on_affine_path(&exact,0.75,&mut b,&c)?);
+        let not_seated=Path{previous_velocity:&[0.],..exact};
+        assert!(!gap.closes_on_affine_path(&not_seated,0.75,&mut b,&c)?);
         Ok(())
     }
 

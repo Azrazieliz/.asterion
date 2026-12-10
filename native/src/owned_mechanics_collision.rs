@@ -1938,7 +1938,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                         let Some(cell)=model.enclose(&state,program,b,c)?else{return Ok(None);};
                         if !cell.fixed_face_orientation_positive(0,chart.axis,chart.sign,b,c)?||
                             !cell.fixed_face_orientation_positive(1,chart.axis,-chart.sign,b,c)?{return Ok(None);}
-                        let Some(gradient)=model.fixed_normal_focal(0,0,*chart,path.previous.len(),&state,program,b,c)?else{return Ok(None);};
+                        let Some(gradient)=model.fixed_normal_focal(0,0,*chart,path.previous.len(),&state,None,program,b,c)?else{return Ok(None);};
                         let [a,z]=cell.origin_relative_pair();
                         let Some(area)=contact_area::observe(a,z,chart.axis,"proved-prescribed-orthogonal-reference",b,c)?
                             else{return Ok(None);};
@@ -2285,7 +2285,8 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                                                 None=>cell.vertex_on_open_face_support(side,vertex,b,c)?};
                                             let (Some(margins),Some(row))=(margins,
                                                 cell.sliding_fixed_normal_barycentric(side,vertex,chart.axis,chart.sign,b,c)?)else{return Ok(None);};
-                                            let Some(gradient)=model.fixed_normal_focal(side,vertex,chart,coordinates,&state,program,b,c)?else{return Ok(None);};
+                                            let affine_path=(!chart.material_carrier()).then_some((path,time));
+                                            let Some(gradient)=model.fixed_normal_focal(side,vertex,chart,coordinates,&state,affine_path,program,b,c)?else{return Ok(None);};
                                             Ok(Some((margins,row,gradient)))
                                         };
                                         if let Some(scope)=chart.carrier_scope(){

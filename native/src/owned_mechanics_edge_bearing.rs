@@ -138,7 +138,7 @@ fn observe_cell(model:&correlated_narrow::Source<'_>,state:&interval::State<'_>,
     b.reserve(bytes(lanes.len(),std::mem::size_of::<Seat>())?)?;rows.try_reserve_exact(lanes.len())?;
     for &(_,v) in lanes{
         let Some(weights)=cell.sliding_fixed_normal_barycentric(side,v,chart.axis,chart.sign,b,c)?else{return Ok(None);};
-        let Some(gradient)=model.fixed_normal_focal(side,v,chart,coordinates,state,program,b,c)?else{return Ok(None);};
+        let Some(gradient)=model.fixed_normal_focal(side,v,chart,coordinates,state,None,program,b,c)?else{return Ok(None);};
         rows.push(Seat{weights,gradient});
     }
     let Some(minor)=independent_minor(&rows,b,c)?else{return Ok(None);};
