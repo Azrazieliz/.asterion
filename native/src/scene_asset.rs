@@ -17,6 +17,7 @@ use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::
 #[path="scene_volume_absorption.rs"]mod volume_absorption;
 #[path="scene_dielectric_slab.rs"]mod dielectric_slab;
 #[path="scene_dielectric_acquisition.rs"]pub(crate) mod dielectric_acquisition;
+#[path="scene_scattering_acquisition.rs"]pub(crate) mod scattering_acquisition;
 #[path="scene_volume_acquisition.rs"]pub(crate) mod volume_acquisition;
 #[path="scene_anisotropic_acquisition.rs"]pub(crate) mod anisotropic_acquisition;
 #[path="scene_measured_mirror.rs"]pub(crate) mod measured_mirror;
@@ -2109,6 +2110,26 @@ impl NativeAsset{
             }
             description["measuredNativeDielectricSlabPreview"]=measured["renderLighting"].clone();
         }
+        if let Some(measured)=value.pointer("/extras/asterionMeasuredScattering"){
+            let target=measured["component"].as_str().ok_or("E_BINDING: original scattering specimen identity")?;
+            let mut matching=parts.iter().zip(&instances).filter(|(p,_)|p["id"].as_str()==Some(target));
+            let (part,specimen)=matching.next().ok_or("E_BINDING: retained measured scattering specimen is absent")?;
+            let slot=usize::try_from(part["material"].as_u64().ok_or("E_BINDING: actual measured scattering material slot")?)?;
+            let lighting=&measured["renderLighting"];
+            let shadow=directional_shadow::Policy::read(&lighting["directionalShadow"])?;
+            if measured["schema"]!=scattering_acquisition::PROOF||measured["heldoutUsedForFitting"]!=false||
+                measured["actualCameraTransportVerified"]!=true||matching.next().is_some()||
+                ["measuredNativeMirrorPreview","measuredNativeConductorPreview","measuredNativeVolumePreview","measuredNativeDielectricSlabPreview"]
+                    .iter().any(|key|description.get(*key).is_some())||
+                materials.get(slot).is_none_or(|m|!matches!(m.volume_absorption,Some(volume_absorption::Law::Participating{..})))||
+                value["materials"][slot]["nativeVolumeAbsorption"]!=measured["nativeMaterialLaw"]||
+                specimen.geometry.triangles.iter().enumerate().any(|(face,_)|specimen.face_material(face)!=slot)||
+                shadow.value()["volumeAbsorption"]["singleScatteringSamplesPerChord"].as_u64().is_none(){
+                return Err("E_BINDING: actual measured participating medium must retain its exact original shell, material and calibrated native preview".into());
+            }
+            NativeLighting::from_value(lighting)?;
+            description["measuredNativeScatteringPreview"]=lighting.clone();
+        }
         let rig_bytes=usize::try_from(description["animation"]["decodedBytes"].as_u64().unwrap_or(0))?;
         let mut asset=Arc::new(Asset{description,instances,materials,images:textures.images,bounds,bindings:json!(bindings),rig});
         let retained_expression=if let Some((original,_))=expression_surface::retained_parts(value)?{
@@ -2228,6 +2249,7 @@ impl NativeAsset{
         let use_measured_volume=!view.legacy&&view.directional_shadow.is_none()&&measured_volume.is_object();
         let measured_conductor=self.asset.description.get("measuredNativeConductorPreview")
             .or_else(||self.asset.description.get("measuredNativeMirrorPreview"))
+            .or_else(||self.asset.description.get("measuredNativeScatteringPreview"))
             .unwrap_or(&self.asset.description["measuredNativeDielectricSlabPreview"]);
         let use_measured_conductor=!view.legacy&&view.directional_shadow.is_none()&&measured_conductor.is_object();
         let camera_source=&self.asset.description["portableProductionCamera"];

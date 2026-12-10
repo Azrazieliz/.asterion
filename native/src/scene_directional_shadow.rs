@@ -525,6 +525,24 @@ impl Shadow{
         self.meter.release(self.meter.live_bytes.saturating_sub(baseline));
         result
     }
+    /// Absolute radiometer probe through the actual selected medium, not
+    /// through a foreground solid or behind a material that is not in the
+    /// isolated calibration law. Light-leg occluders remain operational.
+    pub(super) fn probe_scattering(&mut self,asset:&Asset,lighting:&NativeLighting,origin:[f64;3],direction:[f64;3],maximum:f64,
+        work:&mut u64,limit:u64,c:&AtomicBool)->Result<[f64;3]>{
+        let clear=self.camera_work(work,limit,|shadow|{
+            shadow.meter.charge(96,c)?;
+            shadow.rays=shadow.rays.checked_add(1).filter(|v|*v<=shadow.policy.maximum_rays)
+                .ok_or("E_RESOURCE_EXHAUSTED: signed actual light and calibration ray count")?;
+            Ok(shadow.tree.closest_filtered(Ray{origin,direction},Interval::open(0.,maximum),&[],
+                shadow.surface_eligible.as_deref(),&mut shadow.meter,c)?.is_none())
+        })?;
+        if !clear{return Err("E_EVIDENCE: independently observed scatter ray contains an unmodelled foreground interface".into());}
+        let before=self.scatter_nodes;
+        let (_,radiance)=self.camera_participating(asset,lighting,origin,direction,maximum,work,limit,c)?;
+        if self.scatter_nodes==before{return Err("E_EVIDENCE: independently observed scatter ray misses the actual selected closed medium".into());}
+        Ok(radiance)
+    }
     pub(super) fn participating_background(&mut self,asset:&Asset,lighting:&NativeLighting,origin:[f64;3],direction:[f64;3],maximum:f64,
         work:&mut u64,limit:u64,c:&AtomicBool)->Result<(V3,[f64;3])>{
         let result=self.camera_participating(asset,lighting,origin,direction,maximum,work,limit,c)?;

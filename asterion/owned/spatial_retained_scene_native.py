@@ -53,7 +53,8 @@ def source_functions(*, allow_native_optical=False):
     catalogue_states=["editable-metric-scene"]
     if allow_native_optical:
         catalogue_states.extend(["native-inspectable-metric-scene","native-inspectable-affine-optical-scene",
-            "native-inspectable-ideal-mirror","native-inspectable-uv-conductor","native-inspectable-dielectric-slab"])
+            "native-inspectable-ideal-mirror","native-inspectable-uv-conductor","native-inspectable-dielectric-slab",
+            "native-inspectable-participating-medium"])
     eq_filter=lambda path,value:{"op":"eq","left":{"path":path},"right":{"literal":value}}
     catalogue_filter={"op":"and","terms":[eq_filter("/type","owned:E03-editable-scene-reference"),
         {"op":"or","terms":[eq_filter("/payload/representation",state) for state in catalogue_states]}]}
@@ -196,6 +197,29 @@ def source_functions(*, allow_native_optical=False):
             C(True),"actual separately replayed native dielectric, original camera rays and immutable receiving scope")),
     ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-dielectric-slab-scope/v1",
         "value":R(save=closure,slab=slab)}))
+    scatter=V("scatteringProof")
+    scattering_reopened=Q("eq",G(closure,"/schema",C(None)),C("asterion.e03-native-saved-participating-medium/1"))
+    scattering_verification=L([
+        ("scatteringProof",field("/payload/measuredNativeScattering")),
+        ("qualified",Require(Both(
+            Q("eq",G(closure,"/state"),C("reopened-native-structure-and-original-radiance")),
+            Q("eq",G(closure,"/mechanism"),C("isolated-reopened-native-single-scatter-radiometry")),
+            Q("ge",G(closure,"/fitOriginalsReopened"),C(2)),
+            Q("gt",G(closure,"/heldoutOriginalsReopened"),C(0)),
+            Q("eq",G(closure,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",G(closure,"/conventionalExportAvailable"),C(False)),
+            Q("eq",G(closure,"/sealedReplayDigest"),G(scatter,"/sealedReplayDigest")),
+            Q("eq",G(closure,"/worldSurfaceSha256"),G(scatter,"/worldSurfaceSha256")),
+            Q("eq",G(closure,"/sceneOpticalGeometrySha256"),G(scatter,"/sceneOpticalGeometrySha256")),
+            Q("eq",G(scatter,"/schema"),C("asterion.observed-native-homogeneous-single-scattering/1")),
+            Q("eq",G(scatter,"/actualCameraTransportVerified"),C(True)),
+            Q("eq",G(scatter,"/heldoutUsedForFitting"),C(False)),
+            Q("eq",field("/payload/asset/extras/asterionMeasuredScattering"),scatter),
+            Q("eq",field("/payload/conventionalExport/state"),C("unavailable")),
+            Q("eq",field("/payload/conventionalExport/reason"),C("not-claimed-for-native-participating-medium-source-radiance"))),
+            C(True),"actual separately replayed camera scattering, original radiometry and immutable receiving scope")),
+    ],R(nativeOpticalSource=C(True),scope={"op":"digest","domain":"E03-to-E04-native-measured-scattering-scope/v1",
+        "value":R(save=closure,scatter=scatter)}))
     native_verification=L([
         ("saveProof",Call("retained-scene.optional-field",handle,selected,C("/payload/nativeSaveVerification"))),
     ],T(independently_reopened,L([
@@ -215,7 +239,8 @@ def source_functions(*, allow_native_optical=False):
         "value":R(save=closure,absorption=absorption)})),
         T(affine_reopened,affine_verification,T(mirror_reopened,mirror_verification,
             T(conductor_reopened,conductor_verification,T(slab_reopened,slab_verification,
-             Require(C(False),C(None),"exact native-only optical/save verification is missing")))))))
+             T(scattering_reopened,scattering_verification,
+                 Require(C(False),C(None),"exact native-only optical/save verification is missing"))))))))
     verified=L([
         ("conventionalState",Call("retained-scene.optional-field",handle,selected,C("/payload/exportVerification/state"))),
     ],T(Q("eq",V("conventionalState"),C("verified-structure")),

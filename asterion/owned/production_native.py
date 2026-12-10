@@ -794,7 +794,7 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-editable-depth-task":
         from .geometry_depth_task_native import measured_depth_task_program
         return measured_depth_task_program(namespace,plan,operations)
-    if plan.get("kind") in ("native-measured-volume-absorption", "native-measured-thin-sheet", "native-measured-uv-conductor", "native-measured-affine-absorption", "native-measured-ideal-mirror", "native-measured-dielectric-slab"):
+    if plan.get("kind") in ("native-measured-volume-absorption", "native-measured-thin-sheet", "native-measured-uv-conductor", "native-measured-affine-absorption", "native-measured-ideal-mirror", "native-measured-dielectric-slab", "native-measured-participating-medium"):
         from .geometry_absorption_native import measured_absorption_program
         return measured_absorption_program(namespace,plan)
     if plan.get("kind") == "native-editable-axis-assembly":

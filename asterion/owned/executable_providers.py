@@ -1987,6 +1987,26 @@ class ExecutableNativeConstructor:
                         "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
                         "nativeRoles":["dielectricSlabOriginals"]}],"parameterControls":[],"inputDefaults":dielectric_defaults,
                     "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
+                scattering_operation="produce/measured-participating-medium/"+label
+                scattering_defaults={absorption_scene:None,absorption_object:None,"nativeInputs":{"scatteringOriginals":[]}}
+                scattering_contract=contract(scattering_operation,["revision","seed",*scattering_defaults],
+                    ["artifacts","objects","outputs","construction","state"],nullable=(absorption_scene,absorption_object))
+                scattering_contract["inputs"][absorption_scene]["semantic_id"]=absorption_role
+                plans.append({**base,"operation":scattering_operation,"kind":"native-measured-participating-medium",
+                    "output_title":"Measured scattering material","entries":{},"mode":"deterministic",
+                    "input_defaults":scattering_defaults,"contract":scattering_contract,
+                    "maximum_absorption_originals":min(64,max(3,solid["maximumSources"])),
+                    "max_input_bytes":profile["maximum_source_bytes"]})
+                assembly.object("production/measured-participating-medium/"+label,"owned:production-interface",{
+                    "title":"Measured scattering material",
+                    "description":"Recover actual camera in-scatter through the selected closed material using independent calibrated originals.",
+                    "actions":{"produce":{"operation":scattering_operation,"mode":"deterministic"}},
+                    "actionLabels":{"produce":"Recover measured scattering"},
+                    "cooperationSlots":[{**absorption_slot(),"required":True}],"inputSlots":[{"id":"scatteringOriginals",
+                        "label":"Original scattering radiometry","multiple":True,"required":True,
+                        "acceptedMimeTypes":["application/json"],"extensions":[".json"],"maxBytes":profile["maximum_source_bytes"],
+                        "nativeRoles":["scatteringOriginals"]}],"parameterControls":[],"inputDefaults":scattering_defaults,
+                    "hideInstruction":True,"nativeStateRetained":True},role="executable.production")
                 from .geometry_axis_assembly_native import enrolled_axis_assemblies
                 axis_assembly="produce/axis-assembly/"+label
                 axis_defaults={**base,"kind":"native-editable-axis-assembly",
