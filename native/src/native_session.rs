@@ -1621,10 +1621,10 @@ impl NativeRouter {
         let record=snapshot.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: offered native mechanism")?;
         let reference=source.reference(export.contract)?;b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;
         let actual=source.get_bounded(reference.digest,b.limits.memory_bytes/8,b.cancellation())?;
-        if actual.kind!=ChunkKind::NATIVE||decode_projection(&actual.bytes,b.limits.memory_bytes/4)?!=record["payload"]["contract"]{
+        let mut offer:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
+        if actual.kind!=ChunkKind::NATIVE||!offer.matches_signed_representation(&record["payload"]["contract"],&decode_projection(&actual.bytes,b.limits.memory_bytes/4)?)?{
             return Err("E_INTEGRITY: bound export contract differs from its owned mechanism".into());
         }
-        let mut offer:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
         if offer.owner_revision=="self"{offer.owner_revision=source.revision().to_string();}
         let required:operative::contracts::Contract=serde_json::from_value(declaration["requirement"].clone())?;
         let witness:operative::contracts::BindingWitness=serde_json::from_value(declaration["witness"].clone())?;
