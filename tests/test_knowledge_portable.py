@@ -131,7 +131,8 @@ class PortableKnowledgeTests(unittest.TestCase):
         with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs})["result"]
 
-    def write_fixture(self, data=None, *, assembly=None, construction_budget=None, use_default_budget=False):
+    def write_fixture(self, data=None, *, assembly=None, construction_budget=None, use_default_budget=False,
+                      export_contract=None):
         assembly = assembly or self.assembly
         # An empty synthetic machine-facing carrier, not acquired competence.
         fixture_data = {"taxonomy": {"families": {}, "terms": {}, "candidates": {}}, **(data or {})}
@@ -140,6 +141,8 @@ class PortableKnowledgeTests(unittest.TestCase):
         exports = {**native["exports"], "asterion.profile": {"object": self.profile_id,
             "contract": ordinary_contract("regression", "profile", [], ["native"]), "policy": {},
             "closureRoots": [{"table": "objects", "id": self.profile_id}]}}
+        if export_contract is not None:
+            exports["regression"] = {**exports["regression"], "contract": deepcopy(export_contract)}
         path = self.root / ("mathematical-regression-" + str(uuid.uuid4()) + ".asterion")
         trust = {self.namespace: [self._public]}
         request = {"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
@@ -164,6 +167,21 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertTrue(path.is_file())
         with self.library.open(path, trustedKeys=trust, budget=native_fixture_budget()) as session:
             self.assertTrue(session.request({"method": "capabilities"})["revision"])
+
+    def test_signed_constructor_preserves_exact_owned_contract_and_rejects_divergence(self):
+        contract = ordinary_contract("regression", "identity", ["value"], ["value"])
+        self.assembly.program("regression", Program(R(value=I("/value"))), contract)
+        path, trust = self.write_fixture()
+        with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
+            result = session.request({"method": "nativeInvoke", "operation": "regression",
+                                      "inputs": {"value": 7}})["result"]
+            self.assertEqual(result, {"value": 7})
+        before = set(self.root.glob("*.asterion"))
+        forged = deepcopy(contract)
+        forged["inputs"]["value"]["statuses"] = ["known"]
+        with self.assertRaisesRegex(Exception, "E_INTEGRITY: export contract differs"):
+            self.write_fixture(export_contract=forged)
+        self.assertEqual(set(self.root.glob("*.asterion")), before)
 
     def test_exact_container_is_read_by_three_independent_implementations(self):
         from asterion.owned.package_observation import ReaderGrant, observe_three_readers

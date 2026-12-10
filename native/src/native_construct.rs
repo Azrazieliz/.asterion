@@ -388,9 +388,17 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                         .and_then(|mechanism|mechanism.get("contract")).ok_or("E_INCOMPLETE: owned export contract")?;
                     let extent=crate::native_program::value_bytes(contract,memory/8,0)?;
                     writer.budget.borrow_mut().charge(extent.div_ceil(16)+1,0)?;
-                    let _:operative::contracts::Contract=serde_json::from_value(contract.clone())?;
+                    let typed:operative::contracts::Contract=serde_json::from_value(contract.clone())?;
                     let encoded=cbor::encode(&native_value(contract)?,Default::default())?;
-                    owned_contract=Some(Digest::chunk(ChunkKind::NATIVE,&encoded));
+                    let raw_digest=Digest::chunk(ChunkKind::NATIVE,&encoded);
+                    // Match invocation's precisely defined compatibility rule:
+                    // an old constructor can retain the exact typed projection,
+                    // but no other change to the original authority is admitted.
+                    let normalized=serde_json::to_value(&typed)?;
+                    let normalized_extent=crate::native_program::value_bytes(&normalized,memory/8,0)?;
+                    writer.budget.borrow_mut().charge(normalized_extent.div_ceil(16)+1,0)?;
+                    let normalized_bytes=cbor::encode(&native_value(&normalized)?,Default::default())?;
+                    owned_contract=Some((raw_digest,Digest::chunk(ChunkKind::NATIVE,&normalized_bytes)));
                 }
                 edges.insert(hash,ChunkRef::from_chunk(&chunk));semantic_references(&value,&mut pending);
             }
@@ -410,7 +418,7 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                 let _:operative::contracts::Contract=serde_json::from_value(authored.clone())?;
                 writer.put(ChunkKind::NATIVE,&cbor::encode(&native_value(authored)?,Default::default())?)?
             };
-            if owned_contract.is_some_and(|expected|expected!=contract){
+            if owned_contract.is_some_and(|(raw,normalized)|raw!=contract&&normalized!=contract){
                 return Err("E_INTEGRITY: export contract differs from its owned mechanism before signing".into());
             }
             if writer.get(contract)?.kind!=ChunkKind::NATIVE{

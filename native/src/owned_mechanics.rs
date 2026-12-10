@@ -140,7 +140,15 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
             Ok(result)
         }else if optional(inputs,"discoverContactImpact").is_some(){
             affine_impact::stage(program,inputs,budget,cancel)
-        }else{integration::stage(program,inputs,budget,cancel)},
+        }else{
+            let mut result=integration::stage(program,inputs,budget,cancel)?;
+            // Ordinary and resumed no-event steps expose the same result
+            // schema. Only a genuinely split path carries segment frames.
+            if result["state"]=="completed"{
+                result["solution"]["segmentFrames"]=Value::Null;
+            }
+            Ok(result)
+        },
         Some("observe-original-finite-contact-bracket")=>affine_impact::observe_finite_bracket(program,inputs,budget,cancel),
         Some("observe-original-algebraic-coulomb-branches")=>affine_impact::observe_algebraic_coulomb_branches(program,inputs,budget,cancel),
         Some("periodic-cycle")=>cycle::solve(program,inputs,budget,cancel),
