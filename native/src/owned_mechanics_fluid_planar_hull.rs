@@ -109,11 +109,28 @@ impl<'a> Hull<'a>{
             return Ok(None);
         }
         if input["periodic"]!=false||vertical>=3||channel["grid"].is_null()||channel["energyVerification"].is_null()||
-            channel["momentumVerification"].is_null()||!channel["grid"]["stationaryBaffles"].is_null()||
+            channel["momentumVerification"].is_null()||
             !channel["immersedFleet"].is_null()||!channel["immersedParticle"].is_null()||!channel["movingBottomCoupling"].is_null(){
             return Err("E_SCOPE: planar immersed solid needs one independent original shared unbaffled liquid domain".into());
         }
         let spec=Spec::read(raw,program,b,c)?;
+        // This admits only candidates for the later original-geometry
+        // exact wet-strip disjointness and shared-flux verification.
+        let baffles=&channel["grid"]["stationaryBaffles"];
+        if !baffles.is_null(){
+            if !spec.rigid.is_some_and(|p|p.free_surface_error().is_some())||
+                program["fluid"]["allowOriginalStationaryLateralBypass"]!=true{
+                return Err("E_SCOPE: original stationary lateral baffles require signed six-axis free-surface hull authority".into());
+            }
+            let rows=array(baffles)?;
+            if rows.is_empty(){return Err("E_BINDING: original stationary lateral baffles cannot be empty".into());}
+            for row in rows{
+                b.charge(32,c)?;
+                if row["allowLateralBypass"]!=true||(!row["allowOvertopping"].is_null()&&row["allowOvertopping"]!=false){
+                    return Err("E_SCOPE: mixed hull transport admits only original stationary non-overtopping lateral baffles".into());
+                }
+            }
+        }
         let policy=&program["fluid"]["immersedParticlePolicy"];
         let name=raw["component"].as_str().filter(|s|!s.is_empty()).ok_or("E_BINDING: actual planar hull surface identity")?;
         let liquid=channel["component"].as_str().ok_or("E_BINDING: actual planar hull liquid surface identity")?;

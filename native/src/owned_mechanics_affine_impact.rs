@@ -1694,12 +1694,16 @@ fn solve_mode(program:&Value,inputs:&Value,staged_mode:bool,b:&mut Budget,c:&Ato
             if configuration_drift{
                 // No normal/tangent projection or hidden change of
                 // derivative can be included in the certified free flight.
+                // Discovery uses the whole roster; the child projects only
+                // installed original features in this particular flight.
+                let actual_constraints=interval["constraints"].as_array()
+                    .ok_or("E_SHAPE: configuration drift selected constraint roster")?.len();
                 if !zero_vector(&result["constraintVelocityChange"],n,b,c)?||
-                    !zero_vector(&result["state"]["multipliers"],constraints.len(),b,c)?{
+                    !zero_vector(&result["state"]["multipliers"],actual_constraints,b,c)?{
                     return Err("E_EVIDENCE: configuration drift cannot carry a projection load".into());
                 }
                 let tangents=result["state"]["frictionMultipliers"].as_array()
-                    .filter(|v|v.len()==constraints.len()).ok_or("E_SHAPE: configuration drift tangent roster")?;
+                    .filter(|v|v.len()==actual_constraints).ok_or("E_SHAPE: configuration drift tangent roster")?;
                 for row in tangents{if !zero_vector(row,2,b,c)?{
                     return Err("E_EVIDENCE: configuration drift cannot carry a tangent load".into());
                 }}

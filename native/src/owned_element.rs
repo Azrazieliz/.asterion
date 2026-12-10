@@ -419,9 +419,13 @@ fn measured_element_source_authority(native:&Value,vertices:usize,faces:&[Value]
         }
         if sum!=n{return Err("E_BINDING: measured source vertex coefficients do not match their retained denominator".into());}
     }
+    // Recover each parent basis once from its actual stencils. Multiple
+    // sibling refinements must agree on that same ordered original roster.
+    let mut parent_orders=BTreeMap::<u64,[u64;3]>::new();
     for ((row,face),triangle) in authority.iter().zip(source_faces).zip(faces){
         b.charge(64,c)?;
-        if face.as_u64().is_none()||row["face"]!=*face{
+        let parent=face.as_u64().ok_or("E_BINDING: exact measured source face index")?;
+        if row["face"]!=*face{
             return Err("E_BINDING: measured element face authority differs from its original face index".into());
         }
         let fields=row.as_object().map_or(0,|v|v.len());
@@ -429,9 +433,17 @@ fn measured_element_source_authority(native:&Value,vertices:usize,faces:&[Value]
             Some("whole-face")=>fields==3&&row["region"].as_u64().is_some(),
             Some("measured-child")=>fields==4&&row["subcell"].as_u64().is_some()&&row["mixedRegionIndex"].as_u64().is_some(),
             Some("exact-whole-face-refinement")=>{
-                fields==5&&row["region"].as_u64().is_some()&&
-                    row["sourceBarycentricDenominator"].as_u64()==Some(n)&&
-                    measured_refinement_matches(row,triangle,weights,n,b,c)?
+                if fields!=5||row["region"].as_u64().is_none()||
+                    row["sourceBarycentricDenominator"].as_u64()!=Some(n){false}
+                else if let Some(order)=measured_refinement_parent_order(row,triangle,weights,n,b,c)?{
+                    if let Some(prior)=parent_orders.get(&parent){
+                        if *prior!=order{return Err("E_BINDING: measured sibling refinements disagree on ordered original parent vertices".into());}
+                    }else{
+                        b.reserve(128)?;
+                        parent_orders.insert(parent,order);
+                    }
+                    true
+                }else{false}
             }
             _=>false,
         };
@@ -443,22 +455,23 @@ fn measured_element_source_authority(native:&Value,vertices:usize,faces:&[Value]
 // The detached element can recover the parent basis from actual transported
 // stencils, but has no external source-face winding table. Require one common
 // ordered basis reproducing every corner and positive area in that basis.
-fn measured_refinement_matches(row:&Value,triangle:&Value,weights:&[Value],n:u64,
-    b:&mut Budget,c:&AtomicBool)->Result<bool>{
+// This does not claim a new external winding authority for a single child.
+fn measured_refinement_parent_order(row:&Value,triangle:&Value,weights:&[Value],n:u64,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<[u64;3]>>{
     let corners=rows(&row["sourceBarycentricNumerators"])?;
-    if corners.len()!=3{return Ok(false);}
+    if corners.len()!=3{return Ok(None);}
     let mut declared=[[0u64;3];3];
     for (out,corner) in declared.iter_mut().zip(corners){
         b.charge(16,c)?;
         let corner=rows(corner)?;
-        if corner.len()!=3{return Ok(false);}
+        if corner.len()!=3{return Ok(None);}
         for (out,value) in out.iter_mut().zip(corner){
             *out=value.as_u64().filter(|v|*v<=n).ok_or("E_BINDING: exact measured source numerator")?;
         }
-        if out.iter().sum::<u64>()!=n{return Ok(false);}
+        if out.iter().sum::<u64>()!=n{return Ok(None);}
     }
     let [[ax,ay],[bx,by],[cx,cy]]=declared.map(|v|[i128::from(v[1]),i128::from(v[2])]);
-    if (bx-ax)*(cy-ay)-(by-ay)*(cx-ax)<=0{return Ok(false);}
+    if (bx-ax)*(cy-ay)-(by-ay)*(cx-ax)<=0{return Ok(None);}
     let mut support=[None;3];
     let mut actual=[[0u64;3];3];
     for (out,vertex) in actual.iter_mut().zip(rows(triangle)?){
@@ -468,16 +481,17 @@ fn measured_refinement_matches(row:&Value,triangle:&Value,weights:&[Value],n:u64
             let id=Some(tuple[0].as_u64().ok_or("E_BINDING: actual measured source vertex identity")?);
             let slot=if let Some(slot)=support.iter().position(|v|*v==id){slot}
                 else if let Some(slot)=support.iter().position(Option::is_none){support[slot]=id;slot}
-                else{return Ok(false);};
+                else{return Ok(None);};
             out[slot]=tuple[1].as_u64().ok_or("E_BINDING: actual measured source numerator")?;
         }
     }
-    if support.contains(&None){return Ok(false);}
+    let [Some(a),Some(z),Some(u)]=support else{return Ok(None);};
+    let support=[a,z,u];
     for order in [[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]]{
         b.charge(12,c)?;
-        if actual.map(|stencil|order.map(|i|stencil[i]))==declared{return Ok(true);}
+        if actual.map(|stencil|order.map(|i|stencil[i]))==declared{return Ok(Some(order.map(|i|support[i])));}
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{let vertices=rows(&native["vertices"])?;let faces=rows(native.get("faces").or_else(||native.get("triangles")).ok_or("E_TYPE: actual independent faces")?)?;
@@ -798,6 +812,28 @@ mod independent_skin_extraction_tests{
         assert_eq!(named["material"],0);
         assert_eq!(named["faceMaterials"],json!([0,0]));
         assert_eq!(named["materials"],answer["materials"]);
+    }
+
+    #[test]
+    fn measured_sibling_refinements_keep_one_ordered_original_parent(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<22);
+        let owner=json!("garment");
+        let mut asset=json!({"vertices":[[0,0,0],[2,0,0],[1,1,0],[0,2,0]],
+            "triangles":[[0,1,2],[0,2,3]],"faceOwnership":[[owner],[owner]],
+            "sourceFaces":[7,7],"sourceVertexAuthorityDenominator":2,
+            "sourceVertexWeights":[[[12,2]],[[16,2]],[[16,1],[19,1]],[[19,2]]],
+            "sourceFaceAuthority":[
+                {"kind":"exact-whole-face-refinement","face":7,"region":3,
+                 "sourceBarycentricDenominator":2,"sourceBarycentricNumerators":[[2,0,0],[0,2,0],[0,1,1]]},
+                {"kind":"exact-whole-face-refinement","face":7,"region":3,
+                 "sourceBarycentricDenominator":2,"sourceBarycentricNumerators":[[2,0,0],[0,1,1],[0,0,2]]}]});
+        let retained=isolate(&asset,&owner,&mut b,&c).unwrap();
+        assert_eq!(retained["sourceFaceAuthority"],asset["sourceFaceAuthority"]);
+        // A cyclic relabel keeps area and each stencil valid by itself.
+        // On this same original parent it disagrees with the sibling.
+        asset["sourceFaceAuthority"][1]["sourceBarycentricNumerators"]=json!([[0,2,0],[1,0,1],[2,0,0]]);
+        let error=isolate(&asset,&owner,&mut b,&c).unwrap_err().to_string();
+        assert!(error.contains("sibling refinements disagree"),"{error}");
     }
 
     #[test]

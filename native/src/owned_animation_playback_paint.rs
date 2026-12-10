@@ -199,6 +199,13 @@ impl<'a> PlaybackPaint<'a>{
                     return Err("E_BINDING: cohort requires the resolved original paint track".into());
                 }
                 let [early,late]=&pair.probes;
+                // A scoped vector cohort must bind the same observed
+                // source fill in both phases. Single legacy pairs and
+                // non-targeted temporal raster cohorts keep their contract.
+                if (early.without_target.is_some()||late.without_target.is_some())
+                    &&(early.rest_projection.is_none()||late.rest_projection.is_none()){
+                    return Err("E_EVIDENCE: vector playback cohort requires both measured rest-fill projections".into());
+                }
                 let identity=(pair.source,pair.original_track,
                     (early.frame,early.original_pixel.ok_or("E_EVIDENCE: cohort requires the earlier physical original pixel")?),
                     (late.frame,late.original_pixel.ok_or("E_EVIDENCE: cohort requires the later physical original pixel")?));
@@ -313,6 +320,19 @@ mod future_playback_paint{
         vector.visit(7,&late,&mut b)?;
         let proof=vector.finish("future selected-cause playback", &mut b)?;
         assert_eq!(proof["actualPaintProbes"][1]["withoutTargetPigmentRgba"],json!(red));
+        let mut cohort=json!({"schema":"asterion.native-playback-temporal-paint-cohort/1","witnesses":[targeted.clone()]});
+        assert!(matches!(PlaybackPaint::read(&cohort,(2,1),10,&mut b),
+            Err(error) if error.to_string().contains("both measured rest-fill projections")));
+        for (phase,x) in [("earlier",0),("later",1)]{
+            cohort["witnesses"][0][phase]["restFillProjection"]=json!({
+                "schema":"asterion.native-vector-rest-fill-projection/1","restPixel":[0,0],"targetPixel":[x,0],
+                "sourceFill":{"layer":"retained","collection":"regions","index":0},"restFillFullyObserved":true,
+                "observedSourceFillWeightByte":255,"projectedCenterPx":[x as f64+0.5,0.5],
+                "restFillSupport":{"visibleOriginalWeightByte":255}});
+        }
+        assert!(PlaybackPaint::read(&cohort,(2,1),10,&mut b).is_ok());
+        cohort["witnesses"][0]["later"].as_object_mut().unwrap().remove("restFillProjection");
+        assert!(PlaybackPaint::read(&cohort,(2,1),10,&mut b).is_err());
         targeted["later"]["withoutTargetPigmentRgba"]=json!(green);
         assert!(PlaybackPaint::read(&targeted,(2,1),10,&mut b).is_err());
         Ok(())

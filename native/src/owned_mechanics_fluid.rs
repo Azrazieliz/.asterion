@@ -1992,6 +1992,14 @@ mod future_liquid_source_fixtures{
         combined["channel"]["initialState"][0][2]=json!(0.125);
         let mut combined_program=float6.clone();
         combined_program["fluid"]["allowOriginalStationaryLateralBypass"]=json!(true);
+        let mut unsigned=combined_program.clone();
+        unsigned["fluid"]["allowOriginalStationaryLateralBypass"]=json!(false);
+        assert!(animate(&unsigned,&combined,&mut budget(),&c).unwrap_err().to_string()
+            .contains("signed six-axis free-surface hull authority"));
+        let mut impermeable=combined.clone();
+        impermeable["channel"]["grid"]["stationaryBaffles"][0].as_object_mut().unwrap().remove("allowLateralBypass");
+        assert!(animate(&combined_program,&impermeable,&mut budget(),&c).unwrap_err().to_string()
+            .contains("only original stationary non-overtopping lateral baffles"));
         let both=animate(&combined_program,&combined,&mut budget(),&c).unwrap();
         let con=&both["conservation"];
         let topology=&con["hydraulicTopology"];

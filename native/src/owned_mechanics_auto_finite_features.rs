@@ -856,7 +856,7 @@ mod future_owned_workflow {
                 [c(offset+0.765625),c(0.5),e("add",vec![q.clone(),c(1.+shift)])],
                 [c(offset+0.515625),c(0.75),e("add",vec![q.clone(),c(1.+shift)])]];
             let face=[[c(face_origin),c(0.),c(0.)],
-                [e("add",vec![c(face_origin+2.),e("mul",vec![c(0.125),time.clone()])]),c(0.),c(0.)],
+                [e("add",vec![c(face_origin+2.),e("mul",vec![c(rate),time.clone()])]),c(0.),c(0.)],
                 [c(face_origin),c(2.),c(0.)]];
             let body=format!("body-{pair}");let support=format!("support-{pair}");
             physics.insert(body.clone(),json!({"domain":"surface"}));
@@ -1290,6 +1290,8 @@ fn edge_feature<'a>(request:&'a Value,source:&Value,geometry:&Value,material:Cor
     let old_binding=&source["friction"]["geometryBinding"];
     let [i,j]=starts;
     let prefix=clock[1];
+    // The scan admits temporary workspace. resolve_features retains
+    // and charges the chosen witness, not discarded edge candidates.
     b.with_live_scope(|b|->Result<Option<Feature<'a>>>{
         b.reserve(98304)?;
         let equation=edge_impact_binding::crossing_polynomial_source(material,[i,j],b,c)?;

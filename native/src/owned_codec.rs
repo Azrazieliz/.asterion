@@ -724,6 +724,17 @@ fn bind_inline_component_materials(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Res
     };
     let original_count=catalog.len();
     let belongs_to_original=|value:&Value|value.as_u64().and_then(|i|usize::try_from(i).ok()).is_some_and(|i|i<original_count);
+    // The animation verifier sees the bound conventional view later; its
+    // original numeric selectors must not acquire newly allocated slots.
+    let material_timeline=&mesh["timeline"]["materialChannels"];
+    if !material_timeline.is_null(){
+        for track in material_timeline["channels"].as_array().ok_or("E_TYPE: actual material animation channels")?{
+            b.charge(4,c)?;
+            if !belongs_to_original(&track["material"]){
+                return Err("E_SCOPE: native material animation index belongs to the original catalog".into());
+            }
+        }
+    }
     for part in components{
         b.charge(8,c)?;
         let material=&part["material"];
@@ -2233,6 +2244,13 @@ mod wp04_glb_source_tests {
         forged["components"][1]["material"]=json!(0);
         forged["components"][1]["faceMaterials"]=json!([1]);
         assert!(encode(&program,&json!({"scene":forged}),&mut b,&c).is_err());
+        forged["components"][1].as_object_mut().unwrap().remove("faceMaterials");
+        forged["timeline"]["materialChannels"]=json!({"schema":"asterion.native-material-timeline/1",
+            "times":[a,z],"channels":[{"component":"panel","material":1,
+                "property":"base-color-linear-rgb","interpolation":"linear",
+                "values":[[1.,0.,0.],[0.,0.,1.]]}]});
+        let error=encode(&program,&json!({"scene":forged}),&mut b,&c).unwrap_err();
+        assert!(error.to_string().contains("native material animation index belongs to the original catalog"));
     }
 
     #[test]
