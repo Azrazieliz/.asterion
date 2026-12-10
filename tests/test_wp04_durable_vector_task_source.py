@@ -25,6 +25,13 @@ def test_frame_journal_retains_source_lease_and_exact_independently_sampled_term
     assert any(row.get("code")=="live original vector authority before resuming" for row in checks)
     single=list(_walk(functions["vector.task.append"]["body"]))
     assert any(row.get("path")=="/observation/rawDigest" for row in single)
+    assert any(row.get("path")=="/revisionRetainedOtherLayerLaws" for row in single)
+    assert any(row.get("path")=="/protectedPixelSamplesExactlyRechecked" for row in single)
+    initialize=list(_walk(functions["vector.task.initialize"]["body"]))
+    assert any(row.get("path")=="/previousVectorAnimation" for row in initialize)
+    assert any(row.get("path")=="/rendererObservation/terminalRasterDigest" for row in initialize)
+    assert any(row.get("code")=="durable selective vector correction retains the exact original drawing, Motion laws and frame clock"
+               for row in initialize)
     assert any(row.get("path")=="/continuousAppearance" for row in single)
     assert any(row.get("path")=="/uniformDisplacementIncluded" for row in single)
     assert any(row.get("path")=="/exactAnalyticSampleDerivativeBinding" for row in single)
@@ -138,6 +145,26 @@ def test_future_native_vector_journal_reopens_every_phase_and_retains_same_actua
         assert len(hashes)==n and len(set(hashes))>1
         assert hashes==[row["rawDigest"] for row in previous]
         assert sum((Fraction(*r["duration"]) for r in clock["frames"]),Fraction())==Fraction(**case["expectedDuration"])
+        if request.get("previousVectorAnimation"):
+            # A correction cohort carries a separately decoded observation of
+            # the previously saved conventional export and a frozen expected
+            # changed/unchanged frame partition.
+            independent=case["revisionObserver"]
+            assert independent["previousConstruction"]==request["previousVectorAnimation"]
+            assert independent["independentEvaluationAuthorized"] is True
+            old=independent["previousOrderedRgbaDigests"]
+            changed=set(independent["changedFrames"])
+            assert len(old)==n and changed and changed<set(range(n))
+            assert {i for i,(before,after) in enumerate(zip(old,hashes)) if before!=after}==changed
+            for i,row in enumerate(previous):
+                protection=row["selectiveCorrection"]
+                assert protection["unaffectedPixelsRechecked"]>=independent["minimumProtectedPixels"][i]
+                if protection["unaffectedFrameUnchanged"]:
+                    assert hashes[i]==old[i]
+            construction,=[o["payload"] for o in product["objects"] if o["id"]==product["construction"]]
+            assert construction["revisedConstruction"]==request["previousVectorAnimation"]
+            for layer in independent["protectedLayerLaws"]:
+                assert layer in construction["vectorTimeline"]
         return (info["sha256"],hashes,previous)
 
     with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="private-vector-recovery-") as path:

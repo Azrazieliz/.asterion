@@ -973,6 +973,10 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
     if prior.is_some()&&proposed.is_empty(){return Err("E_SCOPE: a saved vector revision requires an actual selected layer change".into());}
     let edited=proposed.keys().copied().collect::<BTreeSet<_>>();
     let mut combined=if let Some(rows)=prior{parse(rows,true,b)?}else{BTreeMap::new()};
+    if prior.is_some() && proposed.iter().all(|(layer,(_,next))|
+        combined.get(layer).is_some_and(|(_,old)|old==next)){
+        return Err("E_SCOPE: the selected editable vector laws are already unchanged".into());
+    }
     let old=combined.values().map(|(action,_)|*action).collect::<Vec<_>>();
     combined.extend(proposed);
     if combined.len()>max_actions{return Err("E_LIMIT: combined editable vector actions".into());}
@@ -1002,11 +1006,30 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         interval::observe(layers,&input["motion"],&actions,&motions,frames,selected,max_shift,b,c)?
     }else{Value::Null};
     let old_render=&input["previous"]["render"];
-    if prior.is_some()&&(old_render["digestCodec"]!="raw-straight-rgba8-row-major-sha256"||
-        old_render["nativeRasterDigests"].as_array().is_none_or(|rows|rows.len()!=frames)||
-        !old_render["terminalRasterDigest"].is_string()){
-        return Err("E_STALE: complete saved vector renderer observations required".into());
-    }
+    // A durable continuation authenticates and indexes the complete saved
+    // digest roster once. Its frame invocation carries exactly one witness;
+    // a non-streaming revision still needs the complete prior raster roster.
+    let prior_sample=if prior.is_none(){None}else{
+        if old_render["digestCodec"]!="raw-straight-rgba8-row-major-sha256"{
+            return Err("E_STALE: exact saved vector raster digest codec required".into());
+        }
+        if old_render.get("frame").is_some()||old_render.get("rawDigest").is_some(){
+            let frame=usize_value(&old_render["frame"])?;
+            if selected!=Some(frame) || old_render.get("nativeRasterDigests").is_some() ||
+                old_render.get("terminalRasterDigest").is_some(){
+                return Err("E_STALE: saved vector witness must bind exactly the selected durable frame".into());
+            }
+            Some(old_render["rawDigest"].as_str().filter(|v|v.len()==64 &&
+                v.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f')))
+                .ok_or("E_STALE: a selected old vector frame requires an exact SHA-256")?)
+        }else{
+            if old_render["nativeRasterDigests"].as_array().is_none_or(|rows|rows.len()!=frames)||
+                !old_render["terminalRasterDigest"].is_string(){
+                return Err("E_STALE: complete saved vector renderer observations required".into());
+            }
+            None
+        }
+    };
     let area=w.checked_mul(h).ok_or("E_LIMIT: vector frame area")?;
     let bytes_per_frame=area.checked_mul(4).ok_or("E_LIMIT: exact observed vector RGBA bytes")?;
     let mut paint_addresses=BTreeMap::<usize,BTreeMap<Option<&str>,BTreeMap<usize,Option<[usize;2]>>>>::new();
@@ -1107,7 +1130,7 @@ pub(crate) fn run(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Resu
         if prior.is_none(){return Ok((false,0));}
         b.charge((actions.len() as u64).checked_mul(old.len()as u64+1).ok_or("E_LIMIT: exact unchanged schedule inspection")?,c)?;
         let expected=if k==frames{&old_render["terminalRasterDigest"]}else{&old_render["nativeRasterDigests"][k]};
-        let expected=expected.as_str().ok_or("E_STALE: missing saved frame digest")?;
+        let expected=prior_sample.or_else(||expected.as_str()).ok_or("E_STALE: missing saved frame digest")?;
         if immutable_or_selected(k,&old,&actions,&edited){
             if expected!=hash{return Err("E_INTEGRITY: selective vector revision changed unaffected native pixels".into());}
             Ok((true,area))
@@ -1705,6 +1728,32 @@ mod future {
             "previous":{"timeline":prior["timeline"],"render":poisoned}}),
             &mut Budget::new(16<<20,16<<20),&cancel).expect_err("incorrect saved raster cannot be revised").to_string()
             .contains("no longer reproduce"));
+
+        // The recoverable operator supplies a single authenticated prior raw
+        // digest for each stage, not the complete prior raster roster.
+        let mut staged=program.clone();
+        staged["frameSampling"]=json!(true);
+        staged["frames"]=json!(480);
+        for frame in 0..=4 {
+            let digest=if frame==4{&prior["observation"]["terminalRasterDigest"]}
+                else{&prior["observation"]["nativeRasterDigests"][frame]};
+            let expected=if frame==4{&revised["observation"]["terminalRasterDigest"]}
+                else{&revised["observation"]["nativeRasterDigests"][frame]};
+            let mut input=json!({"source":source,"actions":[make("moving-ink",8.,0.)],
+                "frameCount":4,"frame":frame,"previous":{"timeline":prior["timeline"],"render":{
+                    "digestCodec":"raw-straight-rgba8-row-major-sha256","frame":frame,"rawDigest":digest}}});
+            let sample=run(&staged,&input,&mut Budget::new(16<<20,16<<20),&cancel)?;
+            assert_eq!(sample["timeline"],revised["timeline"]);
+            assert_eq!(&sample["observation"]["rawDigest"],expected);
+            assert_eq!(sample["observation"]["revisionRetainedOtherLayerLaws"],true);
+            assert!(sample["observation"]["protectedPixelSamplesExactlyRechecked"].as_u64().unwrap_or(0)>0);
+            input["previous"]["render"]["frame"]=json!(frame+1);
+            assert!(run(&staged,&input,&mut Budget::new(16<<20,16<<20),&cancel)
+                .expect_err("the saved witness must bind the actual stage").to_string().contains("selected durable frame"));
+            input["previous"]["render"]["frame"]=json!(frame);
+            input["previous"]["render"]["rawDigest"]=json!("0".repeat(64));
+            assert!(run(&staged,&input,&mut Budget::new(16<<20,16<<20),&cancel).is_err());
+        }
         Ok(())
     }
 

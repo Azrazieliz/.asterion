@@ -614,7 +614,6 @@ class ExecutableNativeConstructor:
                                 vector_task_defaults=vector_defaults(long_controls)
                                 if vector_hinge_calibrations:
                                     vector_task_defaults.update(vector_hinge.defaults())
-                                vector_task_defaults.pop("previousVectorAnimation")
                                 vector_frame=prefix+"one-editable-vector-frame"
                                 codecs.append({"operation":vector_frame,"program":{"schema":"asterion.codec/1","layout":"animation-editable-vector",
                                     "format":"png","frameSampling":True,"continuousPaint":True,"frames":window_policy["maximumFrames"],

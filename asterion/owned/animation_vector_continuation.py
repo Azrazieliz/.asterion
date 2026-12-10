@@ -20,7 +20,7 @@ def vector_task_program(namespace,plan,operations):
     def invoke(name,media):return G(native_invocation(namespace,entries[name],media),"/result")
     context=V("taskContext")
     captured=V("captured")
-    request=Merge(C(plan["request_defaults"]),I("/request"))
+    request=Merge(C({k:v for k,v in plan["request_defaults"].items() if k!="previousVectorAnimation"}),I("/request"))
     old=G(context,"/continuation",C(None))
     first=Q("eq",old,C(None))
     policy=plan["vector_long_policy"]
@@ -40,6 +40,44 @@ def vector_task_program(namespace,plan,operations):
     pin=G(state,"/pin")
     dig=lambda v:{"op":"digest","domain":"E01-direct-planar-source/v1","value":v}
     law_digest=lambda v:{"op":"digest","domain":"E04-durable-vector-clock-and-laws/v1","value":v}
+    motion_digest=lambda v:{"op":"digest","domain":"E04-durable-vector-clipped-motion/v1","value":v}
+    previous_id=G(captured,"/previousVectorAnimation",C(""))
+    previous=V("previous")
+    prior=G(state,"/previous",C(None))
+    prior_requested=Q("ne",previous_id,C(""))
+    fields_pin=lambda v:Map(v,R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
+        layer=G(V("item"),"/layer"),targetRole=G(V("item"),"/targetRole",C(None)),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
+        correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))
+    saved=V("saved")
+    reply=V("reply")
+    record=At(G(reply,"/records"),C(0))
+    saved_load=L([
+        ("reply",{"op":"native.query","request":R(namespace=C(namespace),revision=C("self"),
+            kind=C("objects"),id=previous_id,operation=C("get"),limit=C(1),pointer=C("/payload"))}),
+    ],Require(Both(G(reply,"/complete"),Q("eq",Len(G(reply,"/records")),C(1)),
+        Q("eq",G(reply,"/namespace"),C(namespace)),Q("eq",G(record,"/id"),previous_id),
+        G(record,"/present"),Q("eq",G(record,"/pointer"),C("/payload"))),
+        G(record,"/value"),"exact saved durable vector animation construction"))
+    saved_row=At(G(saved,"/frameJournal"),V("frameIndex"))
+    saved_digests=Map(Range(C(0),V("total")),Require(Both(
+        Q("eq",G(saved_row,"/index"),V("frameIndex")),Q("eq",G(saved_row,"/duration"),V("delay")),
+        Q("eq",Len(G(saved_row,"/rawDigest")),C(64))),G(saved_row,"/rawDigest"),
+        "exact saved durable vector frame digest and clock"),"frameIndex")
+    previous_state=Require(Both(
+        Q("eq",G(saved,"/schema"),C("asterion.native-vector-animation-state/2")),
+        Q("eq",G(saved,"/producer"),C(plan["operation"])),
+        Q("eq",G(saved,"/sourcePin"),V("pin")),Q("eq",G(saved,"/clock"),V("delay")),
+        Q("eq",Len(G(saved,"/frameJournal")),V("total")),
+        Q("eq",G(saved,"/motionClips"),fields_pin(V("motion"))),
+        Q("eq",G(saved,"/motionBinding",V("motionBinding")),V("motionBinding")),
+        Q("eq",G(saved,"/rendererObservation/digestCodec"),C("raw-straight-rgba8-row-major-sha256")),
+        Q("eq",G(saved,"/rendererObservation/frame"),V("total")),
+        Q("eq",G(saved,"/rendererObservation/frameCount"),V("total")),
+        Q("eq",G(saved,"/rendererObservation/startRasterDigest"),G(At(G(saved,"/frameJournal"),C(0)),"/rawDigest")),
+        Q("eq",Len(G(saved,"/rendererObservation/terminalRasterDigest")),C(64))),
+        R(id=previous_id,timeline=G(saved,"/vectorTimeline"),rawDigests=saved_digests,
+          terminalDigest=G(saved,"/rendererObservation/terminalRasterDigest")),
+        "durable selective vector correction retains the exact original drawing, Motion laws and frame clock")
 
     authored=G(captured,"/vectorActions",C([]))
     fields=R(offset=R(x=G(captured,"/vectorReachX"),y=G(captured,"/vectorReachY")),
@@ -60,7 +98,10 @@ def vector_task_program(namespace,plan,operations):
             Q("in",format_,C(["apng","ugoira","mov"])),
             T(format_apng,C(True),Q("ne",G(captured,"/playback"),C("repeat")))),
             G(captured,"/frameCount"),"bounded durable editable vector frame and codec grant")),
-        ("selected",Call("vector.read",handle,G(captured,"/drawingObject",C(None)))),
+        ("saved",T(prior_requested,saved_load,C(None))),
+        ("selected",Call("vector.read",handle,T(Both(prior_requested,
+            Q("in",G(captured,"/drawingObject",C(None)),C([None,""]))),
+            G(saved,"/sourcePin/object"),G(captured,"/drawingObject",C(None))))),
         ("observed",G(V("selected"),"/source")),
         ("pin",Require(Both(Q("eq",G(V("selected"),"/pin/namespace"),G(handle,"/namespace")),
             Q("eq",G(V("selected"),"/pin/revision"),G(handle,"/revision")),
@@ -75,21 +116,22 @@ def vector_task_program(namespace,plan,operations):
         ("clocks",Map(Range(C(0),Z("add",chosen,C(1))),_rational(V("delay"),scale=V("item")))),
         ("motion",Concat(Call("vector.motion.fields",clips,sampled_source,V("pin"),clocks,duration),
             Call("vector.motion.finite-hinge",captured,sampled_source,V("pin"),clocks,duration) if hinge else C([]))),
+        ("motionBinding",motion_digest(V("motion"))),
+        ("previous",T(prior_requested,previous_state,C(None))),
         ("paintWitness",Call("vector.paint.observe",V("pin"),V("motion"),chosen,V("delay")) if evidence else C(None)),
-        ("actions",T(Q("gt",Len(authored),C(0)),authored,T(Both(Q("gt",Len(V("motion")),C(0)),no_authored),C([]),List(control)))),
-        ("law",law_digest(R(actions=V("actions"),motion=V("motion"),delay=V("delay"),frameCount=chosen))),
-    ],R(source=sampled_source,pin=V("pin"),actions=V("actions"),motion=V("motion"),law=V("law"),frameCount=chosen,
+        ("actions",T(Q("gt",Len(authored),C(0)),authored,T(prior_requested,
+            Require(Q("eq",no_authored,C(False)),List(control),"select a real native layer adjustment for revision"),
+            T(Both(Q("gt",Len(V("motion")),C(0)),no_authored),C([]),List(control))))),
+        ("law",law_digest(Merge(R(actions=V("actions"),motion=V("motion"),delay=V("delay"),frameCount=chosen),
+            T(prior_requested,R(previous=previous),C({}))))),
+    ],R(source=sampled_source,pin=V("pin"),actions=V("actions"),motion=V("motion"),motionBinding=V("motionBinding"),
+        previous=previous,law=V("law"),frameCount=chosen,
         delay=V("delay"),journal=C([]),timeline=C(None),terminal=C(None),
         paintWitness=V("paintWitness"),paintSamples=C([]))))
     scene_renew={"op":"native.query","request":scoped_request(handle,kind=C("objects"),operation=C("get"),id=G(pin,"/object"),
         pointer=C("/payload/native/nativeConstruction/schema"),limit=C(1))}
     original=At(G(V("renew"),"/records"),C(0))
-    clip_pins=Map(G(state,"/motion"),R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
-        layer=G(V("item"),"/layer"),targetRole=G(V("item"),"/targetRole",C(None)),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
-        correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))
-    fields_pin=lambda v:Map(v,R(source=G(V("item"),"/source"),driver=G(V("item"),"/driver"),
-        layer=G(V("item"),"/layer"),targetRole=G(V("item"),"/targetRole",C(None)),nativeLawDigest=G(V("item"),"/nativeLawDigest"),
-        correspondenceDigest=G(V("item"),"/correspondenceDigest"),calibratedHinge=G(V("item"),"/hingeCalibration",C(None))))
+    clip_pins=fields_pin(G(state,"/motion"))
     define("live",["state","captured"],L([
         ("offer",Call("vector.verify-offer",handle,G(pin,"/object"))),
         ("renew",scene_renew),
@@ -114,14 +156,23 @@ def vector_task_program(namespace,plan,operations):
         Q("eq",G(value,"/exactAnalyticSampleDerivativeBinding",C(False)),C(True)),
         Q("ne",G(value,"/continuousAppearance",C(None)),C(None)),
         Q("eq",G(value,"/startInterval"),a),Q("eq",G(value,"/endInterval"),z))
+    revising=Q("ne",prior,C(None))
+    previous_sample=T(revising,R(timeline=G(prior,"/timeline"),render=R(
+        digestCodec=C("raw-straight-rgba8-row-major-sha256"),frame=at,
+        rawDigest=T(Q("eq",at,count),G(prior,"/terminalDigest"),At(G(prior,"/rawDigests"),at)))),C(None))
     sample=invoke("frame",R(source=G(state,"/source"),actions=G(state,"/actions"),motion=G(state,"/motion"),
-        previous=C(None),frame=at,frameCount=count,paintObservation=paint.addresses(witness)))
+        previous=previous_sample,frame=at,frameCount=count,paintObservation=paint.addresses(witness)))
+    rechecked=lambda observation:Q("eq",G(observation,"/revisionRetainedOtherLayerLaws"),revising)
+    observation=lambda sample_:G(sample_,"/observation")
+    protection=lambda sample_:R(
+        unaffectedFrameUnchanged=G(observation(sample_),"/unchangedClockSampleExactlyRechecked"),
+        unaffectedPixelsRechecked=G(observation(sample_),"/protectedPixelSamplesExactlyRechecked"))
     png=V("png")
     identity_scope=R(operation=C(plan["operation"]),revision=G(captured,"/revision"),input=captured)
     define("append",["state","captured","scope","taskContext"],L([
         ("sample",sample),
         ("lawOk",Require(Both(Q("eq",G(sampled,"/observation/frame"),at),Q("eq",G(sampled,"/observation/frameCount"),count),
-            Q("eq",Len(raw),C(64)),proof_ok(proof(sampled),at,Z("add",at,C(1))),
+            Q("eq",Len(raw),C(64)),rechecked(observation(sampled)),proof_ok(proof(sampled),at,Z("add",at,C(1))),
             T(Q("eq",G(state,"/timeline"),C(None)),C(True),Q("eq",timeline,G(state,"/timeline")))),
             C(True),"real native vector frame and same owned edit laws")),
         ("png",invoke("png",R(media=G(sampled,"/media")))),
@@ -132,7 +183,7 @@ def vector_task_program(namespace,plan,operations):
         ("file",Concat(C(namespace),C("@"),G(context,"/entry/revision"),C("/"),V("id"))),
         ("owner",Call("identity",C(namespace),G(captured,"/seed"),R(scope=identity_scope,role=C("construction")))),
         ("record",R(index=at,rawDigest=raw,sha256=G(png,"/sha256"),name=V("file"),duration=delay,
-            continuousPaint=proof(sampled))),
+            continuousPaint=proof(sampled),selectiveCorrection=T(revising,protection(sampled),C(None)))),
     ],R(state=Merge(state,R(journal=Concat(schedule,List(V("record"))),timeline=timeline,
         paintSamples=Concat(G(state,"/paintSamples",C([])),G(sampled,"/observation/paintSamples",C([]))))),
         artifact=R(id=V("id"),construction=V("owner"),bytes=G(png,"/bytes"),mime=G(png,"/mime"),
@@ -155,6 +206,8 @@ def vector_task_program(namespace,plan,operations):
         timeline=G(state,"/timeline"),playback=V("playback"))
     construction=R(schema=C("asterion.native-vector-animation-state/2"),sourcePin=pin,producer=C(plan["operation"]),
         sourceRepresentation=C("immutable-foreign-editable-paths-by-reference"),motionClips=clip_pins,clock=delay,
+        motionBinding=G(state,"/motionBinding",motion_digest(G(state,"/motion"))),
+        revisedConstruction=G(prior,"/id",C(None)),
         finiteHingeTimeline=Filter(G(state,"/motion"),Q("eq",G(V("item"),"/effect"),C("observed-hinge"))),
         vectorTimeline=G(state,"/timeline"),frameJournal=schedule,playback=V("playback"),lawDigest=G(state,"/law"),
         rendererObservation=G(terminal,"/observation"),independentOriginalVectorPigment=V("paintRelease"),
@@ -168,6 +221,7 @@ def vector_task_program(namespace,plan,operations):
             C(True),"authenticated contiguous native paint interval proofs for every emitted frame")),
         ("ends",Require(Both(proof_ok(proof(terminal),count,count),
             Q("eq",G(terminal,"/observation/frame"),count),Q("eq",timeline,G(state,"/timeline")),
+            rechecked(observation(terminal)),
             Q("eq",G(terminal,"/observation/startRasterDigest"),G(At(schedule,C(0)),"/rawDigest")),
             Q("eq",G(terminal,"/observation/terminalRasterDigest"),raw)),C(True),"reopened exact vector seam and frame-zero materialization")),
         ("playback",Call("animation.loop",G(captured,"/playback"),Both(format_apng,G(terminal,"/observation/closed")))),
