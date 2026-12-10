@@ -9,6 +9,7 @@ can be substituted for an actual operation or a signed device review.
 from __future__ import annotations
 
 from copy import deepcopy
+import re
 from .wp08_interface_trials import (PROFILES, SECTIONS, fail, identity, pointer, pin, req,
     result, exact, from_truth, assertion_instrument, observed, _concrete)
 from .native_experiments import INSPECTION, EXECUTION, OWNER_EFFECTS, HOST_FIELDS, exact_pointer
@@ -85,7 +86,7 @@ ADDITIONAL={
     "E05":{"non-musical-sound":INVOKE,"waveform-spectrum":ANALYSIS,"arrangement-comparison":STUDY},
     "E06":{"speech":INVOKE,"singing":INVOKE,"phoneme-note-alignment":SELECT | ANALYSIS,"timing-pitch-spectrum":ANALYSIS,"voice-comparison":STUDY},
     "E07":{"passage-selection":SELECT | {"viewEditorial"},"alternative-passages":STUDY | {"viewEditorial"},"continuity":{"viewEditorial","viewSelect","nativeQuery"}},
-    "E08":{"source-region-overlay":SELECT | {"viewImage"},"hypotheses":{"viewRecognitionEvidence","nativeRecognitionCorrection"},"uncertainty":SELECT | {"viewRecognitionEvidence"},"cross-reference":{"viewRecognitionEvidence","nativeQuery","characterGraphMatch"},"scoped-reinspection":{"derivativeTask"}},
+    "E08":{"source-region-overlay":{"viewSelect","derivativeSelect","imagePick","viewRecognitionEvidence"},"hypotheses":{"viewSelect","derivativeSelect","viewRecognitionEvidence","nativeRecognitionCorrection"},"uncertainty":SELECT | {"viewRecognitionEvidence"},"cross-reference":{"viewRecognitionEvidence","nativeQuery","characterGraphMatch"},"scoped-reinspection":{"derivativeTask"}},
     "E09":{"original-construction":{"nativeOriginalCharacter","nativeCreator"},"reconstruction":{"nativeCreator"},"created-file-content":{"nativeConstructedView","derivativeSelect"},"evidence-conflicts":{"nativeCreator","nativeResearch"},"source-inventory":{"nativeOriginalCharacter"}},
 }
 EXECUTABLE_COMMON={"laboratory":INVOKE,"intelligence-study":STUDY | SELECT,
@@ -132,9 +133,81 @@ ACTION_PARAMETERS={
     "scoped-reinspection":("derivativeTask","operation",{"reinspect"}),
     "source-inventory":("nativeOriginalCharacter","operation",{"prepare"}),
 }
+E08_EVIDENCE_ACTIONS = {"evidence", "hypotheses", "source-region-overlay", "cross-reference"}
+_ORD = r"(?:0|[1-9][0-9]*)"
+_PARTITION_PAGE = re.compile(rf"/interpretations/{_ORD}/partitions/alternativePages/{_ORD}")
+_CANDIDATE_PAGE = re.compile(rf"/interpretations/{_ORD}/identifications/{_ORD}/candidatePages/{_ORD}")
+_ALTERNATIVE = rf"/content/alternatives/{_ORD}"
+_SUBJECT = re.compile(rf"/interpretations/{_ORD}(?:/partitions/alternatives/{_ORD})?/subjects/{_ORD}")
+_INLINE_ALTERNATIVE = re.compile(rf"/interpretations/{_ORD}/partitions/alternatives/{_ORD}")
+
+
+def _matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def _e08_binding(action, call):
+    method = call.get("method")
+    path = call.get("pagePath")
+    target = call.get("pointer", "/content")
+    if method == "viewRecognitionEvidence":
+        if not isinstance(call.get("object"), str) or not call["object"]:
+            return False
+        operation = call.get("operation", "open")
+        if not isinstance(operation, str) or operation not in {"open", "read"}:
+            return False
+        partition = _matches(_PARTITION_PAGE, path)
+        candidate = _matches(_CANDIDATE_PAGE, path)
+        if action == "evidence":
+            return (partition or candidate) and _matches(r"/content(?:/[^/]+)*", target)
+        if action == "hypotheses":
+            return partition and _matches(_ALTERNATIVE, target)
+        if action == "source-region-overlay":
+            # The exact selected subject row, not a JSON sub-field, invokes
+            # the native overlay viewport. Reading the mask alone cannot.
+            return operation == "open" and partition and _matches(rf"{_ALTERNATIVE}/subjects/{_ORD}", target)
+        if action == "cross-reference":
+            return operation == "read" and candidate and _matches(rf"/content/candidates/{_ORD}/(?:character|graph)(?:/[^/]+)*", target)
+    if method in {"viewSelect", "derivativeSelect"}:
+        if action == "hypotheses":
+            return _matches(_INLINE_ALTERNATIVE, call.get("nativePath"))
+        if action == "source-region-overlay":
+            return _matches(_SUBJECT, call.get("nativePath"))
+    if action == "source-region-overlay" and method == "imagePick":
+        return isinstance(call.get("object"), str) and bool(call["object"]) and all(
+            key in call for key in ("x", "y", "imageRect", "imageExtent"))
+    if action == "hypotheses" and method == "nativeRecognitionCorrection":
+        return call.get("operation") == "compare" and call.get("kind") == "hypothesis" and all(
+            isinstance(call.get(key), str) and call[key] for key in ("object", "alternativeObject", "subject"))
+    if action == "cross-reference":
+        return method == "characterGraphMatch" or method == "nativeQuery" and call.get("operation") == "characterGraphMatch"
+    return False
+
+
+def e08_witness_path(action, call, path, value):
+    """Distinguish a real retained selection or body from acknowledgement."""
+    if action not in E08_EVIDENCE_ACTIONS:
+        return True
+    method = call["method"]
+    def branch(root):
+        return path == root or path.startswith(root + "/")
+    if method == "viewRecognitionEvidence":
+        if call.get("operation", "open") == "read":
+            return branch("/value")
+        return path == "/selection/evidenceResource/pointer" and value == call.get("pointer", "/content")
+    if method in {"viewSelect", "derivativeSelect", "imagePick"}:
+        return path == "/selection/nativePath" and (
+            value == call["nativePath"] if method != "imagePick" else _matches(_SUBJECT, value))
+    if method == "nativeRecognitionCorrection":
+        return branch("/before") or branch("/after")
+    return branch("/assignments") or branch("/relations")
+
+
 def action_matches(action,call,methods):
     if call.get("method") not in methods:
         return False
+    if action in E08_EVIDENCE_ACTIONS:
+        return _e08_binding(action, call)
     if action in ACTION_PARAMETERS:
         method,key,values=ACTION_PARAMETERS[action]
         if call.get("method")!=method or not isinstance(call.get(key),str) or call.get(key) not in values:
@@ -300,7 +373,8 @@ def freeze_annex_profile(*, profile, file, roles, actions, export_policy, max_in
             value = _concrete(observation["value"], "independent action truth")
             truth["actions"][key]["observations"].append(value)
             action_checks.append(from_truth(result(observation["step"], path), f"/actions/{key}/observations/{pos}"))
-            if action_matches(action,requests[observation["step"]],methods):
+            request = requests[observation["step"]]
+            if action_matches(action, request, methods) and e08_witness_path(action, request, path, value):
                 verified.add(observation["step"])
         if not verified:
             fail("Evidence does not observe the actual required action", action=action)

@@ -78,6 +78,31 @@ class NativeInterfaceAllocation(unittest.TestCase):
         self.assertTrue(action_matches("diagonal-replacement",{"method":"nativeRetainedSurfaceCorrection","operation":"invoke","mode":"retriangulate"},{"nativeRetainedSurfaceCorrection"}))
         self.assertFalse(action_matches("scoped-reinspection",{"method":"derivativeTask","operation":"reinspect"},{"derivativeTask"}))
 
+    def test_e08_annex_actions_reject_acknowledgements_and_crossed_retained_pages(self):
+        from asterion.owned.wp08_g17_allocation import profile_actions, action_matches, e08_witness_path
+        methods = profile_actions("E08")
+        partition = {"method": "viewRecognitionEvidence", "object": "retained-result",
+                     "pagePath": "/interpretations/0/partitions/alternativePages/2",
+                     "pointer": "/content/alternatives/1", "operation": "open"}
+        overlay = {**partition, "pointer": "/content/alternatives/1/subjects/3"}
+        comparison = {**partition, "pagePath": "/interpretations/0/identifications/1/candidatePages/3",
+                      "pointer": "/content/candidates/2/graph/assignments", "operation": "read"}
+        self.assertTrue(action_matches("hypotheses", partition, methods["hypotheses"]))
+        self.assertTrue(action_matches("source-region-overlay", overlay, methods["source-region-overlay"]))
+        self.assertTrue(action_matches("cross-reference", comparison, methods["cross-reference"]))
+        self.assertFalse(action_matches("cross-reference", partition, methods["cross-reference"]))
+        self.assertFalse(action_matches("hypotheses", {**partition, "operation": "close"}, methods["hypotheses"]))
+        self.assertFalse(action_matches("hypotheses", {**partition, "operation": []}, methods["hypotheses"]))
+        self.assertFalse(action_matches("source-region-overlay", {**overlay, "operation": "read"}, methods["source-region-overlay"]))
+        self.assertFalse(action_matches("source-region-overlay", {"method": "viewImage"}, methods["source-region-overlay"]))
+        self.assertFalse(action_matches("cross-reference", {"method": "nativeQuery", "operation": "get"}, methods["cross-reference"]))
+        pointer = "/selection/evidenceResource/pointer"
+        self.assertTrue(e08_witness_path("source-region-overlay", overlay, pointer, overlay["pointer"]))
+        self.assertFalse(e08_witness_path("source-region-overlay", overlay, pointer, partition["pointer"]))
+        self.assertFalse(e08_witness_path("source-region-overlay", overlay, "/readOnly", True))
+        self.assertTrue(e08_witness_path("cross-reference", comparison, "/value/0/state", "assigned"))
+        self.assertFalse(e08_witness_path("cross-reference", comparison, "/selection/evidenceResource/object", "retained-page"))
+
     def test_review_requires_actual_capture_binding(self):
         from asterion.owned.wp08_g17_allocation import attach_native_device_review
         args=dict(profile="K01",target="SM-S948B-native",reviewer_namespace="e5ae8a98-6c8c-498d-ac7b-8cfb09eaf187",reviewer_keys=["a"*64],export_policy={},max_input_bytes=1<<20,maximum_elements=64)
