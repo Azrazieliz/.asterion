@@ -370,7 +370,9 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
             writer.budget.borrow_mut().branch()?;
             let object=SemanticId::from_str(operative::field(descriptor,"object")?)?;
             if object.namespace!=namespace{return Err("E_AUTHORITY: foreign export".into());}
-            let mut pending=BTreeSet::from([object.to_string()]);let mut seen=BTreeSet::new();let mut edges=BTreeMap::new();
+            let object_id=object.to_string();
+            let mut pending=BTreeSet::from([object_id.clone()]);let mut seen=BTreeSet::new();let mut edges=BTreeMap::new();
+            let mut owned_contract=None;
             if let Some(roots)=descriptor["closureRoots"].as_array(){for root in roots{
                 if let Some(id)=root["id"].as_str(){pending.insert(id.to_owned());}
                 else{let reference=ChunkRef::from_value(&native_value(root)?)?;reference.verify(&writer.get(reference.digest)?)?;edges.insert(reference.digest,reference);}
@@ -381,20 +383,39 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                 if (seen.len()as u64+pending.len()as u64+edges.len()as u64).checked_mul(512).is_none_or(|n|n>memory/8){return Err("E_RESOURCE_EXHAUSTED: semantic closure extent".into());}
                 let semantic=SemanticId::from_str(&id)?;if semantic.namespace!=namespace{continue;}
                 let(table,value,hash)=lookup(&id)?;let chunk=writer.get(hash)?;if chunk.kind!=table_kind(&table)?{return Err("E_INTEGRITY: semantic closure kind".into());}
+                if id==object_id&&table=="mechanisms"{
+                    let contract=value.get("payload").or_else(||value.get("value"))
+                        .and_then(|mechanism|mechanism.get("contract")).ok_or("E_INCOMPLETE: owned export contract")?;
+                    let extent=crate::native_program::value_bytes(contract,memory/8,0)?;
+                    writer.budget.borrow_mut().charge(extent.div_ceil(16)+1,0)?;
+                    let _:operative::contracts::Contract=serde_json::from_value(contract.clone())?;
+                    let encoded=cbor::encode(&native_value(contract)?,Default::default())?;
+                    owned_contract=Some(Digest::chunk(ChunkKind::NATIVE,&encoded));
+                }
                 edges.insert(hash,ChunkRef::from_chunk(&chunk));semantic_references(&value,&mut pending);
             }
             pending_export_bytes=pending_export_bytes.checked_add(crate::native_program::value_bytes(descriptor,memory/8,0)?)
                 .and_then(|n|n.checked_add((edges.len()as u64).checked_mul(256)?)).and_then(|n|n.checked_add(1024))
                 .filter(|n|*n<=memory/8).ok_or("E_RESOURCE_EXHAUSTED: pending executable closure retention")?;
-            pending_exports.push((name.clone(),object,descriptor.clone(),edges.into_values().collect::<Vec<_>>()));
+            pending_exports.push((name.clone(),object,descriptor.clone(),edges.into_values().collect::<Vec<_>>(),owned_contract));
         }
         drop(lookup);
-        for(name,object,descriptor,edges)in pending_exports{
+        for(name,object,descriptor,edges,owned_contract)in pending_exports{
             let contract=if let Some(hash)=descriptor["contract"].as_str(){Digest::from_str(hash)?}else{
-                let contract:operative::contracts::Contract=serde_json::from_value(descriptor["contract"].clone())?;
-                writer.put(ChunkKind::NATIVE,&cbor::encode(&native_value(&serde_json::to_value(contract)?)?,Default::default())?)?
+                // Validate the typed semantics without replacing the exact
+                // authored contract with a Rust serde projection. Set order,
+                // explicit defaults and original signed field presence are
+                // part of the retained native record's byte authority.
+                let authored=&descriptor["contract"];
+                let _:operative::contracts::Contract=serde_json::from_value(authored.clone())?;
+                writer.put(ChunkKind::NATIVE,&cbor::encode(&native_value(authored)?,Default::default())?)?
             };
-            writer.get(contract)?;
+            if owned_contract.is_some_and(|expected|expected!=contract){
+                return Err("E_INTEGRITY: export contract differs from its owned mechanism before signing".into());
+            }
+            if writer.get(contract)?.kind!=ChunkKind::NATIVE{
+                return Err("E_INTEGRITY: export contract must name native contract bytes".into());
+            }
             let closure=if let Some(hash)=descriptor["closure"].as_str(){Digest::from_str(hash)?}else{
                 let closure=Closure{operation:name.clone(),roots:edges.into_iter().map(|target|Edge{target,class:DependencyClass::Operative,scope:name.clone()}).collect()};
                 writer.put(ChunkKind::CLOSURE,&closure.bytes()?)?
