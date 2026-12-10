@@ -127,6 +127,29 @@ fn selected_source_roots(reference:&Value,result:&Value,b:&mut Budget<'_>)->Resu
 }
 
 /// Exact signed proposal occurrence, checked without repeating media preparation.
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum RetainedCorpusUse { LiveOriginals, AssembledCandidate }
+
+fn admitted_portable_corpus_candidate(state:&Value)->Result<()>{
+    let request=&state["request"];let native=&state["candidate"];let closure=&native["architectureAcquisition"];
+    if state["phase"]!="complete"||native["portableClosure"]!=true||
+        native["namespace"]!=request["namespace"]||native["derivative"]!=request["derivative"]||
+        closure["canonicalWrite"]!=false||closure["initialEvidenceBindings"]!=state["initialEvidenceBindings"]||
+        closure["actualCompilerReceipt"].as_object().is_none(){
+        return Err("E_INTEGRITY: released original captures require an actual assembled portable candidate and exact compiler receipt".into());
+    }
+    Ok(())
+}
+
+fn is_retired_nexus_query(row:&Value,state:&Value)->bool{
+    row["leaseOperation"]=="query"&&row["consistency"]=="historically_verified"&&
+        state["proposalOriginals"].as_object().is_some_and(|sources|sources.values().any(|source|{
+            let actual=&source["nativeIdentity"];
+            actual["namespace"].is_string()&&row["namespace"]==actual["namespace"]&&row["object"].is_string()&&
+                (row["object"]==actual["object"]||row["object"]==actual["metadata"])
+        }))
+}
+
 fn check_reopened_corpus_binding(reference:&Value,binding:&Value,known_index:&Value,actual:&Value,b:&mut Budget<'_>)->Result<()>{
     if binding["corpus"]!=reference["corpus"]||binding["ordinal"]!=reference["ordinal"]||binding["use"]!=reference["use"]||
         actual["indexDigest"]!=known_index["indexDigest"]||actual["ordinal"]!=reference["ordinal"]||
@@ -693,9 +716,22 @@ impl NativeSession{
     /// authorization to use it. Reopen exact indexes and the bounded initial
     /// original/label occurrences before fitting or exporting a private
     /// candidate. This is metadata inspection, not another corpus traversal.
-    fn revalidate_ordinary_corpus_sources(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
-        if state["proposal"]["dependencies"].is_array(){
-            self.check_output_retention(&state["proposal"]["dependencies"],"export",cancel)?;
+    fn revalidate_ordinary_corpus_sources(&self,configuration:&Value,state:&Value,usage:RetainedCorpusUse,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let portable=usage==RetainedCorpusUse::AssembledCandidate;
+        if portable{admitted_portable_corpus_candidate(state)?;}
+        if let Some(dependencies)=state["proposal"]["dependencies"].as_array(){
+            if portable{
+                // Only exact temporary Nexus input queries can be retired.
+                // Independently clipped providers still need live retention.
+                let mut live=Vec::new();
+                for row in dependencies{
+                    b.branch()?;
+                    if !is_retired_nexus_query(row,state){live.push(row);}
+                }
+                self.check_output_retention(&json!(live),"export",cancel)?;
+            }else{
+                self.check_output_retention(&state["proposal"]["dependencies"],"export",cancel)?;
+            }
         }
         let derivative=operative::field(&state["request"],"derivative")?;
         let original=state["request"]["evidence"].as_array().ok_or("E_INTEGRITY: exact initial construction occurrences")?;
@@ -734,10 +770,18 @@ impl NativeSession{
                 self.query_metered(&query,b,cancel.clone())?
             };
             check_reopened_corpus_binding(reference,binding,expected,&actual,b)?;
-            let row=if declaration["kind"]=="nexus-snapshot"{nexus::resolved_sample(&actual["sample"],configuration)?}else{actual["sample"].clone()};
-            if row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]{
+            if actual["sample"]["partition"]!="construction"||actual["sample"]["rightsReceipt"]!=declaration["rightsReceipt"]{
                 return Err("E_PERMISSION: reopened initial source does not have its exact construction authority".into());
             }
+            if portable&&declaration["kind"]=="nexus-snapshot"{
+                // The signed immutable index proves the selected originals;
+                // bytes selected by the compiler already live in the
+                // candidate's independently hashed private spans. Provider
+                // files were deliberately closed after assembly.
+                require_corpus_construction_right(declaration,current_corpus_time(self)?)?;
+                continue;
+            }
+            let row=if declaration["kind"]=="nexus-snapshot"{nexus::resolved_sample(&actual["sample"],configuration)?}else{actual["sample"].clone()};
             for source in row["sources"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: current initial source roster")?.values(){
                 b.branch()?;
                 let mut query=scoped(&source["resource"],configuration)?;
@@ -926,7 +970,7 @@ impl NativeSession{
         if operation=="candidate"{
             let state=current.ok_or("E_UNAVAILABLE: actual acquisition job")?;
             if state["phase"]!="complete"{return Err("E_PENDING: actual acquisition and operative file construction are incomplete".into());}
-            self.revalidate_ordinary_corpus_sources(&configuration,&state,b,&cancel)?;
+            self.revalidate_ordinary_corpus_sources(&configuration,&state,RetainedCorpusUse::AssembledCandidate,b,&cancel)?;
             self.revalidate_character_metric_ports(&configuration,&state,b,&cancel)?;
             return self.corpus_candidate(&work,&state,b,&cancel);
         }
@@ -1173,7 +1217,7 @@ impl NativeSession{
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}
             }
             "fitting"=>{
-                self.revalidate_ordinary_corpus_sources(configuration,state,b,&cancel)?;
+                self.revalidate_ordinary_corpus_sources(configuration,state,RetainedCorpusUse::LiveOriginals,b,&cancel)?;
                 self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;
                 let actual_evidence=if derivative=="K06"{self.motion_fit_evidence(configuration,state,b,&cancel)?}else{state["evidence"].clone()};
                 let _source=if derivative=="K06"{
@@ -1195,7 +1239,7 @@ impl NativeSession{
                 state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
             }
             "assembly"=>{
-                self.revalidate_ordinary_corpus_sources(configuration,state,b,&cancel)?;
+                self.revalidate_ordinary_corpus_sources(configuration,state,RetainedCorpusUse::LiveOriginals,b,&cancel)?;
                 self.revalidate_character_metric_ports(configuration,state,b,&cancel)?;
                 self.assemble_corpus_candidate(work,configuration,state,&profile,b,&cancel)?;
                 // A large assembly may outlive the opening grant even when
@@ -1213,6 +1257,19 @@ impl NativeSession{
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]fn only_a_signed_complete_portable_candidate_may_survive_retiring_exact_nexus_inputs(){
+        let mut state=json!({"phase":"complete","request":{"namespace":"candidate-owner","derivative":"K02"},
+            "initialEvidenceBindings":["actual-occurrence"],"proposalOriginals":{"original":{"nativeIdentity":{
+                "namespace":"private-source","object":"original-object","metadata":"metadata-object"}}},
+            "candidate":{"portableClosure":true,"namespace":"candidate-owner","derivative":"K02","architectureAcquisition":{
+                "canonicalWrite":false,"actualCompilerReceipt":{"observed":true},"initialEvidenceBindings":["actual-occurrence"]}}});
+        assert!(admitted_portable_corpus_candidate(&state).is_ok());
+        let exact=json!({"leaseOperation":"query","consistency":"historically_verified","namespace":"private-source","object":"original-object"});
+        assert!(is_retired_nexus_query(&exact,&state));
+        let mut other=exact.clone();other["object"]=json!("unrelated-operator");assert!(!is_retired_nexus_query(&other,&state));
+        other=exact;other["leaseOperation"]=json!("invoke");assert!(!is_retired_nexus_query(&other,&state));
+        state["phase"]=json!("assembly");assert!(admitted_portable_corpus_candidate(&state).is_err());
+    }
     #[test]fn reopened_initial_binding_rejects_a_different_sample_or_original(){
         let sample="1".repeat(64);let image="2".repeat(64);
         let reference=json!({"corpus":"actual","ordinal":7,"evidenceRoots":[sample]});
