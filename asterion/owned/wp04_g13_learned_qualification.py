@@ -6,11 +6,13 @@ Motion reuse; it does not confer artistic quality, broader D26, or release.
 from copy import deepcopy
 from dataclasses import replace
 import math
+from pathlib import Path
 import re
 
 from .conformance import NativeIndependentInstrument, rational
 from .independent_metrics import compile_instrument
 from .native_evaluation import observed_fingerprint
+from .wp04_instrument_enrollment import _binding_evaluator
 from .wp04_g13_learned_observation import PINS
 from .wp04_g13_learned_closure import _digest, fail
 
@@ -48,15 +50,16 @@ def _request(binding):
     sources,learned,inputs,policy,codec=(binding[k] for k in ("sources","learned","inputs","policy","codec"))
     if (profile not in ROLE_MAP or not isinstance(sources,dict)
             or set(sources) not in ([{"producer","original"}] if profile=="E03" else
-                                   [{"producer","original"},{"producer","original","motion"}])):
+                                   [{"producer","original"},{"producer","original","motion","conformance"}])):
         fail("producer, original and any independently authored E04 Motion must have separate native owners")
     for role,source in sources.items():
         fields=set(PINS)|({"operation","mechanism"} if role=="producer" else {"captures"} if role=="original" else
-            {"object","lease","operation","mechanism","drivers","verificationOperation","verificationMechanism"})
+            {"object","lease","operation","mechanism","drivers","verificationOperation","verificationMechanism"}
+            if role=="motion" else set())
         if (not isinstance(source,dict) or set(source)!=fields or not isinstance(source["namespace"],str)
                 or not source["namespace"] or any(not _digest(source[k]) for k in PINS[1:])):
             fail("exact immutable signed source identity is required")
-    if len({s["namespace"] for s in sources.values()})!=len(sources):
+    if any(len({s[k] for s in sources.values()})!=len(sources) for k in ("namespace","revision")):
         fail("production, independent original and unfamiliar Motion cannot share mutable authority")
     producer=sources["producer"]
     prefix="produce/" if profile=="E03" else "produce/spatial/"
@@ -154,6 +157,9 @@ def _request(binding):
                 or not isinstance(motion["drivers"],list) or not motion["drivers"]
                 or any(not isinstance(v,str) or not v for v in motion["drivers"]) or len(set(motion["drivers"]))!=len(motion["drivers"])):
             fail("E04 must use the actual separately signed unfamiliar live Motion scope and exact operational contract")
+        if any(not _binding_evaluator(attach,motion[key],sources["conformance"])
+               for key in ("operation","verificationOperation")):
+            fail("unfamiliar Motion sampling and phase verification must pin independent signed conformance")
         steps += [{"id":"attach-motion","kind":"request","file":"producer","request":attach},
                   {"id":"motion-object","kind":"request","file":"motion","request":{"method":"nativeQuery",
                    "kind":"objects","operation":"get","id":motion["object"],"limit":1}}]
@@ -209,6 +215,34 @@ def _request(binding):
     return {"wp04Qualification":SCHEMA,"wp04G13Learned":deepcopy(binding),
             "experiments":{"candidate":{"schema":"asterion.native-experiment/1","immutableReceivers":sorted(sources),"steps":steps}},
             "outputObservations":{"candidate":readers}},invoke
+
+
+def validate_g13_learned_host(session,binding):
+    sources=binding["sources"]
+    files=session.files
+    clipped="motion" in sources
+    if (session.primary!="producer" or set(files)!=set(sources)
+            or files["producer"].profile!=binding["profile"]
+            or (clipped and files["motion"].profile!="K06")):
+        fail("exact producer, independent original and any unfamiliar Motion/conformance are required")
+    paths={role:file.path.resolve(strict=True) for role,file in files.items()}
+    if len(set(paths.values()))!=len(paths):
+        fail("distinct signed learning qualification roles cannot share one physical file")
+    for role,file in files.items():
+        pin=sources[role]
+        options=session.options[role]
+        if ((file.namespace,file.revision)!=(pin["namespace"],pin["revision"])
+                or file.operation_capabilities or any(options.get(k) for k in ("construct","signingKeyFile","taskRuntime","publication"))
+                or (role!="producer" and (file.allowed_effects or options.get("edit") or options.get("dependencies")))):
+            fail("learning qualification is limited to the exact immutable input and evidence owners")
+    options=session.options["producer"]
+    deps=options.get("dependencies",[])
+    required={(paths[k],files[k].revision) for k in ("motion","conformance")} if clipped else set()
+    if (files["producer"].allowed_effects!=(frozenset({"clipAttach"}) if clipped else frozenset())
+            or bool(options.get("edit"))!=clipped or not isinstance(deps,list) or len(deps)!=len(required)
+            or any(not isinstance(dep,dict) or not isinstance(dep.get("path"),str) for dep in deps)
+            or {(Path(dep["path"]).resolve(strict=True),dep.get("revision")) for dep in deps}!=required):
+        fail("ordinary producer may mount only the signed unfamiliar Motion and conformance, never held-out originals")
 
 
 def compile_g13_learned_qualification(*,binding,owner_policy,max_input_bytes):

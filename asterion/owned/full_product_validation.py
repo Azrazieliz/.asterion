@@ -231,6 +231,9 @@ class FullProductValidation:
                             if side=="candidate" and wp04_occluded_character is not None:
                                 from .wp04_g06_occluded_character_qualification import validate_host as validate_occluded_host
                                 validate_occluded_host(session,wp04_occluded_character)
+                            if side=="candidate" and wp04_g13_learned is not None:
+                                from .wp04_g13_learned_qualification import validate_g13_learned_host
+                                validate_g13_learned_host(session,wp04_g13_learned)
                             if side=="candidate" and wp04_short_layer is not None:
                                 from .wp04_short_layer_qualification import validate_host as validate_short_layer_host
                                 validate_short_layer_host(session,wp04_short_layer)

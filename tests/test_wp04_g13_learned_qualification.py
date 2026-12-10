@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 
 import pytest
@@ -17,7 +18,7 @@ from asterion.owned.native_experiments import ExperimentFile, ExperimentGrant, N
 from asterion.owned.wp04_g13_learned_closure import _outputs_use_owned_parameters
 from asterion.owned.wp04_g13_learned_observation import observe_learned_production, g13_frame_projection
 from asterion.owned.wp04_g13_learned_qualification import (
-    OUTPUT, compile_g13_learned_qualification, g13_learned_measurement_input, seal_g13_learned_task, validate_g13_learned_request,
+    OUTPUT, compile_g13_learned_qualification, g13_learned_measurement_input, seal_g13_learned_task, validate_g13_learned_host, validate_g13_learned_request,
 )
 from asterion.owned.wp04_instrument_enrollment import bind_wp04_instruments
 
@@ -45,7 +46,7 @@ def test_future_actual_g13_learned_native_product_against_independent_originals(
             "exact instrument contract and (for E04) unfamiliar separately signed K06.")
     case=json.loads(Path(path).read_text(encoding="utf-8"))
     grants=frozenset(case.get("phaseGrants",()))
-    required={"producer","original"}|({"motion"} if case_name=="E04_MOTION" else set())
+    required={"producer","original"}|({"motion","conformance"} if case_name=="E04_MOTION" else set())
     if (case.get("schema")!="asterion.wp04.g13-native-production-cohort/1"
             or not {"product_execution","independent_evaluation"}<=grants
             or set(case["files"])!=required or case["recipe"]["binding"]["profile"]!=profile):
@@ -58,6 +59,18 @@ def test_future_actual_g13_learned_native_product_against_independent_originals(
             evaluator["path"],**{**evaluator["openOptions"],"revision":evaluator["revision"]}) as inspection:
         files={role:ExperimentFile(Path(r["path"]),r["namespace"],r["revision"],r["profile"],r["options"])
                for role,r in case["files"].items()}
+        if case_name=="E04_MOTION":
+            assert "private_fixture_construction" in grants
+            scratch=Path(directory)
+            producer=files["producer"]
+            probe=scratch/"actual-e04.asterion"
+            shutil.copyfile(producer.path,probe)
+            deps=[{"path":str(files[k].path.resolve(strict=True)),"revision":files[k].revision}
+                  for k in ("motion","conformance")]
+            assert not producer.options.get("dependencies")
+            files["producer"]=ExperimentFile(probe,producer.namespace,producer.revision,producer.profile,
+                {**producer.options,"edit":True,"dependencies":deps},writable_root=scratch,
+                allowed_effects=frozenset({"clipAttach"}))
         backend=SessionBackend(inspection,expected_namespace=evaluator["namespace"],expected_revision=evaluator["revision"])
         offers=tuple(Offer(**{**row,"input_roles":tuple(row["input_roles"]),"output_roles":tuple(row["output_roles"]),
                              "effects":frozenset(row.get("effects",()))}) for row in evaluator["offers"])
@@ -70,6 +83,7 @@ def test_future_actual_g13_learned_native_product_against_independent_originals(
         binding=validate_g13_learned_request(request,row,task["truth"])
         with NativeExperimentSession(library,files,primary="producer",grant=ExperimentGrant(**case["experimentGrant"]),
                                       budget=budget,phase_grants=grants) as runner:
+            validate_g13_learned_host(runner,binding)
             with runner.run(request["experiments"]["candidate"]) as executed, observe_outputs(
                     executed,request["outputObservations"]["candidate"],budget,scratch_root=Path(directory),
                     frame_projection=g13_frame_projection(binding,budget)) as decoded:
