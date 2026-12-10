@@ -40,6 +40,14 @@ pub(super) fn references(value:&Value,pending:&mut BTreeSet<String>,remaining:&m
 
 #[cfg(test)]mod future_publication_bytes{
     use super::*;
+    #[test]fn only_the_reached_consumer_gets_its_specialist_resource_roots(){
+        let bindings=json!({"shape":{"mesh":{"bytes":800}},"speech":{"audio":{"bytes":100}}});
+        let mechanism=json!({"kind":"Mechanism"});
+        assert!(specialist_roots_for(&bindings,"shape",&mechanism).unwrap().unwrap().contains_key("mesh"));
+        assert!(!specialist_roots_for(&bindings,"shape",&mechanism).unwrap().unwrap().contains_key("audio"));
+        assert!(specialist_roots_for(&bindings,"shared-metadata",&json!({"kind":"Object"})).unwrap().is_none());
+        assert!(specialist_roots_for(&bindings,"shape",&json!({"kind":"Object"})).is_err());
+    }
     #[test]fn matching_profile_object_does_not_authorize_replacing_character_identity(){
         let profile=json!({"data":{"character":{"identity":{"canonicalForm":"CH000042"}}}});
         assert!(require_character_identity(&profile,"CH000042").is_ok());
@@ -185,10 +193,18 @@ fn require_signed_character_identity(reader:&Reader,request:&Value,memory:u64,b:
     require_character_identity(&row["payload"],operative::field(request,"identity")?)
 }
 
+fn specialist_roots_for<'a>(bindings:&'a Value,id:&str,record:&Value)->Result<Option<&'a serde_json::Map<String,Value>>>{
+    let Some(roots)=bindings.get(id)else{return Ok(None);};
+    if record["kind"]!="Mechanism"{
+        return Err("E_INTEGRITY: specialist resource roots require their actual consuming mechanism".into());
+    }
+    Ok(Some(roots.as_object().ok_or("E_TYPE: actual specialist closure bindings")?))
+}
+
 /// Build the same four typed semantic maps used by ordinary construction.
 /// InputWriter meters every Merkle, closure, signature and physical write.
 fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManifest,native:&Value,target:&Value,
-    binding:&Value,identity:&str,key:&ed25519_dalek::SigningKey,old:Option<&RevisionManifest>,memory:u64,cancel:&AtomicBool)->Result<SignedManifest>{
+    binding:&Value,identity:&str,specialist_roots:&Value,key:&ed25519_dalek::SigningKey,old:Option<&RevisionManifest>,memory:u64,cancel:&AtomicBool)->Result<SignedManifest>{
     let namespace=manifest.namespace;let profile=manifest.profile.ok_or("E_TYPE: actual derivative profile")?;
     manifest.parents=target["expectedRevision"].as_str().map(Digest::from_str).transpose()?.into_iter().collect();
     manifest.validation_receipts.clear();
@@ -270,6 +286,19 @@ fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManife
             if SemanticId::from_str(&id)?.namespace!=namespace{continue;}
             let(_,value,hash)=record(writer,&manifest,&id,memory/4)?;let chunk=writer.get(hash)?;
             edges.insert(hash,ChunkRef::from_chunk(&chunk));
+            if let Some(roots)=specialist_roots_for(specialist_roots,&id,&value)?{
+                for(pin,root)in roots{
+                    writer.budget().branch()?;
+                    let reference=ChunkRef::from_value(&native_value(root)?)?;
+                    if reference.kind!=ChunkKind::NATIVE||reference.digest.to_string()!=*pin{
+                        return Err("E_INTEGRITY: exact specialist resource binding digest or kind".into());
+                    }
+                    if !edges.contains_key(&reference.digest){
+                        reference.verify(&writer.get(reference.digest)?)?;
+                        edges.insert(reference.digest,reference);
+                    }
+                }
+            }
             writer.budget().charge(crate::native_program::value_bytes(&value,memory/4,0)?.div_ceil(16)+1,0)?;
             references(&value,&mut pending,&mut usize::try_from(memory/128)?)?;
         }
@@ -356,8 +385,12 @@ impl NativeSession{
         if native["namespace"]!=namespace.to_string()||native["derivative"]!=profile.to_string()||native["portableClosure"]!=true{
             return Err("E_INTEGRITY: actual E09 result changed target identity or derivative".into());
         }
-        let binding=json!({"producer":state["owner"],"producerRevision":state["baseline"],"job":state["id"],"requestDigest":state["requestDigest"],
+        let specialist_roots=&state["originalSpecialistExportRoots"];
+        let mut binding=json!({"producer":state["owner"],"producerRevision":state["baseline"],"job":state["id"],"requestDigest":state["requestDigest"],
             "nativeDigest":operative::digest("native-creator-operative-candidate",native)?,"expectedRevision":target["expectedRevision"]});
+        if !specialist_roots.is_null(){
+            binding["specialistExportRootsDigest"]=json!(operative::digest("native-specialist-export-roots",specialist_roots)?);
+        }
         let pin=operative::digest("native-creator-materialization",&binding)?;
         let stage=work.root.join(format!("candidate-{pin}.asterion"));let maximum=configuration["maximumCandidateBytes"].as_u64().filter(|value|*value>=neutral::container::HEADER_BYTES).ok_or("E_RESOURCE: actual candidate byte extent")?;
         discard_interrupted_staging(work,&pin,b)?;
@@ -405,7 +438,7 @@ impl NativeSession{
                         return Err("E_INTEGRITY: emitted operative chunk content identity".into());
                     }
                 }
-                let signed=build(&mut writer,manifest,native,target,&binding,operative::field(&state["request"],"identity")?,&key,existing.as_ref(),memory,cancel)?;
+                let signed=build(&mut writer,manifest,native,target,&binding,operative::field(&state["request"],"identity")?,specialist_roots,&key,existing.as_ref(),memory,cancel)?;
                 let reader=writer.finish(signed,&self.trust,cancel)?;
                 if reader.commit().committed_end>maximum{return Err("E_RESOURCE_EXHAUSTED: actual materialized candidate exceeds target extent".into());}
                 Ok(reader)

@@ -501,37 +501,54 @@ impl NativeSession{
     /// Install only byte spans captured by the host from the actual specialist
     /// output, and only if the generated operative program references the
     /// same native resource. A provenance statement alone is insufficient.
-    pub(super) fn creator_install_specialist_resources(&self,work:&Work,state:&Value,native:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
-        let Some(steps)=state["originalSpecialistWork"]["steps"].as_object()else{return Ok(());};
-        let mut spans=BTreeMap::<String,Value>::new();let mut refs=BTreeMap::<String,Value>::new();
+    pub(super) fn creator_install_specialist_resources(&self,work:&Work,state:&Value,native:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let Some(steps)=state["originalSpecialistWork"]["steps"].as_object()else{return Ok(Value::Null);};
+        let limit=b.limits.memory_bytes/16;let _retention=self.reserve_external(limit)?;
+        let mut retained=0u64;let mut spans=BTreeMap::<String,Value>::new();let mut refs=BTreeMap::<String,Value>::new();
+        let mut by_mechanism=BTreeMap::<String,BTreeMap<String,Value>>::new();
         for(id,step)in steps{
             if step["state"]!="constructed"{continue;}
             self.check_specialist_resources(work,step,b,cancel)?;
             let key=format!("original-specialist/{id}");
             for resource in step["resources"].as_array().into_iter().flatten(){
                 let descriptor=&resource["descriptor"];
-                let mut consumed=false;
+                let mut consumers=BTreeSet::<&str>::new();
                 for usage in native["construction"]["reconstruction"]["uses"].as_array().into_iter().flatten(){
+                    b.branch()?;
                     if !usage["fits"].as_array().is_some_and(|a|a.iter().any(|v|v==&key)){continue;}
-                    let mechanism=&native["records"]["mechanisms"][operative::field(usage,"mechanism")?];
+                    let consumer=operative::field(usage,"mechanism")?;
+                    let mechanism=&native["records"]["mechanisms"][consumer];
                     let program=operative::field(&mechanism["payload"],"program")?;
                     let record=native["records"]["objects"].get(program).ok_or("E_INCOMPLETE: actual specialist-bound program")?;
-                    if contains_exact(&record["payload"],descriptor,b,0)?{consumed=true;break;}
+                    if contains_exact(&record["payload"],descriptor,b,0)?{consumers.insert(consumer);continue;}
                     // Native geometry/audio programs can instead access a
                     // local semantic resource record by its stable object ID.
                     for(object,row)in native["records"]["objects"].as_object().into_iter().flatten(){
                         b.charge(1,0)?;
                         let payload=&row["payload"];
                         if payload["size"]==descriptor["size"]&&payload["sha256"]==descriptor["sha256"]&&payload["chunks"]==descriptor["chunks"]&&
-                            contains_exact(&record["payload"],&json!(object),b,0)?{consumed=true;break;}
+                            contains_exact(&record["payload"],&json!(object),b,0)?{consumers.insert(consumer);break;}
                     }
-                    if consumed{break;}
                 }
-                if !consumed{return Err("E_INCOMPLETE: actual specialist resource is not consumed by an operative candidate program".into());}
+                if consumers.is_empty(){return Err("E_INCOMPLETE: actual specialist resource is not consumed by an operative candidate program".into());}
                 for r in descriptor["chunks"].as_array().ok_or("E_TYPE: specialist chunks")?{
                     let hash=operative::field(r,"chunk")?.to_owned();
                     let reference=ChunkRef{digest:Digest::from_str(&hash)?,kind:ChunkKind::NATIVE,raw_bytes:r["bytes"].as_u64().ok_or("E_TYPE: specialist span")?};
-                    refs.insert(hash,projection(&reference.value())?);
+                    let value=projection(&reference.value())?;
+                    if let Some(previous)=refs.get(&hash){
+                        if previous!=&value{return Err("E_INTEGRITY: one specialist digest has incompatible resource extents".into());}
+                    }else{refs.insert(hash.clone(),value.clone());}
+                    for mechanism in &consumers{
+                        b.charge(1,0)?;
+                        let rows=by_mechanism.entry((*mechanism).to_owned()).or_default();
+                        if !rows.contains_key(&hash){
+                            // Include retained keys, map overhead and the
+                            // eventual serializable projection together.
+                            retained=retained.checked_add(crate::native_program::value_bytes(&value,limit,0)?+1024)
+                                .filter(|bytes|*bytes<=limit).ok_or("E_RESOURCE_EXHAUSTED: exact specialist closure binding fanout")?;
+                            rows.insert(hash.clone(),value.clone());
+                        }
+                    }
                 }
             }
             for span in step["spans"].as_array().into_iter().flatten(){
@@ -539,7 +556,7 @@ impl NativeSession{
                 if let Some(old)=spans.insert(pin,span.clone()){if old!=*span{return Err("E_INTEGRITY: conflicting specialist span".into());}}
             }
         }
-        if refs.is_empty(){return Ok(());}
+        if refs.is_empty(){return Ok(Value::Null);}
         if refs.keys().ne(spans.keys()){return Err("E_INTEGRITY: specialist staged spans must cover the exact transferred closure".into());}
         let chunks=native["chunks"].as_array_mut().ok_or("E_TYPE: candidate native chunks")?;
         for(pin,span)in spans{
@@ -547,15 +564,10 @@ impl NativeSession{
         }
         let roots=native["ownedRoots"].as_array_mut().ok_or("E_TYPE: candidate owned roots")?;
         for pin in refs.keys(){if !roots.contains(&json!(pin)){roots.push(json!(pin));}}
-        // The resource closure is shared by this bounded constructed file,
-        // not an ambient source lease. Attach actual typed chunk references
-        // to its exports so an independently opened candidate can read them.
-        for export in native["exports"].as_object_mut().ok_or("E_TYPE: candidate exports")?.values_mut(){
-            if export.get("closureRoots").is_none(){export["closureRoots"]=json!([]);}
-            let roots=export["closureRoots"].as_array_mut().ok_or("E_TYPE: candidate export closure roots")?;
-            for reference in refs.values(){b.charge(1,0)?;if !roots.contains(reference){roots.push(reference.clone());}}
-        }
-        Ok(())
+        // Keep physical ownership at file level. The trusted job records
+        // which mechanisms actually consume each measured chunk, and the
+        // writer joins this bounded map with each export's exact reachability.
+        Ok(serde_json::to_value(by_mechanism)?)
     }
 
     /// The existing portable constructor's fit catalog is an explicit

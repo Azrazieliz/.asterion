@@ -556,7 +556,8 @@ impl NativeSession{
                 }
             }
             self.copy_corpus_assets(work,&mut native,&media,b,cancel)?;
-            self.creator_install_specialist_resources(work,state,&mut native,b,cancel)?;
+            let specialist_roots=self.creator_install_specialist_resources(work,state,&mut native,b,cancel)?;
+            state["originalSpecialistExportRoots"]=specialist_roots;
             for row in observed.as_array().into_iter().flatten().filter(|row|row["epistemic"]=="retained-original-native-construction"){
                 retain_original_methodology_root(&mut native,work,row,b)?;
             }
