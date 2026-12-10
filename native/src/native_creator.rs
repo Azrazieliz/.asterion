@@ -180,8 +180,9 @@ impl NativeSession{
     }
     pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
-        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"){return Err("E_OPERATION: native File Creator work operation".into());}
-        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"))?;
+        if operation=="reviewPlanStatus"{return self.creator_plan_status(&configuration,b);}
+        if !matches!(operation,"start"|"advance"|"inspect"|"preview"|"cancel"|"successorEvidence"){return Err("E_OPERATION: native File Creator work operation".into());}
+        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,!matches!(operation,"inspect"|"preview"|"successorEvidence"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         // Memory is appended by a separate owner session. An interrupted job
         // always resumes its original code and parameters after actual
@@ -224,6 +225,24 @@ impl NativeSession{
                 "hostView":true,"privateCandidate":true,"readOnly":true,"published":false});
             b.output(&result)?;b.check()?;
             drop(reservation);self.candidate_preview=Some(Box::new(child));return Ok(result);
+        }
+        if operation=="successorEvidence"{
+            if configuration["successor"]["behaviorProbeGrant"]!=true{
+                return Err("E_PERMISSION: actual scoped independent successor evidence readback".into());
+            }
+            let state=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
+            if !matches!(state["phase"].as_str(),Some("review"|"publication"|"registration"|"complete"))||
+                state["request"]["derivative"]!="E09"||state["successor"]["changedProviderBehavior"].is_null(){
+                return Err("E_PENDING: the independently scoped successor trial has not observed changed behavior and fresh production".into());
+            }
+            successor::validate_successor_admission(&state)?;
+            let trials=state["successor"]["trials"].as_object().ok_or("E_INTEGRITY: actual successor evidence roster")?;
+            let mut report=json!({"protocol":"asterion.native-successor-evidence/1","planDigest":state["planDigest"],
+                "behavior":state["successor"]["changedProviderBehavior"],"actualTrialCount":trials.len(),
+                "predecessorAbsent":state["successor"]["predecessorAbsent"],"seedExecutableAbsent":state["successor"]["seedExecutableAbsent"],
+                "actualNewDerivativeConstruction":state["successor"]["actualNewDerivativeConstruction"],
+                "trials":trials.iter().map(|(id,trial)|(id,json!({"produced":trial["produced"],"independentReview":trial["independentReview"]}))).collect::<BTreeMap<_,_>>()});
+            b.output(&report)?;report["budget"]=b.receipt();return Ok(report);
         }
         if operation=="inspect"{
             let mut observed=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;

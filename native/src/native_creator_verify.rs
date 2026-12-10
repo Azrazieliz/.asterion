@@ -596,16 +596,43 @@ impl NativeSession{
         Ok(false)
     }
 
-    pub(super) fn creator_plan(&self,configuration:&Value,request:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
+    fn open_creator_plan(&self,configuration:&Value,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation,Value,String)>{
         let evaluator=&configuration["evaluator"];let namespace=operative::field(evaluator,"namespace")?;
-        if namespace==self.source.namespace()||evaluator["namespace"]==target(configuration,request)?["namespace"]{
-            return Err("E_EVALUATION: actual construction reviewer must be independently owned from producer and candidate".into());
+        if namespace==self.source.namespace(){
+            return Err("E_EVALUATION: actual construction reviewer must be independently owned from producer".into());
         }
-        let(session,_memory)=self.creator_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b,None)?;
-        if session.source.namespace()!=namespace{return Err("E_STALE: frozen reviewer file owner differs from its grant".into());}
-        let row=session.source.record("objects",operative::field(evaluator,"planObject")?,b)?.ok_or("E_EVALUATION: actual frozen independent construction plan is absent")?;
-        let plan=row["payload"].clone();let digest=operative::digest("owned-construction-plan",&plan)?;
-        if configuration["approvedPlanDigest"]!=digest||plan["verifier"]!=evaluator["revision"]||plan["nativeCandidateQueries"]!=true{
+        let revision=operative::field(evaluator,"revision")?;
+        let(session,memory)=self.creator_child(Path::new(operative::field(evaluator,"file")?),revision,configuration,b,None)?;
+        if session.source.namespace()!=namespace||session.source.revision()!=revision||session.source.reader.authority()!=AuthorityState::Authorized{
+            return Err("E_STALE: frozen reviewer differs from its exact authorized signed revision".into());
+        }
+        let object=operative::field(evaluator,"planObject")?;
+        let row=session.source.record("objects",object,b)?.ok_or("E_EVALUATION: actual frozen independent construction plan is absent")?;
+        let plan=row["payload"].clone();
+        // An in-file plan cannot contain the final revision of the file
+        // that signs it. Resolve only the special self token against the
+        // already opened, independently pinned owner and actual plan row.
+        if SemanticId::from_str(object)?.namespace.to_string()!=namespace||row["id"]!=object||
+            (plan["verifier"]!="self"&&plan["verifier"]!=revision){
+            return Err("E_EVALUATION: signed reviewer plan does not bind its exact owner and opened revision".into());
+        }
+        let digest=operative::digest("owned-construction-plan",&plan)?;
+        Ok((session,memory,plan,digest))
+    }
+    pub(super) fn creator_plan_status(&self,configuration:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let(session,_memory,plan,digest)=self.open_creator_plan(configuration,b)?;
+        let mut result=json!({"protocol":"asterion.native-creator-review-plan/1","namespace":session.source.namespace(),"revision":session.source.revision(),
+            "object":configuration["evaluator"]["planObject"],"planDigest":digest,"approved":configuration["approvedPlanDigest"]==digest,
+            "successorBehaviorFrozen":plan["successor"]["behaviorDelta"].is_object(),"publicationPerformed":false});
+        b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+    }
+    pub(super) fn creator_plan(&self,configuration:&Value,request:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
+        let evaluator=&configuration["evaluator"];
+        if evaluator["namespace"]==target(configuration,request)?["namespace"]{
+            return Err("E_EVALUATION: actual construction reviewer must be independently owned from candidate".into());
+        }
+        let(session,_memory,plan,digest)=self.open_creator_plan(configuration,b)?;
+        if configuration["approvedPlanDigest"]!=digest||plan["nativeCandidateQueries"]!=true{
             return Err("E_EVALUATION: exact approved reviewer must admit indexed inspection of actual native candidates".into());
         }
         let protected=configuration["protectedGroups"].as_array().ok_or("E_EVIDENCE: actual protected source groups")?;

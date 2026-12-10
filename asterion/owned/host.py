@@ -42,7 +42,7 @@ class NativeIndependentVerifier:
             raise OwnedFault("unavailable_verifier", "Independent frozen construction task plan is unavailable")
         row=page["records"][0]
         plan=row["value"] if "value" in row else row["payload"]
-        if plan["verifier"]!=self.revision or not plan.get("tasks") or not set(item.obligations)<=set(plan["obligations"]):
+        if plan.get("verifier") not in {"self",self.revision} or not plan.get("tasks") or not set(item.obligations)<=set(plan["obligations"]):
             raise OwnedFault("incomplete_verifier", "Frozen independent plan does not cover every required construction obligation")
         return plan
 
