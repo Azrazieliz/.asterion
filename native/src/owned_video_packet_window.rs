@@ -4,7 +4,7 @@
 //! reader, not supplied by an observation or an inferred frame schedule.
 use super::*;
 
-fn exact<const N:usize>(source:&mut impl ImageByteSource,at:usize,b:&mut Budget,c:&AtomicBool)->Result<[u8;N]>{
+pub(super) fn exact<const N:usize>(source:&mut impl ImageByteSource,at:usize,b:&mut Budget,c:&AtomicBool)->Result<[u8;N]>{
     if at.checked_add(N).is_none_or(|end|end>source.len()){return Err("E_TRUNCATED: original video header range".into());}
     b.charge((N as u64).div_ceil(16)+1,c)?;
     let mut out=[0u8;N];source.read_at(at,&mut out)?;Ok(out)
@@ -182,16 +182,57 @@ fn index(source:&mut impl ImageByteSource,program:&Value,inputs:&Value,b:&mut Bu
     if retained>cap{return Err("E_BUDGET: original video retained metadata".into());}
     b.reserve(retained)?;Ok((packets,metadata))
 }
+pub(super) fn range_vp8_packet_tag(source:&mut impl ImageByteSource,packet:&Packet,extent:(u32,u32),
+    b:&mut Budget,c:&AtomicBool)->Result<(bool,bool)>{
+    if packet.size<3||packet.start.checked_add(packet.size).is_none_or(|end|end>source.len()){
+        return Err("E_TRUNCATED: original VP8 frame span".into());
+    }
+    let raw=exact::<3>(source,packet.start,b,c)?;
+    if raw[0]&1!=0{return vp8_tag_with_size(&raw,packet.size,extent);}
+    if packet.size<10{return Err("E_TRUNCATED: original VP8 keyframe span".into());}
+    vp8_tag_with_size(&exact::<10>(source,packet.start,b,c)?,packet.size,extent)
+}
+pub(super) fn range_vp8_dependencies(source:&mut impl ImageByteSource,packets:&[Packet],selection:&std::ops::Range<usize>,
+    extent:(u32,u32),maximum_encoded:usize,b:&mut Budget,c:&AtomicBool)->Result<std::ops::Range<usize>>{
+    let mut displayed=0usize;let mut keyframe=None;let mut first=None;let mut last=None;
+    for (index,packet) in packets.iter().enumerate(){
+        b.charge(128,c)?;
+        if packet.size>maximum_encoded{return Err("E_BUDGET: actual original VP8 packet extent".into());}
+        let (key,shown)=range_vp8_packet_tag(source,packet,extent,b,c)?;
+        if key{keyframe=Some(index);}
+        if keyframe.is_none(){return Err("E_MEDIA: original VP8 dependency history needs an initial keyframe".into());}
+        if shown{
+            if displayed==selection.start{first=keyframe;}
+            displayed=displayed.checked_add(1).ok_or("E_LIMIT: actual displayed VP8 packet count")?;
+            if displayed==selection.end{last=Some(index+1);}
+        }
+    }
+    match (first,last){(Some(a),Some(z))=>Ok(a..z),_=>Err("E_CLOCK: original VP8 dependency chain does not contain selected displayed interval".into())}
+}
 fn coordinate(v:&Value)->Result<[usize;4]>{
     let row=v.as_array().filter(|r|r.len()==4).ok_or("E_TYPE: video channel/frame/row/column coordinate")?;
     let mut result=[0usize;4];for(i,x)in row.iter().enumerate(){result[i]=usize::try_from(x.as_u64().ok_or("E_TYPE: integer video coordinate")?)?;}Ok(result)
 }
-/// Describe or project an exact padded window. Every actual packet is
-/// decoded (including invisible VP8 references), so an omitted/corrupt frame
-/// cannot be hidden behind the selected window or the declared clock.
+/// The generic projection decodes every packet. Phase capture instead
+/// authenticates the complete source and validates its timing/span headers,
+/// decoding only the selected real rasters and necessary codec dependencies.
 pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSource,sha:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let phase=program["mode"]=="phase-window";
+    let selection=if phase{Some(phase_pixel_window(program,program)?
+        .ok_or("E_TYPE: owned phase acquisition window declaration")?)}else{None};
     let window=match program["mode"].as_str(){
         Some("describe")=>None,
+        Some("phase-window")=>{
+            let p=&program["phaseAcquisition"];
+            let span=selection.as_ref().ok_or("E_TYPE: phase selection")?;
+            let channels=required(p,"channels")?;let width=required(p,"width")?;let height=required(p,"height")?;
+            if !matches!(channels,3|4)||span.end>required(program,"maximumFrames")?||
+                amount(width,height)?>required(program,"maximumFramePixels")?||
+                amount(amount(width,height)?,span.len())?>required(program,"maximumPixels")?{
+                return Err("E_BUDGET: complete exact phase window canvas and frames".into());
+            }
+            Some(([0,span.start,0,0],[channels,span.len(),height,width]))
+        },
         Some("window")=>{
             let origin=coordinate(&program["origin"])?;let extent=coordinate(&program["conditioningExtent"])?;
             if extent.contains(&0)||extent[0]>4||origin[0]>=4||extent[1]>required(program,"maximumFrames")?{return Err("E_SCOPE: original video window extent".into());}
@@ -227,6 +268,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         };
     let signature=exact::<4>(source,0,b,c)?;
     let animation=&signature==b"GIF8"||signature==[0x89,b'P',b'N',b'G']||signature==[b'P',b'K',3,4];
+    if phase&&animation{return Err("E_TYPE: phase capture requires actual packet-timed source".into());}
     if animation&&program.get("track").is_some_and(|v|!v.is_null()&&v.as_u64()!=Some(0)){
         return Err("E_NOT_FOUND: original animation has one actual display track".into());
     }
@@ -237,14 +279,21 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
     }else if signature==[b'P',b'K',3,4]{
         super::animation_window::ugoira(source,program,program,b,c,&mut observe)?
     }else{
-        let(packets,metadata)=index(source,program,program,b,c)?;
-        let(clocks,total,dimensions)=visit_packet_frames(program,source,packets,&metadata,b,c,&mut observe)?;
+        let(packets,mut metadata)=index(source,program,program,b,c)?;
+        let(clocks,total,dimensions)=visit_packet_frames(program,source,packets,&mut metadata,selection.as_ref(),b,c,&mut observe)?;
         (clocks,metadata,total,dimensions)
     };
     drop(observe);
     let zero_allowed=matches!(metadata["container"].as_str(),Some("gif"|"apng"|"ugoira"));
     let frame_count=clocks.len();let shape=[4,frame_count,height as usize,width as usize];
-    if total!=amount(amount(width as usize,height as usize)?,frame_count)?{return Err("E_INTEGRITY: original displayed video extent".into());}
+    let retained_count=selection.as_ref().map_or(frame_count,|span|span.len());
+    if let Some(span)=&selection{
+        if span.end>frame_count||width as u64!=program["phaseAcquisition"]["width"].as_u64().unwrap_or(0)||
+            height as u64!=program["phaseAcquisition"]["height"].as_u64().unwrap_or(0){
+            return Err("E_CLOCK: selected actual phase interval or exact raster canvas differs".into());
+        }
+    }
+    if total!=amount(amount(width as usize,height as usize)?,retained_count)?{return Err("E_INTEGRITY: original displayed video extent".into());}
     b.reserve(u64::try_from(amount(frame_count,8192)?)?.checked_add(32768).ok_or("E_LIMIT: original video clocks")?)?;
     let mut positions=Vec::with_capacity(frame_count);let mut durations=Vec::with_capacity(frame_count);let mut declared=Vec::with_capacity(frame_count);
     let mut clock=Sha256::new();clock.update(b"asterion.original-video-clock/1\0");
@@ -263,6 +312,7 @@ pub(crate) fn decode_packet_window(program:&Value,source:&mut impl ImageByteSour
         "conversion":if metadata["codec"]=="vp8"{"codec-yuv420-bt601-limited-to-rgba8"}else{"source-codec-raster-with-explicit-orientation"},
         "originalResourcePreserved":true,"canonicalRepresentationReplaced":false,"sourceShape":source_shape,
         "frameClockDigest":clock_digest,"implementation":"authenticated-range-video-frame-visiting"});
+    if let Some(span)=selection{native["retainedPixelWindow"]=json!({"start":span.start,"count":span.len()});}
     let frames=if let Some((origin,extent))=window{
         if (0..4).any(|i|origin[i]>=shape[i]){return Err("E_SCOPE: video window outside actual source".into());}
         let mut valid=[0usize;4];for i in 0..4{valid[i]=extent[i].min(shape[i]-origin[i]);}

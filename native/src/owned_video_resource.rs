@@ -9,6 +9,9 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
     b.check()?;let size=positive(info,"size")?;
     if size>positive(q,"maximumSourceBytes")?{return Err("E_RESOURCE_EXHAUSTED: exact original video byte extent".into());}
     let expected=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_INTEGRITY: immutable original video SHA-256 required")?;
+    if q["mode"]=="phase-window"&&q["expectedSourceSha256"].as_str()!=Some(expected){
+        return Err("E_BINDING: signed original phase digest and resource descriptor differ".into());
+    }
     let mime=info["mime"].as_str().ok_or("E_TYPE: original video MIME")?;
     for name in ["maximumFrames","maximumPixels","maximumFramePixels","maximumMetadataBytes","maximumEncodedFrameBytes"]{positive(q,name)?;}
     let available=b.limits.memory_bytes;let read_cap=available/3;let numeric_cap=available-read_cap;
@@ -26,7 +29,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
             source.charge_work((n as u64).div_ceil(16)+1)?;hash.update(&raw[..n]);at+=n;}
         drop(raw);let sha=format!("{:x}",hash.finalize());
         if !sha.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: authenticated original video SHA-256 mismatch".into());}
-        let result=decode_packet_window(q,&mut source,&sha,&mut numeric,cancel)?;
+        let mut result=decode_packet_window(q,&mut source,&sha,&mut numeric,cancel)?;
         let container=result["native"]["source"]["container"].as_str().ok_or("E_INTEGRITY: actual original video container")?;
         let admitted=match container{
             "gif"=>matches!(mime,"image/gif"|"video/gif"),
@@ -39,6 +42,15 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
             _=>false
         };
         if !admitted&&mime!="application/octet-stream"{return Err("E_INTEGRITY: original video MIME/container disagreement".into());}
+        if q["mode"]=="phase-window"{
+            if !matches!((container,mime),("quicktime","video/quicktime"|"video/mp4")|("webm","video/webm")|("ivf","video/x-ivf")){
+                return Err("E_TYPE: authenticated packet-timed video MIME required for phase capture".into());
+            }
+            if q["alignment"]["mime"]!=mime{
+                return Err("E_BINDING: signed original phase input and authenticated MIME differ".into());
+            }
+            return crate::owned_animation_phase_acquisition::project_window(&mut result,&q["alignment"],&q["phaseAcquisition"],&mut numeric,cancel);
+        }
         Ok(result)
     })();
     b.limits.work=limit;b.record_observed(numeric.work,0,true)?;
@@ -49,6 +61,52 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,read:impl FnM
 mod tests{
     use super::*;
     use crate::operative::Limits;
+    #[test]
+    fn exact_phase_window_reads_original_picture_bytes_and_preserves_full_clock()->Result<()>{
+        use crate::owned_codec::{movie_clock,movie_header,movie_table,png};
+        let red=[255u8,0,0,255];let green=[0u8,255,0,255];let blue=[0u8,0,255,255];
+        let yellow=[255u8,255,0,255];
+        let pictures=[png(&red,1,1)?,png(&green,1,1)?,png(&blue,1,1)?,png(&yellow,1,1)?];
+        let mut raw=movie_header()?;
+        let mut offsets=Vec::new();let mut sizes=Vec::new();
+        // These are actual sample bytes with container-declared rational
+        // durations, never caller-asserted or synthesized phase samples.
+        let payload=pictures.iter().map(Vec::len).sum::<usize>();
+        raw.extend(u32::try_from(payload+8)?.to_be_bytes());raw.extend(b"mdat");
+        for pic in pictures{
+            offsets.push(u64::try_from(raw.len())?);sizes.push(u32::try_from(pic.len())?);raw.extend(pic);
+        }
+        let d=serde_json::json!({"numerator":1,"denominator":5});
+        let (scale,ticks,duration)=movie_clock(4,&serde_json::json!([d,d,d,d]))?;
+        raw.extend(movie_table(1,1,scale,&ticks,duration,&offsets,&sizes)?);
+        let sha=format!("{:x}",Sha256::digest(&raw));
+        let info=serde_json::json!({"size":raw.len(),"sha256":sha,"mime":"video/quicktime"});
+        let mut q=serde_json::json!({"mode":"phase-window","expectedSourceSha256":sha,
+            "maximumSourceBytes":65536,"maximumFrames":4,"maximumPixels":2,"maximumFramePixels":1,
+            "maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024,"track":1,
+            "phaseAcquisition":{"width":1,"height":1,"channels":3,"windowFrames":2,"codecFactor":1},
+            "alignment":{"mime":"video/quicktime","startFrame":1,"phaseZeroFrame":1,"terminalFrame":3,
+                "phaseZeroTime":d,"terminalTime":{"numerator":3,"denominator":5},"periodFrames":2,"cadence":d}});
+        let c=std::sync::atomic::AtomicBool::new(false);
+        let budget=||Budget::new(Limits{work:10_000_000,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:16<<20,..Default::default()},&c);
+        let read=|a:u64,z:u64,b:&mut Budget<'_>|->Result<Vec<u8>>{b.charge(1,z-a)?;Ok(raw[a as usize..z as usize].to_vec())};
+        let observed=condition(&q,&info,&mut budget(),read)?;
+        assert_eq!(observed["media"]["shape"],serde_json::json!([1,3,2,1,1]));
+        assert_eq!(observed["media"]["values"],serde_json::json!([-1.,-1.,1.,-1.,-1.,1.]));
+        assert_eq!(observed["observation"]["sourceSha256"],sha);
+        assert_eq!(observed["observation"]["materializedSourcePixelFrames"],2);
+        assert_eq!(observed["observation"]["terminalFrame"],3);
+        assert_eq!(observed["observation"]["startTime"],d);
+        assert_eq!(observed["observation"]["endTime"],serde_json::json!({"numerator":2,"denominator":5}));
+        q["alignment"]["terminalTime"]=serde_json::json!({"numerator":4,"denominator":5});
+        assert!(condition(&q,&info,&mut budget(),read).is_err());
+        q["alignment"]["terminalTime"]=serde_json::json!({"numerator":3,"denominator":5});
+        q["expectedSourceSha256"]=serde_json::json!("0".repeat(64));
+        assert!(condition(&q,&info,&mut budget(),read).is_err());
+        Ok(())
+    }
+
     #[test]
     fn exact_original_gif_window_retains_only_selected_frame_samples_and_clock()->Result<()>{
         let raw=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x00\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";

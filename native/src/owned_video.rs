@@ -1106,6 +1106,9 @@ fn phase_pixel_window(program:&Value,inputs:&Value)->Result<Option<std::ops::Ran
 // reference packets, including invisible ones (RFC 6386 §§4–5, 9). The independently bound
 // packet table still supplies exact timing outside that decode window.
 fn vp8_tag(raw:&[u8],extent:(u32,u32))->Result<(bool,bool)>{
+    vp8_tag_with_size(raw,raw.len(),extent)
+}
+fn vp8_tag_with_size(raw:&[u8],packet_size:usize,extent:(u32,u32))->Result<(bool,bool)>{
     if raw.len()<3{return Err("E_TRUNCATED: actual VP8 frame tag".into());}
     let tag=u32::from_le_bytes([raw[0],raw[1],raw[2],0]);
     let key=tag&1==0;
@@ -1117,7 +1120,7 @@ fn vp8_tag(raw:&[u8],extent:(u32,u32))->Result<(bool,bool)>{
         if (u32::from(width),u32::from(height))!=extent{return Err("E_INTEGRITY: actual VP8 keyframe differs from its container picture extent".into());}
         10usize
     }else{3};
-    if header.checked_add(usize::try_from(tag>>5)?).is_none_or(|n|n>raw.len()){
+    if header.checked_add(usize::try_from(tag>>5)?).is_none_or(|n|n>packet_size){
         return Err("E_TRUNCATED: actual tagged VP8 first partition".into());
     }
     Ok((key,shown))
@@ -1186,8 +1189,8 @@ struct StreamPrefix<'a>{
 /// transferring the displayed raster immediately to its caller. The sink
 /// decides whether the frame survives; no complete timeline is required.
 fn visit_packet_frames(
-    program:&Value,source:&mut impl ImageByteSource,packets:Vec<Packet>,metadata:&Value,
-    b:&mut Budget,c:&AtomicBool,
+    program:&Value,source:&mut impl ImageByteSource,packets:Vec<Packet>,metadata:&mut Value,
+    selection:Option<&std::ops::Range<usize>>,b:&mut Budget,c:&AtomicBool,
     mut observe:impl FnMut(RgbaImage,usize,&mut Budget,&AtomicBool)->Result<()>,
 )->Result<(Vec<(Time,Option<Time>)>,usize,(u32,u32))>{
     let maximum_pixels=required(program,"maximumPixels")?;
@@ -1198,14 +1201,36 @@ fn visit_packet_frames(
     let declared_pixels=usize::try_from(u64::from(declared_width)*u64::from(declared_height))?;
     if declared_pixels>maximum_frame{return Err("E_BUDGET: actual declared container pixels".into());}
     let vp8=metadata["codec"]=="vp8";
+    let dependencies=if vp8{selection.map(|span|
+        packet_window::range_vp8_dependencies(source,&packets,span,(declared_width,declared_height),encoded_limit,b,c)
+    ).transpose()?}else{None};
+    if let Some(span)=&dependencies{
+        b.reserve(1024)?;
+        metadata["phaseDependencyPacketWindow"]=json!({"startPacket":span.start,"endPacketExclusive":span.end,
+            "completeOriginalPacketCount":packets.len()});
+    }
     b.reserve(8192)?;
     let mut decoder=vp8_decoder::Decoder::new();
     decoder.set_max_pixels(maximum_frame.try_into()?);
     let mut clocks=vector(packets.len(),b)?;
-    let mut dimensions=None;
+    let mut dimensions=None;let mut decoded_pixels=0usize;
     let(mut total,mut decoder_pixels,mut decoder_storage)=(0usize,0usize,0u64);
-    for packet in &packets{
+    for (packet_index,packet) in packets.iter().enumerate(){
         if packet.size==0||packet.size>encoded_limit{return Err("E_BUDGET: actual encoded movie packet".into());}
+        let keep=selection.is_none_or(|span|span.contains(&clocks.len()));
+        if dependencies.as_ref().is_some_and(|span|!span.contains(&packet_index)){
+            b.charge(32,c)?;
+            if packet_window::range_vp8_packet_tag(source,packet,(declared_width,declared_height),b,c)?.1{
+                clocks.push((packet.time,packet.duration));
+            }
+            continue;
+        }
+        if !vp8&&!keep{
+            if packet.size<8||packet_window::exact::<8>(source,packet.start,b,c)?!=*b"\x89PNG\r\n\x1a\n"{
+                return Err("E_INTEGRITY: actual independent video packet is not PNG".into());
+            }
+            clocks.push((packet.time,packet.duration));continue;
+        }
         b.reserve(packet.size as u64)?;
         let mut raw=vec![0u8;packet.size];
         source.read_at(packet.start,&mut raw)?;
@@ -1219,7 +1244,10 @@ fn visit_packet_frames(
                 if required>decoder_storage{b.reserve(required)?;replacing_storage=Some(decoder_storage);decoder_storage=required;}
             }
             if decoder_pixels==0{return Err("E_MEDIA: VP8 source has no actual initial keyframe".into());}
-            if shown&&total.checked_add(decoder_pixels).is_none_or(|n|n>maximum_pixels){return Err("E_BUDGET: complete actual displayed VP8 pixels".into());}
+            if shown{
+                decoded_pixels=decoded_pixels.checked_add(decoder_pixels).filter(|n|*n<=maximum_pixels)
+                    .ok_or("E_BUDGET: complete actual displayed VP8 pixels")?;
+            }
             b.charge((decoder_pixels as u64).checked_mul(512).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(16)?)).ok_or("E_LIMIT: VP8 work")?,c)?;
             let picture=decoder.decode(&raw).map_err(|error|format!("E_MEDIA: actual VP8 decoding {error:?}"))?;
             b.charge(0,c)?;
@@ -1238,6 +1266,11 @@ fn visit_packet_frames(
             let uv_end=(uv_height-1).checked_mul(chroma_stride).and_then(|n|n.checked_add(uv_width)).ok_or("E_LIMIT: actual VP8 UV planes")?;
             if stride<width||chroma_stride<uv_width||pic.y.len()<y_end||pic.u.len()<uv_end||pic.v.len()<uv_end{
                 return Err("E_INTEGRITY: actual VP8 decoded plane extents".into());
+            }
+            if !keep{
+                clocks.push((packet.time,packet.duration));
+                drop(raw);b.release(packet.size as u64);
+                continue;
             }
             let rgba_size=amount(count,4)?;
             b.reserve(rgba_size as u64)?;let mut rgba=vec![0u8;rgba_size];
