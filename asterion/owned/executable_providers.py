@@ -863,6 +863,7 @@ class ExecutableNativeConstructor:
                             "height":extent[1],"width":extent[2],"maximumFrames":extent[0],
                             "maximumCells":artwork["limits"]["regions"]*artwork["limits"]["triangles"],
                             "minimumArea":artwork["numerics"]["minimumArea"],
+                            "preservePartiallyObservedFilterSupport":True,
                             "sourceChartMaterialContinuation":{"schema":"asterion.native-planar-source-chart-continuation/1",
                                 "radiusPx":8,"maximumPremultipliedDisagreement":0.035},
                             **({"originalRenderPlanes":plane_sources} if plane_sources else {}),

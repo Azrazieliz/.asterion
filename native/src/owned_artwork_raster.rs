@@ -297,8 +297,35 @@ fn original_planes<'a>(program:&'a Value,input:&Value,field:&Field<'_>,channels:
     Ok(planes)
 }
 impl OriginalPlane<'_>{
+    /// Direct original/independently calibrated texel, before filtering.
+    /// A known transparent texel is different from an unresolved texel.
+    fn tap(&self,p:[usize;2],source:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,
+        b:&mut Budget,c:&AtomicBool)->Result<Option<Pixel>>{
+        b.charge(32,c)?;
+        let [x,y,w,h]=self.rect;
+        let [sx,sy]=p;
+        if sx<x||sy<y||sx>=x+w||sy>=y+h{return Ok(Some([-1.;4]));}
+        if let Some(hex)=self.hex{
+            let offset=((sy-y)*w+sx-x)*8;
+            let mut raw=[0_u8;4];
+            for (k,v) in raw.iter_mut().enumerate(){
+                let hi=hex_nibble(hex[offset+2*k]).ok_or("E_BINDING: exact authenticated plane byte")?;
+                let lo=hex_nibble(hex[offset+2*k+1]).ok_or("E_BINDING: exact authenticated plane byte")?;
+                *v=(hi<<4)|lo;
+            }
+            if self.partial&&raw==[255,1,254,0]{return Ok(None);}
+            Ok(Some(raw.map(|byte|f64::from(byte)/127.5-1.)))
+        }else{
+            // Independent source-layer replay proved there is no competing
+            // owner at a lattice centre. Never borrow a neighbour's RGB.
+            let Some((owner,_))=original.visible_under([sx as f64,sy as f64],None,b,c)? else {return Ok(Some([-1.;4]));};
+            if owner.region!=chart.region||owner.layer!=chart.layer{return Ok(Some([-1.;4]));}
+            Ok(Some(source.pixel(0,sx,sy)?))
+        }
+    }
+
     fn sample(&self,p:Point,source:&Media<'_>,original:&Field<'_>,chart:&Cell<'_>,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,bool,bool)>>{
-        b.charge(96,c)?;
+        b.charge(64,c)?;
         if p.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: finite independently observed planar material tap".into());}
         let [x,y,w,h]=self.rect;
         if p[0]<=x as f64-1.||p[1]<=y as f64-1.||p[0]>=(x+w)as f64||p[1]>=(y+h)as f64{return Ok(Some(([-1.;4],false,false)));}
@@ -311,24 +338,9 @@ impl OriginalPlane<'_>{
             if wx<=0.||wy<=0.{continue;}
             let weight=wx*wy;
             let sx=low[0]+dx as f64;let sy=low[1]+dy as f64;
-            if sx<x as f64||sy<y as f64||sx>=(x+w)as f64||sy>=(y+h)as f64{opaque=false;continue;}
-            let px=if let Some(hex)=self.hex{
-                let offset=((sy as usize-y)*w+sx as usize-x)*8;
-                let mut raw=[0_u8;4];
-                for (k,v) in raw.iter_mut().enumerate(){
-                    let hi=hex_nibble(hex[offset+2*k]).ok_or("E_BINDING: exact authenticated plane byte")?;
-                    let lo=hex_nibble(hex[offset+2*k+1]).ok_or("E_BINDING: exact authenticated plane byte")?;
-                    *v=(hi<<4)|lo;
-                }
-                if self.partial&&raw==[255,1,254,0]{return Ok(None);}
-                raw.map(|byte|f64::from(byte)/127.5-1.)
-            }else{
-                // Independent source-layer replay proved there is no
-                // competing owner at a lattice centre. Outside actual
-                // edited chart support, never borrow a neighbour's RGB.
-                let Some((owner,_))=original.visible_under([sx,sy],None,b,c)? else {opaque=false;continue;};
-                if owner.region!=chart.region||owner.layer!=chart.layer{opaque=false;continue;}
-                source.pixel(0,sx as usize,sy as usize)?
+            let px=if sx<0.||sy<0.{[-1.;4]}else{
+                let Some(tap)=self.tap([sx as usize,sy as usize],source,original,chart,b,c)?else{return Ok(None);};
+                tap
             };
             opaque&=px[3]==1.;has_ink|=px[3]>-1.;
             let rgba=premultiplied(px,4);
@@ -375,11 +387,12 @@ struct Completion<'a>{
     temporal_material:bool,
     sparse_layer_demand:bool,
     prefer_local_chart:bool,
+    mixed_filter_support:bool,
     demand:Option<LayerDemand>,
 }
 impl<'a> Completion<'a>{
     fn read(value:&'a Value,shape:[usize;5],original:&Field<'_>,bound:usize,complete_original:bool,rest_anchor:bool,temporal_material:bool,
-        prefer_local_chart:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        prefer_local_chart:bool,mixed_filter_support:bool,b:&mut Budget,c:&AtomicBool)->Result<Self>{
         let scene=if value["authority"]=="complete-original-material-no-completion"{
             if !complete_original||value["shape"]!=json!(shape)||!value["values"].is_null()||!value["layerBank"].is_null(){
                 return Err("E_BINDING: absent generated completion needs exact independently observed source-layer coverage".into());
@@ -421,7 +434,8 @@ impl<'a> Completion<'a>{
             return Err("E_BINDING: sparse source-ray demand requires its admitted stable rest material model".into());
         }
         let rest_anchor=rest_anchor&&!layers.is_empty();
-        Ok(Self{scene,layers,rest_anchor,temporal_material,sparse_layer_demand,prefer_local_chart,demand:None})
+        Ok(Self{scene,layers,rest_anchor,temporal_material,sparse_layer_demand,prefer_local_chart,
+            mixed_filter_support,demand:None})
     }
     fn pixel(&self,frame:usize,x:usize,y:usize)->Result<Pixel>{
         if let Some(demand)=&self.demand{demand.canvas.set(true);return Ok([-1.;4]);}
@@ -597,6 +611,7 @@ fn material_anchor(field:&Field<'_>,source:&Media<'_>,chart:Option<&Cell<'_>>,xy
 const MATERIAL_CHORD:u8=1;
 const MATERIAL_NONCOLLINEAR:u8=2;
 const MATERIAL_PATTERN:u8=4;
+const MATERIAL_MIXED_FOOTPRINT:u8=8;
 
 #[derive(Clone,Copy)]
 struct MaterialWitness{offset:[i32;2],sample:Pixel}
@@ -861,6 +876,61 @@ fn shaped_source(original:&Field<'_>,source:&Media<'_>,p:Point,chart:&Cell<'_>,s
     Ok((Some(accum),""))
 }
 
+/// Filter the actually supported rest-chart taps separately from unknown
+/// ones. In particular a visible antialiased edge tap never gets replaced
+/// by a generated output-pixel color merely because its neighbor is
+/// hidden. The known part remains part of the actual premultiplied sum.
+fn mixed_material_footprint(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,
+    plane:Option<&OriginalPlane<'_>>,chart:&Cell<'_>,p:Point,frame:usize,xy:[usize;2],
+    model:Option<LocalMaterial>,b:&mut Budget,c:&AtomicBool)->Result<Option<(Pixel,u8)>>{
+    if !completion.mixed_filter_support||p.iter().all(|v|v.fract()==0.)
+        ||!chart_support(original,Some(chart),p,b,c)?{return Ok(None);}
+    let [x,y]=p.map(|v|v.floor() as usize);
+    let [u,v]=[p[0]-x as f64,p[1]-y as f64];
+    let mut sum=[0.;4];
+    let mut known=0.;
+    let mut unknown=[([0.;2],0.);4];let mut missing=0;
+    for (dx,dy,w) in [(0,0,(1.-u)*(1.-v)),(1,0,u*(1.-v)),(0,1,(1.-u)*v),(1,1,u*v)]{
+        if w==0.{continue;}
+        b.charge(32,c)?;
+        let address=[(x+dx).min(source.width-1),(y+dy).min(source.height-1)];
+        let tap=address.map(|a|a as f64);
+        // No tap can borrow paint from another disconnected part of this
+        // layer, even if it happens to reuse the same semantic label.
+        if p!=tap&&!chart_step(original,chart,p,tap,b,c)?{return Ok(None);}
+        let sample=if let Some(plane)=plane{
+            plane.tap(address,source,original,chart,b,c)?
+        }else if let Some((front,_))=original.visible_under(tap,None,b,c)?{
+            if front.region==chart.region&&front.layer==chart.layer&&front.opacity==1.{
+                let raw=source.pixel(0,address[0],address[1])?;
+                if signed_alpha(raw,source.channels)==1.
+                    ||original.visible_under(tap,Some(chart.layer),b,c)?.is_none(){Some(raw)}else{None}
+            }else{None}
+        }else{None};
+        if let Some(sample)=sample{
+            let rgba=premultiplied(sample,source.channels);
+            for k in 0..4{sum[k]+=w*rgba[k];}
+            known+=w;
+        }else{
+            unknown[missing]=(tap,w);missing+=1;
+        }
+    }
+    if known<=0.||missing==0{return Ok(None);}
+    let mut methods=MATERIAL_MIXED_FOOTPRINT;
+    for (tap,w) in unknown.into_iter().take(missing){
+        let (candidate,_,continued)=unresolved_material(source,completion,original,chart,tap,frame,xy,
+            if plane.is_some(){None}else{model},b,c)?;
+        // A geometry-only demand read must not let hypothetical opaque
+        // RGB hide other layers. It accounts just the known fraction and
+        // records any missing material through the very same source ray.
+        if completion.demand.is_some()&&continued==0{continue;}
+        let rgba=premultiplied(candidate,source.channels);
+        for k in 0..4{sum[k]+=w*rgba[k];}
+        methods|=continued;
+    }
+    Ok(Some((straight_material(sum),methods)))
+}
+
 struct Revealed<'a>{
     region:&'a str,occluder:&'a str,layer:u64,cover:u64,source:Point,
     generated:Pixel,opacity:f64,pigment:usize,generated_background:bool,background:Option<Pixel>,learned_per_layer:bool,local_material:u8,
@@ -977,10 +1047,14 @@ fn backdrop(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'_>,pos
         let known=observed.is_some();
         let (mut sample,continued)=match observed{
             Some(value)=>(value,0),
-            None=>unresolved_material(source,completion,original,cell,pp,frame,xy,if partial{None}else{model},b,c).map(|(value,_,local)|(value,local))?,
+            None=>if let Some(mixed)=mixed_material_footprint(source,completion,original,plane,cell,pp,frame,xy,model,b,c)?{mixed}
+            else{unresolved_material(source,completion,original,cell,pp,frame,xy,if partial{None}else{model},b,c)
+                .map(|(value,_,local)|(value,local))?},
         };
         if let Some(pigment)=cell.pigment.filter(|_|completion.demand.is_none()){b.charge(if pigment.linear{768}else{64},c)?;sample=pigment.apply(sample)?;}
-        let a=cell.opacity*signed_alpha(sample,source.channels);
+        let a=cell.opacity*if completion.mixed_filter_support&&completion.demand.is_some()&&!known{
+            if continued==0{0.}else if continued&MATERIAL_MIXED_FOOTPRINT!=0{signed_alpha(sample,4)}else{signed_alpha(sample,source.channels)}
+        }else{signed_alpha(sample,source.channels)};
         if a>0.{
             unknown|=!known;local|=continued;
             for k in 0..3{rgb[k]+=remaining*a*sample[k];}
@@ -1064,7 +1138,13 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
         else if can_reuse_exact&&plane.is_none(){(Some(old),"")}
         else{shaped_source(original,source,pp,cell,partial,b,c)?};
     let mut reveal=None;let mut local=0_u8;
-    let mut painted=if let Some(value)=paint{value}else{
+    let observed=paint.is_some();
+    let mut painted=if let Some(value)=paint{value}else if let Some((mixed,methods))=
+        mixed_material_footprint(source,completion,original,plane,cell,pp,frame,[x,y],model,b,c)?{
+        local=methods;
+        reason="subpixel-original-and-completed-material";
+        mixed
+    }else{
         let (generated,learned_per_layer,continued)=unresolved_material(source,completion,original,cell,pp,frame,[x,y],if partial{None}else{model},b,c)?;
         local=continued;
         if continued!=0{reason="source-chart-material-hypothesis";}
@@ -1091,7 +1171,9 @@ fn composite<'a>(source:&Media<'_>,completion:&Completion<'_>,original:&Field<'a
         b.charge(if pigment.linear{768}else{64},c)?;
         painted=pigment.apply(painted)?;
     }
-    let alpha=cell.opacity*signed_alpha(painted,source.channels);
+    let alpha=cell.opacity*if completion.mixed_filter_support&&completion.demand.is_some()&&!observed{
+        if local==0{0.}else if local&MATERIAL_MIXED_FOOTPRINT!=0{signed_alpha(painted,4)}else{signed_alpha(painted,source.channels)}
+    }else{signed_alpha(painted,source.channels)};
     if alpha==0.{reveal=None;reason="";local=0;}
     if alpha==1.{painted[3]=1.;return Ok((painted,reason,reveal,local));}
     let (back,inferred_back,local_back)=backdrop(source,completion,original,posing,planes,complete,frame,[x,y],cell.layer,old,old_region.is_some(),model,b,c)?;
@@ -1261,7 +1343,7 @@ fn material_demand(program:&Value,input:&Value,source:&Media<'_>,frames:&[Value]
     // This demand roster survives per-frame scratch release.
     reserve(b,maximum,1024)?;
     let probe=Completion{scene:None,layers:BTreeMap::new(),rest_anchor:false,temporal_material:false,
-        sparse_layer_demand:true,prefer_local_chart,demand:Some(LayerDemand{regions:RefCell::new(BTreeMap::new()),canvas:ValueCell::new(false),maximum_regions:maximum})};
+        sparse_layer_demand:true,prefer_local_chart,mixed_filter_support:program["preservePartiallyObservedFilterSupport"]==true,demand:Some(LayerDemand{regions:RefCell::new(BTreeMap::new()),canvas:ValueCell::new(false),maximum_regions:maximum})};
     for frame in frames{
         b.with_live_scope(|b|->Result<()>{
             let posing=Field::read(frame,width,height,cap,minimum,b,c)?;
@@ -1355,7 +1437,8 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
     let temporal_material=program["learnedLayerTemporalMaterial"]==true;
     if temporal_material&&!rest_anchor{return Err("E_BINDING: temporal learned material requires its original rest chart".into());}
     let completion=Completion::read(&input["completion"],[1,channels,completion_frames,height,width],&original,maximum_layer_bank,
-        original_coverage&&only_observed,rest_anchor,temporal_material,prefer_local_chart,b,c)?;
+        original_coverage&&only_observed,rest_anchor,temporal_material,prefer_local_chart,
+        program["preservePartiallyObservedFilterSupport"]==true,b,c)?;
     let mut records=Vec::new();
     let mut original_order_verified=false;
     for (f,fields) in frames.iter().enumerate(){
@@ -1372,7 +1455,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
             for v in [width,height,channels]{pixel_hash.update(u64::try_from(v)?.to_le_bytes());}
             let mut inferred=0usize;let mut unveiled=0usize;let mut first=None;let mut first_unveiled=None;
             let mut revealed_count=0usize;let mut source_chart_pixels=0usize;let mut noncollinear_pixels=0usize;
-            let mut repeated_pattern_pixels=0usize;
+            let mut repeated_pattern_pixels=0usize;let mut mixed_filter_pixels=0usize;
             let mut distinguish=BTreeMap::new();let mut reappearance_probes=Vec::new();
             let requested=requested.get(&(origin+f));
             for y in 0..height{for x in 0..width{
@@ -1388,8 +1471,10 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                     }
                     before
                 };
-                if allowed&&local!=0{source_chart_pixels+=1;if local&MATERIAL_NONCOLLINEAR!=0{noncollinear_pixels+=1;}
+                if allowed&&local&(MATERIAL_CHORD|MATERIAL_NONCOLLINEAR|MATERIAL_PATTERN)!=0{
+                    source_chart_pixels+=1;if local&MATERIAL_NONCOLLINEAR!=0{noncollinear_pixels+=1;}
                     if local&MATERIAL_PATTERN!=0{repeated_pattern_pixels+=1;}}
+                if allowed&&local&MATERIAL_MIXED_FOOTPRINT!=0{mixed_filter_pixels+=1;}
                 if allowed&&!reason.is_empty(){
                     inferred+=1;
                     if first.is_none(){first=Some((i,reason));}
@@ -1448,6 +1533,7 @@ pub(crate) fn render(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->R
                 "completeObservedLayerFootprintDomain":complete,
                 "sourceChartMaterialHypothesisPixels":source_chart_pixels,"sourceChartNoncollinearHypothesisPixels":noncollinear_pixels,
                 "sourceChartRepeatedPatternHypothesisPixels":repeated_pattern_pixels,
+                "partiallyObservedFilterFootprintPixels":mixed_filter_pixels,
                  "learnedLayerCandidatesAreTaskLocal":true,"learnedLayerRestMaterialAnchorReused":completion.rest_anchor&&!completion.temporal_material,
                 "learnedLayerUsesTemporalRestMaterial":completion.rest_anchor&&completion.temporal_material}))
         })?;
@@ -1892,7 +1978,22 @@ mod future_indexed_artwork_raster_fixtures{
         assert_eq!(exposed["media"]["values"][25],1.);
         assert_eq!(exposed["inspection"]["completionIsCanonicalObservation"],false);
         assert_eq!(out["inspection"]["newlyRevealedMaterialPixels"],0);
+        // Current direct-artwork kernels preserve known red and only ask the
+        // learned candidate for the hidden rest tap. The green cover never
+        // leaks into the output. Legacy signed kernels retain sampled mode.
+        let mut current=program.clone();
+        current["preservePartiallyObservedFilterSupport"]=json!(true);
+        let mixed=render(&current,&input,&mut b,&c).unwrap();
+        assert_eq!(mixed["media"]["values"][0],0.);
+        assert_eq!(mixed["media"]["values"][12],-1.);
+        assert_eq!(mixed["media"]["values"][24],0.);
+        assert_eq!(mixed["media"]["values"][36],1.);
+        assert_eq!(mixed["inspection"]["firstInferred"]["reason"],"subpixel-original-and-completed-material");
+        assert!(mixed["inspection"]["partiallyObservedFilterFootprintPixels"].as_u64().unwrap()>0);
+        assert_eq!(mixed["inspection"]["completionIsCanonicalObservation"],false);
         input["emitMedia"]=json!(false);
+        let mixed_inspected=render(&current,&input,&mut b,&c).unwrap();
+        assert_eq!(mixed_inspected["inspection"]["rasterDigest"],mixed["inspection"]["rasterDigest"]);
         let inspected=render(&program,&input,&mut b,&c).unwrap();
         assert_eq!(inspected["inspection"]["rasterDigest"],out["inspection"]["rasterDigest"]);
         assert!(inspected["media"].is_null());
