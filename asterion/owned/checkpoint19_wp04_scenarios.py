@@ -179,7 +179,7 @@ def _positive(value, field):
     return value
 
 
-def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None):
+def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_receivers=(), replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None,d24_local_edit=None):
     """Bind the concrete worked sequence before execution.
 
     Each stage is a nonempty ordered list of actual native requests. The final
@@ -442,6 +442,13 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
         from .wp04_d15_complete_qualification import extra_steps
         complete_steps, complete_readers = extra_steps(d15_complete, admitted_motion)
         steps.extend(complete_steps)
+    if d24_local_edit is not None:
+        if fixture!="D24" or d24_native is None:
+            fail("D24 independent ribbon support must refer to the normal same signed original owner")
+        from .wp04_d24_local_edit_support import extra_read
+        local_step,local_reader=extra_read(d24_local_edit,d24_native)
+        steps.append(local_step)
+        complete_readers.update(local_reader)
     for identity, (stage, media_types) in outputs.items():
         reader, export = readers[identity], exports[identity]
         if not isinstance(reader, dict) or not isinstance(export, dict) or not isinstance(export.get("pointer"), str):
@@ -492,7 +499,7 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
 
 
 def bind_worked_request(fixture, *, stages, exports, readers, immutable_receivers=(), baseline=None, baseline_readers=None,
-                        replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None):
+                        replacement_export=None, admitted_motion=None,d15_attachment=None,d05_attachments=None,d01_attachment=None,d08_enrollment=None,d19_attachments=None,d10_attachments=None,d09_attachment=None,d24_native=None,d15_complete=None,d24_local_edit=None):
     """Produce the actual sealed request consumed by FullProductValidation.
 
     Baselines, when independently allocated, remain their own real native
@@ -522,6 +529,8 @@ def bind_worked_request(fixture, *, stages, exports, readers, immutable_receiver
         binding["d24_native"]=deepcopy(d24_native)
     if d15_complete is not None:
         binding["d15_complete"]=deepcopy(d15_complete)
+    if d24_local_edit is not None:
+        binding["d24_local_edit"]=deepcopy(d24_local_edit)
     compiled = compile_worked_scenario(**binding)
     request = {"wp04Scenario": binding, "experiments": {"candidate": compiled["experiment"]},
                "outputObservations": {"candidate": compiled["outputObservations"]}}
@@ -540,7 +549,7 @@ def validate_worked_request(request, frozen, *, truth=None):
     if binding is None:
         return None
     required={"fixture","stages","exports","readers","immutable_receivers"}
-    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native","d15_complete"}:
+    if not isinstance(binding,dict) or not required<=set(binding)<=required|{"replacement_export","admitted_motion","d15_attachment","d05_attachments","d01_attachment","d08_enrollment","d19_attachments","d10_attachments","d09_attachment","d24_native","d15_complete","d24_local_edit"}:
         fail("Malformed frozen WP04 worked request")
     compiled = compile_worked_scenario(**binding)
     fixture = compiled["fixture"]
@@ -548,6 +557,8 @@ def validate_worked_request(request, frozen, *, truth=None):
             binding.get("d15_complete")!=truth.get("wp04D15Complete") or
             binding.get("admitted_motion")!=truth.get("wp04PreparedD15Motion")):
         fail("D15 actual complete portable scope must retain the exact signed candidate and independently frozen display and variation")
+    if fixture=="D24" and truth is not None and binding.get("d24_local_edit")!=truth.get("wp04D24LocalEditSupport"):
+        fail("D24 signed ribbon-core selection differs from the independent edit-support criteria")
     profiles = {"D01": "E01", "D05": "E04", "D08": "K01", "D09": "E03", "D10": "E04", "D15": "K06", "D19": "E04", "D23":"K06", "D24": "E04"}
     if fixture not in frozen.get("fixtures", ()) or frozen.get("profile") != profiles[fixture]:
         fail("Worked scenario is not allocated to the actual derivative/fixture", fixture=fixture)

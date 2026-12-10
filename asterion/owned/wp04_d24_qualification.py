@@ -205,7 +205,8 @@ def compile_d24_qualification(*,native,stages,exports,readers,truth,equation_tol
                 or any(capture[field]==row[field] for row in native["originalMedia"].values() for field in ("resource","sha256"))
                 or any(stages[step][0]["request"]["spec"]["request"].get("temporalFlowWitness")!=temporal["id"] for step in E04)):
             _fail("both ordinary native multi-clip exports must select the same distinct independently held-out original recording")
-    request=bind_worked_request("D24",stages=stages,exports=exports,readers=readers,d24_native=native)
+    ribbon=truth.get("wp04D24LocalEditSupport")
+    request=bind_worked_request("D24",stages=stages,exports=exports,readers=readers,d24_native=native,d24_local_edit=ribbon)
     request["wp04Qualification"]=SCHEMA
     path="/actualD24SignedNative"
     native_scope={role:{k:v[k] for k in PINS} for role,v in native["sources"].items()}
@@ -229,6 +230,20 @@ def compile_d24_qualification(*,native,stages,exports,readers,truth,equation_tol
         "exact_timing":[_assert("/period_frame_count","equal",literal=[6,120])],
         "no_compulsory_3d":[_assert("/actualSampledMotionProbes/actualNativeDependencyScope/enrolledOrRequired3DSpecialist","equal",literal=False),
                             _assert("/actualSampledMotionProbes/actualNativeDependencyScope/actualHostFiles","equal",literal=len(SOURCES))]}
+    if ribbon is not None:
+        local=path+"/independentRibbonSupport"
+        admission["ribbonCoreSha256"]=ribbon["sha256"]
+        admission["ribbonMaximumSquaredBandRadius"]=ribbon["maximumBandRadiusPixels"]**2
+        admission["ribbonMinimumChangedCorePixels"]=ribbon["minimumChangedCorePixels"]
+        admission["independentMarkContrastCount"]=len(ribbon["markContrastProbes"])
+        checks["actual_masks"].extend([
+            _assert(local+"/actualCoreMaskSha256","equal",truth="/ribbonCoreSha256"),
+            _assert(local+"/actualBandPixels","greater-or-equal",literal=1),
+            _assert(local+"/actualMaximumSquaredBandRadius","less-or-equal",truth="/ribbonMaximumSquaredBandRadius")])
+        checks["direct_flat_edit"].extend([
+            _assert(local+"/actualChangedCorePixels","greater-or-equal",truth="/ribbonMinimumChangedCorePixels"),
+            _assert(local+"/actualChangedAlphaPixels","equal",literal=0)])
+        checks["protected_pixels"].append(_assert(local+"/actualPreservedMarkContrastSamples","equal",truth="/independentMarkContrastCount"))
     if temporal is not None:
         admission["temporalCaptureSha256"]=temporal["capture"]["sha256"]
         admission["temporalWitnessId"]=temporal["id"]
@@ -540,7 +555,12 @@ def observe_d24_enrollment(native,records,observed,enrolled,truth,budget):
             "verifiedCrossWindowTransitionCount":len(shared_crossings),"actualIndependentPaintProbeCount":len(paint),
             "unobservedAppearanceWasNotPromoted":all(row["unseenMaterialRecovered"] is False
                 and row["canonicalAuthorityCreated"] is False for row in paint)}}
-    return {"actualD24SignedNative":{**temporal_value,"actualNativeScope":scope,"actualOriginalRaws":originals,"actualAcceptedPlateSha256":accepted["sha256"],
+    ribbon=truth.get("wp04D24LocalEditSupport")
+    local={}
+    if ribbon is not None:
+        from .wp04_d24_local_edit_support import observe_local_edit
+        local["independentRibbonSupport"]=observe_local_edit(native,records,enrolled,ribbon,budget)
+    return {"actualD24SignedNative":{**temporal_value,**local,"actualNativeScope":scope,"actualOriginalRaws":originals,"actualAcceptedPlateSha256":accepted["sha256"],
                 "actualK01K03K04Operands":len((character,inputs,styled)),"distinctDecodedOriginalCompositions":len(hashes)-2,
                 "actualMotionOperations":[sources[role]["operation"] for role in ("hair","ribbon")],
                 "actualSampledMotionReceipts":receipt_count,"actualIndependentPNGs":sum(records[name]["mediaType"]=="image/png" for name in OUTPUTS),

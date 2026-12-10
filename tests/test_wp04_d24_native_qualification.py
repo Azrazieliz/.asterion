@@ -120,6 +120,38 @@ def test_d24_native_recipe_binds_actual_accepted_edit_before_two_identical_nativ
         compile_d24_qualification(**tampered)
 
 
+def test_d24_exact_ribbon_core_has_independent_raw_source_and_euclidean_support():
+    from asterion.owned.wp04_d24_local_edit_support import OUTPUT as CORE, STEP, maximum_band_distance_squared
+    case=_source_recipe()
+    scope={"witnessObject":"original:ribbon-core","resource":"original:ribbon-core-bytes","sha256":"9"*64,
+           "maximumBytes":1<<25,"maximumBandRadiusPixels":3,"minimumChangedCorePixels":7,
+           "markContrastProbes":[{"mark":42,"surround":44,"minimumRgbaContrast":30},
+                                 {"mark":43,"surround":45,"minimumRgbaContrast":28}]}
+    case["truth"]["wp04D24LocalEditSupport"]=scope
+    compiled=compile_d24_qualification(**case)
+    request=compiled["request"]
+    steps={step["id"]:step for step in request["experiments"]["candidate"]["steps"]}
+    assert steps[STEP]["file"]=="original" and steps[STEP]["request"]["id"]==scope["witnessObject"]
+    assert steps[STEP]["artifacts"]==[{"id":CORE,"pointer":"/records/0/payload"}]
+    assert compiled["truth"]["wp04D24Admission"]["ribbonMaximumSquaredBandRadius"]==9
+    dirty=deepcopy(compiled["truth"])
+    dirty["wp04D24LocalEditSupport"]["maximumBandRadiusPixels"]=4
+    with pytest.raises(OwnedFault,match="ribbon-core selection differs"):
+        validate_worked_request(request,{"profile":"E04","fixtures":["D24"]},truth=dirty)
+
+    width,height=7,5
+    for selected in ({(0,0)}, {(1,1),(4,1),(6,3)}, {(2,0),(0,4),(3,3),(6,1)}):
+        area=bytearray((x,y) in selected for y in range(height) for x in range(width))
+        allowed=bytearray([1]*len(area))
+        expected=max(min((x-u)**2+(y-v)**2 for u,v in selected) for y in range(height) for x in range(width))
+        budget=Budget(1<<24,1<<24,1<<24)
+        assert maximum_band_distance_squared(area,allowed,width,height,budget)==(expected,len(area)-len(selected))
+        index=area.index(1)
+        allowed[index]=0
+        with pytest.raises(OwnedFault,match="outside independently authorized"):
+            maximum_band_distance_squared(area,allowed,width,height,budget)
+
+
 def _hosts(original,case,root):
     locations={}
     for role,record in original.items():
@@ -166,6 +198,8 @@ def test_actual_d24_signed_exact_case_replays_ordinarily_and_reopens_originals_a
     if (case.get("schema")!="asterion.wp04.d24-native-qualification/1" or
             not {"product_execution","independent_evaluation"}<=grants or set(case["files"])!=SOURCES):
         raise OwnedFault("execution_not_authorized","The exact ordinary D24 trial belongs to the later authorized qualification phase.")
+    if "wp04D24LocalEditSupport" not in case["recipe"]["truth"]:
+        raise OwnedFault("unacquired_acceptance_case","Freeze the independent raw ribbon-core mask and visible mark contrast, not only the editable union mask.")
     library=NativeLibrary(case["nativeLibrary"])
     budget=Budget(**case["observationBudget"])
     compiled=compile_d24_qualification(**case["recipe"])
@@ -183,7 +217,7 @@ def test_actual_d24_signed_exact_case_replays_ordinarily_and_reopens_originals_a
             candidates={(file.namespace,file.revision) for file in files.values()},budget=budget,read_bytes=evaluator["independentReadBytes"])
         row,task=seal_d24_task(compiled,**case["allocation"],instruments=instruments,budget=budget)
         request=task["request"]
-        assert validate_worked_request(request,row)["fixture"]=="D24"
+        assert validate_worked_request(request,row,truth=task["truth"])["fixture"]=="D24"
         readers=request["outputObservations"]["candidate"]
         projector=d24_frame_projection(readers,task["truth"],budget)
         with NativeExperimentSession(library,files,primary="animation",grant=ExperimentGrant(**case["experimentGrant"]),
@@ -195,6 +229,12 @@ def test_actual_d24_signed_exact_case_replays_ordinarily_and_reopens_originals_a
                 assert proof["actualIndependentPNGs"]==7 and proof["actualSampledMotionReceipts"]==4
                 assert proof["actualDecodedMotionArtifacts"]==2
                 assert proof["actualRegisteredInferredPaintSamples"]>0
+                locality=proof["independentRibbonSupport"]
+                grant=case["recipe"]["truth"]["wp04D24LocalEditSupport"]
+                assert locality["actualCoreMaskSha256"]==grant["sha256"]
+                assert locality["actualChangedCorePixels"]>=grant["minimumChangedCorePixels"]
+                assert locality["actualMaximumSquaredBandRadius"]<=grant["maximumBandRadiusPixels"]**2
+                assert locality["actualPreservedMarkContrastSamples"]==len(grant["markContrastProbes"])
                 actual=ObservedProduct(executed.profile,executed.native_state,executed.outputs,executed.receipts,{OUTPUT:independent})
                 scoped,observed=d24_measurement_input(task,row,actual)
                 for assignment in row["instruments"].values():
