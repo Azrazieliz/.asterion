@@ -100,6 +100,8 @@ def motion_source_functions(namespace,plan,operations):
     companion_root=G(stereo_pin,"/companionRoot",None)
     stereo_point=Q("eq",G(stereo_pin,"/kind",None),C("stereo-world-point"))
     stereo_rotation=Q("eq",G(stereo_pin,"/kind",None),C("stereo-local-orientation"))
+    declared_views=G(stereo_pin,"/stereoViews",[])
+    source_roots=G(V("row"),"/sourceRoots")
     observed_domain=G(V("observed"),"/fixedHingeDomain")
     view_ref=V("viewRef")
     fixed_hinge=Q("in",G(V("row"),"/domain/quantity",None),C(["component-hinge-angle","joint-hinge-angle","relative-joint-hinge-angle"]))
@@ -226,7 +228,8 @@ def motion_source_functions(namespace,plan,operations):
     if stereo is not None or stereo_world is not None or stereo_orientation is not None:
         population={"maximumObservations":policy["maximumObservations"],"minimumTrackSamples":policy["minimumTrackSamples"]}
         define("stereo-view",["row","viewRef"],observed_view)
-        define("stereo-key",["row"],R(work=G(V("row"),"/sourceWork"),views=G(stereo_pin,"/stereoViews"),
+        define("stereo-key",["row"],R(work=G(V("row"),"/sourceWork"),views=declared_views,
+            measurementKind=G(stereo_pin,"/kind"),featureRole=T(stereo_point,G(stereo_pin,"/stereoChart/featureRole"),C(None)),
             sourceRoot=G(stereo_pin,"/sourceRoot"),companionRoot=companion_root,localOrientation=stereo_rotation))
         define("stereo-row",["row","originals"],L([
             ("views",G(stereo_pin,"/stereoViews")),("chart",G(stereo_pin,"/stereoChart")),
@@ -285,9 +288,11 @@ def motion_source_functions(namespace,plan,operations):
             ("first",At(V("rows"),C(0))),("key",call("stereo-key",V("first"))),
             ("boundedViews",Require(camera_count(G(V("key"),"/views"),G(V("key"),"/localOrientation")),
                 G(V("key"),"/views"),"admitted-camera-count-before-opening-originals")),
+            ("authorized",Require(All(V("rows"),Both(Q("eq",call("stereo-key",V("row")),V("key")),
+                All(call("capture-roots",V("row")),Q("in",V("item"),source_roots))),"row"),
+                C(True),"every-reused-camera-video-and-clock-original-must-be-in-each-Motion-row-scope")),
             ("originals",Map(V("boundedViews"),call("stereo-view",V("first"),V("item")))),
-        ],Map(V("rows"),Require(Q("eq",call("stereo-key",V("row")),V("key")),
-            call("stereo-row",V("row"),V("originals")),"exact same admitted original stereo work and file selectors"),"row")))
+        ],Map(V("rows"),call("stereo-row",V("row"),V("originals")),"row")))
     else:
         define("stereo-key",["row"],Require(C(False),C(None),"actual original stereo is outside this signed reconstruction policy"))
         define("stereo-batch",["rows"],Require(C(False),C(None),"actual original stereo is outside this signed reconstruction policy"))
@@ -391,6 +396,7 @@ def motion_source_functions(namespace,plan,operations):
     valid_texture=T(selected_texture,
         Both(other_texture_original(V("source")),Q("ge",G(V("row"),"/measurementSigma"),C(texture_pixel_error))),C(True))
     valid_region=Both(Q("in",G(video_pin,"/quantity"),C(["position","opacity","color","tracked-position"])),valid_texture,
+        Q("eq",G(video_pin,"/sourceRoot"),G(V("source"),"/root")),Q("in",G(V("source"),"/root"),source_roots),
         Q("in",G(V("row"),"/sourceWork"),G(V("source"),"/groups",G(G(V("source"),"/provenance",{}),"/groups",[]))),
         Q("eq",G(video_pin,"/schedule",None),C(None)),
         T(Q("eq",G(V("source"),"/native/clockEvidence",None),C(None)),C(True),
@@ -486,10 +492,16 @@ def motion_source_functions(namespace,plan,operations):
         L([("clock",G(call("root",V("row")),"/native/clockEvidence",None))],T(Q("eq",V("clock"),C(None)),List(primary_root),
             List(primary_root,G(V("clock"),"/root")))),
         T(Q("in",G(V("row"),"/originalMotion/kind",None),C(["stereo-hinge","stereo-world-point","stereo-local-orientation"])),
-            Unique(Concat(List(primary_root,companion_root),
-                Flat(Map(G(stereo_pin,"/stereoViews",[]),call("camera-capture-roots",V("item")))))),List(primary_root)))
-    links=Flat(Map(V("rows"),Map(Flat(Map(capture_roots,call("capture-keys",V("item")))),
-        R(key=V("item"),partition=G(V("row"),"/partition"),work=G(V("row"),"/sourceWork"))),"row"))
+            L([("views",Require(camera_count(declared_views,stereo_rotation),declared_views,
+                "admitted-camera-count-before-capture-lineage-traversal"))],
+                Unique(Concat(List(primary_root,companion_root),
+                    Flat(Map(V("views"),call("camera-capture-roots",V("item"))))))),List(primary_root)))
+    define("capture-roots",["row"],capture_roots)
+    links=Flat(Map(V("rows"),L([("captures",call("capture-roots",V("row")))],
+        Require(All(V("captures"),Q("in",V("item"),source_roots)),
+            Map(Flat(Map(V("captures"),call("capture-keys",V("item")))),
+                R(key=V("item"),partition=G(V("row"),"/partition"),work=G(V("row"),"/sourceWork"))),
+            "every-original-Motion-capture-is-authorized-in-its-own-measurement-row")),"row"))
     keys=Map(V("links"),G(V("item"),"/key"))
     define("disjoint-captures",["rows"],L([("links",links)],
         Require(Q("eq",Len(Unique(V("links"))),Len(Unique(keys))),V("rows"),

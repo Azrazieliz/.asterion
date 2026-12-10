@@ -50,3 +50,23 @@ def test_original_motion_preflight_checks_each_row_and_keeps_one_decode_per_sour
     assert any(node.get("code")=="all observations independently admit the very same exact native source and scope" for node in batch)
     assert any(node.get("path")=="/index" for node in walk(terms["motion.source.animation"]["body"]))
     assert any(node.get("path")=="/native/clockEvidence" for node in walk(terms["motion.source.prepare"]["body"]))
+
+
+def test_stereo_reuse_preflights_every_rows_original_authority_before_opening_a_camera_bank():
+    from asterion.knowledge_motion_native_evidence import motion_source_functions
+    entries={"geometry_decode":"geometry","video_decode":"bounded-video","json_decode":"clock","motion_observe":"trajectory"}
+    terms=motion_source_functions("creator",{"entries":entries,"reconstruction_policy":{
+        "maximumNativeSourceBytes":4096,"maximumPixelsPerObservation":32,"maximumObservations":20,
+        "minimumTrackSamples":4,"stereoOrientationSource":{"maximumCameraViews":4}}},
+        {value:value for value in entries.values()})
+    batch=terms["motion.source.stereo-batch"]["body"]["bindings"]
+    steps=[item["name"] for item in batch]
+    assert steps.index("authorized")<steps.index("originals")
+    guard=list(walk(batch[steps.index("authorized")]))
+    assert any(node.get("name")=="motion.source.capture-roots" for node in guard)
+    assert any(node.get("path")=="/sourceRoots" for node in guard)
+    key=terms["motion.source.stereo-key"]["body"]["fields"]
+    assert key["measurementKind"]["path"]=="/kind"
+    assert key["featureRole"]["then"]["path"]=="/stereoChart/featureRole"
+    lineage=list(walk(terms["motion.source.capture-roots"]["body"]))
+    assert any(node.get("code")=="admitted-camera-count-before-capture-lineage-traversal" for node in lineage)
