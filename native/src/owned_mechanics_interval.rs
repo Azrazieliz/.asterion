@@ -107,19 +107,86 @@ fn exponential_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let factor=if k>=-1022.{Range::exact(f64::from_bits(((k as i64+1023)as u64)<<52))}else if k>=-1074.{Range::exact(f64::from_bits(1u64<<((k as i64+1074)as u32)))}else{Range::interval(0.,f64::from_bits(1))};
     let result=sum.add(Range::interval(-error,error)).mul(factor);Ok(if result.defined{Range::interval(result.low.max(0.),result.high)}else{result})
 }
+// Exact comparisons of positive binary64 dyadics, including subnormal
+// operands. A 53-bit significand squared fits in u128. Compare the top
+// binary exponent first, then align significands without overflow.
+fn positive_dyadic(v:f64)->(u128,i32){
+    let bits=v.to_bits();
+    let exponent=((bits>>52)&0x7ff)as i32;
+    let fraction=bits&((1u64<<52)-1);
+    if exponent==0{(u128::from(fraction),-1074)}
+    else{(u128::from(fraction|(1u64<<52)),exponent-1023-52)}
+}
+fn compare_square(candidate:f64,x:f64)->std::cmp::Ordering{
+    use std::cmp::Ordering;
+    if candidate==0.{return if x==0.{Ordering::Equal}else{Ordering::Less};}
+    if x==0.{return Ordering::Greater;}
+    let (a,ae)=positive_dyadic(candidate);
+    let (z,ze)=positive_dyadic(x);
+    let squared=a*a;
+    let ab=128-squared.leading_zeros();
+    let zb=128-z.leading_zeros();
+    match (2*ae+ab as i32).cmp(&(ze+zb as i32)){
+        Ordering::Equal=>{
+            let width=ab.max(zb);
+            (squared<<(width-ab)).cmp(&(z<<(width-zb)))
+        },
+        order=>order,
+    }
+}
 fn square_root_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
-    if x<0.||!x.is_finite(){return Ok(Range::unknown());}if x==0.{return Ok(Range::exact(0.));}
-    // Every comparison is made through an enclosing product. A candidate
-    // whose product overlaps x is retained as a boundary, never rounded into
-    // a false one-sided proof. Positive binary64 bit order is numeric order.
+    use std::cmp::Ordering;
+    if x<0.||!x.is_finite(){return Ok(Range::unknown());}
+    if x==0.{return Ok(Range::exact(0.));}
+    // For x>0, 0 <= sqrt(x) <= max(1,x). Positive finite IEEE-754
+    // encodings are ordered as integers. Exact dyadic comparisons maintain
+    // the bracket even when candidate^2 would underflow or overflow as f64.
     let mut low=0u64;let mut high=if x>=1.{x.to_bits()}else{1f64.to_bits()};
-    for _ in 0..64{b.charge(4,c)?;if high-low<=1{break;}let middle=low+(high-low)/2;let value=f64::from_bits(middle);let square=Range::exact(value).square();
-        if square.defined&&square.high<x{low=middle;}else{high=middle;}}
-    let lower=f64::from_bits(low);let mut upper=f64::from_bits(high);
-    // The conservative comparison above can put its boundary just below the
-    // true root. Grow until a *lower* square bound proves it is above.
-    for _ in 0..8{b.charge(3,c)?;let square=Range::exact(upper).square();if square.defined&&square.low>=x{return Ok(Range::interval(lower,upper));}upper=up(upper);}
-    Ok(Range::unknown())
+    for _ in 0..64{
+        b.charge(4,c)?;
+        if high-low<=1{break;}
+        let middle=low+(high-low)/2;
+        match compare_square(f64::from_bits(middle),x){
+            Ordering::Less=>low=middle,
+            Ordering::Greater=>high=middle,
+            Ordering::Equal=>return Ok(Range::exact(f64::from_bits(middle))),
+        }
+    }
+    let lower=f64::from_bits(low);let upper=f64::from_bits(high);
+    b.charge(8,c)?;
+    if compare_square(lower,x)==Ordering::Equal{return Ok(Range::exact(lower));}
+    if compare_square(upper,x)==Ordering::Equal{return Ok(Range::exact(upper));}
+    if compare_square(lower,x)==Ordering::Less&&compare_square(upper,x)==Ordering::Greater{
+        Ok(Range::interval(lower,upper))
+    }else{Ok(Range::unknown())}
+}
+
+#[cfg(test)]
+mod wp04_directed_sqrt_regressions{
+    use super::*;
+    use std::cmp::Ordering;
+    #[test]
+    fn exact_square_root_enclosure_covers_subnormal_residuals_and_extreme_scales()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        for x in [f64::from_bits(1),f64::from_bits(2),f64::from_bits(3),f64::MIN_POSITIVE,
+            1e-300,1e-40,0.25,1.,2.,4.,1e300,f64::MAX]{
+            let value=square_root_point(x,&mut budget,&cancel)?;
+            assert!(value.defined,"finite nonnegative input {x}");
+            assert!(compare_square(value.low,x)!=Ordering::Greater);
+            assert!(compare_square(value.high,x)!=Ordering::Less);
+            assert!(value.high.to_bits()-value.low.to_bits()<=1);
+            let host=x.sqrt();
+            assert!(value.low<=host&&host<=value.high);
+        }
+        let tiny=square_root_point(f64::from_bits(1),&mut budget,&cancel)?;
+        // 2^-1074 is the exact square of 2^-537.
+        let exact=f64::from_bits((486u64)<<52);
+        assert_eq!((tiny.low,tiny.high),(exact,exact));
+        assert_eq!(square_root_point(4.,&mut budget,&cancel)?.low,2.);
+        assert!(!square_root_point(-1.,&mut budget,&cancel)?.defined);
+        Ok(())
+    }
 }
 fn arctangent_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !x.is_finite(){return Ok(Range::unknown());}let negative=x<0.;let mut value=Range::exact(x.abs());let reciprocal=value.low>1.;if reciprocal{value=Range::exact(1.).div(value);}
