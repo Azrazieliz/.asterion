@@ -110,15 +110,35 @@ def selected_export(namespace, entries, inputs, media, durations, *, spatial=Fal
         get(inputs, "/outputFormat", "apng"), "actual-selected-conventional-animation-format"))], result)
 
 
-def admitted_additional_spatial_formats(inputs):
-    """Bounded normal opt-in conventional outputs from one rendered sample set."""
-    from .construction_native import all_,and_,length
+def admitted_additional_spatial_formats(inputs,prior=None):
+    """Bounded same-render outputs or the exact verified retained edit bundle."""
+    from .construction_native import all_,and_,length,map_,or_
+    from .resolver_native import at
     formats=var("formats")
+    requested=get(inputs,"/additionalOutputFormats",[])
+    chosen=branch(compare("eq",requested,const(None)),const([]),requested)
     primary=get(inputs,"/outputFormat","apng")
+    expected_mime={"apng":"image/apng","gif":"image/gif","ugoira":"application/zip","mov":"video/quicktime"}
+    if prior is not None:
+        # The protected interval edit is not an export-format change. Recover
+        # only real earlier alternative encoder observations, not the native
+        # animated GLB (which the owned scene lane revalidates independently).
+        inherited=var("retainedFormats")
+        trace=var("encoding")
+        traces=get(prior,"/additionalConventionalEncodings",[])
+        prior_format=get(trace,"/format")
+        exact=and_(compare("eq",get(prior,"/exportFormat"),primary),
+            all_(traces,"encoding",and_(compare("in",prior_format,const(list(FORMATS))),
+                compare("eq",get(trace,"/mime"),at(const(expected_mime),prior_format)),
+                compare("eq",length(get(trace,"/sha256")),const(64)))),
+            or_(compare("eq",length(chosen),const(0)),compare("eq",chosen,inherited)))
+        chosen=branch(compare("eq",prior,const(None)),chosen,
+            bind([("retainedFormats",map_(traces,"encoding",prior_format))],
+                require(exact,inherited,"spatial-correction-retains-the-original-conventional-export-bundle")))
     check=and_(compare("lt",length(formats),const(len(FORMATS))),
         compare("eq",length(formats),length({"op":"unique","value":formats})),
         all_(formats,"format",and_(compare("in",var("format"),const(list(FORMATS))),compare("ne",var("format"),primary))))
-    return bind([("formats",get(inputs,"/additionalOutputFormats",[]))],
+    return bind([("formats",chosen)],
         require(check,formats,"explicit-distinct-additional-conventional-animation-formats"))
 
 

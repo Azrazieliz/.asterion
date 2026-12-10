@@ -1612,7 +1612,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .animation_exports import (selected_export,admitted_additional_spatial_formats,encode_additional_spatial_formats,
                                     attach_additional_spatial_formats)
     prepared_values=[
-        ("additional_formats",admitted_additional_spatial_formats(inputs)),
+        ("additional_formats",admitted_additional_spatial_formats(inputs,var("prior_spatial"))),
         ("view",edit_view),
         ("verified_edit",verified_edit),
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]),var("material_channels"))),

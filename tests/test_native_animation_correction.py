@@ -38,6 +38,27 @@ class NativeAnimationCorrection(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"explicit-loop-requires-observed-native-closure"):
             play("repeat",False)
 
+    def test_protected_spatial_interval_keeps_its_verified_conventional_exports(self):
+        from asterion.owned.animation_exports import admitted_additional_spatial_formats
+
+        program=Program(R(formats=admitted_additional_spatial_formats(I("/request"),I("/prior"))))
+        def formats(request,prior):
+            return self.invoke(program,{"request":request,"prior":prior},["formats"])["formats"]
+
+        prior={"exportFormat":"apng","additionalConventionalEncodings":[
+            {"format":"mov","mime":"video/quicktime","sha256":"1"*64},
+            {"format":"ugoira","mime":"application/zip","sha256":"2"*64}]}
+        self.assertEqual(formats({"outputFormat":"apng"},prior),["mov","ugoira"])
+        self.assertEqual(formats({"outputFormat":"apng","additionalOutputFormats":[]},prior),["mov","ugoira"])
+        self.assertEqual(formats({"outputFormat":"apng","additionalOutputFormats":["mov","ugoira"]},prior),["mov","ugoira"])
+        self.assertEqual(formats({"outputFormat":"apng","additionalOutputFormats":["gif"]},None),["gif"])
+        for request in ({"outputFormat":"gif"},{"outputFormat":"apng","additionalOutputFormats":["mov"]}):
+            with self.assertRaisesRegex(Exception,"original-conventional-export-bundle"):
+                formats(request,prior)
+        prior["additionalConventionalEncodings"][1]["mime"]="image/apng"
+        with self.assertRaisesRegex(Exception,"original-conventional-export-bundle"):
+            formats({"outputFormat":"apng"},prior)
+
     def test_motion_bound_appearance_is_observed_without_splicing_after_verification(self):
         shape=[1,1,2,1,2]
         request={"proposed":{"shape":shape,"values":[0,0,9,0]}, "previous":{"shape":shape,"values":[0,0,0,0]},
