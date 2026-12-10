@@ -5418,10 +5418,38 @@
           "scope": "Remove newly introduced incompatible collection-name restriction while retaining the genuine nested fold accumulator correction; preserve established explicit index aliases.",
           "run": 48548179815,
           "result": "Pushed; full regression not yet observed."
+        },
+        {
+          "sha": "08164eba0d3491a3cedd8d0de5636ca565ee1315",
+          "scope": "Initialize derived-face complete-fit-ray counts without granting unobserved evidence credit.",
+          "run": 48574159643,
+          "result": "Native compiled; 1354 passed, 41 failed; native library built. This checkpoint includes intervening legitimate parallel source improvements."
+        },
+        {
+          "sha": "36227f42425a5a33841b18e62712eda0c3b92be0",
+          "scope": "Compare all candidate depths at equal slanted-patch refinement fidelity; retain independent distinct-margin rejection and correct a demonstrably below-leverage positive test input while retaining it as negative control.",
+          "run": 48575188564,
+          "result": "1355 passed, 40 failed; stereo support test resolved. Positive slanted geometry asserts successfully; additional strict invocation exhausted reused work budget."
+        },
+        {
+          "sha": "456145aafa8b246a56a9aa56649809944e20720a",
+          "scope": "Preserve source evidence bank on rejected held-out partition; distinguish actual cavity/island missing-evidence stages; repair contradictory open-depth test to retain its calibrated viewing ray.",
+          "result": "Source committed; not yet executed."
+        },
+        {
+          "sha": "11196804983034d468e4c7176cd9b9c9f34a920d",
+          "scope": "Share exact tensor operator shape algebra between architecture descriptor admission and materialized runtime validation; no fake numeric storage or bypass of runtime extent checks.",
+          "result": "Source committed; not yet executed."
+        },
+        {
+          "sha": "d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892",
+          "scope": "Give separate strict stereo ambiguity invocation the same unchanged finite work/memory grant rather than the depleted remainder of a preceding operation.",
+          "result": "Source committed; not yet executed."
         }
       ],
       "sourceClosure": false,
       "remaining": [
+        "Superseding native result at 36227f42: 40 failing cases out of 1395, no ignored or filtered; 29 fewer failures than the 69-failure checkpoint. The latest source corrections are not yet executed. The complete requirement-to-source reconciliation is not established.",
         "69 failing tests in the complete native library inventory at run 48547468876, including shared/non-WP04 cases. Fifteen formerly failing native cases passed following explicit authored open-sheet domain and timeline declarations. Remaining independent swept contact, frame and force verification, nonlinear surfaces and other executable failures are not waived.",
         "Latest checksum-verified complete run 48546344509: 20 non-empirical Python failed stages (including seven new collection-name compatibility failures), 14 synthetic Knowledge errors, and 96 separately identified empirical cases lacking enrolled evidence. c62507d removes the unnecessary name restriction but has not yet been certified. Earlier complete run 48545542723 had 17 non-empirical failed stages and 13 synthetic Knowledge errors.",
         "K01: actual bare-body correspondence/fusion and independent source charts, general anatomy/rig induction, alternate pose validation, native equipment card interaction, and complete canonical/clinical/detail/voice/cooperation obligations remain open.",
@@ -5847,14 +5875,48 @@
             "downloadedAndVerified": true
           },
           "scope": "15 previously failing native cases now passed; no newly failing native test. Python and synthetic Knowledge stages not yet verified for this head."
+        },
+        {
+          "run": 48574159643,
+          "head": "08164eba0d3491a3cedd8d0de5636ca565ee1315",
+          "native": {
+            "passed": 1354,
+            "failed": 41,
+            "ignored": 0,
+            "filtered": 0,
+            "measured": 0
+          },
+          "nativePhaseArtifact": {
+            "id": 16420290899,
+            "sha256": "cbc78395ec6c93f2ada714b057953fe00ccee0744a640f116cae0cc1563fca79",
+            "downloadedAndVerified": true
+          },
+          "scope": "Native compilation, library build and fixed-grid pass. Native tests fail. Complete Python artifact not yet observed."
+        },
+        {
+          "run": 48575188564,
+          "head": "36227f42425a5a33841b18e62712eda0c3b92be0",
+          "native": {
+            "passed": 1355,
+            "failed": 40,
+            "ignored": 0,
+            "filtered": 0,
+            "measured": 0
+          },
+          "nativePhaseArtifact": {
+            "id": 16420127285,
+            "sha256": "2accce26146f3950297724cbcbafdc70c7e043450b026236618903e25726a498",
+            "downloadedAndVerified": true
+          },
+          "scope": "Native compilation and fixed-grid pass. Original support proposal stereo regression passes; slanted-patch positive assertions succeed, but second independent strict-margin invocation exhausts reused budget. No new failing test name. Complete Python artifact not yet observed."
         }
       ],
       "integrationCandidate": {
-        "sourceHeadObserved": "c62507d626fc69fbcee50c959e5cbfb83a511f43",
+        "sourceHeadObserved": "d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892",
         "validatedForClosure": false,
         "sourceWorkPackage": "WP04",
         "scope": "Source candidate only; not a completed WP09 integration handoff.",
-        "latestExecutedNativeHead": "a3c21829e9ad59d657a0bbdc39327368ce97d311",
+        "latestExecutedNativeHead": "36227f42425a5a33841b18e62712eda0c3b92be0",
         "latestExecutedCompleteRegressionHead": "a07eac98e08e18ce7620e3fc2782a151985bbaef",
         "interoperability": [
           "Do not promote this checkpoint as source-complete, validated WP04 or final WP09 integration. Preserve all legitimate concurrent ancestors. Pin the source commit separately from any later record-only commit.",
@@ -5867,8 +5929,69 @@
         ]
       },
       "executedSourceRegression": true,
-      "recordScopeClarification": "The repository-wide strict code-only historical phase and full-product execution/qualification flags are not authority to deny the separately owner-authorized and executed WP04 regression runs. WP04 source tests have executed; complete product, acquisition and device acceptance have not."
+      "recordScopeClarification": "The repository-wide strict code-only historical phase and full-product execution/qualification flags are not authority to deny the separately owner-authorized and executed WP04 regression runs. WP04 source tests have executed; complete product, acquisition and device acceptance have not.",
+      "latestObservedCompatibilityRun": {
+        "run": 48548179815,
+        "head": "c62507d626fc69fbcee50c959e5cbfb83a511f43",
+        "native": {
+          "passed": 1324,
+          "failed": 69,
+          "ignored": 0,
+          "filtered": 0
+        },
+        "nativeBackedPython": {
+          "passedTests": 393,
+          "passedSubtests": 20,
+          "failed": 109
+        },
+        "scope": "Executed job log observation; complete artifact not independently verified here. Historical 96 unacquired empirical cases must not be automatically assigned to these 109 failed records."
+      },
+      "latestObservedCompilationFailure": {
+        "run": 48571859423,
+        "head": "cb5cb957e88d827a0b5be7eced64d78dcffc8f3f",
+        "scope": "Missing complete_fit_rays in three Face constructors; fixed in 08164eba."
+      }
     },
-    "latestRegressionSourceCheckpoint": "c62507d626fc69fbcee50c959e5cbfb83a511f43"
+    "latestRegressionSourceCheckpoint": "d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892",
+    "latestClosureCampaign": {
+      "baselineSourceHead": "cb5cb957e88d827a0b5be7eced64d78dcffc8f3f",
+      "sourceHead": "d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892",
+      "wp09ObservedHead": "c6e8039afd49a9e3439f342246f7afcf507c666d",
+      "closure": false,
+      "latestNativeRun": 48575188564,
+      "remainingNativeFailures": 40,
+      "latestNativeRunHead": "36227f42425a5a33841b18e62712eda0c3b92be0",
+      "sourceCorrections": [
+        {
+          "sha": "08164eba0d3491a3cedd8d0de5636ca565ee1315",
+          "scope": "Initialize derived-face complete-fit-ray counts without granting unobserved evidence credit.",
+          "run": 48574159643,
+          "result": "Native compiled; 1354 passed, 41 failed; native library built. This checkpoint includes intervening legitimate parallel source improvements."
+        },
+        {
+          "sha": "36227f42425a5a33841b18e62712eda0c3b92be0",
+          "scope": "Compare all candidate depths at equal slanted-patch refinement fidelity; retain independent distinct-margin rejection and correct a demonstrably below-leverage positive test input while retaining it as negative control.",
+          "run": 48575188564,
+          "result": "1355 passed, 40 failed; stereo support test resolved. Positive slanted geometry asserts successfully; additional strict invocation exhausted reused work budget."
+        },
+        {
+          "sha": "456145aafa8b246a56a9aa56649809944e20720a",
+          "scope": "Preserve source evidence bank on rejected held-out partition; distinguish actual cavity/island missing-evidence stages; repair contradictory open-depth test to retain its calibrated viewing ray.",
+          "result": "Source committed; not yet executed."
+        },
+        {
+          "sha": "11196804983034d468e4c7176cd9b9c9f34a920d",
+          "scope": "Share exact tensor operator shape algebra between architecture descriptor admission and materialized runtime validation; no fake numeric storage or bypass of runtime extent checks.",
+          "result": "Source committed; not yet executed."
+        },
+        {
+          "sha": "d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892",
+          "scope": "Give separate strict stereo ambiguity invocation the same unchanged finite work/memory grant rather than the depleted remainder of a preceding operation.",
+          "result": "Source committed; not yet executed."
+        }
+      ],
+      "executionScope": "WP04-only regression; no WP09 build, execution, training, acquisition or device activity.",
+      "worker": "Control status succeeded; no existing matching checkout in checked C locations and Cargo/rustc unavailable in command environment; no D: access. Repository connector and existing GitHub Actions used."
+    }
   }
 }

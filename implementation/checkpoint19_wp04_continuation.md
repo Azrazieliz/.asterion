@@ -6776,3 +6776,25 @@ The applicable ASRC rows remain open with source_complete=false and runtime_veri
 - `c62507d626fc69fbcee50c959e5cbfb83a511f43`: remove the newly incompatible collection-name restriction without reverting the lexical accumulator fix. Existing explicit index aliases remain admitted with established binding precedence. [48548179815](https://github.com/Azrazieliz/.asterion/actions/runs/48548179815) is requested, not a passing receipt.
 
 Source candidate is now `c62507d626fc69fbcee50c959e5cbfb83a511f43`. It is not a validated final integration head. ASRC-008 and the WP04 parts of ASRC-012/013 remain open. No empirical or device acceptance is established. Use the newest executed scope-specific figures rather than combining different commits' results.
+
+
+## 10 December 2026 — current closure campaign evidence
+
+**WP04 remains source-open. WP09 completed-contribution integration is prohibited.** Verified uploaded Checkpoint 19 digest: `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`. Recovered actual WP04 head `cb5cb957e88d827a0b5be7eced64d78dcffc8f3f`, preserving every intervening commit. Observed WP09 head `c6e8039afd49a9e3439f342246f7afcf507c666d`; unchanged in this campaign. No full-product, acquisition, training or device qualification execution. Control worker answered status, but Cargo/rustc absent from command environment and no matching checkout located in checked authorized C paths. No D: access or new C: development storage; existing repository connector and WP04 regression workflow used.
+
+### New executed observations
+
+- [48548179815](https://github.com/Azrazieliz/.asterion/actions/runs/48548179815), `c62507d626fc69fbcee50c959e5cbfb83a511f43`: job log native 1324 passed, 69 failed; Python 393 passed tests, 20 passed subtests, 109 failed records. Complete artifact not independently verified here; do not infer current empirical split from older results.
+- [48571859423](https://github.com/Azrazieliz/.asterion/actions/runs/48571859423), `cb5cb957e88d827a0b5be7eced64d78dcffc8f3f`: native compilation rejected three missing `complete_fit_rays` fields.
+- [48574159643](https://github.com/Azrazieliz/.asterion/actions/runs/48574159643), `08164eba0d3491a3cedd8d0de5636ca565ee1315`: native **1354 passed, 41 failed**, 1395 executed, zero ignored/filtered; compiled and library built; fixed-grid pass. Independently downloaded native artifact 16420290899 SHA-256 `cbc78395ec6c93f2ada714b057953fe00ccee0744a640f116cae0cc1563fca79`.
+- [48575188564](https://github.com/Azrazieliz/.asterion/actions/runs/48575188564), `36227f42425a5a33841b18e62712eda0c3b92be0`: native **1355 passed, 40 failed**, 1395 executed, zero ignored/filtered; compiled; fixed-grid pass. Independently downloaded native artifact 16420127285 SHA-256 `2accce26146f3950297724cbcbafdc70c7e043450b026236618903e25726a498`. Stereo support proposal passes. Slanted-patch positive assertions pass, but newly added separate strict-margin call reused depleted work budget. Complete Python phases not yet observed. Earlier complete results remain pinned to their own commits.
+
+### Source corrections preserved
+
+- `08164eba0d3491a3cedd8d0de5636ca565ee1315` — Initialize derived-face complete-fit-ray counts without granting unobserved evidence credit. Native compiled; 1354 passed, 41 failed; native library built. This checkpoint includes intervening legitimate parallel source improvements.
+- `36227f42425a5a33841b18e62712eda0c3b92be0` — Compare all candidate depths at equal slanted-patch refinement fidelity; retain independent distinct-margin rejection and correct a demonstrably below-leverage positive test input while retaining it as negative control. 1355 passed, 40 failed; stereo support test resolved. Positive slanted geometry asserts successfully; additional strict invocation exhausted reused work budget.
+- `456145aafa8b246a56a9aa56649809944e20720a` — Preserve source evidence bank on rejected held-out partition; distinguish actual cavity/island missing-evidence stages; repair contradictory open-depth test to retain its calibrated viewing ray. Source committed; not yet executed.
+- `11196804983034d468e4c7176cd9b9c9f34a920d` — Share exact tensor operator shape algebra between architecture descriptor admission and materialized runtime validation; no fake numeric storage or bypass of runtime extent checks. Source committed; not yet executed.
+- `d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892` — Give separate strict stereo ambiguity invocation the same unchanged finite work/memory grant rather than the depleted remainder of a preceding operation. Source committed; not yet executed.
+
+Pinned source candidate `d4bbee6f4e3ce917bbf8ac1ad0fbb714d7a5f892`. This record-only commit requests a coherent regression run of the accumulated source, not a qualification receipt. No closure/integration commit exists. The remaining four WP04 derivative obligations, shared implementation defects, ASRC-008 and WP04-dependent ASRC-012/013, complete controlling requirement reconciliation and actual full regressions remain open. No missing empirical evidence is declared acquired. No tests disabled or acceptance thresholds relaxed.
