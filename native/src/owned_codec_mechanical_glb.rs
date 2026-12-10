@@ -527,15 +527,54 @@ fn authored_rate_splits(track:&Value,keys:usize,vertices:usize,b:&mut Budget,c:&
     Ok(result)
 }
 
+// glTF carries binary32 seconds. For independently authored continuous
+// Hermite surfaces, an explicitly admitted clock margin can allow the
+// nearest ordered representation. Affine key correspondence then bounds
+// the clock drift across the *whole* segment by its largest endpoint drift.
+fn authored_clock_limit(track:&Value)->Result<Option<f64>>{
+    let Some(policy)=track.get("portableClockProjection")else{return Ok(None);};
+    if track["interpolation"]!="CUBICSPLINE"||policy["schema"]!="asterion.native-surface-portable-clock/1"||
+        policy.as_object().is_none_or(|fields|fields.len()!=2){
+        return Err("E_CLOCK: explicit bounded portable clock requires an authored continuous surface".into());
+    }
+    let limit=number(&policy["maximumKeyDisplacementSeconds"])?;
+    if limit<=0.{return Err("E_CLOCK: a bounded portable clock requires positive explicit tolerance".into());}
+    Ok(Some(limit))
+}
+fn surface_clock_key(key:&Value,time:f32,limit:Option<f64>,b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    if time!=seconds(key)? as f32||!time.is_finite()||time<0.{
+        return Err(unsupported("the actual surface key is not the retained binary32 projection"));
+    }
+    if exact_clock_key(key,time,b,c)?{return Ok(0.);}
+    let Some(limit)=limit else{
+        return Err(unsupported("independently authored world surface requires its exact portable clock or explicit continuous clock tolerance"));
+    };
+    let rounded_integer=|n:u64|{
+        let v=n as f64;
+        match (v as u128).cmp(&u128::from(n)){
+            std::cmp::Ordering::Equal=>Range::exact(v),
+            std::cmp::Ordering::Less=>Range::interval(v,f64::from_bits(v.to_bits()+1)),
+            std::cmp::Ordering::Greater=>Range::interval(f64::from_bits(v.to_bits()-1),v),
+        }
+    };
+    let a=key["numerator"].as_u64().ok_or("E_CLOCK: actual unsigned rational numerator")?;
+    let z=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: actual positive rational denominator")?;
+    b.charge(96,c)?;
+    let delta=rounded_integer(a).div(rounded_integer(z)).sub(Range::exact(f64::from(time)));
+    let drift=delta.low.abs().max(delta.high.abs());
+    if !delta.defined||drift>limit{return Err(unsupported("actual binary32 surface clock exceeds its explicit displacement limit"));}
+    Ok(drift)
+}
+
 pub(super) fn prepare_authored_cubic_surface(track:&mut Value,vertices:usize,keys:&[Value],times:&[f32],b:&mut Budget,c:&AtomicBool)->Result<()>{
     if track["interpolation"]!="CUBICSPLINE"||track.get("derivativeClockScales").is_some()||track.get("times").is_some()||
         keys.len()!=times.len()||row(&track["positions"])?.len()!=keys.len(){
         return Err("E_SCOPE: actual authored cubic world surface and its original shared clock".into());
     }
-    for (key,time) in keys.iter().zip(times){
-        if !exact_clock_key(key,*time,b,c)?{
-            return Err(unsupported("independently authored cubic world surface requires its exact portable clock"));
-        }
+    let limit=authored_clock_limit(track)?;
+    for (key,time) in keys.iter().zip(times){surface_clock_key(key,*time,limit,b,c)?;}
+    if times.windows(2).any(|p|p[0]>=p[1]){
+        return Err(unsupported("the retained surface clock has a collapsed portable segment"));
     }
     b.reserve(u64::try_from(byte_extent(&[keys.len(),128])?)?)?;
     let mut scales=Vec::new();
@@ -1071,8 +1110,18 @@ mod tests{
         assert!(channels.next().is_none());
         scene["timeline"]["cloth"][0]["outgoingVelocities"][1][0][2]=json!(-3.);
         assert!(observe_authored_cubic_bytes(&scene,&bytes,&mut b,&c).is_err());
+        scene["timeline"]["cloth"][0]["outgoingVelocities"][1][0][2]=json!(-4.);
         scene["timeline"]["times"][1]=json!({"numerator":1,"denominator":3});
         assert!(super::super::glb(&scene,&mut b,&c).is_err());
+        let policy=json!({"schema":"asterion.native-surface-portable-clock/1","maximumKeyDisplacementSeconds":2e-8});
+        scene["timeline"]["cloth"][0]["portableClockProjection"]=policy;
+        let (bytes,observed)=super::super::glb(&scene,&mut b,&c).unwrap();
+        let clock=&observed["surfaces"][0]["authoredClockReadback"];
+        assert_eq!(clock["exactConventionalClock"],false);
+        assert!(clock["actualAllKeyAndIntervalClockDriftUpperSeconds"].as_f64().unwrap()<=2e-8);
+        assert_eq!(clock["continuousShapeComparedAtActualAffineSegmentPhase"],true);
+        scene["timeline"]["cloth"][0]["portableClockProjection"]["maximumKeyDisplacementSeconds"]=json!(1e-10);
+        assert!(observe_authored_cubic_bytes(&scene,&bytes,&mut b,&c).is_err());
     }
 
     #[test]
@@ -1819,11 +1868,16 @@ fn verify_world_surface(
     b.reserve(u64::try_from(byte_extent(&[keys.len(),4])?)?)?;
     let mut decoded=animation.read_inputs().ok_or("E_EXPORT: driven surface clock")?;
     let mut times=Vec::new();times.try_reserve_exact(keys.len())?;
+    let limit=authored.map(authored_clock_limit).transpose()?.flatten();
+    let mut verified_clock_drift=0f64;
     for key in keys{
         b.charge(8,c)?;
         let time=decoded.next().ok_or("E_EXPORT: missing decoded surface key")?;
-        if if authored.is_some(){!exact_clock_key(key,time,b,c)?}else{time!=seconds(key)? as f32}{
-            return Err("E_EXPORT: decoded world-surface clock changed or is not exact for an independently authored track".into());
+        if times.last().is_some_and(|prior|*prior>=time){return Err("E_EXPORT: actual decoded surface keys must stay strictly ordered".into());}
+        if authored.is_some(){
+            verified_clock_drift=verified_clock_drift.max(surface_clock_key(key,time,limit,b,c)?);
+        }else if time!=seconds(key)? as f32{
+            return Err("E_EXPORT: decoded mechanical world-surface clock changed".into());
         }
         times.push(time);
     }
@@ -1998,6 +2052,10 @@ fn verify_world_surface(
     Ok(json!({"component":id,"boundedVertexSegments":bounded,"unresolvedVertexSegments":unresolved,
         "verifiedMaterialPartitionsWithSharedMorphs":material_partitions,"geometricNormalDerivativesCompared":cubic,
         "independentlyAuthoredSourceTrack":authored.is_some(),"allStepStatesAndExactJumpClocksVerified":stepped,
+        "authoredClockReadback":authored.map(|_|json!({"nativeExactRationalsRetained":true,
+            "actualAllKeyAndIntervalClockDriftUpperSeconds":verified_clock_drift,
+            "exactConventionalClock":verified_clock_drift==0.,"admittedClockDriftSeconds":limit,
+            "continuousShapeComparedAtActualAffineSegmentPhase":cubic})) ,
         "separateOutgoingSurfaceTangentsCompared":split_count,
         "maximumTangentUpperBoundOnBoundedSegments":(bounded>0).then_some(maximum),
         "decodedGeometryBoundedVertexSegments":reopened_bounded,"decodedGeometryUnresolvedVertexSegments":reopened_unresolved,
