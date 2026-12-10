@@ -449,15 +449,32 @@ class IndependentGLB:
         scene = self.document.get("scene", 0) if scene is None else scene
         require(type(scene) is int and 0 <= scene < len(scenes), "Independent re-import needs an actual selected scene")
         active, pending = set(), list(scenes[scene].get("nodes", []))
+        active_names={}
         while pending:
             self.budget.charge(work=1)
             index = pending.pop()
             require(type(index) is int and 0 <= index < len(nodes) and index not in active, "Selected scene repeats or escapes its hierarchy")
             active.add(index)
             pending.extend(nodes[index].get("children", []))
+            name=nodes[index].get("name")
+            if overrides and isinstance(name,str):
+                self.budget.charge(work=1+len(name))
+                if name not in active_names:
+                    self._retain(256+4*len(name))
+                active_names[name]=active_names.get(name,0)+1
+        edited=[]
         for index, values in (overrides or {}).items():
-            require(type(index) is int and 0 <= index < len(nodes) and set(values) <= {"translation", "rotation", "scale", "weights"}, "Independent pose edit escapes actual node roles")
-            channels.setdefault(index, {}).update(values)
+            require(type(index) is int and 0 <= index < len(nodes) and isinstance(values,dict)
+                    and set(values) <= {"translation", "rotation", "scale", "weights"},
+                    "Independent pose edit escapes actual node roles")
+            self.budget.charge(work=1+len(values))
+            if values:
+                name=nodes[index].get("name")
+                name=name if isinstance(name,str) else None
+                self._retain(512+4*len(name or "")+64*len(values))
+                edited.append({"node":index,"name":name,"active":index in active,
+                    "activeNameMatches":active_names.get(name,0),"properties":sorted(values)})
+                channels.setdefault(index, {}).update(values)
         globals_ = {}
         for index in range(len(nodes)):
             stack, current = [], index
@@ -585,7 +602,9 @@ class IndependentGLB:
         result = {"source": "actual independent GLB accessor, animation, morph and skin re-import", "animation": animation, "time": time, "scene": scene,
                 "vertices": total_vertices, "triangles": total_triangles, "primitives": summaries, "materialCount": len(self.document.get("materials", [])),
                 "materialSha256": sha256(canonical(self.document.get("materials", []))).hexdigest(),
-                "animations": len(self.document.get("animations", [])), "nodes": len(nodes), "independentEditApplied": bool(overrides)}
+                "animations": len(self.document.get("animations", [])), "nodes": len(nodes), "independentEditApplied": bool(edited)}
+        if edited:
+            result["independentEditNodes"]=edited
         if properties:
             result["animatedStandardProperties"]=properties
         self.budget.charge(output=len(canonical(result)))

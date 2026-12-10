@@ -226,7 +226,7 @@ class IndependentEditableGLB(unittest.TestCase):
         extra = fixture.accessor([(0.6, 0, 0, 0)], kind="VEC4")
         fixture.doc.update({"meshes": [{"primitives": [{"mode": 0, "attributes": {"POSITION": position, "JOINTS_0": first,
             "WEIGHTS_0": weights, "JOINTS_1": more, "WEIGHTS_1": extra}}]}],
-            "nodes": [{"mesh": 0, "skin": 0}, {}, {}, {}, {}, {}], "skins": [{"joints": [1, 2, 3, 4, 5]}],
+            "nodes": [{"mesh": 0, "skin": 0}, {}, {}, {}, {}, {"name":"observed-joint"}], "skins": [{"joints": [1, 2, 3, 4, 5]}],
             "scenes": [{"nodes": [0, 1, 2, 3, 4, 5]}], "scene": 0})
         grant = budget()
         with IndependentGLB(fixture.bytes(), grant, maximum_nodes=16, maximum_vertices=16, maximum_triangles=16) as imported:
@@ -235,6 +235,9 @@ class IndependentEditableGLB(unittest.TestCase):
             self.assertEqual(original["primitives"][0]["bounds"], [[0, 0, 0], [0, 0, 0]])
             self.assertAlmostEqual(changed["primitives"][0]["bounds"][0][0], 6.0, places=5)
             self.assertEqual(changed["primitives"][0]["skinInfluenceSets"], 2)
+            self.assertEqual(changed["independentEditNodes"],[{"node":5,"name":"observed-joint","active":True,
+                "activeNameMatches":1,"properties":["translation"]}])
+            self.assertFalse(imported.pose(overrides={5:{}})["independentEditApplied"])
             self.assertNotEqual(original["primitives"][0]["posedPositionSha256"], changed["primitives"][0]["posedPositionSha256"])
         self.assertEqual(grant.reservations, 0)
 

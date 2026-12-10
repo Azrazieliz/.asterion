@@ -75,6 +75,11 @@ def ordinary_d09_trial(*,authority,attachment,captures,accepted_assembly,constru
             or not isinstance(bearing_verification["pairs"],list) or not 1<=len(bearing_verification["pairs"])<=64):
         _fail("real depth bearing verification needs independently chosen recovered shaft originals")
     depth=deepcopy(truth)
+    geometry=depth.get("wp04Geometry")
+    hinge=geometry.get("hinge") if isinstance(geometry,dict) else None
+    if not isinstance(hinge,dict) or hinge.get("joint",bearing_verification["joint"])!=bearing_verification["joint"]:
+        _fail("the reimported hinge and original bearing observations must use the same enrolled joint")
+    hinge["joint"]=bearing_verification["joint"]
     reference=depth.get("wp04DepthReconstruction")
     if not isinstance(reference,dict) or not isinstance(reference.get("captures"),list) or len(reference["captures"])!=len(captures) or type(reference.get("maximumBytes")) is not int:
         _fail("all actual originals need separate discoverable independent rays")

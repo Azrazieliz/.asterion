@@ -467,8 +467,11 @@ def compile_worked_scenario(fixture, *, stages, exports, readers, immutable_rece
             if (not isinstance(poses, list) or not poses or not all(isinstance(pose,dict) for pose in poses)
                     or poses[0].get("overrides")):
                 fail("D09 requires an independently reopened original pose", output=identity)
-            if identity == "reconstructed-glb" and (len(poses) < 2 or not poses[1].get("overrides")):
-                fail("D09 reconstruction requires the actual independently edited/reimported joint pose", output=identity)
+            if identity == "reconstructed-glb":
+                edits=poses[1].get("overrides") if len(poses)>=2 else None
+                if (not isinstance(edits,dict) or len(edits)!=1
+                        or any(not isinstance(roles,dict) or set(roles)!={"rotation"} for roles in edits.values())):
+                    fail("D09 reconstruction requires exactly one independently reimported hinge rotation", output=identity)
         else:
             _positive(reader.get("maximumFrames"), "maximumFrames")
             _positive(reader.get("maximumPixels"), "maximumPixels")
@@ -992,8 +995,17 @@ def _radial_clearance(decoded, pose, truth, budget):
 
 
 def _hinge_edit(decoded, before, after, truth, budget):
-    if before["scene"]!=after["scene"] or not after["independentEditApplied"] or before["independentEditApplied"]:
-        fail("D09 needs an actual independently edited pose of the same active scene")
+    if (before["scene"]!=after["scene"] or before["animation"]!=after["animation"] or before["time"]!=after["time"]
+            or not after["independentEditApplied"] or before["independentEditApplied"]):
+        fail("D09 needs an independently edited pose of the same active scene and animation sample")
+    edits=after.get("independentEditNodes")
+    joint=truth.get("joint")
+    if (not isinstance(joint,str) or not joint or not isinstance(edits,list) or len(edits)!=1
+            or not isinstance(edits[0],dict) or edits[0].get("name")!=joint
+            or type(edits[0].get("node")) is not int or edits[0].get("active") is not True
+            or edits[0].get("activeNameMatches")!=1 or edits[0].get("properties")!=["rotation"]):
+        fail("D09 independent edit must rotate the actual uniquely named active hinge node")
+    joint_node=edits[0]["node"]
     axis=_unit(_vector(truth["independentWorldAxis"])); origin=_vector(truth["independentWorldAxisOriginMetres"])
     angle=_number(truth["editRadians"],"editRadians")
     tolerance=_number(truth["maximumDecodedPoseErrorMetres"],"maximumDecodedPoseErrorMetres",positive=True)
@@ -1007,8 +1019,8 @@ def _hinge_edit(decoded, before, after, truth, budget):
         new_id,new=_component(decoded,after,name,budget)
         _d09_editable_uv(old, budget)
         _d09_editable_uv(new, budget)
-        if old_id!=new_id or len(old)!=len(new):
-            fail("D09 edit replaced the active native component")
+        if old_id==joint_node or old_id!=new_id or len(old)!=len(new):
+            fail("D09 must drive the retained component through its distinct hinge, not directly edit the mesh")
         for a,b in zip(old,new,strict=True):
             if (a["primitive"]!=b["primitive"] or a["actualIndices"]!=b["actualIndices"]
                     or a["actualTextureCoordinates"]!=b["actualTextureCoordinates"]

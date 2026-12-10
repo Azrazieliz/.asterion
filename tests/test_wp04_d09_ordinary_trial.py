@@ -68,6 +68,7 @@ def test_ordinary_d09_locks_original_source_read_provisional_boundary_and_nonzer
     assert outcome["truth"]["wp04DepthReconstruction"]["captures"][2]["originalBytes"]==2<<20
     assert outcome["truth"]["wp04HiddenDepthAlternatives"]["provisionalStep"]=="reconstruct:0"
     assert sorted(outcome["truth"]["wp04SpatialAdmission"]["bearingOriginals"])==["9"*64,"b"*64]
+    assert outcome["truth"]["wp04Geometry"]["hinge"]["joint"]=="joint"
     assert chain["adverse"][0]["request"]["inputs"]["assembly"]["components"][1]["innerRadiusMetres"]==.012
     assert chain["adverse"][0]["expectedError"]=="E_EVIDENCE"
 
@@ -82,3 +83,23 @@ def test_ordinary_d09_does_not_allow_fit_evidence_withholding_or_silent_original
     bad["bearing_verification"]["originals"][0]["sha256"]="b"*64
     with pytest.raises(OwnedFault,match="separate original signed resource"):
         ordinary_d09_trial(**bad)
+
+
+
+def test_ordinary_d09_rejects_unscoped_or_substituted_hinge_intervention():
+    from asterion.owned.checkpoint19_wp04_scenarios import _hinge_edit
+
+    case=_case()
+    case["readers"]["reconstructed-glb"]["poses"][1]["overrides"]={
+        "1":{"rotation":[0.,0.,0.6,0.8]},"2":{"translation":[0.01,0.,0.]}}
+    with pytest.raises(OwnedFault,match="exactly one independently reimported hinge rotation"):
+        ordinary_d09_trial(**case)
+    start={"scene":0,"animation":None,"time":0.0,"independentEditApplied":False}
+    after={**start,"independentEditApplied":True,"independentEditNodes":[
+        {"node":2,"name":"pin-mesh","active":True,"activeNameMatches":1,"properties":["rotation"]}]}
+    with pytest.raises(OwnedFault,match="actual uniquely named active hinge"):
+        _hinge_edit({},start,after,{"joint":"joint"},None)
+    after["independentEditNodes"][0]["name"]="joint"
+    after["time"]=1.0
+    with pytest.raises(OwnedFault,match="same active scene and animation sample"):
+        _hinge_edit({},start,after,{"joint":"joint"},None)
