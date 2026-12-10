@@ -161,6 +161,15 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
                 "state":"inactive-outside-signed-finite-contact-clock"}));
             continue;
         }
+        // A signed finite contact chart owns a predicate only over its
+        // actual admitted clock. Outside that clock the complete independent
+        // collision certificate, not an extrapolated infinite tangent plane,
+        // governs separation. Never scope away an ordinary hard predicate.
+        let signed_scope=if unilateral&&geometry.as_ref().is_some_and(|v|
+            v["state"]=="proved"&&v["coverageComplete"]==true){
+            timed.as_ref().and_then(|windows|windows.get(id)).copied().flatten()
+        }else{None};
+        let [scope_start,scope_end]=signed_scope.unwrap_or([0.,1.]);
         let scale=real(&constraint["residualScale"])?;let allowed=constraint.get("continuousTolerance").map(real).transpose()?.unwrap_or(tolerance*scale);
         if scale<=0.||allowed<0.||!allowed.is_finite(){return Err("E_TYPE: explicit continuous residual tolerance".into());}
         let digest=digest(&constraint["expression"],b,c)?;let baseline=b.live_bytes;
@@ -179,9 +188,13 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
             b.reserve(bytes(clock_extent,std::mem::size_of::<Segment>()+16)?
                 .checked_add(bytes(extent,std::mem::size_of::<Enclosed>())?).ok_or("E_LIMIT: interval partition admission")?)?;
             let mut queue=Vec::new();queue.try_reserve_exact(clock_extent)?;
-            let mut cuts=Vec::new();cuts.try_reserve_exact(clock_extent)?;cuts.extend([0.,1.]);
-            for range in oblique_cells{b.charge(4,c)?;cuts.extend(*range);}
-            for (range,_) in endpoint_cells{b.charge(4,c)?;cuts.extend(*range);}
+            let mut cuts=Vec::new();cuts.try_reserve_exact(clock_extent)?;cuts.extend([scope_start,scope_end]);
+            for range in oblique_cells{b.charge(4,c)?;for &edge in range{
+                if scope_start<edge&&edge<scope_end{cuts.push(edge);}
+            }}
+            for (range,_) in endpoint_cells{b.charge(4,c)?;for &edge in range{
+                if scope_start<edge&&edge<scope_end{cuts.push(edge);}
+            }}
             b.charge(u64::try_from(cuts.len())?.checked_mul(u64::from(usize::BITS)).ok_or("E_LIMIT: oblique hard-gap cut ordering")?,c)?;
             cuts.sort_unstable_by(f64::total_cmp);cuts.dedup();
             for window in cuts.windows(2).rev(){
@@ -216,14 +229,18 @@ fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velo
                 if output.len()>=extent{return Err("E_INVARIANT: actual interval partition exceeded its admitted leaf bound".into());}output.push(Enclosed{segment,bound,class});
             }Ok(output)
         })()?;
-        let mut cursor=0.;for value in &intervals{b.charge(1,c)?;if value.segment.low!=cursor||value.segment.high<=value.segment.low{return Err("E_INVARIANT: actual continuous partition has a gap or overlap".into());}cursor=value.segment.high;}
-        if cursor!=1.{return Err("E_INVARIANT: actual continuous partition does not cover the whole substep".into());}
+        let mut cursor=scope_start;for value in &intervals{b.charge(1,c)?;if value.segment.low!=cursor||value.segment.high<=value.segment.low{return Err("E_INVARIANT: actual continuous partition has a gap or overlap".into());}cursor=value.segment.high;}
+        if cursor!=scope_end{return Err("E_INVARIANT: actual continuous partition does not cover the signed predicate scope".into());}
         let proved=intervals.iter().all(|v|v.class=="proved");let violating=intervals.iter().any(|v|v.class=="violating");all_proved&=proved;any_violating|=violating;
         b.reserve(bytes(intervals.len(),2048)?.checked_add(u64::try_from(id.len())?.checked_mul(2).ok_or("E_LIMIT: predicate identity retention")?).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: actual interval certificate output")?)?;
         let expression=copy(&constraint["expression"],b,c)?;
         let mut result=json!({"id":id,"index":index,"expressionDigest":digest,"kind":constraint["kind"],"allowedResidual":{"minimum":-allowed,"maximum":if unilateral{None}else{Some(allowed)}},
             "intervals":intervals.iter().map(|value|json!({"parameter":[value.segment.low,value.segment.high],"depth":value.segment.depth,"bound":if value.bound.defined{Some([value.bound.low,value.bound.high])}else{None},"classification":value.class})).collect::<Vec<_>>(),
             "coverageComplete":true,"state":if proved{"proved"}else if violating{"violating"}else{"unresolved"}});
+        if let Some(scope)=signed_scope{
+            result["parameterScope"]=json!(scope);
+            result["outsideScopeAuthority"]=json!("independently-proved-complete-swept-collision");
+        }
         result.as_object_mut().ok_or("E_INVARIANT: actual continuous predicate certificate")?.insert("expression".into(),expression);
         drop(intervals);b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;constraints.push(result);
     }
