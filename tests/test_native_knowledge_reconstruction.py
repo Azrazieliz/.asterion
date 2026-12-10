@@ -65,13 +65,21 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.trust={self.namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
 
     def invoke(self,program,inputs,contract):
-        item=WorkItem("authored-native-equations","E09","original",None,("equations",),self.namespace,"fixture",(),
+        # Exercise the actual compiled reconstruction operator in an isolated
+        # signed mathematical carrier, not a purported complete E09 product.
+        item=WorkItem("authored-native-equations","K07","original",None,(),self.namespace,"fixture",(),
             {"export_policy":{},"maximum_input_bytes":64<<20},7)
         assembly=Assembly(item,Budget(1<<30,10_000_000_000,1<<30),self.namespace)
-        assembly.program("fit",program,contract);native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
-        self.library.construct({"construct":True,"edit":True,"budget":native_fixture_budget(),"path":str(path),"namespace":self.namespace,"profile":"E09",
+        assembly.program("fit",program,contract)
+        profile=assembly.object("asterion.profile","asterion:profile",{"content":{},
+            "data":{"taxonomy":{"families":{},"terms":{},"candidates":{}}},"operations":assembly.operations})
+        native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
+        exports={**native["exports"],"asterion.profile":{"object":profile,
+            "contract":ordinary_contract("regression","profile",[],["native"]),"policy":{},
+            "closureRoots":[{"table":"objects","id":profile}]}}
+        self.library.construct({"construct":True,"edit":True,"budget":native_fixture_budget(),"path":str(path),"namespace":self.namespace,"profile":"K07",
             "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],
-            "exports":native["exports"],"ownedRoots":native["ownedRoots"],"evidenceRoots":["equations"],"validationReceipts":[]})
+            "exports":exports,"ownedRoots":native["ownedRoots"],"evidenceRoots":[],"validationReceipts":[]})
         with self.library.open(path,trustedKeys=self.trust,compute=True,budget=native_fixture_budget()) as session:
             return session.request({"method":"nativeInvoke","operation":"fit","inputs":inputs})["result"]
 

@@ -131,20 +131,39 @@ class PortableKnowledgeTests(unittest.TestCase):
         with self.library.open(path, trustedKeys=trust, compute=True, budget=native_fixture_budget()) as session:
             return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs})["result"]
 
-    def write_fixture(self, data=None, *, assembly=None):
+    def write_fixture(self, data=None, *, assembly=None, construction_budget=None, use_default_budget=False):
         assembly = assembly or self.assembly
-        assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": data or {}, "operations": assembly.operations})
+        # An empty synthetic machine-facing carrier, not acquired competence.
+        fixture_data = {"taxonomy": {"families": {}, "terms": {}, "candidates": {}}, **(data or {})}
+        assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": fixture_data, "operations": assembly.operations})
         native = assembly.finish()
         exports = {**native["exports"], "asterion.profile": {"object": self.profile_id,
             "contract": ordinary_contract("regression", "profile", [], ["native"]), "policy": {},
             "closureRoots": [{"table": "objects", "id": self.profile_id}]}}
         path = self.root / ("mathematical-regression-" + str(uuid.uuid4()) + ".asterion")
         trust = {self.namespace: [self._public]}
-        self.library.construct({"construct": True, "edit": True, "budget": native_fixture_budget(), "path": str(path), "namespace": self.namespace,
+        request = {"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
             "profile": "K07", "signingKeyFile": str(self.key), "trustedKeys": trust,
             "records": native["records"], "chunks": native["chunks"], "exports": exports,
-            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
+            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []}
+        if not use_default_budget:
+            request["budget"] = construction_budget if construction_budget is not None else native_fixture_budget()
+        self.library.construct(request)
         return path, trust
+
+    def test_signed_construction_explicit_small_grant(self):
+        before = set(self.root.glob("*.asterion"))
+        budget = native_fixture_budget()
+        budget["work"] = 1_000_000
+        with self.assertRaisesRegex(Exception, "E_RESOURCE_EXHAUSTED"):
+            self.write_fixture(construction_budget=budget)
+        self.assertEqual(set(self.root.glob("*.asterion")), before)
+
+    def test_signed_construction_default_grant(self):
+        path, trust = self.write_fixture(use_default_budget=True)
+        self.assertTrue(path.is_file())
+        with self.library.open(path, trustedKeys=trust, budget=native_fixture_budget()) as session:
+            self.assertTrue(session.request({"method": "capabilities"})["revision"])
 
     def test_exact_container_is_read_by_three_independent_implementations(self):
         from asterion.owned.package_observation import ReaderGrant, observe_three_readers

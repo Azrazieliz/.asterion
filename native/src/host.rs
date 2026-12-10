@@ -1142,7 +1142,10 @@ fn standalone_reply(bytes:&[u8],admission:&mut AbiAdmission,classify:impl FnOnce
     let(mut q,parser_work)=parse_json_metered(bytes,parser_limits,&cancel)?;
     q.as_object().ok_or("E_TYPE: standalone host operation envelope")?;
     let effect=classify(&q);
-    let mut limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_default();
+    let mut limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_else(||match effect{
+        Some(WireEffect::Construct|WireEffect::StageCandidate|WireEffect::PublishCandidate)=>crate::operative::Limits::signed_construction(),
+        _=>crate::operative::Limits::default(),
+    });
     // With no explicit operation budget, fit the existing default to the
     // currently free shared space. Explicit declarations remain exact caps.
     if q.get("budget").is_none(){limits.memory_bytes=limits.memory_bytes.min(admission.memory_limit());}

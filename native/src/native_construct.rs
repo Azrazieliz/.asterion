@@ -445,7 +445,7 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
             if record["payload"]["chunks"].is_array()&&record["payload"]["size"].is_u64(){snapshot["resources"][id]=record["payload"].clone();}
         }
         writer.budget.get_mut().charge(retained_records.checked_mul(32).ok_or("E_LIMIT: native structural admission work")?,0)?;
-        let admission=crate::derivatives::validate(&snapshot,&json!({"method":"derivativeValidate"}))?;
+        let admission=crate::derivatives::validate_bounded(&snapshot,&json!({"method":"derivativeValidate"}),writer.budget.get_mut())?;
         if admission["state"]!="structurally-admissible"{return Err(format!("E_INCOMPLETE: native profile {}",admission).into());}
         // Closure verification here checks real materialized bytes. It does
         // not assert production competence or substitute empirical release.

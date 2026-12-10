@@ -87,6 +87,12 @@ impl Default for Limits {
     }
 }
 impl Limits {
+    /// Signed host construction must admit metered signature operations.
+    /// Keep a bounded, operation-specific default; explicit and parent grants
+    /// remain authoritative, and all other resource limits are unchanged.
+    pub(crate) fn signed_construction()->Self{
+        Self{work:100_000_000,..Self::default()}
+    }
     /// Child operations can only narrow every independent resource dimension.
     pub fn intersection(&self,other:&Self)->Self{
         Self{work:self.work.min(other.work),read_bytes:self.read_bytes.min(other.read_bytes),
